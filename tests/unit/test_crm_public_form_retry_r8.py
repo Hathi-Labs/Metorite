@@ -23,9 +23,11 @@ and the real worker (``worker.run_one``, under ``no_person_scope``):
    dies before its commit each give one lead.
 5. A job of org A with the id of a row of org B writes nothing in org B.
 6. A person who exists gets ``linked`` with no field change. A twin post
-   within 10 minutes gives ``duplicate``.
-7. A deleted form, an org off the flag, a Mirror org and a row older than 24
-   hours give ``failed`` with no write. A paused or closed form gets the
+   within 10 minutes gives ``duplicate``. A late try counts the window from
+   the post of its row, so it sees the twin that the door saw, for a lead
+   form and for a deal form. A second job on a settled row changes nothing.
+7. A deleted form, an org off the flag, a Mirror org and a row older than 1
+   hour (``RETRY_STUCK``, the one age) give ``failed`` with no write. A paused or closed form gets the
    record. A broken mapping gives ``needs_fix``.
 8. A replay with the retry key during ``retrying`` writes nothing and adds no
    job. A retry adds no submission and no count.
@@ -56,6 +58,9 @@ from sqlalchemy import text
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_forms_r8 import _app_dsn, _exec, _q, _set_mode
+from tests.unit.test_crm_public_form_deal import ASHA as DEAL_ASHA
+from tests.unit.test_crm_public_form_deal import _form as _deal_form
+from tests.unit.test_crm_public_form_deal import deal_ns  # noqa: F401 — a fixture
 from tests.unit.test_crm_public_form_r8 import (  # noqa: F401 — fixtures
     _form,
     _post_body,
@@ -485,7 +490,7 @@ class TestTheRules:
         assert outcomes == ["linked", "duplicate", "created", "created"]
 
     @pytest.mark.parametrize("change", ["deleted", "flag_off", "mirror", "too_old"])
-    async def test_a_closed_org_a_deleted_form_and_an_old_row_stop_with_no_write(
+    async def test_a_closed_org_a_deleted_form_and_a_row_past_one_hour_stop_with_no_write(
             self, rq, monkeypatch, change) -> None:
         a = rq.org_a
         form = await _form(rq, a)
@@ -500,7 +505,7 @@ class TestTheRules:
         elif change == "mirror":
             _set_mode(rq, a, "mirror")
         else:
-            _exec(rq, "UPDATE crm_form_submissions SET created_at = now() - interval '25 hours' "
+            _exec(rq, "UPDATE crm_form_submissions SET created_at = now() - interval '61 minutes' "
                       "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
         assert await _run(rq, a, 1) == "done"
         (sub,) = _subs(rq, form["id"])
@@ -597,3 +602,114 @@ class TestTheMigration:
             _exec(ns, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome) "
                       "VALUES (CAST(:o AS uuid), CAST(:f AS uuid), 'pending')",
                   o=ns.org_a, f=str(form_id))
+
+
+def _age(p: Any, form_id: str, minutes: float, *, nth: int) -> None:
+    """Move the *nth* submission of *form_id* (0 is the oldest) *minutes* back."""
+    sid = str(_subs(p, form_id)[nth].id)
+    _exec(p, "UPDATE crm_form_submissions SET created_at = now() - make_interval(secs => :s) "
+             "WHERE id = CAST(:i AS uuid)", s=minutes * 60, i=sid)
+
+
+TWIN = {"first_name": "Tara", "email": "tara@retry.test", "message": "Same words"}
+
+
+@_DB_GATE
+class TestTheTwinWindow:
+
+    async def test_a_late_try_on_a_lead_form_sees_the_twin_the_door_saw(self, rq, events) -> None:  # noqa: F811
+        """The twin came 5 minutes after the failed post. The try runs 45
+        minutes after the twin, so a window from now misses it."""
+        a = rq.org_a
+        form = await _form(rq, a)
+        _break(rq, a)
+        await _failed_post(rq, form, dict(TWIN))
+        _mend(rq, a)
+        await _failed_post(rq, form, dict(TWIN))
+        _age(rq, form["id"], 50, nth=0)
+        _age(rq, form["id"], 45, nth=1)
+        acts = _n(rq, "crm_activities", a)
+        events.clear()
+        assert await _run(rq, a, 1) == "done"
+        assert [s.outcome for s in _subs(rq, form["id"])] == ["duplicate", "created"]
+        assert _n(rq, "crm_leads", a) == 1
+        assert _n(rq, "crm_activities", a) == acts, "no note and no task"
+        assert events == [], "a duplicate emits nothing"
+
+    async def test_a_late_try_on_a_deal_form_makes_no_second_deal(
+            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
+        from gateway.routes.crm import form_deal
+
+        a = rq.org_a
+        form = await _deal_form(deal_ns, a)
+        real = form_deal.link_deal_contact
+
+        async def broken(*_: Any, **__: Any) -> Any:
+            raise RuntimeError("no link")
+
+        monkeypatch.setattr(form_deal, "link_deal_contact", broken)
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        assert [s.outcome for s in _subs(rq, form["id"])] == ["retrying"]
+        monkeypatch.setattr(form_deal, "link_deal_contact", real)
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        _age(rq, form["id"], 50, nth=0)
+        _age(rq, form["id"], 45, nth=1)
+        acts = _n(rq, "crm_activities", a)
+        assert _n(rq, "crm_deals", a) == 1
+        assert await _run(rq, a, 1) == "done"
+        assert [s.outcome for s in _subs(rq, form["id"])] == ["duplicate", "created"]
+        assert _n(rq, "crm_deals", a) == 1, "no second deal"
+        assert _n(rq, "crm_activities", a) == acts, "no second task"
+
+    async def test_the_door_window_still_counts_from_now(self, rq) -> None:
+        """The door keeps its own window: a twin 11 minutes old is no twin."""
+        a = rq.org_a
+        form = await _form(rq, a)
+        await _failed_post(rq, form, dict(TWIN))
+        _age(rq, form["id"], 11, nth=0)
+        await _failed_post(rq, form, dict(TWIN))
+        assert [s.outcome for s in _subs(rq, form["id"])] == ["created", "linked"]
+
+    async def test_a_second_job_on_a_settled_row_changes_nothing(self, rq, events) -> None:  # noqa: F811
+        a = rq.org_a
+        form = await _form(rq, a)
+        _break(rq, a)
+        await _failed_post(rq, form)
+        _mend(rq, a)
+        assert await _run(rq, a, 1) == "done"
+        _age(rq, form["id"], 20, nth=0)
+        before = (_n(rq, "crm_leads", a), _n(rq, "crm_activities", a),
+                  _n(rq, "crm_form_mails", a), len(events))
+        (sub,) = _subs(rq, form["id"])
+        await _enqueue(rq, a, str(sub.id), dedupe="form_retry:settled")
+        assert await _run(rq, a, 2) == "done"
+        after = (_n(rq, "crm_leads", a), _n(rq, "crm_activities", a),
+                 _n(rq, "crm_form_mails", a), len(events))
+        assert after == before
+        assert _subs(rq, form["id"])[0].outcome == "created"
+
+
+@_DB_GATE
+class TestTheBinding:
+
+    async def test_the_handler_binds_the_org_of_the_job(self, rq, monkeypatch) -> None:
+        """``core.insert_row`` reads the Mirror guard of the BOUND org. The
+        test binds no tenant, so only the handler can bind it."""
+        from acb_common.db import current_tenant
+        from gateway.routes.crm import public_form
+
+        a = rq.org_a
+        seen: list[Any] = []
+        real = public_form.retry_one
+
+        async def spy(db: Any, org: str, sid: str, *, last: bool) -> Any:
+            seen.append(current_tenant())
+            return await real(db, org, sid, last=last)
+
+        monkeypatch.setattr(public_form, "retry_one", spy)
+        form = await _form(rq, a)
+        _break(rq, a)
+        await _failed_post(rq, form)
+        _mend(rq, a)
+        assert await _run(rq, a, 1) == "done"
+        assert seen == [a]

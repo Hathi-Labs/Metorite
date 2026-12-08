@@ -109,10 +109,15 @@ of the job row, and each statement names it too. In this order:
    UPDATE``. A row that is gone, or not ``retrying``, gives ``gone`` and no
    write. So the lock order is that of the door.
 2. A deleted form, an org off ``CRM_FORMS_ORGS``, a Mirror org and a row older
-   than :data:`RETRY_MAX_AGE` give ``failed`` with no record. A paused or
-   closed form, and a form past ``closes_at``, still get the record.
+   than :data:`RETRY_STUCK` give ``failed`` with no record. That is the one
+   age of the retry: the bell shows such a row as failed, so a try never
+   makes a record after it. A paused or closed form, and a form past
+   ``closes_at``, still get the record.
 3. :func:`_create` with the form of now and the stored answers, in a
-   savepoint. A failure rolls the savepoint back. Before the last try it
+   savepoint. The twin window counts from the ``created_at`` of the row, not
+   from now: another submission of the same answers to the same record,
+   made from :data:`DUPLICATE_MINUTES` before the row up to now, gives
+   ``duplicate`` (:data:`_RECENT_SINCE_SQL`). The row itself never counts. A failure rolls the savepoint back. Before the last try it
    gives ``again``, and the job raises. On the last try the row is
    ``failed``.
 4. A success sets the outcome and the record of the row, and calls
@@ -120,7 +125,8 @@ of the job row, and each statement names it too. In this order:
 
 The job holds no answer, and no log line holds an answer or a key. A
 ``retrying`` row older than :data:`RETRY_STUCK` reads as ``failed``
-(``forms.STUCK_FAILED_SQL``), because a lost lease on the last try leaves one.
+(``forms.STUCK_FAILED_SQL``). A lost lease on the last try leaves one, and so
+does any other failure of the last try outside the write.
 ``routes/crm/form_retry.py`` holds the handler.
 
 **The consent rows** (S4, task 1439). Each stored submission gets one
@@ -235,9 +241,9 @@ RETRY_KIND = "crm.form_retry"
 RETRY_ATTEMPTS = 5
 #: The wait before the first retry.
 RETRY_DELAY = timedelta(seconds=60)
-#: A submission older than this gets no record from a retry.
-RETRY_MAX_AGE = timedelta(hours=24)
-#: A ``retrying`` row older than this reads as ``failed`` (``forms.STUCK_FAILED_SQL``).
+#: A ``retrying`` row older than this reads as ``failed``
+#: (``forms.STUCK_FAILED_SQL``), and a try on it writes ``failed`` and no
+#: record. It is the one age of the retry.
 RETRY_STUCK = timedelta(seconds=RETRY_STUCK_SECONDS)
 #: Each value of ``crm_form_submissions.outcome`` (migration 651). A
 #: ``create`` never answers ``retrying``, so ``form_targets.OUTCOMES`` stays.
@@ -655,6 +661,16 @@ _RECENT_SQL = (
     "AND answers = CAST(:a AS jsonb) "
     f"AND created_at > now() - interval '{DUPLICATE_MINUTES} minutes' LIMIT 1"
 )
+#: The twin check of a retry (UX-1b): the window starts
+#: :data:`DUPLICATE_MINUTES` before the post of the retried row, and the row
+#: itself never counts. So a late try sees the twin that the door saw.
+_RECENT_SINCE_SQL = (
+    "SELECT 1 FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+    "AND record_kind = :k AND record_id = CAST(:r AS uuid) "
+    "AND answers = CAST(:a AS jsonb) AND id <> CAST(:self AS uuid) "
+    f"AND created_at > CAST(:since AS timestamptz) - interval '{DUPLICATE_MINUTES} minutes' "
+    "LIMIT 1"
+)
 _ACTIVE_SQL = (
     "SELECT lower(email) AS email FROM app_user "
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
@@ -692,8 +708,8 @@ _RETRY_FORM_SQL = (
     "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
 )
 _RETRY_ROW_SQL = (
-    "SELECT id, outcome, answers, tag, "
-    f"(created_at < now() - interval '{int(RETRY_MAX_AGE.total_seconds())} seconds') AS stale "
+    "SELECT id, outcome, answers, tag, created_at, "
+    f"(created_at < now() - interval '{RETRY_STUCK_SECONDS} seconds') AS stale "
     "FROM crm_form_submissions WHERE id = CAST(:id AS uuid) "
     "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
 )
@@ -1114,7 +1130,8 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool) -> Ret
     inner = None
     try:
         inner = await db.begin_nested()
-        made = await _create(db, org, form, target, fields, answers, row.tag)
+        made = await _create(db, org, form, target, fields, answers, row.tag,
+                             twin_of=(submission_id, row.created_at))
         if made.outcome == "failed":
             await inner.rollback()
         else:
@@ -1154,9 +1171,14 @@ def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
 
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
                   fields: list[dict[str, Any]], answers: dict[str, Any],
-                  tag: str | None) -> form_targets.Made:
+                  tag: str | None, *,
+                  twin_of: tuple[str, datetime] | None = None) -> form_targets.Made:
     """The ``create`` of the target, in its own savepoint. Any error is the
-    outcome ``failed``, and the submission row still goes in."""
+    outcome ``failed``, and the submission row still goes in.
+
+    *twin_of* is ``(id, created_at)`` of the row that a retry writes. With it,
+    the twin window counts from that ``created_at`` (:data:`_RECENT_SINCE_SQL`).
+    The door passes none, so its window counts from now."""
     if target is None or target.create is None:
         _log.warning("crm.public_form.no_create", form_id=str(form.id), target=str(form.target))
         return form_targets.Made("failed")
@@ -1182,9 +1204,11 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             values[str(maps["field_key"])] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
-            return (await db.execute(text(_RECENT_SQL), {
-                "f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers),
-            })).first() is not None
+            params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}
+            if twin_of is None:
+                return (await db.execute(text(_RECENT_SQL), params)).first() is not None
+            params.update({"self": twin_of[0], "since": twin_of[1]})
+            return (await db.execute(text(_RECENT_SINCE_SQL), params)).first() is not None
 
         ctx = form_targets.SubmitContext(
             db=db, org=org, form_id=str(form.id), form_name=str(form.name), values=values,

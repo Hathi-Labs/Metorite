@@ -55,7 +55,7 @@ KIND = public_form.RETRY_KIND
 POLICY = (
     "UX-1b: finds or makes the CRM lead or deal of ONE stored form submission, "
     "through the form target's create, as the door does. Only an org on "
-    "CRM_FORMS_ORGS in Native mode, for a submission under 24 hours old. Acts "
+    "CRM_FORMS_ORGS in Native mode, for a submission under 1 hour old. Acts "
     "only on a retrying row, under the form lock. Never more than one record"
 )
 

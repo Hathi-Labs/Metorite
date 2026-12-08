@@ -1655,7 +1655,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | `failed` | The write failed, and no job will try again |
 | `created`, `linked`, `duplicate`, `needs_fix` | As at the door. A retry can end in each of them |
 
-A `retrying` row older than 1 hour (`public_form.RETRY_STUCK`) reads as `failed`. The bell and the submissions list apply this rule, through `forms.STUCK_FAILED_SQL`. The age counts from `created_at`, the time of the post. A lost lease on the last try leaves such a row.
+A `retrying` row older than 1 hour (`public_form.RETRY_STUCK`) reads as `failed`. The bell and the submissions list apply this rule, through `forms.STUCK_FAILED_SQL`. The age counts from `created_at`, the time of the post. A lost lease on the last try leaves such a row. Any other failure of the last try outside the write leaves one too, for example a failed commit or a database error in the handler. That try raises, the job ends `failed`, and the row stays `retrying` until it reads as `failed`.
 
 **The queue.** At the door, `_store` inserts the row as `failed`. When `worker.worker_enabled()` is true and the target has a `create`, `public_form._queue_retry` opens one more savepoint. In it, the door calls `queue.enqueue(db, "crm.form_retry", {"submission_id": id}, run_at=now + 60 s, dedupe_key="form_retry:<id>", max_attempts=5)`. Then it sets the outcome to `retrying`.
 
@@ -1679,6 +1679,8 @@ Built as: the code splits the steps between two modules. So `forms.py` and `publ
 
 **Tenancy (R5).** The worker binds the org of the job row, the handler binds it again, and RLS binds each statement. Each statement of the handler also names the org. An id of another org reads no row, and the job completes with no write.
 
+**The twin window of a retry.** The door counts the 10 minutes of a twin from now. A try can run many minutes after the post, so a window from now can miss the twin that the door saw. So a try counts the window from the `created_at` of its row. Another submission with the same answers to the same record, made from 10 minutes before the row up to now, gives `duplicate` (`public_form._RECENT_SINCE_SQL`). The row itself never counts. The door window does not change.
+
 **The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`. A lead that another post made in the meantime is a match, and never a second record.
 
 **The form of now.** The retry uses the fields, the mappings and the owner rule of the form now. It does not check the stored answers again.
@@ -1690,7 +1692,7 @@ Built as: the code splits the steps between two modules. So `forms.py` and `publ
 - A paused or closed form, or a form past `closes_at`, still gets the record. The door took the post while the form was live.
 - A deleted form gives `failed` with no write.
 - An org off `CRM_FORMS_ORGS`, or an org in Mirror mode, gives `failed` with no write.
-- A submission older than 24 hours gives `failed` with no write. This rule stops a late lead after the queue was off.
+- A submission older than 1 hour (`RETRY_STUCK`) gives `failed` with no write. This is the one age of the retry. The bell shows such a row as failed, and an admin can then type the person in by hand. So no try may make the record after that point. The rule also stops a late lead after the queue was off.
 
 **Mail, event and consent.** Each happens at most once.
 - The thank-you mail goes through `form_mail.enqueue` in the success transaction. The unique index `crm_form_mails_submission_key` keeps one mail row for each submission. The rules of S13b apply, including `CRM_FORMS_MAIL_ORGS`.
@@ -1715,7 +1717,8 @@ Built as: the code splits the steps between two modules. So `forms.py` and `publ
 - Only a CRM admin may call it. Anyone else gets 403 `not_crm_admin`. A Mirror org gets the refusal of `_refuse_mirror`. A deleted form gets 404.
 - The row must be `failed` or a stuck `retrying` row. Else the answer is 409 `not_failed`. With `JOB_QUEUE` off, the answer is 409 `retry_unavailable`.
 - The route locks the form, then the submission. It queues the same job with the same dedupe key and the same 5 tries, due now. A live job answers `created=False`, so no second job starts. It sets `retrying` and answers 202.
-- An admin retry has no 24-hour limit. It queues no thank-you mail for a submission older than 24 hours.
+- UX-1b2 must add its own retry timestamp to the row, for example `retried_at`, in a migration. UX-1b counts both rules from `created_at`: the stuck rule of the bell and the 1-hour age of a try. An admin retry of an old row must run, so the age of a try must count from the retry timestamp. The row must not read as `failed` while its job waits, so the stuck rule must count from the retry timestamp too.
+- An admin retry queues no thank-you mail for a submission older than 24 hours.
 - The route ledger in `test_crm_ui_actions.py` gets one planned row.
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
