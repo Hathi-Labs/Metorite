@@ -177,7 +177,7 @@ export function StandInsPanel({ page, error, via, docked, onReload, onClose }: S
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.defaultPrevented && !asking) onClose();
       }}
-      className={`flex min-h-0 flex-col border-l border-border bg-card outline-none ${
+      className={`flex min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         docked
           ? "h-full w-full max-w-sm min-w-0 shrink-0 overflow-hidden"
           : `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)] sm:left-auto sm:w-96 sm:pb-0 sm:shadow-lg`
