@@ -2039,7 +2039,7 @@ CONN-3a adds these to `__main__.py` with the modules that they call. CONN-2 chan
 | The LaunchAgent plist holds no secret and starts `serve --macos` | `test_connector_macos.py` (CONN-3a) |
 | The `--macos` path imports no `tally_bridge.windows` module and no `win32` module, with `sys.platform` set to `darwin` | `test_connector_macos.py` (CONN-3a) |
 | The menu-bar LaunchAgent starts the menu-bar entry at login, and `uninstall-macos` removes it | `test_connector_macos.py` (CONN-3c) |
-| The app name and the package name in `installer/macos/` equal `connector_name()` | `test_connector_macos_package.py` (CONN-2 adds the compare) |
+| The app name and the package name in `installer/macos/` equal `PRODUCT_NAMES` of `brand.py` plus " Connector", the same rule as `connector_name()` | `test_connector_macos_package.py` (CONN-3b) |
 | `postinstall` runs `apply-macos` as the console user, not as root. `LSUIElement` is true | `test_connector_macos_package.py` (CONN-3b) |
 | The installer workflow has a `windows-latest` job and a `macos-14` job, a `.sha256` step in each, and `SHA256SUMS.txt`. The file names are `<Brand>ConnectorSetup-<version>.exe` and `<Brand>Connector-<version>-arm64.pkg`. `test_box_runner_routing.py` only refuses a `self-hosted` or `metorite-box` runner, so it does not prove this | `test_tally_bridge_installer.py` (CONN-4) |
 | Each file name, command and menu path in the two TESTING files exists in the code or the workflow | `test_connector_testing_docs.py` (CONN-5) |
@@ -2065,7 +2065,7 @@ Only a person can do these. The comment of 2026-12-08 on task 5626 lists them. U
 |---|---|---|---|---|---|---|
 | CONN-1 | 5627 | LOW | AGENT-SAFE | CONN-R1 | This section passes the spec audit | None |
 | CONN-2 | 5628 | HIGH | AGENT-SAFE | CONN-R1 | Each Tally test passes with `kind = tally` (`test_tally_bridge_*.py`). An unknown kind, and Tally on macOS, are refused with one plain sentence. The CONN-2 fences of §3.8.16.5 pass | CONN-1. BC-OP-2 (PR 4036) for `settings.kind` |
-| CONN-3a | 5629 | HIGH | AGENT-SAFE | CONN-R1 | The cases of `test_connector_macos.py` pass on Linux with a fake Keychain and a fake `launchctl`. Each `windows` store test still passes after the move | CONN-1 |
+| CONN-3a | 5629 | HIGH | AGENT-SAFE | CONN-R1 | The cases of `test_connector_macos.py` pass on Linux with a fake Keychain and a fake `launchctl`. Each `windows` store test still passes after the move | CONN-1. BC-OP-2 (PR 4036), which adds `linkcli.bc_store` and `bc.bin` |
 | CONN-3b | 5630 | STANDARD | AGENT-SAFE | CONN-R1 | The scripts pass `bash -n`. `test_connector_macos_package.py` passes | CONN-3a (the dependencies and the lock) |
 | CONN-3c | 5637 | STANDARD | AGENT-SAFE | CONN-R1 | `run_tray_macos` shows each state with a fake icon, and a click runs `setup-link --macos` with no elevation | CONN-3a, and CONN-2 (both edit `tray/app.py`) |
 | CONN-4 | 5631 | STANDARD | AGENT-SAFE | CONN-R1 | `test_tally_bridge_installer.py` passes. One dispatch on the branch makes the `.exe`, the `.pkg`, a `.sha256` for each and `SHA256SUMS.txt`, and `sha256sum -c` passes. The run link is on task 5626 | CONN-3b, CONN-3c |
