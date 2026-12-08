@@ -1111,8 +1111,14 @@ export declare function linkId(value: unknown): string | null;
 
 export declare function linkIds(value: unknown): string[];
 
+export declare function moneyMinor(value: unknown, currency?: string): number;
+
 export declare function moneyValue(value: unknown): number;
 
 export declare function sameLink(a: unknown, b: unknown): boolean;
+
+export declare function sumMoney(values: Iterable<unknown>, currency?: string): MoneyValue;
+
+export declare function useMe(): ScreenMe;
 
 export declare function useToast(): KitToastApi;
