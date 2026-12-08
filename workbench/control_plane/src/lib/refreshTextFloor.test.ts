@@ -178,7 +178,7 @@ describe("the note of the active rail row takes the accent ink (task 5639)", () 
     expect(css.slice(at, css.indexOf("}", at))).toContain("color: var(--primary-foreground);");
   });
 
-  it("is more specific than the dim rule, or ties it and comes later", () => {
+  it("is more specific than the dim rule", () => {
     const dim = css.split("\n").find((l) => l.startsWith("html[data-refresh] :is(main, aside") && l.includes("muted-foreground\\/60"))!;
     const [a, b] = weight(NOTE.slice(0, -2));
     const [c, d] = weight(dim.slice(0, -2));
