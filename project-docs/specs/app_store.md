@@ -96,7 +96,7 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 2. **No person types what an app asks for.** `acb_common/studio_consent.consent` computes it from the manifest.
 3. **`listing.json` becomes a named file of the draft store, as `AGENTS.md` is (ONE-3).** It runs nothing. So a push and an export keep it, and no step removes it.
 4. Today the draft store refuses it. PUB-2a adds it to the path rules, the client twin and their shared cases.
-5. **`listing.json` is not code.** Each rule that reads the file set treats it as it treats `AGENTS.md`. These are the approve rule, the code version rule, the screen file rule and the code right.
+5. **`listing.json` is not code.** Four rules must ignore it: the approve rule, the code version rule, the screen file rule and the code right.
 6. So a declarative app with `listing.json` needs no code right and waits for no code approval.
 
 ## 5. The release
@@ -131,6 +131,8 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | `github_attestation` | The attestation covers the zip `sha256`. Its signer is the release workflow of this source | A public repository. A private one needs GitHub Enterprise Cloud |
 | `publisher_key` | `release.json.sig` is a valid Ed25519 signature over the exact bytes of `release.json` | Any repository. The source row holds the public key |
 | `none` | `sha256` only | From GitHub. An Aroh or Community version with `none` cannot be promoted |
+
+An attestation covers the zip only, not `release.json`. So the ingest trusts no field of `release.json` alone: it checks each one against the zip, the tag and the commit.
 
 The slice that first checks an attestation adds a Sigstore verifier. No dependency holds one today.
 
@@ -254,6 +256,7 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 
 1. The Studio IDE splits the draft into its folder (`split_folder`). The draft holds `listing.json`.
 2. A draft with no `listing.json` asks the member for its fields first.
+   PUB-Q4 also settles which repository an export writes and who may export. A member of a customer organization never writes the Aroh apps repository.
 3. The export opens a pull request. **The Metorite GitHub App cannot do this today.** It has no Contents permission and reads pull requests only (G-9, `github_integration.md` §13.2).
    It keeps no user token. PUB-Q4 holds the way, and PUB-4 waits for it.
 4. It writes a new branch only. It never writes the default branch, and it makes no tag.
@@ -285,7 +288,8 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 | A release that `aroh-apps` builds from a sample app passes the same checks | The CI of `aroh-apps`, with a copy of that fixture | PUB-1 |
 | A publisher account moves no catalog state and reads no organization | `tests/unit/test_app_publisher_accounts_r8.py` | PUB-5a |
 | A Community version with no recorded human review cannot be promoted | `tests/unit/test_app_catalog_states_r8.py` | PUB-5b |
-| A bad hash, signature, tag move, path escape, link or zip bomb writes no version | `tests/unit/test_app_catalog_ingest.py` | PUB-2a |
+| A bad hash, signature, tag move, path escape, link or zip bomb writes no version. So do changed zip bytes and a commit outside the default branch | `tests/unit/test_app_catalog_ingest.py` | PUB-2a |
+| A declarative app with `listing.json` needs no code right and waits for no code approval | `tests/unit/test_studio_listing_file.py` | PUB-2a |
 | The ingest uses the one join and the one validator | `tests/unit/test_studio_folder.py`, widened | PUB-2a |
 | Only an admin operator moves a state, and each move writes one audit row | `tests/unit/test_app_catalog_states_r8.py` | PUB-2b |
 | An organization outside the audience reads no staged version. No tenant route writes | `tests/unit/test_app_catalog_read_r8.py`, `tests/unit/test_flag_registry.py` | PUB-2c |
@@ -329,9 +333,9 @@ PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the pa
 |---|---|---|---|
 | PUB-Q1 | What proves a release of the private `aroh-apps` repository? | A publisher key. The repository stays private, with no new plan | The first promote |
 | PUB-Q2 | Who approves a From GitHub version before members run it? | A second holder of `studio:publish` (D180). In a one-admin organization, the admin who loads it. That is a new exception to PKG-Q10, so only the owner grants it | PUB-5c |
-| PUB-Q4 | How does Export to GitHub get the right to write? | A second GitHub App for publishing, with Contents and Pull requests write, on the apps repository only. The customer App stays read-only | PUB-4 |
-| PUB-Q5 | May an organization admin install a promoted app that holds code, with no second holder of `studio:publish`? | Yes, for the exact promoted bytes only, as MKT-Q5 does for reviewed bundles | PUB-3 |
 | PUB-Q3 | Does a security pull stop installed apps? | No remote stop in the first release. Tell each admin the reason, with a switch-off button | PUB-5b |
+| PUB-Q4 | How does Export to GitHub get the right to write? | A second GitHub App for publishing, with Contents and Pull requests write, on the apps repository only. The customer App gets no new write | PUB-4 |
+| PUB-Q5 | May an organization admin install a promoted app that holds code, with no second holder of `studio:publish`? | Yes, for the exact promoted bytes only, as MKT-Q5 does for reviewed bundles | PUB-3 |
 
 ## 13. What this spec changes in other specs
 
