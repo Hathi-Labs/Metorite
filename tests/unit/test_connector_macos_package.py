@@ -119,10 +119,44 @@ def test_the_spec_bundles_the_page_the_brand_and_the_uninstall(tmp_path, monkeyp
     }
 
 
-def test_the_menu_bar_entry_imports_on_any_system():
+def _menu_bar_entry():
     spec = importlib.util.spec_from_file_location("menubar_entry", MACOS / "menubar_entry.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)  # not run as __main__, so nothing starts
+    return module
+
+
+def test_the_menu_bar_entry_imports_on_any_system():
+    _menu_bar_entry()
+
+
+@pytest.mark.parametrize("args", [[], ["-psn_0_12345"]], ids=["double-click", "old-finder"])
+def test_a_double_click_starts_the_macos_icon(args):
+    assert _menu_bar_entry().command(args) == ["tray", "--macos"]
+
+
+def test_a_double_click_runs_the_macos_tray_and_not_the_windows_one(monkeypatch):
+    from tally_bridge.__main__ import main
+    from tally_bridge.macos import stores
+    from tally_bridge.tray import app
+
+    seen = []
+    monkeypatch.setattr(stores, "status_path", lambda: Path("status.json"))
+    monkeypatch.setattr(app, "run_tray_macos", lambda path, launch: seen.append(path) or 0)
+    monkeypatch.setattr(app, "run_tray", lambda *a: pytest.fail("the Windows tray"))
+    assert main(_menu_bar_entry().command([])) == 0
+    assert seen == [Path("status.json")]
+
+
+def test_open_setup_from_a_double_clicked_icon_runs_setup_link_and_no_second_icon():
+    from tally_bridge.tray.app import macos_launch
+
+    ran = []
+    exe = "/Applications/Aroh Connector.app/Contents/MacOS/tally_bridge_tray"
+    macos_launch(exe, frozen=True, runner=lambda argv, _s: ran.append(argv) or 0)(Path("u.txt"))
+    words = ran[0][1:]  # what the program gets as its arguments
+    assert words[0] == "setup-link"
+    assert _menu_bar_entry().command(words) == words
 
 
 def test_with_no_brand_file_the_app_is_metorite(tmp_path, monkeypatch):
@@ -259,6 +293,7 @@ def _mac(tmp_path: Path, **env: str) -> tuple[Path, dict[str, str]]:
         "CONSOLE_USER": "asha",
         "USER_UID": "501",
         "MY_UID": "501",
+        "HOME": str(tmp_path / "home"),
         **env,
     }
 
@@ -340,7 +375,10 @@ def test_uninstall_calls_uninstall_macos_then_removes_the_app(tmp_path):
     assert done.returncode == 0, done.stderr
     assert log[0] == "program uninstall-macos as self"
     assert log[1] == f"pkill -f {app}/Contents/MacOS/tally_bridge_tray"
-    assert log[2] == f"sudo rm -rf {app}"
+    assert log[2] == f"pkill -f {app}/Contents/MacOS/tally_bridge tray"
+    assert log[3] == f"sudo rm -rf {app}"
+    # The program unloaded its own agents, so the script runs no bootout.
+    assert not any("bootout" in line for line in log)
     assert "pkgutil --forget com.aroh.connector.pkg" in log
     assert not app.exists()
 
@@ -366,6 +404,33 @@ def test_a_failed_uninstall_macos_keeps_the_app_unless_forced(tmp_path):
     assert done.returncode == 1 and app.exists()
     done, app, _ = _uninstall(tmp_path / "two", "-f", PROGRAM_EXIT="1")
     assert done.returncode == 0 and not app.exists()
+
+
+@posix
+@pytest.mark.parametrize(
+    "env", [{}, {"MY_UID": "0", "SUDO_USER": "asha"}], ids=["as-the-person", "under-sudo"]
+)
+def test_a_forced_uninstall_stops_the_icon_and_removes_the_agents(tmp_path, env):
+    agents = tmp_path / "home" / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    ours = ["com.aroh.connector.menubar.plist", "com.aroh.connector.plist"]
+    for name in [*ours, "com.other.app.plist"]:
+        (agents / name).write_text("x", encoding="utf-8")
+    done, app, log = _uninstall(tmp_path, "-f", PROGRAM_EXIT="1", **env)
+    assert done.returncode == 0, done.stderr
+    assert [p.name for p in agents.iterdir()] == ["com.other.app.plist"]
+    assert "launchctl bootout gui/501/com.aroh.connector.menubar" in log
+    assert "launchctl bootout gui/501/com.aroh.connector" in log
+    assert f"pkill -f {app}/Contents/MacOS/tally_bridge tray" in log
+    # Under sudo, each step on the files of the person runs as the person.
+    assert any(line.startswith("sudo -u asha -H bash -c") for line in log) == bool(env)
+
+
+@posix
+def test_a_failed_uninstall_with_no_force_leaves_the_agents(tmp_path):
+    done, _app, log = _uninstall(tmp_path, PROGRAM_EXIT="1")
+    assert done.returncode == 1
+    assert not any("bootout" in line or "pkill" in line for line in log)
 
 
 @posix

@@ -24,7 +24,7 @@ import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.parse import urlsplit
 
 from tally_bridge.brand import product_name
@@ -245,10 +245,34 @@ def background_click(
     return handler
 
 
+#: The lock file of the menu-bar icon, beside the status file.
+MENUBAR_LOCK = "menubar.lock"
+
+
+def hold_single_copy(lock_file: Path) -> IO[str] | None:
+    """CONN-3d: the lock of the one menu-bar icon. A double click can start a
+    second copy beside the one of ``launchd``. Returns the open file, which
+    holds the lock until the program ends, or None when another copy holds it."""
+    import fcntl
+
+    handle = lock_file.open("a", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
 def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cover - macOS only
     """CONN-3c: the menu-bar icon. It uses the macOS back end of ``pystray``,
-    with no Windows mutex (``launchd`` starts one copy). It runs until Quit."""
+    with a file lock in place of the Windows mutex. It runs until Quit. A
+    second copy ends at once with code 0, so ``launchd`` does not restart it."""
     import threading
+
+    lock = hold_single_copy(status_path.with_name(MENUBAR_LOCK))
+    if lock is None:
+        return 0
 
     import pystray
 
@@ -272,7 +296,8 @@ def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cove
             refresh_icon(tray, icon, _image)
 
     threading.Thread(target=poll, daemon=True).start()
-    icon.run()
+    with lock:
+        icon.run()
     return 0
 
 

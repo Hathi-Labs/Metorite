@@ -17,8 +17,8 @@ usage() {
 # One function, so that bash reads the whole script before it removes the app
 # that holds it.
 main() {
-  local app="" force=0 opt here user uid bin name brand
-  local -a admin=()
+  local app="" force=0 opt here user uid bin name brand failed_program=0
+  local -a admin=() person=()
   while getopts "a:f" opt; do
     case "$opt" in
       a) app="$OPTARG" ;;
@@ -59,17 +59,36 @@ main() {
       echo "Run this script as the person who uses the connector, not as root." >&2
       exit 1
     fi
-    launchctl asuser "$uid" sudo -u "$user" -H "$bin" uninstall-macos || failed "$force"
+    person=(launchctl asuser "$uid" sudo -u "$user" -H)
   else
+    uid="$(id -u)"
     admin=(sudo)
-    "$bin" uninstall-macos || failed "$force"
+  fi
+  ${person[@]+"${person[@]}"} "$bin" uninstall-macos || failed_program=1
+  if [ "$failed_program" = 1 ]; then
+    failed "$force"
+    # The program did not unload its two agents, so this script does it.
+    remove_agent "com.$brand.connector.menubar" "$uid" ${person[@]+"${person[@]}"}
+    remove_agent "com.$brand.connector" "$uid" ${person[@]+"${person[@]}"}
   fi
 
-  # The menu-bar program of this app only, by its full path.
+  # The menu-bar program of this app only, by its full path: the one that a
+  # double click started, and the one that `launchd` started.
   pkill -f "$app/Contents/MacOS/tally_bridge_tray" || true
+  pkill -f "$app/Contents/MacOS/tally_bridge tray" || true
   ${admin[@]+"${admin[@]}"} rm -rf "$app"
   ${admin[@]+"${admin[@]}"} pkgutil --forget "com.$brand.connector.pkg" || true
   echo "Removed $name."
+}
+
+# remove_agent <label> <uid> [command that runs as the person...]
+remove_agent() {
+  local label="$1" uid="$2"
+  shift 2
+  "$@" launchctl bootout "gui/$uid/$label" || true
+  # $HOME is the home of the person, so the inner shell reads it.
+  # shellcheck disable=SC2016
+  "$@" bash -c 'rm -f "$HOME/Library/LaunchAgents/$1.plist"' _ "$label" || true
 }
 
 failed() {
