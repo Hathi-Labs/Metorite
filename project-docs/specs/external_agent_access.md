@@ -935,15 +935,17 @@ EA-6a builds two write tools, and EA-6d builds two more (EA3-31). EA-6b builds `
 - An idempotency key for a call.
 - **Fence of the later slices.** `tests/unit/test_mcp_batch_path_r8.py` and `tests/unit/test_mcp_write_limit_r8.py` (new) hold the batch path, the approved bulk job and the queued answer.
 
-**MCP-G28b, the batch path: six decisions. PROPOSED 2026-12-09 (task 2541). The owner has not approved them yet.** An Opus spec audit of 2026-12-09 found six points that this spec does not decide, so no builder may start. Each point below gives a recommended pick and the reason for it. The owner approves each pick or changes it. Until then, nothing of G28b is built.
+**MCP-G28b, the batch path: six decisions. PROPOSED 2026-12-09 (task 2541). The owner has not approved them yet.** An Opus spec audit of 2026-12-09 found six points that this spec does not decide, so no builder may start.
+
+Each point below gives a recommended pick and the reason for it. The owner approves each pick or changes it. Until then, nothing of G28b is built.
 
 1. **The route. PROPOSED: a new gateway route `POST /projects/tasks/batch`, and one shared module `gateway/routes/projects/batch.py`.**
    - The body is a list of items, and each item is `{task_id, if_match, fields}`. It gets a new pair in `MCP_WRITE_ROUTES`. `update_tasks` sends the whole call as one signed write to this route.
    - Why not extend `POST /projects/tasks/bulk`: `bulk_edit` (`bulk.py`) applies ONE patch to many tasks. A batch item has its own fields and its own `If-Match`, so the bodies differ.
    - "No second path" holds in the module, not in the URL. `batch.py` is the one place that locks, checks and writes a set of tasks. `bulk_edit`, MCP-G26, MCP-G27, MCP-G29 and MCP-G3 move onto it in their own slices.
 2. **Atomicity. PROPOSED: check first, then write the set that passes, in one transaction.**
-   - The route reads every row of the call in one locked read, then checks each item in memory: visibility, the `If-Match`, the archived project and the field rules. An item that fails gets its own `ok: false` and its fixed text, and the rest go on. This keeps the §9.2 rule "a failed item never stops the others".
-   - The items that pass are written by set-based statements in the same transaction. A database error in that write rolls back the whole call, and every item comes back with `ok: false` and the fixed text of a busy answer, so no half-written call exists.
+   - The route reads every row of the call in one locked read. Then it checks each item in memory: visibility, the `If-Match`, the archived project and the field rules. An item that fails gets its own `ok: false` and its fixed text, and the rest go on. This keeps the §9.2 rule "a failed item never stops the others".
+   - The items that pass are written by set-based statements in the same transaction. A database error in that write rolls back the whole call. Then every item comes back with `ok: false` and the fixed text of a busy answer. So no half-written call exists.
    - Why: the checks need no query each, so no savepoint is needed for each item, and no query runs inside a loop.
 3. **The row count. PROPOSED: the batch pair costs N rows and ceil(N/50) calls, with no flag.**
    - N is the count of distinct, non-blank `task_id` values in the signed body. `agent_oauth.rows_of_write(pair, body)` stays the one reader, with a new case for the batch pair, as MCP-G28e did for the move.
@@ -962,7 +964,7 @@ EA-6a builds two write tools, and EA-6d builds two more (EA3-31). EA-6b builds `
    - An item with any other field is refused, before any write, with a text that names `update_task`. These fields are out: `status_id`, `assignees`, `tags`, a move, the parent, the project, `check_text` and the epic contract. The status and the assignees come in MCP-G27, and a move stays on `POST /projects/tasks/move` (MCP-G28e).
    - Why: a status move is a transition with cascades and notifications (`apply_status_transition`), and a set-based form of it is a slice of its own.
 
-**The rung (D211).** A comment of 2026-11-11 parked task 2541 as Later, rung 5. G28a and G28e merged after that comment. This proposal asks the owner to lift the park for G28b only. The lock order and the 409 are already built (task 2427, PR 2048, `transient_as_409`), so G28b adds the id order of its own locked read, and nothing more.
+**The rung (D211).** A comment of 2026-11-11 parked task 2541 as Later, rung 5. G28a and G28e merged after that comment. This proposal asks the owner to lift the park for G28b only. The lock order and the 409 are already built (task 2427, PR 2048, `transient_as_409`). So G28b adds only the id order of its own locked read.
 
 **The first slice, after approval (HIGH tier: it adds a write pair and changes branch 0).** Files: `gateway/routes/projects/batch.py` (new) and its route, the `MCP_WRITE_ROUTES` pair, `agent_oauth.rows_of_write`, `agent_edge/tools.py::_update_tasks`, and this section. No migration. The fence is `tests/unit/test_mcp_batch_path_r8.py` (new). It holds:
 - One tenant bind and one transaction for each call.
