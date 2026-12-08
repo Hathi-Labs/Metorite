@@ -16,7 +16,11 @@ forces that answer, to stand for the state after the cutover.
   reach the local task of org A.
 * Row 4: the same org supersedes, stops and steers as before.
 * Row 5: the holder ``cc:runowner`` lives as long as ``cc:active``, and it
-  goes when the run ends.
+  goes when the run ends. Slice 2b-2a: its EXPIRE goes out at most once a
+  minute.
+* Slice 2b-2a (task 5003): the org is a required keyword of each threaded
+  function, each production call names it, and ``cancel_run`` has no
+  unchecked default.
 
 The real Redis half of row 3 (two processes, one pub/sub channel) is in
 ``test_tenant_keys_real_redis.py``. Row 2 is design G only, and its fence is
@@ -157,42 +161,244 @@ def test_row1_a_start_with_no_org_refuses_first_and_writes_nothing(relay, monkey
             {"thread_id": _TID, "source": None, "refused": True}) in log.lines
 
 
+#: Task 4348 slice 2b-2a (task 5003): each function of the two relay
+#: modules that reads or writes a run key that slice 2b-2b moves under
+#: ``cc:<org>:`` (the 2b-2 audit §1a), and each function that reaches one.
+_THREADED_RELAY = (
+    "push_event", "push_sse_event", "_keep_run_alive", "replay_events",
+    "subscribe_events", "mark_active", "get_run_actor", "get_run_source",
+    "get_run_floor", "mark_inactive", "keep_parked_stream", "parked_end_of",
+    "stream_head_ms", "is_active", "touch_active", "latest_step",
+    "stream_head", "stream_exists", "cancel_run",
+)
+_THREADED_LIVENESS = (
+    "claim_run", "run_liveness", "claim_recovery", "release_recovery",
+    "_keep_claim", "_start_keeper", "recovery_in_progress", "wait_out_recovery",
+    "claim_dead_run", "_dead_run_snapshot", "interrupt_run",
+)
+
+
 def test_row1_the_org_is_a_required_keyword_of_each_threaded_function():
     """A caller that forgets the org fails at once (no silent default).
 
-    ``cancel_run`` keeps its default ``_ORG_UNCHECKED`` in this slice. Slice
-    2b-2 (task 4923) deletes it (owner answer 70025e60). No production
-    caller passes it, and ``test_no_production_caller_leaves_cancel_run_unchecked``
-    holds that."""
-    for fn in (
+    Slice 2b-1 made the org a required keyword of the starters and of the
+    control bus. Slice 2b-2a (task 5003, acceptance row 1) adds each
+    function of ``_THREADED_RELAY`` and ``_THREADED_LIVENESS``, and
+    ``cancel_run`` loses its unchecked default (row 2, owner answer
+    70025e60). Red when a keyword goes, or when a default comes back."""
+    fns = [
         stream_relay.start_detached, stream_relay.run_detached,
         stream_relay.dispatch_control, stream_relay.publish_control,
         stream_relay.register_control_command, stream_relay._apply_control_local,
-    ):
+    ]
+    fns += [getattr(stream_relay, n) for n in _THREADED_RELAY]
+    fns += [getattr(run_liveness, n) for n in _THREADED_LIVENESS]
+    for fn in fns:
         param = inspect.signature(fn).parameters["organization_id"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, fn.__name__
         assert param.default is inspect.Parameter.empty, (
             f"{fn.__name__} has a default org, which hides a missing caller")
 
 
-def test_no_production_caller_leaves_cancel_run_unchecked():
-    """Each call of ``cancel_run`` under ``apps/`` and ``packages/`` names
-    ``organization_id``, so none runs with the unchecked default."""
-    bad: list[str] = []
+_RELAY_MODULES = {"orchestrator.stream_relay": "stream_relay.py",
+                  "orchestrator.run_liveness": "run_liveness.py"}
+
+
+def _relay_bindings(tree: ast.AST, names: set[str], own: bool) -> tuple[set[str], dict[str, str]]:
+    """Review P2-3 of slice 2b-2a: the local names of *tree* that reach a
+    relay module or one of its functions in *names*.
+
+    A module base: ``stream_relay`` and ``run_liveness`` themselves,
+    ``import orchestrator.stream_relay as X``, ``from orchestrator import
+    stream_relay as X``, the dotted ``orchestrator.stream_relay``, and a
+    plain ``X = stream_relay``. A function: ``from orchestrator.stream_relay
+    import f as Y``, a plain ``Y = stream_relay.f``, and the bare name inside
+    the module itself (*own*)."""
+    bases = {"stream_relay", "run_liveness", *_RELAY_MODULES}
+    funcs = {n: n for n in names} if own else {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _RELAY_MODULES and alias.asname:
+                    bases.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                if full in _RELAY_MODULES:
+                    bases.add(alias.asname or alias.name)
+                elif node.module in _RELAY_MODULES and alias.name in names:
+                    funcs[alias.asname or alias.name] = alias.name
+    for _ in range(2):  # an alias of an alias
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                continue
+            target, value = node.targets[0].id, node.value
+            if ast.unparse(value) in bases:
+                bases.add(target)
+            elif (isinstance(value, ast.Attribute) and ast.unparse(value.value) in bases
+                  and value.attr in names):
+                funcs[target] = value.attr
+            elif isinstance(value, ast.Name) and value.id in funcs:
+                funcs[target] = funcs[value.id]
+    return bases, funcs
+
+
+def _production_calls(names: set[str]) -> list[tuple[str, int, str, ast.Call]]:
+    """Each call under ``apps/`` and ``packages/`` of a function in *names*
+    of ``orchestrator.stream_relay`` or ``orchestrator.run_liveness``.
+    :func:`_relay_bindings` resolves the aliases, so ``import
+    orchestrator.stream_relay as _sr`` does not go around the fence."""
+    out: list[tuple[str, int, str, ast.Call]] = []
     for root in ("apps", "packages"):
         for path in (_REPO / root).rglob("*.py"):
-            text = path.read_text(encoding="utf-8")
-            if "cancel_run(" not in text:
+            rel = path.relative_to(_REPO).as_posix()
+            text = path.read_text(encoding="utf-8-sig")
+            own = any(rel.endswith(f"orchestrator/orchestrator/{f}")
+                      for f in _RELAY_MODULES.values())
+            if not own and "stream_relay" not in text and "run_liveness" not in text:
                 continue
-            for node in ast.walk(ast.parse(text)):
+            tree = ast.parse(text)
+            bases, funcs = _relay_bindings(tree, names, own)
+            for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
-                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-                if name == "cancel_run" and not any(
-                    k.arg == "organization_id" for k in node.keywords
-                ):
-                    bad.append(f"{path.relative_to(_REPO)}:{node.lineno}")
-    assert not bad, f"cancel_run with no org: {bad}"
+                f = node.func
+                name = None
+                if isinstance(f, ast.Name) and f.id in funcs:
+                    name = funcs[f.id]
+                elif (isinstance(f, ast.Attribute) and f.attr in names
+                      and ast.unparse(f.value) in bases):
+                    name = f.attr
+                if name:
+                    out.append((rel, node.lineno, name, node))
+    return out
+
+
+def test_row1_each_production_call_names_the_org():
+    """Acceptance row 1 of slice 2b-2a: each production call of a threaded
+    function names ``organization_id``. The signature test above makes a
+    call with no org fail at once. This fence finds such a call before it
+    runs. Red when a caller drops the keyword."""
+    names = {*_THREADED_RELAY, *_THREADED_LIVENESS}
+    calls = _production_calls(names)
+    assert len(calls) > 80, f"the scan found only {len(calls)} calls"
+    bad = [f"{rel}:{line} {name}" for rel, line, name, node in calls
+           if not any(k.arg in ("organization_id", None) for k in node.keywords)]
+    assert not bad, f"a call with no org: {bad}"
+
+
+#: Review F2 of slice 2b-2a: the gateway and ``send_once`` helpers whose
+#: signature gained the required org. Many callers sit in an ``except
+#: Exception`` that fails open, so a missing org must fail here, before run
+#: time. The value is the owning module, by its import path.
+_THREADED_HELPERS = {
+    "recover_dead_run": "gateway.chat_recovery",
+    "card_answer_after_restart": "gateway.chat_recovery",
+    "card_answer_from_ask": "gateway.chat_recovery",
+    "settle_active_run": "gateway.chat_supersede",
+    "_recover_if_dead": "gateway.chat_supersede",
+    "_route_incoming_turn": "gateway.routes.agent",
+    "_replay_run_events": "gateway.routes.agent",
+    "_close_if_dead": "gateway.routes.agent",
+    "_replay_ok": "gateway.routes.agent",
+    "_refuse_if_another_run_is_active": "gateway.routes.agent",
+    "_refuse_if_any_run_is_active": "gateway.routes.agent",
+    "_thread_at_rest": "gateway.routes.agent",
+    "_send_once_answer": "gateway.routes.agent",
+    "_thread_busy": "gateway.routes.whatsapp_channel.bot_run",
+    "_stream_run_id": "orchestrator.send_once",
+    "_is_stale": "orchestrator.send_once",
+}
+
+
+def _module_file(module: str) -> str:
+    """``gateway.routes.agent`` -> ``gateway/routes/agent.py``."""
+    return module.replace(".", "/") + ".py"
+
+
+def _helper_bindings(tree: ast.AST, rel: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The names of *tree* that reach a helper of ``_THREADED_HELPERS``:
+    a helper name (bare in its own module, or imported with its alias), and
+    a name bound to an owning module (``from gateway.routes import agent``)."""
+    owners = set(_THREADED_HELPERS.values())
+    own = {m for m in owners if rel.endswith("/" + _module_file(m))}
+    local = {n: n for n, m in _THREADED_HELPERS.items() if m in own}
+    mods: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                if full in owners:
+                    mods[alias.asname or alias.name] = full
+                elif _THREADED_HELPERS.get(alias.name) == node.module:
+                    local[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in owners and alias.asname:
+                    mods[alias.asname] = alias.name
+    return local, mods
+
+
+def _helper_calls() -> list[tuple[str, int, str, ast.Call]]:
+    """Each call under ``apps/`` and ``packages/`` of a name in
+    ``_THREADED_HELPERS``, through its owning module only: a bare call in
+    that module, a name imported from it (with its alias), or an attribute
+    of a name bound to it (``from gateway.routes import agent as x``)."""
+    owners = set(_THREADED_HELPERS.values())
+    out: list[tuple[str, int, str, ast.Call]] = []
+    for root in ("apps", "packages"):
+        for path in (_REPO / root).rglob("*.py"):
+            rel = path.relative_to(_REPO).as_posix()
+            text = path.read_text(encoding="utf-8-sig")
+            if not any(m.rsplit(".", 1)[-1] in text for m in owners):
+                continue
+            tree = ast.parse(text)
+            local, mods = _helper_bindings(tree, rel)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                f = node.func
+                name = None
+                if isinstance(f, ast.Name) and f.id in local:
+                    name = local[f.id]
+                elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                      and f.value.id in mods
+                      and _THREADED_HELPERS.get(f.attr) == mods[f.value.id]):
+                    name = f.attr
+                if name:
+                    out.append((rel, node.lineno, name, node))
+    return out
+
+
+def test_row1_each_helper_call_names_the_org():
+    """Review F2 of slice 2b-2a. Each production call of a helper in
+    ``_THREADED_HELPERS`` names ``organization_id=`` itself, and no call
+    passes ``**kwargs``, which would hide a missing org. Red when a caller
+    drops the keyword, for example ``recover_dead_run`` in
+    ``_close_if_dead``."""
+    calls = _helper_calls()
+    seen = {name for _rel, _line, name, _node in calls}
+    missing = set(_THREADED_HELPERS) - seen
+    assert not missing, f"the scan found no call of {sorted(missing)}"
+    bad = [f"{rel}:{line} {name}" for rel, line, name, node in calls
+           if not any(k.arg == "organization_id" for k in node.keywords)
+           or any(k.arg is None for k in node.keywords)]
+    assert not bad, f"a helper call with no explicit org: {bad}"
+
+
+def test_row2_the_unchecked_default_of_cancel_run_is_gone():
+    """Acceptance row 2 of slice 2b-2a: the name of the unchecked default
+    of ``cancel_run`` is absent from each Python file of the tree. Red when
+    it comes back."""
+    gone = "_ORG_" + "UNCHECKED"
+    found = [
+        path.relative_to(_REPO).as_posix()
+        for root in ("apps", "packages", "tests", "evals", "scripts")
+        for path in (_REPO / root).rglob("*.py")
+        if gone in path.read_text(encoding="utf-8-sig")
+    ]
+    assert not found, f"{gone} is in {found}"
 
 
 def test_row1_the_run_route_answers_a_refusal_for_a_session_with_no_org(world, monkeypatch):  # noqa: F811
@@ -251,10 +457,83 @@ def test_row1_copilot_chat_answers_a_refusal_and_not_the_direct_stream():
     src = (_REPO / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
     handlers = _handlers_of(ast.parse(src), "relayed_generator")
     names = [ast.unparse(h.type) if h.type else "" for h in handlers]
-    assert names[:3] == ["RunOrgMissing", "SupersedeRefused", "Exception"], names
+    assert names[:4] == [
+        "RunOrgMissing", "RunHolderFault", "SupersedeRefused", "Exception"], names
     body = ast.unparse(handlers[0])
     assert "'run_org_missing'" in body and "return" in body
     assert "event_generator" not in body
+    # Review F3 of slice 2b-2a: a holder fault has its own answer. It blames
+    # nobody, and it never runs the direct stream.
+    fault = ast.unparse(handlers[1])
+    assert "'run_state_unavailable'" in fault and "return" in fault
+    assert "event_generator" not in fault and "participant" not in fault
+
+
+def test_a_holder_fault_has_its_own_answer_before_the_refusal_in_the_run_route():
+    """Review F3 of slice 2b-2a. In ``routes/agent.py``, each ``try`` that
+    catches ``SupersedeRefused`` around a run start catches
+    ``RunHolderFault`` first, and answers ``run_state_unavailable``. Red
+    when a holder fault falls to the "another participant" answer."""
+    src = (_REPO / "apps/services/gateway/gateway/routes/agent.py").read_text(
+        encoding="utf-8")
+    tries = [
+        node for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Try)
+        and any(h.type is not None and ast.unparse(h.type) == "RunOrgMissing"
+                for h in node.handlers)
+    ]
+    assert len(tries) == 2, "the stream door and the continuation"
+    for node in tries:
+        names = [ast.unparse(h.type) if h.type else "" for h in node.handlers]
+        assert "RunHolderFault" in names, names
+        assert names.index("RunHolderFault") < names.index("SupersedeRefused"), names
+        fault = ast.unparse(node.handlers[names.index("RunHolderFault")])
+        assert "_HOLDER_FAULT_" in fault and "participant" not in fault
+
+
+def test_the_run_route_answers_run_state_unavailable_on_a_holder_fault(world, monkeypatch):  # noqa: F811
+    """Review F3 of slice 2b-2a. ``POST /agent/run/stream``: the REAL
+    ``run_detached`` meets a holder fault (a Redis outage). The route sends
+    ``run_state_unavailable`` with a text that blames nobody. The agent never
+    runs, and no key is written. Red when the route answers
+    ``run_in_progress`` or falls back to the direct stream."""
+    import orchestrator.executor as executor
+    from acb_auth import UserContext, get_current_user
+    from acb_auth.roles import UserRole
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes.agent import run_agent_stream_endpoint
+
+    iterated: list[str] = []
+
+    async def _agent_lines():
+        iterated.append("agent ran")
+        yield 'data: {"type": "RUN_STARTED"}\n\n'
+
+    async def _fault(thread_id: str, _org: str, actor: str | None) -> object:
+        raise stream_relay.RunHolderFault(thread_id, actor or "")
+
+    monkeypatch.setattr(executor, "run_agent_stream", lambda *_a, **_k: _agent_lines())
+    monkeypatch.setattr(stream_relay, "run_detached", _REAL_RUN_DETACHED)
+    monkeypatch.setattr(stream_relay, "_refuse_start_over_another_org", _fault)
+    user = UserContext(email=_ALICE, role=UserRole.EMPLOYEE, organization_id=_ORG_A)
+    app = FastAPI()
+    app.post("/agent/run/stream")(run_agent_stream_endpoint)
+    app.dependency_overrides[get_current_user] = lambda: user
+    body = _body("t-holder-fault", "hello", typed=True)
+    with TestClient(app).stream("POST", "/agent/run/stream", json=body) as r:
+        text = r.read().decode()
+        status = r.status_code
+    assert status == 200, text
+    events = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+    assert events, text
+    assert events[-1] == {
+        "type": "RUN_ERROR", "code": "run_state_unavailable",
+        "message": "The run state cannot be read now. Try again in a moment.",
+    }, events
+    assert iterated == [], "the route ran the agent (the direct stream)"
+    assert "cc:active:t-holder-fault" not in world.redis.kv
+    assert stream_relay.get_detached_task("t-holder-fault") is None
 
 
 # ---------------------------------------------------------------------------
@@ -273,8 +552,8 @@ def test_row3_cancel_run_of_another_org_never_touches_the_local_task(relay):
         refused_none = await stream_relay.cancel_run(_TID, organization_id=None)
         await asyncio.sleep(0)
         alive = not task.done()
-        active = await stream_relay.is_active(_TID)
-        events = [e["type"] for e in await stream_relay.replay_events(_TID)]
+        active = await stream_relay.is_active(_TID, organization_id=_ORG_A)
+        events = [e["type"] for e in await stream_relay.replay_events(_TID, organization_id=_ORG_A)]
         stopped_a = await stream_relay.cancel_run(_TID, organization_id=_ORG_A)
         return refused_b, refused_none, alive, active, events, stopped_a, task.done()
 
@@ -470,23 +749,25 @@ def test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end(monkeyp
 
     monkeypatch.setattr(stream_relay, "_get_client", _client)
     monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: None)
+    # Slice 2b-2a: the holder throttle reads the clock of the fake.
+    monkeypatch.setattr(stream_relay, "_holder_clock", lambda: r.now)
     ttl = stream_relay.STREAM_TTL_SECONDS
     owner = run_liveness.run_owner_key(_TID)
     active = stream_relay._active_key(_TID)
 
     async def _go():
-        await stream_relay.mark_active(_TID, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(_TID, reset=True, actor=_ALICE, organization_id=_ORG_A)
         seen = []
         for step in range(3):
             r.advance(ttl * 0.8)
             if step == 1:
-                await stream_relay.touch_active(_TID)  # a wait on a question
+                await stream_relay.touch_active(_TID, organization_id=_ORG_A)  # a wait on a question
             else:
-                await stream_relay.push_event(_TID, {"type": "TEXT_MESSAGE_CONTENT"})
+                await stream_relay.push_event(_TID, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=_ORG_A)
             seen.append((owner in r.store, active in r.store))
         r.advance(ttl * 0.8)
         seen.append((owner in r.store, active in r.store))
-        await stream_relay.mark_inactive(_TID)
+        await stream_relay.mark_inactive(_TID, organization_id=_ORG_A)
         return seen, owner in r.store, active in r.store
 
     seen, owner_left, active_left = asyncio.run(_go())
@@ -494,8 +775,54 @@ def test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end(monkeyp
     assert r.store.get(owner) is None and not owner_left, "the holder outlived the run"
     assert not active_left
     # A late push after the end never makes the holder again.
-    asyncio.run(stream_relay.push_event(_TID, {"type": "RUN_FINISHED"}))
+    asyncio.run(stream_relay.push_event(_TID, {"type": "RUN_FINISHED"}, organization_id=_ORG_A))
     assert owner not in r.store and active not in r.store
+
+
+class _CountingRedis(_TtlRedis):
+    """The TTL fake, which counts each EXPIRE of each key."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.expires: dict[str, int] = {}
+
+    async def expire(self, key, seconds, *_a, **_kw):
+        self.expires[key] = self.expires.get(key, 0) + 1
+        return await super().expire(key, seconds)
+
+
+def test_the_holder_expire_goes_out_at_most_once_a_minute(monkeypatch):
+    """Slice 2b-2a (step 6 of 2b-1 in its 2b-2a form): each event still
+    sets the ACTIVE flag, but the holder EXPIRE goes out at most once a
+    minute for a thread. The holder lives an hour, so it never lapses under
+    a live run. Red when each event sends the holder EXPIRE again."""
+    r = _CountingRedis()
+
+    async def _client():
+        return r
+
+    monkeypatch.setattr(stream_relay, "_get_client", _client)
+    monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: None)
+    monkeypatch.setattr(stream_relay, "_holder_clock", lambda: r.now)
+    owner = run_liveness.run_owner_key(_TID)
+
+    async def _go():
+        await stream_relay.mark_active(_TID, reset=True, actor=_ALICE, organization_id=_ORG_A)
+        for _ in range(50):  # 50 events in 5 seconds
+            r.advance(0.1)
+            await stream_relay.push_event(
+                _TID, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=_ORG_A)
+        first = r.expires.get(owner, 0)
+        r.advance(stream_relay.HOLDER_PUSH_EVERY_SECONDS)
+        await stream_relay.push_event(
+            _TID, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=_ORG_A)
+        await stream_relay.mark_inactive(_TID, organization_id=_ORG_A)
+        return first, r.expires.get(owner, 0)
+
+    first, after = asyncio.run(_go())
+    assert first == 0, "the claim gave the holder its life, so no event pushed it again"
+    assert after == 1, "a minute later one event pushes the holder out once"
+    assert _TID not in stream_relay._HOLDER_PUSHED, "the throttle entry outlived the run"
 
 
 class _WirePubSub:
