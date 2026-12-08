@@ -38,7 +38,7 @@ CHILD = textwrap.dedent(
         # A cold Windows runner imports the server slowly. No proxy of the
         # environment may take the loopback call.
         end = time.monotonic() + 60
-        with httpx.Client(trust_env=False, timeout=2) as client:
+        with httpx.Client(trust_env=False, timeout=15) as client:
             while time.monotonic() < end and "code" not in result:
                 try:
                     result["code"] = client.get(f"http://127.0.0.1:{port}/health").status_code
@@ -74,6 +74,9 @@ def test_the_server_starts_and_answers_health_with_no_stdout_and_no_stderr(tmp_p
         "TALLY_BRIDGE_BIND_HOST": "127.0.0.1",
         "TALLY_BRIDGE_BIND_PORT": str(port),
         "TALLY_BRIDGE_TALLY_URL": "http://127.0.0.1:9",
+        # /health asks Tally. Windows retries a refused port for about 2 s,
+        # so the probe waits longer than the Tally timeout.
+        "TALLY_BRIDGE_TALLY_TIMEOUT_S": "3",
         "TALLY_BRIDGE_LOG_DIR": str(log_dir),
         "TALLY_BRIDGE_COPY_DIR": "",
         "TALLY_BRIDGE_LINK_URL": "",
