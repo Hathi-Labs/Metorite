@@ -494,13 +494,23 @@ async def put_assistant_settings(
             if isinstance(d, str) and (nd := normalize_domain(d))))
         # EM-G11c2 fix round 1: a body with no auto_run keeps the effective
         # choice, read before the upsert. The one reader decides.
-        from gateway.routes.email.automation.rules import auto_run_on
+        from gateway.routes.email.automation.rules import (
+            auto_run_on,
+            auto_run_to_store,
+            default_rules_on,
+        )
         auto_run = (req.auto_run if req.auto_run is not None
                     else await auto_run_on(db, req.account_id))
         # Task 2305: only the member's own Auto-run act stamps the choice: the
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
+        # Task 5636 (review P1): under EMAIL_DEFAULT_RULES_ORGS the GET reads
+        # ON for a Gmail mailbox that chose nothing, and each client spreads
+        # the GET body into the PUT. A save with no Auto-run act then stores
+        # the read of before the flag, so an empty flag gives that read back.
+        if not choice and default_rules_on():
+            auto_run = await auto_run_to_store(db, req.account_id)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,
@@ -802,8 +812,10 @@ async def generate_writing_style(
         # column default is false, so a first row that omits it turned OFF
         # the rules, the Reply Zero labels and the sweep of an Outlook mailbox
         # with one click. The new row stores what `auto_run_on` reads now.
+        # Task 5636 (review P1): the read of before EMAIL_DEFAULT_RULES_ORGS,
+        # so the flag never stores an ON that the member did not choose.
         from gateway.routes.email.automation.rules import (
-            auto_run_on,
+            auto_run_to_store,
             reply_rule_drafts,
         )
         await db.execute(text(
@@ -814,7 +826,7 @@ async def generate_writing_style(
                  writing_style = EXCLUDED.writing_style, updated_at = now()"""
         ), {"aid": account_id, "ws": style,
             "dr": await reply_rule_drafts(db, account_id),
-            "auto": await auto_run_on(db, account_id)})
+            "auto": await auto_run_to_store(db, account_id)})
         # Index the derived style into Mem0 — keyed PER ACCOUNT so a user's other
         # mailboxes don't inherit this inbox's writing voice (see
         # email_memory_scope). The drafter reads it back under the same scope.

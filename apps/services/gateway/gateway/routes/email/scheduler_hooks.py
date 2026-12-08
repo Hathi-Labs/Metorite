@@ -130,7 +130,7 @@ async def auto_run_rules_for_account(account_id: str) -> None:
         if seeded:
             _log.info("email.default_rules_seeded", account_id=account_id,
                       rules=len(seeded))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _log.warning("email.default_rules_seed_failed", account_id=account_id,
                      error_type=type(exc).__name__)
     async with _tenant_session() as db:

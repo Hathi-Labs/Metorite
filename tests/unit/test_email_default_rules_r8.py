@@ -35,6 +35,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import UserContext, UserRole
 from acb_common.settings import get_settings
 from gateway.routes.email import core
 from gateway.routes.email.automation import rules, runner
@@ -71,14 +72,16 @@ def _box(p: Any, org: str, *, provider: str = "gmail",
             ":phase, CAST(:o AS uuid)) RETURNING id"),
             {"u": owner, "o": org, "prov": provider, "done": synced,
              "phase": "done" if synced else "importing"}).scalar_one())
-    return SimpleNamespace(p=p, admin=p.admin_engine, org=org, aid=aid)
+    return SimpleNamespace(
+        p=p, admin=p.admin_engine, org=org, aid=aid, owner=owner,
+        me=UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=org))
 
 
 def _drop(*boxes: SimpleNamespace) -> None:
     for m in boxes:
         with m.admin.begin() as c:
-            for table in ("email_rules", "email_messages",
-                          "email_assistant_settings"):
+            for table in ("email_executed_rules", "email_rules",
+                          "email_messages", "email_assistant_settings"):
                 c.execute(text(f"DELETE FROM {table} WHERE account_id = "
                                "CAST(:a AS uuid)"), {"a": m.aid})
             c.execute(text("DELETE FROM email_accounts WHERE id = "
@@ -237,14 +240,118 @@ async def test_gmail_with_no_row_reads_on_only_under_the_flag(
         _flag(monkeypatch, promoted.org_b)
         assert await _auto(g) is True
         assert await _auto(o) is True
-        with g.admin.begin() as c:  # a stored OFF wins
+        with g.admin.begin() as c:  # a save of another field wrote false
             c.execute(text("INSERT INTO email_assistant_settings (account_id, "
                            "auto_run, organization_id) VALUES "
                            "(CAST(:a AS uuid), false, CAST(:o AS uuid))"),
                       {"a": g.aid, "o": g.org})
-        assert await _auto(g) is False
+        assert await _auto(g) is True, "a row with no stamp is no choice"
+        _flag(monkeypatch, "")
+        assert await _auto(g) is False, "the read of before"
+        _flag(monkeypatch, promoted.org_b)
+        with g.admin.begin() as c:  # the member's own OFF (task 2305)
+            c.execute(text("UPDATE email_assistant_settings SET "
+                           "auto_run_chosen_at = now() WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": g.aid})
+        assert await _auto(g) is False, "a stored choice of OFF wins"
     finally:
         _drop(g, o)
+
+
+async def test_a_save_under_the_flag_stores_no_on_that_nobody_chose(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Review P1. The GET reads ON under the flag, and a client spreads the
+    GET body into the PUT. The save stores the read of before. So an empty
+    flag gives Gmail OFF back, and the member's own act still stores ON."""
+    from gateway.routes.email.automation import assistant
+
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, promoted.org_b)
+    g = _box(promoted, promoted.org_b)
+    try:
+        async with _as_member(g):
+            got = await assistant.get_assistant_settings(g.aid, user=g.me)
+        assert got["auto_run"] is True and got["auto_run_chosen"] is False
+        body = {k: v for k, v in got.items()
+                if k in assistant.AssistantSettingsModel.model_fields}
+        body["signature"] = None
+        async with _as_member(g):
+            await assistant.put_assistant_settings(
+                assistant.AssistantSettingsModel(**body), user=g.me)
+        with g.admin.connect() as c:
+            row = c.execute(text(
+                "SELECT auto_run, auto_run_chosen_at FROM "
+                "email_assistant_settings WHERE account_id = CAST(:a AS uuid)"),
+                {"a": g.aid}).one()
+        assert (row.auto_run, row.auto_run_chosen_at) == (False, None)
+        assert await _auto(g) is True
+        _flag(monkeypatch, "")
+        assert await _auto(g) is False
+        # The member's own act stores ON, with its stamp.
+        body["auto_run"], body["auto_run_choice"] = True, True
+        async with _as_member(g):
+            await assistant.put_assistant_settings(
+                assistant.AssistantSettingsModel(**body), user=g.me)
+        assert await _auto(g) is True
+    finally:
+        _drop(g)
+
+
+async def test_the_claim_refuses_a_stamped_mailbox(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Verify defect 1: ``seed_presets_once`` itself refuses a mailbox with
+    the mark, so a plan that read NULL before another path seeded and the
+    member deleted the rules never seeds again."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_accounts SET preset_rules_seeded_at "
+                           "= now() WHERE id = CAST(:a AS uuid)"), {"a": m.aid})
+        async with _as_member(m), core._tenant_session() as db:
+            assert await rules.seed_presets_once(db, m.aid) is None
+        assert _state(m)[0] == 0
+    finally:
+        _drop(m)
+
+
+async def test_a_mailbox_that_ran_rules_before_gets_the_mark_only(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Review P2: a member emptied the mailbox before the mark existed."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b, provider="microsoft")
+    try:
+        with m.admin.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_executed_rules (account_id, status, "
+                "organization_id) VALUES (CAST(:a AS uuid), 'APPLIED', "
+                "CAST(:o AS uuid))"), {"a": m.aid, "o": m.org})
+        assert await _seed(m) == []
+        n, mark, _ = _state(m)
+        assert n == 0 and mark is not None
+    finally:
+        _drop(m)
+
+
+async def test_the_seed_and_add_defaults_at_once_both_succeed(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Review P2: ``ON CONFLICT DO NOTHING`` in the one seeder."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        async def _one() -> list[str]:
+            async with core._tenant_session() as db:
+                return await rules._seed_preset_rules(
+                    db, m.aid, "gmail", skip_existing=True)
+
+        async with _as_member(m):
+            got = await asyncio.gather(_one(), _one())
+        assert sum(len(g) for g in got) == PRESETS
+        assert _state(m)[0] == PRESETS
+    finally:
+        _drop(m)
 
 
 # ── 3. The seeded rules reach new mail only ─────────────────────────────────

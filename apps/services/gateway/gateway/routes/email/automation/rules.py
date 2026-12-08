@@ -350,12 +350,20 @@ async def _seed_preset_rules(
         if key in existing or existing & legacy.get(key, set()):
             continue
         rid = str(uuid4())
-        await db.execute(text(
+        # Task 5636: the seed at connect and "Add defaults" can run at once.
+        # The unique (account_id, name) key then lets one insert win, and the
+        # other skips that preset with no error.
+        won = (await db.execute(text(
             """INSERT INTO email_rules
                  (id, account_id, name, instructions, run_on_threads)
-               VALUES (:id, :aid, :name, :instr, :rot)"""
+               VALUES (:id, :aid, :name, :instr, :rot)
+               ON CONFLICT (account_id, name) DO NOTHING
+               RETURNING id"""
         ), {"id": rid, "aid": account_id, "name": p["name"],
-            "instr": p["instructions"], "rot": p.get("run_on_threads", False)})
+            "instr": p["instructions"],
+            "rot": p.get("run_on_threads", False)})).fetchone()
+        if won is None:
+            continue
         await _replace_actions(
             db, rid,
             [RuleActionModel(**a) for a in _actions_for_preset(
@@ -536,6 +544,41 @@ def default_rules_on(org: object = None) -> bool:
         return False
 
 
+_AUTO_RUN_SQL = (
+    "SELECT a.provider, a.organization_id, s.auto_run, s.auto_run_chosen_at, "
+    "s.account_id AS settings_row "
+    "FROM email_accounts a "
+    "LEFT JOIN email_assistant_settings s ON s.account_id = a.id "
+    "WHERE a.id = :aid"
+)
+
+
+def _auto_run_read(row: Any, *, flag: bool) -> bool:
+    """The Auto-run read of one row of :data:`_AUTO_RUN_SQL`.
+
+    With ``flag`` False this is the read of before task 5636. With ``flag``
+    True (the org is in ``EMAIL_DEFAULT_RULES_ORGS``), a Gmail mailbox reads
+    ON unless the member's own act stored OFF (``auto_run_chosen_at``, task
+    2305). A row with no stamp is no choice: a save of another field wrote it.
+    """
+    if row is None:
+        return False
+    provider = getattr(row, "provider", "") or ""
+    if getattr(row, "settings_row", None) is None:
+        return provider not in AUTO_RUN_OFF_WITHOUT_ROW or flag
+    stored = getattr(row, "auto_run", None) is True
+    if (flag and provider in AUTO_RUN_OFF_WITHOUT_ROW
+            and getattr(row, "auto_run_chosen_at", None) is None):
+        return True
+    # ``is True``: only a stored true runs the background writes.
+    return stored
+
+
+def _row_flag(row: Any) -> bool:
+    org = getattr(row, "organization_id", None) if row is not None else None
+    return bool(org) and default_rules_on(str(org))
+
+
 async def auto_run_on(db: Any, account_id: str) -> bool:
     """The account's "Run rules automatically on new mail" choice.
 
@@ -550,30 +593,30 @@ async def auto_run_on(db: Any, account_id: str) -> bool:
     - A stored row gives its stored value.
     - A missing row gives OFF for a provider in
       :data:`AUTO_RUN_OFF_WITHOUT_ROW` (Gmail), and ON for the others.
-      Task 5636: for an org that ``EMAIL_DEFAULT_RULES_ORGS`` lists, a
-      missing row gives ON for every provider.
+    - Task 5636: for an org that ``EMAIL_DEFAULT_RULES_ORGS`` lists, a Gmail
+      mailbox reads ON unless the member's own act stored OFF (a stamped
+      row, task 2305). :func:`auto_run_to_store` gives what a save stores.
     - A missing mailbox gives OFF, so a failed read writes nothing.
 
     The read joins ``email_accounts``, so it runs under the RLS of the bound
     tenant and needs no organization argument. The org of the flag comes from
     the stored row, never from a request.
     """
-    row = (await db.execute(text(
-        "SELECT a.provider, a.organization_id, s.auto_run, "
-        "s.account_id AS settings_row "
-        "FROM email_accounts a "
-        "LEFT JOIN email_assistant_settings s ON s.account_id = a.id "
-        "WHERE a.id = :aid"
-    ), {"aid": account_id})).fetchone()
-    if row is None:
-        return False
-    if getattr(row, "settings_row", None) is None:
-        if (getattr(row, "provider", "") or "") not in AUTO_RUN_OFF_WITHOUT_ROW:
-            return True
-        org = getattr(row, "organization_id", None)
-        return bool(org) and default_rules_on(str(org))
-    # ``is True``: only a stored true runs the background writes.
-    return getattr(row, "auto_run", None) is True
+    row = (await db.execute(text(_AUTO_RUN_SQL), {"aid": account_id})).fetchone()
+    return _auto_run_read(row, flag=_row_flag(row))
+
+
+async def auto_run_to_store(db: Any, account_id: str) -> bool:
+    """The ``auto_run`` value that a save with no Auto-run act stores.
+
+    Task 5636, review P1. It is the read of before the flag. So a save under
+    ``EMAIL_DEFAULT_RULES_ORGS`` never stores an ON that the member did not
+    choose, and an empty flag gives back the read of before. The writers are
+    the settings PUT (a body with no ``auto_run_choice``), the writing-style
+    save and the Always-copy save.
+    """
+    row = (await db.execute(text(_AUTO_RUN_SQL), {"aid": account_id})).fetchone()
+    return _auto_run_read(row, flag=False)
 
 
 async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
@@ -587,7 +630,8 @@ async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
 
     - a stamped mailbox returns ``None`` and changes nothing, so a member who
       deleted the rules after the seed never gets them again;
-    - a mailbox with any rule gets the stamp only, and returns ``[]``;
+    - a mailbox with any rule, or with a rule run in its log, gets the stamp
+      only, and returns ``[]``;
     - a mailbox with no rule gets ``_seed_preset_rules(skip_existing=True)``
       and the stamp, and returns the names installed.
 
@@ -609,6 +653,15 @@ async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
         "SELECT 1 FROM email_rules WHERE account_id = :aid LIMIT 1"
     ), {"aid": account_id})).fetchone()
     if has_rule:
+        return []
+    # A mailbox that ran a rule before, and has none now, was emptied by its
+    # member before the mark existed. A rule delete keeps the log
+    # (``email_executed_rules.rule_id`` is ON DELETE SET NULL). It gets the
+    # mark only (task 5636, review P2).
+    ran_before = (await db.execute(text(
+        "SELECT 1 FROM email_executed_rules WHERE account_id = :aid LIMIT 1"
+    ), {"aid": account_id})).fetchone()
+    if ran_before:
         return []
     return await _seed_preset_rules(
         db, account_id, getattr(row, "provider", "") or "",

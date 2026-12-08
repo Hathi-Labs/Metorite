@@ -19,9 +19,10 @@ What it never does:
 - It runs no rule, and it never starts "Process past emails". The automatic
   run acts on mail that arrives after the first rule, and never on history
   mail (``runner._NEW_MAIL_ONLY``, ``import_window.history_sql``).
-- It never touches a mailbox that has a rule, or one that has the mark.
-- It skips an org that ``EMAIL_DEFAULT_RULES_ORGS`` does not list, unless you
-  send ``--ignore-flag``. So the seed and the Auto-run read agree.
+- It never touches a mailbox that has a rule, or one that has the mark. A
+  mailbox with a rule run in its log and no rule now gets the mark only.
+- It skips an org that ``EMAIL_DEFAULT_RULES_ORGS`` does not list. So the
+  seed and the Auto-run read agree, and an org outside the flag gets no rule.
 - It prints no address and no mail text.
 
 The default is a dry run, which writes nothing::
@@ -63,7 +64,7 @@ def _orgs(all_orgs: bool, org: str | None) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
-async def run_org(org: str, *, apply: bool, ignore_flag: bool = False) -> dict[str, Any]:
+async def run_org(org: str, *, apply: bool) -> dict[str, Any]:
     """Plan, and with *apply* do, the seed for one org. Returns the counts
     and one line for each mailbox."""
     from acb_common.db import tenant_session
@@ -86,7 +87,7 @@ async def run_org(org: str, *, apply: bool, ignore_flag: bool = False) -> dict[s
         wants = int(r.rules) == 0 and r.preset_rules_seeded_at is None
         if not wants:
             act = "has rules" if int(r.rules) else "seeded before"
-        elif not (flag or ignore_flag):
+        elif not flag:
             act = "flag off"
         elif not apply:
             act = "would seed"
@@ -94,8 +95,8 @@ async def run_org(org: str, *, apply: bool, ignore_flag: bool = False) -> dict[s
             async with tenant_session(org) as db:
                 installed = await seed_presets_once(db, aid)
             act = (f"seeded {len(installed)}" if installed
-                   else "seeded 0" if installed is not None else "raced")
-        if act.startswith("seeded ") and act != "seeded 0":
+                   else "marked only" if installed is not None else "raced")
+        if act.startswith("seeded "):
             out["seeded"] += 1
         elif act != "would seed":
             out["skipped"] += 1
@@ -105,10 +106,10 @@ async def run_org(org: str, *, apply: bool, ignore_flag: bool = False) -> dict[s
     return out
 
 
-async def _run(orgs: list[str], apply: bool, ignore_flag: bool) -> int:
+async def _run(orgs: list[str], apply: bool) -> int:
     total = {"mailboxes": 0, "seeded": 0, "skipped": 0}
     for org in orgs:
-        got = await run_org(org, apply=apply, ignore_flag=ignore_flag)
+        got = await run_org(org, apply=apply)
         for line in got["lines"]:
             print(line, flush=True)
         for k in total:
@@ -125,14 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="every organization")
     ap.add_argument("--apply", action="store_true",
                     help="write the seed (the default is a dry run)")
-    ap.add_argument("--ignore-flag", action="store_true",
-                    help="seed an org that EMAIL_DEFAULT_RULES_ORGS does not list")
     args = ap.parse_args(argv)
     orgs = _orgs(args.all, args.org)
     if not orgs:
         print("Pass --org <uuid> or --all.")
         return 2
-    return asyncio.run(_run(orgs, args.apply, args.ignore_flag))
+    return asyncio.run(_run(orgs, args.apply))
 
 
 if __name__ == "__main__":

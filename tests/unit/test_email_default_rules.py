@@ -92,3 +92,5 @@ def test_one_seeder_and_one_writer_of_the_mark() -> None:
     assert "seed_presets_once" in script
     assert "INSERT INTO email_rules" not in script
     assert "preset_rules_seeded_at =" not in script
+    # Review P2: no option seeds an org that the flag does not list.
+    assert "ignore" not in script.lower()

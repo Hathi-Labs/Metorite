@@ -15512,28 +15512,38 @@ listed org, six points bind.
 2. **Once.** `rules.seed_presets_once` is the one writer of `email_accounts.preset_rules_seeded_at`
    (migration 656). It claims the row with `UPDATE ... WHERE preset_rules_seeded_at IS NULL
    RETURNING`, so the loop, the webhook and a manual sync seed one set. A mailbox with any rule gets
-   the mark only. A member who deletes the rules after the mark never gets them again.
+   the mark only. A mailbox with no rule and a rule run in `email_executed_rules` also gets the mark
+   only, because its member emptied it before the mark existed. A member who deletes the rules after
+   the mark never gets them again.
 3. **One seeder.** The seed is `_seed_preset_rules(skip_existing=True)`, the seeder of "Add defaults".
    D-EM-6 holds: the Needs Reply preset gets DRAFT_EMAIL only when the member turned on reply drafts.
-4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a missing row as ON for Gmail too. A
-   stored `auto_run = false` still reads OFF. That includes a row that a save of another field wrote
-   from the old GET body (task 2305). The backfill prints the Auto-run read of each mailbox, so the
-   operator sees such a mailbox. The notice of point 2 above hides when the GET answers
+   Each insert uses `ON CONFLICT (account_id, name) DO NOTHING`. So the seed and "Add defaults" can
+   run at the same time, and neither fails.
+4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a Gmail mailbox as ON, unless the
+   member's own act stored OFF. That act is a row with `auto_run_chosen_at` (task 2305). A row with
+   no stamp is no choice, because a save of another field wrote it. So it reads ON too. A stamped
+   `auto_run = false` still reads OFF. The notice of point 2 above hides when the GET answers
    `auto_run: true`.
+   **A save stores the read of before (review P1).** Each client spreads the GET body into the PUT.
+   So a save with no Auto-run act stores `rules.auto_run_to_store`, which is the read with the flag
+   ignored. The writing-style save and the Always-copy save do the same. So the flag never stores an
+   ON that the member did not choose. An empty flag gives the read of before back.
 5. **New mail only.** The automatic rule run acts on mail received after the first enabled rule, and
    never on history (`runner._NEW_MAIL_ONLY`, D-EM-74). So the seeded rules do not touch the
    imported mail. ⚠️ The cleanup sweep of each sync cycle (`cleanup.sweep_uncategorized`,
    `obey_auto_run=True`) has no new-mail floor. It skips history, and it labels up to 100 messages
-   of the imported window in each cycle by sender evidence. With Auto-run ON for Gmail, a Gmail
-   mailbox of a listed org gets that sweep, as Outlook and IMAP already do.
+   of the imported window in each cycle by sender evidence. The Reply Zero backfill also writes
+   status labels on the imported window, and it skips history. With Auto-run ON for Gmail, a Gmail
+   mailbox of a listed org gets both, as Outlook and IMAP already do.
 6. **The backfill.** `scripts/seed_default_email_rules.py` seeds each mailbox with zero rules and no
    mark, through `seed_presets_once`. It is a dry run by default, and `--apply` writes. It skips an
-   org that the flag does not list, unless `--ignore-flag`. It runs no rule and never starts
+   org that the flag does not list, and it has no option to seed one. It runs no rule and never starts
    "Process past emails". It prints the mailbox id, the org, the provider, the rule count and the
    Auto-run read, and no address.
 
 The flip of `EMAIL_DEFAULT_RULES_ORGS` is OWNER-GATE (`enforcement-flip`): it starts automatic
-writes in members' mailboxes. Fences: `tests/unit/test_email_default_rules.py` and
+writes in members' mailboxes. An empty flag stops each new seed and gives the Auto-run read of
+before back. The rules that a seed made stay, as rules from "Add defaults" do. Fences: `tests/unit/test_email_default_rules.py` and
 `tests/unit/test_email_default_rules_r8.py` (R8).
 
 **Only the member's own act records a choice (task 2305, 2026-11-09).** Each client spreads the GET
