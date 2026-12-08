@@ -2023,7 +2023,7 @@ CONN-3a adds these to `__main__.py` with the modules that they call. CONN-2 chan
 | CONN-3b | New `installer/macos/` (`connector_macos.spec`, `build_macos.sh`, `scripts/postinstall`, `uninstall.sh`, the entry files). Test: `test_connector_macos_package.py` (new) |
 | CONN-3c | `tray/app.py` (`run_tray_macos`), `installer/macos/menubar_entry.py` (CONN-3b makes the file), the menu-bar LaunchAgent in `macos/launchagent.py`. Test: `test_tally_bridge_tray.py`, `test_connector_macos.py` |
 | CONN-4 | `.github/workflows/tally-bridge-installer.yml`, `installer/build.ps1` and `installer/tally_bridge.iss` (`OutputBaseFilename` only, from an ISCC define `/DSetupBase=<Brand>ConnectorSetup` that `build.ps1` passes from its `-Brand`), `README.md`, `CHECK.md`, `SETUP_GUIDE.md`. Test: `test_tally_bridge_installer.py` |
-| CONN-5 | New `apps/connectors/tally_bridge/TESTING-windows.md` and `TESTING-macos.md`. Links from `README.md` and `CHECK.md`. Test: `test_connector_testing_docs.py` (new) |
+| CONN-5 | New `apps/connectors/tally_bridge/TESTING-<system>.md`, one page for `windows` and one for `macos`. Links from `README.md` and `CHECK.md`. Test: `test_connector_testing_docs.py` (new) |
 
 **Shared files.** After the hand-over of §3.8.15.1, CONN-2 owns the kind sites in `__main__.py` (`_serve`), `linkcli.py`, `transport/address.py`, `transport/link/` and `tray/status.py`. BC-OP-4b owns `setup/routes.py`, the setup static files and `setup/bc_routes.py`, and it hides the kinds that `catalog.offered` does not hold. The Tally lane (ishaan-tally) and the BC lane (ishaan-bc) still edit `__main__.py`, `settings.py`, `tray/` and the two `pyproject.toml` files for their own work. Each CONN pull request that edits one of them writes a line in `~/lanes/ishaan-orch.reports` and a comment on task 5626 before the merge. CONN-2 does not edit `tools/base.py`, `tools/common.py`, `tools/server.py` or `bc/` before BC-OP-3 (PR 4038) merges.
 
@@ -2046,7 +2046,7 @@ CONN-3a adds these to `__main__.py` with the modules that they call. CONN-2 chan
 
 ##### 3.8.16.6 The test kit (CONN-5, CONN-6)
 
-- `TESTING-windows.md` and `TESTING-macos.md` tell a tester how to download the build, how to pass SmartScreen or Gatekeeper, how to pair, how to do the three-number check, and how to remove the program.
+- The two `TESTING-<system>.md` pages tell a tester how to download the build, how to pass SmartScreen or Gatekeeper, how to pair, how to do the three-number check, and how to remove the program.
 - The pairing uses the short code that the program shows, and an admin approval in Admin → Integrations → Connectors. Nobody posts a code or a credential on a task.
 - Vijay tests Windows on-premises, with Tally or Business Central. Ishaan tests macOS with Business Central and `basic`.
 - A BC test needs BC-OP-4a (task 5607) and BC-OP-4b (task 5609) merged and released, `bc_enabled` on the machine, and a BC server that the machine reaches. A Tally test needs only `LINK_CONNECTOR_ORGS`.
