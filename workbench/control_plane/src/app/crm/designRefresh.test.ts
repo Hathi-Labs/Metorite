@@ -14,8 +14,11 @@
  * 3. The rules spell no colour and set no accent token. They read the
  *    `--rf-*` palette and the accent only.
  * 4. No rule reaches a dialog or a settings part. Those keep their look.
- * 5. The lane stats stay 12 px or more at compact density (0.92). The list
- *    footer sets no size, because its `text-[10px]` takes the THEME-1f floor.
+ * 5. No text goes below 12 px at compact density (0.92). Each font-size is
+ *    a `max(12px, …)`, or a rem size of 0.8152rem or more. The list footer
+ *    sets no size, because its `text-[10px]` takes the THEME-1f floor. The
+ *    block sits before the floor. No CRM rule ties with it on an element
+ *    that the floor matches, so the order changes no size.
  *
  * Mutation: drop a `DESIGN_REFRESH ?` gate, or the page mark from a selector -> red.
  */
@@ -145,5 +148,19 @@ describe("the CRM page refresh (AROH-8 stage 8c)", () => {
     };
     expect(rule('[data-testid="lane-stat-block"]')).toContain("font-size: max(12px, 0.75rem)");
     expect(rule("[data-rf-crm-list] > footer")).not.toMatch(/font-size/);
+  });
+
+  it("keeps the 12 px floor: no font-size draws under 12 px at compact density", () => {
+    // Compact density scales the root by 0.92, so a plain 0.8125rem draws 11.96 px.
+    const COMPACT = 0.92;
+    const body = crmBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const sizes = [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(sizes.length).toBeGreaterThan(3);
+    for (const v of sizes) {
+      if (/^max\(12px, .+\)$/.test(v)) continue;
+      const rem = /^([\d.]+)rem$/.exec(v);
+      expect(rem, `${v} is neither max(12px, …) nor a rem size`).not.toBeNull();
+      expect(Number(rem![1]) * 16 * COMPACT, v).toBeGreaterThanOrEqual(12);
+    }
   });
 });

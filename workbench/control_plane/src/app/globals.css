@@ -3529,7 +3529,7 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"
   color: var(--rf-ink);
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-\[10px\] {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
 }
 
 /* The list: a warm card on the canvas, with its head on the card. */
@@ -3557,7 +3557,7 @@ html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] {
   border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
 }
 html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
   color: var(--rf-ink-3);
 }
 html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td:first-child {
@@ -3571,7 +3571,7 @@ html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :first-
   color: var(--rf-ink);
 }
 html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :last-child {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
 }
 /* The open row takes a soft fill of the accent. Hover is the ink at 5 %. */
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row=""]:hover {
