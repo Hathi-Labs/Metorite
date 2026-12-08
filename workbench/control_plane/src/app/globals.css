@@ -4920,9 +4920,10 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
   background: var(--rf-card);
   box-shadow: var(--rf-card-shadow);
 }
-html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+/* `h2.text-xs`, so the size beats the THEME-1f 12 px floor on `.text-xs`. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2.text-xs {
   padding-block: 0.25rem;
-  font-size: 0.875rem;
+  font-size: max(12px, var(--text-subhead));
   font-weight: 600;
   color: var(--rf-ink);
 }

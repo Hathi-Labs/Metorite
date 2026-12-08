@@ -385,7 +385,7 @@ to 6. Task 4835 builds the reject, the delete and the dismiss. §6.4 holds the
 block "PAR-10b-2a".
 
 **PAR-10b-2b (task 4835) is BUILT, 2026-12-03, dark, with no flag and no
-migration.** The owner decided §7 items 20 to 22 (answer e9ef8df1 on task
+migration, and merged 2026-12-08 (PR 3554).** The owner decided §7 items 20 to 22 (answer e9ef8df1 on task
 4818). Four tools join the pack `agent-registry`.
 
 `agent_registry_reject_mutation` rejects one commit of the self-mutation queue.
@@ -395,7 +395,7 @@ and `agent_registry_dismiss_mutation` deletes the event rows of one run. Each
 always shows one card.
 
 The approve stays on the Agents page only, and the diff read is an
-`operator-ui` exemption. The agents ceiling goes from 6 to 2. §6.4 holds the
+`operator-ui` exemption. The agents ceiling goes from 5 to 1. §6.4 holds the
 block "PAR-10b-2b".
 
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
@@ -2514,7 +2514,7 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   four return names a tool.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
 - **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
-  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
+  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 5 to 1.
   `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
 - **M12.** A row id or a run id that can leave its route gets no card, and
   nothing goes out. `unsafe_segment` copies the BFF rule.
