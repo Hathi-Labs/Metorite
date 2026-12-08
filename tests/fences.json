@@ -58,6 +58,7 @@
       "tests/unit/test_credential_tenant_threading.py",
       "tests/unit/test_crm_field_input_parity.py",
       "tests/unit/test_crm_form_embed.py",
+      "tests/unit/test_crm_forms_plan.py",
       "tests/unit/test_crm_migration.py",
       "tests/unit/test_crm_public_form.py",
       "tests/unit/test_crm_sources_no_global_creds.py",
