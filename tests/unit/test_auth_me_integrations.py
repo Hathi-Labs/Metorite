@@ -39,6 +39,7 @@ What it locks:
 | M10 | the view reads the list with no ``connected_only`` | ``test_a_disabled_mcp_server_shows_no_row`` |
 | M11 | ``closed_list`` ignores ``connected_only`` | ``test_closed_list_drops_a_disabled_mcp_row_only_when_asked`` |
 | M12 | the view ignores ``ops_approved`` | ``test_a_new_op_set_asks_for_a_new_connect`` |
+| M13 | the self view skips the link gate | ``test_the_self_view_names_no_link_row_that_a_flag_holds_dark`` |
 """
 
 from __future__ import annotations
@@ -410,14 +411,21 @@ async def test_a_disabled_mcp_server_shows_no_row(world) -> None:
     assert "mcp-y" not in rows and "mcp-x" in rows
 
 
+def _mcp_row(name: str, status: str, kind: str | None = None) -> Any:
+    """One stored MCP row. With *kind*, a local connector (``link``)."""
+    meta = {} if kind is None else {"transport": "link", "connector": {"kind": kind}}
+    return SimpleNamespace(id=name, provider=f"mcp:{name}", status=status,
+                           provider_meta=meta)
+
+
 async def test_closed_list_drops_a_disabled_mcp_row_only_when_asked(monkeypatch) -> None:
     """The console keeps each MCP row. The self view gets the connected ones."""
     from gateway.connections import store
 
     async def _rows(_db: Any, _org: str, prefix: str, owning_app: str) -> list[Any]:
-        return [SimpleNamespace(provider="mcp:on", status=store.STATUS_CONNECTED),
-                SimpleNamespace(provider="mcp:off", status=store.STATUS_DISCONNECTED),
-                SimpleNamespace(provider="mcp:stale", status=store.STATUS_NEEDS_RECONNECT)]
+        return [_mcp_row("on", store.STATUS_CONNECTED),
+                _mcp_row("off", store.STATUS_DISCONNECTED),
+                _mcp_row("stale", store.STATUS_NEEDS_RECONNECT)]
 
     monkeypatch.setattr(store, "list_by_prefix", _rows)
     console = await rules_routes.closed_list(object(), ORG)
@@ -426,6 +434,34 @@ async def test_closed_list_drops_a_disabled_mcp_row_only_when_asked(monkeypatch)
     assert "mcp-on" in mine and "mcp-off" not in mine and "mcp-stale" not in mine
     assert {k for k, v in mine.items() if v == "api"} == {
         k for k, v in console.items() if v == "api"}
+
+
+@pytest.mark.parametrize(("link_orgs", "bc_orgs", "named"), [
+    ("", "", {"mcp-url"}),
+    ("", ORG, {"mcp-url"}),
+    (ORG, "", {"mcp-url", "mcp-tally"}),
+    (ORG, ORG, {"mcp-url", "mcp-tally", "mcp-bc"}),
+], ids=["both-off", "link-off", "bc-off", "both-on"])
+async def test_the_self_view_names_no_link_row_that_a_flag_holds_dark(
+        monkeypatch, link_orgs: str, bc_orgs: str, named: set[str]) -> None:
+    """Task 5688: the self view takes the gate of the metadata read
+    (``connections.mcp._link_meta_pass``). The console keeps each row."""
+    from acb_common import get_settings
+    from gateway.connections import store
+
+    async def _rows(*_a: Any) -> list[Any]:
+        return [_mcp_row("url", store.STATUS_CONNECTED),
+                _mcp_row("tally", store.STATUS_CONNECTED, "tally"),
+                _mcp_row("bc", store.STATUS_CONNECTED, "business-central")]
+
+    monkeypatch.setattr(store, "list_by_prefix", _rows)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", link_orgs, raising=False)
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", bc_orgs, raising=False)
+
+    mine = await rules_routes.closed_list(object(), ORG, connected_only=True)
+    assert {k for k, v in mine.items() if v == "mcp"} == named
+    console = await rules_routes.closed_list(object(), ORG)
+    assert {k for k, v in console.items() if v == "mcp"} == {"mcp-url", "mcp-tally", "mcp-bc"}
 
 
 # ── 7. One shared step ───────────────────────────────────────────────────────

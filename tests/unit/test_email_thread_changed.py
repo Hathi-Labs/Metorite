@@ -591,10 +591,21 @@ def test_the_act_passes_the_marker_to_the_send() -> None:
     request. A source fence beside the behaviour above."""
     import inspect
 
-    src = inspect.getsource(rc.reply_card_act)
+    from gateway.routes.email.automation import late_card
+
+    # Task 5642: ``act_reply_card`` is the one act of a reply card. The route
+    # and the late Send of a parked card both call it, so the marker reaches
+    # each path that sends a reply.
+    src = inspect.getsource(rc.act_reply_card)
     assert "expect_thread=card.thread_head or req.expect_thread" in src
     # Only the Send branch passes it: a Save sends nothing.
     assert src.index("expect_thread=card.thread_head") < src.index("_save_draft(")
+    assert "return await act_reply_card(req, background, user)" in inspect.getsource(
+        rc.reply_card_act)
+    assert "act_reply_card(req, background, user, strict=True" in inspect.getsource(
+        late_card._act)
+    # No other send of a reply in the module skips the act.
+    assert inspect.getsource(rc).count("await send_email(") == 1
 
 
 # ═══════════════════════════════════════════════════════════════════════════

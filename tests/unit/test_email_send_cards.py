@@ -40,6 +40,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import senders as s
 from sqlalchemy import text
 
+from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import tenant_engine_scope
 
@@ -486,7 +487,14 @@ class _Reached(Exception):
 
 async def _send(expect: dict[str, list[str]] | None, drow: SimpleNamespace):
     db = AsyncMock()
-    db.execute.return_value = SimpleNamespace(fetchone=lambda: drow)
+
+    async def execute(stmt: Any, params: Any = None) -> SimpleNamespace:
+        # Task 5642: the lock of the draft send is free here.
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
+        return SimpleNamespace(fetchone=lambda: drow)
+
+    db.execute.side_effect = execute
     reached: list[str] = []
 
     @asynccontextmanager
@@ -727,6 +735,8 @@ async def _send_to(provider: _OutlookDraft, *, expect: Any, drow: SimpleNamespac
     db = AsyncMock()
 
     async def execute(stmt: Any, params: Any = None) -> SimpleNamespace:
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         if "email_assistant_settings" in str(stmt):
             return SimpleNamespace(
                 fetchone=lambda: SimpleNamespace(signature=signature))

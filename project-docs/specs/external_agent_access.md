@@ -4325,7 +4325,7 @@ The classes "B in the app" and "A or B in the app" are a first reading. MCP-P2a 
 | CRM link of a mail | None stored. The CRM timeline derives it from the address (`routes/crm/activities.py`, `_record_addresses` and `_email_entries`) | Read time | No |
 | Follow-up windows | `email_assistant_settings` (`follow_up_days`, `follow_up_awaiting_days`) | The member | No |
 | Attachment text, OCR included | A cache, read by `GET /email/attachments/{id}/text` | First read | No model. OCR is a local child process |
-| Thread summary | **Not stored anywhere** | n/a | n/a |
+| Thread summary | **Not stored anywhere**. MIQ-8 (`mail_intelligence.md`) proposes one, gated on Q-MIQ-2 | n/a | n/a |
 | Shared mailbox grant and level | `email_mailbox_grants`, read by `mailbox_predicate` (`mailbox_access.py:103`) | The mailbox manager | No |
 
 #### 19.10a.2 Four pins on the ops of §19.10

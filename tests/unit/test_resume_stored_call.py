@@ -675,11 +675,15 @@ def test_the_columns_of_a_browser_read_leave_the_stored_call_out():
     columns = [c.strip() for c in pending_ask._COLUMNS.split(",")]
     assert "stored_call" not in columns
     assert "stored_call" not in pending_ask._COLUMNS
+    # Task 5642: ``answered_since`` names its own short list, and it holds no
+    # stored call either. Mutation: add ``stored_call`` to it -> red.
+    answered = [c.strip() for c in pending_ask._ANSWERED_COLUMNS.split(",")]
+    assert "stored_call" not in answered and "payload" not in answered
     src = inspect.getsource(pending_ask)
     reads = [line for line in src.splitlines() if "SELECT" in line and "chat_pending_ask" in line]
     # ``SELECT 1`` (HRD-22b ``_TWIN_APPROVED_SQL``) reads no column at all.
-    assert reads and all("_COLUMNS" in line or "stored_call" in line or '"SELECT 1 ' in line
-                         for line in reads), reads
+    allowed = ("{_COLUMNS}", "{_ANSWERED_COLUMNS}", "stored_call", '"SELECT 1 ')
+    assert reads and all(any(a in line for a in allowed) for line in reads), reads
     one = inspect.getsource(pending_ask.read_stored_call)
     assert "SELECT stored_call FROM chat_pending_ask" in one
 

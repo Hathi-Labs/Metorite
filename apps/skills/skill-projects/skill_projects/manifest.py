@@ -140,6 +140,13 @@ _JOB_REASON = (
     "A job is an external job of an open run, such as CI or the merge queue. Only a "
     "signed agent reports one, through its hook (SW-116). The chat runs no job."
 )
+#: WS-MCP SW-64 (task 5462). A person steers a running agent from the run
+#: panel or the map. SW-86 builds that control, and SW-65 gives agents their
+#: own notices. The chat gets no tool in SW-64.
+_NOTICE_REASON = (
+    "SW-86 owns the steer act, and SW-65 owns agent notices. A person steers a "
+    "running agent from its run panel. The chat has no run of its own to steer."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_REASON = (
     "A dispatch record names a task that an orchestrator gives out from its own open run. "
@@ -718,6 +725,8 @@ MANIFEST: tuple[Route, ...] = (
     # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
     Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", _DISPATCH_REASON),
+    # WS-MCP SW-64 (task 5462): a steer or a pause to a running agent, by a person.
+    Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", _NOTICE_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
