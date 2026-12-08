@@ -148,7 +148,7 @@ def redis(monkeypatch):
     async def _client():
         return r
 
-    async def _live(_tid):
+    async def _live(_tid, *, organization_id):
         return "live"
 
     monkeypatch.setattr(stream_relay, "_get_client", _client)

@@ -72,6 +72,10 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    owner. Then take your next task.
    - When a decision belongs to another person, set `for` on `ask_on_task` to
      that person's email (AP-16, D239).
+   - When the question is about a flag flip, a production act, money or
+     identity, also set `giver_only` to `flag_flip`, `production`, `money` or
+     `identity`. Where the organization keeps addressed questions for the
+     addressee, a stand-in cannot answer it (SW-121g).
    - A preview question names the pull request, what changed, where to click,
      and the visual-review result in words. The owner cannot open a localhost
      address on this box, so do not send one.
