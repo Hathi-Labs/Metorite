@@ -70,8 +70,9 @@ _RUN = (
     "(member emails) are keyed by a thread id"
 )
 _OWNER = (
-    "cc:runowner and cc:recover are keyed by a thread id and sit beside "
-    "cc:active, so they move with stream_relay's keys"
+    "cc:recover is keyed by a thread id and sits beside cc:active, so it "
+    "moves with stream_relay's keys in MT-1e slice 2b-2b. cc:runowner is the "
+    "design G holder: its value names a process, so it stays raw (class b)"
 )
 _INGEST = (
     "the ingestion:{zoho,gmail,dlq} streams hold webhook payloads of a "

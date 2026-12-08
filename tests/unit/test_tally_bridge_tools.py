@@ -254,7 +254,7 @@ def test_find_ledgers_reads_the_names_once_and_each_balance_alone():
     assert ids[0] == "BridgeLedgerNames" and ids.count("BridgeLedgerNames") == 1
     assert "BridgeLedgersToDate" not in ids
     names = reqs[0]
-    assert names.findtext(".//COLLECTION/FETCH") == "Name, Parent"
+    assert names.findtext(".//COLLECTION/FETCH") == "Name, Parent, OpeningBalance"
     assert names.find("BODY/DESC/STATICVARIABLES/SVFROMDATE") is None
     # Each balance is one ledger by its exact name, on the period of this year.
     one = [r for r in reqs if r.findtext("HEADER/ID") == "BridgeOneLedger"]

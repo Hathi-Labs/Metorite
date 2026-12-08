@@ -1654,16 +1654,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity, the run "
-            "history and the agent machines with their room, and give an agent an avatar, turn its skill families off or on, set "
-            "its display name, or register, pull or remove an agent."
+            "history and the agent machines with their room, and give an agent an avatar, "
+            "turn its skill families off or on, set its display name, register, pull or "
+            "remove an agent, or reject, clear, delete or dismiss a commit of the "
+            "self-mutation queue."
         ),
         "description": (
             "A tool pack: the Agent Registry and its office view, for the main assistant "
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. No tool reviews a commit. A run loads a pack only where tool "
-            "packs are on, "
+            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "the self-mutation queue, each on one card. No tool approves a commit or reads "
+            "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
         "tools": (
@@ -1680,6 +1683,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",
+            "agent_registry_reject_mutation",
+            "agent_registry_remutate",
+            "agent_registry_delete_mutation",
+            "agent_registry_dismiss_mutation",
         ),
         "owner": "org-admin",
         "core": False,

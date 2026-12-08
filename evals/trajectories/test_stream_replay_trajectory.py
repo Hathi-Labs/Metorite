@@ -131,80 +131,82 @@ def fake_redis(monkeypatch):
 
 async def test_ordered_replay_with_cursor(fake_redis):
     tid = "traj-replay"
-    await stream_relay.mark_active(tid, reset=True)
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
     for i in range(5):
-        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": i})
+        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": i}, organization_id=_CTL_ORG)
 
-    events = await stream_relay.replay_events(tid, since_id="0-0")
+    events = await stream_relay.replay_events(tid, since_id="0-0", organization_id=_CTL_ORG)
     assert [e["n"] for e in events] == [0, 1, 2, 3, 4]
     assert all("_stream_id" in e for e in events)
 
-    tail = await stream_relay.replay_events(tid, since_id=events[2]["_stream_id"])
+    tail = await stream_relay.replay_events(tid, since_id=events[2]["_stream_id"], organization_id=_CTL_ORG)
     assert [e["n"] for e in tail] == [3, 4]
 
 
 async def test_subscriber_terminates_on_run_finished(fake_redis):
     tid = "traj-terminal"
-    await stream_relay.mark_active(tid, reset=True)
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 0})
-    await stream_relay.push_event(tid, {"type": "RUN_FINISHED"})
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 0}, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "RUN_FINISHED"}, organization_id=_CTL_ORG)
     # Anything after the terminal event belongs to no run and must not leak.
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 99})
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 99}, organization_id=_CTL_ORG)
 
-    seen = [e async for e in stream_relay.subscribe_events(tid, since_id="0")]
+    seen = [e async for e in stream_relay.subscribe_events(tid, since_id="0", organization_id=_CTL_ORG)]
     assert [e["type"] for e in seen] == ["TEXT_MESSAGE_CONTENT", "RUN_FINISHED"]
 
 
 async def test_subscriber_drains_after_inactive(fake_redis):
     tid = "traj-drain"
-    await stream_relay.mark_active(tid, reset=True)
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 0})
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 1})
-    await stream_relay.mark_inactive(tid)
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 0}, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "n": 1}, organization_id=_CTL_ORG)
+    await stream_relay.mark_inactive(tid, organization_id=_CTL_ORG)
 
-    seen = [e async for e in stream_relay.subscribe_events(tid, since_id="0")]
+    seen = [e async for e in stream_relay.subscribe_events(tid, since_id="0", organization_id=_CTL_ORG)]
     assert [e["n"] for e in seen] == [0, 1]
 
 
 async def test_reset_establishes_run_boundary(fake_redis):
     tid = "traj-reset"
-    await stream_relay.mark_active(tid, reset=True)
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "run": 1})
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "run": 1}, organization_id=_CTL_ORG)
 
     # New run on the same thread: replay-from-0 must see ONLY its events.
-    await stream_relay.mark_active(tid, reset=True)
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "run": 2})
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "run": 2}, organization_id=_CTL_ORG)
 
-    events = await stream_relay.replay_events(tid, since_id="0-0")
+    events = await stream_relay.replay_events(tid, since_id="0-0", organization_id=_CTL_ORG)
     assert [e["run"] for e in events] == [2]
 
 
 async def test_late_push_does_not_resurrect_finished_run(fake_redis):
     tid = "traj-xx"
-    await stream_relay.mark_active(tid, reset=True)
-    await stream_relay.mark_inactive(tid)
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
+    await stream_relay.mark_inactive(tid, organization_id=_CTL_ORG)
 
     # A late in-flight push after cancel/finish refreshes TTLs with xx=True —
     # it must NOT flip the thread back to active.
-    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "late": True})
-    assert await stream_relay.is_active(tid) is False
+    await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "late": True}, organization_id=_CTL_ORG)
+    assert await stream_relay.is_active(tid, organization_id=_CTL_ORG) is False
 
 
 async def test_push_sse_event_parses_both_frame_formats(fake_redis):
     tid = "traj-sse"
-    await stream_relay.mark_active(tid, reset=True)
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
 
     assert await stream_relay.push_sse_event(
         tid, 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hi"}\n\n',
+        organization_id=_CTL_ORG,
     ) != ""
     assert await stream_relay.push_sse_event(
         tid, 'event: RUN_FINISHED\ndata: {"type": "RUN_FINISHED"}\n\n',
+        organization_id=_CTL_ORG,
     ) != ""
     # Unparseable frames are reported as not-pushed, never raised.
-    assert await stream_relay.push_sse_event(tid, "data: not-json\n\n") == ""
-    assert await stream_relay.push_sse_event(tid, ": keepalive\n\n") == ""
+    assert await stream_relay.push_sse_event(tid, "data: not-json\n\n", organization_id=_CTL_ORG) == ""
+    assert await stream_relay.push_sse_event(tid, ": keepalive\n\n", organization_id=_CTL_ORG) == ""
 
-    events = await stream_relay.replay_events(tid, since_id="0-0")
+    events = await stream_relay.replay_events(tid, since_id="0-0", organization_id=_CTL_ORG)
     assert [e["type"] for e in events] == ["TEXT_MESSAGE_CONTENT", "RUN_FINISHED"]
 
 
@@ -289,7 +291,7 @@ async def test_cancel_run_relays_over_bus_when_task_not_local(fake_redis):
     the bus (the owning worker's listener stops the run) and still emits the
     idempotent terminal teardown."""
     tid = "traj-cancel-remote"
-    await stream_relay.mark_active(tid, reset=True)
+    await stream_relay.mark_active(tid, reset=True, organization_id=_CTL_ORG)
     cancelled: list[dict] = []
     # Stand in for the owning worker: local cancel applier + live listener.
     stream_relay.register_control_command(
@@ -311,8 +313,8 @@ async def test_cancel_run_relays_over_bus_when_task_not_local(fake_redis):
 
     # Terminal teardown still ran (idempotent): thread marked inactive + a
     # cancelled RUN_FINISHED pushed for subscribers.
-    assert await stream_relay.is_active(tid) is False
-    events = await stream_relay.replay_events(tid, since_id="0-0")
+    assert await stream_relay.is_active(tid, organization_id=_CTL_ORG) is False
+    events = await stream_relay.replay_events(tid, since_id="0-0", organization_id=_CTL_ORG)
     assert any(
         e["type"] == "RUN_FINISHED" and e.get("cancelled") for e in events
     )
