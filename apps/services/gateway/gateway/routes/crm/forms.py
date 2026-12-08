@@ -459,10 +459,13 @@ async def _out(db: Any, row: Any) -> dict[str, Any]:
 HISTORY_KEYS: tuple[str, ...] = (
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
-    "source_tags", "daily_cap", "privacy_contact", "closes_at", "confirmation_mail",
+    "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
+    "confirmation_mail",
 )
 #: The keys of one field in a history row.
-HISTORY_FIELD_KEYS: tuple[str, ...] = ("key", "label", "type", "required", "maps_to")
+HISTORY_FIELD_KEYS: tuple[str, ...] = (
+    "key", "label", "type", "required", "placeholder", "options", "maps_to",
+)
 #: The area of a form in ``crm_change_log``.
 HISTORY_AREA = "form"
 
@@ -1143,10 +1146,13 @@ async def patch_form(form_id: str, request: Request,
             except public_door.DoorMissing:
                 raise _door_missing() from None
         before, after = change_log.diff(history_values(row), history_values(updated))
-        keys = ", ".join(after) or "no key"
-        await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
-                        summary=f"Changed the form {change_log.quoted(updated.name)}: {keys}",
-                        before=before, after=after)
+        # A save that changes no value writes no row: a row of the history can
+        # never be removed, so it must name what changed.
+        if after:
+            await _log_form(db, user, via, fid, action=change_log.CHANGE, ladder=change_log.COMPANY,
+                            summary=(f"Changed the form {change_log.quoted(updated.name)}: "
+                                     f"{', '.join(after)}"),
+                            before=before, after=after)
         return await _out(db, updated)
 
 

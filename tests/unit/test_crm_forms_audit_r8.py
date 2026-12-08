@@ -71,9 +71,10 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 _ALLOWED = {
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
-    "source_tags", "daily_cap", "privacy_contact", "closes_at", "confirmation_mail",
+    "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
+    "confirmation_mail",
 }
-_FIELD_KEYS = {"key", "label", "type", "required", "maps_to"}
+_FIELD_KEYS = {"key", "label", "type", "required", "placeholder", "options", "maps_to"}
 
 
 # ── Static ──────────────────────────────────────────────────────────────────
@@ -178,6 +179,40 @@ def _assert_config_only(row: Any) -> None:
 
 
 # ── 1. One row for each write ───────────────────────────────────────────────
+
+
+@_DB_GATE
+async def test_a_save_names_what_it_changed_or_writes_no_row(hist) -> None:
+    """A history row can never be removed. So a PATCH of a placeholder, of the
+    choices or of the campaign names that change, and a PATCH that changes no
+    value writes no row."""
+    p, org = hist, hist.org_a
+    rep = _rep(org)
+    res = await _call(p, rep, "POST", "/forms", _body(name="Quiet form"))
+    assert res.status_code == 201, res.text
+    fid, fields = res.json()["id"], res.json()["fields"]
+
+    async def patch(extra: dict) -> None:
+        v = await _version(p, org, fid)
+        done = await _call(p, rep, "PATCH", f"/forms/{fid}", {"version": v, **extra})
+        assert done.status_code == 200, done.text
+
+    await patch({"name": "Quiet form"})
+    assert len(_rows(p, org, fid)) == 1
+
+    changed = [dict(f) for f in fields]
+    changed[0]["placeholder"] = "Your first name"
+    row = await _one_more(p, org, fid, lambda: _call(
+        p, rep, "PATCH", f"/forms/{fid}",
+        {"version": 2, "fields": changed}), 200)
+    assert row.after["fields"][0]["placeholder"] == "Your first name"
+    assert row.before["fields"][0]["placeholder"] != "Your first name"
+    assert row.summary == 'Changed the form "Quiet form": fields'
+
+    campaign = "11111111-1111-4111-8111-111111111111"
+    row = await _one_more(p, org, fid, lambda: _call(
+        p, rep, "PATCH", f"/forms/{fid}", {"version": 3, "campaign_id": campaign}), 200)
+    assert row.after == {"campaign_id": campaign}
 
 
 @_DB_GATE
