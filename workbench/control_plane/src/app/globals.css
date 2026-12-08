@@ -3631,6 +3631,21 @@ html[data-refresh] button[data-capture-btn].text-xs {
   font-size: max(12px, var(--text-caption));
 }
 
+/* THEME-1g (task 5171): the footnote size keeps the same 12 px floor.
+   The rule above skips an element with a size variant, so the view tabs and
+   buttons (`glass:text-footnote`) and the list rows of My Tasks
+   (`text-[0.8125rem]`) stayed at 0.8125rem x 0.875 = 11.4 px at compact
+   density. Both are exactly 0.8125rem, so `max(12px, 0.8125rem)` can never
+   shrink them: 13 px at default and comfortable density stays 13 px. The
+   glass variant is read only in the glass look, so the rule asks for it. Fence:
+   `refreshTextFloor.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) .text-\[0\.8125rem\] {
+  font-size: max(12px, 0.8125rem);
+}
+html[data-refresh][data-look="glass"] :is(main, aside, [data-app-bar="desktop"]) [class*="glass:text-footnote"] {
+  font-size: max(12px, 0.8125rem);
+}
+
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
    ring. The field keeps a quiet hairline, and focus lifts it to the accent.
    The working state still shows in the run itself, not in a glow. */
