@@ -158,6 +158,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "shell/intent.py::_fill": "form fields copied from the member's own words",
     # Someone else owns the prompt, or the output is not prose.
     GW + "apps/runtime.py::ai_complete": "the Custom App author owns the prompt",
+    GW + "studio/screen_ai.py::_call": "the author of the Studio screen owns the prompt (STU-CF-R3 C)",
     GW + "integrations.py::discover_api": "an API configuration as JSON, for an admin",
     "apps/services/gateway/gateway/connections/api_discovery_ai.py::_ask": "a draft of read operations as JSON, for an admin",
     GW + "workflows/modules.py::_call_generator": "generates code",
