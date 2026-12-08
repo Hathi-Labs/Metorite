@@ -17,7 +17,7 @@ import type { Row } from "@/lib/studio/dataDoor";
 import { cx } from "./cx";
 import { cellKind, filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import type { CellKind, SortState } from "./dataTableModel";
-import { formatMoney, formatNumber, isMoney } from "./format";
+import { formatMoney, isMoney } from "./format";
 import { OverflowTip } from "./overflowTip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
 
@@ -65,7 +65,6 @@ function keyOf(c: DataTableColumn): string {
 function shown(value: unknown): ReactNode {
   if (value === null || value === undefined || value === "") return "";
   if (isMoney(value)) return formatMoney(value);
-  if (typeof value === "number") return formatNumber(value, { compact: false });
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   if (Array.isArray(value)) return value.map((v) => (typeof v === "object" && v !== null ? label(v) : String(v))).join(", ");
   if (typeof value === "object") return label(value);
