@@ -236,6 +236,22 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`BC_CONNECTOR_ORGS` opens the Business Central kind of a local connector
+(`integrations_console.md` §3.8.15.7, BC-OP-4a). Off for an org, a
+`business-central` row does not run. No chat and no agent gets it as a tool,
+because `outbound_guard.client_for` refuses it and the run read and the meta
+read drop it. The run read does not check its health. An admin cannot look
+up or approve a `business-central` pairing, and both routes answer 404. The
+console still lists the row. The Tally kind does not change. `*` lists every
+org, and the default is empty.
+
+Its one reader is `acb_auth.connector_pairing.bc_connector_allowed`. Each
+request asks it, so a reload applies at once in the gateway. The edge does not
+read it, because the pairing start accepts each kind before it knows the org.
+`LINK_CONNECTOR_ORGS` must also hold the org. Only the owner flips it
+(`--owner-approved`), because a pairing sends the books of a customer's ERP to
+the model vendors.
+
 `CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
 (`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows that the calendar sync

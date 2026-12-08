@@ -326,6 +326,11 @@ class McpServer:
     transport: str = ""
     connection_id: str = ""
     organization_id: str = ""
+    #: BC-OP-4a (§3.8.15.1): the kind of a ``link`` row, from
+    #: ``StoredServer.connector["kind"]``. ``client_for`` refuses the kind
+    #: ``business-central`` for an org off ``BC_CONNECTOR_ORGS``. Empty for
+    #: a URL row.
+    connector_kind: str = ""
     #: PERM-1 (task 5527): the run holds the email pack, and
     #: ``PERM_READ_GRANT_ORGS`` names the org. The server attaches with its
     #: read tools only (:func:`_hold_reads_only`). False keeps every tool.

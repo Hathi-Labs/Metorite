@@ -1252,3 +1252,96 @@ async def test_no_log_line_holds_a_body_or_a_header_value(lnk, monkeypatch) -> N
     text = json.dumps(logs, default=str)
     assert secret not in text and "sess-secret-123" not in text
     assert any(e["event"] == "connector_link.call_timeout" for e in logs)
+
+
+# ── The Business Central kind (BC-OP-4a, §3.8.15.7) ─────────────────────────
+
+BC = {"kind": "business-central", "machine": "BC-PC"}
+
+
+def _kind_conn(kind: str, conn: str = CONN) -> Any:
+    from dataclasses import replace
+
+    row = _conn(conn=conn)
+    return replace(row, provider_meta={"transport": "link", "connector": {"kind": kind}})
+
+
+def test_the_kind_of_a_row_reads_from_either_shape() -> None:
+    from gateway import outbound_guard
+    from orchestrator._maf_mcp import McpServer
+
+    assert outbound_guard.connector_kind_of(_server(connector=dict(BC))) == "business-central"
+    assert outbound_guard.connector_kind_of(
+        McpServer(name="bc", url="", connector_kind="business-central")) == "business-central"
+    assert outbound_guard.connector_kind_of(_server()) == ""
+    assert outbound_guard.connector_kind_of(McpServer(name="t", url="")) == ""
+
+
+async def test_a_bc_row_of_an_org_off_the_bc_flag_is_refused(lnk, monkeypatch) -> None:
+    from gateway import outbound_guard
+
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", OTHER_ORG, raising=False)
+    with pytest.raises(outbound_guard.OutboundRefused) as caught:
+        await outbound_guard.client_for(_server(connector=dict(BC)))
+    assert caught.value.reason == "flag off"
+    assert lnk.streams == {}
+
+
+async def test_a_bc_row_of_an_org_on_the_bc_flag_gets_the_link(lnk, monkeypatch) -> None:
+    from gateway import outbound_guard
+    from gateway.connections import link_transport
+
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", ORG, raising=False)
+    client = await outbound_guard.client_for(_server(connector=dict(BC)))
+    try:
+        assert link_transport.describe(client) == (ORG, CONN)
+    finally:
+        await client.aclose()
+
+
+async def test_a_tally_row_off_the_bc_flag_still_gets_the_link(lnk, monkeypatch) -> None:
+    from gateway import outbound_guard
+    from gateway.connections import link_transport
+
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    client = await outbound_guard.client_for(_server(connector={"kind": "tally"}))
+    try:
+        assert link_transport.describe(client) == (ORG, CONN)
+    finally:
+        await client.aclose()
+
+
+async def test_the_run_read_drops_a_bc_row_of_an_org_off_the_bc_flag(lnk, monkeypatch) -> None:
+    from gateway.connections import mcp
+
+    async def _write(*_a: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(mcp, "_write_link_state", _write)
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    tally, bc, url_row = _kind_conn("tally"), _kind_conn("business-central", OTHER_CONN), _url_conn()
+    await _health(ORG, tally.id)
+    await _health(ORG, bc.id)
+    kept = await mcp._link_pass(ORG, [url_row, tally, bc])
+    assert [c.id for c in kept] == [url_row.id, tally.id]
+    # The BC row left before its health read: one read, for the Tally row.
+    assert lnk.calls.get("hgetall", 0) == 1
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", ORG, raising=False)
+    kept = await mcp._link_pass(ORG, [url_row, tally, bc])
+    assert [c.id for c in kept] == [url_row.id, tally.id, bc.id]
+
+
+@pytest.mark.parametrize("link_filter", ["fresh", "flag"])
+async def test_the_meta_read_drops_a_bc_row_of_an_org_off_the_bc_flag(
+        lnk, monkeypatch, link_filter: str) -> None:
+    from gateway.connections import mcp
+
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    tally, bc, url_row = _kind_conn("tally"), _kind_conn("business-central", OTHER_CONN), _url_conn()
+    await _health(ORG, tally.id)
+    await _health(ORG, bc.id)
+    kept = await mcp._link_meta_pass(ORG, [url_row, tally, bc], link_filter)
+    assert [c.id for c in kept] == [url_row.id, tally.id]
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "*", raising=False)
+    kept = await mcp._link_meta_pass(ORG, [url_row, tally, bc], link_filter)
+    assert [c.id for c in kept] == [url_row.id, tally.id, bc.id]

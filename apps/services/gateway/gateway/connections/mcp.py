@@ -629,6 +629,24 @@ def _is_oauth(conn: store.Connection) -> bool:
     return (conn.provider_meta or {}).get("auth") == store.AUTH_OAUTH
 
 
+def _link_kind(conn: store.Connection) -> str:
+    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
+    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
+    facts = (conn.provider_meta or {}).get("connector")
+    if not isinstance(facts, dict):
+        return ""
+    return str(facts.get("kind") or "").strip().lower()
+
+
+def _kind_dark(org: str, conn: store.Connection) -> bool:
+    """True when the kind of the ``link`` row is gated off for *org*: the
+    kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The run
+    read and the meta read then drop the row (§3.8.15.7)."""
+    from acb_auth import connector_pairing
+
+    return not connector_pairing.connector_kind_allowed(_link_kind(conn), org)
+
+
 def _is_link(conn: store.Connection) -> bool:
     """True when the row is a local connector (``transport = link``, §3.8.3).
     The case and the spaces of the stored value do not matter."""
@@ -1484,6 +1502,8 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
     passes as it is.
 
     * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
+    * An org off ``BC_CONNECTOR_ORGS`` gets no ``business-central`` row
+      (BC-OP-4a, :func:`_kind_dark`).
     * Each ``link`` row reads its health key. A change of state writes the
       row (:func:`_write_link_state`). A stale ``link_no_poll`` row reads its
       credential once in 60 s at most (:func:`_link_recheck_due`).
@@ -1499,6 +1519,9 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
     keep = {c.id for c in conns if not _is_link(c)}
     if not connector_pairing.link_connector_allowed(org):
         return [c for c in conns if c.id in keep]
+    # BC-OP-4a: a ``business-central`` row of an org off ``BC_CONNECTOR_ORGS``
+    # leaves the read before its health read and its state write.
+    links = [c for c in links if not _kind_dark(org, c)]
     now = time.time()
     changed: dict[str, store.Connection] = {}
     for conn in links:
@@ -1557,6 +1580,8 @@ async def _link_meta_pass(org: str, conns: list[store.Connection],
 
     * No ``link`` row: no Redis read.
     * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
+    * An org off ``BC_CONNECTOR_ORGS`` gets no ``business-central`` row
+      (BC-OP-4a, :func:`_kind_dark`).
     * ``"flag"`` keeps each ``link`` row of an org on the flag, and reads no
       health.
     * ``"fresh"`` keeps a ``link`` row only when :func:`_link_live` passes,
@@ -1572,8 +1597,12 @@ async def _link_meta_pass(org: str, conns: list[store.Connection],
     keep = {c.id for c in conns if not _is_link(c)}
     if not connector_pairing.link_connector_allowed(org):
         return [c for c in conns if c.id in keep]
+    # BC-OP-4a: a ``business-central`` row of an org off ``BC_CONNECTOR_ORGS``
+    # leaves the read, also for ``"flag"``.
+    links = [c for c in links if not _kind_dark(org, c)]
     if link_filter == "flag":
-        return conns
+        live = {c.id for c in links}
+        return [c for c in conns if c.id in keep or c.id in live]
     now = time.time()
     for conn in links:
         health = await _link_health(org, conn)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -68,6 +69,19 @@ class Settings:
     # the build. ``tally_bridge.brand`` reads it, and an unknown value is
     # Metorite.
     brand: str = ""
+    # BC-OP-2 (integrations_console.md §3.8.15). The connector kind, and the
+    # settings of the Business Central reader. ``bc_enabled`` is off, so
+    # ``validate`` refuses the BC kind (§3.8.15.7). The BC credential is not
+    # here: ``bc/credentials.py`` holds it.
+    kind: str = "tally"
+    bc_enabled: bool = False
+    bc_url: str = ""
+    bc_instance: str = ""
+    bc_auth: str = "basic"
+    bc_tls: str = "verify"
+    bc_cert_sha256: str = ""
+    # ``api`` or ``odata``. The first connect sets it. Empty until then.
+    bc_mode: str = ""
 
     def validate(self) -> Settings:
         """Refuse a setting that breaks a rule of the brief. Returns self."""
@@ -105,7 +119,110 @@ class Settings:
                 )
         if self.public_host and ("/" in self.public_host or ":" in self.public_host):
             raise SettingsError("PUBLIC_HOST is a host name only, with no scheme, path or port.")
+        _check_bc(self)
         return self
+
+
+KINDS = ("tally", "business-central")
+_BC_INSTANCE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normal_pin(text: str) -> str:
+    """A SHA-256 fingerprint as 64 lower-case hex characters, with no colons.
+
+    The one home of the pin form. ``bc/reader/tls.py`` imports it from here,
+    so the settings import nothing of the reader. Raises ValueError."""
+    pin = text.replace(":", "").strip().lower()
+    if not _SHA256_HEX.match(pin):
+        raise ValueError("A pin is the SHA-256 of the certificate: 64 hex characters.")
+    return pin
+
+
+def _check_bc(s: Settings) -> None:
+    """BC-OP-2: the kind, and the settings of the BC reader (§3.8.15.2,
+    §3.8.15.3 and §3.8.15.7). The loopback check of TALLY_URL stays for Tally."""
+    if s.kind not in KINDS:
+        raise SettingsError("KIND must be tally or business-central.")
+    if s.kind == "business-central" and not s.bc_enabled:
+        # §3.8.15.7: the program gate against a wrong click.
+        raise SettingsError("KIND business-central needs BC_ENABLED. It is off in this release.")
+    if s.kind == "business-central" and not (s.bc_url and s.bc_instance):
+        raise SettingsError("KIND business-central needs BC_URL and BC_INSTANCE.")
+    if s.bc_auth not in ("basic", "windows"):
+        raise SettingsError("BC_AUTH must be basic or windows.")
+    if s.bc_tls not in ("verify", "pin", "plain"):
+        raise SettingsError("BC_TLS must be verify, pin or plain.")
+    if s.bc_cert_sha256 and not _SHA256_HEX.match(s.bc_cert_sha256):
+        # The loaders store the normal form (``normal_pin``). validate only checks.
+        raise SettingsError("BC_CERT_SHA256 must be 64 lower-case hex characters, with no colons.")
+    if s.bc_tls == "pin" and not s.bc_cert_sha256:
+        raise SettingsError("BC_TLS pin needs BC_CERT_SHA256: 64 lower-case hex characters.")
+    if s.bc_mode not in ("", "api", "odata"):
+        raise SettingsError("BC_MODE must be api or odata.")
+    if s.bc_instance and not _BC_INSTANCE.match(s.bc_instance):
+        raise SettingsError(
+            "BC_INSTANCE must be 1 to 64 letters, digits, - or _, such as BC230."
+        )
+    if s.bc_url:
+        _check_bc_url(s.bc_url, s.bc_tls)
+
+
+def _check_bc_url(url: str, tls: str) -> None:
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - a bad port raises here
+    except ValueError as exc:
+        raise SettingsError("BC_URL has a bad port.") from exc
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or "@" in parts.netloc
+    ):
+        raise SettingsError(
+            "BC_URL is a scheme, a host and a port only, such as https://bc01.office.lan:7048."
+        )
+    if parts.scheme == "http":
+        if tls != "plain":
+            raise SettingsError("BC_URL http:// needs BC_TLS plain. Else use https://.")
+        if not _is_local_address(parts.hostname):
+            raise SettingsError(
+                "BC_URL http:// goes only to a loopback or private address. Use https://."
+            )
+    elif tls == "plain":
+        raise SettingsError("BC_TLS plain needs an http:// BC_URL.")
+
+
+#: The only nets that plain HTTP may reach. ``is_private`` is not used: on
+#: Python 3.12 it is true for 6to4 (2002::/16) and NAT64 (64:ff9b:1::/48),
+#: which route to public addresses.
+_LOCAL_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
+def _is_local_address(host: str) -> bool:
+    """A loopback or private IP address. A host name is not an address."""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]").split("%")[0])
+    except ValueError:
+        return False
+    return any(ip.version == net.version and ip in net for net in _LOCAL_NETS)
 
 
 def _check_tally_exe(path: str) -> None:
@@ -154,6 +271,15 @@ _NAMES: dict[str, tuple[str, type]] = {
     "LINK_URL": ("link_url", str),
     "LOG_DIR": ("log_dir", str),
     "BRAND": ("brand", str),
+    # BC-OP-2 (§3.8.15). The env name of bc_enabled is TALLY_BRIDGE_BC_ENABLED.
+    "KIND": ("kind", str),
+    "BC_ENABLED": ("bc_enabled", bool),
+    "BC_URL": ("bc_url", str),
+    "BC_INSTANCE": ("bc_instance", str),
+    "BC_AUTH": ("bc_auth", str),
+    "BC_TLS": ("bc_tls", str),
+    "BC_CERT_SHA256": ("bc_cert_sha256", str),
+    "BC_MODE": ("bc_mode", str),
 }
 
 
@@ -173,6 +299,9 @@ def settings_from_mapping(values: Mapping[str, str]) -> Settings:
                 kwargs[attr] = tuple(p.strip() for p in raw.split("|") if p.strip())
             elif kind is bool:
                 kwargs[attr] = _on_off(raw)
+            elif attr == "bc_cert_sha256":
+                # BC-OP-2: AB:CD:.. or upper case is stored as 64 lower-case hex.
+                kwargs[attr] = normal_pin(raw)
             else:
                 kwargs[attr] = kind(raw)
         except ValueError as exc:

@@ -230,15 +230,47 @@ export function nameProblem(name: string): string | null {
   return NAME_RE.test(name) ? null : NAME_HELP;
 }
 
-/** A name that passes the rule, from the machine name. */
-export function suggestName(machine: string): string {
+// ── The kind of program (BC-OP-4a, spec §3.8.15.6) ─────────────────────────
+
+/** The kind of the Business Central on-premises program (`CONNECTOR_KINDS`). */
+export const BC_KIND = "business-central";
+
+/** The words of a kind. A kind with no entry shows as the server sent it. */
+const KIND_LABEL: Record<string, string> = {
+  tally: "TallyPrime",
+  [BC_KIND]: "Business Central (on-premises)",
+};
+
+/** The member word for the kind of a local connector (UX_RUBRIC U2: not "Kind"). */
+export const KIND_FACT_LABEL = "Connects to";
+
+export function isBcKind(kind: string | null | undefined): boolean {
+  return (kind ?? "").trim().toLowerCase() === BC_KIND;
+}
+
+/** The kind in words, for the approval screen and the connection sheet. */
+export function kindLabel(kind: string | null | undefined): string {
+  const k = (kind ?? "").trim();
+  return KIND_LABEL[k.toLowerCase()] ?? k;
+}
+
+/** The placeholders of the Name and the Label fields, by kind. */
+export function namePlaceholders(kind: string | null | undefined): { name: string; label: string } {
+  return isBcKind(kind)
+    ? { name: "bc-office", label: "Office BC" }
+    : { name: "tally-office", label: "Office Tally" };
+}
+
+/** A name that passes the rule, from the machine name: `bc-<machine>` for the BC kind. */
+export function suggestName(machine: string, kind?: string | null): string {
+  const prefix = isBcKind(kind) ? "bc" : "tally";
   const slug = machine
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-  const name = `tally-${slug}`.replace(/-+$/g, "");
-  return NAME_RE.test(name) ? name : "tally";
+  const name = `${prefix}-${slug}`.replace(/-+$/g, "");
+  return NAME_RE.test(name) ? name : prefix;
 }
 
 // ── Who may use it ─────────────────────────────────────────────────────────
@@ -325,10 +357,15 @@ export interface ApproveForm {
 }
 
 /** The first state of the approval: Only these people, with the admin chosen. */
-export function defaultForm(adminEmail: string, machine: string, access: AccessState): ApproveForm {
+export function defaultForm(
+  adminEmail: string,
+  machine: string,
+  access: AccessState,
+  kind?: string | null,
+): ApproveForm {
   const email = adminEmail.trim().toLowerCase();
   return {
-    name: suggestName(machine),
+    name: suggestName(machine, kind),
     label: "",
     mode: access === "on" ? "chosen" : access === "no_manage" ? "admins" : "everyone",
     groups: [],

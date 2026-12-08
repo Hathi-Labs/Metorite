@@ -82,6 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dev-link-file", help="pair, serve: DEV ONLY, a file that holds the link credential"
     )
+    parser.add_argument(
+        "--dev-bc-file",
+        help="BC-OP-2: DEV ONLY, a file that holds the Business Central user and key",
+    )
     parser.add_argument("--ledger", help="record-requests: a busy ledger with a known Dr balance")
     for flag, what in (
         ("--year-from", "the first day of the books"),
@@ -391,6 +395,8 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     _unlink_quietly(args, settings_store)
     if getattr(args, "windows", False):
         (stores.data_dir() / stores.COPY_KEY_FILE).unlink(missing_ok=True)
+        # BC-OP-2: the BC credential goes with the program (§3.8.15.3).
+        (stores.data_dir() / stores.BC_FILE).unlink(missing_ok=True)
     try:
         copy_dir = settings_store.load().copy_dir
     except SettingsError as exc:
