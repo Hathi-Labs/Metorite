@@ -25,6 +25,7 @@ import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
   sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
 import {
@@ -324,22 +325,6 @@ export function ConversationView({
 
 export const isDraftEmail = isDraft;
 
-/** The identity of a picked file, for the set of files already on the draft. */
-const attKeys = new WeakMap<SendAttachment, string>();
-export function attKey(a: SendAttachment): string {
-  const known = attKeys.get(a);
-  if (known) return known;
-  // FNV-1a over the content, so two files of one name and one size differ.
-  let h = 0x811c9dc5;
-  for (let i = 0; i < a.contentB64.length; i++) {
-    h ^= a.contentB64.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  const key = `${a.filename}:${a.contentB64.length}:${h.toString(16)}`;
-  attKeys.set(a, key);
-  return key;
-}
-
 /** "1.2 MB" for a file chip. */
 function fileSizeText(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
@@ -466,7 +451,7 @@ export function DraftCard({
   const [artifacts, setArtifacts] = useState<ArtifactAttachmentRef[]>([]);
   const readingRef = useRef(0);
   // The files that an earlier save of this card already put on the draft.
-  const filesOnDraft = useRef<Set<string>>(new Set());
+  const draftFilesRef = useRef<DraftFiles | null>(null);
   const addFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
@@ -649,8 +634,10 @@ export function DraftCard({
     // the card has one session, 0 (EM-G3c-3 item 1).
     await autosave.drain(0);
     try {
-      const freshAtt = attachments.filter((a) => !filesOnDraft.current.has(attKey(a)));
-      const freshArt = artifacts.filter((a) => !filesOnDraft.current.has(a.path));
+      // The provider ADDS the files of each save, so a retry of a failed send
+      // sends only the files that the draft does not hold (task 4965).
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts);
       // Task 4965: an IMAP draft holds no file, so the card sends the mail
       // with its files, and then the draft goes.
       if (sendsFilesDirect(provider, attachments.length + artifacts.length)) {
@@ -667,6 +654,8 @@ export function DraftCard({
         });
         void deleteEmail(draft.id);
       } else {
+        // The card keeps its one draft, so it cannot replace it.
+        if (removed !== "no") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
         // Persist the latest edits — Cc/Bcc included, now carried on the provider
         // draft — then send THIS draft natively (Drafts → Sent, no duplicate).
         // sendDraft removes it from the list. No more full-send detour for a Cc'd
@@ -683,10 +672,9 @@ export function DraftCard({
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
         }, openedText, combinedBody(), provider));
-        // The provider ADDS the files of each save, so a retry of a failed send
-        // must not send these again.
-        freshAtt.forEach((a) => filesOnDraft.current.add(attKey(a)));
-        freshArt.forEach((a) => filesOnDraft.current.add(a.path));
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts,
+          draft.hasAttachments);
         if (noticeAfterSave(saved)) markLost();
         // A `lost` stops the first press, and the card shows the notice. The
         // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier

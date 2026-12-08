@@ -7,6 +7,7 @@
 // ConversationView share each rule here. Vitest runs with no DOM in this
 // package, so a rule inside a component has no fence. Each rule lives here
 // once, and `draftAutosave.test.ts` holds it.
+import type { ArtifactAttachmentRef, SendAttachment } from "./api";
 import type { EmailAccount } from "./types";
 
 // ── Item 10: the pick limit ─────────────────────────────────────────────
@@ -14,11 +15,12 @@ import type { EmailAccount } from "./types";
 /**
  * The most bytes of files that one mail may carry from the composer.
  *
- * The Next proxy cuts a request body over 10,485,760 bytes
- * (`experimental.proxyClientMaxBodySize`), and the cut route answers 422.
- * The composer sends each file as base64, which is 4/3 of its bytes. So the
- * base64 of 7,500,000 bytes is 10,000,000 bytes, and the rest of the request
- * keeps 485,760 bytes. The limit holds for each provider, Outlook too.
+ * The composer sends each file as base64, which is 4/3 of its bytes, so
+ * 7,500,000 bytes make a request of about 10,000,000 bytes. The Next proxy
+ * takes 100 MB (`experimental.proxyClientMaxBodySize`, task 3811). The limit
+ * was set under the older 10 MB of that proxy, and it stays: a save or a send
+ * has 30 seconds, and a Gmail draft sends each of its files again. The limit
+ * holds for each provider, Outlook too.
  *
  * A workspace artifact is not in the count: the gateway reads its bytes, so
  * they never pass through the proxy.
@@ -96,6 +98,107 @@ export function sendsFilesDirect(
 ): boolean {
   return provider === "imap" && fileCount > 0;
 }
+
+// ── Task 4965: each file goes on a draft once ──────────────────────────
+
+/** The identity of a picked file, for the set of files already on the draft. */
+const attKeys = new WeakMap<SendAttachment, string>();
+export function attKey(a: SendAttachment): string {
+  const known = attKeys.get(a);
+  if (known) return known;
+  // FNV-1a over the content, so two files of one name and one size differ.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < a.contentB64.length; i++) {
+    h ^= a.contentB64.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const key = `${a.filename}:${a.contentB64.length}:${h.toString(16)}`;
+  attKeys.set(a, key);
+  return key;
+}
+
+const artKey = (a: ArtifactAttachmentRef) => `${a.agent ?? ""}:${a.path}`;
+
+/** The files that the saves of one composer session put on one draft. */
+export interface DraftFiles {
+  draftId: string;
+  session: number;
+  keys: ReadonlySet<string>;
+  /** The draft held a file before the first of those saves. */
+  heldBefore: boolean;
+}
+
+/** The draft that a save writes. `id` is null for a new draft. */
+export interface DraftTarget {
+  id: string | null;
+  session: number;
+}
+
+/** The record, when it is of this draft and this session. */
+const recordOf = (record: DraftFiles | null, draft: DraftTarget) =>
+  record && record.draftId === draft.id && record.session === draft.session ? record : null;
+
+/**
+ * The files that the save before a send puts on the draft.
+ *
+ * A provider ADDS the files of each save. So after a save that worked and a
+ * send that failed, the next save sends only the files that the draft does not
+ * hold. An autosave sends no file, so it does not change the record.
+ *
+ * No save can take a file off a draft. When the member removed a file that the
+ * draft holds, `removed` says what the composer does:
+ * - `replace`: write a new draft with each file of `freshAtt` and `freshArt`,
+ *   and delete the old draft after the send.
+ * - `refuse`: the old draft holds another file too, which a new draft would
+ *   lose. The send stops with {@link DRAFT_HOLDS_REMOVED_FILE}.
+ */
+export function filesForSave(
+  record: DraftFiles | null,
+  draft: DraftTarget,
+  attachments: readonly SendAttachment[],
+  artifacts: readonly ArtifactAttachmentRef[],
+): { freshAtt: SendAttachment[]; freshArt: ArtifactAttachmentRef[]; removed: "no" | "replace" | "refuse" } {
+  const held = recordOf(record, draft);
+  const now = new Set([...attachments.map(attKey), ...artifacts.map(artKey)]);
+  if (held && [...held.keys].some((key) => !now.has(key))) {
+    return {
+      freshAtt: [...attachments],
+      freshArt: [...artifacts],
+      removed: held.heldBefore ? "refuse" : "replace",
+    };
+  }
+  return {
+    freshAtt: attachments.filter((a) => !held?.keys.has(attKey(a))),
+    freshArt: artifacts.filter((a) => !held?.keys.has(artKey(a))),
+    removed: "no",
+  };
+}
+
+/**
+ * The record after a save that worked: the draft holds each file of the
+ * composer. `draftHadFile` is the flag of the draft before this save.
+ */
+export function filesSaved(
+  record: DraftFiles | null,
+  saved: { id: string; session: number },
+  attachments: readonly SendAttachment[],
+  artifacts: readonly ArtifactAttachmentRef[],
+  draftHadFile: boolean,
+): DraftFiles | null {
+  const held = recordOf(record, saved);
+  const keys = new Set([...attachments.map(attKey), ...artifacts.map(artKey)]);
+  if (!held && keys.size === 0) return record;
+  return {
+    draftId: saved.id,
+    session: saved.session,
+    keys,
+    heldBefore: held ? held.heldBefore : draftHadFile,
+  };
+}
+
+/** The words of a send that would carry a file that the member removed. */
+export const DRAFT_HOLDS_REMOVED_FILE =
+  "The draft still holds a file that you removed. Add the file again, or discard this draft and start a new one.";
 
 // ── Item 12: the wait ───────────────────────────────────────────────────
 

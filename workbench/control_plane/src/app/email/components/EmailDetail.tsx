@@ -54,6 +54,7 @@ import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   continuedBody, draftToContinue, isForwardSubject, draftToUpdate, holdPick, pickProblem, recordSave,
   sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   saveFailureText, sendFailureText,
   supersededDraft, NO_COMPOSER_DRAFTS, draftsAfterSend, markGone, newReplyDrafts, ownDraft,
   retireDrafts, threadWithoutComposerDrafts,
@@ -207,6 +208,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const lastSaveRef = useRef<SavedDraft | null>(null);
   // `hasAttachments` of the row that the last save returned (EM-G3c-2 item 12).
   const replyHasFileRef = useRef(false);
+  // The files that a save before a send put on a draft (task 4965).
+  const draftFilesRef = useRef<DraftFiles | null>(null);
   // The bytes of the picks that are being read (EM-G3c-3 item 5).
   const readingRef = useRef(0);
   const [loadingFullBody, setLoadingFullBody] = useState(false);
@@ -1035,6 +1038,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // reply stays threaded). A plain reply with no draft/attachments still
       // sends fresh.
       const hasAtt = replyAttachments.length > 0 || replyArtifacts.length > 0;
+      // Task 4965: each file goes on the draft once. A draft that holds a
+      // removed file gives way to a new draft, and it goes after the send.
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draftIdRef.current, session },
+        replyAttachments, replyArtifacts);
+      if (!isForward && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!isForward && removed === "replace" && draftIdRef.current) {
+        staleDraftsRef.current.push(draftIdRef.current);
+        draftIdRef.current = null;
+        replyHasFileRef.current = false;
+      }
       // A change of From with an old draft takes the draft path too: it awaits
       // the real send, so the old draft goes only after the send (§11.6
       // case 8). The direct path returns before the send runs.
@@ -1062,11 +1076,18 @@ export function EmailDetail({ email }: EmailDetailProps) {
           bcc: bccArr,
           subject: replySubject(),
           body: composedReply(replyBody),
-          attachments: replyAttachments.length ? replyAttachments : undefined,
-          artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
         });
-        // When the send fails, the next autosave updates this draft, and it
-        // holds the files now (EM-G3c-2 item 12).
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: saved.id, session }, replyAttachments, replyArtifacts,
+          replyHasFileRef.current);
+        // When the send fails, the next Send and the next autosave update this
+        // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
+        if (replySessionRef.current === session) {
+          draftIdRef.current = saved.id;
+          lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
+        }
         if (saved.id === draftIdRef.current) replyHasFileRef.current = saved.hasAttachments;
         // The reply holds this draft too, so the reset ends it. A reply that
         // the member opened since then does not take it (review round 1, P2).
