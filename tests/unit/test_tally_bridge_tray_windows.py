@@ -85,11 +85,10 @@ def test_no_user_right_on_the_secret_store_or_the_data_folder():
     )
 
 
-def test_the_tray_is_a_windows_only_dependency():
+def test_the_tray_libraries_install_on_windows_and_macos_only():
     text = (BRIDGE / "pyproject.toml").read_text(encoding="utf-8")
-    assert (
-        "pystray" in text and "sys_platform == 'win32'" in text.split("pystray")[1].split("\n")[0]
-    )
+    for name in ("pystray>=0.19,<1", "pillow>=10"):
+        assert f"\"{name}; sys_platform == 'win32' or sys_platform == 'darwin'\"" in text
     lock = (BRIDGE / "uv.lock").read_text(encoding="utf-8")
     assert 'name = "pystray"' in lock
 

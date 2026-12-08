@@ -95,6 +95,34 @@ def companies(root: ET.Element) -> list[Company]:
     return out
 
 
+def voucher_types(root: ET.Element) -> dict[str, str]:
+    """``{voucher type name: parent name}``, from ``BridgeVoucherTypes``."""
+    out: dict[str, str] = {}
+    for el in _objects(root, "VOUCHERTYPE"):
+        name = _name(el)
+        if name:
+            out[name] = _text(el, "PARENT")
+    return out
+
+
+def types_under(types: dict[str, str], asked: str) -> set[str]:
+    """The casefolded names of *asked* and of every type under it, at any
+    depth. A loop in the parents ends the walk."""
+    want = asked.casefold()
+    parents = {k.casefold(): v.casefold() for k, v in types.items()}
+    found = {want}
+    for name in parents:
+        seen: set[str] = set()
+        at = name
+        while at and at not in seen:
+            if at == want:
+                found.add(name)
+                break
+            seen.add(at)
+            at = parents.get(at, "")
+    return found
+
+
 def company_names(root: ET.Element) -> list[str]:
     """The open companies, from the answer to ``BridgeCompanies`` (R02)."""
     names = [_name(el) for el in _objects(root, "COMPANY")]

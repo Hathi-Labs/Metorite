@@ -144,7 +144,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     lane that owns the next step.
 13. **Each slice follows CLAUDE.md §4.** Preview the change to the owner with
     `ask_on_task`. Then run the gate: `ci_local` or GitHub pr-check on the
-    same SHA, then `premerge.sh`. Then merge. Production takes `main` at the
+    same SHA, then `premerge.sh`. Read its block "READ BEFORE gh pr merge",
+    if it prints one: a `NEW` line turns main red, so fix it first (task 5619).
+    Then merge. Production takes `main` at the
     next release slot: 05:30, 13:30 or 21:30 UTC. Never dispatch `deploy.yml`.
 14. **A CI wait goes to lane-merge.** GitHub can queue a pull request for
     hours, so one lane, lane-merge, waits for the checks of every pull request

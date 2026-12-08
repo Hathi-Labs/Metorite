@@ -157,6 +157,35 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
   });
 });
 
+/**
+ * Task 5639: the note of the active rail row. The THEME-1f dim rule painted the
+ * second ink on the accent fill, because it is the more specific of the two.
+ */
+describe("the note of the active rail row takes the accent ink (task 5639)", () => {
+  const css = readFileSync(fileURLToPath(new URL("../app/globals.css", import.meta.url)), "utf8");
+  const NOTE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent .text-muted-foreground\\/60 {";
+
+  /** [classes and attributes, elements] of one selector with no id. */
+  const weight = (selector: string): [number, number] => {
+    // `:is()` and `:not()` weigh as their heaviest part: one class or attribute here.
+    const flat = selector.replace(/:(is|not)\(((?:[^()\\]|\\.)*)\)/g, ".x").replace(/\\./g, "_");
+    return [flat.match(/\.[\w-]+|\[[^\]]*\]/g)?.length ?? 0, flat.match(/(^|\s)[a-z]+/g)?.length ?? 0];
+  };
+
+  it("sets the accent ink", () => {
+    const at = css.indexOf(NOTE);
+    expect(at).toBeGreaterThan(-1);
+    expect(css.slice(at, css.indexOf("}", at))).toContain("color: var(--primary-foreground);");
+  });
+
+  it("is more specific than the dim rule", () => {
+    const dim = css.split("\n").find((l) => l.startsWith("html[data-refresh] :is(main, aside") && l.includes("muted-foreground\\/60"))!;
+    const [a, b] = weight(NOTE.slice(0, -2));
+    const [c, d] = weight(dim.slice(0, -2));
+    expect(a > c || (a === c && b > d), `${a},${b} against ${c},${d}`).toBe(true);
+  });
+});
+
 describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (task 5171)", () => {
   const AT = CSS.indexOf("THEME-1g (task 5171)");
   const BLOCK = CSS.slice(CSS.indexOf("*/", AT) + 2, CSS.indexOf("/* The Ask bar is plain under the refresh", AT));
