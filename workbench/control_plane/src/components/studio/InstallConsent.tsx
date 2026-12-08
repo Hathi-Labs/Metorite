@@ -6,9 +6,10 @@
  * One shared component. It reads what an install of the app at a scope asks the installer to agree
  * to, and it draws each row of that answer. It holds no list of capabilities: a new key in the
  * answer is a new row (`lib/studio/installConsent.ts`, `sectionsOf`). On an upgrade, the lines of
- * `widens` come first, marked New. The button sends the `consent_hash` of the answer on screen. A
- * 409 `consent_changed` reads the consent again and asks again, with a short note. A 202 says that
- * the install waits for a review.
+ * `widens` come first, marked New. The button sends the `consent_hash`, the `version` and the
+ * `files_sha256` of the answer on screen. A 409 `consent_changed` reads the consent again and asks
+ * again, with a short note. A 202 says that the install waits for a review. Where the organization
+ * lets the owner approve their own version (STU-CF-1a), the org install installs at once instead.
  *
  * It draws nothing for a member who may not install, and while the read has no answer.
  * MKT-5 mounts the same component on the store listing page. Fence: `InstallConsent.test.tsx`.

@@ -8,6 +8,9 @@
  * A Board needs an object with a select field of one value and options, because the lanes come from
  * it. So the Board is offered only for such an object. A delete takes the page cells that show the
  * view with it, and says so first.
+ *
+ * ONE-4: the form of one view in the one IDE passes `only`. The tab then shows that view alone, with
+ * no adder, because a new view is a new part of the draft.
  */
 import { useState } from "react";
 
@@ -29,10 +32,13 @@ export interface ViewsTabProps {
   onChange: (manifest: unknown) => void;
   /** The Code tab holds JSON that does not parse, so an edit here would drop it. */
   locked: boolean;
+  /** ONE-4: the id of the one view to show, as the form of that view. Absent, the tab shows each view. */
+  only?: string;
 }
 
-export default function ViewsTab({ manifest, onChange, locked }: ViewsTabProps) {
-  const views = isObject(manifest) && Array.isArray(manifest.views) ? manifest.views.filter(isObject) : [];
+export default function ViewsTab({ manifest, onChange, locked, only }: ViewsTabProps) {
+  const every = isObject(manifest) && Array.isArray(manifest.views) ? manifest.views.filter(isObject) : [];
+  const views = only === undefined ? every : every.filter((v) => str(v.id) === only);
   const objects = isObject(manifest) && Array.isArray(manifest.objects) ? manifest.objects.filter(isObject).filter((o) => str(o.name)) : [];
   const label = (name: string) => str(objects.find((o) => str(o.name) === name)?.label) || name;
   const [block, setBlock] = useState<ViewBlock>("table");
@@ -66,8 +72,8 @@ export default function ViewsTab({ manifest, onChange, locked }: ViewsTabProps) 
 
   return (
     <div className="flex flex-col gap-3 p-3">
-      {adder}
-      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {only === undefined ? adder : null}
+      {only === undefined && hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
       {views.length === 0 ? (
         <EmptyState icon="LayoutGrid" message="This draft declares no view yet."
           hint="Add a Table or a Board above, or ask Mira for a Form." />

@@ -39,6 +39,14 @@ inside a frame (``window.parent !== window``), the script posts
 comes from ``location.pathname``. The code sits in the one script with the
 nonce, so the CSP does not change. A closed or paused page has no script.
 
+**The retry key** (CRM-FORMS UX-1a, task 5011). On each page load the script
+makes one key ``ID``: 24 bytes of ``crypto.getRandomValues``, each cut to one
+of 64 url-safe letters, so 24 letters. Each post of the page sends it as
+``idem``, and a retry after a network failure sends the same key again. The
+server stores one row for a key and answers each replay with the thank-you
+(``public_form`` "The retry key"). With no ``crypto``, the page sends no key
+and posts as before.
+
 The script posts JSON to the path of the page plus ``/submit``, the submit
 route of the same door. The body carries ``consent: {marketing,
 notice_version}``: the state of the box, and the version of the texts that
@@ -144,6 +152,11 @@ function tell(t){if(!C.pm||W.parent===W||!M)return;
 try{W.parent.postMessage({type:t,token:TK,height:M.offsetTop+M.offsetHeight+16},C.pm);}catch(e){}}
 if(C.pm&&W.parent!==W&&M){if(W.ResizeObserver){new W.ResizeObserver(function(){tell('form:resize');}).observe(M);}
 tell('form:resize');}
+function key(){var a=new Uint8Array(24),s='',
+h='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+try{W.crypto.getRandomValues(a);}catch(e){return null;}
+Array.prototype.forEach.call(a,function(b){s+=h.charAt(b%64);});return s;}
+var ID=key();
 function done(s,j){
 if(s===200&&j&&j.ok===true){f.hidden=true;tell('form:done');
 if(typeof j.redirect_url==='string'&&/^https:\/\//.test(j.redirect_url)){
@@ -163,6 +176,7 @@ clear();show('');var fields={};C.fields.forEach(function(x){fields[x.key]=value(
 var hp=document.getElementById('hp'),mk=document.getElementById('mk');
 var body={fields:fields,tag:C.tag,context:C.context,hp:hp?hp.value:'',ft:C.ft,
 consent:{marketing:mk?mk.checked===true:false,notice_version:C.nv}};
+if(ID)body.idem=ID;
 btn.disabled=true;btn.textContent=C.t.sending;
 fetch(location.pathname.replace(/\/+$/,'')+'/submit',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify(body),credentials:'omit',cache:'no-store',redirect:'error'})

@@ -16,6 +16,14 @@
  * Touch: drop `TOUCH` from a control and "each control is a touch target" turns
  * red. Invalid: drop `aria-invalid` or `data-refused` and "draws the words
  * under the add field" turns red.
+ *
+ * Task 5540: the add field is the shared `SearchPicker`. Draw a raw input
+ * again, and "draws the add field as the shared people-and-group picker"
+ * turns red.
+ *
+ * D258: draw the list for `restricted: false`, and "draws Everyone who can use
+ * AI Studio" turns red. Open code with no dialog, and "Allow everyone asks
+ * first" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -53,7 +61,14 @@ const { default: CodeRightCard, CodeRightView } = await import("./CodeRightCard"
 type Props = import("./CodeRightCard").CodeRightViewProps;
 type Load = import("./CodeRightCard").CodeRightLoad;
 import {
+  SEARCH_FAILED_HINT,
   EMPTY_LIST,
+  EMPTY_RESTRICTED,
+  INTRO_LIST,
+  INTRO_OPEN,
+  OPEN_AGAIN_LABEL,
+  OPEN_LABEL,
+  RESTRICT_LABEL,
   NO_RIGHT,
   NOT_AVAILABLE,
   UNREADABLE_READ,
@@ -67,8 +82,9 @@ const SETTING: CodeSetting = {
 const noop = () => {};
 const view = (over: Partial<Props> = {}): string =>
   renderToStaticMarkup(createElement(CodeRightView, {
-    load: { kind: "ready", setting: SETTING }, busy: false, draft: "", fieldError: null, failure: null, notice: null,
-    onDraft: noop, onAdd: noop, onRemove: noop, onToggle: noop, onRetry: noop, ...over,
+    load: { kind: "ready", setting: SETTING }, busy: false, search: async () => [], fieldError: null, failure: null,
+    notice: null, onPick: noop, onRemove: noop, onRestrict: noop, onOpenAll: noop, onToggle: noop,
+    onRetry: noop, ...over,
   }));
 const asLoad = (setting: CodeSetting): Load => ({ kind: "ready", setting });
 
@@ -82,11 +98,17 @@ describe("the card draws each state", () => {
     expect(html).toContain('aria-label="Remove group:design"');
     expect(html.match(/>Remove</g)).toHaveLength(2);
   });
-  it("draws the add field with a label, an Add button and a form, so Enter adds", () => {
+  it("draws the add field as the shared people-and-group picker, with a label", () => {
     const html = view();
-    expect(html).toMatch(/<form/);
     expect(html).toMatch(/<label[^>]*for="code-right-writer"[^>]*>Add a person or a group</);
-    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*Add<\/button>/);
+    const input = html.match(/<input[^>]*>/)?.[0] ?? "";
+    expect(input).toContain('id="code-right-writer"');
+    expect(input).toContain('role="combobox"');
+    expect(input).toContain('aria-autocomplete="list"');
+    expect(input).toContain('placeholder="Search people and groups, or type an email"');
+    // A pick adds at once, so the field has no form and no Add button.
+    expect(html).not.toMatch(/<form/);
+    expect(html).not.toMatch(/>Add<\/button>/);
   });
   it("says code is on, and labels the switch with the act", () => {
     const html = view();
@@ -104,12 +126,78 @@ describe("the card draws each state", () => {
   it("names the last change", () => {
     expect(view()).toMatch(/Last changed by boss@x\.io at [^<]*2026/);
   });
-  it("draws the empty list with its words, and says code is off", () => {
+  it("draws the empty list with its words, says code is off, and keeps the picker", () => {
     const html = view({ load: asLoad({ ...SETTING, writers: [] }) });
     expect(html).toContain(EMPTY_LIST);
     expect(html).toContain("code is off for every member");
     expect(html).not.toContain(">Remove<");
     expect(html).toContain("Add a person or a group");
+    expect(html).toMatch(/<input[^>]*role="combobox"/);
+    expect(html).not.toContain(OPEN_LABEL);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
+    // The switch line never says that code is on for the people of an empty list.
+    expect(html).not.toContain("Code is on for the people below.");
+    expect(html).toContain("Code is off for every member, because the list is empty.");
+  });
+  it("says when the search failed, and links the words to the field", () => {
+    const html = view({ searchFailed: true });
+    expect(html).toContain(SEARCH_FAILED_HINT.replace("<", "&lt;").replace(">", "&gt;"));
+    expect(html).toMatch(/<input[^>]*aria-describedby="code-right-search-note"/);
+    expect(view()).not.toContain("The search of people and groups failed");
+  });
+  it("with no restricted key, draws the card as before the flag", () => {
+    const html = view();
+    expect(html).toContain(INTRO_LIST);
+    expect(html).not.toContain(OPEN_LABEL);
+    expect(html).not.toContain(RESTRICT_LABEL);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
+  });
+  it("draws Everyone who can use AI Studio for restricted false, with no list and no picker", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: [], restricted: false }) });
+    expect(html).toContain(OPEN_LABEL);
+    expect(html).toContain(INTRO_OPEN);
+    expect(html).not.toContain(INTRO_LIST);
+    expect(html).toContain("Code is on for everyone who can use AI Studio.");
+    expect(html).not.toContain("Code is on for the people below.");
+    expect(html).not.toContain(EMPTY_LIST);
+    expect(html).not.toContain("Nobody can write code");
+    expect(html).not.toMatch(/<input/);
+    expect(html).toMatch(new RegExp(`<button[^>]*id="code-right-restrict"[^>]*>(?:(?!</button>)[\\s\\S])*${RESTRICT_LABEL}`));
+    const restrict = html.match(/<button[^>]*id="code-right-restrict"[^>]*>/)?.[0] ?? "";
+    expect(restrict).toMatch(/max-sm:min-h-11/);
+    expect(restrict).toMatch(/pointer-coarse:min-h-11/);
+    expect(view({ busy: true, load: asLoad({ ...SETTING, restricted: false }) }))
+      .toMatch(/<button[^>]*id="code-right-restrict"[^>]*disabled=""|<button[^>]*disabled=""[^>]*id="code-right-restrict"/);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
+    // The pause switch stays.
+    expect(html).toContain("Pause code for everyone");
+  });
+  it("in the open state, says that a kept list counts again later", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: false }) });
+    expect(html).toContain("The list of 2 named people and groups is kept.");
+    expect(html).not.toContain('aria-label="Remove ada@x.io"');
+  });
+  it("draws the list, the picker and Allow everyone again for restricted true", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: true }) });
+    expect(html).toContain(INTRO_LIST);
+    expect(html).toContain("Code is on for the people below.");
+    expect(html).toContain('aria-label="Remove ada@x.io"');
+    expect(html).toMatch(/<input[^>]*role="combobox"/);
+    expect(html).toMatch(new RegExp(`<button[^>]*max-sm:min-h-11[^>]*>(?:(?!</button>)[\\s\\S])*${OPEN_AGAIN_LABEL}`));
+    expect(html).not.toContain(OPEN_LABEL);
+  });
+  it("a restricted empty list says that nobody can write code", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: [], restricted: true }) });
+    expect(html).toContain(EMPTY_RESTRICTED);
+    expect(html).toContain("Code is off for every member, because the list is empty.");
+    expect(html).toContain(OPEN_AGAIN_LABEL);
+    expect(html).toMatch(/<input[^>]*role="combobox"/);
+  });
+  it("in a paused open org, the switch line names the pause and Resume stays", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: false, paused: true, paused_at: "2026-12-01T10:00:00+00:00", paused_by: "boss@x.io" }) });
+    expect(html).toMatch(/Code is paused since/);
+    expect(html).toContain("Resume code");
+    expect(html).toContain(OPEN_LABEL);
   });
   it("draws the words under the add field and links them to it", () => {
     const html = view({ fieldError: "That writer is on the list already." });
@@ -129,8 +217,8 @@ describe("the card draws each state", () => {
     const ready = view();
     const error = view({ load: { kind: "error", words: UNREADABLE_READ } });
     const controls = [...(ready.match(/<(?:button|input)[^>]*>/g) ?? []), ...(error.match(/<button[^>]*>/g) ?? [])];
-    // The switch, two Remove, the field, Add and Try again.
-    expect(controls).toHaveLength(6);
+    // The switch, two Remove, the field and Try again.
+    expect(controls).toHaveLength(5);
     for (const c of controls) {
       expect(c, c).toMatch(/max-sm:min-h-11/);
       expect(c, c).toMatch(/pointer-coarse:min-h-11/);
@@ -171,7 +259,7 @@ describe("the card draws each state", () => {
   it("busy turns each button and the field off", () => {
     const html = view({ busy: true });
     const buttons = html.match(/<button[^>]*>/g) ?? [];
-    expect(buttons.length).toBe(4);
+    expect(buttons.length).toBe(3);
     for (const b of buttons) expect(b, b).toContain('disabled=""');
     expect(html.match(/<input[^>]*>/)?.[0]).toContain('disabled=""');
   });
@@ -264,9 +352,7 @@ describe("the card, with its calls", () => {
   });
   it("an add sends the whole list with If-Match, and shows the server answer, not the list it sent", async () => {
     let p = await mount({ status: 200, body: SETTING });
-    p.onDraft("  New@X.io ");
-    p = render();
-    p.onAdd();
+    p.onPick("  New@X.io ");
     // The call is open. The card still shows the old list, and each button is off.
     p = render();
     expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
@@ -280,7 +366,6 @@ describe("the card, with its calls", () => {
     p = render();
     expect(writersOf(p)).toEqual(["ada@x.io", "new@x.io"]);
     expect(p.busy).toBe(false);
-    expect(p.draft).toBe("");
     expect(p.notice).toBe("Saved.");
   });
   it("shows the old list until the server answers a remove", async () => {
@@ -305,21 +390,18 @@ describe("the card, with its calls", () => {
   it("a bad writer never calls the server, and says why under the field", async () => {
     let p = await mount({ status: 200, body: SETTING });
     for (const bad of ["org", "nobody", "ADA@x.io", ""]) {
-      p.onDraft(bad);
-      p = render();
-      p.onAdd();
+      p.onPick(bad);
       p = render();
       expect(p.fieldError, bad).toBeTruthy();
     }
     expect(calls).toHaveLength(1);
   });
   it("one press at a time: a second add while a call runs sends nothing", async () => {
-    let p = await mount({ status: 200, body: SETTING });
-    p.onDraft("new@x.io");
-    p = render();
-    p.onAdd();
-    p.onAdd();
+    const p = await mount({ status: 200, body: SETTING });
+    p.onPick("new@x.io");
+    p.onPick("new@x.io");
     p.onRemove("ada@x.io");
+    p.onRestrict?.();
     p.onToggle();
     expect(calls).toHaveLength(2);
   });
@@ -337,15 +419,12 @@ describe("the card, with its calls", () => {
   });
   it("a 422 shows the server message under the field", async () => {
     let p = await mount({ status: 200, body: SETTING });
-    p.onDraft("new@x.io");
-    p = render();
-    p.onAdd();
+    p.onPick("new@x.io");
     pending.shift()!.resolve(422, { detail: { code: "bad_subject", message: "A writer is at most 320 characters." } });
     await tick();
     p = render();
     expect(p.fieldError).toBe("A writer is at most 320 characters.");
     expect(p.failure).toBeNull();
-    expect(p.draft).toBe("new@x.io");
   });
   it("a 403 on a write leaves words and no list", async () => {
     let p = await mount({ status: 200, body: SETTING });
@@ -391,20 +470,91 @@ describe("the card, with its calls", () => {
     await tick();
     expect(render().notice).toBeNull();
   });
-  it("an edit of the field clears the error and the Saved. line", async () => {
+  it("a bad pick clears the Saved. line, and the next good pick clears the error", async () => {
     let p = await mount({ status: 200, body: SETTING });
     p.onRemove("ada@x.io");
     pending.shift()!.resolve(200, { ...SETTING, writers: [], changed: true });
     await tick();
     p = render();
-    p.onDraft("n");
+    expect(p.notice).toBe("Saved.");
+    p.onPick("n");
     p = render();
     expect(p.notice).toBeNull();
-    p.onAdd();
-    p = render();
     expect(p.fieldError).toBeTruthy();
-    p.onDraft("ne");
+    p.onPick("new@x.io");
     expect(render().fieldError).toBeNull();
+  });
+  it("Restrict sends the list with restricted true and If-Match, at once", async () => {
+    let p = await mount({ status: 200, body: { ...SETTING, writers: [], restricted: false } });
+    p.onRestrict?.();
+    p = render();
+    expect(p.busy).toBe(true);
+    expect(p.asking).toBe(false);
+    expect(calls[1].init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: [], restricted: true });
+    expect((calls[1].init?.headers as Record<string, string>)["If-Match"]).toBe(SETTING.updated_at);
+    pending.shift()!.resolve(200, { ...SETTING, writers: [], restricted: true, changed: true });
+    await tick();
+    p = render();
+    expect(p.load.kind === "ready" && p.load.setting.restricted).toBe(true);
+  });
+  it("Allow everyone asks first, and sends nothing until the admin says yes", async () => {
+    let p = await mount({ status: 200, body: { ...SETTING, restricted: true } });
+    p.onOpenAll?.();
+    p = render();
+    expect(p.asking).toBe(true);
+    expect(calls).toHaveLength(1);
+    p.onCancelOpen?.();
+    p = render();
+    expect(p.asking).toBe(false);
+    expect(calls).toHaveLength(1);
+    p.onOpenAll?.();
+    p = render();
+    p.onConfirmOpen?.();
+    p = render();
+    expect(p.asking).toBe(false);
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], restricted: false });
+    pending.shift()!.resolve(200, { ...SETTING, restricted: false, changed: true });
+    await tick();
+    p = render();
+    expect(p.load.kind === "ready" && p.load.setting.restricted).toBe(false);
+  });
+  it("an add in a restricted org sends no restricted key, so the server keeps it", async () => {
+    const p = await mount({ status: 200, body: { ...SETTING, restricted: true } });
+    p.onPick("new@x.io");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design", "new@x.io"] });
+  });
+  it("a failed read of the directory keeps the typed row and says the search failed", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    const asked = p.search("new@x.io");
+    pending.shift()!.resolve(403, { detail: "Forbidden" });
+    expect(await asked).toEqual([{ id: "new@x.io", name: "new@x.io", hint: "Add this email address" }]);
+    p = render();
+    expect(p.searchFailed).toBe(true);
+    // The next read that works clears the words.
+    const again = p.search("bo");
+    pending.shift()!.resolve(200, { people: [{ subject: "bo@x.io", displayName: "Bo", kind: "person" }], groups: [] });
+    await again;
+    expect(render().searchFailed).toBe(false);
+  });
+  it("the search reads the one directory and drops each writer on the list", async () => {
+    const p = await mount({ status: 200, body: SETTING });
+    const asked = p.search("ad");
+    expect(calls[1].url).toBe("/api/chat/directory?q=ad");
+    pending.shift()!.resolve(200, {
+      people: [
+        { subject: "ada@x.io", displayName: "Ada", kind: "person" },
+        { subject: "bo@x.io", displayName: "Bo Lee", kind: "person" },
+      ],
+      groups: [
+        { subject: "group:design", displayName: "Design", kind: "group", memberCount: 4 },
+        { subject: "group:admins", displayName: "Admins team", kind: "group", memberCount: 1 },
+      ],
+    });
+    expect(await asked).toEqual([
+      { id: "bo@x.io", name: "Bo Lee", hint: "bo@x.io" },
+      { id: "group:admins", name: "Admins team", hint: "Group, 1 member" },
+    ]);
   });
   it("a 412 with no current shows the list of a new read", async () => {
     let p = await mount({ status: 200, body: SETTING });
@@ -443,10 +593,9 @@ describe("the card, with its calls", () => {
 describe("the focus comes back", () => {
   /** Start one act, check that nothing moves while it runs, then answer it. */
   async function act(
-    start: (p: Props) => void, status: number, body: unknown, setting: CodeSetting = SETTING, draft = "",
+    start: (p: Props) => void, status: number, body: unknown, setting: CodeSetting = SETTING,
   ): Promise<Props> {
-    let p = await mount({ status: 200, body: setting });
-    if (draft) { p.onDraft(draft); p = commit(); }
+    const p = await mount({ status: 200, body: setting });
     focused = [];
     start(p);
     commit();
@@ -461,23 +610,29 @@ describe("the focus comes back", () => {
     commit();
     expect(focused).toEqual([]);
   });
-  it("after an add that worked, to the empty field", async () => {
-    const p = await act((x) => x.onAdd(), 200, { ...SETTING, changed: true }, SETTING, "new@x.io");
+  it("after an add that worked, to the field", async () => {
+    await act((x) => x.onPick("new@x.io"), 200, { ...SETTING, changed: true });
     expect(focused).toEqual([FIELD]);
-    expect(p.draft).toBe("");
   });
-  it("after an add that failed, to the field with its text and error", async () => {
+  it("after an add that failed, to the field with its error", async () => {
     const body = { detail: { code: "bad_subject", message: "No." } };
-    const p = await act((x) => x.onAdd(), 422, body, SETTING, "new@x.io");
+    const p = await act((x) => x.onPick("new@x.io"), 422, body);
     expect(focused).toEqual([FIELD]);
-    expect(p.draft).toBe("new@x.io");
     expect(p.fieldError).toBe("No.");
   });
+  it("after Restrict, to the field", async () => {
+    await act((x) => x.onRestrict?.(), 200, { ...SETTING, restricted: true, changed: true },
+      { ...SETTING, restricted: false });
+    expect(focused).toEqual([FIELD]);
+  });
+  it("after Allow everyone, to Restrict to named people", async () => {
+    await act((x) => { x.onOpenAll?.(); render().onConfirmOpen?.(); }, 200,
+      { ...SETTING, restricted: false, changed: true }, { ...SETTING, restricted: true });
+    expect(focused).toEqual(["code-right-restrict"]);
+  });
   it("after a bad writer that never left the page, to the field", async () => {
-    let p = await mount({ status: 200, body: SETTING });
-    p.onDraft("nobody");
-    p = commit();
-    p.onAdd();
+    const p = await mount({ status: 200, body: SETTING });
+    p.onPick("nobody");
     expect(focused).toEqual([FIELD]);
     expect(calls).toHaveLength(1);
   });
@@ -550,7 +705,13 @@ describe("the sources", () => {
   });
   it("the card uses the shared controls and draws no raw button, input or select", () => {
     expect(card).toContain('@/components/ui/Button');
-    expect(card).toContain('@/components/ui/Input');
+    // Task 5540: the add field is the ONE search picker, not a second one.
+    expect(card).toContain('@/components/ui/SearchPicker');
+    // The focus that comes back after a save never opens the list by itself.
+    expect(card).toContain("openOnFocus={false}");
+    // Opening code to everyone asks in the one dialog (D258).
+    expect(card).toContain('@/components/ui/ConfirmDialog');
+    expect(card).toContain("fetchDirectory");
     expect(card).not.toMatch(/<button\b/);
     expect(card).not.toMatch(/<input\b/);
     expect(card).not.toMatch(/<select\b/);

@@ -9,7 +9,9 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { checkFilePaths } from "./filePaths";
+import { isScreenSource } from "./draftScreens";
+import { checkFilePaths, isSourceFile } from "./filePaths";
+import { sourceRefusal } from "./screenCompile";
 
 const ROOT = resolve(__dirname, "../../../../..");
 const cases = (JSON.parse(readFileSync(join(ROOT, "tests/fixtures/studio_file_path_cases.json"), "utf-8")) as {
@@ -26,4 +28,31 @@ describe("checkFilePaths", () => {
       expect(checkFilePaths(c.paths)).toBe(c.message);
     });
   }
+});
+
+// L1b-2 D9 (task 5543): the path rule of a screen. The rows are the file that
+// `tests/unit/test_studio_screen_source_cases.py` checks against `is_source_file` and
+// `is_screen_source`. Mutation: drop the dot rule of `isScreenSource`, or a path rule of
+// `onePathRefusal` -> the matching rows turn red.
+const sourceCases = (JSON.parse(readFileSync(join(ROOT, "tests/fixtures/studio_screen_source_cases.json"), "utf-8")) as {
+  cases: { name: string; path: unknown; source: boolean; screen: boolean }[];
+}).cases;
+
+describe("isSourceFile and isScreenSource", () => {
+  it("has rows for each outcome", () => {
+    const outcomes = new Set(sourceCases.map((c) => `${c.source}/${c.screen}`));
+    expect([...outcomes].sort()).toEqual(["false/false", "true/false", "true/true"]);
+  });
+  for (const c of sourceCases) {
+    it(`gives the gateway answer: ${c.name}`, () => {
+      expect(isSourceFile(c.path)).toBe(c.source);
+      expect(isScreenSource(c.path)).toBe(c.screen);
+    });
+  }
+  it("the compiler takes each screen file as the entry of a map", () => {
+    for (const c of sourceCases.filter((r) => r.screen)) {
+      const p = c.path as string;
+      expect(sourceRefusal({ [p]: "export default () => null" }, p), c.name).toBeNull();
+    }
+  });
 });

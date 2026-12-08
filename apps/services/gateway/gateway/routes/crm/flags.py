@@ -330,6 +330,15 @@ def crm_forms_mail_orgs() -> frozenset[str]:
     return _parse_orgs(str(get_settings().crm_forms_mail_orgs or ""))
 
 
+def forms_mail_listed() -> bool:
+    """True when ``CRM_FORMS_MAIL_ORGS`` names any org (S13c, task 5350).
+
+    The send job reads it first in each tick, so a dark tick reads nothing.
+    It never stands in for :func:`forms_mail_allowed`, which each org needs.
+    """
+    return bool(crm_forms_mail_orgs())
+
+
 def forms_mail_allowed(organization_id: str | None) -> bool:
     """True when the forms of this org may queue the thank-you mail (task 5349).
 

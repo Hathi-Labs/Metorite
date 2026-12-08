@@ -746,6 +746,14 @@ def crm_module_href(module: str, record_id: Any) -> str:
             + "&mrec=" + quote(str(module) + ":" + str(record_id)))
 
 
+def crm_form_href(form_id: Any) -> str:
+    """The link that opens one web form in the CRM (CRM-M10-UX-1c, task
+    5558): the ``forms`` tab with ``form=<id>``, the view state of
+    ``app/crm/lib/urlState.ts``. The form notices of the bell call it."""
+    # Not an f-string, for the reason in ``crm_module_href``.
+    return "/crm?tab=forms&form=" + quote(str(form_id))
+
+
 def crm_reports_href() -> str:
     """The link that opens the Reports tab of the CRM (WS-53 CRM-Q28 item
     14). The My Day card ``digest_ready`` calls it, so the CRM links of the

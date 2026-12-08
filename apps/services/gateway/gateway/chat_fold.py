@@ -433,8 +433,8 @@ def build_extraction_conversation(
 ) -> list[dict[str, str]]:
     """Assemble the conversation to hand to Mem0 at the run boundary.
 
-    Shared by both orchestrator paths (``/agent/run/stream`` and
-    ``/copilot/chat``) so run-end memory extraction is identical: the prior
+    Used by ``/agent/run/stream`` for its run-end memory extraction. Task 5519
+    removed the run-end extraction of ``/copilot/chat``. It holds the prior
     user/assistant turns, then the current user *message* (deduped against the
     tail of history), then the FOLDED ANSWER (``folded["content"]``) — the piece
     a client-side, reader-lifetime-bound extraction could never guarantee

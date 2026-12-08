@@ -21,6 +21,15 @@
 import React from "react";
 import ScrollStrip from "@/components/ScrollStrip";
 
+/**
+ * The count of an inactive pill. It is dimmed to 60%, which put it at
+ * 2.62 : 1 in Aroh light. Under the design refresh (`html[data-refresh]`) it
+ * keeps the pill's own muted ink, 4.5 : 1 or more (THEME-1m, task 5451). Flag
+ * off: unchanged. A CSS variant, not `DESIGN_REFRESH`: this file is in the
+ * Studio screen kit, whose runtime has no `process` (`frameRuntime.test.ts`).
+ */
+export const INACTIVE_COUNT_CLASS = "ml-1 opacity-60 [html[data-refresh]_&]:opacity-100";
+
 export interface FilterPillDef {
   id: string;
   label: string;
@@ -58,7 +67,7 @@ export default function FilterPills({
           >
             {item.label}
             {item.count !== undefined && (
-              <span className={activeId === item.id ? "ml-1" : "ml-1 opacity-60"}>{item.count}</span>
+              <span className={activeId === item.id ? "ml-1" : INACTIVE_COUNT_CLASS}>{item.count}</span>
             )}
           </button>
         ))}
