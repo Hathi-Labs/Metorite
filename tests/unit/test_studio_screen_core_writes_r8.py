@@ -32,6 +32,13 @@ f. A key off the allowlist of the row is the 422 of the door: an org, an
    key that the CRM model drops. No task, no assignee row and no agent run.
 g. An install viewer (J2a) gets ``read_only`` for each core write, live and
    in a preview, and the loopback never runs.
+h. An @mention in a task description is the 422 of the door, on an update
+   and on a create. The task sits in a project that PEER can see (a space of
+   the owner with an ``org`` grant), and a direct PATCH with the same text
+   rings PEER: that is the control. Through the door, no ``pm_notifications``
+   row, no watcher row and no change of the task. Mutation M-mention (no
+   mention check in ``door_op.screen_write_args``) turned both door cases red
+   on 2026-12-08.
 
 **The mutations (R7).** See the hermetic half. B2-M3b (``door_op.run`` sends
 ``system:internal`` as the email) turns a, b and c red. B2-M6 (the old
@@ -345,24 +352,133 @@ class TestTheRefusals:
         assert _next_step(live, live.deal_a) != "Probe"
 
 
+async def _api(world: Any, who: str, method: str, path: str, body: Any = None) -> httpx.Response:
+    """One call of the REAL gateway app as the member *who*, with no proof:
+    the call of the app's own page, not of a screen."""
+    from gateway.main import app as gateway_app
+
+    headers = {"Authorization": f"Bearer {INTERNAL}", "X-User-Email": who}
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.request(method, path, json=body, headers=headers)
+
+    async with tenant_engine_scope(world.app_dsn):
+        return await asyncio.create_task(go())
+
+
+async def _shared(world: Any) -> SimpleNamespace:
+    """A space of the owner with an ``org`` grant, and a child project with two
+    tasks, made through the real Projects routes. PEER sees each task. It is
+    made once for the module."""
+    found = getattr(world, "shared", None)
+    if found is not None:
+        return found
+    space = await _api(world, OWNER, "POST", "/projects/nodes", {"name": "Shared desk", "lead": OWNER})
+    assert space.status_code == 201, space.text
+    sid = space.json()["id"]
+    grant = await _api(world, OWNER, "POST", f"/projects/nodes/{sid}/grants", {"subject": "org"})
+    assert grant.status_code == 201, grant.text
+    child = await _api(world, OWNER, "POST", "/projects/nodes",
+                       {"name": "Shared work", "parent_project_id": sid, "kind": "project"})
+    assert child.status_code == 201, child.text
+    pid = child.json()["id"]
+    tasks = []
+    for title in ("Shared control task", "Shared door task"):
+        made = await _api(world, OWNER, "POST", "/projects/tasks", {"project_id": pid, "title": title})
+        assert made.status_code == 201, made.text
+        tasks.append(made.json()["id"])
+    for tid in tasks:
+        seen = await _api(world, PEER, "GET", f"/projects/tasks/{tid}")
+        assert seen.status_code == 200, seen.text
+    world.shared = SimpleNamespace(project=pid, control=tasks[0], door=tasks[1])
+    return world.shared
+
+
+def _row(world: Any, task: str) -> Any:
+    """The description, the title and the last change of *task*, read as the superuser."""
+    with world.admin.connect() as c:
+        return tuple(c.execute(text(
+            "SELECT description, title, updated_at FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": task}).one())
+
+
+def _bells(world: Any, who: str) -> int:
+    return _one(world, "SELECT count(*) FROM pm_notifications WHERE recipient = :r AND kind = 'mention'",
+                r=who)
+
+
+def _watches(world: Any, task: str, who: str) -> int:
+    return _one(world, "SELECT count(*) FROM pm_task_watchers WHERE task_id = CAST(:t AS uuid) "
+                "AND watcher = :w", t=task, w=who)
+
+
 class TestTheMention:
+    """The B2 fix review, P1, hardened (verifier P3): Projects notifies each
+    @mention of a task description. A screen writes with no card, so the door
+    refuses a mention before the app runs. Each task here sits in a project
+    that PEER can see, so a bell would reach PEER: the control proves it."""
+
+    async def test_a_direct_patch_with_a_mention_notifies_the_peer(self, live):
+        """The control: the Projects route itself, with no door, rings PEER."""
+        shared = await _shared(live)
+        before = _bells(live, PEER)
+        r = await _api(live, OWNER, "PATCH", f"/projects/tasks/{shared.control}",
+                       {"description": f"Ask @{PEER} today"})
+        assert r.status_code == 200, r.text
+        assert _bells(live, PEER) == before + 1
+        assert _watches(live, shared.control, PEER) == 1
+
     async def test_a_task_description_with_a_mention_is_422_and_notifies_no_one(self, live):
-        """The B2 fix review, P1: Projects notifies each @mention of a task
-        description. A screen writes with no card, so the door refuses it
-        before the app runs: no bell row and no change of the task."""
-        before = _one(live, "SELECT count(*) FROM pm_notifications")
+        shared = await _shared(live)
+        before = (_bells(live, PEER), _one(live, "SELECT count(*) FROM pm_notifications"))
+        task = _row(live, shared.door)
         r = await _write(live, OWNER, live.pkg, "task_edit", {
-            "id": live.task_mine, "values": {"description": f"Ask @{PEER} today"}})
+            "id": shared.door, "values": {"description": f"Ask @{PEER} today"}})
         assert r.status_code == 422, r.text
         assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == (
             "bad_args", "description")
-        assert _one(live, "SELECT count(*) FROM pm_notifications") == before
+        assert (_bells(live, PEER), _one(live, "SELECT count(*) FROM pm_notifications")) == before
+        assert _watches(live, shared.door, PEER) == 0
+        assert _row(live, shared.door) == task
+        assert _audits(live, live.pkg)[-1]["outcome"] == "refused"
+
+    async def test_a_direct_create_with_a_mention_lands(self, live):
+        """The control of the create: the Projects route takes the same body. It
+        rings no one on a create today (``tasks.py`` rings the mentions of a
+        PATCH only). The door refuses the create anyway, so a later bell on a
+        create cannot reach a screen."""
+        shared = await _shared(live)
+        r = await _api(live, OWNER, "POST", "/projects/tasks", {
+            "project_id": shared.project, "title": "Made by hand",
+            "description": f"Ask @{PEER} today"})
+        assert r.status_code == 201, r.text
+        assert _one(live, "SELECT description FROM pm_tasks WHERE id = CAST(:t AS uuid)",
+                    t=r.json()["id"]) == f"Ask @{PEER} today"
+
+    async def test_a_task_create_with_a_mention_is_422_and_notifies_no_one(self, live):
+        shared = await _shared(live)
+        before = (_bells(live, PEER), _one(live, "SELECT count(*) FROM pm_tasks"),
+                  _one(live, "SELECT count(*) FROM pm_task_watchers"))
+        r = await _write(live, OWNER, live.pkg, "task_add", {"values": {
+            "project_id": shared.project, "title": "Made by a screen",
+            "description": f"Ask @{PEER} today"}})
+        assert r.status_code == 422, r.text
+        assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == (
+            "bad_args", "description")
+        assert (_bells(live, PEER), _one(live, "SELECT count(*) FROM pm_tasks"),
+                _one(live, "SELECT count(*) FROM pm_task_watchers")) == before
+        assert _one(live, "SELECT count(*) FROM pm_tasks WHERE title = 'Made by a screen'") == 0
         assert _audits(live, live.pkg)[-1]["outcome"] == "refused"
 
     async def test_a_task_description_with_no_mention_lands(self, live):
+        shared = await _shared(live)
         r = await _write(live, OWNER, live.pkg, "task_edit", {
-            "id": live.task_mine, "values": {"description": "Ask the buyer today"}})
+            "id": shared.door, "values": {"description": "Ask the buyer today"}})
         assert r.status_code == 200, r.text
+        assert _one(live, "SELECT description FROM pm_tasks WHERE id = CAST(:t AS uuid)",
+                    t=shared.door) == "Ask the buyer today"
 
 
 class TestTheWrites:
