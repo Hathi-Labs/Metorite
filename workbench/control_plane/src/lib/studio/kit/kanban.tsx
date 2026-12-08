@@ -17,13 +17,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HTMLAttributes, KeyboardEvent, ReactElement, ReactNode } from "react";
 
+import Icon from "@/components/Icon";
 import { StageChip } from "@/components/board/StageChip";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { statusAccent } from "@/lib/statusAccent";
 
 import { cx } from "./cx";
-import { kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 import { columnIds, holdKey, indexAt } from "./kanbanModel";
 import type { KanbanDrop, KanbanHold } from "./kanbanModel";
 import { Avatar, AvatarFallback, Badge } from "./parts";
@@ -165,16 +166,23 @@ const KANBAN: PartSpec = {
   hints: { lanes: "Use columns (an array of {id, title, items}).", stages: "Use columns (an array of {id, title, items}).", data: "Use items with columnOf, or columns that hold their own items." },
 };
 
+const KANBAN_COLUMN: ItemSpec = {
+  known: ["id", "key", "label", "name", "title", "tone", "items", "cards"],
+  aliases: { color: "tone", colour: "tone", lane: "id", status: "id", stage: "id" },
+  hint: "Use {id, title, tone?, items?}.",
+};
+
 export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
   const {
     columns: columnsIn, items: itemsIn, columnOf: columnOfIn, renderCard, onMove: onMoveIn, onMoveItem,
     getId = (item: T) => (item as unknown as KanbanCardData).id, onItemClick: onItemClickIn, onCardClick, emptyLabel = "No cards", className,
   } = kitProps("KanbanBoard", raw, KANBAN);
   const onItemClick = onItemClickIn ?? (onCardClick ? (item: T) => onCardClick(getId(item)) : undefined);
-  const columns = (Array.isArray(columnsIn) ? columnsIn : []).map((c) => {
+  const columns = kitItems<KanbanColumnDef<T>>("KanbanBoard", columnsIn, KANBAN_COLUMN).map((c) => {
     const o = c as KanbanColumnDef<T>;
-    const id = String(o.id ?? o.key ?? o.label ?? o.title ?? "");
-    return { ...o, id, title: o.title ?? o.label ?? id, items: o.items ?? o.cards };
+    const name = (o as { name?: string }).name;
+    const id = String(o.id ?? o.key ?? o.label ?? o.title ?? name ?? "");
+    return { ...o, id, title: o.title ?? o.label ?? name ?? id, items: o.items ?? o.cards };
   });
   const { items, columnOf } = boardCards(columns, itemsIn, columnOfIn);
   const onMove = onMoveIn ?? onMoveItem ?? (() => undefined);
@@ -333,8 +341,69 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
   }, [drag !== null]);
 
   const target = drag ?? hold;
+
+  // Lanes share the width of the box. Past the least lane width the strip scrolls, and the edges say so.
+  const strip = useRef<HTMLDivElement | null>(null);
+  const [edge, setEdge] = useState({ left: 0, right: 0 });
+  const laneCount = columns.length;
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const read = () => {
+      const view = el.scrollLeft + el.clientWidth;
+      const lanes = Array.from(el.querySelectorAll<HTMLElement>("[data-kanban-lane]"));
+      const left = el.scrollLeft > 1 ? lanes.filter((l) => l.offsetLeft + l.offsetWidth / 2 < el.scrollLeft).length : 0;
+      const right = view < el.scrollWidth - 1 ? Math.max(1, lanes.filter((l) => l.offsetLeft + l.offsetWidth / 2 > view).length) : 0;
+      setEdge((e) => (e.left === left && e.right === right ? e : { left, right }));
+    };
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      ro?.disconnect();
+    };
+  }, [laneCount]);
+  const scrollBy = (dir: 1 | -1) => {
+    const el = strip.current;
+    if (!el) return;
+    const lane = el.querySelector<HTMLElement>("[data-kanban-lane]");
+    el.scrollBy({ left: dir * ((lane?.offsetWidth ?? 256) + 12), behavior: "smooth" });
+  };
+  const word = (n: number) => `${n} more ${n === 1 ? "stage" : "stages"}`;
+
   return (
-    <div className={cx("flex w-full min-w-0 max-w-full items-start gap-3 overflow-x-auto pb-2", className)} role="group" aria-label="Board">
+    <div className={cx("relative w-full min-w-0 max-w-full", className)}>
+      {edge.left > 0 ? (
+        <>
+          <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-background to-transparent" />
+          <button
+            type="button"
+            onClick={() => scrollBy(-1)}
+            aria-label={`Scroll back. ${word(edge.left)} on the left.`}
+            className="tech-transition absolute left-1 top-1 z-20 inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm hover:bg-secondary"
+          >
+            <Icon name="ChevronLeft" size={12} />
+            {edge.left}
+          </button>
+        </>
+      ) : null}
+      {edge.right > 0 ? (
+        <>
+          <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-background to-transparent" />
+          <button
+            type="button"
+            onClick={() => scrollBy(1)}
+            aria-label={`Scroll on. ${word(edge.right)} on the right.`}
+            className="tech-transition absolute right-1 top-1 z-20 inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm hover:bg-secondary"
+          >
+            {word(edge.right)}
+            <Icon name="ChevronRight" size={12} />
+          </button>
+        </>
+      ) : null}
+    <div ref={strip} className="relative flex w-full min-w-0 max-w-full items-start gap-3 overflow-x-auto pb-2" role="group" aria-label="Board">
       <p className="sr-only" aria-live="polite">
         {live}
       </p>
@@ -384,8 +453,9 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
               else laneRefs.current.delete(col.id);
             }}
             aria-label={col.title}
+            data-kanban-lane=""
             className={cx(
-              "tech-transition flex min-w-[16rem] max-w-[22rem] shrink-0 grow basis-64 flex-col rounded-lg border border-border bg-muted/30 p-2",
+              "tech-transition flex min-w-[12rem] max-w-[22rem] shrink-0 grow basis-0 flex-col rounded-lg border border-border bg-muted/30 p-2",
               here && "ring-2 ring-primary/40",
             )}
           >
@@ -412,6 +482,7 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
           </TaskCardShell>
         </div>
       ) : null}
+    </div>
     </div>
   );
 }

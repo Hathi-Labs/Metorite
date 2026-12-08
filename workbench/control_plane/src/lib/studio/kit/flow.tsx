@@ -4,8 +4,8 @@
  */
 import type { ReactElement, ReactNode } from "react";
 
-import { kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 
 import Icon from "@/components/Icon";
 import { statusAccent } from "@/lib/statusAccent";
@@ -19,35 +19,51 @@ export interface TimelineItem {
   icon?: string;
   /** A hue by name for the icon bubble. */
   tone?: string;
-  who: string;
-  what: ReactNode;
-  /** A time as words, such as "2 hours ago", or a date. */
-  when: string;
-  /** More text under the line. */
+  /** The name of the person. Leave it out when the entry has none. `author` works too. */
+  who?: string;
+  /** What happened. `title` works too. */
+  what?: ReactNode;
+  /** A time as words, such as "2 hours ago", or a date. `timestamp`, `time` and `date` work too. */
+  when?: string;
+  /** More text under the line. `description` and `body` work too. */
   detail?: ReactNode;
 }
+
+const TIMELINE: PartSpec = {
+  known: ["items", "className"],
+  aliases: { events: "items", entries: "items", activity: "items" },
+  hint: "Use items (an array of {id, who?, what, when, detail?, icon?, tone?}).",
+};
+
+const TIMELINE_ITEM: ItemSpec = {
+  known: ["id", "icon", "tone", "who", "what", "when", "detail"],
+  aliases: { author: "who", user: "who", actor: "who", title: "what", text: "what", timestamp: "when", time: "when", date: "when", description: "detail", body: "detail" },
+  hint: "Use {id, who?, what, when, detail?, icon?, tone?}.",
+};
 
 export interface TimelineProps {
   items: TimelineItem[];
   className?: string;
 }
 
-export function Timeline({ items, className }: TimelineProps): ReactElement {
+export function Timeline(raw: TimelineProps): ReactElement {
+  const { items: given, className } = kitProps("Timeline", raw, TIMELINE);
+  const items = kitItems<TimelineItem>("Timeline", given, TIMELINE_ITEM).filter((it) => typeof it === "object" && it !== null);
   return (
     <ol className={cx("flex flex-col", className)}>
       {items.map((it, i) => {
         const accent = it.tone ? statusAccent({ color: it.tone }) : null;
         return (
-          <li key={it.id} className="relative flex gap-3 pb-4 last:pb-0">
+          <li key={it.id ?? i} className="relative flex gap-3 pb-4 last:pb-0">
             {i < items.length - 1 ? <span aria-hidden className="absolute bottom-0 left-3 top-6 w-px -translate-x-1/2 bg-border" /> : null}
             <span className={cx("relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full", accent ? accent.chip : "bg-secondary text-muted-foreground")}>
               <Icon name={it.icon ?? "Circle"} size={12} />
             </span>
             <div className="min-w-0 flex-1 pt-0.5 text-sm">
               <p className="text-foreground">
-                <span className="font-medium">{it.who}</span> <span className="text-muted-foreground">{it.what}</span>
+                {it.who ? <span className="font-medium">{it.who}</span> : null} {it.what ? <span className="text-muted-foreground">{it.what}</span> : null}
               </p>
-              <p className="text-xs text-muted-foreground">{it.when}</p>
+              {it.when ? <p className="text-xs text-muted-foreground">{String(it.when)}</p> : null}
               {it.detail ? <div className="mt-1 rounded-lg border border-border bg-card p-2 text-xs text-foreground">{it.detail}</div> : null}
             </div>
           </li>

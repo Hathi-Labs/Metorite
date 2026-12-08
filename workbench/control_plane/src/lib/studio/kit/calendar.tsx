@@ -11,8 +11,8 @@ import { statusAccent } from "@/lib/statusAccent";
 import { dayParts, eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
 import type { CalendarEventData, DayNumber } from "./calendarModel";
 import { cx, useControllable } from "./cx";
-import { kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 import "./utilities";
 
 export type { CalendarEventData } from "./calendarModel";
@@ -31,6 +31,8 @@ export interface CalendarMonthProps {
   onDayClick?: (day: string) => void;
   /** Mark another day as today, as "2026-12-07". Default: the clock. */
   today?: string | Date;
+  /** The day marked as chosen, as "2026-12-08" or a Date. The month of it shows first. `selectedDate` works too. */
+  date?: string | Date;
   /** The first day of the week. Default Monday (1). */
   weekStartsOn?: 0 | 1;
   /** Events that one day shows before "+N more". Default 3. */
@@ -47,21 +49,31 @@ const text = (n: DayNumber): string => {
 };
 
 const CALENDAR: PartSpec = {
-  known: ["events", "month", "defaultMonth", "onMonthChange", "onEventClick", "onDayClick", "today", "weekStartsOn", "maxPerDay", "className"],
-  aliases: { items: "events", onSelectEvent: "onEventClick", onEventSelect: "onEventClick", onSelectDay: "onDayClick" },
-  hint: "Use events (an array of {id, title, date}), month, onMonthChange, onEventClick(event), onDayClick(day) and today.",
+  known: ["events", "date", "month", "defaultMonth", "onMonthChange", "onEventClick", "onDayClick", "today", "weekStartsOn", "maxPerDay", "className"],
+  aliases: {
+    items: "events", onSelectEvent: "onEventClick", onEventSelect: "onEventClick", onSelectDay: "onDayClick", onSelectDate: "onDayClick", onDateClick: "onDayClick",
+    selectedDate: "date", selected: "date", value: "date",
+  },
+  hint: "Use events (an array of {id, title, date}), date (the day marked as chosen), month, onMonthChange, onEventClick(event), onDayClick(day) and today.",
+};
+
+const CALENDAR_EVENT: ItemSpec = {
+  known: ["id", "title", "start", "date", "end", "tone"],
+  aliases: { name: "title", label: "title", summary: "title", day: "date", startDate: "start", start_date: "start", endDate: "end", end_date: "end", color: "tone" },
+  hint: "Use {id, title, date, end?, tone?}. Keep your own record in `data`.",
 };
 
 export function CalendarMonth(raw: CalendarMonthProps): ReactElement {
-  const { events: eventsIn, month, defaultMonth, onMonthChange, onEventClick, onDayClick, today, weekStartsOn = 1, maxPerDay = 3, className } =
+  const { events: eventsIn, date, month, defaultMonth, onMonthChange, onEventClick, onDayClick, today, weekStartsOn = 1, maxPerDay = 3, className } =
     kitProps("CalendarMonth", raw, CALENDAR);
-  const events = Array.isArray(eventsIn) ? eventsIn : [];
+  const events = kitItems<CalendarEventData>("CalendarMonth", eventsIn, CALENDAR_EVENT);
   const now = today === undefined ? toDay(new Date()) : toDay(today);
   const nowParts = dayParts(now);
   const asDate = month instanceof Date;
+  const chosen = date === undefined || date === "" || Number.isNaN(toDay(date)) ? undefined : toDay(date);
   const [shown, setShown] = useControllable<{ year: number; month: number }>(
     month instanceof Date ? { year: month.getFullYear(), month: month.getMonth() } : month,
-    defaultMonth ?? { year: nowParts.y, month: nowParts.m },
+    defaultMonth ?? (chosen === undefined ? { year: nowParts.y, month: nowParts.m } : { year: dayParts(chosen).y, month: dayParts(chosen).m }),
     onMonthChange && ((m) => onMonthChange(asDate ? new Date(m.year, m.month, 1) : m)),
   );
   const weeks = monthGrid(shown.year, shown.month, weekStartsOn);
@@ -100,7 +112,8 @@ export function CalendarMonth(raw: CalendarMonthProps): ReactElement {
                   key={cell.day}
                   data-day={text(cell.day)}
                   aria-current={isToday ? "date" : undefined}
-                  className={cx("min-h-20 min-w-0 p-1 sm:min-h-24 sm:p-1.5", ci > 0 && "border-l border-border", !cell.inMonth && "bg-muted/20")}
+                  data-chosen={cell.day === chosen ? "" : undefined}
+                  className={cx("min-h-20 min-w-0 p-1 sm:min-h-24 sm:p-1.5", ci > 0 && "border-l border-border", !cell.inMonth && "bg-muted/20", cell.day === chosen && "bg-primary/5 ring-1 ring-inset ring-primary/40")}
                 >
                   <button
                     type="button"

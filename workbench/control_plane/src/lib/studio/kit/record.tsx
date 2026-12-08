@@ -4,7 +4,7 @@
  * bar to search, filter and sort it, and a side panel for one record. Each is a frame with slots,
  * so a screen can put any UI inside it.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import { StageChip } from "@/components/board/StageChip";
@@ -16,8 +16,8 @@ import { statusAccent } from "@/lib/statusAccent";
 import { cx, useControllable } from "./cx";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "./dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "./menu";
-import { itemOf, kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { itemOf, kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
 import "./utilities";
@@ -32,7 +32,10 @@ export interface RecordField {
 
 export interface RecordPanelProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  /** Runs with false when the member closes the panel: Escape, the Close button, a click outside. Leave both this and `onClose` out and the panel closes itself. */
+  onOpenChange?: (open: boolean) => void;
+  /** The same as `onOpenChange`, but it runs with no argument and only on a close. */
+  onClose?: () => void;
   title: string;
   /** A line under the title, such as the id of the record. */
   subtitle?: string;
@@ -75,13 +78,24 @@ function FieldRow({ field }: { field: RecordField }): ReactElement {
 
 /** A panel at the side with the details of one record, like the task drawer of Projects. */
 const RECORD_PANEL: PartSpec = {
-  known: ["open", "onOpenChange", "title", "subtitle", "status", "fields", "children", "activity", "tab", "onTabChange", "footer"],
+  known: ["open", "onOpenChange", "onClose", "title", "subtitle", "status", "fields", "children", "activity", "tab", "onTabChange", "footer"],
   aliases: { actions: "footer", description: "subtitle" },
   hint: "Use open, onOpenChange, title, subtitle, status, fields, activity, footer and children.",
 };
 
 export function RecordPanel(raw: RecordPanelProps): ReactElement {
-  const { open, onOpenChange, title, subtitle, status, fields = [], children, activity, tab, onTabChange, footer } = kitProps("RecordPanel", raw, RECORD_PANEL);
+  const { open, onOpenChange, onClose, title, subtitle, status, fields = [], children, activity, tab, onTabChange, footer } = kitProps("RecordPanel", raw, RECORD_PANEL);
+  // A screen may give no handler. The panel then closes itself (Escape, the Close button, a click outside) until `open` goes false or the title changes.
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if (!open) setDismissed(false);
+  }, [open]);
+  useEffect(() => setDismissed(false), [title]);
+  const change = (next: boolean) => {
+    onOpenChange?.(next);
+    if (!next) onClose?.();
+    if (!next && !onOpenChange && !onClose) setDismissed(true);
+  };
   const [current, setCurrent] = useControllable<string>(tab, "details", onTabChange as ((t: string) => void) | undefined);
   const accent = status ? statusAccent({ color: status.tone, name: status.label }) : null;
   const details = (
@@ -97,7 +111,7 @@ export function RecordPanel(raw: RecordPanelProps): ReactElement {
     </>
   );
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open && !dismissed} onOpenChange={change}>
       <SheetContent>
         <SheetHeader>
           <div className="flex flex-wrap items-center gap-2 pr-8">
@@ -163,10 +177,16 @@ const VIEW_SWITCHER: PartSpec = {
   hint: "Use views (an array of {id, label, icon?}), value, onValueChange(id) and actions.",
 };
 
+const VIEW_ITEM: ItemSpec = {
+  known: ["id", "value", "key", "label", "title", "name", "icon", "count"],
+  aliases: {},
+  hint: "Use {id, label, icon?, count?}.",
+};
+
 /** The view tabs of a list, with a slot at the right for the "New" button. */
 export function ViewSwitcher(raw: ViewSwitcherProps): ReactElement {
   const { views: given = DEFAULT_VIEWS, value, defaultValue, onValueChange, actions, className } = kitProps("ViewSwitcher", raw, VIEW_SWITCHER);
-  const views = given.map((v) => itemOf<ViewDef>(v, ["id", "value", "key"], ["label", "title", "name"]) as ViewDef);
+  const views = kitItems("ViewSwitcher", given, VIEW_ITEM).map((v) => itemOf<ViewDef>(v, ["id", "value", "key"], ["label", "title", "name"]) as ViewDef);
   const [current, setCurrent] = useControllable<string>(value, defaultValue ?? views[0]?.id ?? "", onValueChange);
   return (
     <div className={cx("flex flex-wrap items-center justify-between gap-2 border-b border-border", className)}>

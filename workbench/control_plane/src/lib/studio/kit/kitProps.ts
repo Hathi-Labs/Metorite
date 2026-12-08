@@ -64,3 +64,48 @@ export function itemOf<T extends { id?: unknown; label?: unknown }>(
   const label = pick(labelNames) ?? id;
   return { ...o, id: id === undefined ? undefined : String(id), label: label === undefined ? undefined : String(label) } as T;
 }
+
+/** The keys of one list item (a Timeline entry, a column, a view), and the other names that map to them. */
+export interface ItemSpec {
+  /** The keys that the part reads itself. `data`, `meta` and `payload` always pass: they hold the screen's own record. */
+  known: readonly string[];
+  /** Another key, as `{ title: "what" }`. It sets the kit key when the item left that one out. */
+  aliases: Readonly<Record<string, string>>;
+  /** The end of the message: what to write instead. */
+  hint: string;
+}
+
+const ITEM_PASS: ReadonlySet<string> = new Set(["data", "meta", "payload", "raw"]);
+
+/**
+ * The items of a list prop with each alias key moved to its kit key. An item key that is in neither list logs
+ * ONE `console.error` for that part and key, as `Timeline: unknown item key "at". Use {...}.` The Studio render
+ * check fails a screen that logs one. A text or number item passes as it is.
+ */
+export function kitItems<T = Record<string, unknown>>(part: string, list: unknown, spec: ItemSpec): T[] {
+  if (!Array.isArray(list)) return [];
+  return list.map((item) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return item as T;
+    const given = item as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(given)) {
+      if (spec.known.includes(key) || ITEM_PASS.has(key)) {
+        out[key] = given[key];
+        continue;
+      }
+      const kit = spec.aliases[key];
+      if (kit) {
+        if (given[kit] === undefined && out[kit] === undefined) out[kit] = given[key];
+        continue;
+      }
+      const id = `${part}.item.${key}`;
+      if (!reported.has(id)) {
+        reported.add(id);
+        console.error(`${part}: unknown item key "${key}". ${spec.hint}`);
+      }
+    }
+    // A known key that comes after an alias in the object still wins.
+    for (const key of Object.keys(given)) if (spec.known.includes(key) && given[key] !== undefined) out[key] = given[key];
+    return out as T;
+  });
+}

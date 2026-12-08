@@ -6,9 +6,18 @@ import { useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import { cx } from "./cx";
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 
-/** A text on one line. The whole text shows in a tooltip, and only when the line cuts it. */
-export function OverflowTip({ children, className }: { children: ReactNode; className?: string }): ReactElement {
+const OVERFLOW_TIP: PartSpec = {
+  known: ["children", "className"],
+  aliases: { text: "children", label: "children", content: "children", value: "children" },
+  hint: "Use children: <OverflowTip>{text}</OverflowTip>.",
+};
+
+/** A text on one line. The whole text shows in a tooltip, and only when the line cuts it. `text` works for the children. */
+export function OverflowTip(raw: { children?: ReactNode; className?: string; text?: ReactNode }): ReactElement {
+  const { children, className } = kitProps("OverflowTip", raw, OVERFLOW_TIP);
   const el = useRef<HTMLSpanElement | null>(null);
   const [tip, setTip] = useState<string | undefined>(undefined);
   return (

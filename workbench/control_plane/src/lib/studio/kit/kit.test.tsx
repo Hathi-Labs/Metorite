@@ -26,6 +26,7 @@ import { cellKind } from "./dataTableModel";
 import { formatMoney, formatNumber } from "./format";
 import { boardCards } from "./kanban";
 import { resetKitPropReports } from "./kitProps";
+import { KIT_SHAPE_CASES } from "./renderCases";
 import { ToastProvider } from "@/components/ui/Toast";
 import { createElement } from "react";
 
@@ -520,7 +521,7 @@ describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 
       <blocks.KanbanBoard columns={[{ id: "a", title: "A", items: [{ id: 1, title: "Visit", subtitle: "Site", meta: "Due 6 Nov 2026" }] }]} />,
     );
     expect(html).toContain("overflow-x-auto");
-    expect(html).toContain("min-w-[16rem]");
+    expect(html).toContain("min-w-[12rem]");
     expect(html).toContain("max-w-full");
     expect(html).toContain("Due 6 Nov 2026");
   });
@@ -552,6 +553,82 @@ describe("the prop names of Mira (STU-CF-R3, task 5554)", () => {
       expect(lines).toHaveLength(2);
       expect(lines[0]).toBe('KanbanBoard: unknown prop "lanes". Use columns (an array of {id, title, items}).');
       expect(lines[1]).toContain('DataTable: unknown prop "bogus"');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("logs an unknown item key once for each part and key, and names the fix", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const items = [{ id: 1, what: "Sent", at: "10:00" }, { id: 2, what: "Opened", at: "11:00" }];
+      draw(createElement(blocks.Timeline, { items } as never));
+      draw(createElement(blocks.Timeline, { items } as never));
+      draw(createElement(blocks.KanbanBoard, { columns: [{ id: "a", title: "A", weight: 3 }] } as never));
+      draw(createElement(blocks.DataTable, { columns: [{ key: "a", header: "A", frozen: true }], data: [] } as never));
+      draw(createElement(blocks.ViewSwitcher, { views: [{ id: "a", label: "A", badge: 2 }] } as never));
+      draw(createElement(blocks.AppShell, { nav: [{ id: "a", label: "A", href: "/a" }] } as never));
+      draw(createElement(blocks.CalendarMonth, { events: [{ id: "a", title: "A", date: "2026-12-08", room: 3 }] } as never));
+      const lines = spy.mock.calls.map((c) => String(c[0]));
+      expect(lines).toEqual([
+        'Timeline: unknown item key "at". Use {id, who?, what, when, detail?, icon?, tone?}.',
+        'KanbanBoard: unknown item key "weight". Use {id, title, tone?, items?}.',
+        'DataTable: unknown item key "frozen". Use {key, header, cell?, align?, width?, minWidth?, truncate?}.',
+        'ViewSwitcher: unknown item key "badge". Use {id, label, icon?, count?}.',
+        'AppShell: unknown item key "href". Use {id, label, icon?, meta?}.',
+        'CalendarMonth: unknown item key "room". Use {id, title, date, end?, tone?}. Keep your own record in `data`.',
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("maps the item keys that Mira writes, and logs nothing", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const line = draw(
+        createElement(blocks.Timeline, {
+          items: [{ id: "r1", title: "Replied", timestamp: "08 Dec, 10:15", description: "Replacement sent", author: "Asha" }],
+        } as never),
+      );
+      expect(line).toContain("Asha");
+      expect(line).toContain("Replied");
+      expect(line).toContain("08 Dec, 10:15");
+      expect(line).toContain("Replacement sent");
+      const tip = draw(createElement(blocks.OverflowTip, { text: "Chipped wardrobe" } as never));
+      expect(tip).toContain("Chipped wardrobe");
+      const cal = draw(createElement(blocks.CalendarMonth, { date: "2026-12-08", onSelectDate: () => undefined, events: [{ id: 1, name: "Visit", day: "2026-12-09" }] } as never));
+      expect(cal).toContain("December 2026");
+      expect(cal).toContain("Visit");
+      expect(cal).toContain('data-chosen=""');
+      const bar = draw(createElement(blocks.BarChartCard, { title: "Cost", data: [{ m: "Jan", a: 1 }], indexKey: "m", stacked: true } as never));
+      expect(bar).toContain("Cost");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("RecordPanel takes onClose, and closes itself when it has no handler", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      draw(createElement(blocks.RecordPanel, { open: true, onClose: () => undefined, title: "Quote" } as never));
+      draw(createElement(blocks.RecordPanel, { open: true, title: "Bare" } as never));
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("every shape case draws with no console.error", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const [name, make] of Object.entries(KIT_SHAPE_CASES)) draw(make());
+      expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([]);
     } finally {
       spy.mockRestore();
     }

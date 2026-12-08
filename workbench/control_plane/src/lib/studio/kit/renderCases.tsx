@@ -387,5 +387,23 @@ export const KIT_SHAPE_CASES: Record<string, () => ReactElement> = {
   "Stepper: steps with title and no id, current as a place": () => (
     <b.Stepper steps={[{ title: "Site" }, { title: "Rooms", description: "Measure" }]} current={1} onStepClick={noop} />
   ),
+  // STU-CF-R4: the names that round 3 found dropped in silence.
+  "OverflowTip: text, self-closing": () => <b.OverflowTip text="Chipped wardrobe, third floor" className="max-w-[220px]" />,
+  "Timeline: title, description and timestamp": () => (
+    <b.Timeline items={[{ id: "r1", title: "Asha Rao", timestamp: "08 Dec, 10:15", description: "Sent a replacement" }, { id: "r2", author: "Ravi", date: "07 Dec", body: "Opened" }]} />
+  ),
+  "RecordPanel: onClose and no onOpenChange": () => <b.RecordPanel open onClose={noop} title="Quote" subtitle="part.stl" actions={<b.Button>Delete</b.Button>} />,
+  "RecordPanel: no handler at all": () => <b.RecordPanel open title="Part" />,
+  "CalendarMonth: date and onSelectDate, events with name and day": () => (
+    <b.CalendarMonth date="2026-12-08" onSelectDate={noop} today="2026-12-08" events={[{ id: "v", name: "Visit", day: "2026-12-09", data: { id: 1 } }]} />
+  ),
+  "BarChartCard: indexKey and stacked": () => (
+    <b.BarChartCard title="Cost" data={SERIES} indexKey="month" series={[{ key: "spend", label: "Spend" }, { key: "budget", label: "Budget" }]} stacked />
+  ),
+  "KanbanBoard: six stages": () => (
+    <b.KanbanBoard
+      columns={["New", "Open", "Waiting", "Resolved", "Closed", "Spam"].map((t) => ({ id: t.toLowerCase(), title: t, items: [{ id: t, title: `${t} ticket` }] }))}
+    />
+  ),
   "RecordPanel: actions for the footer": () => <b.RecordPanel open onOpenChange={noop} title="Shipment" subtitle="BK-1" actions={<b.Button>Save</b.Button>} />,
 };

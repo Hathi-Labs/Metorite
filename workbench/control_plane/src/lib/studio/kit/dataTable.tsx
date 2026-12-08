@@ -15,8 +15,8 @@ import { Input } from "@/components/ui/Input";
 import type { Row } from "@/lib/studio/dataDoor";
 
 import { cx } from "./cx";
-import { kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 import { cellKind, filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import type { CellKind, SortState } from "./dataTableModel";
 import { formatMoney, isMoney } from "./format";
@@ -77,6 +77,12 @@ const DATA_TABLE: PartSpec = {
   hint: "Use columns (an array of {key, header, cell?}), data (an array of rows), pageSize, filterable, emptyText and onRowClick(row).",
 };
 
+const COLUMN: ItemSpec = {
+  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "id"],
+  aliases: { accessor: "key", dataKey: "key", Header: "header", Cell: "cell", render: "cell", enableSorting: "sortable", size: "width", minSize: "minWidth" },
+  hint: "Use {key, header, cell?, align?, width?, minWidth?, truncate?}.",
+};
+
 /** The argument of `cell`: the row's fields, the kit's `{ value, row }`, and the TanStack `row.original` and `getValue()`. */
 function cellArg(value: unknown, row: Row): Record<string, unknown> {
   return { ...row, value, row: { ...row, original: row }, getValue: () => value };
@@ -107,7 +113,7 @@ const px = (v: number | string | undefined): string | undefined => (typeof v ===
 export function DataTable(raw: DataTableProps): ReactElement {
   const { columns: columnsIn, data: dataIn, pageSize = 10, filterable = true, searchPlaceholder = "Filter rows", emptyText = "No rows to show.", onRowClick, className } =
     kitProps("DataTable", raw, DATA_TABLE);
-  const columns = Array.isArray(columnsIn) ? columnsIn : [];
+  const columns = kitItems<DataTableColumn>("DataTable", columnsIn, COLUMN);
   const data = Array.isArray(dataIn) ? dataIn : [];
   const [sort, setSort] = useState<SortState | null>(null);
   const [query, setQuery] = useState("");

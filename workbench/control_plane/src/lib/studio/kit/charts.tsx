@@ -89,11 +89,13 @@ interface ChartCardBase {
   /** One series by its key: the short form of `series={[key]}`. */
   yKey?: string;
   dataKey?: string;
+  /** Bars of one row stack on top of each other, and the plot scales to the sum. Bar charts only. */
+  stacked?: boolean;
 }
 
 const CHART: PartSpec = {
-  known: ["title", "description", "actions", "data", "xKey", "series", "height", "numberSystem", "className", "yKey", "dataKey"],
-  aliases: { index: "xKey", categoryKey: "xKey", categories: "series", valueKey: "yKey" },
+  known: ["title", "description", "actions", "data", "xKey", "series", "height", "numberSystem", "className", "yKey", "dataKey", "stacked"],
+  aliases: { index: "xKey", indexKey: "xKey", categoryKey: "xKey", xAxisKey: "xKey", xField: "xKey", categories: "series", valueKey: "yKey" },
   hint: "Use title, description, data (an array of rows), xKey, series (keys of a row), height and numberSystem.",
   hints: { valueFormatter: "Not read. Numbers print by numberSystem: 'indian' (lakh) or 'international'." },
 };
@@ -177,7 +179,10 @@ function Plot({ p, kind }: PlotProps): ReactElement {
   const x = p.xKey ?? "name";
   const series = seriesOf(p);
   const h = p.height ?? 220;
-  const max = Math.max(0, ...p.data.flatMap((r) => series.map((s) => num(r[s.key]))));
+  const stack = kind === "bar" && p.stacked === true;
+  const max = stack
+    ? Math.max(0, ...p.data.map((r) => series.reduce((sum, s) => sum + num(r[s.key]), 0)))
+    : Math.max(0, ...p.data.flatMap((r) => series.map((s) => num(r[s.key]))));
   const scale = niceScale(max, 4);
   const iw = width - PAD.left - PAD.right;
   const ih = h - PAD.top - PAD.bottom;
@@ -186,7 +191,7 @@ function Plot({ p, kind }: PlotProps): ReactElement {
   const band = n > 0 ? iw / n : iw;
   const cx0 = (i: number) => PAD.left + band * i + band / 2;
   const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(iw / 56))));
-  const barW = Math.min(28, (band * 0.7) / Math.max(1, series.length));
+  const barW = Math.min(28, (band * 0.7) / Math.max(1, stack ? 1 : series.length));
   return (
     <div ref={ref} className="w-full min-w-0 overflow-hidden">
       <svg width={width} height={h} role="img" aria-label={p.title}>
@@ -209,9 +214,10 @@ function Plot({ p, kind }: PlotProps): ReactElement {
           ? p.data.map((r, i) =>
               series.map((s, si) => {
                 const v = num(r[s.key]);
-                const bx = cx0(i) - (barW * series.length) / 2 + si * barW;
+                const below = stack ? series.slice(0, si).reduce((sum, o) => sum + num(r[o.key]), 0) : 0;
+                const bx = stack ? cx0(i) - barW / 2 : cx0(i) - (barW * series.length) / 2 + si * barW;
                 return (
-                  <rect key={`${i}-${s.key}`} x={bx + 1} y={y(v)} width={Math.max(1, barW - 2)} height={Math.max(0, PAD.top + ih - y(v))} rx={3} style={{ fill: theme.series[si % theme.series.length] }}>
+                  <rect key={`${i}-${s.key}`} x={bx + 1} y={y(below + v)} width={Math.max(1, barW - 2)} height={Math.max(0, y(below) - y(below + v))} rx={stack ? 0 : 3} style={{ fill: theme.series[si % theme.series.length] }}>
                     <title>{`${String(r[x] ?? "")}, ${s.label ?? s.key}: ${groupedNumber(v, sys)}`}</title>
                   </rect>
                 );

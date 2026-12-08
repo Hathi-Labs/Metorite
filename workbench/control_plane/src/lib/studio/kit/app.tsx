@@ -15,8 +15,8 @@ import "./utilities";
 import { filesFrom } from "./fileDropModel";
 import { formatMoney, isMoney } from "./format";
 import type { MoneyValue } from "./format";
-import { itemOf, kitProps } from "./kitProps";
-import type { PartSpec } from "./kitProps";
+import { itemOf, kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
 
 export interface AppNavItem {
   id: string;
@@ -62,9 +62,15 @@ const APP_SHELL: PartSpec = {
   hint: "Use nav (an array of {id, label, icon?, meta?}), title, actions, active and onNavigate(id).",
 };
 
+const NAV_ITEM: ItemSpec = {
+  known: ["id", "value", "key", "label", "title", "name", "icon", "meta", "badge", "count"],
+  aliases: {},
+  hint: "Use {id, label, icon?, meta?}.",
+};
+
 export function AppShell(raw: AppShellProps): ReactElement {
   const { nav: given, items, title, pageTitle, actions, active, onNavigate, children, className } = kitProps("AppShell", raw, APP_SHELL);
-  const nav = (given ?? items ?? []).map((n) => {
+  const nav = kitItems("AppShell", given ?? items ?? [], NAV_ITEM).map((n) => {
     const item = itemOf<AppNavItem>(n, ["id", "value", "key"], ["label", "title", "name"]);
     const o = n as unknown as Record<string, unknown>;
     return { ...item, id: item.id ?? "", label: item.label ?? "", meta: item.meta ?? (o?.badge as ReactNode) ?? (o?.count as ReactNode) };
