@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
+from typing import Any
 
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -34,7 +35,6 @@ from tally_bridge.reader import TallyReader
 from tally_bridge.secret_store import SecretStore, token_matches
 from tally_bridge.settings import LiveSettings, Settings, SettingsError, SettingsStore
 from tally_bridge.setup import build_setup_routes
-from tally_bridge.tools import build_read_server
 
 log = logging.getLogger("tally_bridge.transport")
 
@@ -50,15 +50,21 @@ def build_address_app(
     link: object | None = None,
     on_machine_saved: Callable[[Settings], str | None] | None = None,
     machine_check: Callable[[Settings], str | None] | None = None,
+    build_mcp: Callable[[Any, LiveSettings, CopyStore | None], Any] | None = None,
 ) -> ASGIApp:
     """The app of address mode: ``/mcp``, ``/health`` and the setup page.
 
     The tools and the setup page share one LiveSettings, so an allow-list that
     the setup page saves holds from the next tool call.
+
+    CONN-2: *reader* is the local source of the plug-in of the kind, and
+    *build_mcp* is its MCP factory (``plugins.factories``). The entry point
+    passes both. With no *build_mcp*, the app serves the Tally read tools, for
+    the callers that build a Tally app only.
     """
     live = settings if isinstance(settings, LiveSettings) else LiveSettings(settings)
     settings = live.current
-    mcp = build_read_server(reader, live, copy)  # type: ignore[arg-type]
+    mcp = (build_mcp or _tally_mcp)(reader, live, copy)
     mcp.settings.streamable_http_path = MCP_PATH
     mcp.settings.stateless_http = True
     mcp.settings.json_response = True
@@ -98,6 +104,13 @@ def build_address_app(
     # process. Only ``/mcp`` (transport.link.dispatch.MCP_PATH).
     guard.inner = app
     return guard
+
+
+def _tally_mcp(reader: Any, live: LiveSettings, copy: CopyStore | None) -> Any:
+    """The Tally read tools. The default of ``build_address_app`` only."""
+    from tally_bridge.tools import build_read_server
+
+    return build_read_server(reader, live, copy)
 
 
 class _NoSaveStore:

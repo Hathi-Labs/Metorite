@@ -626,7 +626,7 @@ def test_serve_wires_the_copy_delete_into_the_controller(tmp_path):
         async def is_up(self):
             return True
 
-    ctl = linkcli.link_controller(args, LiveSettings(Settings(link_url=URL)), Reader(), copy)
+    ctl = linkcli.link_controller(args, LiveSettings(Settings(link_url=URL)), Reader().is_up, copy)
     ctl._on_disconnect()
     assert copy.load("Alpha Co") is None
 

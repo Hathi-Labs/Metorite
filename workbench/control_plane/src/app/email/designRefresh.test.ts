@@ -115,7 +115,8 @@ describe("the My Email page refresh (AROH-8 stage 8c)", () => {
     expect(sel.length).toBeGreaterThan(20);
     for (const s of sel) {
       expect(s, s).toMatch(/^html\[data-refresh\]/);
-      expect(s, s).toMatch(/\[data-design-refresh="email"\]/);
+      // The rail opens outside the page on a phone, so its head rule uses the rail mark (task 5618).
+      expect(s, s).toMatch(/\[data-design-refresh="email"\]|^html\[data-refresh\] \[data-rf-mail-rail\] \.tracking-widest/);
     }
   });
 
@@ -152,5 +153,11 @@ describe("the My Email page refresh (AROH-8 stage 8c)", () => {
       expect(rem, v).not.toBeNull();
       expect(Number(rem![1]) * 16 * 0.92, v).toBeGreaterThanOrEqual(12);
     }
+  });
+
+  it("floors the small texts that task 5618 measured", () => {
+    // A dropped rule goes red. Each one drew under 12 px at compact density.
+    const css = emailBlock();
+    expect(css).toContain(`.tracking-widest.text-\\[10px\\] {\n  font-size: max(12px, 0.75rem);`);
   });
 });

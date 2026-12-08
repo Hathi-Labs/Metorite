@@ -76,11 +76,13 @@ def _migration() -> str:
 S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id}/qr.svg")}
 #: CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
 S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
+#: CRM-M10-UX-4 (task 5014): the test submit, in ``form_test.py``.
+UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
 
 
-def test_the_router_serves_the_routes_of_s2_s3_s6_and_s13b_and_no_other() -> None:
+def test_the_router_serves_the_routes_of_s2_s3_s6_s13b_and_ux4_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES
+    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:

@@ -686,3 +686,45 @@ async def test_a_transport_fault_shows_the_model_no_text_of_the_program(
     assert INJECTION not in str(caught.value)
     assert ctx.result is None
     assert not await _marked_in_store()
+
+
+# ── The Business Central kind on the chat path (BC-OP-4a, §3.8.15.1) ─────────
+
+
+def test_maf_servers_copies_the_kind_of_a_link_row(monkeypatch) -> None:
+    from orchestrator import _tool_injection as ti
+
+    _member(monkeypatch, MEMBER)
+    allow = lambda _s: True  # noqa: E731
+    [bc] = ti._maf_servers([_server(connector={"kind": "business-central"})], allow)
+    assert bc.connector_kind == "business-central"
+    [tally] = ti._maf_servers([_server(connector={"kind": "tally"})], allow)
+    assert tally.connector_kind == "tally"
+    url_row = _server(name="docs", transport="http-sse", url="https://docs.example/mcp")
+    [url] = ti._maf_servers([url_row], allow)
+    assert url.connector_kind == ""
+
+
+async def test_a_bc_server_of_the_chat_path_is_refused_off_the_bc_flag(lnk, monkeypatch) -> None:  # noqa: F811
+    """The chat builds an ``McpServer`` in ``_maf_servers`` and hands it to
+    ``client_for``. For an org off ``BC_CONNECTOR_ORGS`` the BC row gets
+    ``OutboundRefused``, and nothing goes down the link."""
+    from acb_common import get_settings
+    from gateway import outbound_guard
+    from gateway.connections import link_transport
+    from orchestrator import _tool_injection as ti
+
+    _member(monkeypatch, MEMBER)
+    [server] = ti._maf_servers([_server(connector={"kind": "business-central"})],
+                               lambda _s: True)
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    with pytest.raises(outbound_guard.OutboundRefused) as caught:
+        await outbound_guard.client_for(server)
+    assert caught.value.reason == "flag off"
+    assert lnk.streams == {}
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", ORG, raising=False)
+    client = await outbound_guard.client_for(server)
+    try:
+        assert link_transport.describe(client) == (ORG, server.connection_id)
+    finally:
+        await client.aclose()
