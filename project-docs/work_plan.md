@@ -182,7 +182,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
 | WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
-| WS-STU | **AI Studio**: skills, workflows and apps that a company builds | 🟢 active · started 2026-10-31 (D141) · Stage 1 in M1, Stage 2 in M2 (D146) | `specs/ai_studio.md` | Metorite: project "AI Studio", epic 491 · D127, D139, D141, D146, D193, D202 · Stage 1 merged except A1 and E1 (this PR), F2b and F2c · Stage 2 in build: A3, A4, B2a, C1, G1b and G2 merged, C2a in the gates · next C1b, C6, C7, B1c and B2b, then D2, D3, D11, G3 and F2b · epic 491 holds the plan · finish line of Stage 2: K3 |
+| WS-STU | **AI Studio**: skills, workflows and apps that a company builds | 🟢 active · started 2026-10-31 (D141) · Stage 1 in M1, Stage 2 in M2 (D146) | `specs/ai_studio.md` · `specs/app_store.md` (D259) | Metorite: project "AI Studio", epic 491 · D127, D139, D141, D146, D193, D202 · Stage 1 merged except A1 and E1 (this PR), F2b and F2c · Stage 2 in build: A3, A4, B2a, C1, G1b and G2 merged, C2a in the gates · next C1b, C6, C7, B1c and B2b, then D2, D3, D11, G3 and F2b · epic 491 holds the plan · finish line of Stage 2: K3 |
 | WS-PKG | **Package host**: every app is a package, and Metorite reshapes itself around the organization and the person | 🟢 active · started 2026-11-01 (D147) · M1 | `specs/package_host.md` | Metorite: project "Package Host", epic 1234 · D89, D127, D136, D141, D146, D147 · Studio H1, H2, J2, J3 and M1 run on this registry · the spec header holds the state of each slice · next PKG-14b (task 2321) |
 | WS-WEB | **Web research**: search, read any page or file, crawl, browse and research jobs for Mira, on open-source parts | 🟢 active · started 2026-11-01 (D148) · M1 | `specs/web_research.md` | Metorite: project "Agent Tooling", epic 1235 · D85, D117, D139, D148 · WS-43 CA-4 (task 1032) calls this service · gates WEB-Q1 (SearXNG) for WEB-5 · 2026-11-01: WEB-1 built (fetch guard). WEB-10 built (goal record, `goal_records`, no caller yet). WEB-2 built dark behind `WEB_RESEARCH_ORGS` (local HTML reader). 2026-11-04: WEB-3 built dark (file readers, type refusal, CTX-1 spill). 2026-11-05: WEB-4 built dark (search provider list). WEB-6 built (web worker container). 2026-11-06: WEB-7 built dark (`fetch_page` render through the worker, task 1265). Docling and scanned PDF split to WEB-7b (task 1837). Next WEB-7b, WEB-8, or WEB-5 (waits on WEB-Q1) |
 | WS-CIV | **CI velocity**: each PR runs the tests its diff can affect, and `main` runs the full suite in batches after the merge. No merge queue (D-2026-10-16 stays) | 🟢 active · started 2026-11-04 (D176) | `specs/ci_velocity.md` | Metorite: project "Developer Workflow", epic 1628, slices CIV-1 to CIV-9 = tasks 1629 to 1637 · CIV-1 (outside contributors need approval) done 2026-11-04 · CIV-4 is HIGH (deploy path) · CIV-13 (task 1721, D178, HIGH): the home box starts the 21:30 release, built 2026-11-05 · CIV-21 (task 2210, D194, HIGH): production releases three times a day, at 05:30, 13:30 and 21:30 UTC, built 2026-11-07 |
@@ -7171,6 +7171,23 @@ Metorite, depending on their access control level."
 
 Fence: `tests/unit/test_studio_code_right.py` (the D258 section) and `tests/unit/test_studio_code_right_r8.py` (R8). `tests/unit/test_studio_code_approval_r8.py::test_r8_an_open_org_still_needs_a_second_holder_to_approve` holds item 4. `tests/unit/test_decision_ids.py` fails when two D258 entries merge. **Re-check this number at merge.**
 
+### D259 — Apps ship from GitHub through a checked catalog, and an organization may load a repository of its own (DECIDED, owner, 2026-12-08)
+
+Owner words in chat, 2026-12-08, recorded on task 5575: "approved, go ahead with all four". Owning spec: **`specs/app_store.md`**. Board: **WS-STU**. Epic STU-PUB, task 5575.
+
+```text
+Q1: one `aroh-apps` repo for Aroh apps; a repo for each app is accepted for community.
+Q2: the catalog lives in the Operator Console, staged in HathiLabs, then promoted.
+Q3: Install is a managed copy with updates; "Use as a starting point" is a private fork with none.
+Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warning, and the same containment for every source.
+```
+
+The question that the owner approved also says that an update comes "by an admin or by auto-update" (task 5575).
+
+**It amends `app_marketplace.md` §1.2 items 1, 3, 4 and 7, §3 and §5.1** (`app_store.md` §13). It opens the third-party publisher of D207.3 for free apps only. A paid app still needs an owner decision. This decision flips no flag.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7453,6 +7470,18 @@ and one thing that cannot be written until a second person exists.
 > SW-121e and SW-121f, because the owner answered Q24g with (d). The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
+>
+> **WS-MCP — `AGENT_ANSWER_STAND_INS_ORGS`, who may answer for the addressee.**
+> *(Registered 2026-12-06 with SW-121a, task 5037, D249. Gate id `enforcement-flip`.)*
+> With the flag on, an admin that the addressee chose (a stand-in) may answer an
+> agent question that names the addressee in `for`. The stand-in routes
+> `/projects/answer-stand-ins` answer only with the flag on. It acts only where
+> `AGENT_ANSWER_ADDRESSEE_ORGS` also names the org. It changes who may answer,
+> so the flip is an owner act. The flip waits for the flip of
+> `AGENT_ANSWER_ADDRESSEE_ORGS`, for SW-121b, for the create and revoke bell
+> (task 5456) and for the merge of SW-121g (task 5459), which builds the edge half of `giver_only`. The owner approves the flip
+> after a preview (D218 step 4). `specs/agent_coordination.md` §5.13.8 is the
+> authority. No plan-guard rule names this flag, so this text is the only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

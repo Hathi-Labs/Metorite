@@ -738,6 +738,7 @@ async def persist_final_assistant_message(
         # streams can exceed a single batch — draining keeps them whole on reload.
         events = await replay_events(
             thread_id, since_id="0-0", count=10_000, drain=True,
+            organization_id=organization_id,
         )
         if expect_run_id:
             started = next(

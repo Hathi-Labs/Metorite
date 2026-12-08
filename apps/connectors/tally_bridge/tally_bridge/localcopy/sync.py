@@ -12,9 +12,14 @@ voucher above N": run 5 got 65 MB in 56 s that way (TLR-11). It stops after
 ``EMPTY_PAGES`` empty pages in a row, or after ``MAX_PAGES`` pages. The next
 copy goes on from there.
 
-**The ledgers carry no balance.** The ledger list with balances (R03b) hung a
-real TallyPrime (run 5). The copy keeps the names and groups only, and
-``find_ledgers`` answers a closing balance from the copy as "not given".
+**The ledgers carry the opening balance, never the closing.** The ledger list
+with balances (R03b) hung a real TallyPrime (run 5). The copy asks the names,
+the groups and ``OpeningBalance``, a stored field, and no period. A read
+works the closing out as the opening plus the copied entries of the ledger
+(``tools/fromcopy.py``, TLY-4b). A ledger with no opening answers "not given".
+Two guards keep a balance right (``fromcopy.balance_gap``). The opening is the
+opening at BOOKSFROM, so the copy gives a balance only when the books start
+inside the copy window. Every voucher must also sum to zero.
 
 Every request here is heavy, so it waits for Tally first and has a timeout
 (``reader/heavy.py``).
@@ -32,7 +37,14 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 
 from tally_bridge.localcopy.store import CopyStore, Snapshot
-from tally_bridge.reader import TallyReader, envelope, heavy, records
+from tally_bridge.reader import (
+    TallyAnswerError,
+    TallyReader,
+    TallyRefused,
+    envelope,
+    heavy,
+    records,
+)
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +59,20 @@ async def _heavy(reader: TallyReader, request: bytes):
     return await heavy.heavy_post(
         reader, request, timeout_s=heavy.COPY_TIMEOUT_S, wait_s=heavy.COPY_WAIT_S
     )
+
+
+async def _books_from(reader: TallyReader, company: str, old: date | None) -> date | None:
+    """BOOKSFROM of *company* (R02, about 2 KB), for the balance guard (TLY-4b).
+    A failed read keeps the old value, and None when there is none: the copy
+    then gives no balance."""
+    try:
+        root = await reader.post(envelope.collection("BridgeCompanies", company=None))
+    except (TallyAnswerError, TallyRefused):
+        return old
+    for c in records.companies(root):
+        if c.name.casefold() == company.casefold():
+            return c.books_from or old
+    return old
 
 
 def fy_start(d: date) -> date:
@@ -91,8 +117,15 @@ async def sync_company(
     now = now or datetime.now(UTC)
     first, last = copy_window(today)
     old = None if full else store.load(company)
+    if old is not None and old.window_start is None:
+        # A copy from before TLY-4b. Its vouchers carry no cancelled or optional
+        # flag, and a copy of changes never reads them again, because their
+        # AlterID did not change. So a cancelled voucher would move a balance.
+        # Every copy since TLY-4b writes window_start, so make a first copy now.
+        old = None
 
     ledgers = records.ledgers(await _heavy(reader, envelope.ledger_names(company=company)))
+    books_from = await _books_from(reader, company, old.books_from if old else None)
 
     vouchers = dict(old.vouchers) if old else {}
     after = old.max_alter_id if old else 0
@@ -149,6 +182,8 @@ async def sync_company(
         max_alter_id=max(top, after),
         ledgers=ledgers,
         vouchers=vouchers,
+        books_from=books_from,
+        window_start=first,
     )
     store.save(snapshot)
     return snapshot

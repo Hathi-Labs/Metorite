@@ -6,6 +6,8 @@
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
 > 📝 **The connection lifecycle is SPECIFIED** (FLOW-0, task 5239,
 > epic 5236, D256). §3.11 holds the design and §7.6 the slices.
+> 🔨 **TLY-4b is BUILT** (2026-12-08, task 5571), program only. A ledger balance and a
+> ledger statement come from the local copy when TallyPrime is closed (§3.8.13 point 3).
 > 🔨 **FLOW-1 is BUILT** (2026-12-05, task 5240), gateway only. The list
 > `Row` and the status of Zoho Books and of Salesforce carry `attention`,
 > `reasons` and `missing` (§3.11.3). The Books connect stores the granted scopes of the
@@ -56,6 +58,10 @@
 > strip skipped. The sealed flag also seals the OAuth `resource` and the
 > pending flow in Redis. No migration. Release 3 is not built.
 > Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
+> 🔨 **The repair of task 5434 is BUILT** (2026-12-06). The strip locks the
+> old `mcp_servers` rows in the order of the move before it clears them. So a
+> strip and a read at one time do not deadlock. §3.4 names the repair of each
+> skipped row, and the old rows that keep their URL.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -90,9 +96,11 @@
 > data notice is a DRAFT in `lib/connectorNotice.ts` until the owner answers
 > LNK-Q2.
 >
-> LNK-3b (task 4852) is built, so the row shows the health fields: the
-> last call time, `link_source_down` and `link_no_poll`. The open rows of
-> §3.8.12 (i) and (j) are the slices LNK-4a (task 4954) and LNK-4b (task 5190).
+> LNK-3b (task 4852) built the health read model. The list route sent no
+> health field until LNK-4c (task 5572). LNK-4c sends them for an org on
+> `LINK_CONNECTOR_ORGS`: the poll time in `last_sync_at`, the `error` status
+> with `link_source_down` or `link_no_poll`, and `detail.copy_at`. The open
+> rows of §3.8.12 (i) and (j) are the slices LNK-4a (task 4954) and LNK-4b (task 5190).
 > LNK-4b part (c) is built and dark (PR 3741). Part (b) is built and dark (PR 3749). Part (a) is built and dark (PR 4023). Part (d) is open.
 
 > **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
@@ -511,15 +519,39 @@ integration resolvers. IN-5 removes the old writes.
     writes the mask, `url_sealed` and a `url_ref` under the row lock. On an
     OAuth row it first seals the full plain `resource` in the blob, then keeps
     only its mask. It clears the URL of the old `mcp_servers` row of each
-    such server. A row whose blob seals no URL stays, and counts as
-    `not_sealed`. Each mode runs dry unless `--apply` is given, is idempotent,
-    and prints counts only. `docs/flag_reload.md` holds the order of the steps.
-    The staging export clears each MCP server URL.
+    such server. Before the first clear, it locks those old rows in the
+    order of the move, `created_at, name` (task 5434). Each mode runs dry
+    unless `--apply` is given, is idempotent, and prints counts only.
+    `docs/flag_reload.md` holds the order of the steps. The staging export
+    clears each MCP server URL.
+  - The strip skips a row in three cases, and counts each one: `not_sealed`
+    (the blob seals no URL), `unreadable` (the blob does not open) and
+    `mismatch` (the meta URL is not the sealed URL or its mask). A skipped
+    row keeps its full URL in the meta. A skipped OAuth row keeps its plain
+    `resource` too. The repair depends on the kind of row:
+    - A header row: an admin saves it. With both flags, the save writes the
+      mask-only meta and seals the URL in the blob.
+    - An OAuth row with `not_sealed` or `unreadable`: a new consent, then
+      the strip again. A new consent seals the URL and the `resource` in the
+      blob, and masks the plain `resource`. It keeps the full `meta.url`
+      until the strip runs again.
+    - An OAuth row with `mismatch`: an admin saves it, then the strip
+      again. A new consent does not repair it, because the consent keeps
+      the meta URL.
+    - A save alone never repairs an OAuth row. A save never changes the
+      plain `resource`. A save of a row whose blob does not open keeps the
+      full `meta.url`.
+  - Two kinds of old `mcp_servers` row keep their URL after the steps of
+    `docs/flag_reload.md`:
+    - A row that the move never moves: a name that fails `NAME_RE`, or a
+      transport that is not HTTP. If the registry holds no server of that
+      name, no step clears its URL.
+    - The old row of a server that the strip skipped. The strip clears the
+      URL of a mask-only server only. The next read of the MCP servers of
+      the org clears it, because with both flags the move clears the URL of
+      each old row whose name the registry holds.
   - Still open. Release 3 (a guard migration, and the drop of `mcp_servers`)
-    is not built. A row that the strip skips (`not_sealed`, `unreadable` or
-    `mismatch`) keeps its full URL in the meta, and an OAuth row of that kind
-    keeps its plain `resource`, until an admin saves it or a new consent
-    comes.
+    is not built. The drop of the table removes each old URL.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -1541,7 +1573,7 @@ that we can sync periodically.
 
 1. **What it copies.** It copies the read data of the allowed companies only. That is the masters (groups, ledgers and stock items) and the vouchers of this financial year and the last one. It copies the fields that the read tools return, and no more.
 2. **When.** While TallyPrime is open, at the interval that the customer's admin sets (LNK-Q9). After the first full copy, it copies only the records that changed, by the change number of each record (`AlterID`).
-3. **How a read uses it.** With Tally up, a read goes to Tally. With Tally down, a read answers from the copy. Each answer from the copy names its age, for example "From the copy of 14:05 today. TallyPrime is closed." The chat repeats the age to the member.
+3. **How a read uses it.** With Tally up, a read goes to Tally. With Tally down, a read answers from the copy. Each answer from the copy names its age, for example "From the copy of 14:05 today. TallyPrime is closed." The chat repeats the age to the member. A ledger balance comes from the copy too. The copy keeps the opening balance of each ledger, and never the closing. A read works the closing out. It adds the entries of that ledger in the copied vouchers to the opening. A ledger statement does the same for its range. Two guards keep the balance right. The books of the company must start inside the copy window. The opening is the opening at the start of the books. Every copied voucher must sum to zero. A cancelled and an optional voucher count for nothing. A failed guard, or a ledger with no opening, gives "not given" and the reason (TLY-4b).
 4. **The maximum age.** The admin sets it (LNK-Q9). A copy older than that answers nothing, and the chat says how old the copy is.
 5. **Writes.** A write never uses the copy. Writes are rung 3 (task 3664).
 6. **Protection.** The program encrypts the copy with DPAPI at machine scope. It deletes the copy of a company that leaves the allow-list. It deletes the whole copy at Disconnect and at uninstall.
@@ -2253,7 +2285,7 @@ The owner approved §3.8 on task 3653 (D232). A fence file is new, except where 
 
 - TLY-2a (task 3663): the link client, against a fake link (§3.8.14).
 - TLY-2b (task 3968): the pair step of the setup page, and the copy time on each poll.
-- TLY-2c (task 3969): the setup guide.
+- TLY-2c (task 3969): the setup guide, `apps/connectors/tally_bridge/SETUP_GUIDE.md`.
 
 ```
 LNK-0 ─► LNK-1 ─► LNK-2 ─► LNK-3 ─┬─► TLY-2 ─► rung 2 demo (task 3657)
@@ -2275,11 +2307,13 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 | **LNK-4** | 3661 | ✅ **MERGED (#3475), and the owner preview is open.** The console (§3.8.6, §3.8.8): "Pair a local connector" in the Add menu, the code form, and the approval screen with the machine, the domain warning, who may use it and the data notice. The row states and Disconnect | Visual review passes in four contexts. The owner sees the preview and approves it | A vitest under `src/app/integrations` | STANDARD: UI, with an owner preview | LNK-2 and LNK-3. The owner's answer to LNK-Q2 |
 | **LNK-4a** | 4954 | The door at 500 connectors (§3.8.12 row (i)). A limit of slots for the door, in `acb_auth/connector_link.py` (the one home of the caps and timers, D2). It has parity with the gateway's `LINK_REDIS_SLOTS` (8, `gateway/connections/link_transport.py`). Each Redis act of the door takes a slot: the look, the claim, the answer, the health write and the hour count. A slot is never held across the sleep of a held poll. A full slot waits, and does not refuse. The load script `scripts/link_load.py` (new) runs N fake programs against the edge and a private Redis 7 on one box, with no production. No new flag: each door route answers 404 while `LINK_CONNECTOR_ORGS` is off. Out of scope: row (j), the pool sizes of `tenant_redis.py`, the gateway slot count, and the flag flip | A test proves that a burst of door acts never runs more than the cap at once, and that a full slot waits. A structural test proves that each Redis act of the door runs under the slot. **The bar at 500 connectors (proposed, the owner confirms on task 4954):** the door logs no "Too many connections", the p95 of one call is 2 s or less, and 0 of 20 connects take more than 10 s. The 50 and 500 numbers go into "Measured" in §3.8.5 | `test_connector_link_door.py` (the cap and the structural test), R8 `test_connector_link_r8.py` | HIGH. 🟢 AGENT-SAFE build. 🔒 OWNER-GATE merge (D232.3) | LNK-3 |
 | **LNK-4b** | 5190 | 🔨 Part (c) is built and dark (PR 3741). Part (b) is built and dark (PR 3749). Part (a) is built and dark (PR 4023): the door calls `pairing.revoke_link` and then `connector_link.drop_health` under a door slot. Part (d) is open. The owner chose "flag" (the flag only) for `facts.connection_facts`, `approve_tool` and the catalog check of a skill (`skills._catalog_ids`) on 5 Dec 2026 (task 5190). An unknown filter raises `ValueError`. The revoke and the run filter of a `link` row (§3.8.12 row (j)). (a) The door's revoke deletes the health key of its connection, so a run stops listing the row at once. (b) `enabled_meta` keeps a `link` row only when `link_connector_allowed(org)` is true and `read_health` is fresh (60 s), as `_link_pass` does. It takes `redis_slots()` and writes no row. A Redis fault drops each `link` row and keeps every other row. An org with no `link` row reads no Redis. The callers that take the filter are `_attachable_rows` (and its 5 callers), `mcp_tools.refresh`, `catalog_tools`, `call_read_tool` and `org_read_run`. `approve_tool`, `facts.connection_facts` and the catalog check of a skill take the flag only, because they make no call through the link: an admin can approve a tool while the machine is off, the chat keeps the approved facts, and a skill stays valid. The Studio refresh of a stale `link` row answers 403 `mcp_not_allowed`, as for no such server. (c) A stale `link_no_poll` row reads its credential, and an ended credential moves the row to `needs_reconnect` with `link_revoked`. The read runs at most once in each 60 s for each connection. A `SET NX EX 60` marker under `lnk` holds the bound. The read takes the row lock only when it writes. (d) The Test of a `link` row makes no call through the link. It reads the row and `read_health`. It answers `ok: true` with no tool count for a fresh poll with the source up. It answers `error` with `link_source_down` or `link_no_poll`, with `link_revoked` for a row in `needs_reconnect`, and with `link_off` for an org that is off `LINK_CONNECTOR_ORGS`. `TEST_TEXT` in `lib/connections.ts` gets one line for each code. Out of scope: a poll that read its credential before the revoke can write the health once after the delete (`poll` in the edge). Then the row lists for up to 60 s, as today. Also out of scope: the door slots (LNK-4a), a re-pair and an admin Disconnect (`forget` covers them), and the flag flip | Each of (a) to (d) has a test that fails before the fix. (d) has the owner preview (D145) | `test_connector_link_door.py`, `test_connector_link_transport.py`, R8 `test_connector_link_transport_r8.py`. (d): `test_integrations_connections.py` and `src/app/integrations/lib/connections.test.ts` | HIGH for (a) to (c). STANDARD UI for (d). 🟢 AGENT-SAFE build. 🔒 OWNER-GATE merge of each PR (D232.3). (d) also needs the owner preview (D145). (a) needs LNK-4a merged. Rung 2 (§3.8.9) | LNK-4 |
+| **LNK-4c** | 5572 | 🔨 Built and dark (PR 4021). The console list shows the health of a `link` row (§3.8.6 table, §3.8.13 point 7). For an org on `LINK_CONNECTOR_ORGS`, the list route reads the health of each `connected` `link` row, once, under `redis_slots()`. It maps the health with `_link_code`. A fresh poll with Tally down gives `error` with `link_source_down`. No fresh poll gives `error` with `link_no_poll`. The route sends the poll time in `last_sync_at` and the age of the copy in `detail.copy_at`. A Redis fault keeps the stored row. An org off the flag reads no Redis. `linkStateLine` then says "TallyPrime is closed on OFFICE-PC. Reads use the copy of 14:05.", with the date when the copy is not from today. Out of scope: the flag flip | A test fails before the fix for each state, for an org off the flag, and for a Redis fault | `test_integrations_connections.py` and `src/app/integrations/lib/connectorLink.test.ts` | STANDARD UI, dark. Owner preview before the flag flip (D218) | LNK-4 |
 | **LNK-5** | 3662 | 🔨 **BUILT (2026-12-04), dark.** Three public GET routes on the agent edge serve the update file, its detached Ed25519 signature and the installer (`connector_download.py`, `/connectors/download/manifest`, `/manifest.sig` and `/installer`). They read three fixed file names in the folder of `CONNECTOR_DIST_DIR`, take no path from the request, and answer 404 while `LINK_DOWNLOAD_ON` is off. The program (`tally_bridge/update/`) checks the update file once a day. It installs an update only when the signature holds under its pinned key, the version moves forward (no downgrade, no replay), and the sha256 and the size of the installer match. The pinned key ships EMPTY, and an empty key turns updates off with one log line. The real install step is a stub behind a seam, and it is off. The Connectors page shows a Download button in the pairing dialog while the signal `link_download` is true. Fences: `test_connector_download.py`, `test_tally_bridge_update.py`, `connectorPairing.test.ts` and `ConnectorPairModal.test.tsx`. **Waits on the owner:** LNK-Q3 (buy the code-signing certificate, so the build can sign the installer and the manifest, and so the pinned key and the build can ship) and LNK-Q4 (choose the place that serves the folder, then set `CONNECTOR_DIST_DIR` and `LINK_DOWNLOAD_ON` on the box). **Before the flip:** the gateway and the edge each read `LINK_DOWNLOAD_ON` from their own env, so set both. The runbook step before the flip is a `curl -I` on the installer path of the edge. It must answer 200. **Waits on the Windows job:** the real install step, the wire of the check into the service, and the clean Windows 11 test with no SmartScreen block. Advice for that job: hash the installer again from the handle that it executes. Or write it to a folder that only SYSTEM can write. Distribution: the signed installer, the update file and its signature check, and the address where Metorite serves them | A clean Windows 11 machine installs the program with no SmartScreen block. The program refuses an update with a bad signature | The tests of the program | STANDARD. Owner gate: the code-signing certificate (LNK-Q3). It gates the general release, not the rung 2 demo | LNK-0, LNK-Q3, LNK-Q4 |
 | **TLY-1** | 3656 | Rung 1: the Tally program in address mode, through our tunnel, with read tools only. No Metorite code | The owner sees the demo of task 3655. The rung 1 tests of the build brief pass | The tests of the program | STANDARD | None |
 | **TLY-2** | 3663 | Rung 2: the Tally program in link mode, as a Windows service with the setup page and the Tally checks of §3.8.13 | A second test org pairs, approves and reads its own Tally. After a restart of Windows with no user signed in, the service serves again. The program serves no call before the customer confirms the company name (rule j). A cut link comes back with no manual step. Disconnect stops the tools. The program ships a one-page setup guide (task 3663). A person outside the team follows it on a clean Windows machine and reaches a correct chat answer with no help. The guide asks for no router change and no open port | The tests of the program, with the test of rule j. Also `test_connector_link_contract.py`, if LNK-Q6 puts the program in this repo | STANDARD | LNK-3, LNK-4 |
 | **TLY-3** | 3768 | The tray icon (§3.8.13): three states, and a click that opens the setup page | The icon shows each state within 10 seconds of a change. With the user signed out, the service still serves | The tests of the program | LOW. The owner may drop it | TLY-2 |
 | **TLY-4** | 3769 | The local copy (§3.8.13): the first copy, the copy of changes by `AlterID`, the read from the copy with its age, the maximum age, the encryption and the deletes. The time of the last good copy on each poll | With TallyPrime closed, a read answers from the copy and names its age. A copy older than the maximum age answers nothing. The copy on disk is not plain text. Disconnect deletes it | The tests of the program, on a synthetic company with a known set of changes | STANDARD: book data on disk | TLY-2, LNK-Q8, LNK-Q9 |
+| **TLY-4b** | 5571 | A ledger balance from the copy (§3.8.13 point 3): the ledger names request also fetches `OpeningBalance` (never `ClosingBalance`, never a period), `find_ledgers` and `ledger_statement` work the closing out from the copy and name its age | With TallyPrime closed, a member asks for a ledger balance and for a ledger statement, and each answer holds the balance and the age of the copy. A ledger with no opening answers "not given". The same holds when the books start before the copy window. It holds too when a copied voucher does not sum to zero. Past the maximum age, the answer is the same sentence as for the other tools | The tests of the program (`test_tally_bridge_copy_balance.py`). The re-record row R03c in `RERECORD.md` | STANDARD: program only, no Metorite code, no flag | TLY-4 |
 
 ### 7.5 Access rule slices (§3.9, task 3985)
 

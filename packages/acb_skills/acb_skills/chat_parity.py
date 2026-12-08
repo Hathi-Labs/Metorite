@@ -14,9 +14,12 @@ TypeScript source. It holds each one to exactly one decision:
   that gateway route. :data:`ALSO` names the other tools of a covered
   request that more than one tool sends, and the fence checks each one too.
 * :data:`EXEMPT` names a kind from :data:`EXEMPT_KINDS` and a reason. It is
-  only for a request that is not a member's act in any sense.
+  only for a request that is not a member's act in any sense, or for a read
+  that the owner keeps in the UI (the kind ``operator-ui``).
 * :data:`DEBT` names the wave that will give the chat a tool. The count of
   each app may only go down (:data:`DEBT_CEILING`).
+  :data:`DEBT_HALF_PAID` names the chat tool of one act of a DEBT row whose
+  one UI action holds two acts. That row stays debt.
 
 Three apps keep their own tables, and this module does not copy them:
 
@@ -47,6 +50,7 @@ __all__ = [
     "COVERED",
     "DEBT",
     "DEBT_CEILING",
+    "DEBT_HALF_PAID",
     "EXEMPT",
     "EXEMPT_KINDS",
     "F3_FILES",
@@ -218,9 +222,11 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # Registry. PAR-10b-1 (task 4018) built the skills write and the rename. Task
     # 4818 holds the other writes and the diff read, which wait for the owner.
     # PAR-10b-2a (task 4834) built the register, the pull and the remove.
+    # PAR-10b-2b (task 4835) built the reject, the re-mutate, the delete and the
+    # dismiss of the self-mutation queue, and made the diff read operator-ui.
     # MCAP-4 (task 4491) built the read of the agent machines and their room.
     "P-6": ("Workflows, Custom Apps and the Agent Registry", ("workflows", "apps", "agents"),
-            (3115, 3903, 3950, 3970, 4018, 4491, 4818, 4834)),
+            (3115, 3903, 3950, 3970, 4018, 4491, 4818, 4834, 4835)),
     # PAR-11 part a (task 4012): the chat list of the member, in the pack chat-threads.
     # PAR-11 part b (task 4013): who is in a chat, in the same pack.
     # PAR-11 part c (task 4014): the files of this chat, in the pack chat-files.
@@ -254,6 +260,11 @@ EXEMPT_KINDS: dict[str, str] = {
     # PAR-13b (task 4948): the owner added this kind (ruling 2, answer 144a6c64 on task 4920).
     "member-only": "Only the member does this act, in the app, and never an agent. It sets the "
                    "agent's own access or makes a credential.",
+    # Owner answer e9ef8df1 on task 4818 (chat_parity.md section 7, item 22).
+    "operator-ui": (
+        "An operator read that stays in the UI by an owner decision, because the chat cannot "
+        "show it safely, such as a code diff that no pattern can prove free of a secret."
+    ),
 }
 
 #: The Projects client files. Fence F3 holds their methods, so this fence
@@ -586,6 +597,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/agent/register": "agent_registry_register",
     "POST /api/agent/{}/pull": "agent_registry_pull",
     "DELETE /api/agent/{}": "agent_registry_remove",
+    # PAR-10b-2b (task 4835, owner answer e9ef8df1 on task 4818): the re-mutate, the
+    # delete and the dismiss of the self-mutation queue, each on one card. The approve
+    # and the reject share one row of DEBT, and DEBT_HALF_PAID names the reject.
+    "POST /api/agent/mutations/{}/remutate": "agent_registry_remutate",
+    "DELETE /api/agent/mutations/{}/delete": "agent_registry_delete_mutation",
+    "DELETE /api/agent/mutations/{}/dismiss": "agent_registry_dismiss_mutation",
     # P-5b-2 (task 3943, OD1 B): five self writes of the people pack. Each tool sends
     # the self route of selfservice.py (/people/me...) as the member, after one card.
     # The server finds the caller's row, and no tool sends email. The admin half of
@@ -1523,6 +1540,14 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "Adds an MCP server with its headers, env vars or command. A secret never goes "
         "through the chat. An add by URL only is the open question of PAR-6b (task 3932).",
     ),
+    # ── Agent Registry ──
+    # PAR-10b-2b (task 4835, owner answer e9ef8df1 on task 4818, section 7 item 22).
+    "GET /api/agent/mutations/{}/diff": (
+        "operator-ui",
+        "The Show diff of a pending commit on the Agents page. The diff is the source of a "
+        "shared agent, and no pattern can prove that a code diff holds no secret. The chat "
+        "reads the queue without it.",
+    ),
 }
 
 #: An action -> the wave that gives the chat a tool for it.
@@ -1626,15 +1651,13 @@ DEBT: dict[str, str] = {
     # ── Agent Registry ──
     # Task 3970 (PAR-10 part a) paid 9 reads and the avatar write. PAR-10b-1
     # (task 4018) paid the skills write and the rename. PAR-10b-2a (task 4834)
-    # paid the register, the pull and the remove. These 4 writes of the
-    # mutation queue and the diff read wait for task 4835 (chat_parity.md
-    # section 7, items 20 to 22).
-    # The chat shows no code diff. No pattern can prove that a diff holds no
-    # secret, so this row stays debt.
-    "GET /api/agent/mutations/{}/diff": "P-6",
-    "DELETE /api/agent/mutations/{}/delete": "P-6",
-    "DELETE /api/agent/mutations/{}/dismiss": "P-6",
-    "POST /api/agent/mutations/{}/remutate": "P-6",
+    # paid the register, the pull and the remove. PAR-10b-2b (task 4835) paid the
+    # re-mutate, the delete and the dismiss, and made the diff read an exemption.
+    # The approve and the reject of a commit are ONE action of the page
+    # (act(id, "approve" | "reject")). The owner kept the approve on the page only
+    # (chat_parity.md section 7, item 20), so the row stays debt for good: a member
+    # cannot approve from the chat. agent_registry_reject_mutation does the reject
+    # half, and DEBT_HALF_PAID names it, so no table claims the whole row.
     "POST /api/agent/mutations/{}/{}": "P-6",
     # MCAP-3 (task 4490) added the machine list of the Agents map. MCAP-4 (task 4491)
     # paid it with agent_registry_machines (COVERED).
@@ -1743,6 +1766,20 @@ DEBT: dict[str, str] = {
     "POST /api/integrations/mcp/{}/model/read-again": "P-8",
 }
 
+#: The DEBT rows whose ONE action of the UI holds two acts, where a chat tool does
+#: one act and the owner kept the other on the page. The row stays in DEBT and in
+#: its ceiling, because a member cannot do the whole action from the chat. The
+#: action -> each chat tool of the paid act, with the gateway route that it sends.
+#: Fence: ``test_chat_parity.py``. Each key is a DEBT row, and each tool is a
+#: registered tool whose source sends the route. A BFF route that serves the
+#: action proxies to that route.
+DEBT_HALF_PAID: dict[str, tuple[tuple[str, str], ...]] = {
+    # PAR-10b-2b (task 4835): Approve & Push stays on the page (section 7, item 20).
+    "POST /api/agent/mutations/{}/{}": (
+        ("agent_registry_reject_mutation", "POST /agent/mutations/pending/{}/reject"),
+    ),
+}
+
 #: The COVERED rows whose chat tool does only the member's own half. The UI
 #: sends each route for an admin too, on the row of another person, and no
 #: tool does that yet. Each row names the task that builds the admin half:
@@ -1784,7 +1821,7 @@ DEBT_CEILING: dict[str, int] = {
     "memory": 4,  # P-5b-1 (task 3114, owner answer OD5 A) made the unmount save of the chat (POST /api/chat/memories) a chat exemption (5 to 4). The four Mem0 rows stay debt until KG-11 (OD2 A).
     "workflows": 0,  # STB-6a (task 3117) paid the list and the read of one workflow (24 to 22). STB-6b (task 3118) paid publish, rollback, disable and enable (22 to 18). PAR-8a (task 3903) paid the other 18 with seven tools of studio-workflows (18 to 0).
     "apps": 3,  # Task 5280 added the delete of an app on its library card (2 to 3), paid by task 5291. PAR-9: 26 rows paid by task 3950 with the six tools of studio-apps (28 to 2). The model call and the tool call of the cc bridge wait for an owner ruling on their kind.
-    "agents": 5,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9). PAR-10b-2a (task 4834) paid register, pull and remove with agent_registry_register, agent_registry_pull and agent_registry_remove (9 to 6). MCAP-4 (task 4491) paid the machine list read with agent_registry_machines (6 to 5).
+    "agents": 1,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9). PAR-10b-2a (task 4834) paid register, pull and remove with agent_registry_register, agent_registry_pull and agent_registry_remove (9 to 6). PAR-10b-2b (task 4835, owner answer e9ef8df1 on task 4818) paid the re-mutate, the delete and the dismiss of the self-mutation queue with agent_registry_remutate, agent_registry_delete_mutation and agent_registry_dismiss_mutation, and made the diff read an operator-ui exemption (6 to 2). The approve and reject row stays debt for good, because the approve stays on the page. DEBT_HALF_PAID names agent_registry_reject_mutation on it. MCAP-4 (task 4491) paid the machine list read with agent_registry_machines (2 to 1). The one row left is the approve and reject row.
     "chat": 1,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3). PAR-13c (task 5006, owner answer 5072291e) exempted the two file uploads as `file-upload` (3 to 1).
     "shell": 5,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row waits for an owner ruling on its kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860. PAR-13a (task 4928, owner answer cb7b2e30) exempted the four push rows as `device` (9 to 5).
     "settings": 0,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8). SW-31c (task 1531) then paid the guidance read and save (8 to 6). PAR-13b (task 4948, owner answer 144a6c64) exempted the agent-access switch (PUT /api/auth/me/agent-access) as `member-only` (6 to 5). PAR-14 (task 5117, owner answer cda8cbf1) paid Forget everything, the two interview resets and the two summary deletes with profile_delete, each after one card, counted from the rows (5 to 0).

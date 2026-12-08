@@ -33,6 +33,10 @@ and the real worker (``worker.run_one``, under ``no_person_scope``):
    job. A retry adds no submission and no count.
 9. The migration runs twice with no change, and its CHECK refuses an unknown
    outcome.
+10. When the match of the full write raises, the minimal write makes no
+    second record for a twin, at the door and in a retry (task 5569). With no
+    twin, with a failed twin check, with a gone record or with a post that has
+    no email and no phone, the minimal record goes in.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -727,6 +731,221 @@ class TestTheTwinWindow:
                  _n(rq, "crm_form_mails", a), len(events))
         assert after == before
         assert _subs(rq, form["id"])[0].outcome == "created"
+
+
+def _break_match(monkeypatch: Any, target: str) -> list[int]:
+    """The match of the full write of *target* raises a real SQL error. The
+    deal match raises one time only, because the minimal deal runs it too."""
+    from gateway.routes.crm import form_deal, form_lead
+
+    module, name = ((form_lead, "find_match") if target == "lead"
+                    else (form_deal, "find_contact"))
+    real = getattr(module, name)
+    calls: list[int] = []
+
+    async def broken(db: Any, *args: Any) -> Any:
+        calls.append(1)
+        if target == "lead" or len(calls) == 1:
+            await db.execute(text("SELECT 1 / 0"))
+        return await real(db, *args)
+
+    monkeypatch.setattr(module, name, broken)
+    return calls
+
+
+async def _target_form(rq: Any, deal_ns: Any, target: str) -> tuple[Any, dict[str, Any]]:  # noqa: F811
+    if target == "lead":
+        return await _form(rq, rq.org_a), dict(TWIN)
+    return await _deal_form(deal_ns, rq.org_a), dict(DEAL_ASHA)
+
+
+def _made(p: Any, org: str, target: str) -> int:
+    return _n(p, "crm_leads" if target == "lead" else "crm_deals", org)
+
+
+def _outcomes(p: Any, form: dict[str, Any]) -> list[str]:
+    return [s.outcome for s in _subs(p, form["id"])]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("target", ["lead", "deal"])
+class TestTheMinimalTwin:
+
+    async def test_a_twin_at_the_door_makes_no_second_record(
+            self, rq, deal_ns, events, monkeypatch, target) -> None:  # noqa: F811
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        await _failed_post(rq, form, dict(answers))
+        counts = _record_counts(rq, a)
+        events.clear()
+        calls = _break_match(monkeypatch, target)
+        await _failed_post(rq, form, dict(answers))
+        assert calls == [1], "the full match raised, and the twin needs no match"
+        assert _outcomes(rq, form) == ["created", "duplicate"]
+        first, second = _subs(rq, form["id"])
+        assert (second.record_kind, second.record_id) == (first.record_kind, first.record_id)
+        assert _record_counts(rq, a) == counts, "no second record, note or task"
+        assert events == [], "a duplicate emits nothing"
+
+    @pytest.mark.parametrize("before", ["nothing", "other_answers", "old_twin"])
+    async def test_no_twin_at_the_door_makes_the_minimal_record(
+            self, rq, deal_ns, monkeypatch, target, before) -> None:  # noqa: F811
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        if before == "other_answers":
+            await _failed_post(rq, form, {**answers, "message": "Other words"})
+        elif before == "old_twin":
+            await _failed_post(rq, form, dict(answers))
+            _age_records(rq, a, 11)
+            _age(rq, form["id"], 11, nth=0)
+        had = _made(rq, a, target)
+        _break_match(monkeypatch, target)
+        await _failed_post(rq, form, dict(answers))
+        assert _outcomes(rq, form)[-1] == "needs_fix"
+        assert _made(rq, a, target) == had + 1
+
+    async def test_a_failed_twin_check_still_makes_the_record(
+            self, rq, deal_ns, monkeypatch, target) -> None:  # noqa: F811
+        """A real SQL error in the check. Its savepoint keeps the transaction
+        usable, so the record and the submission go in."""
+        from gateway.routes.crm import public_form
+
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        await _failed_post(rq, form, dict(answers))
+        _break_match(monkeypatch, target)
+        monkeypatch.setattr(public_form, "_TWINS_SQL", "SELECT 1 / 0")
+        await _failed_post(rq, form, dict(answers))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _made(rq, a, target) == 2
+
+    async def test_a_twin_whose_record_is_gone_makes_the_record(
+            self, rq, deal_ns, monkeypatch, target) -> None:  # noqa: F811
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        await _failed_post(rq, form, dict(answers))
+        table = "crm_leads" if target == "lead" else "crm_deals"
+        _exec(rq, f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)", o=a)
+        _break_match(monkeypatch, target)
+        await _failed_post(rq, form, dict(answers))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _made(rq, a, target) == 1
+
+    @pytest.mark.parametrize("order", ["twin_after", "twin_before"])
+    async def test_a_late_try_with_a_twin_makes_no_second_record(
+            self, rq, deal_ns, events, monkeypatch, target, order) -> None:  # noqa: F811
+        """The ages of ``TestTheTwinWindow``: only a window that counts from
+        the post of the retried row sees the twin."""
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        if order == "twin_before":
+            await _submit(rq, form, dict(answers))
+            with _broken_target(monkeypatch, target):
+                await _failed_post(rq, form, dict(answers))
+            post_age, twin_age = 8, 13
+        else:
+            with _broken_target(monkeypatch, target):
+                await _failed_post(rq, form, dict(answers))
+            await _submit(rq, form, dict(answers))
+            post_age, twin_age = 15, 13
+        subs = _subs(rq, form["id"])
+        failed = next(s for s in subs if s.outcome == "retrying")
+        twin_row = next(s for s in subs if s.outcome == "created")
+        _age_records(rq, a, twin_age)
+        _age_row(rq, str(twin_row.id), twin_age)
+        _age_row(rq, str(failed.id), post_age)
+        counts = _record_counts(rq, a)
+        events.clear()
+        calls = _break_match(monkeypatch, target)
+        assert await _run(rq, a, 1) == "done"
+        assert calls == [1]
+        row = _q(rq, "SELECT outcome, record_id FROM crm_form_submissions "
+                     "WHERE id = CAST(:i AS uuid)", i=str(failed.id))[0]
+        assert (row.outcome, row.record_id) == ("duplicate", twin_row.record_id)
+        assert _record_counts(rq, a) == counts, "no second record, note or task"
+        assert events == []
+
+    async def test_a_try_with_no_twin_makes_the_minimal_record(
+            self, rq, deal_ns, monkeypatch, target) -> None:  # noqa: F811
+        """The row of the try itself is never its own twin."""
+        a = rq.org_a
+        form, answers = await _target_form(rq, deal_ns, target)
+        with _broken_target(monkeypatch, target):
+            await _failed_post(rq, form, dict(answers))
+        _break_match(monkeypatch, target)
+        assert await _run(rq, a, 1) == "done"
+        assert _outcomes(rq, form) == ["needs_fix"]
+        assert _made(rq, a, target) == 1
+
+
+    async def test_the_same_answers_on_a_second_form_are_no_twin(
+            self, rq, deal_ns, monkeypatch, target) -> None:  # noqa: F811
+        a = rq.org_a
+        one, answers = await _target_form(rq, deal_ns, target)
+        two, _ = await _target_form(rq, deal_ns, target)
+        await _failed_post(rq, one, dict(answers))
+        _break_match(monkeypatch, target)
+        await _failed_post(rq, two, dict(answers))
+        assert _outcomes(rq, two) == ["needs_fix"]
+        assert _made(rq, a, target) == 2
+
+
+@_DB_GATE
+class TestTheMinimalTwinOfADeal:
+
+    async def test_a_post_with_no_email_and_no_phone_has_no_twin(
+            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
+        """A publish needs an email or a phone mapping, so the test takes the
+        mappings off the stored form, as a broken form reads."""
+        a = rq.org_a
+        form = await _deal_form(deal_ns, a)
+        _exec(rq, "UPDATE crm_forms SET fields = (SELECT jsonb_agg(CASE WHEN f->>'key' IN "
+                  "('email', 'phone') THEN f - 'maps_to' ELSE f END ORDER BY n) "
+                  "FROM jsonb_array_elements(fields) WITH ORDINALITY AS t(f, n)) "
+                  "WHERE id = CAST(:f AS uuid)", f=form["id"])
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        _break_match(monkeypatch, "deal")
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_deals", a) == 2
+
+    async def test_a_deal_that_no_form_made_is_no_twin(
+            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
+        a = rq.org_a
+        form = await _deal_form(deal_ns, a)
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        _exec(rq, "UPDATE crm_deals SET source = 'manual' "
+                  "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        _break_match(monkeypatch, "deal")
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_deals", a) == 2
+
+
+@_DB_GATE
+class TestTheMinimalTwinOfALead:
+
+    async def test_a_converted_lead_is_no_twin(self, rq, monkeypatch) -> None:
+        a = rq.org_a
+        form = await _form(rq, a)
+        await _failed_post(rq, form, dict(TWIN))
+        _exec(rq, "UPDATE crm_leads SET converted_at = now() "
+                  "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        _break_match(monkeypatch, "lead")
+        await _failed_post(rq, form, dict(TWIN))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_leads", a) == 2
+
+    async def test_a_post_with_no_email_and_no_phone_has_no_twin(self, rq, monkeypatch) -> None:
+        """The full write never calls such a post a twin: two visitors can
+        send the same name. So the minimal write keeps each one."""
+        a = rq.org_a
+        form = await _form(rq, a)
+        await _failed_post(rq, form, {"first_name": "Mo"})
+        _break_match(monkeypatch, "lead")
+        await _failed_post(rq, form, {"first_name": "Mo"})
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_leads", a) == 2
 
 
 @_DB_GATE

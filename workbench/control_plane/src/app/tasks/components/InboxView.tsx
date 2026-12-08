@@ -437,6 +437,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             onClick={() => openQuickCapture("sweep")}
             title="Mind sweep — dump everything on your mind"
             className="tech-transition inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground"
+            data-capture-btn
           >
             <AppIcon name="Wind" className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Mind sweep</span>

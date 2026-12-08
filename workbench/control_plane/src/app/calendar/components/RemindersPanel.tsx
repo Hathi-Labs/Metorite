@@ -24,6 +24,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 import { capGroups, splitByState, whenText, type CalReminder } from "../lib/reminders";
 
@@ -236,6 +237,7 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
   return (
     <aside
       aria-label="Reminders"
+      {...(DESIGN_REFRESH ? { "data-rf-cal-rail": "reminders" } : {})}
       className={[
         "flex w-64 min-h-0 flex-col border-l border-border bg-card glass:w-72",
         fill ? "flex-1" : `shrink-0 border-b ${all ? "max-h-[70%]" : "max-h-[50%]"}`,
@@ -243,7 +245,7 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
     >
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
         <Icon name="Bell" className="h-3.5 w-3.5 text-primary" />
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">Reminders</span>
+        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-title": "" } : {})}>Reminders</span>
         <Button variant="secondary" size="sm" icon="Plus" onClick={onNew} className="shrink-0 whitespace-nowrap">
           New reminder
         </Button>
