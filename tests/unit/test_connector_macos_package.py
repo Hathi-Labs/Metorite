@@ -148,14 +148,17 @@ def test_a_double_click_runs_the_macos_tray_and_not_the_windows_one(monkeypatch)
     assert seen == [Path("status.json")]
 
 
-def test_open_setup_from_a_double_clicked_icon_runs_setup_link_and_no_second_icon():
+def test_open_setup_from_a_double_clicked_icon_runs_the_command_line_program():
     from tally_bridge.tray.app import macos_launch
 
     ran = []
     exe = "/Applications/Aroh Connector.app/Contents/MacOS/tally_bridge_tray"
     macos_launch(exe, frozen=True, runner=lambda argv, _s: ran.append(argv) or 0)(Path("u.txt"))
-    words = ran[0][1:]  # what the program gets as its arguments
+    # The program that made the Keychain item, not the menu-bar program.
+    assert ran[0][0] == exe.removesuffix("_tray")
+    words = ran[0][1:]
     assert words[0] == "setup-link"
+    # A command that reaches the menu-bar program still starts no icon.
     assert _menu_bar_entry().command(words) == words
 
 
@@ -423,7 +426,8 @@ def test_a_forced_uninstall_stops_the_icon_and_removes_the_agents(tmp_path, env)
     assert "launchctl bootout gui/501/com.aroh.connector" in log
     assert f"pkill -f {app}/Contents/MacOS/tally_bridge tray" in log
     # Under sudo, each step on the files of the person runs as the person.
-    assert any(line.startswith("sudo -u asha -H bash -c") for line in log) == bool(env)
+    removals = [line for line in log if line.startswith("sudo -u asha -H bash -c")]
+    assert len(removals) == (2 if env else 0)
 
 
 @posix

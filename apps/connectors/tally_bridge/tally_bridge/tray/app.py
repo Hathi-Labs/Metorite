@@ -177,6 +177,11 @@ def macos_launch(
 
     exe = sys.executable if executable is None else executable
     packed = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    if packed and Path(exe).name == "tally_bridge_tray":
+        # CONN-3d: a double-clicked icon is the menu-bar program. Setup runs as
+        # ``tally_bridge`` beside it, which made the Keychain item, so macOS
+        # does not see a second program that asks for the key.
+        exe = str(Path(exe).with_name("tally_bridge"))
     run = runner or launchagent.run_timed
     prefix = [exe] if packed else [exe, "-m", "tally_bridge"]
 
