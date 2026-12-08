@@ -104,12 +104,12 @@ describe("U1", () => {
 
 describe("U2", () => {
   it("flags each raw term", () => {
-    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "The manifest says", "«ticket»"])
+    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "kind: browser", "The manifest says", "«ticket»"])
       expect(only("U2", `<p>${bad}</p>`), bad).toHaveLength(1);
   });
 
   it("passes ordinary prose", () => {
-    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources"])
+    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources", "Be Kind to each other"])
       expect(only("U2", `<p>${ok}</p>`), ok).toEqual([]);
   });
 });
@@ -188,6 +188,15 @@ describe("U6", () => {
     expect(only("U6", '<div role="alert">The request failed.</div>')).toHaveLength(1);
   });
 
+  it("passes a status chip or a column header of one word", () => {
+    expect(only("U6", "<span>Failed</span>")).toEqual([]);
+    expect(only("U6", "<table><tr><th>Error</th></tr></table>")).toEqual([]);
+  });
+
+  it("flags an error that starts with who failed", () => {
+    expect(only("U6", "<p>We could not load your tasks.</p>")).toHaveLength(1);
+  });
+
   it("passes an error that names what to do, in words or with a control", () => {
     expect(only("U6", "<p>Could not save the task. Try again.</p>")).toEqual([]);
     expect(only("U6", '<div role="alert">The request failed.<button>Retry</button></div>')).toEqual([]);
@@ -251,7 +260,7 @@ describe("U11", () => {
   });
 
   it("passes a receipt that says what happened", () => {
-    for (const ok of ["Used the calendar", "Changed the ticket form", "Used your template"])
+    for (const ok of ["Used the calendar", "Changed the ticket form", "Used your template", "Used by 3 agents", "Used by marketing", "Used storage", "Ran out", "Called yesterday"])
       expect(only("U11", `<li>${ok}</li>`), ok).toEqual([]);
   });
 });
@@ -305,6 +314,8 @@ describe("the UX ledger", () => {
 
   it("has the six seeded rows", () => {
     expect(rows.length).toBeGreaterThanOrEqual(6);
+    // A row in a wrong format must not drop out of the checks below.
+    expect(rows.length).toBe(ledger.split("\n").filter((l) => /^\| *\d{4}/.test(l)).length);
   });
 
   it("names a fixture that exists, and the lint reports each named rule on it", () => {

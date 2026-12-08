@@ -281,11 +281,12 @@ export function findRawId(text: string): string | null {
 /**
  * Internal terms that a member never needs. Each pattern is chosen so that
  * ordinary prose passes. "What kind of report" passes, because only a
- * capital "Kind" used as a label fails. "Kind regards" passes too.
+ * label fails: "Kind" at the start of a text, or "kind:". "Kind regards"
+ * passes too.
  */
 export const RAW_TERMS: { term: string; re: RegExp }[] = [
   { term: "ops:", re: /\bops:/i },
-  { term: "Kind", re: /(^|[^\w])Kind\b(?!\s+(of|regards)\b)/ },
+  { term: "Kind", re: /^\s*(?:[Kk]ind:|Kind\b(?!\s+(of|regards)\b))/ },
   { term: "Action sets", re: /\baction sets?\b/i },
   { term: "View sources", re: /\bView sources\b/ },
   { term: "slug", re: /\bslugs?\b/i },
@@ -417,7 +418,7 @@ function cutAllowed(path: UxNode[], n: UxNode): boolean {
 
 // ------------------------------------------------------------------ U6 ----
 
-const ERROR_START = /^(error\b|failed\b|could ?n[o']t\b|could not\b|cannot\b|can't\b|something went wrong|unable to\b)/i;
+const ERROR_START = /^((we|i|mira) )?(error\b|failed\b|could ?n[o']t\b|could not\b|cannot\b|can't\b|something went wrong|unable to\b)/i;
 const NEXT_STEP =
   /\b(try again|retry|reload|refresh|check|sign in|log in|contact|ask|open|go to|add|connect|reconnect|choose|select|enter|fix|update|install|wait|remove|change|use)\b/i;
 
@@ -453,8 +454,13 @@ function isReceipt(n: UxNode): boolean {
   return n.attrs["data-ux"] === "receipt" || RECEIPT_TEXT.test(textOf(n));
 }
 
-/** "Used studio patch": a tool name with its underscores turned to spaces. */
-export const TOOL_RECEIPT = /^(Used|Ran|Called)\s+(?!(the|a|an|your|this|my|our)\b)[a-z][a-z0-9]*([\s_][a-z0-9]+){0,4}\.?$/;
+/**
+ * "Used studio patch": a tool name with its underscores turned to spaces. A
+ * tool name has two parts or more. "Used by marketing", "Ran out" and "Used
+ * storage" are ordinary labels.
+ */
+export const TOOL_RECEIPT =
+  /^(Used|Ran|Called)\s+(?!(the|a|an|your|this|my|our|by|in|out|on|for|to|at|up|with|from|as)\b)[a-z][a-z0-9]*([\s_][a-z0-9]+){1,4}\.?$/;
 
 // ---------------------------------------------------------------- the rules --
 
@@ -541,7 +547,9 @@ export const UX_RULES: UxRule[] = [
         if (path.some((p) => seen.has(p))) return;
         const marked = n.attrs.role === "alert" || n.attrs["data-ux"] === "error";
         const t = marked ? textOf(n) : ownText(n);
-        if (!t || !(marked || ERROR_START.test(t))) return;
+        // One word alone ("Failed", "Error") is a status chip or a column
+        // header, not an error message.
+        if (!t || !(marked || (ERROR_START.test(t) && t.trim().includes(" ")))) return;
         seen.add(n);
         const scope = marked ? n : path[path.length - 1] ?? n;
         if (NEXT_STEP.test(marked ? t : textOf(scope)) || hasControl(scope)) return;
