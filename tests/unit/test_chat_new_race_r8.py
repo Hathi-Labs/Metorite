@@ -191,7 +191,7 @@ def test_a_lock_wait_that_runs_out_answers_503(loader, monkeypatch):
     assert (access.role, access.can_read, access.can_send) == (None, False, False)
     assert access.resolve_failed is True
     assert access.refusal_status == 503
-    assert access.refusal_headers == {"Retry-After": "2"}
+    assert access.refusal_headers == {"Retry-After": "2", "X-Metorite-Refusal": "room_check"}
 
 
 # ── What must not change ────────────────────────────────────────────────────
@@ -231,4 +231,4 @@ def test_null_from_the_existence_check_answers_503(loader, monkeypatch):
     assert (access.role, access.can_send) == (None, False)
     assert access.resolve_failed is True
     assert access.refusal_status == 503
-    assert access.refusal_headers == {"Retry-After": "2"}
+    assert access.refusal_headers == {"Retry-After": "2", "X-Metorite-Refusal": "room_check"}

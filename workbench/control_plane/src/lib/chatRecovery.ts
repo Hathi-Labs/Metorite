@@ -59,12 +59,16 @@ export function isUpdateOutage(f: {
   status: number | null;
   gotResponse: boolean;
   err?: unknown;
-  /** The `Retry-After` header of the answer, when it had one. */
+  /**
+   * The `Retry-After` of a room-check 503: the value of
+   * `roomCheckRetryAfter` in `runErrors.ts`, never the raw header. Caddy's
+   * deploy page and the `db_busy` 503 send a raw one, and they are an update.
+   */
   retryAfter?: string | null;
 }): boolean {
-  // Task 5635: a 503 that names a Retry-After is the gateway's own answer
-  // (its room check could not answer), so the gateway is up. Held as an
-  // update, it went out again each second, and failed each time.
+  // Task 5635: a 503 of the room check is the gateway's own answer (its
+  // check could not answer), so the gateway is up. Held as an update, it
+  // went out again each second, and failed each time.
   if (f.status === 503 && f.retryAfter) return false;
   if (f.status !== null && OUTAGE_STATUSES.has(f.status)) return true;
   if (f.gotResponse) return false;

@@ -5366,10 +5366,18 @@ chat. A NULL from `chat_session_exists` gave the same 403.
    `rooms.session_exists_anywhere`. True gives `_ELSEWHERE` and a 403. The
    403 says nothing about the other org. False is the caller's new thread.
 3. NULL raises `SessionExistenceUnknown`. A lock wait that runs out raises
-   too. Both answer `_undecidable()`: 503 with `Retry-After: 2`.
-4. `RoomAccess.refusal_headers` holds the hint. The two run doors of
-   `routes/agent.py` and the save, edit and continue routes of
-   `routes/chat.py` pass it. A 403 has no hint.
+   too. Both answer `_undecidable()`: 503 with `Retry-After: 2` and
+   `X-Metorite-Refusal: room_check`.
+4. `RoomAccess.refusal_headers` holds the hint and the marker. The two run
+   doors of `routes/agent.py` and the save, edit and continue routes of
+   `routes/chat.py` pass them. A 403 has neither.
+4a. The chat keys a room refusal on the marker, never on `Retry-After`.
+   Caddy's deploy page and the `db_busy` 503 also send `Retry-After`, and
+   they stay an app update. `roomCheckRetryAfter` in `runErrors.ts` reads
+   each chat answer. The Next proxies of `/api/agent/chat` and of
+   `/messages` pass the marker on.
+4b. The save line stops only for a refusal that shows a row with Retry. A
+   403 that names the member's role shows no row, so it does not stop it.
 5. `session_exists_elsewhere` keeps its bool for the write helpers
    (`_refuse_if_elsewhere`). There, NULL still counts as "elsewhere".
 

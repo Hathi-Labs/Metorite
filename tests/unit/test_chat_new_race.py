@@ -55,7 +55,7 @@ def test_no_tenant_answers_503_with_a_retry_hint():
     assert access.resolve_failed is True
     assert access.can_send is False
     assert access.refusal_status == 503
-    assert access.refusal_headers == {"Retry-After": "2"}
+    assert access.refusal_headers == {"Retry-After": "2", "X-Metorite-Refusal": "room_check"}
 
 
 def test_a_null_existence_bit_answers_503(monkeypatch):
@@ -128,6 +128,7 @@ def test_the_run_answers_503_with_retry_after_when_the_room_is_undecided(monkeyp
     r = _stream(monkeypatch, rooms.SessionExistenceUnknown("t-5635"))
     assert r.status_code == 503, r.text
     assert r.headers.get("retry-after") == "2"
+    assert r.headers.get("x-metorite-refusal") == "room_check"
     assert "try again" in r.text.lower()
 
 
@@ -137,6 +138,7 @@ def test_the_run_answers_403_with_no_hint_for_another_tenants_room(monkeypatch):
     r = _stream(monkeypatch, rooms._ELSEWHERE)
     assert r.status_code == 403, r.text
     assert "retry-after" not in r.headers
+    assert "x-metorite-refusal" not in r.headers
     assert "not a participant" in r.text.lower()
 
 
@@ -159,6 +161,7 @@ def test_a_message_save_answers_503_with_retry_after(monkeypatch):
     r = TestClient(app).post("/chat/sessions/t-5635/messages", json=[])
     assert r.status_code == 503, r.text
     assert r.headers.get("retry-after") == "2"
+    assert r.headers.get("x-metorite-refusal") == "room_check"
 
 
 def _get_messages(monkeypatch, loaded):
@@ -188,6 +191,7 @@ def test_a_history_read_answers_503_when_the_room_is_undecided(monkeypatch):
     r = _get_messages(monkeypatch, RuntimeError("pool"))
     assert r.status_code == 503, r.text
     assert r.headers.get("retry-after") == "2"
+    assert r.headers.get("x-metorite-refusal") == "room_check"
 
 
 def test_a_history_read_of_another_tenants_room_stays_an_empty_list(monkeypatch):

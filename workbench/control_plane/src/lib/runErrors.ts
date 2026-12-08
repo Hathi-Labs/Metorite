@@ -422,9 +422,46 @@ export function retryAfterMs(header: string | null | undefined, now: number = Da
 }
 
 /**
+ * The header that names a 503 of the gateway's room check (task 5635). The
+ * gateway sets it in `RoomAccess.refusal_headers` (`gateway/rooms.py`). The
+ * chat proxies pass it on.
+ */
+export const REFUSAL_MARKER_HEADER = "x-metorite-refusal";
+
+/** The value of `REFUSAL_MARKER_HEADER` on a 503 of the room check. */
+export const ROOM_CHECK_REFUSAL = "room_check";
+
+/**
+ * The `Retry-After` of a room-check 503, or null for any other answer.
+ *
+ * Caddy's deploy page, the gateway's `db_busy` 503 and its directory 503
+ * also send a `Retry-After`. Those are an app update, so the chat must not
+ * read them as a refusal. Each read of a chat answer goes through this
+ * function, so only an answer with the marker gives a value. Fence:
+ * `chatRefusal.test.ts` ("only the room-check marker").
+ */
+export function roomCheckRetryAfter(headers: Pick<Headers, "get"> | null | undefined): string | null {
+  const marker = headers?.get?.(REFUSAL_MARKER_HEADER) ?? null;
+  if ((marker ?? "").trim().toLowerCase() !== ROOM_CHECK_REFUSAL) return null;
+  return headers?.get?.("retry-after") ?? null;
+}
+
+/**
+ * Does the chat show NO row for this refused load or save (task 5635)? A
+ * 403 that names the member's role in a room they can read shows none: the
+ * chat is open to them. `showSyncRefusal` and the save line both ask this.
+ * The save line stops only for a refusal with a row, because the row's
+ * Retry is the one way the line opens again.
+ */
+export function syncRefusalHidesRow(status: number | null, text: string): boolean {
+  return status === 403 && isRoomRoleRefusal(text);
+}
+
+/**
  * Does a refused load, save or poll of a chat show its row (task 5635)?
  * Yes for a 403, for a 503 that names a Retry-After (the gateway's room
- * check could not answer), and for any other 5xx. No for an app update: a
+ * check could not answer), and for any other 5xx. The caller passes the
+ * value of `roomCheckRetryAfter`, never the raw header. No for an app update: a
  * 502, a 504 or a bare 503. The shell shows its own notice for those, and
  * the chat goes on as before.
  */

@@ -62,7 +62,7 @@ import {
   showSyncRefusal,
   type SessionRefusedHandler,
 } from "@/lib/chatTurnFailure";
-import { ChatRunError, refusalShowsRow } from "@/lib/runErrors";
+import { ChatRunError, refusalShowsRow, roomCheckRetryAfter } from "@/lib/runErrors";
 import {
   holdForUpdate,
   idleAfterStaleRecovery,
@@ -680,7 +680,9 @@ export function useAgentChat({
           }),
         });
         gotResponse = true;
-        const resRetryAfter = res.headers?.get?.("retry-after") ?? null;
+        // Only a room-check 503 names its wait here (task 5635). The deploy
+        // page and `db_busy` send a Retry-After too, and stay an app update.
+        const resRetryAfter = roomCheckRetryAfter(res.headers);
         // Only a 429 can be the run cap, and an update outage is no answer.
         // Any other answer confirms the turn.
         if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) confirmTurn();
@@ -1877,11 +1879,11 @@ export function useAgentChat({
         );
         // A failed poll used to end the polling for good, and a recovery
         // then stayed "Reconnecting…" with a Stop button until a reload.
-        // A 403, a 503 with a Retry-After or another 5xx shows its row and
+        // A 403, a room-check 503 or another 5xx shows its row and
         // stops here (task 5635): the poll asked again every 10 s in silence.
         // An app update (502, 504, a bare 503) keeps the poll alive, so the
         // recovery fallback can fire, and the shell's outage notice shows.
-        const pollRetryAfter = res.ok ? null : res.headers?.get?.("retry-after") ?? null;
+        const pollRetryAfter = res.ok ? null : roomCheckRetryAfter(res.headers);
         const refusedPoll = !res.ok && refusalShowsRow(res.status, pollRetryAfter);
         if (refusedPoll) {
           const text = await res.text().catch(() => "");

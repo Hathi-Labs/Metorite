@@ -31,7 +31,9 @@ import {
   refusalShowsRow,
   refusalWordsFor,
   retryAfterMs,
+  roomCheckRetryAfter,
   runErrorView,
+  syncRefusalHidesRow,
   type RunErrorView,
 } from "@/lib/runErrors";
 import {
@@ -53,6 +55,12 @@ const NOT_IN_ROOM = JSON.stringify({ detail: "You are not a participant of this 
 const VIEWER = JSON.stringify({ detail: "You are a viewer in this room, which cannot send messages. Ask an owner to change your role." });
 /** The gateway's room check that could not answer (503, Retry-After: 2). */
 const BUSY = JSON.stringify({ detail: "We could not check your access to this conversation just now. Please try again in a moment." });
+/** The headers of the room-check 503 (`RoomAccess.refusal_headers`). */
+const ROOM_CHECK = { "Retry-After": "2", "X-Metorite-Refusal": "room_check" };
+/** Caddy's deploy page (`handle_errors` in the Caddyfile): 503, Retry-After 10, no marker. */
+const CADDY = { "Retry-After": "10" };
+/** The gateway's `db_busy` 503 (`main.py`): Retry-After 3, no marker. */
+const DB_BUSY = { "Retry-After": "3" };
 
 /** What `app/api/agent/chat/route.ts` sends the browser for a refusal. */
 const frame = (status: number, body: string) =>
@@ -233,6 +241,27 @@ describe("a refused run", () => {
     expect(isUpdateOutage({ status: 502, gotResponse: true, retryAfter: "2" })).toBe(true);
   });
 
+  // Mutation: return the raw Retry-After from `roomCheckRetryAfter`, and a
+  // send during a deploy becomes an error card in place of a held send.
+  it("only the room-check marker makes a 503 a refusal: Caddy and db_busy stay an app update", () => {
+    const answer = (headers: Record<string, string>) => new Response(BUSY, { status: 503, headers });
+    for (const headers of [CADDY, DB_BUSY, {}]) {
+      const ra = roomCheckRetryAfter(answer(headers).headers);
+      expect(ra).toBeNull();
+      // The send is held, as on base: an app update.
+      expect(isUpdateOutage({ status: 503, gotResponse: true, retryAfter: ra })).toBe(true);
+      // No row, so the poll stays alive.
+      expect(refusalShowsRow(503, ra)).toBe(false);
+      expect(autoRetryWait(503, ra, `k-${JSON.stringify(headers)}`)).toBeNull();
+    }
+    const ra = roomCheckRetryAfter(answer(ROOM_CHECK).headers);
+    expect(ra).toBe("2");
+    expect(isUpdateOutage({ status: 503, gotResponse: true, retryAfter: ra })).toBe(false);
+    expect(refusalShowsRow(503, ra)).toBe(true);
+    // A marker with no wait gives no wait, so the 503 is no refusal.
+    expect(roomCheckRetryAfter(answer({ "X-Metorite-Refusal": "room_check" }).headers)).toBeNull();
+  });
+
   it("reads a Retry-After, and holds it between 1 s and 30 s", () => {
     expect(retryAfterMs("2")).toBe(2000);
     expect(retryAfterMs("0")).toBe(1000);
@@ -318,6 +347,33 @@ describe("the 403 save loop (the seven saves in one second)", () => {
     expect(isSaveBlocked("loop-2")).toBe(false);
   });
 
+  // Mutation: block the line on every 403 again, and the save after the
+  // role change never leaves (no row, so no Retry opens the line).
+  it("a role 403 shows no row and does not stop the line", async () => {
+    const calls = stubFetch(403, VIEWER);
+    await queueSave("role-1", "[1]", [0, 0, 0], 0);
+    expect(calls).toHaveLength(1);
+    expect(isSaveBlocked("role-1")).toBe(false);
+    // An owner makes the viewer a member. The next body saves.
+    const after = stubFetch(200);
+    await queueSave("role-1", "[2]", [0, 0, 0], 0);
+    expect(after).toEqual(["[2]"]);
+    expect(syncRefusalHidesRow(403, VIEWER)).toBe(true);
+    expect(syncRefusalHidesRow(403, NOT_IN_ROOM)).toBe(false);
+  });
+
+  it("a 403 that shows a row stops the line until Retry, then sends ONE save", async () => {
+    const calls = stubFetch(403);
+    for (let i = 0; i < 6; i += 1) await queueSave("row-1", `[${i}]`, [0, 0, 0], 0);
+    expect(calls).toHaveLength(1);
+    expect(isSaveBlocked("row-1")).toBe(true);
+    unblockSave("row-1");
+    const after = stubFetch(200);
+    for (let i = 6; i < 12; i += 1) await queueSave("row-1", `[${i}]`, [0, 0, 0], 0);
+    expect(after).toHaveLength(6);
+    expect(isSaveBlocked("row-1")).toBe(false);
+  });
+
   it("tells the chat about a 5xx after every retry, and never loops", async () => {
     const calls = stubFetch(500, "boom");
     const heard: number[] = [];
@@ -333,7 +389,7 @@ describe("the 403 save loop (the seven saves in one second)", () => {
 });
 
 describe("a refused save of the room check (503 with Retry-After)", () => {
-  function stubSeq(answers: Array<{ status: number; retryAfter?: string }>) {
+  function stubSeq(answers: Array<{ status: number; headers?: Record<string, string> }>) {
     const calls: string[] = [];
     let i = 0;
     vi.stubGlobal(
@@ -342,7 +398,7 @@ describe("a refused save of the room check (503 with Retry-After)", () => {
         calls.push(String(init.body));
         const a = answers[Math.min(i, answers.length - 1)];
         i += 1;
-        return new Response(BUSY, { status: a.status, headers: a.retryAfter ? { "Retry-After": a.retryAfter } : {} });
+        return new Response(BUSY, { status: a.status, headers: a.headers ?? {} });
       }),
     );
     return calls;
@@ -351,7 +407,7 @@ describe("a refused save of the room check (503 with Retry-After)", () => {
   // Mutation: drop the `attempt > 1` stop, and the save goes four times.
   it("goes again ONCE after the wait, then stops the line and tells the chat", async () => {
     vi.useFakeTimers();
-    const calls = stubSeq([{ status: 503, retryAfter: "2" }]);
+    const calls = stubSeq([{ status: 503, headers: ROOM_CHECK }]);
     const heard: SaveRefusal[] = [];
     const stop = onSaveRefused((r) => heard.push(r));
     try {
@@ -390,6 +446,25 @@ describe("a refused save of the room check (503 with Retry-After)", () => {
     expect(refusalShowsRow(429, null)).toBe(false);
   });
 
+  // Mutation: read the raw Retry-After in `postMessagesAnswer`, and the
+  // deploy page stops the line with a row.
+  it("a Caddy 503 (Retry-After 10) and a db_busy 503 (Retry-After 3) are an app update", async () => {
+    const heard: number[] = [];
+    const stop = onSaveRefused((r) => heard.push(r.status));
+    try {
+      for (const [name, headers] of [["caddy", CADDY], ["dbbusy", DB_BUSY]] as const) {
+        const calls = stubSeq([{ status: 503, headers }]);
+        await queueSave(`upd-${name}`, "[1]", [0, 0, 0], 0);
+        // Every retry ran, as for a bare 503: no stop after one.
+        expect(calls).toHaveLength(4);
+        expect(isSaveBlocked(`upd-${name}`)).toBe(false);
+      }
+      expect(heard).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
   it("clears the row when a later save works", async () => {
     const heard: number[] = [];
     const stop = onSaveRefused((r) => heard.push(r.status));
@@ -426,8 +501,8 @@ describe("a refused history load (GET answers 503 with Retry-After: 2)", () => {
   });
   afterEach(() => bindChatScope(null));
 
-  function answerGet(status: number, retryAfter?: string) {
-    const fetchFn = vi.fn(async () => new Response(BUSY, { status, headers: retryAfter ? { "Retry-After": retryAfter } : {} }));
+  function answerGet(status: number, headers: Record<string, string> = {}) {
+    const fetchFn = vi.fn(async () => new Response(BUSY, { status, headers }));
     vi.stubGlobal("fetch", fetchFn);
     return fetchFn;
   }
@@ -435,7 +510,7 @@ describe("a refused history load (GET answers 503 with Retry-After: 2)", () => {
   // Mutation: return `[]` on a refused load, and the local copy is lost.
   it("keeps the local transcript, and tells the chat once", async () => {
     localStorage.setItem(chatKey("msgs", "load-1") as string, JSON.stringify(CACHED));
-    const fetchFn = answerGet(503, "2");
+    const fetchFn = answerGet(503, ROOM_CHECK);
     const heard: SaveRefusal[] = [];
     const stop = onSaveRefused((r) => heard.push(r));
     try {
@@ -466,11 +541,16 @@ describe("a refused history load (GET answers 503 with Retry-After: 2)", () => {
     const heard: number[] = [];
     const stop = onSaveRefused((r) => heard.push(r.status));
     try {
-      answerGet(503, "2");
+      answerGet(503, ROOM_CHECK);
       expect(await fetchMessagesFromDb("load-3", { limit: 10 })).toEqual([]);
       answerGet(503);
       await fetchMessagesFromDb("load-3");
       answerGet(502);
+      await fetchMessagesFromDb("load-3");
+      // Caddy's deploy page and `db_busy` name a wait, and stay an app update.
+      answerGet(503, CADDY);
+      await fetchMessagesFromDb("load-3");
+      answerGet(503, DB_BUSY);
       await fetchMessagesFromDb("load-3");
       expect(heard).toEqual([]);
     } finally {
@@ -489,5 +569,17 @@ describe("the poll and the history load read one rule", () => {
     expect(src).toContain("const refusedPoll = !res.ok && refusalShowsRow(res.status, pollRetryAfter);");
     expect(src).toMatch(/if \(refusalRow && !refusal\?\.retryAt\) return;/);
     expect(src).toContain("else showSyncRefusal(threadId, r, { autoRetry: !!r.load });");
+  });
+
+  // Each read of a chat answer goes through `roomCheckRetryAfter`. A raw read
+  // of Retry-After lets Caddy's deploy page pass as a room refusal.
+  it("reads no raw Retry-After in the chat hook or the save line", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    for (const file of [join(__dirname, "..", "hooks", "useAgentChat.ts"), join(__dirname, "sessions.ts")]) {
+      const src = readFileSync(file, "utf8");
+      expect(src, file).not.toMatch(/get\??\.?\(\s*["']retry-after["']/i);
+      expect(src, file).toContain("roomCheckRetryAfter(res.headers)");
+    }
   });
 });

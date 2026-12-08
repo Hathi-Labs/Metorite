@@ -17,7 +17,7 @@ import { clearComposerHeights } from "@/app/email/lib/composerSize";
 import { clearMapLayouts } from "@/app/projects/lib/agentMapLayout";
 import { serializeReasoning, parseReasoning } from "@/lib/chatStream";
 import { foldFailedTurns } from "@/lib/chatRunFailed";
-import { refusalShowsRow, retryAfterMs } from "@/lib/runErrors";
+import { refusalShowsRow, retryAfterMs, roomCheckRetryAfter, syncRefusalHidesRow } from "@/lib/runErrors";
 
 export interface ChatSession {
   id: string;
@@ -1433,7 +1433,9 @@ async function postMessagesAnswer(
       last = {
         status,
         text: keep ? await res.text().catch(() => "") : "",
-        retryAfter: res.headers?.get?.("retry-after") ?? null,
+        // Only the room-check 503 keeps its wait (task 5635). The deploy
+        // page and `db_busy` also send one, and they are an app update.
+        retryAfter: roomCheckRetryAfter(res.headers),
       };
       if (status < 500) return last;
     } catch {
@@ -1604,8 +1606,10 @@ export async function queueSave(
         // A 4xx is an answer: do not pause, and do not resend this body.
         line.refused = current;
         // A 403 is an answer for the whole session, not for this body
-        // (task 5635). The line stops, and the chat says so.
-        if (status === 403) {
+        // (task 5635). The line stops, and the chat says so. A 403 that
+        // shows no row (the member's role) does not stop it: no row means
+        // no Retry, and the line must open again when the role changes.
+        if (status === 403 && !syncRefusalHidesRow(status, answer.text)) {
           line.blocked = true;
           line.next = undefined;
           line.told = true;
@@ -1653,7 +1657,7 @@ export async function fetchMessagesFromDb(
       // 503 of the room check is no answer about the thread, so it must not
       // wipe the transcript. An app update (502, 504, a bare 503) shows the
       // shell's own notice. A paginated load of older rows shows no row.
-      const retryAfter = res.headers?.get?.("retry-after") ?? null;
+      const retryAfter = roomCheckRetryAfter(res.headers);
       if (!paginated && refusalShowsRow(res.status, retryAfter)) {
         const text = await res.text().catch(() => "");
         emitSaveRefusal({ sessionId, status: res.status, text, retryAfter, load: true });

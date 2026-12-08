@@ -9,12 +9,18 @@ import { refuseUnsafePath } from "@/lib/gatewayPath";
 export const dynamic = "force-dynamic";
 
 /**
- * The gateway's `Retry-After`, passed on (task 5635). The chat waits that
- * long before its one automatic retry of a 503.
+ * The gateway's `Retry-After` and its refusal marker, passed on (task 5635).
+ * Only a 503 with `X-Metorite-Refusal: room_check` is a room check that
+ * could not answer, and the chat waits for its Retry-After before its one
+ * automatic retry. Any other 503 stays an app update.
  */
 function retryAfterOf(res: Response): HeadersInit | undefined {
+  const out: Record<string, string> = {};
   const v = res.headers.get("retry-after");
-  return v ? { "Retry-After": v } : undefined;
+  if (v) out["Retry-After"] = v;
+  const marker = res.headers.get("x-metorite-refusal");
+  if (marker) out["X-Metorite-Refusal"] = marker;
+  return Object.keys(out).length ? out : undefined;
 }
 
 export async function GET(

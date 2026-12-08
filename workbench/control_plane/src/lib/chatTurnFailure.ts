@@ -13,7 +13,7 @@
  */
 import { getSessionState, setSessionState, type ChatMessage } from "@/lib/chatStore";
 import {
-  isRoomRoleRefusal,
+  syncRefusalHidesRow,
   parseStoredRunError,
   retryAfterMs,
   runErrorView,
@@ -202,7 +202,7 @@ export function showSyncRefusal(
   r: { status: number; text: string; retryAfter?: string | null },
   opts: { autoRetry?: boolean } = {},
 ): RunErrorView | null {
-  if (r.status === 403 && isRoomRoleRefusal(r.text)) return null;
+  if (syncRefusalHidesRow(r.status, r.text)) return null;
   const wait = opts.autoRetry ? autoRetryWait(r.status, r.retryAfter, `sync:${threadId}`) : null;
   const view: RunErrorView = {
     ...runErrorView({ raw: r.text, status: r.status }),
