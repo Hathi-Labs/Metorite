@@ -209,6 +209,23 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: the notice channel (WS-MCP SW-64, task 5462,
+    #    agent_coordination.md §3.11.1) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the run's member, the app lead of the task (with
+    # APP_LEAD_RUNS_ORGS on) and an owner or admin who sees the run may post a
+    # steer or a pause through `POST /projects/agent-runs/{run_id}/notices`.
+    # The run's own agent then gets the unread notices on the results of
+    # post_agent_activity, claim_task, my_work, get_task_context and
+    # ask_on_task. Off, the route answers 404, and no answer carries
+    # `notices` or `unread_notices`. The one reader is
+    # `gateway.routes.projects.filters.agent_notices_allowed`. Only the gateway
+    # reads it: the edge passes on what the gateway sends. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_notices_r8.py.
+    agent_notices_orgs: str = ""
+
     # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
     #    software_factory.md §5.3) ───────────────────────────────────────────
     #
@@ -1259,6 +1276,18 @@ class FlagRegistry(BaseSettings):
     # box in the same message.
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
+
+    # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
+    #
+    # `email_save_attachment_orgs` lists the organization ids whose
+    # `read_email_attachment` also takes `save_file`, or `*`. Empty is off, the
+    # default: the tool is as before, and nothing saves. On, `save_file` puts
+    # the bytes of one attachment of the member's own mail into the chat's input
+    # folder. The one reader is `acb_skills.chat_inputs.save_attachment_on`.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart
+    # (`docs/flag_reload.md`). A production flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_email_save_attachment.py.
+    email_save_attachment_orgs: str = ""
 
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #

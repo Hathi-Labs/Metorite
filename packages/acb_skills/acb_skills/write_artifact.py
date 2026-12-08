@@ -233,8 +233,11 @@ def _current_agent_name() -> str:
     if name:
         return str(name)
     root = artifact_context().get("workspace_root")
-    if not root:
-        return ""
+    return workspace_agent_name(root) if root else ""
+
+
+def workspace_agent_name(root: str | Path) -> str:
+    """The agent that a working dir belongs to, from its path alone."""
     p = Path(root)
     if p.parent.parent.name == "state":
         return p.parent.name

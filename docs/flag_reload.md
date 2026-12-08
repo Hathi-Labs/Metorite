@@ -120,6 +120,19 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
+(`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
+lead and an owner or admin may post a steer or a pause through
+`POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
+the unread notices on five tool results. `*` lists every org, and the default
+is empty. Empty means the route answers 404, and no answer carries `notices`
+or `unread_notices`.
+
+The one reader of `AGENT_NOTICES_ORGS` is
+`gateway.routes.projects.filters.agent_notices_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
 `POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.
@@ -782,6 +795,16 @@ Its one reader is
 `gateway.routes.email.automation.mark_done.mark_done_on`. Each request and
 each job asks it, so a reload applies to the next one. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`EMAIL_SAVE_ATTACHMENT_ORGS` gives `read_email_attachment` the argument
+`save_file` (task 5624, FILES-1). For each listed org, `save_file` puts the
+original file of one attachment of the member's own mail into the chat's input
+folder, so the chat can zip it. `*` lists every org, and the default is empty.
+Empty keeps the tool as before, and nothing saves.
+
+Its one reader is `acb_skills.chat_inputs.save_attachment_on`. The tool list of
+each run and each call ask it, so a reload applies at the next turn. A flip
+stays OWNER-GATE.
 
 `FIND_CLAIM_CHECK` turns on the "not found" check of a chat answer
 (`find_engine.md` §5.5, FIND-7). Its values are `off`, `shadow` and `on`, and

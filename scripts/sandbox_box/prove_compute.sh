@@ -207,7 +207,14 @@ prove() {
   # `--init` makes Docker add its own mount point for docker-init in the
   # container layer before the process starts. Those three exact lines are
   # not a write by the container, so (d) drops them and nothing else.
-  diff_out="$(docker diff "$name" | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init' || true)"
+  # A failed `docker diff` gives no list, so it fails (d). Only the exit of
+  # grep is ignored: it is 1 when no line is left.
+  local diff_raw
+  if diff_raw="$(docker diff "$name")"; then
+    diff_out="$(grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init' <<<"$diff_raw" || true)"
+  else
+    diff_out="docker diff failed"
+  fi
   # A non-root write to / can refuse with EACCES on a writable root too, so
   # the refusal counts only with EROFS (30) or an "ro" root mount.
   local rw ro=0
