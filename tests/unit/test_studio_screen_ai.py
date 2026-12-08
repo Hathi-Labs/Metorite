@@ -349,10 +349,10 @@ class TestTheCall:
     def test_the_reserved_row_is_settled_to_the_tokens_the_cost_and_the_model(self, ai):
         pid = _package(ai)
         assert _post(ai, pid, {**ASK, "max_tokens": 300}).status_code == 200
-        # The reservation holds the estimate: the characters of the messages / 4, and max_tokens.
+        # The reservation holds the estimate: the UTF-8 bytes of the messages, and max_tokens.
         (held,) = ai.reserved
-        chars = sum(len(m["content"]) for m in ai.router[0]["kw"]["messages"])
-        assert (held["tokens_in"], held["tokens_out"]) == (chars // 4, 300)
+        size = sum(len(m["content"].encode("utf-8")) for m in ai.router[0]["kw"]["messages"])
+        assert (held["tokens_in"], held["tokens_out"]) == (size, 300)
         assert len(ai.rows) == 1
         row = ai.rows[0]
         assert (row["row_id"], row["app_id"]) == (41, pid)
@@ -470,3 +470,12 @@ def test_the_screen_request_label_is_a_known_frame_label() -> None:
     from acb_skills.untrusted import FRAME_LABELS
 
     assert {screen_ai.REQUEST_LABEL, screen_ai.DATA_LABEL} <= FRAME_LABELS
+
+
+def test_the_estimate_is_an_upper_bound_for_dense_text():
+    """A byte-level tokenizer makes at most one token for each byte. Dense text
+    (CJK, emoji, packed JSON) must never reserve less than that bound."""
+    from gateway.routes.studio import screen_ai
+    for text in ("会议纪要" * 500, "🚀" * 300, '{"a":1,"b":[1,2,3]}' * 200):
+        tokens_in, tokens_out = screen_ai.estimate([{"role": "user", "content": text}], 50)
+        assert tokens_in >= len(text.encode("utf-8")) and tokens_out == 50

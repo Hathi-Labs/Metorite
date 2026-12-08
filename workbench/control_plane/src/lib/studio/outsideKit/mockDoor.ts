@@ -392,7 +392,7 @@ export const MOCK_AI_BUDGET = "This app used all of your AI for this month. It o
 /** STU-CF-R3 C. The refusal of the AI itself, such as the breaker: `AI_REFUSED_SENTENCE` of the real door. */
 export const MOCK_AI_REFUSED = "The AI refused this request. Do not send it again. Tell an admin of your company.";
 /** STU-CF-R3 C. The start of each sample answer. */
-export const MOCK_AI_PREFIX = "Sample answer. On Metorite the AI writes this text for: ";
+export const MOCK_AI_PREFIX = "Sample answer. In the live app the AI writes this text for: ";
 
 /**
  * STU-CF-R3 C. `cc.ai.complete` of the mock: a fixed sample text, with no model and no network. The

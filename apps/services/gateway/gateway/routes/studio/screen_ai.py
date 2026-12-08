@@ -39,7 +39,8 @@ tier. ``max_tokens`` is cut to ``MAX_AI_OUTPUT_TOKENS``.
    ``ai_budget_exhausted``, and NO model call runs. Else it writes one row of
    kind ``ai`` with the estimate (:func:`estimate`) and ``outcome:
    "reserved"``. A parallel call waits for the lock, and then it counts that
-   row. So one viewer can pass the cap by one call at most.
+   row. The estimate is an upper bound of the real tokens, so one viewer can
+   pass the cap by one call at most.
 7. ONE model call through ``acb_llm.context.acompletion_with_fallback``, with
    no session open. The run context holds the session member with
    ``member_verified``, so the Router bills the viewer (H-73). The call has no
@@ -268,9 +269,13 @@ async def month_tokens(db: Any, app_id: str, member: str) -> int:
 
 
 def estimate(messages: list[dict[str, str]], max_tokens: int) -> tuple[int, int]:
-    """The reserved ``(tokens_in, tokens_out)``: the characters of the messages
-    divided by 4, and the clamped *max_tokens*."""
-    return sum(len(m["content"]) for m in messages) // 4, max_tokens
+    """The reserved ``(tokens_in, tokens_out)``: the UTF-8 bytes of the messages,
+    and the clamped *max_tokens*.
+
+    A byte-level tokenizer makes at most one token for each byte, so the
+    estimate is an upper bound for any text: JSON, CJK or emoji. The cap then
+    holds a call in flight at no less than its real cost."""
+    return sum(len(m["content"].encode("utf-8")) for m in messages), max_tokens
 
 
 def _detail(outcome: str) -> str:
