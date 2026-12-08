@@ -95,9 +95,14 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 1. The slug is the `id` of `app.json`.
 2. **No person types what an app asks for.** `acb_common/studio_consent.consent` computes it from the manifest.
 3. **`listing.json` becomes a named file of the draft store, as `AGENTS.md` is (ONE-3).** It runs nothing. So a push and an export keep it, and no step removes it.
-4. Today the draft store refuses it. PUB-2a adds it to the path rules, the client twin and their shared cases.
+4. PUB-2a-2 (task 5599) added it to the path rules, the client twin and their shared cases.
 5. **`listing.json` is not code.** Four rules must ignore it: the approve rule, the code version rule, the screen file rule and the code right.
 6. So a declarative app with `listing.json` needs no code right and waits for no code approval.
+7. **A release holds each field of the table.** `deprecated` and `locked` can be empty lists. Each key that the table does not name refuses the release.
+8. `standard` of a repository listing is not a release field. The ingest refuses a release that holds it.
+9. `publisher` matches `[a-z][a-z0-9-]{1,39}`. Each text field holds at most 2,000 characters.
+10. `icon` is a name of `NAV_ICONS` in `acb_common/studio_manifest.py`. `licence` is one SPDX id, such as `MIT`, and not an expression.
+11. `deprecated` and `locked` name only the component keys of the manifest of this release.
 
 ## 5. The release
 
@@ -111,7 +116,28 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | Zip | The folder content at the zip root, with no top directory |
 | The paths that the zip may hold | `app.json`, `listing.json`, `AGENTS.md`, `data/`, `pages/`, `logic/`, `workflows/` and `skill/` |
 | Code files | A page screen is `.ts` or `.tsx`. A logic module holds the module files of the draft store only |
-| Each other path | The release is refused. So `tests/`, captures, `README.md` and dot files stay out |
+| Screen source at another path | Each path that the draft store keeps as screen source (`studio_paths.is_screen_source`), such as `lib/util.ts` (G8) |
+| Each other path | The ingest refuses the release. So captures, `README.md` and dot files stay out |
+
+1. The draft store keeps a `.ts` file under `tests/` as screen source, so G8 takes it. Keep the tests of an app outside its folder.
+2. **The zip holds file entries only.** A directory entry, a link and a special file refuse the release.
+3. Each entry uses the method `stored` or `deflate`. An encrypted entry refuses the release.
+4. Each file is UTF-8 text with no NUL character.
+5. Each path is relative and uses `/` only. It has no `..` part, no part that starts with `.`, no drive letter and no `\`.
+6. No two paths are equal, and no two paths differ only in case.
+
+### 5.1a The caps (G7)
+
+| Item | Cap |
+|---|---|
+| The zip | 1 MiB |
+| `release.json` | 16 KiB |
+| `release.json.sig` | 256 bytes |
+| The entries of the zip | 400 |
+| The unpacked bytes, counted while the bytes are read | 1 MiB |
+| The JSON text of the joined manifest | `MAX_MANIFEST_BYTES` of `acb_common/studio_paths.py` |
+| The code files | `check_files_text` of `studio_paths.py`, then `check_source_size` of the `browser` kind |
+| The nesting of a JSON file | 32 levels. A whole number has at most 15 digits |
 
 ### 5.2 `release.json`
 
@@ -124,6 +150,13 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | `repository`, `commit` | `owner/name`, and 40 hex characters |
 | `proof` | `{"type": ...}`, one of the types of §5.3. A publisher key also names `key_id`. An attestation names `attestation_url` |
 
+1. **The parse is strict.** An unknown key, a duplicate key, a missing key and a wrong type refuse the release.
+2. `true` and `false` are not numbers. A number with a fraction, an exponent, `NaN` or `Infinity` refuses the release.
+3. `size` is a whole number from 1 to the cap of the zip. `zip` is `<slug>-<version>.zip`.
+4. `slug` has the shape of the `id` of `app.json`: `[a-z][a-z0-9_-]{0,47}`.
+5. `commit` and `sha256` are lowercase hex. `key_id` is 16 lowercase hex characters.
+6. The same strict parse reads `listing.json`. In each other JSON file of the zip, the ingest refuses a duplicate key, `NaN` and a long number.
+
 ### 5.3 The proof
 
 | `type` | What the ingest checks | Where it works |
@@ -131,6 +164,16 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | `github_attestation` | The attestation covers the zip `sha256`. Its signer is the release workflow of this source | A public repository. A private one needs GitHub Enterprise Cloud |
 | `publisher_key` | `release.json.sig` is a valid Ed25519 signature over the exact bytes of `release.json` | Any repository. The source row holds the public key |
 | `none` | `sha256` only | From GitHub. An Aroh or Community version with `none` cannot be promoted |
+
+**The publisher key (G3).** The algorithm is Ed25519.
+
+1. The source row holds the raw 32-byte public key, as base64.
+2. `key_id` is the first 16 hex characters of the SHA-256 of the raw 32 bytes.
+3. `release.json.sig` is the base64 of the 64-byte signature over the exact bytes of `release.json`. It can end in one newline.
+4. The decode is strict. A character outside the base64 alphabet, a bad pad or another length refuses the release.
+5. `acb_common/app_release.py` reads the shape of the key and the signature. It imports no `cryptography`. The Console checks the signature (slice D).
+
+**The attestation (G4).** A later slice checks it. Until then, the ingest refuses a source or a release that names `github_attestation`, with `proof_unsupported`.
 
 An attestation covers the zip only, not `release.json`. So the ingest trusts no field of `release.json` alone: it checks each one against the zip, the tag and the commit.
 
@@ -148,8 +191,12 @@ The slice that first checks an attestation adds a Sigstore verifier. No dependen
 
 1. A source holds the GitHub repository id, the tier, the publisher and the proof type. It also holds the public key or workflow path.
 2. **Trust follows the repository id, not its name.** A renamed or transferred repository keeps no trust through its old name.
-3. Only an operator with the `admin` role adds, changes or stops a source (D64.3).
+3. Only an operator with the `admin` role adds, changes or stops a source (D64.3). PUB-2b builds that admin route (G10).
 4. The first source that releases a slug owns that slug. No other source can release it.
+5. **The slug owner is a primary key (G11).** A table keyed by the slug names the source that owns it. So two sources cannot take one slug.
+6. The ingest holds an advisory lock for each source while it reads one source. So two runs never ingest one source at the same time.
+7. **`app_root` (G5)** is `apps/{slug}` for `aroh-apps`, or empty for a repository of one app. No other value is legal.
+8. A `community` source never has the publisher `aroh` or `metorite`. An `aroh` source has the publisher `aroh`.
 
 ### 6.2 Ingest
 
@@ -165,6 +212,27 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 7. `acb_common/studio_folder.join_folder` and `studio_manifest.validate_manifest` accept the folder.
 8. The `kit` range holds a contract version that the server serves (`studio_contract.check_contract`).
 9. The version is higher than each version of the slug. A component leaves only after a version that deprecates it.
+
+Each step has these rules too.
+
+1. **The source (step 3).** `listing.publisher` and `release.publisher` equal the publisher of the source row. So a Community source cannot declare `aroh`.
+2. `release.repository` equals the current full name of the repository id of the source. The proof type equals the source row. A publisher key also equals `key_id` of the source key.
+3. **The commit (G6).** The ingest reads the tree at `commit`. Each file of the zip must be in that tree at `<app_root>/<path>`.
+4. The git blob SHA-1 of each zip file equals the blob SHA-1 of that tree entry. The check goes one way: a file of the tree that the zip does not hold is no refusal.
+5. **Key shapes (G9).** The ingest runs the key shapes of the draft store (`acb_common/secret_shapes.py`) on each file and each path.
+   The install runs the rule of hidden characters (`acb_skills.hidden_text`), because `acb_common` does not import `acb_skills`.
+6. **The validator (step 7).** It runs with `catalog=None`, so it checks no action catalog. The install of §7.1 runs it again with the catalog of the deployment.
+7. **The version (step 9).** The same slug, version and `sha256` as a stored version is no refusal and no new row (G2).
+
+`acb_common/app_release.py` names each refusal with a stable reason code and one plain sentence. `REASONS` in that module lists each code.
+
+### 6.2a The audit of the ingest (G1, G2)
+
+1. **The ingest writes to the console `control_audit`.** There is no second audit table.
+2. The actor is `system:app-release-sync`. The organization is NULL, because a catalog row is not tenant data.
+3. The action is `app_release.staged` for a version that enters. It is `app_release.ingest_refused` for a refusal, with the reason code.
+4. The ingest writes one row for each source, tag, release `sha256` and reason. So a sync that reads the same bad release again writes no second row.
+5. A version that is already staged writes no row.
 
 **The ingest runs no code of the release.** It builds nothing and installs no package.
 
@@ -301,18 +369,22 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 
 ## 10. The slices
 
-| Slice | Tier | What | Depends on | Demo or done when | Task |
-|---|---|---|---|---|---|
-| PUB-0 | LOW | This spec, the index row and D259 | D207 | The doc fences pass | 5576 |
-| PUB-1 | STANDARD | `aroh-apps`: the template, the CI and the release on a tag (§4, §5) | PUB-0 | A tag makes a release with the assets of §5.1 | 5577 |
-| PUB-2a | HIGH | The shared release checks, the catalog tables, the sources and the ingest (§4, §6.1, §6.2) | PUB-0 | A release enters as staged, and a bad one does not | 5582 |
-| PUB-2b | HIGH | The states, promote and pull in the Operator Console (§6.3) | PUB-2a | Promote and pull work, with the audit | 5583 |
-| PUB-2c | HIGH | The tenant read and the flag (§6.4) | PUB-2b | A staged release shows in HathiLabs only. Promote shows it to each organization | 5584 |
-| PUB-3 | HIGH | Install, update, auto-update and fork from the catalog (§7) | PUB-2c, MKT-6 (task 4520), PUB-Q5 | Install v1, release v1.1, update in one click, data kept | 5579 |
-| PUB-4 | HIGH | Export to GitHub from the Studio IDE | PUB-1, PUB-Q4 | A pull request opens with the folder | 5580 |
-| PUB-5a | HIGH | Publisher accounts and the submit of a repository | PUB-2b | An outside publisher submits a repository | 5585 |
-| PUB-5b | HIGH | The review queue and the Community listing | PUB-5a, PUB-Q3 | A reviewed community app is listed | 5586 |
-| PUB-5c | HIGH | "Load from GitHub" for one organization (§7.5) | PUB-3, PUB-Q2 | An admin loads a repository with the warning | 5587 |
+| Slice | Rung | Tier | What | Depends on | Demo or done when | Task |
+|---|---|---|---|---|---|---|
+| PUB-0 | 1 | LOW | This spec, the index row and D259 | D207 | The doc fences pass | 5576 |
+| PUB-1 | 1 | STANDARD | `aroh-apps`: the template, the CI and the release on a tag (§4, §5) | PUB-0 | A tag makes a release with the assets of §5.1 | 5577 |
+| PUB-2a | 1 | HIGH | The shared release checks, the catalog tables, the sources and the ingest (§4, §6.1, §6.2) | PUB-0 | A release enters as staged, and a bad one does not | 5582 |
+| PUB-2b | 1 | HIGH | The states, promote and pull in the Operator Console (§6.3) | PUB-2a | Promote and pull work, with the audit | 5583 |
+| PUB-2c | 1 | HIGH | The tenant read and the flag (§6.4) | PUB-2b | A staged release shows in HathiLabs only. Promote shows it to each organization | 5584 |
+| PUB-3 | 2 | HIGH | Install, update, auto-update and fork from the catalog (§7) | PUB-2c, MKT-6 (task 4520), PUB-Q5 | Install v1, release v1.1, update in one click, data kept | 5579 |
+| PUB-4 | 3 | HIGH | Export to GitHub from the Studio IDE | PUB-1, PUB-Q4 | A pull request opens with the folder | 5580 |
+| PUB-5a | 4 | HIGH | Publisher accounts and the submit of a repository | PUB-2b | An outside publisher submits a repository | 5585 |
+| PUB-5b | 4 | HIGH | The review queue and the Community listing | PUB-5a, PUB-Q3 | A reviewed community app is listed | 5586 |
+| PUB-5c | 5 | HIGH | "Load from GitHub" for one organization (§7.5) | PUB-3, PUB-Q2 | An admin loads a repository with the warning | 5587 |
+
+The rungs follow `orchestration_playbook.md` §6d. Rung 1 ends at the PUB-2c demo: a staged Aroh app shows in HathiLabs. Rung 2 is the install and the update. The `Rung N` tags on the board are the authority.
+
+PUB-2a has three build slices. PUB-2a-1 (task 5598) moves the path rules to `acb_common`. PUB-2a-2 (task 5599) makes `listing.json` a named file. PUB-2a-3 (task 5600) adds the pure release checks of `acb_common/app_release.py`. The tables, the sync and the signature check follow in later PUB-2a slices.
 
 PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the parent of PUB-5a to PUB-5c.
 
@@ -362,6 +434,19 @@ node .claude/hooks/ste-lint.mjs project-docs/specs/app_store.md
 timeout 600 uv run pytest tests/unit/test_index_completeness.py tests/unit/test_decision_ids.py tests/unit/test_doc_names_resolve.py -q
 ```
 
+For each slice (G12):
+
+```bash
+# PUB-2a-1 and PUB-2a-2: the path rules and listing.json
+timeout 600 uv run pytest tests/unit/test_studio_paths_one_home.py tests/unit/test_studio_listing_file.py -q -n 2
+# PUB-2a-3: the pure release checks
+timeout 600 uv run pytest tests/unit/test_app_release_format.py tests/unit/test_app_catalog_ingest.py tests/unit/test_studio_folder.py tests/unit/test_studio_bundles.py tests/unit/test_fence_lists.py -q -n 2
+# PUB-2a, the later slices: the tables and the sync need a database (R8)
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_studio_listing_file_r8.py -q -n 2
+```
+
 ## Changelog
 
 - **2026-12-08, PUB-0 (task 5576).** First version.
+- **2026-12-08, PUB-2a-3 (task 5600).** The audit answers G1 to G12 go into §4, §5, §6 and §14. §10 gets the rung column.
