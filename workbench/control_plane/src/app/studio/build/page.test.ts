@@ -21,6 +21,8 @@
  * ONE-1a fix round: draw a second ProblemsPanel, drop `followSelected`, drop the Files branch pick, or
  *   pass `languageOf` with the flag off. The ONE-1a fences below turn red.
  * Fix round 1: add `addCommand(` to `CodeEditor`, drop `key={editorKey}`, use a bare `Input` for a label, or call `onRevert` with no question. The fences of P1-b to P2-a turn red.
+ * STU-I11b: import `createRealDoor`, `createDoorKeeper` or `getPackage` into a part, call `createLivePreviewDoor(`
+ *   twice, or drop `?preview=1` from it. "the app pane reaches the network only through createLivePreviewDoor" turns red.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -83,6 +85,19 @@ describe("/studio/build", () => {
     expect(lib("useDraftEditor.ts")).not.toMatch(/\bfetch\(/);
     expect(lib("draftEditor.ts")).toContain("saveDraft(");
     expect(page).toContain("useDraftEditor(");
+  });
+
+  it("the app pane reaches the network only through createLivePreviewDoor", () => {
+    // STU-I11b. The one exception to "no tab calls the network": a declared mcp read, with preview=1.
+    expect(all).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage)\b/);
+    const pane = read("components/AppPreview.tsx");
+    expect(pane.match(/createLivePreviewDoor\(/g)).toHaveLength(1);
+    const door = readFileSync(new URL("../../../lib/studio/realDoor.ts", here), "utf8").replace(/\r\n/g, "\n");
+    const start = door.indexOf("export function createLivePreviewDoor(");
+    expect(start).toBeGreaterThan(0);
+    const body = door.slice(start, door.indexOf("\n}\n", start));
+    expect(body).toContain("?preview=1");
+    expect(body).not.toMatch(/\b(?:PUT|PATCH|DELETE)\b/);
   });
 
   it("leaves Publish out: Mira publishes after the plan card", () => {
@@ -346,8 +361,8 @@ describe("/studio/build", () => {
     const list = layout.slice(layout.indexOf("export function tabList("), layout.indexOf("/** The Problems line shows"));
     expect(list).not.toMatch(/"(?:Data|Views|Pages|Code)"/);
     expect(list).toContain('label: "App"');
-    // Flag on, the tab that the body draws is the Preview or the Files editor, and nothing else.
-    expect(page).toContain('const tab = ONE_IDE ? (ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") :');
+    // Flag on, the tab that the body draws is the Preview, a form tab (ONE-4) or the Files editor, and nothing else.
+    expect(page).toContain('const tab = ONE_IDE ? (ideForm !== null ? "form" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") :');
   });
   it("folds the Explorer by the one key hook and keeps the fold per member (ONE-1a)", () => {
     expect(page).toContain("useIdeFoldKey(ONE_IDE && !isMobile, toggleFiles)");

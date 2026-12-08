@@ -29,10 +29,17 @@ Rules that bind:
    ``acb_auth.console_resolve``. The broker and the container never see it.
 6. **Dark.** ``sandbox_meter_mode`` is ``off`` by default. Off in dev, the
    step runs as before and calls no Console. Off outside dev, each step is
-   refused, so production never runs an unmetered step (decision 9).
-7. **Logs** (§9.1): ``sandbox.meter.admit``, ``sandbox.meter.record`` and
-   ``sandbox.meter.refused``, with the org, the kind, the seconds, the
-   outcome and the reason. No code, no output and no token.
+   refused (decision 9).
+7. **Included** (task 5511, decision 9 as the owner amended it on
+   2026-12-06). The sandbox is part of each subscription, and only the AI
+   usage goes to the Console. With ``included``, the step calls no Console,
+   needs no ``sandbox_meter`` key, and runs also outside dev. It writes one
+   ``sandbox.meter.included`` line at its end, also on a fault or a cancel.
+   The local caps of each caller still bind.
+8. **Logs** (§9.1): ``sandbox.meter.admit``, ``sandbox.meter.record``,
+   ``sandbox.meter.refused`` and ``sandbox.meter.included``, with the org,
+   the kind, the seconds, the outcome and the reason. No code, no output and
+   no token.
 """
 from __future__ import annotations
 
@@ -109,10 +116,19 @@ class MeterRefused(Exception):
         super().__init__(reason)
 
 
+#: The values of ``sandbox_meter_mode``. Any other value reads as ``off``.
+MODE_OFF = "off"
+MODE_ON = "on"
+MODE_INCLUDED = "included"
+MODES: frozenset[str] = frozenset({MODE_OFF, MODE_ON, MODE_INCLUDED})
+
+
 def meter_mode() -> str:
-    """``on`` or ``off``. Any other value of ``sandbox_meter_mode`` is ``off``."""
-    raw = str(getattr(get_settings(), "sandbox_meter_mode", "off") or "off")
-    return "on" if raw.strip().lower() == "on" else "off"
+    """``on``, ``included`` or ``off``. Any other value of
+    ``sandbox_meter_mode`` is ``off``, so a typo fails closed."""
+    raw = str(getattr(get_settings(), "sandbox_meter_mode", MODE_OFF) or MODE_OFF)
+    mode = raw.strip().lower()
+    return mode if mode in MODES else MODE_OFF
 
 
 def _production() -> bool:
@@ -199,10 +215,11 @@ def _log_refused(org: str, kind: str, reason: str, **fields: Any) -> None:
 
 @dataclass
 class MeteredStep:
-    """One step under the meter. ``metered`` is False with the mode off.
+    """One step under the meter. ``metered`` is False with the mode off or
+    ``included``.
 
     ``billed`` is the figure that the Console answered at the record, or
-    ``None``: the mode is off, or the record failed. It goes into
+    ``None``: the mode is off or ``included``, or the record failed. It goes into
     ``user_tool_runs.credits`` (decision 6).
     """
 
@@ -391,7 +408,27 @@ async def metered_step(kind: SandboxKind, budget_s: int, *, org: str) -> AsyncIt
     """
     budget = _budget(kind, budget_s)
     bound = str(org or "").strip()
-    if meter_mode() != "on":
+    mode = meter_mode()
+    if mode == MODE_INCLUDED:
+        # Task 5511: no Console call and no key. The step is not ``metered``,
+        # so the callers write their rows as with the mode off in dev.
+        included = MeteredStep(kind=kind, budget_s=budget, org=bound, metered=False)
+        try:
+            yield included
+            if included.outcome is None:
+                included.outcome = "ok"
+        except asyncio.CancelledError:
+            included.outcome = included.outcome or "cancelled"
+            raise
+        except BaseException:
+            included.outcome = included.outcome or "fault"
+            raise
+        finally:
+            included.end_lease()
+            _log.info("sandbox.meter.included", org=bound, kind=kind,
+                      seconds=included.seconds(), outcome=included.outcome)
+        return
+    if mode != MODE_ON:
         if _production():
             _log_refused(bound, kind, REASON_OFF)
             raise MeterRefused(REASON_OFF, UNAVAILABLE_TEXT)
@@ -423,6 +460,10 @@ async def metered_step(kind: SandboxKind, budget_s: int, *, org: str) -> AsyncIt
 __all__ = [
     "CAP_TEXT",
     "KINDS",
+    "MODES",
+    "MODE_INCLUDED",
+    "MODE_OFF",
+    "MODE_ON",
     "QUEUE_TEXT",
     "SANDBOX_MAX_BUDGET_S",
     "SANDBOX_MAX_QUEUE_S",

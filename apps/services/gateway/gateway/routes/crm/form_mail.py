@@ -2,7 +2,9 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M12 and "S13 build
 notes" B1 to B9. Task 5349, epic 4933. Migration 644. **No code here sends a
-mail.** The send job is S13c (task 5350).
+mail.** The send job of S13c (task 5350, N1 to N8) is ``form_mail_job.py``.
+It runs its SQL on the queue through the functions of "The send job" below,
+and it sends through ``routes/email/transport/send.py::send_plain_as_owner``.
 
 **The block.** ``crm_forms.confirmation_mail`` holds one JSON object:
 
@@ -44,9 +46,15 @@ A skipped row keeps no address and no hash. The queue never reads
 ``optout_link_id``. The enqueue mints no link, because a mint needs the
 forms host, and a submission must never fail on it.
 
-**Tenancy (R5).** The org is the org of the door row. Each statement runs in
-the caller's ``tenant_session`` and names the org too. This module is the
-ONE that runs SQL on ``crm_form_mails``. Fences:
+**The send job** (S13c). :func:`claim_due` takes one due row with ``FOR
+UPDATE SKIP LOCKED``. :func:`hold` puts a row back in ``queued`` with the
+back-off of N3. :func:`finish` ends a row. :func:`sweep` fails a row stuck in
+``sending`` and drops a row older than 7 days. :func:`render_mail` fills the
+subject and the body, and adds the footer with the opt-out link (N4).
+
+**Tenancy (R5).** The org is the org of the door row, or the org of the job
+step. Each statement runs in the caller's ``tenant_session`` and names the
+org too. This module is the ONE that runs SQL on ``crm_form_mails``. Fences:
 ``tests/unit/test_crm_thank_you_queue.py`` (R8) and
 ``tests/unit/test_crm_suppression.py`` (the callers of the gate).
 """
@@ -333,6 +341,149 @@ async def enqueue(db: Any, org: str, form: Any, submission_id: str, outcome: str
     return result
 
 
+# ── The send job (S13c) ─────────────────────────────────────────────────────
+
+#: A row in ``sending`` for this long is ``failed`` with ``send_unknown`` (N3).
+STUCK_MINUTES = 15
+#: A row older than this from ``created_at`` is ``dropped`` (N3, FX-47).
+EXPIRE_DAYS = 7
+#: The longest back-off, in minutes (N3).
+BACKOFF_MAX_MINUTES = 360
+
+#: The claim of the send job (crm_conversational.md "The send claim").
+_CLAIM_SQL = (
+    "UPDATE crm_form_mails SET status = 'sending', claimed_at = now(), "
+    "attempts = attempts + 1 WHERE organization_id = CAST(:o AS uuid) AND id IN ("
+    "SELECT id FROM crm_form_mails WHERE organization_id = CAST(:o AS uuid) "
+    "AND status = 'queued' AND next_attempt_at <= now() "
+    "ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
+    "RETURNING id, form_id, mailbox_account_id, to_address, attempts"
+)
+
+_FORM_SQL = (
+    "SELECT name, deleted_at, privacy_contact, confirmation_mail FROM crm_forms "
+    "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:f AS uuid)"
+)
+
+_MAILBOX_SQL = (
+    "SELECT user_id FROM email_accounts "
+    "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:id AS uuid)"
+)
+
+_LINK_SQL = (
+    "UPDATE crm_form_mails SET optout_link_id = CAST(:l AS uuid) "
+    "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:id AS uuid)"
+)
+
+_HOLD_SQL = (
+    "UPDATE crm_form_mails SET status = 'queued', claimed_at = NULL, "
+    "next_attempt_at = now() + make_interval(mins => :mins), error_code = :code "
+    "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:id AS uuid) "
+    "AND status = 'sending'"
+)
+
+_FINISH_SQL = (
+    "UPDATE crm_form_mails SET status = CAST(:st AS text), error_code = :code, "
+    "sent_at = CASE WHEN CAST(:st AS text) = 'sent' THEN now() END "
+    "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:id AS uuid) "
+    "AND status = 'sending' RETURNING id"
+)
+
+_SWEEP_STUCK_SQL = (
+    "UPDATE crm_form_mails SET status = 'failed', error_code = 'send_unknown' "
+    "WHERE organization_id = CAST(:o AS uuid) AND status = 'sending' "
+    "AND claimed_at < now() - make_interval(mins => :mins) RETURNING id"
+)
+
+_SWEEP_OLD_SQL = (
+    "UPDATE crm_form_mails SET status = 'dropped' "
+    "WHERE organization_id = CAST(:o AS uuid) AND status = 'queued' "
+    "AND created_at < now() - make_interval(days => :days) RETURNING id"
+)
+
+
+def backoff_minutes(attempts: int) -> int:
+    """The wait before the next try: the smaller of 2 to the power *attempts*
+    minutes and 6 hours (N3)."""
+    n = max(0, int(attempts))
+    return BACKOFF_MAX_MINUTES if n >= 9 else min(2 ** n, BACKOFF_MAX_MINUTES)
+
+
+async def claim_due(db: Any, org: str) -> Any | None:
+    """One due row of *org*, moved to ``sending`` with ``attempts + 1``, or
+    None. The caller commits before any provider call."""
+    return (await db.execute(text(_CLAIM_SQL), {"o": org})).first()
+
+
+async def read_form(db: Any, org: str, form_id: str) -> Any | None:
+    """The form of a queue row: its name, delete time, contact and block."""
+    return (await db.execute(text(_FORM_SQL), {"o": org, "f": form_id})).first()
+
+
+async def mailbox_owner(db: Any, org: str, account_id: str) -> str | None:
+    """The ``user_id`` of the mailbox in *org*, or None when it is gone."""
+    row = (await db.execute(text(_MAILBOX_SQL), {"o": org, "id": account_id})).first()
+    return str(row.user_id) if row is not None and row.user_id else None
+
+
+async def set_link(db: Any, org: str, row_id: str, link_id: str) -> None:
+    """Keep the id of the opt-out link of the mail (N6)."""
+    await db.execute(text(_LINK_SQL), {"o": org, "id": row_id, "l": link_id})
+
+
+async def hold(db: Any, org: str, row_id: str, attempts: int, code: str) -> None:
+    """Put a row in ``sending`` back in ``queued`` with the back-off of N3."""
+    await db.execute(text(_HOLD_SQL), {
+        "o": org, "id": row_id, "mins": backoff_minutes(attempts), "code": code})
+
+
+async def finish(db: Any, org: str, row_id: str, status: str, code: str | None) -> bool:
+    """End a row in ``sending`` as ``sent`` or ``failed``. False when the row
+    was not in ``sending`` (the sweep ended it first)."""
+    if status not in ("sent", "failed"):
+        raise ValueError("a row ends sent or failed")
+    row = (await db.execute(text(_FINISH_SQL), {
+        "o": org, "id": row_id, "st": status, "code": code})).first()
+    return row is not None
+
+
+async def sweep(db: Any, org: str) -> list[str]:
+    """Fail each row in ``sending`` for more than 15 minutes, and drop each
+    ``queued`` row older than 7 days (N3). Returns the ids that failed."""
+    stuck = (await db.execute(text(_SWEEP_STUCK_SQL), {
+        "o": org, "mins": STUCK_MINUTES})).fetchall()
+    await db.execute(text(_SWEEP_OLD_SQL), {"o": org, "days": EXPIRE_DAYS})
+    return [str(r.id) for r in stuck]
+
+
+_FILL_RE = re.compile(r"\{(org|form)\}")
+_LINE_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _fill(value: str, org_name: str, form_name: str, *, one_line: bool) -> str:
+    """Fill ``{org}`` and ``{form}`` in one pass, so a name that holds a merge
+    field stays text. A fill-in of a subject holds no line break."""
+    names = {"org": org_name, "form": form_name}
+    if one_line:
+        names = {k: _LINE_RE.sub(" ", v).strip() for k, v in names.items()}
+    return _FILL_RE.sub(lambda m: names[m.group(1)], value)
+
+
+def render_mail(block: dict[str, Any], org_name: str, form_name: str,
+                optout_url: str) -> tuple[str, str]:
+    """The subject and the plain-text body of one thank-you mail (N4).
+
+    Only ``{org}`` and ``{form}`` fill in (B3). The mail holds no visitor
+    text. The footer names the org and holds the opt-out link."""
+    org = _LINE_RE.sub(" ", str(org_name or "")).strip() or "the sender"
+    form = _LINE_RE.sub(" ", str(form_name or "")).strip()
+    subject = _fill(str(block["subject"]), org, form, one_line=True)
+    body = _fill(str(block["body"]), org, form, one_line=False)
+    footer = (f"--\n{org} sent you this mail because you filled in a form of {org}.\n"
+              f"To get no more mail like this from {org}, open this link:\n{optout_url}")
+    return subject, f"{body}\n\n{footer}\n"
+
+
 __all__ = [
     "BODY_MAX",
     "CAP_ADDRESS_FORM",
@@ -346,11 +497,20 @@ __all__ = [
     "approval_out",
     "approve_block",
     "approved",
+    "backoff_minutes",
+    "claim_due",
     "enqueue",
+    "finish",
+    "hold",
     "input_of",
     "lock_key",
     "mail_hash",
+    "mailbox_owner",
     "new_block",
     "owns_mailbox",
+    "read_form",
+    "render_mail",
+    "set_link",
     "stored_block",
+    "sweep",
 ]

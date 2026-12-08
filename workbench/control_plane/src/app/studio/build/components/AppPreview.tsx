@@ -9,6 +9,11 @@
  * mode, so no second renderer exists. The rows are SAMPLE rows, and the door refuses every write
  * (`makeRefusingDoor`). The page says "Sample data. Nothing is saved."
  *
+ * STU-I11b. The one exception: with `live`, the door is `createLivePreviewDoor` over the refusing
+ * door. It sends ONE kind of call, a read of `mcp:<server>.<tool>` that the draft declares, with
+ * `?preview=1`. A live answer adds the line "Live data from <server>. Nothing is sent." The line clears when a later live read of the server on the line is empty or fails. Its status node is always mounted, empty when no live answer stands. The gateway
+ * resolves the STORED draft, so `live` is true only while the working copy has no unsaved edit.
+ *
  * The switch sets the frame to the desktop width or to 390 px. Phone gives the phone frame, not a
  * squeezed desktop one: `ViewModeScope` tells the parts inside that they draw for a phone, and the
  * frame keeps its sheet of pages inside itself (`contained`), so the shell's drawer never opens.
@@ -25,7 +30,8 @@ import Tabs from "@/components/Tabs";
 import { ViewModeScope } from "@/components/ViewModeProvider";
 import { ModalContainerContext } from "@/lib/modalContainer";
 import { draftDetail, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
-import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { createLivePreviewDoor, type DeclaredAction } from "@/lib/studio/realDoor";
+import { FRAME_SAMPLE_LABEL, liveLine, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
 import AppFrame from "../../package-preview/AppFrame";
 
@@ -49,13 +55,40 @@ export interface AppPreviewProps {
   /** The draft hash. A new hash is a new door, so the sample rows read again. */
   hash: string;
   pkg: string;
+  /**
+   * STU-I11b. True only while the working copy is the stored draft (no unsaved edit). Then a
+   * declared `mcp:` read goes to the live preview read of the gateway. False: every read is a sample.
+   */
+  live?: boolean;
 }
 
-export default function AppPreview({ manifest, hash, pkg }: AppPreviewProps) {
+/** The `actions` of a draft manifest, or none. */
+function draftActions(manifest: unknown): DeclaredAction[] | undefined {
+  const a = manifest && typeof manifest === "object" ? (manifest as { actions?: unknown }).actions : undefined;
+  return Array.isArray(a) ? (a as DeclaredAction[]) : undefined;
+}
+
+/** STU-I11b-1. A live read that ends empty or fails clears the line only when the key AND the server are those of the line. */
+export function clearLive(cur: { key: string; server: string } | null, key: string, server: string) {
+  return cur?.key === key && cur.server === server ? null : cur;
+}
+
+export default function AppPreview({ manifest, hash, pkg, live = false }: AppPreviewProps) {
   const [device, setDevice] = useState<PreviewDevice>("desktop");
   const detail = useMemo(() => draftDetail(pkg, manifest), [pkg, manifest]);
   const controls = useMemo(() => frameControls(detail), [detail]);
-  const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}`, frameDoorFields(manifest)), [pkg, hash, manifest]);
+  // The server of the last live answer. A new draft (a new hash) or a new package drops it.
+  const [liveFrom, setLiveFrom] = useState<{ key: string; server: string } | null>(null);
+  const key = `${pkg}:${hash}`;
+  const door = useMemo(() => {
+    const base = makeRefusingDoor(key, frameDoorFields(manifest));
+    if (!live) return base;
+    return createLivePreviewDoor({
+      packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),
+      onNotLive: (server) => setLiveFrom((cur) => clearLive(cur, key, server)),
+    });
+  }, [key, pkg, manifest, live]);
+  const liveServer = live && liveFrom?.key === key ? liveFrom.server : null;
   const phone = device === "phone";
   // The phone frame, once it mounts. Its dialogs draw in it.
   const [phoneBox, setPhoneBox] = useState<HTMLDivElement | null>(null);
@@ -66,6 +99,8 @@ export default function AppPreview({ manifest, hash, pkg }: AppPreviewProps) {
         <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
           variant="segmented" chrome="inline" />
         <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
+        {/* Always mounted, so a screen reader hears the line arrive. In a narrow pane the line can still wrap to a second row. */}
+        <span role="status" className="text-xs text-muted-foreground">{liveServer ? liveLine(liveServer) : ""}</span>
       </div>
       <div className={`flex min-h-0 flex-1 flex-col ${phone ? "items-center overflow-y-auto bg-muted py-3" : ""}`}>
         <div data-preview-frame={device} ref={phone ? setPhoneBox : undefined}

@@ -415,8 +415,13 @@ def read_cards(s: Any, session_id: str, *, viewer: str, visible_sql: str) -> lis
 async def _facts(thread_id: str) -> tuple[str | None, str]:
     from orchestrator.pending_ask import _run_facts
 
-    org, _run, _agent, actor = await _run_facts(thread_id)
-    return org, actor
+    # Task 5529: `_run_facts` gives FIVE values since RESUME-2b (the reply
+    # message id was added). Unpacking four raised a ValueError for every
+    # approved card, and `record_approved` swallowed it. Read by position, as
+    # `pending_ask._record` and `card_act._facts` do, so a later field cannot
+    # break this again.
+    facts = await _run_facts(thread_id)
+    return facts[0], str(facts[3] or "").strip().lower()
 
 
 async def record_approved(thread_id: str, request_id: str, act_kind: str,

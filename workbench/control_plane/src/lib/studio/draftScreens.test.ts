@@ -7,6 +7,8 @@
  *
  * Mutations, each turns a named case red:
  *   - keep a file under modules/ in `compileMap` -> "no module file enters a compile map".
+ *   - keep AGENTS.md in `compileMap` -> "AGENTS.md of the folder stays out, so the draft still compiles" (L1b-2 D9).
+ *   - drop the dot rule of `isScreenSource` -> "a dot file stays out, so the rest of the draft still compiles".
  *   - drop the modules hint of `resolveScreenImport` -> "a screen that imports a module file".
  *   - return `state` unchanged in `checksForRead` -> "a read with a new hash drops each old result".
  *   - drop the hash check of `keepCheck` -> "a result of another read is dropped".
@@ -71,6 +73,20 @@ describe("no module file enters a compile map", () => {
       ["lib/words.ts", "screens/Board.tsx", "screens/Visits.ts", "screens/Visits.tsx", "screens/nested/Deep.tsx"].sort(),
     );
     expect(Object.isFrozen(map)).toBe(true);
+  });
+
+  it("AGENTS.md of the folder stays out, so the draft still compiles (L1b-2 D9)", async () => {
+    const map = compileMap({ ...DRAFT, "AGENTS.md": "# Rules for a coding agent\n" });
+    expect(Object.hasOwn(map, "AGENTS.md")).toBe(false);
+    const r = await compileWithEsbuild(node, map, "screens/Visits.tsx");
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+  });
+
+  it("a dot file stays out, so the rest of the draft still compiles (L1b-2 D9 reading 7)", async () => {
+    const map = compileMap({ ...DRAFT, "lib/.helpers.ts": "export const x = 1;\n", ".hidden/A.tsx": OK });
+    expect(Object.keys(map).some((p) => p.split("/").some((s) => s.startsWith(".")))).toBe(false);
+    const r = await compileWithEsbuild(node, map, "screens/Visits.tsx");
+    expect(r.ok, JSON.stringify(r)).toBe(true);
   });
 
   it("compiles a screen with its own file as the entry", async () => {

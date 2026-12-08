@@ -220,6 +220,8 @@ export type ModuleDetail = ModuleSummary & {
 export type Catalog = {
   node_types: { type: NodeType; category: string; label: string; description: string }[];
   condition_ops: string[];
+  /** The event topics of the org. WhatsApp `channel.message` shows only on the flag. */
+  event_topics?: { source: string; event_type: string; label: string }[];
   agents: CatalogAgent[];
   integrations: CatalogIntegration[];
   tools: CatalogTool[];

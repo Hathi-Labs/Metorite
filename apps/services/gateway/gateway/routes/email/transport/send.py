@@ -443,6 +443,56 @@ async def send_email(
         return {"id": msg_id, "ok": True, **({"refused": refused} if refused else {})}
 
 
+class PlainSendNotStarted(Exception):
+    """The send call of :func:`send_plain_as_owner` never started.
+
+    The mailbox did not load, or it did not sign in. No mail went, so the
+    caller may try again later. ``code`` is a short code for the row."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _not_started_code(exc: BaseException) -> str:
+    if isinstance(exc, HTTPException) and exc.status_code == 404:
+        return "mailbox_not_found"
+    return "sign_in_failed"
+
+
+async def send_plain_as_owner(
+    db: object, owner: str, account_id: str, to: str, subject: str, body_text: str,
+) -> str:
+    """Send one plain-text mail from the private mailbox of *owner*.
+
+    CRM-FORMS S13c (task 5350, ``crm_conversational.md`` N4). The thank-you
+    job of ``routes/crm/form_mail_job.py`` is the one caller. It is narrow on
+    purpose: one address, no Cc, no attachment, no signature and no HTML.
+    ``send_email`` adds a signature and an HTML part, so the job does not use it.
+
+    It opens :func:`provider_session` with *owner*, never with no user (B1).
+    So the owner predicate of the mailbox seam runs, and the mailbox of
+    another member answers 404. A failure before the send call raises
+    :class:`PlainSendNotStarted`. A raise after the send call starts goes up
+    as it is, because the mail may have gone, and the caller never tries it
+    again (B8). Returns the provider id of the sent mail."""
+    if not str(owner or "").strip():
+        raise ValueError("a plain send needs the mailbox owner")
+    from gateway.routes.email.automation.drafting import _mail_too_large
+
+    started = False
+    try:
+        async with provider_session(db, owner, account_id=account_id) as sess:
+            started = True
+            with _mail_too_large(), _mail_server_refused(sess.provider):
+                return await sess.provider.send_message(
+                    to=[to], subject=subject, body_text=body_text, body_html=None)
+    except Exception as exc:
+        if started:
+            raise
+        raise PlainSendNotStarted(_not_started_code(exc)) from exc
+
+
 #: The 404 of a reply whose mail is not in the sending mailbox (EM-T8a).
 REPLY_NOT_IN_MAILBOX = (
     "The mail this reply answers is not in the sending mailbox. "

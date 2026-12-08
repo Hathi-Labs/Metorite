@@ -373,13 +373,13 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: WS-20 WA-C1 (2026-10-06) took the two post-sync hooks off the list:
 #: `intent.py` and `replyzero.py` open `_tenant_session()`, and the Meta
 #: webhook POST binds the account's tenant before it fires them.
-#: `webhook.py` keeps 2: the GET verify fallback (WA-C1b) and the POST's
-#: tenant-DISCOVERY read `_resolve_account`, which reads only through the
-#: SECURITY DEFINER resolver (H2_TENANT_DISCOVERY_SITES below).
+#: `webhook.py` keeps 2: the POST's tenant-DISCOVERY reads `_resolve_account`
+#: and `_resolve_waba`, which read only through the SECURITY DEFINER resolvers
+#: (H2_TENANT_DISCOVERY_SITES below). The GET verify fallback left (task 4637).
 H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
-    # WS-WB WB-1b: 3, with the tenant-discovery read `_resolve_waba` of an
-    # account event (H2_TENANT_DISCOVERY_SITES below).
-    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 3,
+    # Task 4637: 2, after the GET verify fallback left. The two are the
+    # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
@@ -859,6 +859,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "not go blind. Every read and write after it binds one organization "
         "with `tenant_session`, and the sweep starts only while "
         "`agent_run_sweep_enabled` is on",
+    ("apps/services/gateway/gateway/datasets/sweep.py",
+     "_organization_ids"):
+        "WS-DATA DATA-2a: which organizations the sweep of expired datasets "
+        "looks at (datasets.md §5.4). It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`datasets/store.sweep_org`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a set never outlives its life",
     ("apps/services/gateway/gateway/package_host/expiry_loop.py",
      "_organization_ids"):
         "WS-PKG PKG-10b: which organizations the daily expiry of the package "
