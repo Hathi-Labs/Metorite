@@ -17,9 +17,9 @@ R7, the mutation that turns each test red:
    ``test_two_history_runs_hold_one_connection_and_a_request_gets_one``.
 2. A history share takes a connection while the pool is busy. Mutation:
    make ``acb_common.db.pool_pressure`` return None, or drop a
-   ``_history_may_open`` call of ``_run_import``, ``on_estimate`` or
-   ``_end_history`` ->
+   ``_history_may_open`` call of ``_run_import`` or ``on_estimate`` ->
    ``test_a_history_share_takes_no_connection_while_the_pool_is_busy``.
+   No test guards the same call in ``_end_history`` (advisory).
 3. A history share starts the new-mail pipeline. Mutation: count
    ``imported`` in ``changed_count`` for a history run -> the same test.
 
