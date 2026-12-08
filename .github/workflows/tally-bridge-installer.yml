@@ -96,8 +96,10 @@ jobs:
         shell: pwsh
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
+          BRIDGE_BRAND: ${{ inputs.brand }}
         run: |
-          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/TallyBridgeSetup-$env:BRIDGE_VERSION.exe"
+          $product = @{ aroh = "Aroh"; metorite = "Metorite" }[$env:BRIDGE_BRAND]
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-$env:BRIDGE_VERSION.exe"
           if (-not $?) { throw "smoke.ps1 failed" }
 
       - name: Record the size and the SHA-256
@@ -163,7 +165,8 @@ jobs:
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
-        run: bash apps/connectors/tally_bridge/installer/macos/build_macos.sh -v "$BRIDGE_VERSION" -b "$BRIDGE_BRAND"
+          BRIDGE_LINK_URL: ${{ inputs.link_url }}
+        run: bash apps/connectors/tally_bridge/installer/macos/build_macos.sh -v "$BRIDGE_VERSION" -b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"
 
       - name: Check the app and the package, then record the SHA-256
         shell: bash
