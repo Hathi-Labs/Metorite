@@ -2196,6 +2196,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
     studio_run_as_consent_orgs: str = ""
 
+    # STU-CF-R3 C (task 5549): STUDIO_SCREEN_AI_ORGS lists the org ids where a
+    # custom screen of a Studio app calls `cc.ai.complete`: one model call as
+    # the viewer, metered and capped for each viewer and app each month. It
+    # also needs STUDIO_SCREEN_SDK_ORGS. `*` opens every org. Empty opens
+    # none: `POST /studio/apps/{id}/screen/ai` answers 404 and no model call
+    # runs. Reader: `gateway.routes.studio.flags.screen_ai_allowed`. A SIGHUP
+    # reload applies a change (docs/flag_reload.md). The flip in production
+    # is the owner's only, because each call spends credits (CLAUDE.md §3a
+    # rule 3). Spec: ai_studio.md section 14 Group R3, row R3-C.
+    studio_screen_ai_orgs: str = ""
+
     # STU-CF-R3 (task 5549): STUDIO_SCREEN_SDK_ORGS lists the org ids where a
     # custom screen of a Studio app reaches data past `cc.door`: `cc.me`,
     # `cc.data` and `cc.records`. A `core:<app>.<kind>.<verb>` action reads
@@ -2207,17 +2218,6 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 14 Group R3.
     studio_screen_sdk_orgs: str = ""
-
-    # STU-CF-R3 C (task 5549): STUDIO_SCREEN_AI_ORGS lists the org ids where a
-    # custom screen of a Studio app calls `cc.ai.complete`: one model call as
-    # the viewer, metered and capped for each viewer and app each month. It
-    # also needs STUDIO_SCREEN_SDK_ORGS. `*` opens every org. Empty opens
-    # none: `POST /studio/apps/{id}/screen/ai` answers 404 and no model call
-    # runs. Reader: `gateway.routes.studio.flags.screen_ai_allowed`. A SIGHUP
-    # reload applies a change (docs/flag_reload.md). The flip in production
-    # is the owner's only, because each call spends credits (CLAUDE.md §3a
-    # rule 3). Spec: ai_studio.md section 14 Group R3, row R3-C.
-    studio_screen_ai_orgs: str = ""
 
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
