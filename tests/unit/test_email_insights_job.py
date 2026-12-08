@@ -544,6 +544,70 @@ class TestTheScreen:
         finally:
             _purge(p.admin_engine, tag)
 
+    async def test_a_stage_2_outage_keeps_the_mail_and_counts_the_call(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise RuntimeError("router down")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            # The screen and the failed stage 2 call both stay counted.
+            assert stats.busy == 1 and stats.calls == 2
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_mode_change_in_a_batch_adds_no_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9, P2: the screen returned before ``ask``, so
+        the last reason is stale. The mail must not take a try."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        seen = {"n": 0}
+
+        def _mode(_f):
+            seen["n"] += 1
+            return "on" if seen["n"] == 1 else "off"
+        monkeypatch.setattr(decide_features, "mode_for", _mode)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: None)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            assert stats.busy == 1 and stats.calls == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_skip_ids_are_not_read_again(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        b = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await scheduler_hooks.as_mailbox_owner(job.run_batch)(
+                    box.aid, backlog=True, skip_ids=frozenset({a}))
+            assert [s["message_id"] for s in model.screens] == [b]
+            assert _row(p.admin_engine, a).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
     async def test_a_screen_past_the_budget_stops_the_batch(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
     ):
@@ -799,6 +863,32 @@ class TestTheFiles:
             assert (row.insights_at, row.insights_tries) == (None, 1)
             assert stats.failed == 1 and len(model.calls) == 2
             assert _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_file_fetch_error_keeps_the_mail_and_its_tries(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9, P1: a sign-in that expired, an outage or a
+        429 is no fault of the mail. No try, no screen call, still unread."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _down(*_a, **_k):
+            raise RuntimeError("provider down")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _down)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert stats.busy == 1 and stats.calls == 0
+            assert model.screens == [] and model.calls == []
+            assert stats.busy_ids == {mid}
         finally:
             _purge(p.admin_engine, tag)
 
