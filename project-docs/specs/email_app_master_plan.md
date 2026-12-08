@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
+
 > **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Built on branch `r0-5642-card-send-once`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
 
 > **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
@@ -874,7 +876,7 @@ or API client to create a pattern by hand.
 | **D-EM-12** | **The import goes from the newest mail to the oldest, across all folders.** When the storage limit stops it, the newest mail is present and the gap is at the old end. (Owner, 2026-10-02.) |
 | **D-EM-13** | **A sync after a pause continues from the last sync point.** A pause is sync turned off, a token that failed, or a reconnect. The next sync gets the mail since the last sync point. It does not import the range again. (Owner, 2026-10-02.) |
 | **D-EM-14** | **Each mailbox has a storage limit of 500 MB.** The meter measures the copy that Metorite keeps: message rows, bodies, attachment records and embeddings. At the limit, the import stops going back, and Metorite asks the member to remove older mail from Metorite. A removal deletes the copy in Metorite only. Metorite never deletes or changes mail in the Outlook mailbox of the member. (Owner, 2026-10-02. The answers to three checks follow this table.) **Amended 2026-11-04 (owner): the limit is 2 GB (2,048 MB) for each mailbox.** |
-| **D-EM-15** | **After the import, Metorite asks the member to set up AI rules.** The rules then run over the imported mail and give insights. The step offers no model choice, because EM-T5b moves the rules to the `decide` tier. Reply drafting is a separate step that the member turns on (D-EM-6). (Owner, 2026-10-02.) |
+| **D-EM-15** | **After the import, Metorite asks the member to set up AI rules.** The rules then run over the imported mail and give insights. The step offers no model choice, because EM-T5b moves the rules to the `decide` tier. Reply drafting is a separate step that the member turns on (D-EM-6). (Owner, 2026-10-02.) **Amended by D-EM-75 (owner, 2026-12-08):** where `EMAIL_DEFAULT_RULES_ORGS` lists the org, the mailbox already has the preset rules when the step opens. "Use the recommended rules" then adds nothing new, and "Skip for now" keeps the presets. The member deletes or turns off a rule in AI Settings. |
 | **D-EM-16** | **A short guided setup takes the member through each stage.** The stages are connect, the range, the import, the storage notice when it applies, AI rules, and done. The import shows real progress: the count of messages, an estimate of the total and the phase. A spinner alone is not progress. (Owner, 2026-10-02.) |
 | **D-EM-62** | **Build the cheaper triage decisions of EM-T16, dark, in the order PR-0 to PR-D** (owner, 2026-10-09). After PR-C merges, `email.cold_check` and `email.sender_pin` go to `on`. Two questions stay open for the owner. The record follows this table, and §10.4.17 holds the build. |
 | **D-EM-63** | **The AI context of a conversation is chosen, not cut** (owner directive, 2026-10-12). A draft considers the whole conversation. It loads the target in full, an index of every message, and the earlier bodies that `decide` chooses. A body is never cut in silence. Drafting and analysis never hang: each wait has a bound, and a failure degrades to a fixed fallback. The same selector serves insights across inboxes. §17 holds the build (EM-T17). |
@@ -14690,7 +14692,7 @@ connect is the precedent (`src/app/whatsapp/connect/page.tsx:340`), and
 | PR-G2 | **EM-G11b** — one set of Gmail scopes. ✅ Merged #1001 (2026-10-14) | 2 | 🟢 AGENT-SAFE | M, about 350 | §12.3.13.5 |
 | PR-G3 | **EM-G11c1** — a card for each chat write. ✅ Merged #1019 (2026-10-14) | 3 | 🟢 AGENT-SAFE · security review | M, about 550 | §12.3.13.6 |
 | PR-G3b | **EM-G11c1b** — cards in the email chat pane (Q-GM-14, owner answer 2026-10-14). ✅ Merged #1030 (2026-10-15). A browser spec proves the pane shows cards. In the pane and the Chat app, a saved draft card starts saved. On the D99 path a delegated `draft_reply` shows no draft card (§12.3.13.6b). The interim text names no chat | 3 | 🟢 AGENT-SAFE · one review round · visual review | S, about 150 | §12.3.13.6b |
-| PR-G4 | **EM-G11c2** — no background write without a member choice. 🔨 Built NARROWED, not merged (2026-10-15, branch `gmail-bg-writes`). Owner decision 2026-11-08 (task 2267): ON by default in setup, and a notice for existing Gmail mailboxes, built on branch `mt-b9f7225f-gmail-autorun-default`. Task 2305: only the member's own Auto-run act records a choice (`auto_run_chosen_at`, migration 390), built on branch `mt-9c4b68a8-auto-run-chosen-at` | 3 | 🟢 AGENT-SAFE · R8 · live for Outlook | M, about 500 | §12.3.13.7 |
+| PR-G4 | **EM-G11c2** — no background write without a member choice. 🔨 Built NARROWED, not merged (2026-10-15, branch `gmail-bg-writes`). Owner decision 2026-11-08 (task 2267): ON by default in setup, and a notice for existing Gmail mailboxes, built on branch `mt-b9f7225f-gmail-autorun-default`. Task 2305: only the member's own Auto-run act records a choice (`auto_run_chosen_at`, migration 390), built on branch `mt-9c4b68a8-auto-run-chosen-at`. Owner 2026-12-08 (task 5636, D-EM-75): the default rules run by default, behind `EMAIL_DEFAULT_RULES_ORGS` | 3 | 🟢 AGENT-SAFE · R8 · live for Outlook | M, about 500 | §12.3.13.7 |
 | PR-G5 | **EM-G11d** — UMCC: one frame, fewer tools, an eval set. ✅ Merged NARROWED #1060 (2026-10-16) | 4 | 🟢 AGENT-SAFE · security review | L, about 600 | §12.3.13.8 |
 | PR-G6 | **EM-G11e** — UMCC: the detector, dark | 4 | 🟢 AGENT-SAFE build. 🔴 OWNER-GATE for the vendor and the API (Q-GM-9). 🔴 `enforcement-flip` for `EMAIL_INJECTION_SCAN` | M, about 450 | §12.3.13.8 |
 | PR-G7 | **EM-G11f1** — one mailbox teardown, with the revoke and the filters. ✅ Merged NARROWED #1006 (2026-10-14) | 6 | 🟢 AGENT-SAFE · security review · R8 | M, about 550 | §12.3.13.9 |
@@ -15498,10 +15500,67 @@ Three points bind.
    missing row is ON for them. A failed save says that nothing changed and to press "Turn on" again.
 3. **Unchanged.** `rules.auto_run_on` and `AUTO_RUN_OFF_WITHOUT_ROW` stay. A Gmail mailbox with no
    stored choice still makes no background write. That is the Google-review promise of this slice.
+   **Reversed by the owner on 2026-12-08 (task 5636, D-EM-75), behind `EMAIL_DEFAULT_RULES_ORGS`.**
+   See "The default rules run by default" below.
 
 `GET /email/assistant/settings` gives the new read-only field `auto_run_chosen`. The PUT ignores
 it. Task 2305 corrects its rule below. Fences: `tests/unit/test_email_auto_draft_defaults.py` and
 `autoRunNotice.test.ts`.
+
+**The default rules run by default (owner 2026-12-08, task 5636, D-EM-75).** The owner said: "The
+default rule should be run. Have the default rules run by default." Dark behind
+`EMAIL_DEFAULT_RULES_ORGS` (empty, reloadable). With the flag off, nothing below changes. For a
+listed org, six points bind.
+
+1. **The seed at connect.** The rule hook of a sync cycle (`scheduler_hooks.auto_run_rules_for_account`)
+   calls `rules.seed_default_rules_once` first. It acts when the first sync is done
+   (`initial_sync_done`) and the mailbox has no seed mark. A quiet mailbox seeds at its next new mail.
+2. **Once.** `rules.seed_presets_once` is the one writer of `email_accounts.preset_rules_seeded_at`
+   (migration 656). It claims the row with `UPDATE ... WHERE preset_rules_seeded_at IS NULL
+   RETURNING`, so the loop, the webhook and a manual sync seed one set. A mailbox with any rule gets
+   the mark only. A mailbox with no rule and a rule run in `email_executed_rules` also gets the mark
+   only, because its member emptied it before the mark existed. A removal of old mail at the storage
+   limit deletes the log rows of that mail, so such a mailbox can lose this signal. A member who
+   deletes the rules after the mark never gets them again.
+3. **One seeder.** The seed is `_seed_preset_rules(skip_existing=True)`, the seeder of "Add defaults".
+   D-EM-6 holds: the Needs Reply preset gets DRAFT_EMAIL only when the member turned on reply drafts.
+   Each insert uses `ON CONFLICT (account_id, name) DO NOTHING`. So the seed and "Add defaults" can
+   run at the same time, and neither fails.
+4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a missing settings row as ON for
+   Gmail too. A stored row gives its stored value, with or without a stamp. So a member's OFF stays
+   OFF, also an OFF from before migration 390. The notice of point 2 above hides when the GET
+   answers `auto_run: true`.
+   **The one-way edge (review round 2).** Each client spreads the GET body into the PUT. So a save
+   while the flag is on stores what the read gives, ON, as main does for Outlook. The PUT answer,
+   the stored row and the GET then agree. An empty flag stops new seeds, but that stored ON stays.
+   **Before the flip**, the operator keeps the ids of the Gmail rows that already hold an ON with
+   no stamp. A member chose that ON before migration 390, or before the stamp of task 2305:
+   `SELECT s.account_id FROM email_assistant_settings s JOIN email_accounts a ON a.id =
+   s.account_id WHERE a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL`.
+   To undo the edge, the operator clears the rows that a save wrote after the flip with no stamp,
+   and leaves out the kept ids. A background job (`drafting._maybe_refresh_learned_style`) also
+   moves `updated_at`, so the date alone does not find a member's choice:
+   `UPDATE email_assistant_settings s SET auto_run = false FROM email_accounts a WHERE
+   a.id = s.account_id AND a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL
+   AND s.updated_at >= '<flip time>' AND s.account_id <> ALL('<kept ids>'::uuid[])`.
+5. **New mail only.** The automatic rule run acts on mail received after the first enabled rule, and
+   never on history (`runner._NEW_MAIL_ONLY`, D-EM-74). So the seeded rules do not touch the
+   imported mail. ⚠️ The cleanup sweep of each sync cycle (`cleanup.sweep_uncategorized`,
+   `obey_auto_run=True`) has no new-mail floor. It skips history, and it labels up to 100 messages
+   of the imported window in each cycle by sender evidence. The Reply Zero backfill also writes
+   status labels on the imported window, and it skips history. With Auto-run ON for Gmail, a Gmail
+   mailbox of a listed org gets both, as Outlook and IMAP already do.
+6. **The backfill.** `scripts/seed_default_email_rules.py` seeds each mailbox with zero rules and no
+   mark, through `seed_presets_once`. It is a dry run by default, and `--apply` writes. It skips an
+   org that the flag does not list, and it has no option to seed one. It runs no rule and never starts
+   "Process past emails". It prints the mailbox id, the org, the provider, the rule count and the
+   Auto-run read, and no address.
+
+The flip of `EMAIL_DEFAULT_RULES_ORGS` is OWNER-GATE (`enforcement-flip`): it starts automatic
+writes in members' mailboxes. An empty flag stops each new seed, and a Gmail mailbox with no row
+reads OFF again. The rules that a seed made stay, as rules from "Add defaults" do. A stored ON
+from a save under the flag stays too (point 4). Fences: `tests/unit/test_email_default_rules.py` and
+`tests/unit/test_email_default_rules_r8.py` (R8).
 
 **Only the member's own act records a choice (task 2305, 2026-11-09).** Each client spreads the GET
 body into the PUT. So a save of the signature, or of any switch, on a Gmail mailbox with no row
@@ -18951,6 +19010,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-60** | **A second mailbox goes through the same flow, plus one choice.** The member copies the rules of a mailbox that they pick, or sets up new rules. The copy keeps each folder and label name. The answer names each name that the new mailbox does not hold, and the provider makes it on first use. (Owner, 2026-10-07. The rule for a missing name is an agent decision.) |
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
 | **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
+| **D-EM-75** | **The default rules run by default.** A mailbox gets the preset rules once, after its first sync, with no member act. Auto-run reads ON for a mailbox with no settings row for every provider, Gmail too. A stored choice still wins, so a member's OFF stays OFF. A member who deletes the rules never gets them again. The seeded rules act only on mail that arrives after the seed, and never on history (D-EM-74). Reply drafting stays OFF until the member turns it on (D-EM-6). This reverses point 3 of the decision of 2026-11-08 (task 2267) and amends D-EM-15. (Owner, 2026-12-08, task 5636. The one-time mark and the flag are agent decisions.) §12.3.13.7 holds the design. |
 
 ### 14.4 The design
 
@@ -19342,8 +19402,8 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | Slice | Task | Tier | Builds without | Acceptance |
 |---|---|---|---|---|
 | **HIST-2** | 5263 · ✅ MERGED 2026-12-06, `9862e4d1c9` | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
-| **HIST-2b** | 5363 · 🔨 BUILT 2026-12-06, branch `hist2b`, not merged | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
-| **HIST-2c** | 5400 · 🔨 BUILT 2026-12-08, branch `hist2c-5400`, not merged | STANDARD, R8, no migration, under the same flag | HIST-3 | The follow-up scan skips a thread whose latest message is history. A second extend after a Stop with no point reached keeps the first mark. See "HIST-2c as built" |
+| **HIST-2b** | 5363 · ✅ MERGED as `834da0bb04` (#3919) | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
+| **HIST-2c** | 5400 · ✅ MERGED 2026-12-08, `b3ea6e6a62` (#4073) | STANDARD, R8, no migration, under the same flag | HIST-3 | The follow-up scan skips a thread whose latest message is history. A second extend after a Stop with no point reached keeps the first mark. See "HIST-2c as built" |
 | **HIST-3** | 5264 · ✅ MERGED 2026-12-06, `91820e42fc`. Chat tools: 5383 (HIST-3b) 🔨 BUILT, branch `hist3b`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |

@@ -131,6 +131,7 @@ paused_at
 pinned_at
 planned_end
 pr_updated_at
+preset_rules_seeded_at
 provider_updated
 published_at
 pushed_at
