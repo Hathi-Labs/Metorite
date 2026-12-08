@@ -173,12 +173,15 @@ def test_the_status_file_may_carry_the_kind_and_no_more(tmp_path):
     assert not path.exists()  # deleted at the stop, as before
 
 
-@pytest.mark.parametrize(("kind", "words"), [
-    ("tally", "TallyPrime is closed"),
-    (None, "TallyPrime is closed"),
-    ("no-such-kind", "TallyPrime is closed"),
-    ("", "No connector kind is chosen"),  # UNSET: not chosen yet
-])
+@pytest.mark.parametrize(
+    ("kind", "words"),
+    [
+        ("tally", "TallyPrime is closed"),
+        (None, "TallyPrime is closed"),
+        ("no-such-kind", "TallyPrime is closed"),
+        ("", "No connector kind is chosen"),  # UNSET: not chosen yet
+    ],
+)
 def test_the_closed_title_follows_the_plugin(tmp_path, kind, words):
     path = tmp_path / st.STATUS_FILE
     tray = tray_app.Tray(path, lambda: None, now=lambda: NOW)

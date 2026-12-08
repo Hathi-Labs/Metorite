@@ -241,15 +241,31 @@ def _is_text(node: ast.AST) -> bool:
     return False
 
 
+def _is_kind_read(node: ast.AST) -> bool:
+    """``kind``, ``<x>.kind`` or ``getattr(<x>, "kind")``."""
+    if _is_kind(node):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == "kind"
+    )
+
+
 def _kind_compares(path: Path) -> list[int]:
-    """The lines where a Compare has ``kind`` or ``<x>.kind`` on one side and
-    a text value on another."""
+    """The lines where a Compare has a read of the kind on one side and a text
+    value on another, and each ``match`` on a read of the kind."""
     hits = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
-            if any(_is_kind(s) for s in sides) and any(_is_text(s) for s in sides):
+            if any(_is_kind_read(s) for s in sides) and any(_is_text(s) for s in sides):
                 hits.append(node.lineno)
+        elif isinstance(node, ast.Match) and _is_kind_read(node.subject):
+            hits.append(node.lineno)
     return hits
 
 
@@ -323,5 +339,28 @@ def test_only_the_entry_point_imports_the_factories():
         for f in _py_files(PKG)
         if f.name != "__main__.py" and f.parent != PKG / "plugins"
         and any(m.startswith("tally_bridge.plugins.factories") for m in _full_imports(f))
+    }
+    assert not bad, bad
+
+
+def test_the_factories_import_no_reader_tools_or_bc_at_the_top_level():
+    """CONN-D2: each factory imports its reader and its tools inside its body,
+    so an import of ``factories`` loads none of them."""
+    tree = ast.parse((PKG / "plugins" / "factories.py").read_text(encoding="utf-8"))
+    top: set[str] = set()
+    todo: list[ast.AST] = list(tree.body)
+    while todo:  # each statement that runs at import: not a function body
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        todo.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Import):
+            top |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = ("." * node.level) + (node.module or "")
+            top |= {base, *(f"{base}.{a.name}" for a in node.names)}
+    bad = {
+        m for m in top
+        if m.startswith(("tally_bridge.reader", "tally_bridge.tools", "tally_bridge.bc", "."))
     }
     assert not bad, bad
