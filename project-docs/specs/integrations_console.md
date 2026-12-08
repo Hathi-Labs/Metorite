@@ -1810,7 +1810,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 - The pairing start still accepts the kind for every caller. The start comes before the tenant is known, and its record holds no tenant data (rule h). The org gate acts at the approve.
 - The program gate is a guard against a wrong click, not a security gate. The Metorite gate is the security gate.
-- **OWNER-GATE.** A flip of `BC_CONNECTOR_ORGS` or `LINK_CONNECTOR_ORGS` on production is an `enforcement-flip` (D218, D243.4). A merge does not flip it.
+- **The flip.** A flip of `BC_CONNECTOR_ORGS` or `LINK_CONNECTOR_ORGS` on production is an `enforcement-flip`. A merge does not flip it. The flags stay off until the Bjain test passes (task 5603). Then the flip follows CLAUDE.md §3a and D243.6, with the flag, the box and the evidence on the task.
 
 ##### 3.8.15.8 The test plan
 
@@ -1820,7 +1820,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **CI.**
 
-- A fake BC server on `127.0.0.1` in the tests (BC-OP-5). It serves the API v2.0 and OData V4 paths and `@odata.nextLink` paging. It answers 401 for a wrong key, 405 with the API off, and 429 with `Retry-After`. It also runs an NTLM handshake. The NTLM acceptor of `pyspnego` on Linux is to confirm (BC-Q10). If it cannot accept, the fake replays a recorded handshake.
+- A fake BC server on `127.0.0.1` in the tests (BC-OP-2). It serves the API v2.0 and OData V4 paths and `@odata.nextLink` paging. It answers 401 for a wrong key, 405 with the API off, and 429 with `Retry-After`. It also runs an NTLM handshake. The NTLM acceptor of `pyspnego` on Linux is to confirm (BC-Q10). If it cannot accept, the fake replays a recorded handshake.
 - A replay mode serves the recorded fixtures.
 - A fixture that we wrote by hand has SYNTHETIC in its file name (`apps/connectors/AGENTS.md` rule 5). A SYNTHETIC match never counts as a pass of a recorded case.
 
@@ -1837,17 +1837,17 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 ##### 3.8.15.9 The slices
 
-Each slice is AGENT-SAFE to build. The flag flip is OWNER-GATE (§3.8.15.7). The order is BC-OP-5, then BC-OP-2, BC-OP-3 and BC-OP-4, because the reader tests need the fake server.
+Each slice is AGENT-SAFE to build. The flag flip waits for the Bjain test (§3.8.15.7). The order is BC-OP-2, BC-OP-3, BC-OP-4, then BC-OP-5 (Ishaan, 2026-12-08). BC-OP-2 brings the fake BC server and the SYNTHETIC fixtures, because the reader tests need them. BC-OP-5 adds the recorder, the replay and the recorded suite.
 
 | Slice | Task | Tier | Scope | Files | Done when | Fences | Flag |
 |---|---|---|---|---|---|---|---|
 | BC-OP-1 | 5604 | LOW | This section | `integrations_console.md`, `INDEX.md` | The spec audit passes the seven points of `work_plan.md` §1 | `ste-lint.mjs` | None |
-| BC-OP-5 | 5608 | STANDARD | The fake BC server, the recorder and its replay, and the SYNTHETIC fixtures | `tests/unit/bc_fake_server.py`, `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/` | The fake answers each case of §3.8.15.8. The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file | `test_bc_fake_server.py`, `test_bc_fixtures.py` | None |
-| BC-OP-2 | 5605 | HIGH | The reader: URLs, paging, timeouts, retries, errors, the mode detect, the sign-in modes, TLS and the credential store | `tally_bridge/bc/reader/`, `tally_bridge/bc/credentials.py`, the BC-OP-2 rows of the shared files | Each rule of §3.8.15.2 to §3.8.15.4 has a passing case against the fake. A pin that does not match sends no `Authorization` header. No log line, body or file outside `bc.bin` holds the key | `test_bc_reader.py`, `test_bc_reader_auth.py`, `test_bc_credentials.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
-| BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake and against each recorded fixture. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less. Each Tally tool test still passes | `test_bc_tools.py`, `test_bc_recorded.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
+| BC-OP-2 | 5605 | HIGH | The reader: URLs, paging, timeouts, retries, errors, the mode detect, the sign-in modes, TLS and the credential store. The fake BC server and the SYNTHETIC fixtures | `tally_bridge/bc/reader/`, `tally_bridge/bc/credentials.py`, `tests/unit/bc_fake_server.py`, `apps/connectors/tally_bridge/fixtures/bc/`, the BC-OP-2 rows of the shared files | Each rule of §3.8.15.2 to §3.8.15.4 has a passing case against the fake. A pin that does not match sends no `Authorization` header. No log line, body or file outside `bc.bin` holds the key | `test_bc_fake_server.py`, `test_bc_reader.py`, `test_bc_reader_auth.py`, `test_bc_credentials.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
+| BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less. Each Tally tool test still passes | `test_bc_tools.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-4 | 5607 | HIGH | The kind on both sides, the setup steps, the console words, the flag and the migration | The BC-OP-4 rows of the shared files, `tally_bridge/setup/bc_routes.py` | A program with `kind = business-central` pairs against the fake link and sends that kind. The approve refuses it off `BC_CONNECTOR_ORGS` and writes it on the flag. The console shows "Business Central (on-premises)". The R8 suite proves the widened CHECK. Captures in light and dark mode | `test_bc_setup.py`, `test_tally_bridge_link.py`, `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_list.py`, the three vitest files | `BC_CONNECTOR_ORGS`, `bc_enabled` |
+| BC-OP-5 | 5608 | STANDARD | The recorder, its scrub and its replay, and the recorded suite | `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/recorded/` | The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file through the fake. Each BC tool answers its shape against each recorded fixture, and the suite skips with a reason while none exists | `test_bc_fixtures.py`, `test_bc_recorded.py` | None |
 
-**The ladder (D211).** Rung BC-1: at Bjain, a member asks the chat for the balance of a customer, and the answer equals the customer card in BC. It needs BC-OP-2 to BC-OP-5, a recorded fixture, and the owner's flip of both org flags. Its demo task is to open.
+**The ladder (D211).** Rung BC-1: at Bjain, a member asks the chat for the balance of a customer, and the answer equals the customer card in BC. It needs BC-OP-2 to BC-OP-5, a recorded fixture, and the flip of both org flags for Bjain's org. Its demo task is to open.
 
 ##### 3.8.15.10 Rules that bind BC too
 
@@ -2887,7 +2887,7 @@ Ishaan asks BC-Q1 to BC-Q7 of Bjain through Sahil. The build does not wait. Each
 | **BC-Q7** | Is there a BC test server, or a copy, where a person can run the recorder of BC-OP-5? | The SYNTHETIC fixtures and the fake server. A recorded case stays open until the person runs it |
 | **BC-Q8** | Does the program also offer the sign-in as the service's own Windows account, with no stored password? | No. The service runs as LocalSystem, and a BC user list rarely holds a computer account |
 | **BC-Q9** | Does one install serve both Tally and BC? | No. One install serves one kind (BC-D4, BC-D5) |
-| **BC-Q10** | Can `pyspnego` accept an NTLM handshake on Linux for the fake server? | BC-OP-5 checks it. If it cannot, the fake replays a recorded handshake |
+| **BC-Q10** | Can `pyspnego` accept an NTLM handshake on Linux for the fake server? | BC-OP-2 checks it. If it cannot, the fake replays a recorded handshake |
 
 ### Access rule questions (§3.9, task 3985)
 
