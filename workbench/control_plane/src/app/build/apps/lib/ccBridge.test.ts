@@ -261,7 +261,8 @@ describe("the screen SDK (L1a D4, D5)", () => {
   it("has door only, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc)).toEqual(["door"]);
+    // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
+    expect(Object.keys(cc)).toEqual(["door", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
