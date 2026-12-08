@@ -14,6 +14,8 @@ import stat
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "apps" / "connectors" / "tally_bridge"))
 
@@ -195,3 +197,16 @@ def test_unlink_keeps_bc_bin(tmp_path, monkeypatch):
     assert linkcli.do_unlink(Settings(), link, api=_Api()) == 0
     assert link.load() is None
     assert linkcli.bc_store(args).load() == CRED
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real DPAPI exists on Windows only")
+def test_real_dpapi_round_trip_of_bc_bin(tmp_path):
+    """On Windows, bc.bin is a real DPAPI blob at machine scope, and the
+    file on disk does not hold the key."""
+    path = tmp_path / stores.BC_FILE
+    store = BlobBcStore(stores.DpapiBlobFile(path, dpapi.DpapiProtector()))
+    store.save(CRED)
+    assert KEY.encode() not in path.read_bytes()
+    assert store.load() == CRED
+    store.delete()
+    assert not path.exists()
