@@ -31,6 +31,7 @@
  */
 
 import { ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
+import { cardActText, pressedText, type CardActResult, type MailAct } from "@/lib/cardSend";
 import { archiveUndoText, type ArchiveUndo, type ArchiveUndoState } from "@/lib/archiveUndo";
 import { CARD_OUTCOME_MEMBER_LINES } from "@/lib/cardOutcomes";
 import { unfenced } from "@/lib/fencedText";
@@ -476,6 +477,12 @@ export interface ConfirmationReceipt {
   /** SBX-3b: the result of each row of a held sandbox card. Only the server's
    *  `confirmation_row_results` sets it. */
   rowResults?: readonly RowResult[];
+  /** Task 5642: the member pressed Send or Save draft on an email card. The
+   *  line then never reads "Approved" before the send is known. */
+  mail?: MailAct;
+  /** Task 5642: what the gateway did with a Send on a parked email card
+   *  (`lib/cardSend.ts`). The line reads "Sent 14:05" from it. */
+  card?: CardActResult;
 }
 
 export interface ConfirmationQueueState {
@@ -560,6 +567,13 @@ function receiptHead(r: ConfirmationReceipt): string {
   // WT-6a: an archive line says what its Undo did.
   const undone = r.archive ? archiveUndoText(r.archive.state, r.label) : null;
   if (undone) return undone;
+  // Task 5642: an email card says what became of the Send, never "Approved".
+  if (r.card) return cardActText(r.card, r.label);
+  if (r.mail && r.intent === "approved") {
+    if (r.kind === "applying") return `${r.mail === "send" ? "Sending…" : "Saving…"} ${r.label}`;
+    if (r.kind === "approved") return pressedText(r.mail, r.label);
+    if (r.kind === "refused") return `Not sent · ${r.label}${r.reason ? `. ${r.reason}` : ""}`;
+  }
   switch (r.kind) {
     case "applying":
       // A held Reject already reads as done, and offers Undo (#916).
@@ -576,6 +590,30 @@ function receiptHead(r: ConfirmationReceipt): string {
     case "notDone":
       // Task 3827: the card was approved, and the tool refused the write.
       return `Not done · ${r.label}. ${CARD_OUTCOME_MEMBER_LINES["changed since"]}`;
+  }
+}
+
+/** Task 5642: the look of the line of a card act. A mail that went keeps the
+ *  check, a refusal is an alert, and a send that the mail server did not
+ *  confirm is a warning. Another press that sends now takes the neutral look
+ *  with no spinner (review P2-b): this tab gets no end of that send. */
+function cardActKind(card: CardActResult): ConfirmationReceipt["kind"] {
+  switch (card.outcome) {
+    case "sent":
+    case "saved":
+    case "already_sent":
+    case "already_saved":
+      return "approved";
+    case "sending":
+      return "closed";
+    case "unknown":
+      return "notDone";
+    case "newer_sent":
+    case "newer_answered":
+    case "not_sent":
+    case "expired":
+    case "answered":
+      return "refused";
   }
 }
 
@@ -638,7 +676,12 @@ export type ConfirmationAction =
       answeredAt?: number;
       /** A Reject held for Undo (`lib/rejectHold.ts`). */
       undo?: boolean;
+      /** Task 5642: Send or Save draft on an email card form. */
+      mail?: MailAct;
     }
+  /** Task 5642: the gateway acted on a parked email card, or refused this
+   *  press. The card is spent either way, so a replay cannot reopen it. */
+  | { type: "cardActed"; key: string; card: CardActResult }
   /** The hold ended and the REJECT POST goes: the line stops offering Undo. */
   | { type: "released"; key: string }
   /** WT-6a: the server's `confirmation_undo` for an approved archive card. */
@@ -847,7 +890,10 @@ export function confirmationReducer(
       // RESUME-3a: another tab or device approved a parked card that shows
       // here, and this tab did not answer it. The card leaves with the same
       // line as an Approve of this tab (§4.12.4 item 5).
-      const approvedElsewhere = !!shown && action.elsewhere === true && isApproveAnswer(action.answer) &&
+      // Task 5642: an email card form never reads "Approved" here. Its own
+      // tab says what became of the send.
+      const approvedElsewhere = !!shown && !shown.reply && action.elsewhere === true &&
+        isApproveAnswer(action.answer) &&
         !state.answering.has(key) && !state.receipts.some((r) => r.key === key);
       return {
         ...state,
@@ -883,6 +929,7 @@ export function confirmationReducer(
             afterId: action.afterId ?? null,
             ...placeOf(action),
             ...(action.undo ? { undo: true } : {}),
+            ...(action.mail ? { mail: action.mail } : {}),
           }
         : null;
       return {
@@ -928,6 +975,16 @@ export function confirmationReducer(
         receipts: settleReceipt(state.receipts, action.key, (r) =>
           (r.kind === "notDone" ? r : { ...r, kind: r.intent, undo: undefined })),
         // The member answered it, so a `reopened` ask never shows it again.
+        ...(state.reopenable?.has(action.key) ? { reopenable: withRemoved(state.reopenable, action.key) } : {}),
+      };
+    case "cardActed":
+      return {
+        ...state,
+        resolved: withAdded(state.resolved, action.key),
+        answering: withRemoved(state.answering, action.key),
+        errors: withoutError(state.errors, action.key),
+        receipts: settleReceipt(state.receipts, action.key, (r) =>
+          ({ ...r, kind: cardActKind(action.card), card: action.card, undo: undefined })),
         ...(state.reopenable?.has(action.key) ? { reopenable: withRemoved(state.reopenable, action.key) } : {}),
       };
     case "notDone":
@@ -997,13 +1054,16 @@ export function confirmationReducer(
 
 /** The action for a card once its POST settled (`lib/respondInput.ts`).
  *  `answered` (HRD-16): someone answered the card first. The card leaves,
- *  and its line says so. Nothing sends again. */
+ *  and its line says so. Nothing sends again. Task 5642: `acted` is what the
+ *  gateway did with a Send on a parked email card, on `ok` or `answered`. */
 export function settleAnswer(
   card: PendingConfirmation,
   outcome: "ok" | "drop" | "retry" | "answered",
   reason?: string,
+  acted?: CardActResult,
 ): ConfirmationAction {
   if (outcome === "retry") return { type: "restore", card, ...(reason ? { reason } : {}) };
+  if (acted && (outcome === "ok" || outcome === "answered")) return { type: "cardActed", key: card.key, card: acted };
   if (outcome === "answered") return { type: "dropped", key: card.key, reason: reason || ANSWERED_ONCE_TEXT };
   if (outcome === "drop") return { type: "dropped", key: card.key, ...(reason ? { reason } : {}) };
   return { type: "answered", key: card.key };

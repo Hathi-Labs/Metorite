@@ -600,13 +600,16 @@ def test_history_predicate_has_one_owner() -> None:
 
 
 #: Each consumer of the history predicate, and the alias that it passes
-#: (§14.4.5b). HIST-2 wired the first two, and HIST-2b the rest.
+#: (§14.4.5b). HIST-2 wired the first two, HIST-2b the next three, and
+#: HIST-2c the follow-up scan.
 _HISTORY_CONSUMERS = (
     ("apps/services/gateway/gateway/routes/email/automation/runner.py", "em"),
     ("apps/services/gateway/gateway/routes/email/automation/replyzero.py", "l"),
     ("apps/services/gateway/gateway/routes/email/automation/cleanup.py", "em"),
     ("apps/services/gateway/gateway/routes/email/automation/senders.py", "em"),
     ("apps/services/gateway/gateway/routes/crm/auto_lead.py", "email_messages"),
+    # HIST-2c (task 5400): the follow-up scan reads the latest message.
+    ("apps/services/gateway/gateway/routes/email/automation/followups.py", "em"),
 )
 
 
