@@ -9,6 +9,11 @@
  * Small software, built by the team, for the team (docs/app-workshop §5).
  * A describe-to-create bar seeds the Workshop builder chat; app cards open
  * the published app full-page, drafts (and editors) jump into the Workshop.
+ *
+ * STORE-2 (task 5573): the bar has the one "Build an app" button beside it
+ * (`BuildAppButton`, dark behind `NEXT_PUBLIC_STUDIO_STORE`). Its path
+ * "Describe it to Mira" opens `/studio?build=<n>`, and the bar takes the
+ * focus. The bar keeps its one flow (`startApp`).
  */
 
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
@@ -18,7 +23,7 @@ import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import FilterPills from "@/components/FilterPills";
 import type { AppMeta } from "@/app/build/apps/lib/types";
@@ -31,6 +36,8 @@ import {
 } from "@/lib/studio/packageLibrary";
 import { canDeleteWorkshopApp, workshopDeleteCopy, workshopDeleteUrl } from "@/lib/studio/libraryDelete";
 import { buildHref } from "@/lib/studio/packageDraft";
+import BuildAppButton from "@/lib/studio/BuildAppButton";
+import { BUILD_BAR_PARAM } from "@/lib/studio/buildAppEntry";
 import { STUDIO_OFF, type OrgPackage, type PackageSummary, listOrgPackages, listPackages } from "@/lib/studio/realDoor";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -352,6 +359,17 @@ export default function AppsGallery({ wrapNames = false }: { wrapNames?: boolean
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Filter>("all");
   const [describe, setDescribe] = useState("");
+  // STORE-2 path a: `?build=<n>` asks the bar for the focus. The wait lets a closing dialog give its focus back first.
+  const barRef = useRef<HTMLInputElement | null>(null);
+  const askBar = useSearchParams().get(BUILD_BAR_PARAM);
+  useEffect(() => {
+    if (!askBar) return;
+    const t = window.setTimeout(() => {
+      barRef.current?.scrollIntoView({ block: "center" });
+      barRef.current?.focus();
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [askBar]);
   const [packages, setPackages] = useState<PackageSummary[]>([]);
   const [packagesError, setPackagesError] = useState(false);
   // The admin view (J4). The gateway says `admin: true` only to a holder of the admin right.
@@ -629,6 +647,8 @@ export default function AppsGallery({ wrapNames = false }: { wrapNames?: boolean
             >
               <Icon name="Sparkles" className="w-4 h-4 text-accent shrink-0" />
               <input
+                ref={barRef}
+                aria-label="Describe the tool you need"
                 value={describe}
                 onChange={(e) => setDescribe(e.target.value)}
                 placeholder="Describe the tool you need… e.g. “A board that shows every printer's service history and next due date”"
@@ -649,6 +669,9 @@ export default function AppsGallery({ wrapNames = false }: { wrapNames?: boolean
                   {h}
                 </button>
               ))}
+              <span className="ml-auto">
+                <BuildAppButton variant="secondary" />
+              </span>
             </div>
             {packagesError && (
               <div role="alert" className="flex items-center gap-1.5 text-xs text-destructive">

@@ -30,6 +30,10 @@
  * and the same order. Each one is a card with its publisher. The other
  * sections (`AppStoreSections.tsx`) load only while the store is open. With
  * the flag off, the dialog draws what it drew before.
+ *
+ * STORE-2: the head row of the store ends with the one "Build an app" button
+ * (`lib/studio/BuildAppButton.tsx`). A path that goes to another page closes
+ * the store too.
  */
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -42,6 +46,8 @@ import type { NavPane, NavSection } from "@/lib/nav";
 import { STORE_WORDS, installedPublisher } from "@/lib/shell/appStore";
 import { appStoreOn } from "@/lib/shell/appStoreFlag";
 import { StoreCardBody, StoreCardFoot, storeCardFrame } from "@/lib/shell/AppStoreCard";
+import BuildAppButton from "@/lib/studio/BuildAppButton";
+import { buildPaths } from "@/lib/studio/buildAppEntry";
 import { EMPTY_SHELL, canStar, isStarred, starBase, toggleStar } from "@/lib/shell/presets";
 import { installNavPanes, mergeInstallNav, usePackageManifest } from "@/lib/shell/packageManifest";
 import { isActive, launcherGroups } from "@/lib/shell/shellNav";
@@ -77,6 +83,8 @@ export default function AppLauncher({
   const groups = launcherGroups(sections);
   // STORE-1: read once, so a render never flips between the list and the store.
   const [store] = useState(() => appStoreOn());
+  // STORE-2: the "Build an app" entry, for a member whose paths would not answer 403.
+  const canBuild = buildPaths(store, access.features).show;
   const builtIn = new Set(held.flatMap((s) => s.items.map((p) => p.href)));
   // ⚠️ Focus the app the member is in, else the first app. Without this the
   // dialog focuses its first tabbable, the header's Close button, and Enter
@@ -208,13 +216,18 @@ export default function AppLauncher({
         placement="top"
       >
         <div className="flex max-h-[75vh] flex-col gap-6 overflow-y-auto p-4" data-testid="app-launcher" data-app-store="">
-          {/* The head row. STORE-2 puts the one "Build an app" button at its end. */}
-          {(hint || starError) && (
+          {/* The head row. The one "Build an app" button sits at its end (STORE-2). */}
+          {(hint || starError || canBuild) && (
             <div className="flex flex-wrap items-start justify-between gap-3" data-store-head="">
               <div className="flex min-w-0 flex-col gap-1">
                 {hint && hintLine}
                 {starAlert}
               </div>
+              {canBuild && (
+                <div className="ml-auto shrink-0">
+                  <BuildAppButton onLeave={onClose} />
+                </div>
+              )}
             </div>
           )}
           <section aria-labelledby="store-installed" data-store-section="installed">
