@@ -15,6 +15,8 @@ on the to-date, and the opening of the range is the closing less the movement.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import Decimal
@@ -25,7 +27,14 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge.localcopy.store import CopyStore
-from tally_bridge.reader import TallyDown, TallyReader, envelope, records
+from tally_bridge.reader import (
+    TallyAnswerError,
+    TallyDown,
+    TallyReader,
+    TallyTimeout,
+    envelope,
+    records,
+)
 from tally_bridge.reader.heavy import heavy_post
 from tally_bridge.settings import Settings
 from tally_bridge.tools.books import Books, Window
@@ -54,6 +63,7 @@ Day = Annotated[str, Field(description="YYYY-MM-DD.")]
 
 
 # The one sign rule lives in tools/common.py, for the local copy too (TLY-4b).
+log = logging.getLogger("tally_bridge.tools")
 _signed = signed
 _from_signed = from_signed
 
@@ -366,6 +376,16 @@ def _vouchers(
             name = pick_company(settings, company)
             w, down = await _window_or_down(books, name, first, last)
             first, last = w.first, w.last
+            # CONN-7e: the small type list first, with its own short limit, so
+            # it never costs the rows of the heavy read below.
+            kinds, type_note, lost = await _kinds(reader, voucher_type, name, live=not down)
+            # A type read that found Tally closed or stuck means the heavy read
+            # would wait again and pass the call deadline before the local
+            # copy answers (books.py, TLR-7). So the copy answers at once. With
+            # no copy, a stuck or busy Tally is a timeout, never "not running".
+            if lost == "timeout" and not _usable_copy(copy, name, settings.copy_max_age_days):
+                raise TallyTimeout
+            down = down or bool(lost)
             root, snap = await tally_or_copy(
                 _read_unless_down(
                     down,
@@ -383,7 +403,7 @@ def _vouchers(
             found = [
                 v
                 for v in listed
-                if (voucher_type is None or v.voucher_type.casefold() == voucher_type.casefold())
+                if (kinds is None or v.voucher_type.casefold() in kinds)
                 and (party is None or v.party.casefold() == party.casefold())
             ]
             page = found[start : start + PAGE]
@@ -406,6 +426,7 @@ def _vouchers(
                     for v in page
                 ],
             }
+            _type_fields(body, kinds, found, type_note, from_copy=root is None)
             if more:
                 body["next_cursor"] = str(start + PAGE)
             if snap is not None:
@@ -520,6 +541,75 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) 
             }
 
         return await guarded(settings, "stock_summary", work, company=company)
+
+
+#: CONN-7e. The limit of the type list read, in seconds. The list is small.
+TYPES_TIMEOUT_S = 5.0
+TYPES_NOTE = (
+    "TallyPrime did not send its voucher types, so only the exact type name "
+    "matched. A child type, such as Sales GST under Sales, may be missing."
+)
+COPY_TYPES_NOTE = (
+    "This answer comes from the local copy, so only the exact type name matched. "
+    "A child type, such as Sales GST under Sales, may be missing."
+)
+
+
+def _usable_copy(copy: CopyStore | None, company: str, max_age_days: int) -> bool:
+    """CONN-7e. True when the local copy may answer. A copy that is too old
+    counts as none: its refusal says TallyPrime is not running, and after a
+    timeout Tally may run and only be busy."""
+    try:
+        return fresh_copy(copy, company, max_age_days) is not None
+    except Refusal:
+        return False
+
+
+def _type_fields(
+    body: dict[str, Any], kinds: set[str] | None, found: list[Any], note: str, from_copy: bool
+) -> None:
+    """CONN-7e. With a type: the matched types, and a note when only the
+    exact name could match (the type list failed, or the local copy)."""
+    if kinds is None:
+        return
+    body["types"] = sorted({v.voucher_type for v in found})
+    # The copy note only when the exact name alone matched: a type list that
+    # was read before Tally closed still covers the child types.
+    note = note or (COPY_TYPES_NOTE if from_copy and len(kinds) == 1 else "")
+    if note:
+        body["types_note"] = note
+
+
+async def _kinds(
+    reader: TallyReader, voucher_type: str | None, company: str, live: bool
+) -> tuple[set[str] | None, str, str]:
+    """CONN-7e. The casefolded voucher types that *voucher_type* covers: the
+    type and every child type, so "Sales" also finds "Sales GST". None with
+    no type. Returns (types, note, lost).
+
+    lost is "down" when Tally is closed, and "timeout" when it sent nothing
+    in TYPES_TIMEOUT_S (stuck, or busy with another call). Then the types are
+    the exact name, and the caller goes to the local copy at once. A refusal
+    or an unreadable list: the exact name, with a note, and Tally stays live
+    (lost is "")."""
+    if voucher_type is None:
+        return None, "", ""
+    exact = {voucher_type.casefold()}
+    if not live:
+        return exact, "", ""
+    request = envelope.collection("BridgeVoucherTypes", company=company)
+    try:
+        masters = await asyncio.wait_for(reader.post(request), TYPES_TIMEOUT_S)
+    except TallyDown:
+        log.warning("the voucher types did not read: TallyDown")
+        return exact, "", "down"
+    except (TimeoutError, TallyTimeout) as exc:
+        log.warning("the voucher types did not read: %s", type(exc).__name__)
+        return exact, "", "timeout"
+    except TallyAnswerError as exc:
+        log.warning("the voucher types did not read: %s", type(exc).__name__)
+        return exact, TYPES_NOTE, ""
+    return records.types_under(records.voucher_types(masters), voucher_type), "", ""
 
 
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
