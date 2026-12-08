@@ -60,7 +60,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 - **The work patterns:** `KanbanBoard`, `RecordPanel`, `ViewSwitcher`, `FilterBar`, `CalendarMonth`, `Timeline`, `Stepper`.
 - **The charts:** `BarChartCard`, `LineChartCard`, `AreaChartCard`, `DonutChartCard`, and `chartTheme` for a chart of your own.
 - **The controls:** `Button`, `Input`, `Textarea`, `Checkbox`, `Select`, `Switch`, `Label`, `Icon`, and the hook `useToast`.
-- **The parts:** `Card`, `Table`, `DataTable`, `Dialog`, `Sheet`, `Tabs`, `Badge`, `Separator`, `Alert`, `Progress`, `Skeleton`, `Avatar`, `DropdownMenu`, `Tooltip`.
+- **The parts:** `Card`, `Table`, `DataTable`, `Dialog`, `Sheet`, `Tabs`, `Badge`, `Separator`, `Alert`, `Progress`, `Skeleton`, `Avatar`, `DropdownMenu`, `Tooltip`, and `OverflowTip` for text that the page can cut.
 - **The quick data views:** `StudioTable`, `StudioBoard`, `StudioForm`, `StudioDetail`, `StudioStat`, and `StudioBlockState` for the loading, empty and error states of a block. In a screen, `StudioTable` and `StudioBoard` only show rows.
 
 `types/ui-kit.d.ts` holds the props of each part.
