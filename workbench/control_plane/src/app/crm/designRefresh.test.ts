@@ -14,6 +14,8 @@
  * 3. The rules spell no colour and set no accent token. They read the
  *    `--rf-*` palette and the accent only.
  * 4. No rule reaches a dialog or a settings part. Those keep their look.
+ * 5. The lane stats stay 12 px or more at compact density (0.92). The list
+ *    footer sets no size, because its `text-[10px]` takes the THEME-1f floor.
  *
  * Mutation: drop a `DESIGN_REFRESH ?` gate, or the page mark from a selector -> red.
  */
@@ -133,5 +135,15 @@ describe("the CRM page refresh (AROH-8 stage 8c)", () => {
     for (const s of selectors(crmBlock())) {
       expect(s, s).not.toMatch(/dialog|modal|popover|menu|settings|studio|question|field-?panel|\bform\b/i);
     }
+  });
+
+  it("keeps the lane stats at 12 px or more, and leaves the list footer to the floor", () => {
+    const bare = crmBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (sel: string) => {
+      for (const m of bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (m[1].includes(sel)) return m[2];
+      throw new Error(`no rule for ${sel}`);
+    };
+    expect(rule('[data-testid="lane-stat-block"]')).toContain("font-size: max(12px, 0.75rem)");
+    expect(rule("[data-rf-crm-list] > footer")).not.toMatch(/font-size/);
   });
 });

@@ -3497,7 +3497,7 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] > header > spa
   font-weight: 600;
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [data-testid="lane-stat-block"] {
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
 }
 
 /* The card: the warm card, a 1 px sage line, the 8b radius and shadow. The
@@ -3549,7 +3549,6 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead th {
 }
 html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] > footer {
   border-top-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
-  font-size: 0.75rem;
 }
 
 /* A row: the record name is 15 px bold ink. The values, the dates and the
