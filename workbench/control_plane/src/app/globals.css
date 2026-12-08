@@ -4145,9 +4145,11 @@ aside[data-design-refresh] nav a svg {
   height: 1.25rem;
 }
 /* The active row takes the accent, so a member's or an org's accent still
-   recolours it. Under Aroh the default accent is Evergreen. */
+   recolours it. Under Aroh the default accent is Evergreen. The surface is
+   `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
+   The raw tint gave 3.65 : 1 in dark glass with the default blue (task 5645). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {
-  background-color: var(--primary);
+  background-color: var(--primary-fill, var(--primary));
   color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
