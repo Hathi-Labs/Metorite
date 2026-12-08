@@ -132,33 +132,52 @@ class TestKeyFile:
         assert args == ["litellm", "--config", "model_router.yaml", "--host", "127.0.0.1",
                         "--port", "8450"]
 
-    def test_a_full_start_keeps_the_key_out_of_argv_and_out_of_the_log(self, tmp_path):
-        """The runner with a fake LiteLLM that prints its argv and the key (a
-        leaky log line). The key reaches LiteLLM's environment, and no output
-        shows it. Mutation: drop the Redacted wrap, or put the key on argv → red."""
+    def test_a_full_start_keeps_the_key_out_of_argv_env_and_log(self, tmp_path):
+        """The runner with a fake LiteLLM that prints its argv, whether the key
+        is in its environment, and the key (a leaky log line). The key reaches
+        LiteLLM only as the api_key of each model in a 0600 temp config, which
+        is gone after the run. Mutations: drop the Redacted wrap, put the key on
+        argv, or write it into os.environ (D58.2) → red."""
         fake = tmp_path / "fake"
         (fake / "litellm" / "proxy").mkdir(parents=True)
         (fake / "litellm" / "__init__.py").write_text("", encoding="utf-8")
         (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
         (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
-            "import os, sys\n"
+            "import os, stat, sys, yaml\n"
             "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
             "    print('ARGV', sys.argv)\n"
-            "    print('ENV-HAS-KEY', os.environ.get('GEMINI_API_KEY') is not None)\n"
-            "    print('leaky log line', os.environ.get('GEMINI_API_KEY'), file=sys.stderr)\n",
+            "    print('MODE', oct(stat.S_IMODE(os.stat(cfg).st_mode)))\n"
+            "    data = yaml.safe_load(open(cfg, encoding='utf-8'))\n"
+            "    keys = {m['litellm_params'].get('api_key') for m in data['model_list']}\n"
+            "    print('EACH-MODEL-HAS-KEY', len(keys) == 1 and None not in keys)\n"
+            "    print('ENV-HAS-KEY', any(v in keys for v in os.environ.values()))\n"
+            "    print('CONFIG', cfg)\n"
+            "    print('leaky log line', next(iter(keys)), file=sys.stderr)\n",
             encoding="utf-8")
         env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
                "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8471",
-               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1"}
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp_path.as_posix()}
         res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
                              encoding="utf-8", timeout=60, env=env)
         assert res.returncode == 0, res.stderr
-        assert "ENV-HAS-KEY True" in res.stdout
+        assert "EACH-MODEL-HAS-KEY True" in res.stdout
+        assert "ENV-HAS-KEY False" in res.stdout
+        if os.name != "nt":
+            assert "MODE 0o600" in res.stdout
         assert "'--port', '8471'" in res.stdout
         assert "leaky log line ***" in res.stderr
         assert KEY not in res.stdout + res.stderr
+        config = re.search(r"^CONFIG (.+)$", res.stdout, re.MULTILINE).group(1).strip()
+        assert not Path(config).exists(), "the keyed config stays on disk"
         # The patch of task 5552 fails open when LiteLLM has no Gemini class.
         assert "the Gemini 4 patch: unavailable" in res.stdout
+
+    def test_the_runner_writes_no_key_into_its_environment(self):
+        """D58.2 (test_llm_call_credentials): a provider key never goes into
+        os.environ, also in this dev-only process."""
+        text = RUNNER.read_text(encoding="utf-8")
+        assert "os.environ.update" not in text and "os.environ[" not in text
 
     def test_no_key_file_is_a_clear_refusal(self, tmp_path):
         env = {"PATH": os.environ.get("PATH", ""), "HOME": tmp_path.as_posix(),

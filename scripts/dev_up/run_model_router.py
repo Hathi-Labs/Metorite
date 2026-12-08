@@ -8,8 +8,11 @@
 **The key.** The key never goes on argv and never goes into a log:
 
 * ``dev_up.sh`` passes the PATH of the key file (``DEV_MODEL_KEY_FILE``), never
-  the key. This file reads the key, and only the names in :data:`KEY_NAMES`,
-  into its own ``os.environ``. LiteLLM reads the key from there.
+  the key. This file reads the key, and only the names in :data:`KEY_NAMES`.
+* The key never goes into ``os.environ`` (D58.2: a provider key travels per
+  call). :func:`keyed_config` puts it into each model of the tier map as its
+  ``api_key``, in a temp file that only this user can read (mode 0600).
+  The file is deleted when the router answers, and at exit.
 * The argv that this file gives LiteLLM holds the config, the host and the port.
 * :class:`Redacted` wraps stdout and stderr BEFORE LiteLLM loads. Each key value
   that reaches a log line prints as ``***``.
@@ -32,10 +35,15 @@ nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import os
 import stat
 import sys
+import tempfile
+import threading
+import time
+import urllib.request
 from pathlib import Path
 from typing import TextIO
 
@@ -113,6 +121,40 @@ def apply_gemini4_patch() -> str:
     return str(module.apply())
 
 
+def keyed_config(config: Path, key: str) -> Path:
+    """A copy of *config* with *key* as the ``api_key`` of each model, in a new
+    temp file of mode 0600. LiteLLM then sends the key per call, and the key is
+    in no environment. The caller deletes the file (:func:`delete_when_up`)."""
+    import yaml  # LiteLLM's environment has it. The dry run needs no yaml.
+
+    data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    for model in data.get("model_list") or []:
+        model.setdefault("litellm_params", {})["api_key"] = key
+    fd, name = tempfile.mkstemp(prefix="dev-model-", suffix=".yaml")  # mode 0600
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        yaml.safe_dump(data, out)
+    return Path(name)
+
+
+def delete_when_up(path: Path, port: str, limit: float = 600.0) -> None:
+    """Delete *path* when the router answers on *port*, or at exit. The router
+    reads its config once, at the start, so the key leaves the disk then."""
+    atexit.register(lambda: path.unlink(missing_ok=True))
+
+    def watch() -> None:
+        end = time.monotonic() + limit
+        url = f"http://127.0.0.1:{port}/health/liveliness"
+        while time.monotonic() < end and path.exists():
+            try:
+                with urllib.request.urlopen(url, timeout=2):  # the loopback port only
+                    path.unlink(missing_ok=True)
+                    return
+            except OSError:
+                time.sleep(1)
+
+    threading.Thread(target=watch, name="dev-model-config-cleanup", daemon=True).start()
+
+
 def router_argv(config: Path, port: str) -> list[str]:
     """The argv for LiteLLM. It holds no key, by construction."""
     return ["litellm", "--config", str(config), "--host", "127.0.0.1", "--port", port]
@@ -140,18 +182,19 @@ def main(argv: list[str]) -> int:
     secrets = [*keys.values(), os.environ.get("LITELLM_MASTER_KEY", "")]
     sys.stdout = Redacted(sys.stdout, secrets)  # type: ignore[assignment]
     sys.stderr = Redacted(sys.stderr, secrets)  # type: ignore[assignment]
-    args = router_argv(config, port)
     print(f"run_model_router: provider {provider}, config {config}, "
           f"key names {sorted(keys)}", flush=True)
     if dry:
-        print("run_model_router: argv " + " ".join(args), flush=True)
+        print("run_model_router: argv " + " ".join(router_argv(config, port)), flush=True)
         return 0
-    os.environ.update(keys)
+    key = keys["GEMINI_API_KEY" if provider == "gemini" else "ANTHROPIC_API_KEY"]
+    keyed = keyed_config(config, key)
+    delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
     # The import comes after the patch, so LiteLLM loads the widened check.
     from litellm.proxy.proxy_cli import run_server
 
-    sys.argv = args
+    sys.argv = router_argv(keyed, port)
     run_server()
     return 0
 

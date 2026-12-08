@@ -207,8 +207,11 @@ turns it off. `--stop` and `--down` stop it with the stack.
   Anthropic key. The image tiers need Gemini.
 - **The key.** `dev_up.sh` passes the path of your key file
   (`DEV_MODEL_KEY_FILE`), never the key. `scripts/dev_up/run_model_router.py`
-  reads the key into its own environment, and writes `***` in place of the key
-  in each log line. Another file: `DEV_MODEL_KEY_FILE=<path> bash scripts/dev_up.sh --model`.
+  reads the key and gives it to each model of the tier map, so LiteLLM sends
+  it with each call. The key goes into no environment (D58.2). It is in a temp
+  file that only you can read, and the runner deletes that file when the router
+  answers. Each log line shows `***` in place of the key.
+  Another file: `DEV_MODEL_KEY_FILE=<path> bash scripts/dev_up.sh --model`.
 - **The Gemini 4 patch.** LiteLLM 1.103.0 drops the thought signatures of
   `gemini-4-hydrogen`, and then the second tool round fails with HTTP 400. The
   runner applies the patch of task 5552
