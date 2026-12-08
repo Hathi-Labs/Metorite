@@ -11,12 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NO_ACCESS } from "@/lib/access";
 import { NAV_SECTIONS, visibleSections } from "@/lib/nav";
+import { parseManifest } from "./packageManifest";
 
 type Res = { data: unknown; loading: boolean; refreshing: boolean; error: string | null; refresh: () => void };
 
 const h = vi.hoisted(() => ({
   features: ["projects"] as string[],
   resources: {} as Record<string, Res>,
+  manifest: null as unknown,
 }));
 
 vi.mock("next/link", () => ({
@@ -45,7 +47,7 @@ vi.mock("@/lib/useCachedResource", () => ({
 }));
 vi.mock("./packageManifest", async (orig) => {
   const real = await orig<typeof import("./packageManifest")>();
-  return { ...real, usePackageManifest: () => real.EMPTY_MANIFEST };
+  return { ...real, usePackageManifest: () => (h.manifest ?? real.EMPTY_MANIFEST) as typeof real.EMPTY_MANIFEST };
 });
 
 import AppLauncher from "./AppLauncher";
@@ -72,6 +74,7 @@ const sections = () => renderToStaticMarkup(createElement(AppStoreSections, { on
 beforeEach(() => {
   h.features = ["projects"];
   h.resources = {};
+  h.manifest = null;
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -118,7 +121,8 @@ describe("the sections under Installed", () => {
     h.features = ["projects"];
     const html = sections();
     expect(html).toContain(STORE_WORDS.arohNoStudio);
-    expect(html).toContain(STORE_WORDS.teamNoRead);
+    // P1-4: with no install shared and no Workshop read, the empty words are true.
+    expect(html).toContain(STORE_WORDS.teamEmpty);
     expect(html).toContain(STORE_WORDS.youNoRead);
     expect(html).not.toContain("<button");
   });
@@ -173,11 +177,51 @@ describe("the sections under Installed", () => {
     expect(html).toContain(STORE_WORDS.youEmpty);
   });
 
-  it("say Studio is off when the template route answers 404", () => {
+  it("say Studio is off for the organization when the template route answers 404, and never ask a holder of Studio to ask for it (P2)", () => {
     h.features = ["studio"];
     h.resources = { [KEYS.templates]: ok(null), [KEYS.packages]: ok(null), [KEYS.org]: ok(null) };
     const html = sections();
-    expect(html).toContain(STORE_WORDS.arohNoStudio);
+    expect(html).toContain(STORE_WORDS.arohOff);
+    expect(html).not.toContain(STORE_WORDS.arohNoStudio);
+  });
+
+  it("list a team install of the claims under From your team with Open, for a member who also holds it under Installed (P1-2, P1-4)", () => {
+    h.features = ["studio", "build.apps"];
+    h.manifest = parseManifest({ version: "v", contributions: { nav: [
+      { key: "/apps/p-team", source: "org", install_id: "i1", href: "/apps/p-team", label: "Demo unit loans", feature: "studio" },
+    ] } });
+    h.resources = {
+      [KEYS.templates]: ok([]),
+      [KEYS.packages]: ok([]),
+      [KEYS.org]: ok({ admin: true, truncated: false, packages: [
+        { id: "p-team", name: "Demo unit loans", status: "live", live_version: 2, updated_at: null, description: "Lend a demo unit",
+          owner_email: "ravi@example.test", mine: false, action_calls: 0, action_calls_capped: false, last_error: null },
+        { id: "p-private", name: "Someone's private copy", status: "live", live_version: 1, updated_at: null, description: "",
+          owner_email: "ravi@example.test", mine: false, action_calls: 0, action_calls_capped: false, last_error: null },
+      ] }),
+      [KEYS.apps]: ok([]),
+    };
+    const html = sections();
+    const team = html.slice(html.indexOf('data-store-section="team"'), html.indexOf('data-store-section="you"'));
+    expect(team).toContain('data-store-card="install:/apps/p-team"');
+    expect(team).toContain("Lend a demo unit");
+    expect(team).toContain('href="/apps/p-team"');
+    expect(team).not.toContain("p-private");
+    expect(team).not.toContain(STORE_WORDS.teamEmpty);
+    expect(team).not.toMatch(/installs it for your team/);
+  });
+
+  it("show the purpose of a package of the member, and its state apart from it (P1-1)", () => {
+    h.features = ["studio"];
+    h.resources = {
+      [KEYS.templates]: ok([]),
+      [KEYS.packages]: ok([{ id: "p1", name: "Stock counts", status: "draft", live_version: null, updated_at: null, description: "Count the stock in each room" }]),
+      [KEYS.org]: ok({ admin: false, packages: [], truncated: false }),
+    };
+    const html = sections();
+    expect(html).toMatch(/data-store-purpose="[^"]*"[^>]*>Count the stock in each room</);
+    expect(html).toMatch(/data-store-state=""[^>]*>Draft</);
+    expect(html).not.toContain("Only you can see it");
   });
 
   it("offer each action to a member who holds its right", () => {
@@ -218,13 +262,33 @@ describe("the sections under Installed", () => {
   });
 });
 
+describe("the review of STORE-1 (P2, P3)", () => {
+  it("opens no page after the store closed: the answer of a start checks that the sections are still there", () => {
+    const src = readFileSync(new URL("./AppStoreSections.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/startFromTemplate\(card\.action\.template, "builder"\);\s*if \(!alive\.current\) return;/);
+    expect(src).toMatch(/alive\.current = false/);
+  });
+
+  it("opens the store at its top, on the first app, and lands on a section when asked", () => {
+    const src = readFileSync(new URL("./AppLauncher.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/store \? shown\[0\]/);
+    expect(src).toMatch(/data-store-section="\$\{CSS\.escape\(startAt\)\}"/);
+  });
+
+  it("keeps the ready apps on /studio when the shell nav is off, because no store would open", () => {
+    const src = readFileSync(new URL("../../app/studio/page.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/store && shellNavOn\(\)/);
+    expect(src).toMatch(/storeLink \? <StoreLink \/> : <ReadyApps/);
+  });
+});
+
 describe("the Studio library's way to the store", () => {
   it("draws one button that asks the shell to open the store", () => {
     const html = renderToStaticMarkup(createElement(StoreLink));
     expect(html).toContain(STORE_LINK_LABEL);
     const page = readFileSync(new URL("../../app/studio/page.tsx", import.meta.url), "utf8");
     // Off, the page keeps the ready apps. On, the store link takes their place.
-    expect(page).toMatch(/store \? <StoreLink \/> : <ReadyApps/);
+    expect(page).toMatch(/storeLink \? <StoreLink \/> : <ReadyApps/);
     expect(page).toMatch(/<AppsGallery wrapNames=\{store\} \/>/);
   });
 });

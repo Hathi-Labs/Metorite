@@ -11,9 +11,12 @@
  *    `launcherGroups` as before. This module gives each one its publisher.
  * 2. **From Aroh.** The templates of `GET /studio/templates`. Task 5554
  *    replaces them with apps that Mira built.
- * 3. **From your team.** The live App Workshop apps of other members that
- *    `GET /apps` gives this member, and, for an admin only, the live Studio
- *    packages of other members from `GET /studio/packages?scope=org`.
+ * 3. **From your team.** What is really shared with this member: each
+ *    install of the organization or of a group in the member's installed
+ *    claims (the package manifest), and the live App Workshop apps of other
+ *    members that `GET /apps` gives. It is the same for an admin and a
+ *    member. The admin list `?scope=org` carries no sign of a share, so it
+ *    lists nothing here (STORE-1 review, P1-2).
  * 4. **Built by you.** The Studio packages of the member (`GET
  *    /studio/packages`) and their own App Workshop apps.
  * 5. **Community.** Coming soon, with no card.
@@ -24,10 +27,10 @@
  */
 import type { AppMeta } from "@/app/build/apps/lib/types";
 import type { NavPane } from "@/lib/nav";
-import type { OrgPackages, PackageSummary } from "@/lib/studio/realDoor";
+import type { PackageSummary } from "@/lib/studio/realDoor";
 import type { AppTemplate } from "@/lib/studio/templatesApi";
 import { productName } from "@/lib/brand";
-import type { PackageManifest } from "./packageManifest";
+import { safeHref, type PackageManifest } from "./packageManifest";
 
 /** The product name of this build (Aroh or Metorite). A screen never writes it as a literal (`test_brand_layer.py`). */
 const PRODUCT = productName();
@@ -54,8 +57,10 @@ export type StoreAction =
 export interface StoreCard {
   key: string;
   name: string;
-  /** One line under the name. */
+  /** What the app is for, in two lines under the name. Empty when nobody wrote it. */
   line: string;
+  /** The state of an app of the member, such as "Draft", in the foot. Never the purpose. */
+  state?: string;
   icon: string;
   publisher: Publisher;
   action: StoreAction;
@@ -82,15 +87,18 @@ export const STORE_WORDS = {
   community: "Community",
   arohEmpty: `No ready apps from ${PRODUCT} yet. New ones show here.`,
   arohNoStudio: `Ready apps from ${PRODUCT} come with Studio. Ask an admin of your organization to give you Studio.`,
+  arohOff: `Ready apps from ${PRODUCT} are not on for your organization yet. They show here when Studio is on.`,
   arohNoBuild: "Ask an admin of your organization for the right to build apps, then you can use these.",
-  teamEmpty: "No apps from your team yet. When a member shares an app with you, it shows here.",
-  teamNoRead: "Apps that your team shares with you show in Installed, after the owner installs them for you.",
+  teamEmpty: "No apps from your team yet. When a member installs an app for your team or your organization, it shows here.",
   youEmpty: "You have not built an app yet. The apps that you build in Studio show here.",
   youNoRead: "The apps that you build in Studio show here. Ask an admin of your organization to give you Studio.",
   communitySoon: "Coming soon. Apps that other companies share will show here.",
   readFailed: "This list did not load. Check your connection, then try again.",
-  orgOwnerInstalls: "Its owner installs it for your team.",
+  draft: "Draft",
 };
+
+/** The state of a live app: its version. */
+export const liveState = (version: number): string => `Live, version ${version}`;
 
 /**
  * The publisher of an installed app. A built-in app is Aroh's. An install
@@ -125,26 +133,74 @@ const stamp = (iso: string | null | undefined): number => {
 const isMine = (a: Pick<AppMeta, "role" | "owner_email">, me: string): boolean =>
   a.role === "own" || (!!me && a.owner_email.toLowerCase() === me);
 
-function workshopLine(a: Pick<AppMeta, "description" | "live_version">): string {
-  const d = (a.description ?? "").trim();
-  if (d) return d;
-  return a.live_version ? `Live, version ${a.live_version}` : "Draft. Only you can see it.";
+const purpose = (text: string | null | undefined): string => (text ?? "").trim();
+
+/** The id of the Studio package of an install href (`/apps/<id>`, `package_host/studio_app.py`). */
+export function packageIdOfHref(href: string): string | null {
+  const m = /^\/apps\/([^/?#]+)$/.exec(href);
+  return m ? decodeURIComponent(m[1]) : null;
 }
 
 /**
- * "From your team". A live App Workshop app of another member, newest
- * first, opens. A draft of another member is not for this member, so it
- * does not show. An admin also sees the live Studio packages of the other
- * members. The package page belongs to its owner, so that card has no action.
+ * The purpose of each package that a list the store already read gives, by
+ * id. The Installed and team cards of an install fill an empty purpose from
+ * it. It reads nothing.
  */
-export function teamCards(apps: readonly AppMeta[] | null, org: OrgPackages | null, me: string): StoreCard[] {
-  const cards: Array<StoreCard & { at: number }> = [];
+export function purposeById(...lists: ReadonlyArray<readonly PackageSummary[] | null | undefined>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const list of lists) for (const p of list ?? []) if (purpose(p.description)) out.set(p.id, purpose(p.description));
+  return out;
+}
+
+/** The line of an install pane: its own note, else the purpose of its package. */
+export function installLine(href: string, note: string | undefined, purposes: ReadonlyMap<string, string>): string {
+  const own = purpose(note);
+  if (own) return own;
+  const id = packageIdOfHref(href);
+  return (id && purposes.get(id)) || "";
+}
+
+/**
+ * "From your team": what is really shared with this member. First each
+ * install of the organization or of a group in the member's installed claims,
+ * in the order of the manifest. Then the live App Workshop apps of other
+ * members, newest first. Each one opens. The rule is the same for an admin
+ * and a member, and an app shows once.
+ */
+export function teamCards(
+  apps: readonly AppMeta[] | null,
+  manifest: PackageManifest,
+  me: string,
+  purposes: ReadonlyMap<string, string> = new Map(),
+  features: readonly string[] = [],
+): StoreCard[] {
+  const cards: StoreCard[] = [];
+  const seen = new Set<string>();
+  for (const e of manifest.contributions.nav ?? []) {
+    if ((e.source !== "org" && e.source !== "group") || e.installId === null) continue;
+    const href = safeHref(e.payload.href);
+    const label = typeof e.payload.label === "string" ? e.payload.label.trim() : "";
+    const feature = e.payload.feature;
+    if (!href || !label || seen.has(href)) continue;
+    if (typeof feature === "string" && !features.includes(feature)) continue;
+    seen.add(href);
+    const note = typeof e.payload.note === "string" ? e.payload.note : typeof e.payload.description === "string" ? e.payload.description : "";
+    cards.push({
+      key: `install:${href}`,
+      name: label,
+      line: installLine(href, note, purposes),
+      icon: typeof e.payload.icon === "string" && e.payload.icon ? e.payload.icon : "Box",
+      publisher: "team",
+      action: { kind: "link", label: OPEN, href },
+    });
+  }
+  const workshop: Array<StoreCard & { at: number }> = [];
   for (const a of apps ?? []) {
     if (isMine(a, me) || !a.live_version || a.status === "archived") continue;
-    cards.push({
+    workshop.push({
       key: `app:${a.slug}`,
       name: a.name.trim() || "Untitled app",
-      line: workshopLine(a),
+      line: purpose(a.description),
       icon: "AppWindow",
       publisher: "team",
       action: { kind: "link", label: OPEN, href: `/build/apps/${encodeURIComponent(a.slug)}` },
@@ -152,21 +208,7 @@ export function teamCards(apps: readonly AppMeta[] | null, org: OrgPackages | nu
       at: stamp(a.updated_at),
     });
   }
-  if (org?.admin) {
-    for (const p of org.packages) {
-      if (p.mine || p.live_version == null) continue;
-      cards.push({
-        key: `pkg:${p.id}`,
-        name: p.name.trim() || "Untitled app",
-        line: p.owner_email ? `By ${p.owner_email}` : `Live, version ${p.live_version}`,
-        icon: "Boxes",
-        publisher: "team",
-        action: { kind: "none", note: STORE_WORDS.orgOwnerInstalls },
-        at: stamp(p.updated_at),
-      });
-    }
-  }
-  return cards.sort((x, y) => y.at - x.at).map(({ at: _at, ...c }) => c);
+  return [...cards, ...workshop.sort((x, y) => y.at - x.at).map(({ at: _at, ...c }) => c)];
 }
 
 /** The href of a package in the Studio IDE (the same as `buildHref`). */
@@ -186,7 +228,8 @@ export function yourCards(packages: readonly PackageSummary[] | null, apps: read
     cards.push({
       key: `pkg:${p.id}`,
       name: p.name.trim() || "Untitled app",
-      line: live ? `Live, version ${p.live_version}` : "Draft. Only you can see it.",
+      line: purpose(p.description),
+      state: live ? liveState(p.live_version as number) : STORE_WORDS.draft,
       icon: "Boxes",
       publisher: "you",
       action: live
@@ -201,7 +244,8 @@ export function yourCards(packages: readonly PackageSummary[] | null, apps: read
     cards.push({
       key: `app:${a.slug}`,
       name: a.name.trim() || "Untitled app",
-      line: workshopLine(a),
+      line: purpose(a.description),
+      state: a.live_version ? liveState(a.live_version) : STORE_WORDS.draft,
       icon: "AppWindow",
       publisher: "you",
       action: a.live_version

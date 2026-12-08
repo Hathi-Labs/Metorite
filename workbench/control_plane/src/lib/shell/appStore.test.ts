@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMeta } from "@/app/build/apps/lib/types";
 import type { OrgPackage, PackageSummary } from "@/lib/studio/realDoor";
 import {
-  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installedPublisher, teamCards, yourCards,
+  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installLine, installedPublisher, packageIdOfHref,
+  purposeById, teamCards, yourCards,
 } from "./appStore";
 import { APP_STORE_OPEN_EVENT, appStoreOn, listenForAppStore, openAppStore } from "./appStoreFlag";
 import { EMPTY_MANIFEST, parseManifest } from "./packageManifest";
@@ -43,6 +44,17 @@ describe("the flag", () => {
 
   it("an open request with no shell listening opens nothing", () => {
     expect(openAppStore(new EventTarget())).toBe(false);
+  });
+
+  it("an open request carries the section to land on (P2)", () => {
+    vi.stubEnv("NEXT_PUBLIC_STUDIO_STORE", "1");
+    const target = new EventTarget();
+    const asked: Array<string | undefined> = [];
+    const stop = listenForAppStore((section) => asked.push(section), target);
+    expect(openAppStore(target, "aroh")).toBe(true);
+    expect(openAppStore(target)).toBe(true);
+    stop();
+    expect(asked).toEqual(["aroh", undefined]);
   });
 
   it("the shell opens the store only while the flag is on", () => {
@@ -102,7 +114,7 @@ describe("From your team", () => {
     const cards = teamCards([
       app({ slug: "old", updated_at: "2026-11-01T00:00:00Z" }),
       app({ slug: "new", updated_at: "2026-12-05T00:00:00Z" }),
-    ], null, ME);
+    ], EMPTY_MANIFEST, ME);
     expect(cards.map((c) => c.key)).toEqual(["app:new", "app:old"]);
     expect(cards[0].action).toEqual({ kind: "link", label: OPEN, href: "/build/apps/new" });
     expect(cards[0].customize).toBe("new");
@@ -114,27 +126,57 @@ describe("From your team", () => {
       app({ slug: "mine-by-mail", owner_email: "Member@Example.test" }),
       app({ slug: "draft", live_version: null }),
       app({ slug: "gone", status: "archived" }),
-    ], null, ME);
+    ], EMPTY_MANIFEST, ME);
     expect(cards).toEqual([]);
   });
 
-  it("adds the live packages of other members for an admin only, with no action", () => {
-    const org = { admin: true, truncated: false, packages: [
-      orgPkg({ id: "p-other" }),
-      orgPkg({ id: "p-mine", mine: true }),
-      orgPkg({ id: "p-draft", live_version: null }),
-    ] };
-    const cards = teamCards(null, org, ME);
-    expect(cards.map((c) => c.key)).toEqual(["pkg:p-other"]);
-    expect(cards[0].action).toEqual({ kind: "none", note: STORE_WORDS.orgOwnerInstalls });
-    expect(cards[0].customize).toBeUndefined();
-    // A member who is not an admin gets `admin: false` and no package (`listOrgPackages`).
-    expect(teamCards(null, { admin: false, truncated: false, packages: [] }, ME)).toEqual([]);
+  // STORE-1 review P1-2: the shares of the installed claims, the same for an admin and a member.
+  const shares = parseManifest({
+    version: "v1",
+    contributions: {
+      nav: [
+        { key: "/apps/p-org", source: "org", install_id: "i1", href: "/apps/p-org", label: "Demo unit loans", icon: "Boxes", feature: "studio" },
+        { key: "/apps/p-group", source: "group", install_id: "i2", href: "/apps/p-group", label: "Field visits", feature: "studio" },
+        { key: "/apps/p-private", source: "private", install_id: "i3", href: "/apps/p-private", label: "My copy", feature: "studio" },
+        { key: "/projects", source: "system", install_id: null, href: "/projects", label: "Projects" },
+      ],
+    },
+  });
+
+  it("lists each org and group install of the claims with Open, and no private install or template copy", () => {
+    const cards = teamCards(null, shares, ME, new Map([["p-org", "Lend a demo unit, and see when it comes back"]]), ["studio"]);
+    expect(cards.map((c) => c.key)).toEqual(["install:/apps/p-org", "install:/apps/p-group"]);
+    expect(cards[0]).toMatchObject({
+      name: "Demo unit loans", publisher: "team", line: "Lend a demo unit, and see when it comes back",
+      action: { kind: "link", label: OPEN, href: "/apps/p-org" },
+    });
+    expect(cards[1].line).toBe("");
+    // Each card has the one action Open, and no card tells the member that an owner must install it.
+    expect(cards.every((c) => c.action.kind === "link")).toBe(true);
+  });
+
+  it("is the same list for an admin and a member: the admin list of every package lists nothing here", () => {
+    const src = (teamCards as unknown as { length: number }).length;
+    expect(src).toBeGreaterThanOrEqual(3);
+    // The function takes no admin list, so no private install of another member can show.
+    expect(teamCards(null, EMPTY_MANIFEST, ME)).toEqual([]);
+  });
+
+  it("leaves out an install whose feature the member does not hold", () => {
+    expect(teamCards(null, shares, ME, new Map(), [])).toEqual([]);
+  });
+
+  it("shows an app once, and puts the installs before the Workshop apps", () => {
+    const twice = parseManifest({ version: "v", contributions: { nav: [
+      { key: "a", source: "org", install_id: "i1", href: "/apps/p1", label: "One" },
+      { key: "b", source: "group", install_id: "i2", href: "/apps/p1", label: "One" },
+    ] } });
+    expect(teamCards([app({ slug: "w" })], twice, ME).map((c) => c.key)).toEqual(["install:/apps/p1", "app:w"]);
   });
 
   it("keeps a long name whole, for the card to wrap", () => {
     const long = "Purchase orders for the second warehouse in the north region";
-    expect(teamCards([app({ name: long })], null, ME)[0].name).toBe(long);
+    expect(teamCards([app({ name: long })], EMPTY_MANIFEST, ME)[0].name).toBe(long);
   });
 });
 
@@ -145,7 +187,10 @@ describe("Built by you", () => {
       pkg({ id: "draft1" }),
     ], null, ME);
     expect(cards[0].action).toEqual({ kind: "link", label: OPEN, href: "/studio/package-preview?pkg=live1" });
-    expect(cards[0].line).toBe("Live, version 3");
+    // P1-1: the purpose is the line, and the state sits in the foot.
+    expect(cards[0].line).toBe("");
+    expect(cards[0].state).toBe("Live, version 3");
+    expect(cards[1].state).toBe(STORE_WORDS.draft);
     expect(cards[1].action).toEqual({ kind: "link", label: CONTINUE, href: "/studio/build?pkg=draft1" });
     expect(cards.every((c) => c.publisher === "you")).toBe(true);
   });
@@ -161,5 +206,26 @@ describe("Built by you", () => {
 
   it("is empty with no read", () => {
     expect(yourCards(null, null, ME)).toEqual([]);
+  });
+
+  it("shows the purpose that the gateway sends, and never a claim of who can see a draft (P1-1, P3)", () => {
+    const cards = yourCards([pkg({ id: "d", description: "  Count the stock in each room  " })], [
+      app({ slug: "w", role: "own", live_version: null, description: "Book a room" }),
+    ], ME);
+    expect(cards.map((c) => c.line).sort()).toEqual(["Book a room", "Count the stock in each room"]);
+    expect(cards.every((c) => c.state === STORE_WORDS.draft)).toBe(true);
+    expect(JSON.stringify(cards)).not.toMatch(/Only you/);
+  });
+});
+
+describe("the purpose of an installed package (P1-1)", () => {
+  it("reads the id of an install href, and fills an empty line from a list the store read", () => {
+    expect(packageIdOfHref("/apps/p-9")).toBe("p-9");
+    expect(packageIdOfHref("/apps/p-9/x")).toBeNull();
+    expect(packageIdOfHref("/projects")).toBeNull();
+    const purposes = purposeById([pkg({ id: "p-9", description: "Track loans" })], [orgPkg({ id: "p-8", description: "" })]);
+    expect(installLine("/apps/p-9", "", purposes)).toBe("Track loans");
+    expect(installLine("/apps/p-9", "Its own note", purposes)).toBe("Its own note");
+    expect(installLine("/apps/p-8", "", purposes)).toBe("");
   });
 });

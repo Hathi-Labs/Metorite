@@ -10,7 +10,10 @@
  *
  *   templates        GET /api/studio/templates             (member holds `studio`)
  *   my packages      GET /api/studio/packages              (member holds `studio`)
- *   org packages     GET /api/studio/packages?scope=org    (member holds `studio`; admin only)
+ *   org packages     GET /api/studio/packages?scope=org    (member holds `studio`; admin only).
+ *                    It gives only the purpose of an install card. It carries no sign of a
+ *                    share, so it lists no card (STORE-1 review, P1-2).
+ *   team installs    the package manifest, which the shell already reads
  *   Workshop apps    GET /api/apps                         (member holds `build.apps`)
  *
  * Writes, each through the route and the client that `/studio` uses:
@@ -22,19 +25,21 @@
  * shows to a member whose right the route refuses.
  */
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { canUseFeature } from "@/lib/access";
 import type { AppMeta } from "@/app/build/apps/lib/types";
-import { StudioOff, listOrgPackages, listPackages, type OrgPackages, type PackageSummary } from "@/lib/studio/realDoor";
+import type { OrgPackages, PackageSummary } from "@/lib/studio/realDoor";
 import { listTemplates, startFromTemplate, type AppTemplate } from "@/lib/studio/templatesApi";
 import { useCachedResource } from "@/lib/useCachedResource";
 import {
-  CUSTOMIZE, STORE_WORDS, arohCards, teamCards, yourCards, type StoreCard,
+  CUSTOMIZE, STORE_WORDS, arohCards, purposeById, teamCards, yourCards, type StoreCard,
 } from "./appStore";
+import { usePackageManifest } from "./packageManifest";
+import { STORE_ORG_KEY, STORE_PACKAGES_KEY, readStoreOrg, readStorePackages } from "./appStoreReads";
 import { StoreCardBody, StoreCardFoot, storeCardFrame } from "./AppStoreCard";
 
 /** Null means the route is off for this member: 404 or 403. */
@@ -44,24 +49,6 @@ async function readApps(): Promise<AppMeta[] | null> {
   if (!res.ok) throw new Error("apps_failed");
   const data = (await res.json().catch(() => [])) as unknown;
   return Array.isArray(data) ? (data as AppMeta[]) : [];
-}
-
-async function readPackages(): Promise<PackageSummary[] | null> {
-  try {
-    return await listPackages();
-  } catch (e) {
-    if (e instanceof StudioOff) return null;
-    throw e;
-  }
-}
-
-async function readOrg(): Promise<OrgPackages | null> {
-  try {
-    return await listOrgPackages();
-  } catch (e) {
-    if (e instanceof StudioOff) return null;
-    throw e;
-  }
 }
 
 /** A section head, as the Installed section draws it. */
@@ -116,7 +103,7 @@ function Grid({ cards, act, pending, onClose }: {
       {cards.map((c) => (
         <li key={c.key} data-store-card={c.key} className={storeCardFrame()}>
           <StoreCardBody icon={c.icon} name={c.name} line={c.line} />
-          <StoreCardFoot publisher={c.publisher}>
+          <StoreCardFoot publisher={c.publisher} state={c.state}>
             <span className="flex flex-wrap items-center justify-end gap-1">
               {c.customize && (
                 <Button
@@ -166,11 +153,20 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
   const build = canUseFeature(access, "build.apps");
 
   const templates = useCachedResource<AppTemplate[] | null>(studio ? "store:/api/studio/templates" : null, () => listTemplates());
-  const packages = useCachedResource<PackageSummary[] | null>(studio ? "store:/api/studio/packages" : null, readPackages);
-  const org = useCachedResource<OrgPackages | null>(studio ? "store:/api/studio/packages?scope=org" : null, readOrg);
+  const packages = useCachedResource<PackageSummary[] | null>(studio ? STORE_PACKAGES_KEY : null, readStorePackages);
+  const org = useCachedResource<OrgPackages | null>(studio ? STORE_ORG_KEY : null, readStoreOrg);
   const apps = useCachedResource<AppMeta[] | null>(build ? "store:/api/apps" : null, readApps);
 
+  const manifest = usePackageManifest();
   const [pending, setPending] = useState<string | null>(null);
+  // Escape closes the store and unmounts this part. An answer that comes later opens no page (P3).
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const [actError, setActError] = useState<{ section: string; message: string } | null>(null);
 
   async function act(card: StoreCard, what: "main" | "customize", section: string) {
@@ -179,7 +175,9 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
     setActError(null);
     try {
       if (what === "main" && card.action.kind === "template") {
-        const r = await startFromTemplate(card.action.template);
+        // The copy is a private draft to build on, so the Studio IDE opens (P1-3).
+        const r = await startFromTemplate(card.action.template, "builder");
+        if (!alive.current) return;
         if (r.ok) {
           onClose();
           router.push(r.href);
@@ -188,6 +186,7 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
         // The fork route of `/studio` (AppsGallery "Duplicate"). It needs view access only.
         const res = await fetch(`/api/apps/${encodeURIComponent(card.customize)}/fork`, { method: "POST" });
         const data = (await res.json().catch(() => ({}))) as { slug?: string; detail?: unknown };
+        if (!alive.current) return;
         if (res.ok && data.slug) {
           onClose();
           router.push(`/build/apps/${encodeURIComponent(data.slug)}/edit`);
@@ -197,9 +196,9 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
         }
       }
     } catch {
-      setActError({ section, message: "The server did not answer. Try again." });
+      if (alive.current) setActError({ section, message: "The server did not answer. Try again." });
     } finally {
-      setPending(null);
+      if (alive.current) setPending(null);
     }
   }
 
@@ -213,7 +212,8 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
   if (!studio) aroh = <Note>{STORE_WORDS.arohNoStudio}</Note>;
   else if (templates.loading) aroh = <Loading label={STORE_WORDS.aroh} />;
   else if (templates.error && templates.data === undefined) aroh = <Failed onRetry={templates.refresh} />;
-  else if (templates.data === null) aroh = <Note>{STORE_WORDS.arohNoStudio}</Note>;
+  // The member holds Studio, so a 404 means the organization does not have it on (P2).
+  else if (templates.data === null) aroh = <Note>{STORE_WORDS.arohOff}</Note>;
   else {
     const cards = arohCards(templates.data ?? [], build);
     aroh = cards.length === 0 ? <Note>{STORE_WORDS.arohEmpty}</Note> : (
@@ -222,22 +222,21 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
   }
 
   // ── From your team ───────────────────────────────────────────────────────
+  // The installs of the organization and of the groups come from the manifest, which needs no
+  // read here. The Workshop apps of other members come from `GET /apps`.
+  const purposes = purposeById(packages.data, org.data?.packages);
   let team: React.ReactNode;
-  const teamReads = [build ? apps : null, studio ? org : null].filter((r) => r !== null);
-  if (teamReads.length === 0) team = <Note>{STORE_WORDS.teamNoRead}</Note>;
-  else if (teamReads.some((r) => r.loading)) team = <Loading label={STORE_WORDS.team} />;
-  else if (teamReads.every((r) => r.error && r.data === undefined)) {
-    team = <Failed onRetry={() => teamReads.forEach((r) => r.refresh())} />;
-  } else {
-    const cards = teamCards(apps.data ?? null, org.data ?? null, me);
-    // One read failed and another answered: draw what came, and say what did not.
-    const partial = teamReads.some((r) => r.error && r.data === undefined);
+  const installCards = teamCards(null, manifest, me, purposes, access.features);
+  if (build && apps.loading && installCards.length === 0) team = <Loading label={STORE_WORDS.team} />;
+  else {
+    const cards = teamCards(build ? (apps.data ?? null) : null, manifest, me, purposes, access.features);
+    const failed = build && apps.error && apps.data === undefined;
     team = (
       <>
-        {cards.length === 0 ? (partial ? null : <Note>{STORE_WORDS.teamEmpty}</Note>) : (
+        {cards.length === 0 ? (failed ? null : <Note>{STORE_WORDS.teamEmpty}</Note>) : (
           <Grid cards={cards} pending={pending} onClose={onClose} act={(c, w) => void act(c, w, "team")} />
         )}
-        {partial && <div className="mt-2"><Failed onRetry={() => teamReads.forEach((r) => r.refresh())} /></div>}
+        {failed && <div className={cards.length ? "mt-2" : ""}><Failed onRetry={apps.refresh} /></div>}
       </>
     );
   }

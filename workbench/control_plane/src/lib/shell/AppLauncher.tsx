@@ -37,13 +37,16 @@
  */
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import type { NavPane, NavSection } from "@/lib/nav";
-import { STORE_WORDS, installedPublisher } from "@/lib/shell/appStore";
+import { STORE_WORDS, installLine, installedPublisher, purposeById } from "@/lib/shell/appStore";
+import { STORE_ORG_KEY, STORE_PACKAGES_KEY, readStoreOrg, readStorePackages } from "@/lib/shell/appStoreReads";
+import { canUseFeature } from "@/lib/access";
+import { useCachedResource } from "@/lib/useCachedResource";
 import { appStoreOn } from "@/lib/shell/appStoreFlag";
 import { StoreCardBody, StoreCardFoot, storeCardFrame } from "@/lib/shell/AppStoreCard";
 import BuildAppButton from "@/lib/studio/BuildAppButton";
@@ -67,6 +70,7 @@ export default function AppLauncher({
   sections: held,
   pathname,
   hint,
+  startAt,
 }: {
   open: boolean;
   onClose: () => void;
@@ -75,6 +79,8 @@ export default function AppLauncher({
   pathname: string | null;
   /** One line at the top, for a member who came here to add an app. */
   hint?: string;
+  /** The store section to show first, such as "aroh" from the Studio library (STORE-1 review, P2). */
+  startAt?: string;
 }) {
   // PKG-6b: the panes an install gives list here too, in "Apps". With the package host off, the list is
   // empty and the SAME array comes back. PKG-6c-2: an install pane has a star
@@ -92,6 +98,23 @@ export default function AppLauncher({
   const [building, setBuilding] = useState(false);
   // A 404 of the folder routes: the organization does not have the upload.
   const [uploadOff, setUploadOff] = useState(false);
+  // The purpose of an installed package, from the lists that the store sections read with the
+  // same keys, so no request is added (STORE-1 review, P1-1).
+  const studioHeld = store && open && canUseFeature(access, "studio");
+  const myPackages = useCachedResource(studioHeld ? STORE_PACKAGES_KEY : null, readStorePackages);
+  const orgPackages = useCachedResource(studioHeld ? STORE_ORG_KEY : null, readStoreOrg);
+  const purposes = purposeById(myPackages.data, orgPackages.data?.packages);
+  // Land on a section when the page that opened the store asked for one.
+  useEffect(() => {
+    if (!open || !startAt || building) return;
+    let tries = 0;
+    const t = window.setInterval(() => {
+      const el = document.querySelector(`[data-store-section="${CSS.escape(startAt)}"]`);
+      if (el || ++tries > 20) window.clearInterval(t);
+      el?.scrollIntoView({ block: "start" });
+    }, 100);
+    return () => window.clearInterval(t);
+  }, [open, startAt, building]);
   const closeStore = () => {
     setBuilding(false);
     onClose();
@@ -101,7 +124,9 @@ export default function AppLauncher({
   // dialog focuses its first tabbable, the header's Close button, and Enter
   // shuts the dialog with no app opened (review of NS-2, 2026-10-09).
   const shown = groups.flatMap((g) => g.items);
-  const focusHref = (shown.find((p) => isActive(pathname, p.href)) ?? shown[0])?.href;
+  // The store opens at its top, on the first app. Focus on the current app scrolled a phone
+  // 726 px down, past the head row (STORE-1 review, P2). The base keeps its focus rule.
+  const focusHref = (store ? shown[0] : (shown.find((p) => isActive(pathname, p.href)) ?? shown[0]))?.href;
   const focusRef = useRef<HTMLAnchorElement | null>(null);
   const shell = useShellPrefs();
   const ready = shell.enabled && shell.stored !== undefined;
@@ -139,7 +164,7 @@ export default function AppLauncher({
             data-store-card={p.href}
             className={storeCardFrame(here)}
           >
-            <StoreCardBody icon={p.icon} name={p.label} line={p.blurb ?? p.note} padEnd={starrable} />
+            <StoreCardBody icon={p.icon} name={p.label} line={builtIn.has(p.href) ? (p.blurb ?? p.note) : installLine(p.href, p.blurb ?? p.note, purposes)} padEnd={starrable} />
             <StoreCardFoot publisher={installedPublisher(p, builtIn, manifest)}>
               <span className="text-xs font-medium text-primary">Open</span>
             </StoreCardFoot>

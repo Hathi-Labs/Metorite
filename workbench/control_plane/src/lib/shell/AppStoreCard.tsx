@@ -60,13 +60,20 @@ export function StoreCardBody({ icon, name, line, padEnd = false }: { icon: stri
   );
 }
 
-/** The foot: the publisher badge, then the one action at the end. */
-export function StoreCardFoot({ publisher, children }: { publisher: Publisher; children?: ReactNode }) {
+/**
+ * The foot: the publisher badge and the state of an app of the member (such
+ * as "Draft"), then the one action at the end. The state never takes the
+ * place of the purpose (STORE-1 review, P1-1).
+ */
+export function StoreCardFoot({ publisher, state, children }: { publisher: Publisher; state?: string; children?: ReactNode }) {
   return (
     <span className="mt-auto flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-      <Badge tone={publisher === "aroh" ? "primary" : "neutral"} size="xs">
-        {PUBLISHER_LABEL[publisher]}
-      </Badge>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Badge tone={publisher === "aroh" ? "primary" : "neutral"} size="xs">
+          {PUBLISHER_LABEL[publisher]}
+        </Badge>
+        {state && <span data-store-state="" className="text-[11px] text-muted-foreground">{state}</span>}
+      </span>
       {children}
     </span>
   );

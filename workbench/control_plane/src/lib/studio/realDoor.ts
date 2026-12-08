@@ -664,6 +664,8 @@ export interface PackageSummary {
   live_version: number | null;
   /** The last change, as the gateway writes it. Null when the answer has none. */
   updated_at: string | null;
+  /** What the app is for, as its owner wrote it. Empty when the answer has none (STORE-1 P1-1). */
+  description?: string;
 }
 
 export interface ObjectRow {
@@ -774,6 +776,7 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
     id: String(p.id), name: String(p.name ?? ""), status: String(p.status ?? ""),
     live_version: typeof p.live_version === "number" ? p.live_version : null,
     updated_at: typeof p.updated_at === "string" ? p.updated_at : null,
+    description: typeof p.description === "string" ? p.description : "",
   }));
 }
 
@@ -807,6 +810,7 @@ export async function listOrgPackages(fetchImpl: typeof fetch = fetch): Promise<
       id: String(p.id), name: String(p.name ?? ""), status: String(p.status ?? ""),
       live_version: typeof p.live_version === "number" ? p.live_version : null,
       updated_at: typeof p.updated_at === "string" ? p.updated_at : null,
+      description: typeof p.description === "string" ? p.description : "",
       owner_email: String(p.owner_email ?? ""), mine: p.mine === true,
       action_calls: typeof p.action_calls === "number" ? p.action_calls : 0,
       action_calls_capped: p.action_calls_capped === true,
