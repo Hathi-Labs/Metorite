@@ -4161,8 +4161,11 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
   color: inherit;
 }
 /* The classic sidebar puts a note under each item. On the accent fill of the
-   active row, the note takes the accent's own ink at full strength, so it passes AA. */
-aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+   active row, the note takes the accent's own ink at full strength, so it passes AA.
+   The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
+   (0,4,1) beat the shorter form and painted the second ink on the fill (task
+   5639). Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
