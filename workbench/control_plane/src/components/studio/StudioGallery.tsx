@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
-import { TemplateHead } from "@/components/genUITemplates";
+import { TemplateHead } from "@/components/genui/templateFrame";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { BoardError, CardValue } from "@/components/studio/StudioBoard";
 import EntityPill from "@/components/ui/EntityPill";

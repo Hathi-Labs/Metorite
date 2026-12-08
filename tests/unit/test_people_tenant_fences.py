@@ -25,16 +25,16 @@ address and asserts the first one cannot see it.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from contextlib import contextmanager
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_URL = clone_url("people_fences")
+_people_fences_clone = module_clone("people_fences")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -55,8 +55,6 @@ def run(coro):
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 

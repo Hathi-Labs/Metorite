@@ -364,6 +364,17 @@ def test_a_token_as_an_argument_is_not_printed(fresh: _Fresh, app: _App) -> None
     fresh.nothing_written()
 
 
+@pytest.mark.parametrize("option", ["--project", "--home", "--config-dir", "--url"])
+def test_a_token_as_an_option_value_is_not_printed(fresh: _Fresh, option: str) -> None:
+    """Task 4832. The served script is the repo script, so its messages pass
+    through the same ``redact``. The token is the value of one option."""
+    token = _token()
+    rc, out = fresh.run(option, token)
+    assert rc != 0, out
+    _assert_no_token(out, token)
+    _assert_no_token(out, fresh.token)
+
+
 @pytest.mark.parametrize("shell", ["bash -x", "env SHELLOPTS=xtrace bash"])
 def test_xtrace_with_a_token_argument_prints_no_token(fresh: _Fresh, shell: str) -> None:
     """Two mistakes at once: a traced shell, and the token as an argument.

@@ -104,6 +104,7 @@ def test_serve_until_starts_with_no_secret_and_the_product_stores(monkeypatch):
     """The installer starts the service before any key exists. ``serve``
     alone refuses that, so the service must ask for no secret."""
     seen = {}
+    monkeypatch.setenv("PROGRAMDATA", "C:\\ProgramData")  # TLY-3: the status folder
 
     def fake_serve(args, stop=None, need_secret=True):
         seen.update(windows=args.windows, stop=stop, need_secret=need_secret)
@@ -188,10 +189,13 @@ def test_the_page_opens_as_the_person_who_signed_in():
 
 def test_the_uninstall_undoes_every_change():
     steps = [re.search(r'Parameters: "([^"]*)"', ln).group(1) for ln in _section("UninstallRun")]
-    assert steps == ["stop", "remove", "uninstall-windows --windows"]
+    # TLY-3: the icon ends first, so its files are free.
+    assert steps == ["/F /IM tally_bridge_tray.exe", "stop", "remove", "uninstall-windows --windows"]
     assert all("RunOnceId" in ln for ln in _section("UninstallRun"))
     assert _section("UninstallDelete") == [
-        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridge"']
+        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridge"',
+        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridgeStatus"',
+    ]
 
 
 def test_the_installer_needs_an_administrator_and_a_64_bit_windows_10():
@@ -251,7 +255,10 @@ def test_the_data_folder_is_for_admins_and_system_only():
     # No right for Users anywhere. An upgrade removes the read right that an
     # earlier build gave, by name, before it resets the files.
     code = ISS.split("[Code]", 1)[1]
-    assert code.count("S-1-5-32-545") == 1
+    # TLY-3: the second one is the READ-ONLY right of Users on the separate
+    # status folder (no secret in it). The data folder gets no Users right.
+    assert code.count("S-1-5-32-545") == 2
+    assert "S-1-5-32-545:(OI)(CI)RX" in _pascal("function ProtectStatusDir: String;")
     upgrade = _pascal("function ProtectDataDir(Fresh: Boolean): String;").split("\n  end\n", 1)[1]
     assert upgrade.index("/remove:g *S-1-5-32-545") < upgrade.index("/reset /T /C")
     assert upgrade.index("GrantOnly") < upgrade.index("/remove:g *S-1-5-32-545")
@@ -281,7 +288,11 @@ def test_an_upgrade_refuses_a_link_and_closes_the_folder_before_its_items():
              "/setowner *S-1-5-32-544 /T /C", "\\*\" /reset /T /C"]
     at = [upgrade.index(x) for x in steps]
     assert at == sorted(at), upgrade
-    assert "FILE_ATTRIBUTE_REPARSE_POINT = $400;" in ISS
+    assert "BRIDGE_REPARSE_POINT = $400;" in ISS
+    assert "(Find.Attributes and BRIDGE_REPARSE_POINT) <> 0" in ISS
+    # Inno Setup 6.7 defines FILE_ATTRIBUTE_REPARSE_POINT, so a const of that name
+    # stops the compile (task 5221).
+    assert "FILE_ATTRIBUTE_REPARSE_POINT =" not in ISS
     assert "Result := 'The data folder is a link." in upgrade
 
 

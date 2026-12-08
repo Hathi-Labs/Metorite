@@ -42,6 +42,8 @@ import { APP_NAMES } from "./myDay";
 import {
   NEEDS_APP_HREF,
   NEEDS_CACHE,
+  NEEDS_SOURCE_APP,
+  NEEDS_SOURCE_KINDS,
   type NeedsFeed,
   type NeedsItem,
   countsByApp,
@@ -95,6 +97,8 @@ describe("the one map from a source to its app's row", () => {
       calendar: "/calendar",
       integrations: "/integrations",
       studio: "/studio",
+      // CRM-FORMS S8: a form row counts on the CRM row.
+      crm: "/crm",
     });
   });
 
@@ -175,6 +179,67 @@ describe("the count per app", () => {
     const f = feed({ sources: { approvals: "ok" }, totals: { approvals: 4 } });
     expect(countsByApp(f, [], false)).toEqual({});
     expect(countsByApp(f, [], true)).toEqual({ approvals: 4 });
+  });
+
+  // WS-STU I10a-3 (P2 of the I10a-2b review). `studio_connections` is not in `NEEDS_SOURCE_APP`, and its
+  // `connection_broken` rows sit on `integrations`. Mutation: drop the kinds filter of `countsByApp`, and
+  // the broken row joins the count of the asks, so these cases fail.
+  it("a broken connection row joins no count: 0 asks and 1 broken give 0", () => {
+    const broken: NeedsItem = { ...row("b1", "integrations"), kind: "connection_broken" };
+    const f = feed({ items: [broken], sources: { integrations: "ok" }, totals: { integrations: 0 } });
+    expect(countsByApp(f, f.items, false)).toEqual({ integrations: 0 });
+    expect(needsByHref(countsByApp(f, f.items, false))).toEqual({});
+  });
+
+  it("a broken connection row joins no count: 20 asks and 1 broken give 20", () => {
+    const asks: NeedsItem[] = Array.from({ length: 20 }, (_, n) => ({
+      ...row(`a${n}`, "integrations"), kind: "connection_ask" as const,
+    }));
+    const broken: NeedsItem = { ...row("b1", "integrations"), kind: "connection_broken" };
+    const f = feed({ items: [...asks, broken], sources: { integrations: "ok" }, totals: { integrations: 20 } });
+    expect(countsByApp(f, f.items, false)).toEqual({ integrations: 20 });
+    // An act takes an ask off the screen, and the broken row stays. The count drops by one.
+    expect(countsByApp(f, [...asks.slice(1), broken], false)).toEqual({ integrations: 19 });
+  });
+
+  it("the kinds filter keeps the count of every other source", () => {
+    const items: NeedsItem[] = [
+      { ...row("t1", "tasks"), kind: "overdue" },
+      { ...row("t2", "tasks"), kind: "due_today" },
+      { ...row("p1", "projects"), kind: "notification" },
+      { ...row("e1", "email"), kind: "needs_reply" },
+      { ...row("r1", "calendar"), kind: "reminder_due" },
+      { ...row("r2", "calendar"), kind: "reminder_check" },
+      { ...row("r3", "calendar"), kind: "reminder_unconfirmed" },
+      { ...row("g1", "approvals"), kind: "approval" },
+      { ...row("i1", "integrations"), kind: "connection_ask" },
+      { ...row("f1", "crm"), kind: "form_record" },
+    ];
+    const sources = Object.fromEntries(Object.keys(NEEDS_SOURCE_APP).map((s) => [s, "ok"])) as NeedsFeed["sources"];
+    const f = feed({ items, sources, totals: {} });
+    expect(countsByApp(f, f.items, true)).toEqual({
+      tasks: 2, projects: 1, email: 1, calendar: 3, approvals: 1, integrations: 1, crm: 1,
+    });
+    expect(Object.keys(NEEDS_SOURCE_KINDS).sort()).toEqual(Object.keys(NEEDS_SOURCE_APP).sort());
+  });
+
+  // CRM-FORMS S8. Mutation: take `crm_forms` out of `NEEDS_SOURCE_APP`, and the CRM row shows no count.
+  it("counts the form records on the CRM row, and a floor as a floor", () => {
+    const forms = [row("crm_forms:lead:l-1", "crm"), row("crm_forms:deal:d-1", "crm")].map((r) => ({
+      ...r,
+      kind: "form_record" as const,
+    }));
+    const f = feed({
+      items: forms,
+      sources: { crm_forms: "ok" },
+      totals: { crm_forms: 15 },
+      capped: ["crm_forms"],
+    });
+    const counts = countsByApp(f, f.items, false);
+    expect(counts).toEqual({ crm: 15 });
+    expect(needsByHref(counts)).toEqual({ "/crm": 15 });
+    expect([...floorHrefs(floorApps(f, false))]).toEqual(["/crm"]);
+    expect(needsByHref(countsByApp(feed({ items: forms, sources: { crm_forms: "failed" } }), forms, false))).toEqual({});
   });
 
   it("puts a count on the app's row, and none on an app the member cannot open", () => {

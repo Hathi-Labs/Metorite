@@ -900,10 +900,6 @@ export function machineChip(s: OnMachine): MachineChip {
   return { key, label: key === NO_MACHINE_KEY ? NO_MACHINE_WORD : (s.host as string), icon: hostKindIcon(s.hostKind) };
 }
 
-/** AMR-20. The sessions of the model on one machine (`machineChip(s).key`), for the machine card. */
-export function machineSessions(sessions: readonly LensSession[], key: string): LensSession[] {
-  return sessions.filter((s) => machineChip(s).key === key);
-}
 
 /* ── The Machines panel (MCAP-3) ─────────────────────────────────────────── */
 
@@ -938,6 +934,26 @@ export function sessionsOfMachine<T extends Pick<LensSession, "person" | "host">
   return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostLabelMatches(s.host, machine.host_label));
 }
 
+/**
+ * MCAP-2 (task 4398). The sessions of the machine of one host chip: the agents
+ * of *person* on the chip's machine (`machineChip(s).key`). A named machine
+ * goes through THE match, `sessionsOfMachine` (member and folded label, B6),
+ * so the dock card, the hover card and a row of the Machines panel count the
+ * same agents. "Machine not named" holds the sessions of *person* with no host.
+ */
+export function sessionsOfChip<T extends Pick<LensSession, "person" | "host">>(
+  sessions: readonly T[],
+  person: string,
+  key: string,
+): T[] {
+  if (key === NO_MACHINE_KEY) {
+    const member = person.trim().toLowerCase();
+    return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostNameKey(s.host) === NO_MACHINE_KEY);
+  }
+  const host = sessions.find((s) => hostNameKey(s.host) === key)?.host ?? null;
+  return host === null ? [] : sessionsOfMachine(sessions, { member_email: person, host_label: host });
+}
+
 /** The tone of one load figure. */
 export type MachineTone = "ok" | "warning" | "critical";
 
@@ -956,4 +972,27 @@ export function machineTone(pct: number | null | undefined): MachineTone {
   if (pct === null || pct === undefined || Number.isNaN(pct)) return "ok";
   if (pct >= MACHINE_CRITICAL_PCT) return "critical";
   return pct >= MACHINE_WARN_PCT ? "warning" : "ok";
+}
+
+/** MCAP-2. The words of the machine record that the chip tone reads. */
+export interface MachineHealth {
+  offline: boolean;
+  quota_state?: string | null;
+  room_for?: number | null;
+  room_limit?: string | null;
+}
+
+/**
+ * MCAP-2 (task 4398, §3.12.19 MCAP-2 rule 4). The tone of a host chip: the
+ * warning tone when the machine is offline, when its quota is near or out, or
+ * when the server says that a busy disk or the RAM reserve leaves no room
+ * (`room_for` 0 with `room_limit` "disk" or "ram", MCAP-4). The map copies no
+ * threshold of the server: it reads the server's words only. No record: "ok".
+ */
+export function machineChipTone(m: MachineHealth | null | undefined): MachineTone {
+  if (!m) return "ok";
+  if (m.offline) return "warning";
+  if (m.quota_state === "near_limit" || m.quota_state === "limited") return "warning";
+  if (m.room_for === 0 && (m.room_limit === "disk" || m.room_limit === "ram")) return "warning";
+  return "ok";
 }

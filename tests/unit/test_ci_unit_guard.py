@@ -224,6 +224,48 @@ def test_a_skipped_pytest_step_still_leaves_a_report_the_guard_reads(tmp_path: P
         guard.check(tmp_path / "nothing", [], [])
 
 
+def _failure_report(tmp_path: Path, bad: int, ok: int = 2) -> Path:
+    cases = [f'<testcase classname="tests.unit.t" name="ok{i}"/>' for i in range(ok)]
+    cases += [
+        f'<testcase classname="tests.unit.t" name="bad{i}">'
+        f'<failure message="boom\n{i}">trace</failure></testcase>'
+        for i in range(bad)
+    ]
+    path = tmp_path / "shard-1.xml"
+    path.write_text(f"<testsuite>{''.join(cases)}</testsuite>", encoding="utf-8")
+    return path
+
+
+def test_the_failed_tests_become_annotations(tmp_path: Path) -> None:
+    """Task 5438. GitHub lost the tail of the step log, so a real red read as
+    a freeze. The annotations name each failed test from the report."""
+    lines = guard.failures(_failure_report(tmp_path, 2))
+    assert len(lines) == 2
+    assert lines[0].startswith("::error title=Failed test::tests.unit.t::bad0 | boom 0")
+    assert "ok" not in " ".join(lines)
+
+
+def test_a_green_or_missing_report_gives_no_annotation(tmp_path: Path) -> None:
+    assert guard.failures(_failure_report(tmp_path, 0)) == []
+    assert guard.failures(tmp_path / "none.xml") == []
+    (tmp_path / "bad.xml").write_text("<testsuite", encoding="utf-8")
+    assert guard.failures(tmp_path / "bad.xml") == []
+
+
+def test_many_failures_are_capped_and_counted(tmp_path: Path) -> None:
+    lines = guard.failures(_failure_report(tmp_path, guard.FAILURES_SHOWN + 3))
+    assert len(lines) == guard.FAILURES_SHOWN + 1
+    assert "3 more failed tests" in lines[-1]
+
+
+def test_the_shard_job_runs_the_failure_step_after_pytest_and_before_the_upload() -> None:
+    steps = [s.get("name") for s in _jobs()["test"]["steps"]]
+    assert "Name the failed tests" in steps
+    assert steps.index("Name the failed tests") < steps.index("Keep this shard's report")
+    step = next(s for s in _jobs()["test"]["steps"] if s.get("name") == "Name the failed tests")
+    assert "ci_unit_guard.py failures" in step["run"] and "cancelled" in step["if"]
+
+
 def test_the_empty_report_never_replaces_a_real_one(tmp_path: Path) -> None:
     out = tmp_path / "shard-1.xml"
     out.write_text("real", encoding="utf-8")

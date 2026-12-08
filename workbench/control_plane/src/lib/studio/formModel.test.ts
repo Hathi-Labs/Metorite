@@ -14,11 +14,11 @@ import { describe, expect, it } from "vitest";
 
 import type { ActionResult, StudioDataDoor } from "./dataDoor";
 import {
-  addRow, afterLogicSend, checkLogicForm, editInput, editRow, initialLogicState, isShown, logicFormSpec, newFormKey,
-  removeRow, rowFieldKey, sendArgs, sendRecord, shownFields, type LogicState,
+  addRow, afterLogicSend, checkLogicForm, editInput, editRow, initialLogicState, isShown, logicFieldErrors, logicFormSpec,
+  newFormKey, removeRow, rowFieldKey, sendArgs, sendRecord, shownFields, type LogicState,
 } from "./formModel";
 import type { ViewDef } from "./manifest";
-import { createRealDoor } from "./realDoor";
+import { createRealDoor, mapAnswer } from "./realDoor";
 import { mapView } from "./viewBlocks";
 
 const ITEM = "11111111-1111-4111-8111-111111111111";
@@ -296,5 +296,85 @@ describe("the view id of a form submit", () => {
     const logic = mapView({ id: "post_form", block: "form", submit: "post", ...VIEW } as ViewDef, ctx);
     expect(record).toMatchObject({ kind: "form", view: "new_visit" });
     expect(logic).toMatchObject({ kind: "form", view: "post_form" });
+  });
+});
+
+// OPM-1e-3. The door names the input of a `bad_input` as `lines.<index>.<key>`. The form shows the
+// sentence under that input of that line. Mutation 6: return `out.fieldErrors` as it came from
+// `logicFieldErrors`. "a receipt with no rate shows the sentence at the rate" turns red.
+describe("a bad_input that names an input of a line (OPM-1e-3)", () => {
+  const rated = logicFormSpec({
+    inputs: [{ key: "kind", type: "select", required: true, options: ["receipt", "issue"] }],
+    lines: {
+      label: "Lines", max: 3,
+      fields: [
+        { key: "qty", type: "number", required: true },
+        { key: "rate", type: "money", label: "Rate", when: { field: "kind", values: ["receipt"] } },
+      ],
+    },
+  });
+  const TEXT = "This line brings stock in, so it needs a rate. Enter the rate.";
+  /** The 422 of the door for a receipt whose line `index` has no rate, through the real map. */
+  const refusal = (index: number, field = "rate") => mapAnswer(422, { detail: {
+    code: "bad_input", message: `Line ${index + 1}: ${TEXT}`, rule: null,
+    fieldErrors: [{ field: `lines.${index}.${field}`, message: TEXT }],
+  } });
+  const twoLines = (kind: string) => {
+    const make = keys();
+    let s = addRow(initialLogicState(rated, make), rated, make);
+    s = editInput(s, "kind", kind, make);
+    s = editRow(s, 0, "qty", "1", make);
+    return editRow(s, 1, "qty", "2", make);
+  };
+  const sendAnd = async (state: LogicState, answer: ActionResult) => {
+    const { door } = fakeDoor([answer]);
+    const out = await sendArgs(door, "post", { key: state.key }, { current: false });
+    if (out.kind !== "sent") throw new Error("busy");
+    return afterLogicSend(rated, state, out, { savedMessage: "Sent", sentKey: state.key });
+  };
+
+  it("a receipt with no rate shows the sentence at the rate of its line, and focuses it", async () => {
+    const state = twoLines("receipt");
+    const next = await sendAnd(state, refusal(1));
+    expect(next.errors).toEqual({ [rowFieldKey("lines", 1, "rate")]: TEXT });
+    expect(next.focus).toBe(rowFieldKey("lines", 1, "rate"));
+    expect(next.status).toBeNull();
+    expect(next.state).toBe(state);
+  });
+
+  it("a line input that does not show goes to the status line with its line number", async () => {
+    const next = await sendAnd(twoLines("issue"), refusal(0));
+    expect(next.errors).toEqual({});
+    expect(next.status).toEqual({ ok: false, text: `Line 1: ${TEXT}` });
+  });
+
+  it("an input of the form shows at that input, and a refusal with no field keeps the door's sentence", async () => {
+    const own = await sendAnd(twoLines("receipt"), mapAnswer(422, { detail: {
+      code: "bad_input", message: "Pick a kind.", rule: null, fieldErrors: [{ field: "kind", message: "Pick a kind." }],
+    } }));
+    expect(own.errors).toEqual({ kind: "Pick a kind." });
+    const fixed = "The input does not fit this logic module, so send the input that it declares.";
+    const none = await sendAnd(twoLines("receipt"), mapAnswer(422, { detail: {
+      code: "bad_input", message: fixed, rule: null, fieldErrors: [],
+    } }));
+    expect(none.errors).toEqual({});
+    expect(none.status).toEqual({ ok: false, text: fixed });
+  });
+
+  it("after an edit while the send was pending, a line error shows in the status line", async () => {
+    const state = twoLines("receipt");
+    const { door } = fakeDoor([refusal(1)]);
+    const out = await sendArgs(door, "post", { key: state.key }, { current: false });
+    if (out.kind !== "sent") throw new Error("busy");
+    const edited = removeRow(state, 0, () => "newer");
+    const next = afterLogicSend(rated, edited, out, { savedMessage: "Sent", sentKey: state.key });
+    expect(next.errors).toEqual({});
+    expect(next.status?.text).toBe(`Line 2: ${TEXT}`);
+  });
+
+  it("names no line of another lines key, and keeps it as it came", () => {
+    const placed = logicFieldErrors(rated, twoLines("receipt"), { "parts.0.rate": "x", "lines.9.rate": "y" });
+    expect(placed.errors).toEqual({ "parts.0.rate": "x", "Line 10": "y" });
+    expect(placed.rows).toEqual({});
   });
 });

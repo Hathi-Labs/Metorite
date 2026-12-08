@@ -52,6 +52,8 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_lane_release.py": "a fake process env holds a DSN as text, it opens no database",
     "test_operator_role_matrix_source.py": "a source fence, its docstring names the gate",
     "test_r8_roles_nonsuper.py": "creates and alters roles only, it reads no table",
+    "test_projects_bad_id_and_page.py": "its R8 case runs literal SELECTs only, it reads no table",
+    "test_r8_roles_concurrent_r8.py": "creates and alters one scratch role only, it reads no table",
     "test_signin_resolve_route.py": "a structural fence, its docstring names the gate",
     "test_sql_interval_shape.py": "a source fence, its docstring names the gate",
     "test_tenant_engine_scope_joins.py": "imports tenant_engine_scope with a fake engine, no database",

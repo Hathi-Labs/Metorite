@@ -6,6 +6,10 @@
  * `consent_hash` of the answer that the installer read. A 409 `consent_changed` means that the
  * live version asks for more than the answer showed, so the flow reads the consent again.
  *
+ * STU-CF-1a: the POST also carries the `version` and the `files_sha256` of that answer. Where the
+ * organization lets the owner approve their own version, the gateway approves it with them, and
+ * the org install goes on with no second approver.
+ *
  * This module holds NO list of capabilities. `sectionsOf` walks the answer, and a new key in the
  * answer draws as a new section with no change here. `LABELS` only gives a heading to a key that
  * it knows, and every other key gets its own name as its heading.
@@ -24,6 +28,8 @@ export interface ConsentAnswer {
   consent_hash: string;
   /** What the live version adds to the installed one. Null when the scope holds no install. */
   widens: string[] | null;
+  /** The hash of the files of the live version (STU-CF-1a). Null for no files, or an older gateway. */
+  files_sha256: string | null;
 }
 
 export type ConsentRead =
@@ -36,7 +42,10 @@ export type InstallResult =
   | { kind: "installed"; created: boolean; version: number | null }
   /** 202: the org install waits for a review. Nothing is installed. */
   | { kind: "pending" }
-  /** 409 `consent_changed`: the consent moved after the read. */
+  /**
+   * 409 `consent_changed`: the consent moved after the read. 409 `version_changed` (STU-CF-1a):
+   * a new version went live after the read. In both, the flow reads the terms again.
+   */
   | { kind: "changed"; message: string }
   | { kind: "error"; status: number; message: string };
 
@@ -67,6 +76,8 @@ export function parseConsent(body: unknown): ConsentAnswer | null {
     consent: body.consent,
     consent_hash: hash,
     widens,
+    files_sha256: typeof body.files_sha256 === "string" && /^[0-9a-f]{64}$/.test(body.files_sha256)
+      ? body.files_sha256 : null,
   };
 }
 
@@ -101,15 +112,32 @@ export async function getConsent(pkg: string, scope: string, fetchImpl: typeof f
   }
 }
 
-/** Install at the scope. `hash` is the `consent_hash` of the answer that the installer read. */
+/**
+ * The 409 codes that mean "the answer on screen is old". The install always sends the `version`
+ * of the read (STU-CF-1a), so a publish while the screen is open gives `version_changed`. Each
+ * code makes the flow read the terms again, so the next press installs what the screen shows.
+ */
+const RE_READ_CODES = new Set(["consent_changed", "version_changed"]);
+
+/** What the install sends back from the answer that the installer read. */
+export type InstallRead = Pick<ConsentAnswer, "consent_hash" | "version" | "files_sha256">;
+
+/** The body of the POST: the scope, and the hash, the version and the files hash of the read. */
+export function installBody(scope: string, read: InstallRead): Record<string, unknown> {
+  const body: Record<string, unknown> = { scope, consent_hash: read.consent_hash, version: read.version };
+  if (read.files_sha256) body.files_sha256 = read.files_sha256;
+  return body;
+}
+
+/** Install at the scope, with what the installer read (`installBody`). */
 export async function installPackage(
-  pkg: string, scope: string, hash: string, fetchImpl: typeof fetch = fetch,
+  pkg: string, scope: string, read: InstallRead, fetchImpl: typeof fetch = fetch,
 ): Promise<InstallResult> {
   try {
     const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/install`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scope, consent_hash: hash }),
+      body: JSON.stringify(installBody(scope, read)),
     });
     const body = await res.json().catch(() => null);
     if (res.status === 202) return { kind: "pending" };
@@ -121,7 +149,7 @@ export async function installPackage(
         version: install && typeof install.version === "number" ? install.version : null,
       };
     }
-    if (res.status === 409 && codeOf(body) === "consent_changed") {
+    if (res.status === 409 && RE_READ_CODES.has(codeOf(body) ?? "")) {
       return { kind: "changed", message: sentenceOf(body) ?? CHANGED_LINE };
     }
     return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE };
@@ -284,9 +312,10 @@ export interface InstallFlow {
 }
 
 /**
- * The flow of one screen. `install` sends the hash of the answer that the screen shows. On a 409 it
- * reads the consent again, shows the new answer with `changed` set, and sends nothing more. The
- * installer then reads the new terms and presses the button again.
+ * The flow of one screen. `install` sends the hash, the version and the files hash of the answer
+ * that the screen shows. On a 409 `consent_changed` or `version_changed` it reads the consent
+ * again, shows the new answer with `changed` set, and sends nothing more. The installer then reads
+ * the new terms and presses the button again.
  */
 export function createInstallFlow(
   pkg: string, scope: string,
@@ -317,7 +346,7 @@ export function createInstallFlow(
       const shown = view.answer;
       if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return;
       set({ busy: true, problem: null, changed: false, result: null });
-      const out = await installPackage(pkg, scope, shown.consent_hash, fetchImpl);
+      const out = await installPackage(pkg, scope, shown, fetchImpl);
       if (out.kind === "changed") {
         const read = await getConsent(pkg, scope, fetchImpl);
         if (read.kind === "hidden") {

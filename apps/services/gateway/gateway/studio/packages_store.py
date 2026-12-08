@@ -255,6 +255,16 @@ and :func:`approve_version` take a version whose files are all module files
 reads the flag ``STUDIO_CODE_APPROVAL_ORGS``, and this store reads no flag.
 A version with any other file keeps :data:`SCREEN_REVIEW_WAITS`.
 
+**Approve and read a screen (L1b, task 4877).** ``ai_studio_rows/L1.md``,
+section L1b, decisions D3 and D4. With *code_approval* and *code_screens*
+both True, the approve also takes a version whose files are each a module
+file, :data:`AGENTS_FILE` or a source file (:func:`is_source_file`, L1b-2
+D9: each ``.ts`` or ``.tsx`` file outside ``modules/``), under the same CE-4a
+hash rule. The route reads ``STUDIO_CODE_SCREENS_ORGS``.
+:func:`approved_screen_files` is the viewer read: the screen files
+(:func:`is_screen_source`) and the stored hash of ONE approved version, with
+no owner filter.
+
 **The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
 7 and 11).** :func:`lock_for_install` also reads the review state of the
 live version, and whether it holds files (:class:`InstallTarget`). A package
@@ -262,7 +272,20 @@ whose live version holds files is a code package, and
 :attr:`InstallTarget.approval_required` is the one rule of its group install
 and its share with people. :func:`tool_version_for_review` is the read of
 the approver: the files, the scopes, the packages and the last 5 runs of one
-``pending`` version, for a holder of ``studio:publish`` only.
+``pending`` version, or of a version that only its owner approved
+(STU-CF-1a), for a holder of ``studio:publish`` only.
+
+**The solo org install (STU-CF-1a, owner "yes go", 2026-12-07).**
+:func:`self_approve_for_org` lets the owner approve their own ``auto`` or
+``pending`` version for the org, in the org install only, while the route
+reads ``STUDIO_SELF_INSTALL_ORGS``. It is the ONE exemption from PKG-Q10:
+:func:`approve_version` and :func:`review_for_account` still refuse the
+owner and the publisher. A tool version takes no self move, and a version
+with code files needs the code flags of an approve by another holder. While
+a reject of another holder is not lifted by an approve of a higher version,
+no self move runs (:func:`_other_rejected`). A version that only its owner approved
+shows in :func:`tool_version_for_review`, and :func:`review_for_account`
+needs its ``files_sha256`` (:func:`_self_reviewed`).
 
 **Not here.** No UI. Install is WS-PKG. The routes are
 ``routes/studio/packages.py`` (A5, A5c-1 and A5c-2), which runs no SQL of
@@ -284,6 +307,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
@@ -292,8 +316,10 @@ from acb_common.secret_shapes import (
     PRIVATE_KEY_SHAPE,
     looks_like_secret,
 )
+from acb_common.studio_folder import split_folder, tree_sha
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
+    SCREEN_NAME,
     ManifestError,
     held_targets,
     manifest_hash,
@@ -304,6 +330,8 @@ from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
 from gateway.studio import code_right, objects_store, tool_gaps
+
+_log = get_logger("gateway.studio.packages_store")
 
 #: The value of ``apps.format`` for a Studio package.
 FORMAT = "manifest"
@@ -329,6 +357,16 @@ MODULES_DIR = "modules"
 MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json")
 #: CE-3a. The name of one module: the second part of a module path.
 MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+#: L1b D3. The first folder of a screen: ``screens/<Name>.tsx`` (L1b-2 D9),
+#: or the old shape ``screens/<name>/index.tsx``. ``studio_folder`` shows it
+#: as ``pages/``.
+SCREENS_DIR = "screens"
+#: ONE-3 (``ai_studio.md`` §6.5). The one file of the draft that is not code: the
+#: rules for a coding agent, at the top level of the folder, in this exact case.
+AGENTS_FILE = "AGENTS.md"
+#: L1b D1. The ``screen`` of a ``code`` view. ``acb_common.studio_manifest``
+#: owns the grammar. The client finds its file (L1b-2 D9).
+SCREEN_NAME_RE = re.compile(SCREEN_NAME, re.ASCII)
 #: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
 #: and of a bad module name. ``filePaths.ts`` gives the same sentence.
 MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
@@ -559,6 +597,17 @@ _REVIEW_FILE_PATHS_SQL = (
     "AND a.format = 'manifest' AND a.id = CAST(:id AS uuid) AND v.version = :v"
 )
 
+#: STU-CF-1a. The ``files_sha256`` of version ``:v`` of a package of the
+#: member, or NULL for no files. The consent read gives it to the owner, and
+#: the self approval of the org install compares it under the row lock.
+_VERSION_FILES_SHA_SQL = (
+    "SELECT v.files_sha256 "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v"
+)
+
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
 #: Both tables name the bound org, and ``owner_email`` names the member, so a
 #: package of another member or org gives no row. A package with no live
@@ -617,7 +666,13 @@ REVIEW_MOVES: Mapping[str, tuple[str, str]] = {
     "request": ("auto", "pending"),
     "approve": ("pending", "approved"),
     "reject": ("pending", "rejected"),
+    # STU-CF-1a: the owner approves their own version for the org, in the
+    # org install only (:func:`self_approve_for_org`).
+    "self_auto": ("auto", "approved"),
+    "self_pending": ("pending", "approved"),
 }
+#: STU-CF-1a. The self move of each state that may take one.
+SELF_MOVES: Mapping[str, str] = {"auto": "self_auto", "pending": "self_pending"}
 #: The op of the audit row of a review move.
 REVIEW_OP = "package.review"
 
@@ -648,6 +703,55 @@ _REVIEW_REQUESTER_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
     "AND app_version = :v AND kind = 'action' AND detail->>'op' = :op "
     "AND detail->>'review' = 'pending' ORDER BY id DESC LIMIT 1"
+)
+
+#: STU-CF-1a (review P2-2). The ``source`` of the newest review row of ONE
+#: version: ``self`` after a self approval of the org install, else NULL. The
+#: caller holds the row lock of :data:`_REVIEW_READ_SQL`.
+_REVIEW_SOURCE_SQL = (
+    "SELECT detail->>'source' FROM app_audit "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
+    "AND app_version = :v AND kind = 'action' AND detail->>'op' = :op "
+    "ORDER BY id DESC LIMIT 1"
+)
+
+#: STU-CF-1a (review P2-3, round 2). The reject guard of the self approval.
+#: ``R`` is the highest version number that a member who is not the owner
+#: ``:owner`` rejected. The read gives ``R`` while no member who is not the
+#: owner approved a version NUMBER above ``R``. No row: no guard. An approval
+#: of an org account writes ``approved`` too, so it counts under the same
+#: version test. The self approval of the owner never counts. The caller
+#: holds the lock of :data:`_REVIEW_APP_SHARE_SQL`.
+_REJECT_GUARD_SQL = (
+    "SELECT r.v FROM (SELECT max(app_version) AS v FROM app_audit "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
+    "AND kind = 'action' AND detail->>'op' = :op AND detail->>'review' = 'rejected' "
+    "AND lower(btrim(user_email)) <> lower(btrim(:owner))) r "
+    "WHERE r.v IS NOT NULL AND NOT EXISTS (SELECT 1 FROM app_audit a "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.app_id = CAST(:id AS uuid) "
+    "AND a.kind = 'action' AND a.detail->>'op' = :op AND a.detail->>'review' = 'approved' "
+    "AND lower(btrim(a.user_email)) <> lower(btrim(:owner)) AND a.app_version > r.v)"
+)
+
+#: STU-CF-1a (review round 2). The self approval takes the package row
+#: ``FOR SHARE`` before its version row. :func:`reject_version` takes the same
+#: row ``FOR NO KEY UPDATE`` first. The two modes conflict, so a reject of
+#: ANOTHER version and a self approval never pass each other: the second one
+#: reads what the first one wrote. An approve takes no lock on the package
+#: row, so it never waits on them. It locks only its version row
+#: (``FOR UPDATE OF v``). Its UPDATE does not change ``app_id``, so no FK
+#: check reads ``apps``. ``app_audit`` has no FK to ``apps``
+#: (``infra/postgres/114_custom_apps.sql``), so its audit INSERT reads no
+#: ``apps`` row either.
+_REVIEW_APP_SHARE_SQL = (
+    "SELECT 1 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) FOR SHARE"
+)
+_REVIEW_APP_LOCK_SQL = (
+    "SELECT 1 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) FOR NO KEY UPDATE"
 )
 
 #: The most pending versions in one read of :func:`list_pending_versions`.
@@ -1725,6 +1829,57 @@ def only_module_files(paths: object) -> bool:
     return len(listed) > 0 and all(is_module_path(p) for p in listed)
 
 
+def is_source_file(path: object) -> bool:
+    """True when *path* alone passes each path rule of :func:`check_file_paths`
+    (:func:`_check_one_path`), and it is a ``.ts`` or ``.tsx`` file outside
+    ``modules/`` in any case (L1b-2 D9). A module file and :data:`AGENTS_FILE`
+    are not. The approve takes such a file (:func:`only_code_files`), so the
+    approver reads it and the hash covers it. ``isSourceFile`` of
+    ``workbench/.../studio/filePaths.ts`` is its client twin, and
+    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
+    if not isinstance(path, str):
+        return False
+    try:
+        _check_one_path(path)
+    except PackageStoreError:
+        return False
+    return path.split("/")[0].lower() != MODULES_DIR and path != AGENTS_FILE
+
+
+def is_screen_source(path: object) -> bool:
+    """True when *path* is a file that a screen compiles (L1b-2 D9): an
+    :func:`is_source_file` with no segment that starts with ``.``. The
+    compiler of the browser refuses such a segment (``PATH_RE`` of
+    ``screenCompile.ts``), and one such file would fail the whole map. So a
+    file such as ``lib/.helpers.ts`` is approved and hashed, and it never
+    runs: no viewer read and no compile map holds it. ``screens/<Name>.tsx``
+    is a screen, and each other such file is part of its compile map, as in
+    G16 decision B. The old shape ``screens/<name>/index.tsx`` is such a file
+    too. The viewer read reads it. ``isScreenSource`` of
+    ``workbench/.../studio/draftScreens.ts`` is its client twin, and
+    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
+    return is_source_file(path) and not any(
+        part.startswith(".") for part in str(path).split("/"))
+
+
+def only_code_files(paths: object, *, screens: bool) -> bool:
+    """True when *paths* hold one file or more, and each path is a module
+    file, or, when *screens* is exactly True, :data:`AGENTS_FILE` or a
+    source file (:func:`is_source_file`, L1b-2 D9). With *screens* False
+    it is :func:`only_module_files`, which takes no :data:`AGENTS_FILE`
+    (CE-4a decision 1)."""
+    if screens is not True:
+        return only_module_files(paths)
+    if paths is None or isinstance(paths, str | bytes):
+        return False
+    try:
+        listed = list(paths)  # type: ignore[call-overload]
+    except TypeError:
+        return False
+    return len(listed) > 0 and all(
+        is_module_path(p) or p == AGENTS_FILE or is_source_file(p) for p in listed)
+
+
 def check_file_paths(files: object) -> None:
     """Refuse a draft file path that is not safe (G8a). Raises
     :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
@@ -1752,31 +1907,18 @@ def check_file_paths(files: object) -> None:
     CE-3c: the first segment matches ``modules`` in any case. The check does
     not normalise the path, and :func:`is_module_path` keeps
     :data:`MODULES_DIR` exact. So ``Modules/x.ts`` and ``Modules/x/main.py``
-    get :data:`MODULE_PATH_TEXT`."""
+    get :data:`MODULE_PATH_TEXT`.
+
+    ONE-3 adds one more shape: :data:`AGENTS_FILE` at the top level needs no
+    ``.ts`` or ``.tsx`` extension. ``agents.md`` and ``docs/AGENTS.md`` stay
+    refused, with the G8a sentence."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
     folders: dict[str, str] = {}  # the case-folded folder prefix -> the prefix as sent
     for path in files:
-        if not isinstance(path, str) or not path:
-            raise _bad_path("Each path must be text that is not empty.")
-        if len(path) > MAX_FILE_PATH_CHARS:
-            raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
-        if path.startswith("/"):
-            raise _bad_path("A path is relative. Remove the first /.")
-        if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-            raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
+        _check_one_path(path)
         segments = path.split("/")
-        if len(segments) > MAX_FILE_PATH_DEPTH:
-            raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
-        if segments[0].lower() == MODULES_DIR and not is_module_path(path):
-            raise _bad_path(MODULE_PATH_TEXT)
-        for segment in segments:
-            _check_path_segment(segment)
-        name = segments[-1]
-        ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
-        if (ext is None or len(name) == len(ext)) and not is_module_path(path):
-            raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
         if key in folded_files:
             raise _bad_path("Two paths differ only in case. Rename one of them.")
@@ -1788,6 +1930,34 @@ def check_file_paths(files: object) -> None:
                 raise _bad_path("Two folders differ only in case. Rename one of them.")
     if folded_files & folders.keys():
         raise _bad_path("A file and a folder have the same name. Rename one of them.")
+
+
+def _check_one_path(path: object) -> None:
+    """The rules of :func:`check_file_paths` that read one path alone, in
+    their order. Raises :class:`PackageStoreError` with the first refusal.
+    The rules that compare two paths stay in :func:`check_file_paths`.
+    :func:`is_source_file` reads it too, so the approve and the draft save
+    keep one rule (L1b-2 D9)."""
+    if not isinstance(path, str) or not path:
+        raise _bad_path("Each path must be text that is not empty.")
+    if len(path) > MAX_FILE_PATH_CHARS:
+        raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
+    if path.startswith("/"):
+        raise _bad_path("A path is relative. Remove the first /.")
+    if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
+    segments = path.split("/")
+    if len(segments) > MAX_FILE_PATH_DEPTH:
+        raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
+    if segments[0].lower() == MODULES_DIR and not is_module_path(path):
+        raise _bad_path(MODULE_PATH_TEXT)
+    for segment in segments:
+        _check_path_segment(segment)
+    name = segments[-1]
+    ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
+    if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
+            and path != AGENTS_FILE):
+        raise _bad_path("Each file is a .ts or a .tsx file with a name.")
 
 
 def _files_size(files: Mapping[Any, Any]) -> int | None:
@@ -2361,6 +2531,17 @@ async def get_version(db: Any, member: str, package_id: str,
     return None if row is None else _version(row)
 
 
+async def version_files_sha256(db: Any, member: str, package_id: str,
+                               version: int) -> str | None:
+    """The ``files_sha256`` of one version of a package of *member*, or None
+    when the version holds no files or no such version exists (STU-CF-1a).
+    A read: no lock."""
+    v = _version_number(version)
+    row = (await db.execute(text(_VERSION_FILES_SHA_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": v})).first()
+    return None if row is None or row[0] is None else str(row[0])
+
+
 #: The codes of a stored tool that a member may not run (SBX-6b, §12.7
 #: decision 5). ``acb_skills.user_tool_build`` answers with the same text.
 TOOL_PAUSED = "paused"
@@ -2624,6 +2805,63 @@ async def approved_module_names(db: Any, member: str,
         if is_module_path(f"{MODULES_DIR}/{r[1]}/tool.json"))
     return ModuleNames(rows=rows, truncated=truncated)
 
+
+@dataclass(frozen=True)
+class RunnableModuleFiles:
+    """The version of one module that a member runs (CE-4c-2). ``files`` and
+    ``files_sha256`` are of the WHOLE version, as the row holds them, so the
+    caller checks the hash of the whole version first. ``refusal`` is None or
+    :data:`TOOL_NOT_APPROVED`. The row names no owner and no author, so no
+    caller can mint for the author."""
+
+    package_id: str
+    name: str
+    version: int
+    files: Any = None
+    files_sha256: str | None = None
+    refusal: str | None = None
+
+
+async def runnable_module_files(db: Any, member: str, package_id: str,
+                                name: str) -> RunnableModuleFiles | None:
+    """The version that holds the module *name* of *package_id* for *member*,
+    or None for ``not_found`` (CE-4c-2).
+
+    The reach is the reach of CE-4b (``routes/studio/actions.module_rows``):
+    ``resolve.reaching_installs``, then ``widest_per_app``. A widest install
+    whose version is not ``approved`` gives :data:`TOOL_NOT_APPROVED`. Then
+    :func:`approved_module_names` must name the module in that version.
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, the viewer, never request input (R5). RLS binds each table."""
+    from gateway.package_host.resolve import reaching_installs, widest_per_app
+
+    who = _member(member)
+    pid = _package_id(package_id)
+    if "@" not in who or not _good_module_name(name):
+        return None
+    seen, _groups = await reaching_installs(db, viewer=who)
+    chosen = next((i for i in widest_per_app(seen)
+                   if i.app_id == pid and i.version is not None), None)
+    if chosen is None:
+        return None
+    version = int(chosen.version or 0)
+    if chosen.review_status != "approved":
+        return RunnableModuleFiles(package_id=pid, name=name, version=version,
+                                   refusal=TOOL_NOT_APPROVED)
+    found = await approved_module_names(db, who, [(pid, version)])
+    if not any(m.package_id == pid and m.name == name for m in found.rows):
+        return None
+    row = (await db.execute(text(_VERSION_FILES_SQL), {"id": pid, "v": version})).first()
+    if row is None or row[3] != "approved":
+        return RunnableModuleFiles(package_id=pid, name=name, version=version,
+                                   refusal=TOOL_NOT_APPROVED)
+    return RunnableModuleFiles(
+        package_id=pid, name=name, version=version, files=_loaded(row[0]),
+        files_sha256=None if row[1] is None else str(row[1]))
+
+
 # --- the approval for the org (J2, PKG-11b-2) --------------------------------
 
 
@@ -2631,16 +2869,23 @@ async def approved_module_names(db: Any, member: str,
 NO_PUBLISH_RIGHT = "Only a holder of studio:publish can approve or reject a version."
 #: The refusal of an approval by the publisher or the owner (PKG-Q10).
 SELF_APPROVAL = ("The member who published this version, or the owner of the package, "
-                 "cannot approve it. Another holder of studio:publish approves.")
+                 "cannot approve it here. Ask another holder of studio:publish to approve it.")
 #: G8b decision 5. The refusal of an approve of a version with TS files. The
 #: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
 #: (:func:`tool_version_for_review`), and it shows each file of a version.
 #: CE-4a lifts the refusal only for a version of modules, behind its flag.
-#: The screen lift waits for L1b. The text is true in each case.
+#: L1b lifts it for a version of screen and module files, behind both flags
+#: (:func:`only_code_files`, L1b-2 D9). The text is true in each case that
+#: keeps it: the flags are off, a file is not a module file, ``AGENTS.md`` or
+#: a ``.ts`` or ``.tsx`` file outside ``modules/``, or the version is not
+#: approved yet (``_approval_gate`` of the route).
 SCREEN_REVIEW_WAITS = branded(
-    "This version holds code files. A version with screen files cannot be "
-    "approved yet, and a version of modules needs Studio code approval. "
-    "Nothing was written.")
+    "This version holds code files, so it needs an approval before other people get it. "
+    "A version of modules needs Studio code approval on for your organization. A version "
+    "with screens or AGENTS.md needs Studio code approval and Studio code screens on. Each "
+    "file must be "
+    "a module file in modules/<name>/, AGENTS.md, or a .ts or .tsx file outside modules/. "
+    "Ask for the approval, or move the other files and publish again. Nothing was written.")
 
 
 #: CE-4a decision 2. The refusal of an approve of a version of modules that
@@ -2649,6 +2894,35 @@ SCREEN_REVIEW_WAITS = branded(
 FILES_NOT_READ = (
     "Read the files of this version, then approve it with their files_sha256. "
     "The hash is missing or the files changed. Nothing was written.")
+
+#: STU-CF-1a (review round 2, P3 of the PR A review). The refusals of the
+#: approval of an org account for a version that only its owner approved,
+#: when a code setting is off. The settings are operator settings
+#: (``STUDIO_CODE_APPROVAL_ORGS``, ``STUDIO_CODE_SCREENS_ORGS``), so an org
+#: admin cannot turn them on. The text names what is off and a step that the
+#: reader can take.
+ACCOUNT_CODE_APPROVAL_OFF = branded(
+    "This version holds code files, and Studio code approval is not on for your "
+    "organization. So no org account can be approved for it. To use code files, ask "
+    "Metorite support. Else publish a version with no code files, then approve its account. "
+    "Nothing was written.")
+ACCOUNT_CODE_SCREENS_OFF = branded(
+    "This version holds screen files or AGENTS.md, and each of them needs Studio code "
+    "screens. Studio code screens is not on for your organization. So no org account can be "
+    "approved for it. To use screens, ask Metorite support. Else publish a version with no "
+    "screen files and no AGENTS.md, then approve its account. Nothing was written.")
+ACCOUNT_CODE_OUTSIDE = (
+    "This version holds a file that is not a module file in modules/<name>/, AGENTS.md, or "
+    "a .ts or .tsx file outside modules/. So no org account can be approved for it. Remove "
+    "the file, publish again, then approve the account of the new version. Nothing was "
+    "written.")
+
+#: STU-CF-1a. The refusal of a self approval whose body does not name the
+#: live version and its ``files_sha256``, as the consent read gives them.
+#: The route answers 409 ``review_conflict`` with it, and nothing is written.
+SELF_NOT_READ = (
+    "Read the install terms again, then install with the version and the files_sha256 "
+    "that they name. The version or the hash is missing or changed. Nothing was written.")
 
 
 class ApprovalConflict(Exception):
@@ -2665,6 +2939,23 @@ class ApprovalConflict(Exception):
 class ApprovalRefused(Exception):
     """The actor may not make this move. Nothing was written. The route
     answers 403."""
+
+
+class SelfApproveClosed(Exception):
+    """STU-CF-1a: the version takes no self move. It is a tool version
+    (:func:`is_tool_version`), or the reject guard holds
+    (:func:`_other_rejected`). Nothing was written.
+    The route asks for the approval of another holder, as with the flag off."""
+
+
+@dataclass(frozen=True)
+class SelfApproval:
+    """The answer of :func:`self_approve_for_org` (STU-CF-1a). ``moved`` is
+    True only when THIS call made the self move under the row lock. A version
+    that was ``approved`` already gives False, and nothing was written."""
+
+    version: PackageVersion
+    moved: bool
 
 
 @dataclass(frozen=True)
@@ -2695,12 +2986,17 @@ def _right(can_publish: object) -> None:
 
 
 async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move: str,
-                       requested_by: str) -> PackageVersion:
+                       requested_by: str,
+                       account: Mapping[str, Any] | None = None,
+                       extra: Mapping[str, Any] | None = None) -> PackageVersion:
     """Move one version along :data:`REVIEW_MOVES`, with its audit row.
 
     The caller holds the row lock of :func:`_review_row`. A state that is not
     the expected one raises :class:`ApprovalConflict`. The guarded UPDATE must
-    change exactly one row, or :class:`ApprovalConflict` raises too."""
+    change exactly one row, or :class:`ApprovalConflict` raises too. WS-STU
+    I9b-2: *account* names the org account of an approval of an account, and
+    the one audit row holds it. STU-CF-1a: *extra* adds keys to the detail of
+    that row (``source`` and ``files_sha256`` of a self approval)."""
     expected, to = REVIEW_MOVES[move]
     if current.review_status != expected:
         raise ApprovalConflict(
@@ -2710,30 +3006,41 @@ async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move:
         "id": pid, "v": current.version, "expected": expected, "to": to})).all()
     if len(rows) != 1:
         raise ApprovalConflict("The version changed under this move. Nothing was written.")
-    await _audit(db, actor, pid, current.version, "action", {
-        "op": REVIEW_OP, "review": to, "by": actor, "requested_by": requested_by})
+    detail: dict[str, Any] = {"op": REVIEW_OP, "review": to, "by": actor,
+                              "requested_by": requested_by}
+    if account is not None:
+        detail["account"] = dict(account)
+    if extra is not None:
+        detail.update({k: v for k, v in extra.items() if k not in detail})
+    await _audit(db, actor, pid, current.version, "action", detail)
     return _version(rows[0])
 
 
-def _review_waits(paths: object, code_approval: bool) -> bool:
+def _review_waits(paths: object, code_approval: bool, code_screens: bool = False) -> bool:
     """True when a version with *paths* must keep :data:`SCREEN_REVIEW_WAITS`.
     A version with TS files waits. CE-4a: a version whose files are all
-    module files opens only when *code_approval* is exactly True."""
+    module files opens only when *code_approval* is exactly True. L1b D3: a
+    version whose files are each a module file, ``AGENTS.md`` or a screen
+    file (L1b-2 D9) opens only when *code_approval* and *code_screens* are
+    both exactly True."""
     if not holds_screen_files(paths):
         return False
-    return not (code_approval is True and only_module_files(paths))
+    return not (code_approval is True
+                and only_code_files(paths, screens=code_screens is True))
 
 
 def _check_code_approve(found: Any, state: str, code_approval: bool,
-                        files_sha256: str | None) -> None:
+                        files_sha256: str | None, code_screens: bool = False) -> None:
     """The file rules of an approve, under the row lock (G8b, CE-4a).
 
     *found* is the row of :data:`_REVIEW_FILE_PATHS_SQL`. A version that
     must wait raises :data:`SCREEN_REVIEW_WAITS`. A version of modules needs
     *files_sha256* equal to the stored hash, or :data:`FILES_NOT_READ` raises.
-    A tool version and a version with no files pass."""
+    A tool version and a version with no files pass. L1b: *code_screens*
+    also opens a version of screen and module files, under the same hash
+    rule."""
     paths = found[0]
-    if _review_waits(paths, code_approval):
+    if _review_waits(paths, code_approval, code_screens):
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, state)
     if not holds_screen_files(paths):
         return
@@ -2743,7 +3050,8 @@ def _check_code_approve(found: Any, state: str, code_approval: bool,
 
 
 async def request_org_approval(db: Any, member: str, package_id: str, version: int, *,
-                               code_approval: bool = False) -> PackageVersion | None:
+                               code_approval: bool = False,
+                               code_screens: bool = False) -> PackageVersion | None:
     """Ask for the approval of *version* for the org: ``auto`` to ``pending``.
 
     Only the owner of the package asks. Answers None when the bound org holds
@@ -2763,7 +3071,8 @@ async def request_org_approval(db: Any, member: str, package_id: str, version: i
     CE-4a: with *code_approval* True, a version whose files are all module
     files (:func:`only_module_files`) is asked as any other version. The
     route reads the flag and passes it. A version with a screen file keeps
-    the refusal."""
+    the refusal, unless *code_screens* is True too (L1b D3) and each file is
+    a module file, ``AGENTS.md`` or a screen file (L1b-2 D9)."""
     m = _member(member)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2771,13 +3080,111 @@ async def request_org_approval(db: Any, member: str, package_id: str, version: i
     if current is None or not _same(current.owner_email, m):
         return None
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
-    if found is not None and _review_waits(found[0], code_approval):
+    if found is not None and _review_waits(found[0], code_approval, code_screens):
         # current None: the refusal does not hang on the state. The route
         # answers 404 for an ``auto`` state, and the owner must get the 409.
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
     if current.review_status == "pending":
         return await get_version(db, m, pid, v)
     return await _move_review(db, m, pid, current, "request", m)
+
+
+async def self_approve_for_org(db: Any, member: str, package_id: str, version: int, *,
+                               can_publish: bool, seen_version: int | None,
+                               files_sha256: str | None, code_approval: bool = False,
+                               code_screens: bool = False) -> SelfApproval | None:
+    """The owner approves their own *version* for the org, in the org
+    install only (STU-CF-1a, owner decision "yes go", 2026-12-07).
+
+    The ONE exemption from PKG-Q10. :func:`approve_version` and
+    :func:`review_for_account` still refuse the owner and the publisher.
+    The route calls this only from the org install, and only while the flag
+    ``STUDIO_SELF_INSTALL_ORGS`` holds the org. The store reads no flag.
+
+    *can_publish* must be exactly True (:class:`ApprovalRefused`, before any
+    statement). Answers None when the bound org holds no such version of a
+    package of *member*. It locks the package row ``FOR SHARE``
+    (:data:`_REVIEW_APP_SHARE_SQL`), then the version row. Under the locks:
+
+    * An ``approved`` version answers with ``moved`` False, and nothing is
+      written.
+    * A ``rejected`` version raises :class:`ApprovalConflict` with its state.
+    * While the reject guard holds (:func:`_other_rejected`), the call raises
+      :class:`SelfApproveClosed`: no self move. So the owner cannot pass the
+      reject of another holder by a publish of the same draft.
+    * A tool version raises :class:`SelfApproveClosed`: no self move.
+    * A version with code files follows the rule of an approve by another
+      holder (:func:`_review_waits`): the same *code_approval* and
+      *code_screens*, or :data:`SCREEN_REVIEW_WAITS` with no state.
+    * *seen_version* must be *version*, and *files_sha256* must equal the
+      stored hash (None for a version with no files). Else
+      :data:`SELF_NOT_READ` raises with no state, and nothing is written.
+
+    The move is ``self_auto`` or ``self_pending`` of :data:`REVIEW_MOVES`,
+    through :func:`_move_review`. Its one audit row holds ``source: self``
+    and the stored ``files_sha256``. The answer then has ``moved`` True."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    _right(can_publish)
+    await db.execute(text(_REVIEW_APP_SHARE_SQL), {"id": pid})
+    current = await _review_row(db, pid, v)
+    if current is None or not _same(current.owner_email, m):
+        return None
+    if current.review_status == "approved":
+        kept = await get_version(db, m, pid, v)
+        return None if kept is None else SelfApproval(version=kept, moved=False)
+    move = SELF_MOVES.get(current.review_status)
+    if move is None:
+        raise ApprovalConflict(
+            f"The version is {current.review_status}, so you cannot approve it for the "
+            "organization. Publish a new version, then install again.", current.review_status)
+    if await _other_rejected(db, pid, current.owner_email):
+        raise SelfApproveClosed(pid)
+    found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
+    paths = None if found is None else found[0]
+    stored = None if found is None or found[1] is None else str(found[1])
+    if is_tool_version(paths):
+        raise SelfApproveClosed(pid)
+    if _review_waits(paths, code_approval, code_screens):
+        raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
+    if type(seen_version) is not int or seen_version != v or files_sha256 != stored:
+        raise ApprovalConflict(SELF_NOT_READ, None)
+    requested_by = m if current.review_status == "auto" else await _requester(db, pid, current)
+    moved = await _move_review(db, m, pid, current, move, requested_by,
+                               extra={"source": "self", "files_sha256": stored})
+    return SelfApproval(version=moved, moved=True)
+
+
+async def _other_rejected(db: Any, pid: str, owner: str) -> bool:
+    """The reject guard (STU-CF-1a, review P2-3, round 2). True while a
+    member who is not *owner* rejected some version of the package, and no
+    member who is not *owner* approved a version number above the highest
+    such reject (:data:`_REJECT_GUARD_SQL`). It reads ``app_audit`` in the
+    transaction of the caller. In an org with one holder, no such reject
+    exists, so the answer is False."""
+    row = (await db.execute(text(_REJECT_GUARD_SQL), {
+        "id": pid, "op": REVIEW_OP, "owner": owner})).first()
+    return row is not None and row[0] is not None
+
+
+def _account_code_refusal(paths: object, code_approval: bool) -> str:
+    """The text of an account refusal for an approved code version that
+    :func:`_review_waits` holds (STU-CF-1a, review round 2)."""
+    if code_approval is not True:
+        return ACCOUNT_CODE_APPROVAL_OFF
+    if only_code_files(paths, screens=True):
+        return ACCOUNT_CODE_SCREENS_OFF
+    return ACCOUNT_CODE_OUTSIDE
+
+
+async def _self_reviewed(db: Any, pid: str, version: int) -> bool:
+    """True when the newest review row of *version* holds ``source: self``
+    (STU-CF-1a, review P2-2): only the owner approved it, and nobody else
+    read its files under a hash."""
+    row = (await db.execute(text(_REVIEW_SOURCE_SQL), {
+        "id": pid, "v": version, "op": REVIEW_OP})).first()
+    return row is not None and row[0] == "self"
 
 
 async def _requester(db: Any, pid: str, current: _ReviewRow) -> str:
@@ -2789,7 +3196,8 @@ async def _requester(db: Any, pid: str, current: _ReviewRow) -> str:
 
 async def approve_version(db: Any, approver: str, package_id: str, version: int, *,
                           can_publish: bool, code_approval: bool = False,
-                          files_sha256: str | None = None) -> PackageVersion | None:
+                          files_sha256: str | None = None,
+                          code_screens: bool = False) -> PackageVersion | None:
     """Approve *version* for the org: ``pending`` to ``approved``.
 
     *can_publish* is the check of ``studio:publish`` that the caller made for
@@ -2802,13 +3210,17 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
     G8b decision 5: a ``pending`` version that holds TS files
     (:func:`holds_screen_files`) raises :class:`ApprovalConflict` with
     :data:`SCREEN_REVIEW_WAITS`, and nothing is written. The reader of SBX-6c
-    shows the files, but the screen lift waits for L1b.
+    shows the files.
 
     CE-4a: with *code_approval* True, a ``pending`` version whose files are
     all module files approves only when *files_sha256* equals the stored
     hash, read under the row lock. A missing or another hash raises
     :class:`ApprovalConflict` with :data:`FILES_NOT_READ`, and nothing is
-    written. Each other version ignores *files_sha256*."""
+    written. Each other version ignores *files_sha256*.
+
+    L1b D3: with *code_screens* True too, a version whose files are each a
+    module file, ``AGENTS.md`` or a source file (:func:`is_source_file`,
+    L1b-2 D9) follows the same rule."""
     a = _member(approver)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2821,7 +3233,8 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
     if current.review_status == "pending":
         found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
         if found is not None:
-            _check_code_approve(found, current.review_status, code_approval, files_sha256)
+            _check_code_approve(found, current.review_status, code_approval, files_sha256,
+                                code_screens)
     return await _move_review(db, a, pid, current, "approve", await _requester(db, pid, current))
 
 
@@ -2831,15 +3244,125 @@ async def reject_version(db: Any, rejecter: str, package_id: str, version: int, 
 
     The rule of the right is the rule of :func:`approve_version`. Any holder of
     ``studio:publish`` can reject, the publisher and the owner too, because a
-    reject only narrows the share. A rejected version stays rejected."""
+    reject only narrows the share. A rejected version stays rejected.
+
+    STU-CF-1a: it locks the package row ``FOR NO KEY UPDATE`` first
+    (:data:`_REVIEW_APP_LOCK_SQL`), so it never passes a self approval of
+    another version, which holds that row ``FOR SHARE``."""
     r = _member(rejecter)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    _right(can_publish)
+    await db.execute(text(_REVIEW_APP_LOCK_SQL), {"id": pid})
+    current = await _review_row(db, pid, v)
+    if current is None:
+        return None
+    return await _move_review(db, r, pid, current, "reject", await _requester(db, pid, current))
+
+
+#: WS-STU I9b-2. The states from which an approval of an org account runs:
+#: a ``pending`` version moves to ``approved``, and an ``approved`` version
+#: keeps its state, so an admin can approve a reconnected account.
+ACCOUNT_REVIEW_STATES = frozenset({"pending", "approved"})
+
+
+@dataclass(frozen=True)
+class AccountReview:
+    """One version under its row lock, ready for the approval of an org
+    account (WS-STU I9b-2). :func:`review_for_account` makes it, and
+    :func:`record_account_review` writes the move and the audit row."""
+
+    package_id: str
+    version: int
+    approver: str
+    row: _ReviewRow
+    requested_by: str
+    #: STU-CF-1a (review P2-2): the stored hash that the approver sent and the
+    #: store compared, for a version that only its owner approved. Else None.
+    files_sha256: str | None = None
+
+    @property
+    def review_status(self) -> str:
+        """The state of the version under the lock."""
+        return self.row.review_status
+
+
+async def review_for_account(db: Any, approver: str, package_id: str, version: int, *,
+                             can_publish: bool,
+                             code_approval: bool = False,
+                             files_sha256: str | None = None,
+                             code_screens: bool = False) -> AccountReview | None:
+    """Lock *version* for the approval of an org account (WS-STU I9b-2).
+
+    The rules of :func:`approve_version` hold: *can_publish* must be exactly
+    ``True`` (:class:`ApprovalRefused`, before any statement), the version row
+    is read ``FOR UPDATE OF v`` (:func:`_review_row`), and the publisher of
+    the version and the owner of the package raise :class:`ApprovalRefused`
+    (PKG-Q10). Answers None when the bound org holds no such version. A
+    version that is not ``pending`` or ``approved`` raises
+    :class:`ApprovalConflict` with its state. A ``pending`` version must pass
+    the file rules of an approve with no ``files_sha256`` (G8b, CE-4a), so a
+    version of modules is approved first with ``.../approval/approve``.
+
+    STU-CF-1a (review P2-2): an ``approved`` version whose newest review row
+    holds ``source: self`` (:func:`_self_reviewed`) was read by its owner
+    only. It must pass the same file rules, with *files_sha256* equal to the
+    stored hash and the same *code_approval* and *code_screens*. The approver
+    reads the files first with :func:`tool_version_for_review`.
+
+    Nothing is written. The caller writes with :func:`record_account_review`
+    in the same transaction."""
+    who = _member(approver)
     pid = _package_id(package_id)
     v = _version_number(version)
     _right(can_publish)
     current = await _review_row(db, pid, v)
     if current is None:
         return None
-    return await _move_review(db, r, pid, current, "reject", await _requester(db, pid, current))
+    if _same(current.published_by, who) or _same(current.owner_email, who):
+        raise ApprovalRefused(SELF_APPROVAL)
+    if current.review_status not in ACCOUNT_REVIEW_STATES:
+        raise ApprovalConflict(
+            f"The version is {current.review_status}, so no org account can be approved for "
+            "it. Only a version that is pending or approved can.", current.review_status)
+    checked: str | None = None
+    if current.review_status == "pending":
+        found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
+        if found is not None:
+            _check_code_approve(found, current.review_status, code_approval, None)
+    elif await _self_reviewed(db, pid, v):
+        found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
+        if found is not None and holds_screen_files(found[0]):
+            if _review_waits(found[0], code_approval, code_screens):
+                raise ApprovalConflict(
+                    _account_code_refusal(found[0], code_approval), current.review_status)
+            _check_code_approve(found, current.review_status, code_approval, files_sha256,
+                                code_screens)
+            checked = str(found[1])
+    return AccountReview(package_id=pid, version=v, approver=who, row=current,
+                         requested_by=await _requester(db, pid, current), files_sha256=checked)
+
+
+async def record_account_review(db: Any, review: AccountReview,
+                                account: Mapping[str, Any]) -> str:
+    """Write the review side of an approval of an org account, and give the
+    new state (WS-STU I9b-2). A ``pending`` version moves to ``approved``
+    through :func:`_move_review`. An ``approved`` version keeps its state.
+    Each case writes ONE ``app_audit`` row (op :data:`REVIEW_OP`, review
+    ``approved``) that names *account*. The caller holds the lock of
+    :func:`review_for_account`."""
+    if review.review_status == "pending":
+        moved = await _move_review(db, review.approver, review.package_id, review.row,
+                                   "approve", review.requested_by, account=account)
+        return moved.review_status
+    detail: dict[str, Any] = {
+        "op": REVIEW_OP, "review": review.review_status, "by": review.approver,
+        "requested_by": review.requested_by, "account": dict(account)}
+    if review.files_sha256 is not None:
+        # STU-CF-1a (review P2-2): the hash that this approver read.
+        detail["files_sha256"] = review.files_sha256
+    await _audit(db, review.approver, review.package_id, review.version, "action", detail)
+    return review.review_status
 
 
 @dataclass(frozen=True)
@@ -2896,15 +3419,21 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
 #: the ``runtime.packages`` of its manifest (SBX-6c, ``agent_sandbox.md``
 #: §12.7 decision 11). Like :data:`_PENDING_SQL`, it does not filter on the
 #: member, because the approver is not the owner. RLS and the bound org scope
-#: it. A version in another state, and a version of an archived package, give
-#: no row. A read only: no lock.
+#: it. STU-CF-1a (review P2-2): an ``approved`` version whose newest review
+#: row holds ``source: self`` shows too, so a second holder can read the files
+#: before an approval of an org account. A version in another state, and a
+#: version of an archived package, give no row. A read only: no lock.
 _REVIEW_VERSION_SQL = (
     "SELECT a.id::text, a.name, a.owner_email, v.version, v.published_by, v.published_at, "
     "v.files, v.files_sha256, v.manifest #> '{runtime,packages}' "
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.status <> 'archived' AND a.id = CAST(:id AS uuid) "
-    "AND v.version = :v AND v.review_status = 'pending'"
+    "AND v.version = :v AND (v.review_status = 'pending' OR (v.review_status = 'approved' "
+    "AND (SELECT r.detail->>'source' FROM app_audit r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.app_id = v.app_id "
+    "AND r.app_version = v.version AND r.kind = 'action' AND r.detail->>'op' = :op "
+    "ORDER BY r.id DESC LIMIT 1) = 'self'))"
 )
 
 
@@ -2968,7 +3497,9 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
                                   can_publish: bool) -> VersionForReview | None:
     """The files, the scopes, the packages and the last runs of ONE
     ``pending`` version of the bound org, for its approver (SBX-6c,
-    ``agent_sandbox.md`` §12.7 decision 11).
+    ``agent_sandbox.md`` §12.7 decision 11). STU-CF-1a: also of an
+    ``approved`` version that only its owner approved, for the approval of
+    an org account (:func:`review_for_account`).
 
     *can_publish* is the check of ``studio:publish`` that the caller made.
     Anything but ``True`` raises :class:`ApprovalRefused` before any
@@ -2983,7 +3514,7 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
     _right(can_publish)
     pid = _package_id(package_id)
     v = _version_number(version)
-    row = (await db.execute(text(_REVIEW_VERSION_SQL), {"id": pid, "v": v})).first()
+    row = (await db.execute(text(_REVIEW_VERSION_SQL), {"id": pid, "v": v, "op": REVIEW_OP})).first()
     if row is None:
         return None
     files = _loaded(row[6])
@@ -2995,6 +3526,74 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
         published_by=str(row[4]), published_at=row[5], files=files,
         files_sha256=None if row[7] is None else str(row[7]), read_scopes=reads,
         write_scopes=writes, packages=_package_pins(row[8]), runs=tuple(runs))
+
+
+# --- the viewer read of a screen (L1b) ----------------------------------------
+
+#: L1b D4. The files and the stored hash of ONE approved version of a package
+#: of the bound org. Like :data:`_REVIEW_VERSION_SQL`, it does not filter on
+#: the member, because a viewer is not the owner. RLS and the bound org scope
+#: it. The caller passes the version of the install that the viewer sees
+#: (``package_host/viewer.installed_app``), never request input. A version in
+#: another state, a paused or archived package and a package of another org
+#: give no row. A read only: no lock.
+_APPROVED_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256 "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.id = CAST(:id AS uuid) AND v.version = :v AND v.review_status = 'approved'"
+)
+
+
+@dataclass(frozen=True)
+class ScreenFiles:
+    """The screen files of one approved version (L1b D4).
+
+    ``files`` holds each path of :func:`is_screen_source` (L1b-2 D9): each
+    ``.ts`` and ``.tsx`` file outside ``modules/`` with no segment that
+    starts with ``.``, and never a module file or ``AGENTS.md``. ``files_sha256`` is the stored hash of the version, the
+    hash that the approver read. It covers each file of the version, so each
+    file of ``files`` is a file that the approver read."""
+
+    files: dict[str, str]
+    files_sha256: str | None
+
+
+async def screen_paused(db: Any) -> bool:
+    """True when the code switch of the bound org is paused, for the viewer
+    read of a screen (L1b D4). A fault of the read answers True too, so the
+    route fails closed. It reads ``code_right.read_setting`` only: a viewer is
+    not a writer, so it never asks ``code_refusal``."""
+    try:
+        return (await code_right.read_setting(db)).paused
+    except Exception as exc:  # a fault of the read fails closed
+        _log.warning("studio.packages.screen_pause_read_failed", error=type(exc).__name__)
+        return True
+
+
+async def approved_screen_files(db: Any, package_id: str, version: int) -> ScreenFiles | None:
+    """The screen files of *version* of *package_id*, for a viewer (L1b D4).
+
+    *db* is a session that the caller opened with ``tenant_session()``. The
+    caller checks first that the viewer sees an install of this version.
+    Answers None when the bound org holds no such approved version, or when
+    the version holds no screen file (:func:`is_screen_source`). A value that
+    is not text never shows.
+    A tool version (:func:`is_tool_version`) is never a screen, even when it
+    holds ``screens/`` paths, because its approve takes no files hash."""
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
+    if row is None:
+        return None
+    files = _loaded(row[0])
+    if not isinstance(files, dict) or is_tool_version(files):
+        return None
+    shown = {k: t for k, t in files.items() if is_screen_source(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------
@@ -3437,10 +4036,44 @@ async def get_revision(db: Any, member: str, package_id: str, seq: int) -> Draft
     return None if row is None else _revision(row)
 
 
+#: The refusal of a revert that would remove a published part.
+REVERT_DROPS_LIVE_TEXT = ("This revert would remove a published record type or field, and a "
+                          "published part cannot be removed yet. Nothing was written.")
+
+
+class RevertDropsLive(Exception):
+    """A revert would remove a published record type or field that the draft
+    holds now (G17 routes, task 5293). ``problems`` names each part, as the
+    ``objects_store.SyncProblem`` of the sync plan. Nothing was written."""
+
+    def __init__(self, problems: Sequence[objects_store.SyncProblem]) -> None:
+        super().__init__(REVERT_DROPS_LIVE_TEXT)
+        self.problems: list[objects_store.SyncProblem] = list(problems)
+
+
+async def _check_keeps_live(db: Any, pid: str, now: Mapping[str, Any],
+                            back: Mapping[str, Any]) -> None:
+    """The rule of the G5 undo, for a revert: a revert must not remove a
+    published record type or field that the draft *now* holds. The sync plan
+    of ``objects_store`` names the removals (:func:`objects_store.removed_parts`)
+    of each draft. A removal of *back* that *now* already has is no new
+    removal, and neither is a field of an object that *now* already lacks. So
+    a part that the draft lacks never blocks. A new removal raises
+    :class:`RevertDropsLive`. The caller holds the package row lock and calls
+    this before any write."""
+    had = {(p.object, p.field)
+           for p in await objects_store.removed_parts(db, pid, now.get("objects"))}
+    lost = [p for p in await objects_store.removed_parts(db, pid, back.get("objects"))
+            if (p.object, p.field) not in had and (p.object, None) not in had]
+    if lost:
+        raise RevertDropsLive(lost)
+
+
 async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
                              author: Author, expected_hash: str | None = None,
                              message: str = "",
                              studio_held: bool | None = None,
+                             files_expected_hash: str | None = None,
                              ) -> tuple[Package, DraftRevision] | None:
     """Set the draft to the manifest and the files of revision *seq*, as a NEW
     revision.
@@ -3468,11 +4101,20 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     :func:`_check_restored_files` refuses a module under a live tool version,
     and writes nothing.
 
+    **The published parts (G17 routes, task 5293).** Then
+    :func:`_check_keeps_live` runs the rule of the G5 undo: a revert that
+    would remove a published record type or field that the draft holds now
+    raises :class:`RevertDropsLive`, and writes nothing.
+
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
     manifest and those files now, and :class:`DraftChanged` for a stale
-    *expected_hash*. Each refusal writes nothing. No route calls this
-    function today.
+    *expected_hash*. With *files_expected_hash*, ``draft_files_sha256`` must
+    equal it under the same row lock, or :class:`DraftChanged` raises, as for
+    :func:`publish_version` (task 5361). So a save of the files only is seen.
+    A draft with no files has the hash :data:`EMPTY_FILES_SHA` here
+    (:func:`_draft_snap`), never None. Each refusal writes nothing. The route
+    ``POST /studio/packages/{id}/revisions/{seq}/revert`` calls this function.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -3494,6 +4136,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
+    if files_expected_hash is not None and files_expected_hash != now_files.sha:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
     back = (now_files if old.files_sha256 is None
             else _draft_snap(old.files, old.files_sha256))
     if (manifest_hash(old.manifest) == manifest_hash(current.manifest)
@@ -3506,6 +4150,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
         files_encoded, files_sha = check_draft_files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
+    await _check_keeps_live(db, pid, current.manifest, old.manifest)
     row = (await db.execute(text(_UPDATE_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": old.manifest["name"],
         "desc": old.manifest["purpose"]})).first()
@@ -3521,6 +4166,150 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     if revision is None:  # pragma: no cover - REVERT_SAME refused an equal draft
         raise PackageStoreError(REVERT_SAME)
     return _package(row), revision
+
+
+# --- the draft as a folder (WS-STU ONE-3, ai_studio.md §6.5) ----------------
+
+#: ONE-3. The draft of ONE package of the member in ONE statement: the
+#: manifest, the files and their stored hash. So the folder and its base
+#: (``tree_sha``) always read the same draft.
+_DRAFT_TREE_SQL = (
+    "SELECT manifest, draft_files, draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid)"
+)
+
+#: ONE-3. The ONE row lock of a folder save. It reads the package, the
+#: files and their stored hash, as :data:`_DRAFT_FILES_LOCK_SQL` does, so the
+#: base check, the checks and the one revision read one draft.
+_DRAFT_TREE_LOCK_SQL = (
+    f"SELECT {_PACKAGE_COLUMNS}, draft_files, draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid) FOR UPDATE"
+)
+
+
+@dataclass(frozen=True)
+class DraftTree:
+    """The draft of one package as a folder (ONE-3). ``folder`` maps each
+    folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
+    the base that a save names (``studio_folder.tree_sha``). ``files`` is the
+    stored file map, so a folder route checks the files only when a save
+    changes them, as :func:`save_draft_tree` does (STU-ONE-5)."""
+
+    folder: dict[str, str]
+    tree_sha: str
+    manifest_hash: str
+    files_sha256: str | None
+    files: Mapping[str, str] = dataclasses.field(default_factory=dict)
+
+
+def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
+                files_sha: str | None, *, split: bool = True) -> DraftTree:
+    found = manifest_hash(manifest)
+    folder = split_folder(manifest, files) if split else {}
+    return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
+                     files_sha256=files_sha, files=dict(files))
+
+
+async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:
+    """The draft of the package *package_id* of *member* as a folder, or None
+    (ONE-3). Only the owner reads it: a package of another member or of
+    another org answers None. A stored path that the folder cannot show
+    raises ``studio_folder.FolderRefused``."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_DRAFT_TREE_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    sha = None if row[2] is None else str(row[2])
+    return _draft_tree(_json_doc(row[0]), _draft_snap(row[1], sha).doc, sha)
+
+
+async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
+                            stored: Mapping[str, str], *, studio_held: bool | None
+                            ) -> code_right.Refusal | None:
+    """The code-right gate of :func:`save_draft_tree`, for a check that
+    writes nothing (STU-ONE-5 review P2b). The save asks
+    ``code_right.code_refusal`` only when the file map changed and is not
+    empty, and so does this. So ``POST .../tree/check`` and ``POST
+    /studio/folder/check`` agree with the push. *stored* is the stored file
+    map, and empty for a new draft. Ask *studio_held* before *db*."""
+    if not files or dict(files) == dict(stored):
+        return None
+    return await code_right.code_refusal(db, member, studio_held=studio_held)
+
+
+async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
+                          files: Mapping[str, str], *, base: str,
+                          author: Author | _NoHistory,
+                          studio_held: bool | None) -> DraftTree | None:
+    """Save a joined folder as the draft of the package *package_id* of
+    *member*: the manifest and the files, under ONE row lock, with ONE
+    revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
+
+    *manifest* and *files* come from ``studio_folder.join_folder``. *base* is
+    the ``tree_sha`` that the caller read. The order is fixed, and each
+    refusal writes nothing:
+
+    1. :func:`check_manifest`, before the database, with the held targets of
+       *manifest* (as :func:`update_manifest`).
+    2. The row lock (:data:`_DRAFT_TREE_LOCK_SQL`). A stored draft whose
+       ``tree_sha`` is not *base* raises :class:`DraftChanged`.
+    3. The id rule (:data:`ID_FIXED`) and the held targets (:func:`_check_held`).
+    4. Only when the file map changed: the module files must stay byte-equal
+       (:class:`ModuleReadOnly`), the code-right gate runs for a map that is
+       not empty (:class:`CodeRefused`), and :func:`check_draft_files` runs. So
+       a member without the code right can still save ``app.json``.
+    5. The write of each part that changed, and :func:`_record_save` once.
+
+    Answers the new :class:`DraftTree` with no folder (the caller holds it),
+    or None when the member owns no such package. A save that changes nothing
+    writes nothing and appends no revision."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    who = _author(author)
+    asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
+    encoded = check_manifest(manifest, held=asked)
+    if not isinstance(files, Mapping):
+        raise _bad_path("The files are a JSON object of path to text.")
+    row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    current = _package(row)
+    stored_sha = None if row[14] is None else str(row[14])
+    stored = _draft_snap(row[13], stored_sha)
+    if _draft_tree(current.manifest, stored.doc, stored_sha, split=False).tree_sha != base:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
+    if current.manifest.get("id") != manifest["id"]:
+        raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    if asked:
+        await _check_held(db, m, current, manifest, asked)
+    after = stored
+    files_changed = dict(files) != stored.doc
+    if files_changed:
+        if module_entries(files) != module_entries(stored.doc):
+            raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
+        after = _NO_FILES
+        if files:
+            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+            if refused is not None:
+                raise CodeRefused(refused)
+            files_encoded, files_sha = check_draft_files(files)
+            after = _Files(dict(files), files_encoded, files_sha)
+    manifest_changed = manifest_hash(manifest) != manifest_hash(current.manifest)
+    if manifest_changed:
+        await db.execute(text(_UPDATE_SQL), {
+            "m": m, "id": pid, "manifest": encoded, "name": manifest["name"],
+            "desc": manifest["purpose"]})
+    if files_changed:
+        await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {
+            "m": m, "id": pid, "files": after.encoded if after.doc else None,
+            "sha": after.sha if after.doc else None})
+    if who is not None and (manifest_changed or files_changed):
+        await _record_save(db, m, pid, current.manifest, manifest, encoded, who, SAVED_TEXT,
+                           stored_files=stored, files=after)
+    return _draft_tree(manifest, after.doc, after.sha if after.doc else None, split=False)
 
 
 # --- the lock of an install (WS-PKG PKG-8b) ---------------------------------

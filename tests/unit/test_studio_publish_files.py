@@ -159,7 +159,8 @@ class FakeDB:
         if sql == store._REVIEW_FILE_PATHS_SQL:
             self.log.append("review_paths")
             return self._paths(p["v"])
-        if sql == store._REVIEW_REQUESTER_SQL:
+        # STU-CF-1a: a reject locks the package row first. Its row is not read.
+        if sql in (store._REVIEW_REQUESTER_SQL, store._REVIEW_APP_LOCK_SQL):
             return _Result([(ANA,)])
         raise AssertionError(f"an unexpected statement: {sql}")
 

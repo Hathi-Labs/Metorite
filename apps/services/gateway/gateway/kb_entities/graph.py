@@ -72,6 +72,17 @@ removes the others of its set. :func:`unconfirm_edge` and :func:`restore_edge`
 undo. ``routes/knowledge/graph_review.py`` opens each end as the member
 first, behind ``GRAPH_REVIEW_ORGS`` (:func:`review_allowed`).
 
+**The name match (KG-22a, KG-V1).** Behind ``GRAPH_NAME_MATCH_ORGS``
+(:func:`name_match_allowed`), :func:`sweep_job` runs :func:`score_names`
+after :func:`sweep_org`, in the same session. It reads each AMBIGUOUS set of
+an email ``participant`` row: the candidates of one address of one mail,
+from the tables. ``kb_entities/probable.py`` scores the set with fixed
+weights and no model. The pick row stays AMBIGUOUS, and only its
+``confidence`` takes the score. :func:`is_probable` derives a pick, so no
+column holds a reason (§13.5). Search drops each AMBIGUOUS row, so it shows
+no pick. Each sweep sets the row back to 1/n first, so the scorer writes
+the pick again each night, and with the flag off the next sweep clears it.
+
 **The neighbour read of search (CI-R1b).** :func:`neighbour_edges` reads the
 edges of the hits of ``GET /search/company`` in one statement, in its own
 tenant session, so ``gateway/retrieval/`` holds no SQL. It drops each
@@ -89,6 +100,7 @@ from __future__ import annotations
 
 import functools
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -107,6 +119,7 @@ from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
 from gateway.jobs import queue, worker
+from gateway.kb_entities import probable
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
@@ -1176,11 +1189,13 @@ class SweepResult:
 
     ``written``, ``updated`` and ``deleted`` count edges by relation.
     ``total`` counts the edges written. ``changes`` counts every row that
-    the sweep changed, so a sweep with no change gives 0."""
+    the sweep changed, so a sweep with no change gives 0. ``failed`` holds
+    the relation of each form that failed (KG-22a-2)."""
 
     written: dict[str, int] = field(default_factory=dict)
     updated: dict[str, int] = field(default_factory=dict)
     deleted: dict[str, int] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
 
     @property
     def total(self) -> int:
@@ -1214,6 +1229,7 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
             _log.warning("graph.sweep.form_failed", relation=form.relation,
                          source_kind=form.source_kind, target_kind=form.target_kind,
                          error=type(exc).__name__)
+            result.failed.add(form.relation)
             continue
         name = form.relation
         result.written[name] = result.written.get(name, 0) + made
@@ -1252,13 +1268,29 @@ def sweep_allowed(organization_id: str | None) -> bool:
 
 async def sweep_job(db: Any, payload: dict[str, Any]) -> None:
     """The ``session`` handler of :data:`SWEEP_KIND`. The worker binds the
-    org. With the org off the switch, it writes nothing."""
+    org. With the org off the switch, it writes nothing.
+
+    The scorer runs after the sweep, under the time that the worker leaves
+    (:func:`name_match_budget`). It does not run when a ``participant``
+    form failed, because its sets would read the rows of yesterday
+    (KG-22a-2)."""
+    started = time.monotonic()
     org = current_tenant()
     if not sweep_allowed(org):
         return
     result = await sweep_org(db, str(org))
     _log.info("graph.sweep.done", total=result.total, changes=result.changes,
               **result.written)
+    if not name_match_allowed(org):
+        return
+    if "participant" in result.failed:
+        _log.warning("graph.name_match.skipped", reason="form_failed")
+        return
+    budget = name_match_budget(time.monotonic() - started)
+    if budget < NAME_MATCH_MIN_S:
+        _log.warning("graph.name_match.skipped", reason="no_time", budget_s=round(budget, 1))
+        return
+    await _name_match_step(db, str(org), budget)
 
 
 async def seed(org: str, now: datetime) -> None:
@@ -1913,6 +1945,241 @@ async def restore_edge(db: Any, user: UserContext, edge_id: str) -> bool:
     return row is not None
 
 
+# ── The name match of KG-22a (KG-V1, semantic_model.md §15.8) ──────────────
+#
+# A set is the candidates of one address of one mail, read from the tables and
+# not from the rows. So a removed winner gives no pick, and the runner-up never
+# becomes the pick. A set that holds a kept row gives no pick. Only the pick
+# row changes: it stays AMBIGUOUS, and its confidence takes the score. The
+# names stay in the memory of the job, and no log line holds one.
+
+#: The most rows that one run reads. Over it, the run writes nothing.
+NAME_MATCH_MAX_ROWS = 100_000
+#: The most seconds that one run of the scorer may take (KG-22a-2).
+NAME_MATCH_MAX_S = 120.0
+#: The seconds of the worker's limit that the scorer leaves to the rest of
+#: the job, so a slow scorer never makes the worker cancel the sweep.
+NAME_MATCH_MARGIN_S = 30.0
+#: With less time than this left, the scorer does not run.
+NAME_MATCH_MIN_S = 10.0
+
+#: The LOCAL ``statement_timeout`` of the scorer, as ``studio/objects_store.py``
+#: sets it.
+_TIMEOUT_READ_SQL = "SELECT current_setting('statement_timeout')"
+_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
+def name_match_budget(elapsed: float) -> float:
+    """The seconds that the scorer may take, after *elapsed* seconds of the
+    job. ``worker.HANDLER_TIMEOUT`` covers the sweep and the scorer, and its
+    cancel rolls back the whole job, so the scorer stops
+    :data:`NAME_MATCH_MARGIN_S` before it."""
+    return min(NAME_MATCH_MAX_S, worker.HANDLER_TIMEOUT - elapsed - NAME_MATCH_MARGIN_S)
+
+
+def name_match_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_NAME_MATCH_ORGS`` holds the org, or holds ``*``.
+    Default OFF. The one reader of the setting. It reads the setting on each
+    call, so a reload takes effect with no restart. The scorer also needs
+    ``GRAPH_SWEEP_ORGS``, because only the sweep job runs it."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_name_match_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+#: Each address of each mail that holds a live AMBIGUOUS ``participant`` row
+#: of the resolver, with its display name, and each candidate of that address
+#: in the org, with its name, its company and the website of the company.
+#: ``edge_id`` is the live graph row of the pair, ``mine`` is true for a live
+#: AMBIGUOUS row of the resolver, and ``kept`` for a kept row (KG-23a).
+_NAME_SETS_SQL = (
+    "WITH amb AS (SELECT DISTINCT l.source_id AS s FROM kb_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.created_by = :resolver "
+    "AND l.provenance = 'AMBIGUOUS' AND l.source_kind = 'email' "
+    "AND l.relation = 'participant'), "
+    "shown AS (SELECT m.id::text AS s, " + _address_key("m.from_address->>'email'") + " AS k, "
+    "m.from_address->>'name' AS dn FROM email_messages m JOIN amb ON amb.s = m.id::text "
+    "WHERE m.organization_id = CAST(:org AS uuid) "
+    "AND jsonb_typeof(m.from_address) = 'object' "
+    "UNION SELECT m.id::text, " + _address_key("r.v->>'email'") + ", r.v->>'name' "
+    "FROM email_messages m JOIN amb ON amb.s = m.id::text "
+    "CROSS JOIN LATERAL jsonb_array_elements(" + recipient_lists_sql("m") + ") AS r(v) "
+    "WHERE m.organization_id = CAST(:org AS uuid) AND jsonb_typeof(r.v) = 'object'), "
+    "cand AS (SELECT 'person' AS tk, p.id::text AS t, " + _address_key("p.email") + " AS k, "
+    "p.name AS nm, CAST(NULL AS text) AS co, CAST(NULL AS text) AS web "
+    "FROM people p WHERE p.organization_id = CAST(:org AS uuid) AND p.email LIKE '%_@_%' "
+    "UNION SELECT 'contact', c.id::text, " + _address_key("c.email") + ", "
+    "concat_ws(' ', c.first_name, c.last_name), co.name, co.website "
+    "FROM crm_contacts c LEFT JOIN crm_companies co ON co.id = c.company_id "
+    "AND co.organization_id = CAST(:org AS uuid) "
+    "WHERE c.organization_id = CAST(:org AS uuid) AND c.email LIKE '%_@_%'), "
+    "counted AS (SELECT c.tk, c.t, c.k, c.nm, c.co, c.web, "
+    "count(*) OVER (PARTITION BY c.k) AS n FROM cand c WHERE c.k <> '') "
+    "SELECT sh.s, sh.k, sh.dn, c.tk, c.t AS tid, c.nm, c.co, c.web, c.n, l.id::text AS edge_id, "
+    "COALESCE(l.created_by = :resolver AND l.provenance = 'AMBIGUOUS', false) AS mine, "
+    f"COALESCE({_KEPT}, false) AS kept "
+    "FROM shown sh JOIN counted c ON c.k = sh.k "
+    "LEFT JOIN kb_links l ON l.organization_id = CAST(:org AS uuid) AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.source_kind = 'email' AND l.source_id = sh.s "
+    "AND l.relation = 'participant' AND l.target_kind = c.tk AND l.target_id = c.t "
+    "WHERE c.n BETWEEN :least AND :most "
+    "ORDER BY sh.s, sh.k, c.tk, c.t, sh.dn LIMIT :cap"
+)
+
+#: The score of each pick, on a live AMBIGUOUS row of the resolver only.
+_NAME_PICKS_SQL = (
+    "UPDATE kb_links l SET confidence = u.score "
+    "FROM unnest(CAST(:ids AS uuid[]), CAST(:scores AS real[])) AS u(id, score) "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.id = u.id AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.created_by = :resolver AND l.provenance = 'AMBIGUOUS' "
+    "AND l.source_kind = 'email' AND l.relation = 'participant'"
+)
+
+
+@dataclass
+class NameMatchResult:
+    """What one run of the scorer did. Counts only, never a name."""
+
+    sets: int = 0
+    picks: int = 0
+    written: int = 0
+    capped: bool = False
+    late: bool = False
+
+
+def _company_host(raw: Any) -> str:
+    """The website host of a company, or empty. A host of :data:`SITE_HOSTS`
+    or under one names no company."""
+    host = website_key(raw)
+    if not host or host in SITE_HOSTS or any(host.endswith("." + h) for h in SITE_HOSTS):
+        return ""
+    return host
+
+
+async def _arm(db: Any, deadline: float | None) -> bool:
+    """Set the LOCAL ``statement_timeout`` to the time left before
+    *deadline*. False, and nothing set, when no time is left. A wait for a
+    lock counts toward the timeout."""
+    if deadline is None:
+        return True
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return False
+    await db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+    return True
+
+
+async def score_names(db: Any, org: str, *, deadline: float | None = None) -> NameMatchResult:
+    """Score each AMBIGUOUS set of an email ``participant`` row of *org*,
+    and write the score of each pick on its row. *db* is a session bound to
+    *org*. It calls no model and no network. Over
+    :data:`NAME_MATCH_MAX_ROWS` rows it writes nothing.
+
+    With a *deadline* (``time.monotonic``), each statement runs under a
+    LOCAL ``statement_timeout`` of the time left. Past the deadline before
+    the write, it writes nothing and answers ``late``."""
+    if not await _arm(db, deadline):
+        return NameMatchResult(late=True)
+    rows = (await db.execute(text(_NAME_SETS_SQL), {
+        "org": org, "resolver": RESOLVER, "least": probable.MIN_CANDIDATES,
+        "most": probable.MAX_CANDIDATES, "cap": NAME_MATCH_MAX_ROWS + 1,
+    })).fetchall()
+    if len(rows) > NAME_MATCH_MAX_ROWS:
+        return NameMatchResult(capped=True)
+    sets: dict[tuple[str, str], tuple[set[str], dict[str, Any], int]] = {}
+    for r in rows:
+        names, cands, _ = sets.setdefault((r.s, r.k), (set(), {}, int(r.n)))
+        names.add(str(r.dn or "").strip())
+        # ``tid``, because ``Row.t`` is the tuple of the row.
+        cands[f"{r.tk}:{r.tid}"] = r
+    result = NameMatchResult()
+    ids: list[str] = []
+    scores: list[float] = []
+    for (_, key), (names, cands, n) in sorted(sets.items()):
+        # The loop holds the event loop, so the worker cannot cancel it.
+        # Past the deadline, it stops and writes nothing.
+        if deadline is not None and time.monotonic() > deadline:
+            return NameMatchResult(sets=result.sets, picks=result.picks, late=True)
+        if not any(r.mine for r in cands.values()):
+            continue
+        result.sets += 1
+        shown = sorted(x for x in names if x)
+        # A kept row closes the set (KG-23a). Two names of one address are
+        # no single name. A set that the read cut is no whole set.
+        if any(r.kept for r in cands.values()) or len(shown) > 1 or len(cands) != n:
+            continue
+        pick, score = probable.score_set(
+            shown[0] if shown else "", domain_key(key),
+            [probable.Candidate(id=ref, kind=r.tk, name=r.nm, company=r.co,
+                                company_host=_company_host(r.web))
+             for ref, r in cands.items()])
+        row = cands.get(pick) if pick else None
+        if row is None or not row.mine or not row.edge_id:
+            continue
+        result.picks += 1
+        ids.append(str(row.edge_id))
+        scores.append(score[pick])
+    if ids:
+        if not await _arm(db, deadline):
+            result.late = True
+            return result
+        done = await db.execute(text(_NAME_PICKS_SQL), {
+            "org": org, "resolver": RESOLVER, "ids": ids, "scores": scores})
+        result.written = int(done.rowcount or 0)
+    return result
+
+
+async def _name_match_step(db: Any, org: str, budget_s: float) -> None:
+    """The scorer in a savepoint of the sweep job, for *budget_s* seconds at
+    most. A fault or a timeout loses the picks of one night, and never the
+    sweep. The log holds counts only.
+
+    A timeout raises SQLSTATE 57014, and the savepoint rolls back, its
+    ``statement_timeout`` too. After a success the old timeout comes back
+    inside the savepoint, because a LOCAL setting of a released savepoint
+    holds to the end of the job's transaction, and ``queue.complete`` runs
+    in it. A timeout of that restore also rolls back the savepoint only, and
+    the RELEASE runs under the old timeout."""
+    deadline = time.monotonic() + budget_s
+    try:
+        old = str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
+        async with db.begin_nested():
+            got = await score_names(db, org, deadline=deadline)
+            await db.execute(text(_TIMEOUT_SQL), {"ms": old})
+    except Exception as exc:  # the scorer must not stop the sweep
+        _log.warning("graph.name_match.failed", error=type(exc).__name__)
+        return
+    if got.capped:
+        _log.warning("graph.name_match.capped", max_rows=NAME_MATCH_MAX_ROWS)
+    if got.late:
+        _log.warning("graph.name_match.late", budget_s=round(budget_s, 1))
+    _log.info("graph.name_match.done", sets=got.sets, picks=got.picks,
+              written=got.written, capped=got.capped)
+
+
+def is_probable(edge: Edge) -> bool:
+    """True when *edge* is a pick of the scorer: a live AMBIGUOUS row that
+    no confirm kept, at ``probable.PICK_THRESHOLD`` or more. A sibling holds
+    1/n, so 0.5 at most. The column is a ``real``, so the test reads the
+    score at its stored places."""
+    return (edge.provenance == "AMBIGUOUS" and not edge.kept and not edge.removed
+            and round(float(edge.confidence), probable.SCORE_PLACES)
+            >= probable.PICK_THRESHOLD)
+
+
+def suggestion_of(s: ReviewSet) -> str | None:
+    """The edge id of the one pick of set *s*, or None: "no clear match".
+    A set with a kept row, or with two rows that read as a pick, has none.
+    Only the caller knows when the scorer is on for the org (KG-22a-2), so
+    ``graph_review.set_dict`` asks this only when ``name_match_allowed``."""
+    if any(c.kept for c in s.candidates):
+        return None
+    picks = [c.id for c in s.candidates if is_probable(c)]
+    return picks[0] if len(picks) == 1 else None
+
+
 # ── The neighbour read of search (CI-R1b, §5) ───────────────────────────────
 
 #: The least confidence of an INFERRED edge that search uses (§4.2).
@@ -2042,6 +2309,10 @@ __all__ = [
     "MAX_EDGES",
     "MAX_REVIEW_SCAN",
     "MAX_SOURCE_ROWS",
+    "NAME_MATCH_MARGIN_S",
+    "NAME_MATCH_MAX_ROWS",
+    "NAME_MATCH_MAX_S",
+    "NAME_MATCH_MIN_S",
     "NATIONAL_DIGITS",
     "NODE_KINDS",
     "ONE_COMPANY_HOSTS_SQL",
@@ -2061,6 +2332,7 @@ __all__ = [
     "Edge",
     "EdgeForm",
     "EdgeSet",
+    "NameMatchResult",
     "Neighbour",
     "Relation",
     "ReviewAct",
@@ -2078,7 +2350,10 @@ __all__ = [
     "edge_set",
     "group_rows",
     "gstin_check",
+    "is_probable",
     "keys_allowed",
+    "name_match_allowed",
+    "name_match_budget",
     "neighbour_edges",
     "org_default_code",
     "pans_anywhere",
@@ -2089,8 +2364,10 @@ __all__ = [
     "review_page",
     "review_sets_of",
     "row_keys",
+    "score_names",
     "search_allowed",
     "seed",
+    "suggestion_of",
     "sweep_allowed",
     "sweep_forms",
     "sweep_job",

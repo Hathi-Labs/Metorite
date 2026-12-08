@@ -30,6 +30,7 @@ import { Suspense, useMemo, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import AppFrame from "./AppFrame";
+import LayoutProbe from "@/components/studio/LayoutProbe";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import { EmptyState } from "@/components/EmptyState";
 import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
@@ -159,11 +160,14 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   }
   // STU-B6c-3b review R1: the needs row links here, so the frame shows the consent line too.
   if (APP_FRAME) {
-    return <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
-      above={controls.owner || RUN_AS_LINE ? <>
-        {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-        <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
-      </> : undefined} />;
+    return <>
+      <LayoutProbe draftHash={detail.data.draftHash} />
+      <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
+        above={controls.owner || RUN_AS_LINE ? <>
+          {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
+          <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
+        </> : undefined} />
+    </>;
   }
   if (!object) {
     return (

@@ -1560,7 +1560,9 @@ if _ACCESS_IN_ORG_SQL == _ACCESS_SQL:  # pragma: no cover - import-time guard
     raise RuntimeError("_ACCESS_IN_ORG_SQL: the org predicate did not apply")
 
 
-async def is_active_member(email: str | None, org_id: str | None) -> bool:
+async def is_active_member(
+    email: str | None, org_id: str | None, *, strict: bool = False,
+) -> bool:
     """True only when the read worked and *email* is an active member of *org_id*.
 
     The gate of a run already holds the run's org (bound server-side, never
@@ -1586,6 +1588,12 @@ async def is_active_member(email: str | None, org_id: str | None) -> bool:
     raises :class:`IdentityUnavailable`, as in the neighbouring reads, and the
     caller refuses. It never sets :func:`identity_read_failed`, because only
     the sign-in path reads that flag.
+
+    With *strict* (WS-STU I10b-1), a read error raises
+    :class:`IdentityUnavailable` too, so the caller can tell a fault from a
+    true no. Only the pause check of a live trigger
+    (``routes/workflows/publish.trigger_pause``) passes it. The default stays
+    as above.
     """
     if not email or not org_id:
         return False
@@ -1605,6 +1613,8 @@ async def is_active_member(email: str | None, org_id: str | None) -> bool:
     except Exception as exc:
         _raise_if_pool_timeout(exc, "member_of_org")
         _log.warning("auth.member_of_org_failed", error=str(exc)[:200])
+        if strict:
+            raise IdentityUnavailable("member_of_org") from exc
         return False
     return row is not None
 

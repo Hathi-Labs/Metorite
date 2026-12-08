@@ -223,7 +223,7 @@ async def list_authorities(
                 f"SELECT {_COLUMNS} FROM pm_project_authorities "
                 "WHERE project_id = CAST(:pid AS uuid) "
                 + ("" if include_removed else "AND state <> 'removed' ")
-                + "ORDER BY pinned_at DESC, id"
+                + "ORDER BY pinned_at DESC NULLS LAST, id"
             ),
             {"pid": project_id},
         )).fetchall()

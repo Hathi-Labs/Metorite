@@ -82,8 +82,9 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 
 # The SAME pattern as scripts/staging_refresh.sh step 6. A switch whose name
 # matches it reaches a person or a third party, so it stays OFF here.
-# tests/unit/test_dev_up.py fails when the two copies differ.
-HELD='(WHATSAPP|MEETING_BOT|EMAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
+# tests/unit/test_dev_up.py fails when the two copies differ. MAIL holds
+# CRM_FORMS_MAIL_ORGS, which has no EMAIL in its name (CRM-FORMS S13a).
+HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
 SWITCH='^(NEXT_PUBLIC_[A-Z0-9_]+|[A-Z0-9_]+_ENABLED|[A-Z0-9_]+_LENS|IDENTITY_CUTOVER|ACB_GRAPH_TENANT_BIND)$'
 # Also OFF here: the Console bootstrap needs the Console database, and the
 # local stack does not run one.
@@ -254,6 +255,12 @@ tool_build_env() {
   fi
 }
 
+# CRM-M10 S5 A (task 4938). The local gateway serves the public forms itself,
+# so FORMS_PUBLIC_BASE_URL is its own loopback origin. GATEWAY_SESSION_SECRET
+# comes from the random TOKEN of this stack (new_state), and the repo holds no
+# value. Without it, the gateway reads the public default secret, the fill
+# token of a form has no key, and every local form post answers too_fast.
+# Fence: tests/unit/test_forms_host.py.
 gateway_env() {
   base_env
   flag_env root
@@ -266,7 +273,9 @@ gateway_env() {
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
     "APP_REQUESTS_ORGS=*" \
-    "GATEWAY_URL=http://127.0.0.1:$GW_PORT"
+    "GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
+    "FORMS_PUBLIC_BASE_URL=http://localhost:$GW_PORT" \
+    "GATEWAY_SESSION_SECRET=dev-session-$TOKEN"
   tool_packs_env
   studio_key_env
   tool_build_env

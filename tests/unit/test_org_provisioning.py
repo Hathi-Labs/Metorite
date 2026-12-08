@@ -63,14 +63,11 @@ from acb_auth.access import _BOOTSTRAP_ORG_SLUG
 from sqlalchemy import create_engine, text
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import apply_ladder, ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import ladder, tenant_engine_scope
 
-_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
-_URL = (
-    _SNAPSHOT
-    if _SNAPSHOT is not None
-    else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
-).strip()
+_URL = clone_url("org_prov")
+_org_prov_clone = module_clone("org_prov")
 
 _DB_GATE = pytest.mark.skipif(
     not _URL,
@@ -359,18 +356,13 @@ class TestD363TheBootstrapConstantIsNotRepointed:
 
 @pytest.fixture(scope="module")
 def replayed():
-    """Build the tenant schema from ``infra/postgres/``, then replay it.
+    """The engine on this suite's H3-template clone (the schema is already built).
 
-    Applied twice for the reason ``test_billing_purchase_capability.py`` does
-    it: the deploy replays the whole ladder every time, and ``CREATE OR
-    REPLACE FUNCTION`` has to survive that — a definition that only works on a
-    virgin database is a deploy failure, not a test detail.
+    The clone holds the whole ladder, so ``CREATE OR REPLACE FUNCTION`` ran
+    once on it. The deploy replays the ladder, and the ladder replay tests own
+    that claim.
     """
     eng = create_engine(_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

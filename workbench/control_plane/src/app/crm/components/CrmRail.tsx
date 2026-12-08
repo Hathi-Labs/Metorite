@@ -35,11 +35,15 @@
  * questions" row show the open count of an admin, with `metaTone="attention"`.
  * The page passes the count only to an admin, and the count hides at 0.
  *
+ * Since AH-6 (task 5367) the rail opens with "Dashboard" (`HomeNavRow`),
+ * while the CRM Home is on for the org. It opens `/crm/home`.
+ *
  * The page owns where the rail goes: a column beside the content on a
  * desktop, and the shell's drawer on a phone. This file draws the rows only.
  * Fence: `src/lib/railRows.test.ts`.
  */
 
+import { HomeNavRow } from "@/components/appHome/appHomeView";
 import Icon from "@/components/Icon";
 import RailRow from "@/components/ui/RailRow";
 import { useState } from "react";
@@ -120,8 +124,10 @@ export default function CrmRail({
   overlays = null,
   states = null,
   forms = false,
+  home = null,
 }: {
-  tab: CrmView["tab"];
+  /** The view on screen. Null on the CRM dashboard, so no view row is selected. */
+  tab: CrmView["tab"] | null;
   onSelect: (tab: CrmView["tab"]) => void;
   modules?: RailModules;
   /** The settings sections. They show while the settings tab is on screen. */
@@ -146,6 +152,11 @@ export default function CrmRail({
    * true only for a Native org with `CRM_FORMS_ORGS` on (`showFormsRow`).
    */
   forms?: boolean;
+  /**
+   * AH-6 (`navigation_shell.md` §4.6.9b): the Dashboard entry, first in the
+   * rail, while the Home is on for the org. `selected` is true on `/crm/home`.
+   */
+  home?: { selected: boolean; onOpen: () => void } | null;
 }) {
   // The fold of the module group. `null` follows the screen: open while a
   // module of the group is on screen. A click of the member wins.
@@ -186,6 +197,7 @@ export default function CrmRail({
 
   return (
     <div className="flex flex-col gap-0.5">
+      {home ? <HomeNavRow selected={home.selected} onSelect={home.onOpen} /> : null}
       {sections.head.map(viewEntry)}
       {sections.modules.length > 0 ? (
         <div className="flex flex-col gap-0.5" data-crm-module-group="">

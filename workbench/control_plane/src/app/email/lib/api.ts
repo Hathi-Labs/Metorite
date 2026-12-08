@@ -11,6 +11,7 @@ import {
   OlderMailPreview, RemoveOlderResult,
 } from "./types";
 import {
+  isImportMonths,
   mapMailAppInfo,
   mapProviderAvailability,
   type ConnectProviderId,
@@ -18,6 +19,7 @@ import {
   type ProviderAvailability,
 } from "./connect";
 import type { ForwardBody } from "./forward";
+import { HISTORY_PROBE_BODY, historyProbeOn, type ImportEstimate } from "./mailHistory";
 import type { PreviousState } from "./markDone";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
 import { announceRulesChanged } from "./rulesChanged";
@@ -204,7 +206,8 @@ export function mapEmail(raw: Record<string, unknown>): Email {
           (l) => !/^[A-Z_]+$/.test(l)
         ),
     folder: String(raw.folder ?? "INBOX"),
-    receivedAt: raw.received_at ? String(raw.received_at) : new Date().toISOString(),
+    // DIG-3 (task 5254): no date stays null, never "now" (incident 5248).
+    receivedAt: raw.received_at ? String(raw.received_at) : null,
     syncedAt: raw.synced_at ? String(raw.synced_at) : new Date().toISOString(),
     snoozedUntil: raw.snoozed_until != null ? String(raw.snoozed_until) : null,
     // Present only on /email/search results.
@@ -532,6 +535,8 @@ export interface CreateEmailAccountParams {
   emailAddress: string;
   label?: string;
   credentials: Record<string, unknown>;
+  /** The import range, 0 to 6 months (D-EM-10, task 5225). */
+  importMonths?: number;
 }
 
 export async function createEmailAccount(
@@ -543,6 +548,7 @@ export async function createEmailAccount(
     label: params.label ?? "",
     credentials: params.credentials,
   };
+  if (isImportMonths(params.importMonths)) body.import_months = params.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     "/email/accounts",
     { method: "POST", body: JSON.stringify(body) }
@@ -621,7 +627,10 @@ export async function getSentFrom(emails: string[]): Promise<Record<string, stri
 
 export async function updateEmailAccount(
   id: string,
-  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">>
+  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">> & {
+    /** IMAP only, 1 to 6: import older mail. It goes alone (task 5225). */
+    importMonths?: number;
+  }
 ): Promise<EmailAccount> {
   // Map camelCase → snake_case for the backend PATCH
   const body: Record<string, unknown> = {};
@@ -636,6 +645,7 @@ export async function updateEmailAccount(
   // EM-T8g-2: false keeps the mailbox separate, and true puts it back in All
   // inboxes (D-EM-28). The gateway takes a strict boolean.
   if (updates.inAllInboxes !== undefined) body.in_all_inboxes = updates.inAllInboxes;
+  if (updates.importMonths !== undefined) body.import_months = updates.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     `/email/accounts/${id}`,
     { method: "PATCH", body: JSON.stringify(body) }
@@ -704,6 +714,80 @@ export async function removeOlderMail(accountId: string, before: string): Promis
     removed: requiredCount(raw, "removed"),
     storedBytes: optionalCount(raw?.stored_bytes) ?? null,
     storageLimitBytes: requiredCount(raw, "storage_limit_bytes"),
+  };
+}
+
+// ── The mail history of a mailbox (HIST-3, task 5264, spec §14.4.5b) ──────
+
+/**
+ * True when the extend act is on for this mailbox and this member. It sends
+ * `HISTORY_PROBE_BODY` (`{}`) to the extend route. That body names no start,
+ * so the route never writes: it answers 404 while `EMAIL_HISTORY_EXTEND` is
+ * off or for a mailbox that the member does not manage, else 422 with
+ * `ONE_START_DETAIL`. `historyProbeOn` reads the answer. A failure reads as
+ * off, so a dark feature stays dark.
+ */
+export async function probeMailHistory(accountId: string): Promise<boolean> {
+  try {
+    await gatewayFetch<unknown>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+      { method: "POST", body: JSON.stringify(HISTORY_PROBE_BODY) },
+    );
+  } catch (e) {
+    const err = e as { status?: number; detail?: unknown };
+    return historyProbeOn(err.status, err.detail);
+  }
+  return false;
+}
+
+/** Extend the window of a mailbox to an earlier start (HIST-2). A refusal
+ *  throws with the `detail` of the route as its message. */
+export async function extendMailHistory(
+  accountId: string,
+  body: { months: number } | { since: string },
+): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** Stop the run of older mail of a mailbox (HIST-2, end 2). */
+export async function stopMailHistory(accountId: string): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/stop`,
+    { method: "POST" },
+  );
+}
+
+/**
+ * The estimate of each window (HIST-1, EM-S7), with `since` as the custom
+ * choice. Null when the route answers 404, because its flag is off. Each
+ * other failure throws. `signal` ends the request at the client timeout.
+ */
+export async function fetchImportEstimate(
+  accountId: string,
+  since: string,
+  signal?: AbortSignal,
+): Promise<ImportEstimate | null> {
+  let raw: Record<string, unknown>;
+  try {
+    raw = await gatewayFetch<Record<string, unknown>>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/estimate?since=${encodeURIComponent(since)}`,
+      { signal },
+    );
+  } catch (e) {
+    if ((e as { status?: number }).status === 404) return null;
+    throw e;
+  }
+  const choices = Array.isArray(raw?.choices) ? (raw.choices as Array<Record<string, unknown>>) : [];
+  return {
+    maxDays: optionalCount(raw?.max_days) ?? 180,
+    choices: choices.map((c) => ({
+      months: typeof c.months === "number" ? c.months : null,
+      since: String(c.since ?? ""),
+      messages: optionalCount(c.messages) ?? null,
+    })),
   };
 }
 

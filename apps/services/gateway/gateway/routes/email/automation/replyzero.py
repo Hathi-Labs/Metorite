@@ -2716,6 +2716,43 @@ async def _write_filed_fyi(account_id: str, filed_rows: list[Any]) -> None:
                      error=str(exc)[:200])
 
 
+def _backfill_candidates_sql() -> str:
+    """The threads that the Reply Zero backfill selects. Binds ``:aid``.
+
+    🔴 The new-mail floor (owner decision (d), EM-T5b-2 fix rounds 2 and 3):
+    an INBOX or a SENT gap thread is selected only when its latest message
+    arrived at or after the oldest enabled rule, and is not history (WS-17
+    HIST-2, D-EM-74, the one predicate ``import_window.history_sql``). The
+    filed rows keep no floor: they get a fixed FYI, with no model call and
+    no provider write. Fence: ``tests/unit/test_email_history_extend_r8.py``
+    (``test_reply_zero_skips_history``)."""
+    from email_ingestion.import_window import history_sql
+    from gateway.routes.email.automation.rules import NEW_MAIL_FLOOR_SQL
+    return (f"""WITH latest AS (
+                     SELECT DISTINCT ON (thread_id) thread_id, id, subject,
+                            from_address, to_addresses, cc_addresses, body_text,
+                            snippet, folder, received_at, account_id, created_at
+                     FROM email_messages
+                     WHERE account_id = :aid AND thread_id IS NOT NULL
+                     ORDER BY thread_id, received_at DESC
+                   )
+                   SELECT l.* FROM latest l
+                     LEFT JOIN email_thread_status s
+                            ON s.account_id = :aid AND s.thread_id = l.thread_id
+                    WHERE {_NEEDS_STATUS_SQL}
+                      AND (LOWER(COALESCE(l.folder, '')) NOT IN ('inbox', 'sent')
+                           OR (l.received_at >= {NEW_MAIL_FLOOR_SQL}
+                               AND NOT {history_sql("l")}))
+                    -- Inbox first. Those are the threads that might still need a
+                    -- reply, so they must not queue behind a filed backlog that is
+                    -- both larger and already dealt with — ordering by date alone
+                    -- put 2,622 archived threads ahead of the 273 live ones.
+                    ORDER BY CASE LOWER(COALESCE(l.folder, ''))
+                               WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 ELSE 2 END,
+                             l.received_at DESC
+                    LIMIT 200""")
+
+
 # EM-T4b review round 1, finding C: every caller is a background path. The
 # Reply Zero list starts it as a BackgroundTask on a cold mailbox, outside any
 # job scope, so the function opens the scope itself.
@@ -2811,30 +2848,9 @@ async def _maybe_classify_threads(
             # enabled rule the floor is NULL, so neither kind is selected.
             # The filed rows keep no floor: they get a fixed FYI, with no
             # model call and no provider write.
-            from gateway.routes.email.automation.rules import NEW_MAIL_FLOOR_SQL
-            rows = (await db.execute(text(
-                f"""WITH latest AS (
-                     SELECT DISTINCT ON (thread_id) thread_id, id, subject,
-                            from_address, to_addresses, cc_addresses, body_text,
-                            snippet, folder, received_at
-                     FROM email_messages
-                     WHERE account_id = :aid AND thread_id IS NOT NULL
-                     ORDER BY thread_id, received_at DESC
-                   )
-                   SELECT l.* FROM latest l
-                     LEFT JOIN email_thread_status s
-                            ON s.account_id = :aid AND s.thread_id = l.thread_id
-                    WHERE {_NEEDS_STATUS_SQL}
-                      AND (LOWER(COALESCE(l.folder, '')) NOT IN ('inbox', 'sent')
-                           OR l.received_at >= {NEW_MAIL_FLOOR_SQL})
-                    -- Inbox first. Those are the threads that might still need a
-                    -- reply, so they must not queue behind a filed backlog that is
-                    -- both larger and already dealt with — ordering by date alone
-                    -- put 2,622 archived threads ahead of the 273 live ones.
-                    ORDER BY CASE LOWER(COALESCE(l.folder, ''))
-                               WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 ELSE 2 END,
-                             l.received_at DESC
-                    LIMIT 200"""
+            # WS-17 HIST-2 (D-EM-74): a thread whose latest message is
+            # history is not selected either (`_backfill_candidates_sql`).
+            rows = (await db.execute(text(_backfill_candidates_sql()
             ), {"aid": account_id})).fetchall()
             if not rows:
                 return
@@ -3281,12 +3297,18 @@ async def reclassify_reply_zero_status(
     return {k: v for k, v in job.items() if k != "token"}
 
 
+#: CAPS-3 (task 5430): the most rows of one /reply-zero page. It was 200.
+REPLY_ZERO_MAX_LIMIT = 2000
+
+
 @router.get("/reply-zero")
 async def reply_zero(
     background: BackgroundTasks,
     account_id: str = Query(...),
     type: str = Query("needs_reply"),  # needs_reply | awaiting | done
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=REPLY_ZERO_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """Threads in a Reply Zero bucket, read straight from the stored,
@@ -3299,6 +3321,8 @@ async def reply_zero(
     classified yet we kick off a one-off background backfill so the next poll is
     populated; an existing draft for the thread is surfaced (``draft_id``) so the
     UI offers "View draft" instead of drafting a second reply."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -3334,8 +3358,8 @@ async def reply_zero(
                -- The thread id breaks a tie, so a bigger LIMIT begins with
                -- the smaller one and the chat's next page repeats nothing.
                ORDER BY ts.last_message_at DESC NULLS LAST, ts.thread_id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "st": want, "limit": limit})).fetchall()
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "st": want, "limit": limit, "offset": offset})).fetchall()
 
         # Cold start: nothing classified yet → schedule a one-off backfill so the
         # next poll fills in, instead of the old whole-inbox fallback.

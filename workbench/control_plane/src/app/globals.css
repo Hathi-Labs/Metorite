@@ -693,6 +693,25 @@ html[data-refresh][data-brand="aroh"]:not(.light) {
   --sidebar-accent-foreground: var(--rf-ink);
   --sidebar-border: var(--rf-card-line);
 }
+/* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
+   small picture of the app in its own mode, so the surface tokens of the
+   picture are set here, whatever mode the page is in. The values are the
+   shell blocks above (canvas, card, line, second ink, text). Fence:
+   lib/brandLayer.test.ts. */
+html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
+  --background: #eef0e3;
+  --card: #fbfbf6;
+  --border: #d0e5d2;
+  --foreground: #1d3427;
+  --muted-foreground: #426848;
+}
+html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
+  --background: #0a2116;
+  --card: #1d3427;
+  --border: #215039;
+  --foreground: #e3f4e5;
+  --muted-foreground: #b4d2b7;
+}
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under
@@ -3721,6 +3740,33 @@ aside[data-design-refresh] .text-muted-foreground {
   color: var(--rf-ink-3);
 }
 
+/* THEME-1f (tasks 5170, 5171, owner: Ishaan, "clear text, high contrast"):
+   under the refresh, small text keeps a 12 px floor at compact density, and a
+   dimmed muted ink reads at the full second ink.
+   • The floor. `text-[9px]`, `text-[10px]`, `text-[11px]` and `text-xs` are
+     12 px or less. The glass floor above sets 0.75rem, and compact density
+     scales the root, so there it fell to about 11 px. `max(12px, ...)` changes
+     nothing at default and comfortable density for a plain `text-xs`.
+     It skips (a) an element with a size variant (`glass:text-footnote`,
+     `md:text-sm`), because this rule would beat the larger size and shrink it,
+     (b) a fixed-height pill or count (`h-3`, `h-4`, `h-5`) and (c) a
+     `leading-none` line, so no badge grows past its box.
+   • The dim. `text-muted-foreground/50`, `/60` and `/70` paint the muted ink
+     over the page, and the small rail descriptions and captions lost
+     contrast to it. Under the refresh they take the second ink (`--rf-ink-3`,
+     4.5 : 1 or more on each surface: `refreshTextFloor.test.ts`). An element
+     with a `hover:text-*` keeps its hover colour, so a delete button still
+     turns red.
+   The scope is the rail, the main card and the desktop title bar. The chat
+   rows keep their own rules below, which are more specific. Without the
+   flag no element carries `data-refresh`, so these rules match nothing. */
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70):not([class*="hover:text-"], [class*="group-hover:text-"]) {
+  color: var(--rf-ink-3);
+}
+
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
    ring. The field keeps a quiet hairline, and focus lifts it to the accent.
    The working state still shows in the run itself, not in a glow. */
@@ -4189,4 +4235,101 @@ html[data-refresh] [data-design-refresh="chat"] [data-chat-greeting] .text-foreg
 }
 html[data-refresh] [data-design-refresh="chat"] [data-chat-empty] > .mt-3:last-child > .flex-wrap > button:nth-child(n + 4) {
   display: none;
+}
+
+/* ── DESIGN REFRESH, stage 8c: the Projects page (AROH-8, task 4947) ──────
+   `projects/page.tsx` sets `data-design-refresh="projects"` on its page root,
+   on the desktop and on the phone. `TaskBoard.tsx` sets `data-rf-lane` on each
+   lane and `data-rf-heads` on the head row of the swimlanes. `TaskList.tsx`
+   sets `data-rf-row` on each row, with the value `selected` on a picked row.
+   All of them only when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts
+   with `html[data-refresh]` and the Projects page mark. So the CRM, Tasks,
+   Studio and Calendar keep the look of the shared lane, chip and card shell.
+   Fence: projects/designRefresh.test.ts.
+
+   The board and the list only. The other lenses, the dialogs and the task
+   panel keep their look. The status colours stay the `statusAccent` dots. */
+html[data-refresh] [data-design-refresh="projects"] {
+  background: var(--rf-canvas);
+}
+
+/* The titles: the app's name and the project's name are bold, in the ink. */
+html[data-refresh] [data-design-refresh="projects"] [data-app-bar] h1,
+html[data-refresh] [data-design-refresh="projects"] [data-project-header] h2 {
+  --foreground: var(--rf-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+@media (min-width: 640px) {
+  html[data-refresh] [data-design-refresh="projects"] [data-project-header] h2 {
+    font-size: 1.125rem;
+  }
+}
+
+/* The board: each lane is a calm sage band on the canvas, with no frame line.
+   The drop ring and the refusal layer keep their look. */
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+}
+/* The head of a lane: the status dot keeps its hue, the name is 14 px bold
+   ink, and the count is the quiet ink. The chip loses its fill, so the lane
+   reads as one calm column. */
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] > header > span[title],
+html[data-refresh] [data-design-refresh="projects"] [data-rf-heads] > div > span[title] {
+  padding-inline: 0.25rem;
+  background: transparent;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] > header > span[title] > .tabular-nums,
+html[data-refresh] [data-design-refresh="projects"] [data-rf-heads] > div > span[title] > .tabular-nums {
+  font-weight: 500;
+  color: var(--rf-ink-3);
+}
+
+/* The card: the warm card, a 1 px sage line, the 8b radius and shadow. The
+   hover lift, the selected ring and the cursor ring keep their look. */
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] li[data-card] > [role="button"] {
+  border-radius: calc(var(--radius) * 2);
+  background-color: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] li[data-card] > .border-border:not(:hover) {
+  border-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] li[data-card] > [role="button"]:not(:hover) {
+  --tw-shadow: var(--rf-card-shadow);
+}
+/* The title is 15 px ink. The meta lines (parent, agent, holder, key) are
+   13 px in the quiet ink. */
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] li[data-card] .text-\[13px\].font-medium {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-lane] li[data-card] > [role="button"] > .text-\[10px\] {
+  font-size: 0.8125rem;
+  color: var(--rf-ink-3);
+}
+
+/* The list: 15 px titles, 13 px meta, a quiet hover, and an accent tint on a
+   picked row, so a member's accent wins. */
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row] td.text-foreground,
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row] .line-clamp-2.text-sm {
+  font-size: 0.9375rem;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row] td.text-muted-foreground,
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row] .text-\[11px\] {
+  font-size: 0.8125rem;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row]:hover {
+  background: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"],
+html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"]:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
 }

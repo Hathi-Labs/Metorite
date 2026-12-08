@@ -17,10 +17,14 @@ database with the whole ladder and two organizations:
   no concern;
 - C3 with ``ASSISTANT_PROFILE_CONCERNS_ORGS`` off, and from Settings with it
   on, a concern writes nothing;
-- C4 the guard of a fact PATCH runs in Postgres: a PATCH of a concern
-  changes no row, from Settings or from the chat, and a PATCH of a plain
+- C4 the guard of a fact PATCH runs in Postgres: a chat PATCH of a concern
+  and a Settings change of its kind change no row, and a PATCH of a plain
   fact still works;
-- C5 a concern counts in the 40 facts.
+- C5 a concern counts in the 40 facts;
+- C6 (PZ-55, "What I watch") member A edits the text of A's own concern in
+  Settings. Member B of the same org and the same address in org B get a
+  404 for the id of A, and A's concern stays as A wrote it. The chat PATCH
+  of the same text stays refused.
 
 A hermetic fake agrees with any SQL it is handed, so the guard of C4 could
 not be proved without the database.
@@ -188,6 +192,9 @@ async def test_c1_member_a_reads_the_concern_and_member_b_reads_none(db) -> None
     assert f"{WORRY} (concern" in body["text"]
     # Member B reads their own fact and nothing of A.
     assert _kinds(other) == ["preference"]
+    # PZ-55: the read of B names the flag of the org (``concerns_enabled``),
+    # which is no word of A. Every other key holds no concern.
+    assert other.pop("concerns_enabled") is True
     for answer in (json.dumps(other), other_export.body.decode()):
         assert WORRY not in answer and "concern" not in answer
     assert elsewhere["facts"] == [] and WORRY not in json.dumps(elsewhere)
@@ -259,13 +266,15 @@ async def test_c4_a_patch_never_changes_a_concern(db) -> None:
         plain = await _add(db.org_a, user_a, {"text": PLAIN, "kind": "routine"})
         concern = await _offer_concern(db.org_a, user_a)
         before = _stored(db, a)[db.org_a]
-        for via in (None, "chat"):
-            for patch in ({"text": "late invoices"}, {"kind": "work"}):
-                with _tenant(db.org_a), pytest.raises(HTTPException) as exc:
-                    await _ap().edit_fact(fact_id=concern["id"], body=patch, user=user_a,
-                                          x_profile_via=via)
-                assert exc.value.status_code == 422
-                assert exc.value.detail == _ap().CONCERN_OFFER_ONLY
+        # PZ-55: only the member's own text edit in Settings changes a concern
+        # (C6). Every chat PATCH, and a Settings change of the kind, does not.
+        for via, patch in ((None, {"kind": "work"}), (None, {"text": "x", "kind": "about"}),
+                           ("chat", {"text": "late invoices"}), ("chat", {"kind": "work"})):
+            with _tenant(db.org_a), pytest.raises(HTTPException) as exc:
+                await _ap().edit_fact(fact_id=concern["id"], body=patch, user=user_a,
+                                      x_profile_via=via)
+            assert exc.value.status_code == 422
+            assert exc.value.detail == _ap().CONCERN_OFFER_ONLY
         assert _stored(db, a)[db.org_a] == before
         # The guard leaves a plain fact free to change, from both paths.
         with _tenant(db.org_a):
@@ -303,3 +312,45 @@ async def test_c5_a_concern_counts_in_the_40_facts(db) -> None:
     assert full.value.detail == f"at most {_ap().FACTS_MAX} facts"
     stored = _stored(db, a)[db.org_a]
     assert len(stored["facts"]) == _ap().FACTS_MAX and stored["facts"][-1]["kind"] == "concern"
+
+
+async def test_c6_only_the_member_edits_the_text_of_a_concern(db) -> None:
+    """PZ-55: the guard opens for the member's own Settings text edit only."""
+    a, b = _address("a"), _address("b")
+    db.made += [a, b]
+    user_a, user_b = _member(a, db.org_a), _member(b, db.org_a)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _add(db.org_a, user_a, {"text": PLAIN, "kind": "routine"})
+        concern = await _offer_concern(db.org_a, user_a)
+        await _add(db.org_a, user_b, {"text": "Likes tea", "kind": "preference"})
+        # Member B, and A's address in org B, cannot reach the id of A.
+        for org, other in ((db.org_a, user_b), (db.org_b, _member(a, db.org_b))):
+            with _tenant(org), pytest.raises(HTTPException) as exc:
+                await _ap().edit_fact(fact_id=concern["id"], body={"text": "B wrote this"},
+                                      user=other, x_profile_via=None)
+            assert exc.value.status_code == 404
+        # The chat path stays closed for the same edit.
+        with _tenant(db.org_a), pytest.raises(HTTPException) as chat:
+            await _ap().edit_fact(fact_id=concern["id"], body={"text": "chat wrote this"},
+                                  user=user_a, x_profile_via="chat")
+        assert chat.value.detail == _ap().CONCERN_OFFER_ONLY
+        assert [f["text"] for f in _stored(db, a)[db.org_a]["facts"]] == [PLAIN, WORRY]
+        # Member A edits the text in Settings.
+        with _tenant(db.org_a):
+            edited = await _ap().edit_fact(fact_id=concern["id"],
+                                           body={"text": "late invoices from Acme"},
+                                           user=user_a, x_profile_via=None)
+        own = await _get(db.org_a, user_a)
+        other = await _get(db.org_a, user_b)
+    assert (edited["kind"], edited["text"]) == ("concern", "late invoices from Acme")
+    stored = _stored(db, a)
+    assert list(stored) == [db.org_a]
+    facts = stored[db.org_a]["facts"]
+    assert [(f["kind"], f["text"]) for f in facts] == [
+        ("routine", PLAIN), ("concern", "late invoices from Acme")]
+    # A Settings write records no change: the record is still the offer post.
+    assert stored[db.org_a]["last_change"]["op"] == "post"
+    assert own["concerns_enabled"] is True
+    assert "late invoices from Acme" not in json.dumps(other)
+    # Member B's own row holds no word of A.
+    assert [f["text"] for f in _stored(db, b)[db.org_a]["facts"]] == ["Likes tea"]

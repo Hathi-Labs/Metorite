@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   ALWAYS_CONFIRM_HELP,
   ALWAYS_CONFIRM_LABEL,
@@ -36,7 +37,14 @@ import {
   tickFormSwitch,
   type McpForm,
 } from "../lib/connections";
-import { NAMES_UNKNOWN, addServerBlocked, headerPairError, replacedServer, replaceWarning } from "../lib/honest";
+import {
+  NAMES_UNKNOWN,
+  addServerBlocked,
+  headerPairError,
+  replacedServer,
+  replaceWarning,
+  withTakenName,
+} from "../lib/honest";
 import { productName } from "@/lib/brand";
 
 interface SwitchFieldProps {
@@ -216,23 +224,34 @@ export default function AddMcpModal({
   existingNames?: readonly string[] | null;
 }) {
   const [form, setForm] = useState<McpForm>(() => prefilledMcpForm(initialName ?? ""));
+  const grantRefusal = useGrantRefusal();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Task 4624: the member ticks this before an add may replace a server.
   const [replaceAgreed, setReplaceAgreed] = useState<string | null>(null);
-  const replaces = replacedServer(form.name, existingNames ?? []);
+  // Task 5186: a name that the gateway said is taken, though the list did not hold it.
+  const [taken, setTaken] = useState<string | null>(null);
+  const names = withTakenName(existingNames, taken);
+  const replaces = replacedServer(form.name, names ?? []);
   const headerError = headerPairError(form.headerName, form.headerValue);
 
   async function save() {
     setSaving(true);
     setError(null);
     try {
-      await api.addMcp(mcpBody(form));
+      // Only a replace that the member confirmed may replace. Every other add is create-only.
+      const replacing = replaces !== null && replaceAgreed === replaces;
+      if ((await api.addMcpServer(mcpBody(form), { replacing })) === "taken") {
+        // The list was stale. The form now shows the replace ask, and nothing was written.
+        setTaken(form.name.trim());
+        return;
+      }
       // The header value leaves memory with the form.
       setForm(EMPTY_MCP_FORM);
       onAdded();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The request failed.");
+      // Task 5189: a grant that changed reads the access again, and says so.
+      setError(grantRefusal(err) ?? (err instanceof Error ? err.message : "The request failed."));
     } finally {
       setSaving(false);
     }
@@ -290,7 +309,7 @@ export default function AddMcpModal({
                 headerName: form.headerName,
                 headerValue: form.headerValue,
                 name: form.name,
-                existing: existingNames,
+                existing: names,
                 agreed: replaceAgreed,
               })
             }

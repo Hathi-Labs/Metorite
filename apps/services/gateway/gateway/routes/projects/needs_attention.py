@@ -188,7 +188,7 @@ def stalled_sql(scope_sql: str, vis: Any) -> str:
         f"   AND r.task_id IS NOT NULL"
         f"   AND NOT {task_closed_sql('r')}"
         f"   AND {_run_where(scope_sql, vis)}"
-        f" ORDER BY r.id, s2.recovered_at DESC"
+        f" ORDER BY r.id, s2.recovered_at DESC NULLS LAST"
     )
 
 

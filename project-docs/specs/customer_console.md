@@ -11450,7 +11450,7 @@ deployment key needs `serve`.
 **Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
 `test_console_dependency_boundary.py` admits the one new client.
 
-### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806)
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806). Not used in the mode `included` (task 5511, 2026-12-06)
 
 `agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
 Console routes. Sandbox time is AI work, so it meters through the one usage
@@ -11507,6 +11507,14 @@ the Internal token of the Router only.
 one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
 (R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
 `test_customer_console_resolve.py`.
+
+**Not used in the mode `included` (task 5511, 2026-12-06).** The owner said on
+2026-12-06: "sandbox is part of everyones subscription. only the AI usage is
+mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
+`included`. In that mode the gateway calls neither door, the sandbox card
+`(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
+The doors and the card stay as they are, for the mode `on`.
+`agent_sandbox.md` §12.9 decision 9 owns the rule.
 
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 

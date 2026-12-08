@@ -1198,6 +1198,8 @@ Tool names and signatures do not change. S9 renames them, and
    existing commitment only on the mailbox of the request. Each task that they
    return goes through the same rule. Fences:
    `test_capture_from_reply_origin.py`, `test_capture_from_reply_origin_r8.py`.
+   Task 5153: Done on a thread closes only the tasks of that mailbox. An
+   empty mailbox id closes nothing. Fence: `test_thread_done_mailbox_r8.py`.
 7. After a committed organize or delegate, the tool reports a lane-name
    miss with the valid names. It never raises over the committed writes.
 8. `gtd_list_schedule` asks for done blocks (`include_done=true`) and marks

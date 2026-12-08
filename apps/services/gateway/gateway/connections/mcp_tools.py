@@ -38,9 +38,13 @@ most, and ``truncated`` says that the server listed more.
 
 **Each tool is data** (:func:`clean_tools`). A name that the ``uses``
 grammar refuses is left out, so a name with a dot or with more than 64
-characters gives no row (fail closed, trap 4). A description goes through
-``acb_skills.hidden_text.strip_hidden``, so a lone surrogate or a hidden
-character never reaches the cache or a row (trap 1). Annotations of the SDK
+characters gives no row (fail closed, trap 4). A title, a description and
+each string of a schema go through ``acb_skills.hidden_text.strip_hidden``,
+so a lone surrogate or a hidden character never reaches the cache or a row
+(trap 1). B1b-6 S2: the cache keeps the title, the full clean description
+and the canonical input and output schemas, each under the approve cap of
+``mcp_actions``. A text over the cap is cut and flagged, and a schema over
+the cap is a marker, so the hash and the approval refuse it. Annotations of the SDK
 come as an object, and this seam makes a mapping of them (trap 3). A
 duplicate name takes the stricter class through
 ``gateway.studio.mcp_actions.unique_tools`` (trap 2).
@@ -59,11 +63,13 @@ failed read drops the stored list unless that list is NEWER than the start.
 So a late failure keeps the list of a newer refresh, and it drops an older
 list also when the slot has expired.
 
-**The server identity.** Each cached list holds a hash of the url, the
+**The server identity.** Each cached list holds a hash of the URL ref, the
 ``connected_by`` and the ``created_at`` of the server (``_identity``, I11a).
-``enabled_meta`` gives the three with no secret. The catalog serves a list
+``enabled_meta`` gives the three with no secret and no blob. The catalog serves a list
 only when its hash equals the hash of the server of NOW, so a new server
-with an old name never gets the tools of the old one.
+with an old name never gets the tools of the old one. INT-SEC-1 release 2
+(F1): the URL ref is ``StoredServer.url_ref``, which both reads take from
+the meta, so a mask-only row gives one identity on both sides.
 
 **The live read of a preview (STU-I11a).** :func:`call_read_tool` is the
 one path of the action door that calls a tool, for a class A ``mcp:`` action
@@ -89,7 +95,7 @@ holds ``*``. Each read that calls the network passes a rate limit
 
 **A changed tool (STU-B1b-3).** An admin approves the text of a tool with
 :func:`approve_tool`. The approval holds the hash of the CURRENT cached item
-(``mcp_actions.tool_text_hash``) and needs a list that is fresh and of the
+(``mcp_actions.tool_text_hash_v2``, B1b-6 S2) and needs a list that is fresh and of the
 identity of now. :func:`catalog_tools` reads the approvals of the org in ONE
 query, and a tool with no approval or another hash is ``changed: true`` and
 class B. :func:`call_read_tool` reads them before any network step, and it
@@ -107,9 +113,9 @@ stay as they are. Fence: ``tests/unit/test_failure_capture_sites.py``.
 entry of the profiler of ``connections/profiler.py``. It keeps each check of
 :func:`call_read_tool` that names no member, and it counts each network step
 in the org window only (:func:`_spend_org`). :func:`live_tool_schemas` is the
-one live list that also gives the raw input schemas. It shares the one raw
-read of :func:`_list_stored`, so the cache and :func:`clean_tools` keep no
-schema. Fence: ``tests/unit/test_connection_profiler.py``.
+one live list that also gives the RAW input schemas. It shares the one raw
+read of :func:`_list_stored`. The cache keeps the canonical schemas only
+(B1b-6 S2). Fence: ``tests/unit/test_connection_profiler.py``.
 
 Fences: ``tests/unit/test_studio_mcp_tools.py``,
 ``tests/unit/test_studio_mcp_tools_r8.py`` (R8),
@@ -189,11 +195,14 @@ MAX_LISTED = 1000
 MAX_ANSWER_BYTES = 1024 * 1024
 #: The most bytes of all the answers of one read.
 MAX_READ_BYTES = 4 * 1024 * 1024
-#: The longest description that the cache keeps.
+#: The longest description that a catalog row shows. B1b-6 S2: the cache
+#: keeps more, up to ``mcp_actions.APPROVE_DESCRIPTION_MAX``.
 DESCRIPTION_CHARS = mcp_actions.DESCRIPTION_CHARS
 #: The version of the shape of a cached value. A value of another version
-#: reads as cold.
-CACHE_VERSION = 3
+#: reads as cold. B1b-6 S2 made it 4: a value of 3 holds no schema and a cut
+#: description, so it must never be hashed as a tool with no schema. The
+#: catalog reads it as stale, and the approval asks for a refresh.
+CACHE_VERSION = 4
 
 _TOOL_NAME = re.compile(MCP_TOOL_NAME)
 
@@ -251,16 +260,38 @@ class ToolList:
     identity: str = ""
 
 
+def _url_part(server: Any) -> str:
+    """What stands for the URL in :func:`_identity`: ``url_ref``, or ``url``
+    on an object that no registry read made (a test double)."""
+    ref = getattr(server, "url_ref", None)
+    if ref is None:
+        ref = getattr(server, "url", "")
+    return str(ref or "")
+
+
 def _identity(server: Any) -> str:
-    """The hash of the connection identity of one server: its url, its
+    """The hash of the connection identity of one server: its URL ref, its
     ``connected_by`` and its ``created_at``.
 
     None of the three is a secret, and ``enabled_meta`` gives them with no
     blob opened. A new server with an old name gets another hash: another
     url, and also the same url that another admin or a new row connected
-    (STU-I11a, the rule of the B1b-2 review)."""
+    (STU-I11a, the rule of the B1b-2 review).
+
+    INT-SEC-1 release 2 (F1). The two sides of each check are a metadata read
+    (``enabled_meta``) and a run read (``servers_for_org``). The run read
+    gives the sealed URL, and on a mask-only row the meta gives only the
+    mask, so a hash of ``url`` would never match. So the URL part is
+    ``StoredServer.url_ref``, which ``mcp._server`` takes from the META on
+    both reads. On a mask-only row it is ``provider_meta.url_ref``: a random
+    id that each writer of the URL sets anew when the URL changes, and keeps
+    when it stays. It is no hash of the URL, and it opens no blob. On a row
+    of before it is ``provider_meta.url``, so the hash of an old row is the
+    hash of before and its cached list does not miss at the deploy. A row
+    that a mask-only writer saves gets a new hash, so its cached list misses
+    once, and the next refresh fills it."""
     created = getattr(server, "created_at", None)
-    parts = [str(getattr(server, "url", "") or ""), str(getattr(server, "connected_by", "") or ""),
+    parts = [_url_part(server), str(getattr(server, "connected_by", "") or ""),
              created.isoformat() if hasattr(created, "isoformat") else str(created or "")]
     text = json.dumps(parts, ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:32]
@@ -335,17 +366,19 @@ def _annotations(raw: Any) -> dict[str, bool] | None:
     return hints or None
 
 
-def _description(raw: Any) -> str:
-    """The description as clean, capped text: ``mcp_actions.clean_description``,
-    the one cleaning that the approved hash of B1b-3 reads too."""
-    return mcp_actions.clean_description(raw)
-
-
 def clean_tools(items: Iterable[Any]) -> ToolList:
     """The cleaned list of one server: one mapping for each tool.
 
-    Each mapping holds ``name``, ``description`` and ``annotations``, and
-    nothing else. A name that the ``uses`` grammar refuses is left out.
+    Each mapping holds ``name``, ``title``, ``description``, ``annotations``,
+    ``inputSchema`` and ``outputSchema``, and nothing else but the two flags
+    of B1b-6 S2. The title and the description are
+    ``mcp_actions.approve_text``: clean and whole up to the approve cap. A
+    text over the cap is cut there, and ``title_too_large`` or
+    ``description_too_large`` is True. Each schema is
+    ``mcp_actions.canonical_schema``, so a schema over the cap is a marker.
+    A hidden character in a raw text or schema adds ``hidden_text``
+    (``mcp_actions.cache_fields``).
+    A name that the ``uses`` grammar refuses is left out.
     Two items of one name give one, with the stricter class. The list keeps
     :data:`MAX_TOOLS` items at most. It reads :data:`MAX_LISTED` raw items
     at most, and more than that sets ``truncated``."""
@@ -356,11 +389,12 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
         name = _field(item, "name")
         if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name):
             continue
-        cleaned.append({
-            "name": name,
-            "description": _description(_field(item, "description")),
-            "annotations": _annotations(_field(item, "annotations")),
-        })
+        fields = mcp_actions.cache_fields(
+            title=_field(item, "title"), description=_field(item, "description"),
+            input_schema=_field(item, "inputSchema"),
+            output_schema=_field(item, "outputSchema"))
+        cleaned.append({"name": name, "annotations": _annotations(_field(item, "annotations")),
+                        **fields})
     unique = [dict(t) for t in mcp_actions.unique_tools(cleaned)]
     return ToolList(tools=unique[:MAX_TOOLS], truncated=cut or len(unique) > MAX_TOOLS)
 
@@ -739,7 +773,9 @@ async def refresh(org: str, server: str, *, may_use: Callable[[str], bool],
         raise ServerNotFound(server)
     if not _may_use(may_use, server):
         raise RefreshRefused(LIVE_NO_GRANT)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "fresh". The refresh calls the server, so a stale link
+    # row is no connected server here: RefreshRefused, as for no such server.
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="fresh")
                  if s.name == server and s.enabled is True), None)
     if meta is None:
         raise RefreshRefused(LIVE_NO_SERVER)
@@ -753,7 +789,7 @@ async def refresh(org: str, server: str, *, may_use: Callable[[str], bool],
         return Refreshed(server=server, ok=False, reason=failed.reason)
     await _store(org, server, listed)
     approved = await _approvals_or_none(org)
-    items = tuple({"tool": t["name"], "text_hash": mcp_actions.tool_text_hash(t),
+    items = tuple({"tool": t["name"], "text_hash": mcp_actions.tool_text_hash_v2(t),
                    "changed": mcp_actions.tool_changed(approved, server, t)}
                   for t in listed.tools)
     return Refreshed(server=server, ok=True, tools=len(listed.tools),
@@ -773,6 +809,17 @@ class ToolNotListed(LookupError):
 class TextChanged(Exception):
     """The text of the tool in the fresh list is not the text that the admin
     read: its hash is not ``expected_hash``. Nothing is written."""
+
+
+class ToolTooLarge(Exception):
+    """B1b-6 S2: the title, the description or a schema of the tool is over
+    the approve cap of ``mcp_actions`` (``tool_too_large``). Nothing is
+    written."""
+
+
+class ToolHiddenText(Exception):
+    """B1b-6 S2 review P1: the title, the description or a schema of the tool
+    holds a hidden character (``tool_hidden_text``). Nothing is written."""
 
 
 class ListNotFresh(Exception):
@@ -825,6 +872,10 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        the ``_identity`` of the server of now, else :class:`ListNotFresh`.
        The approval never reads a server itself.
     4. The tool is in that list (``unique_tools``), else :class:`ToolNotListed`.
+    4b. B1b-6 S2: the tool is not over the approve cap
+       (``mcp_actions.tool_too_large``), else :class:`ToolTooLarge`. It
+       holds no hidden character (``mcp_actions.tool_hidden_text``), else
+       :class:`ToolHiddenText`.
     4a. Compare and approve (B1b-3 review): the hash of THAT item equals
        *expected_hash*, the ``text_hash`` of the row that the admin read.
        Else :class:`TextChanged`, and nothing is written. So a server that
@@ -832,11 +883,16 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        text approved.
     5. One slot of :data:`APPROVE_INTERVAL_S` holds for each tool, else
        :class:`RefreshTooSoon`.
-    6. The hash of THAT item (``mcp_actions.tool_text_hash``) is written for
-       the member. A Redis or database fault reaches the caller."""
+    6. The hash of THAT item (``mcp_actions.tool_text_hash_v2``) is written
+       for the member, with hash version 2. A Redis or database fault
+       reaches the caller."""
     if not _server_key(server) or not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
         raise ServerNotFound(server)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "flag" (the flag only), not "fresh" (the flag and the
+    # 60 s health). The approval makes no call through the link, so an admin
+    # can approve a tool while the machine is off. The owner confirmed the
+    # "flag" choice on 5 Dec 2026 (task 5190).
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="flag")
                  if s.name == server and s.enabled is True), None)
     if meta is None:
         raise ServerNotFound(server)
@@ -851,7 +907,11 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
     item = next((t for t in mcp_actions.unique_tools(tools) if t.get("name") == tool), None)
     if item is None:
         raise ToolNotListed(tool)
-    text_hash = mcp_actions.tool_text_hash(item)
+    if mcp_actions.tool_too_large(item):
+        raise ToolTooLarge(tool)
+    if mcp_actions.tool_hidden_text(item):
+        raise ToolHiddenText(tool)
+    text_hash = mcp_actions.tool_text_hash_v2(item)
     if not isinstance(expected_hash, str) or text_hash != expected_hash:
         raise TextChanged(tool)
     await _claim_approval(org, server, tool)
@@ -883,6 +943,7 @@ async def _approvals_or_none(org: str) -> dict[tuple[str, str], str] | None:
 
 async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
                         states: list[dict[str, Any]] | None = None,
+                        link_filter: mcp_registry.LinkFilter = "fresh",
                         ) -> tuple[list[dict[str, Any]], bool]:
     """The ``mcp`` rows of the catalog of *org* for ONE member, and ``stale``.
 
@@ -908,11 +969,15 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
 
     B1b-5: a caller that gives *states* gets one :func:`_server_states` item
     for each of the same servers, from the same two reads. So a server with
-    no list is named. It stays empty on a fault."""
+    no list is named. It stays empty on a fault.
+
+    LNK-4b part b: *link_filter* goes to ``enabled_meta``. The Studio catalog
+    takes ``"fresh"`` (the default). The catalog check of a skill takes
+    ``"flag"`` (``routes/studio/skills._catalog_ids``)."""
     if not callable(may_use):
         return [], False
     try:
-        servers = [s for s in await mcp_registry.enabled_meta(org)
+        servers = [s for s in await mcp_registry.enabled_meta(org, link_filter=link_filter)
                    if visible_server(may_use, s)]
         if not servers:
             return [], False
@@ -1289,13 +1354,13 @@ async def live_tool_schemas(org: str, meta: Any, load: Callable[[], Awaitable[An
     of each tool (WS-SEM SEM-13a, ``semantic_model.md`` §10.5 "The schema
     source").
 
-    The cache holds no schema, so this read is always live. It calls *load*
+    The cache holds the canonical schema only (B1b-6 S2), and the profiler
+    reads the raw one, so this read is always live. It calls *load*
     and refuses a server of another identity with :data:`LIVE_CHANGED`, as
     :func:`fresh_tool_list` does. It shares the ONE raw read of
     :func:`_list_stored`: the closure ``_keep_raw`` calls
-    ``(lister or _sdk_list)(stored)`` once and keeps the raw items. So
-    ``_list_stored``, :func:`clean_tools` and ``tool_text_hash`` do not
-    change, and no second client exists.
+    ``(lister or _sdk_list)(stored)`` once and keeps the raw items. So no
+    second client exists.
 
     It gives the cleaned :class:`ToolList` and a map from a tool name to its
     raw ``inputSchema``. Only a name of the cleaned list gets a schema. A
@@ -1391,12 +1456,14 @@ async def _count(client: Any, key: Any, cap: int, left: int) -> None:
 
 
 async def _count_org(client: Any, window: str, left: int, *,
-                     namespace: str = LIVE_NAMESPACE) -> None:
-    """The org key of the window: :data:`ORG_CALLS_PER_WINDOW` for each org
-    (SEM-13a split it out of :func:`_spend`). The caller holds the org scope.
-    *namespace* names the counter, as in :func:`_spend`."""
+                     namespace: str = LIVE_NAMESPACE,
+                     org_cap: int | None = None) -> None:
+    """The org key of the window: *org_cap* (:data:`ORG_CALLS_PER_WINDOW`,
+    read at the call, when None) for each org (SEM-13a split it out of :func:`_spend`). The
+    caller holds the org scope. *namespace* names the counter, as in
+    :func:`_spend`."""
     await _count(client, _live_key("rate", "org", window, namespace=namespace),
-                 ORG_CALLS_PER_WINDOW, left)
+                 ORG_CALLS_PER_WINDOW if org_cap is None else org_cap, left)
 
 
 def _window() -> tuple[str, int]:
@@ -1405,7 +1472,9 @@ def _window() -> tuple[str, int]:
     return str(int(now // RATE_WINDOW_S)), max(1, int(RATE_WINDOW_S - now % RATE_WINDOW_S))
 
 
-async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> None:
+async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE,
+                 member_cap: int | None = None,
+                 org_cap: int | None = None) -> None:
     """Count one live read that makes a network call, or raise
     :class:`LiveLimited`. A fixed window of :data:`RATE_WINDOW_S` in
     ``tenant_redis``, with SET NX EX and then INCR: one counter for the member and
@@ -1415,16 +1484,21 @@ async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> N
 
     *namespace* names the counters. The Studio live read uses
     :data:`LIVE_NAMESPACE`. The API calls of ``routes/api_connections.py``
-    (API-3) pass their own, so the two never spend from one counter. The
-    limits are the same."""
+    (API-3) pass their own, so the two never spend from one counter.
+    *member_cap* and *org_cap* are the limits of the window. None reads
+    :data:`MEMBER_CALLS_PER_WINDOW` and :data:`ORG_CALLS_PER_WINDOW` at the
+    call. Only the API
+    namespace passes its own values (API-10c-P, owner task 5428:
+    ``api_egress.API_MEMBER_CALLS_PER_MINUTE`` and
+    ``API_ORG_CALLS_PER_MINUTE``). Each other caller keeps the defaults."""
     window, left = _window()
     try:
         client = _redis()
         with _scope(org):
             await _count(client, _live_key("rate", "m", _member_part(member), window,
                                            namespace=namespace),
-                         MEMBER_CALLS_PER_WINDOW, left)
-            await _count_org(client, window, left, namespace=namespace)
+                         MEMBER_CALLS_PER_WINDOW if member_cap is None else member_cap, left)
+            await _count_org(client, window, left, namespace=namespace, org_cap=org_cap)
     except LiveLimited:
         raise
     except Exception as exc:
@@ -1432,7 +1506,8 @@ async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> N
         raise ListFailed(REASON_CACHE) from None
 
 
-async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE) -> None:
+async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE,
+                     org_cap: int | None = None) -> None:
     """Count one network step of a read with no member (SEM-13a) in the org
     window only, or raise :class:`LiveLimited`. The profiler spends from
     :data:`LIVE_NAMESPACE`, the org window of the Studio live read. A cache
@@ -1441,7 +1516,7 @@ async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE) -> None:
     try:
         client = _redis()
         with _scope(org):
-            await _count_org(client, window, left, namespace=namespace)
+            await _count_org(client, window, left, namespace=namespace, org_cap=org_cap)
     except LiveLimited:
         raise
     except Exception as exc:
@@ -1688,15 +1763,22 @@ async def org_read_run(org: str, server: str, *, lister: Lister | None = None,
 
     Before any network step it refuses with :class:`LiveRefused`: a bad
     server key (:data:`LIVE_BAD_INPUT`), a server that is not a connected
-    server of *org* (:data:`LIVE_NO_SERVER`), an ``agent_scope`` with no
+    server of *org* with an HTTP transport, so never a ``link`` row
+    (:data:`LIVE_NO_SERVER`, rule c), an ``agent_scope`` with no
     ``*`` (:data:`LIVE_NO_SCOPE`), and a failed read of the approvals
     (:data:`LIVE_TOOL_CHANGED`). The slot of the run is freed when the block
     ends."""
     if not _server_key(server):
         raise LiveRefused(LIVE_BAD_INPUT)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "fresh". The run calls the server through the link.
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="fresh")
                  if s.name == server and s.enabled is True), None)
-    if meta is None:
+    if meta is None or meta.transport not in mcp_registry._HTTP_TRANSPORTS:
+        # Rule c (integrations_console.md §3.8.7, task 5195): a run with no
+        # member gets no ``link`` tool. Only an HTTP server passes, so a
+        # ``link`` row (and any other transport) is refused here, before any
+        # network step. The profiler's ``_server_of`` checks it too, and this
+        # check holds for each new caller.
         raise LiveRefused(LIVE_NO_SERVER)
     if not _scope_open(meta):
         raise LiveRefused(LIVE_NO_SCOPE)

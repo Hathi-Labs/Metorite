@@ -215,10 +215,18 @@ const SHAPED: Record<string, { param: string; regex: string }> = {
 /** The routes that guard their one param with `refuseBadSegment` (`^[\w.:@-]+$`). */
 const SEGMENT = new Set([
   "/integrations/connections/[id]/disconnect/route.ts",
+  "/integrations/mcp/[name]/brief/route.ts",
+  // SEM-16a (task 3746): the model panel. A [version] route guards each param
+  // with its own destructure, so each read keeps the two lines of the sweep.
+  "/integrations/mcp/[name]/model/[version]/approve/route.ts",
+  "/integrations/mcp/[name]/model/[version]/part/route.ts",
+  "/integrations/mcp/[name]/model/read-again/route.ts",
+  "/integrations/mcp/[name]/model/route.ts",
   "/integrations/mcp/[name]/oauth/client/route.ts",
   "/integrations/mcp/[name]/oauth/start/route.ts",
   "/integrations/mcp/[name]/route.ts",
   "/integrations/mcp/[name]/test/route.ts",
+  "/integrations/mcp/[name]/use/route.ts",
   "/integrations/plugins/[id]/route.ts",
 ]);
 

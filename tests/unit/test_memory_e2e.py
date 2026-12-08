@@ -9,7 +9,7 @@ Coverage:
   - get_memory_context / add_memories_background with Mem0 enabled
   - _build_event_message() injects memory_context from payload
   - Gateway /agent/run/stream enrichment: Mem0 + Graphiti → payload
-  - Gateway /copilot/chat post-run memory extraction (background task)
+  - Gateway /copilot/chat: no post-run memory extraction since task 5519
   - Executor Copilot SDK path: memory_context → system_message injection
   - Memory REST endpoints: GET /memory/{user_id}, status, search, add
   - search_timeline tool → search_entity_timeline delegation
@@ -434,7 +434,7 @@ async def test_agent_stream_memory_enrichment_pattern() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 5. Gateway /copilot/chat — post-run memory extraction
+# 5. acb_memory writer import (task 5519: /copilot/chat no longer calls it)
 # ═══════════════════════════════════════════════════════════════════════════
 
 def test_copilot_chat_memory_extraction_importable() -> None:

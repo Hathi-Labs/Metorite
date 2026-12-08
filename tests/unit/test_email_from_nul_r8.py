@@ -40,19 +40,20 @@ def private_db():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import apply_ladder
+    from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_fromnul_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
     try:
         with eng.begin() as conn:
             apply_ladder(conn)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         with eng.begin() as conn:
             org = str(conn.execute(text(
                 "INSERT INTO organization (slug, display_name) "
@@ -121,9 +122,14 @@ async def test_a_nul_in_a_name_still_stores_the_mail(private_db) -> None:
     assert row.to_addresses[0]["name"] == "Maya"
 
 
-async def test_a_nul_that_reaches_the_insert_fails_it(private_db) -> None:
-    """The bite: the insert refuses a NUL. So the strip in the parse is the
-    thing that keeps the mail."""
+async def test_a_nul_that_reaches_the_insert_fails_it(
+    private_db, monkeypatch,
+) -> None:
+    """The bite: the insert refuses a NUL. So a strip is the thing that keeps
+    the mail. Task 5395 added the strip of the persist seam as a second one,
+    so this control switches that strip off."""
+    from email_ingestion import persist
+    monkeypatch.setattr(persist, "strip_nul", lambda value: value)
     uid = uuid.uuid4().hex[:10]
     msg = _parse_imap_raw_message(_mail(uid), uid, [], "")
     assert msg is not None
