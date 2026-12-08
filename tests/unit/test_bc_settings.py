@@ -40,16 +40,31 @@ def test_validate_refuses_the_bc_kind_while_bc_enabled_is_off():
         Settings(kind="business-central").validate()
 
 
+BC_PLACE = {"bc_url": "https://bc01.office.lan:7048", "bc_instance": "BC230"}
+
+
 def test_validate_takes_the_bc_kind_when_bc_enabled_is_on():
-    s = Settings(kind="business-central", bc_enabled=True).validate()
+    s = Settings(kind="business-central", bc_enabled=True, **BC_PLACE).validate()
     assert s.kind == "business-central"
+
+
+@pytest.mark.parametrize("missing", ["bc_url", "bc_instance"])
+def test_the_bc_kind_needs_a_server_and_an_instance(missing):
+    place = {**BC_PLACE, missing: ""}
+    with pytest.raises(SettingsError, match="BC_URL and BC_INSTANCE"):
+        Settings(kind="business-central", bc_enabled=True, **place).validate()
 
 
 def test_the_env_names_the_flag_tally_bridge_bc_enabled():
     with pytest.raises(SettingsError):
         EnvSettingsStore({"TALLY_BRIDGE_KIND": "business-central"}).load()
     s = EnvSettingsStore(
-        {"TALLY_BRIDGE_KIND": "business-central", "TALLY_BRIDGE_BC_ENABLED": "true"}
+        {
+            "TALLY_BRIDGE_KIND": "business-central",
+            "TALLY_BRIDGE_BC_ENABLED": "true",
+            "TALLY_BRIDGE_BC_URL": "https://bc01.office.lan:7048",
+            "TALLY_BRIDGE_BC_INSTANCE": "BC230",
+        }
     ).load()
     assert s.bc_enabled is True
 
@@ -69,6 +84,11 @@ def test_an_unknown_kind_is_refused():
         ("http://10.0.0.5:7048", "plain"),
         ("http://127.0.0.1:7048", "plain"),
         ("http://localhost:7048", "plain"),
+        ("http://172.20.0.4:7048", "plain"),
+        ("http://169.254.10.1:7048", "plain"),
+        ("http://[::1]:7048", "plain"),
+        ("http://[fd12:3456::7]:7048", "plain"),
+        ("http://[fe80::1]:7048", "plain"),
     ],
 )
 def test_good_bc_urls(url, tls):
@@ -85,6 +105,8 @@ def test_good_bc_urls(url, tls):
         ("https://bc01.office.lan:99999", "verify"),  # a port
         ("http://192.168.1.20:7048", "verify"),  # http needs plain
         ("http://1.1.1.1:7048", "plain"),  # http to a global address
+        ("http://[2002:808:808::1]:7048", "plain"),  # 6to4 routes public
+        ("http://[64:ff9b:1::808:808]:7048", "plain"),  # NAT64 routes public
         ("http://bc01.office.lan:7048", "plain"),  # a host name is not an address
         ("https://bc01.office.lan:7048", "plain"),  # plain needs http
     ],
@@ -122,8 +144,15 @@ def test_pin_needs_a_sha256():
     with pytest.raises(SettingsError, match="BC_CERT_SHA256"):
         Settings(bc_tls="pin").validate()
     with pytest.raises(SettingsError, match="BC_CERT_SHA256"):
-        Settings(bc_tls="pin", bc_cert_sha256="AB" * 32).validate()
+        Settings(bc_tls="pin", bc_cert_sha256="abc").validate()
     Settings(bc_tls="pin", bc_cert_sha256=PIN).validate()
+
+
+def test_a_pin_with_colons_or_upper_case_is_stored_as_64_lower_hex():
+    raw = ":".join(["AB"] * 32)
+    s = Settings(bc_tls="pin", bc_cert_sha256=raw).validate()
+    assert s.bc_cert_sha256 == "ab" * 32
+    assert Settings(bc_cert_sha256="CD" * 32).validate().bc_cert_sha256 == "cd" * 32
 
 
 def test_the_bc_settings_round_trip(tmp_path):

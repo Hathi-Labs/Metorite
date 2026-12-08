@@ -22,6 +22,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from tally_bridge import brand
+from tally_bridge.bc.reader.tls import normal_pin
 
 # Metorite stops waiting for one tool call at 30 seconds (brief section 3).
 METORITE_CALL_LIMIT_S = 30.0
@@ -136,14 +137,23 @@ def _check_bc(s: Settings) -> None:
     if s.kind == "business-central" and not s.bc_enabled:
         # §3.8.15.7: the program gate against a wrong click.
         raise SettingsError("KIND business-central needs BC_ENABLED. It is off in this release.")
+    if s.kind == "business-central" and not (s.bc_url and s.bc_instance):
+        raise SettingsError("KIND business-central needs BC_URL and BC_INSTANCE.")
     if s.bc_auth not in ("basic", "windows"):
         raise SettingsError("BC_AUTH must be basic or windows.")
     if s.bc_tls not in ("verify", "pin", "plain"):
         raise SettingsError("BC_TLS must be verify, pin or plain.")
+    if s.bc_cert_sha256:
+        try:
+            pin = normal_pin(s.bc_cert_sha256)
+        except ValueError as exc:
+            raise SettingsError(
+                "BC_CERT_SHA256 must be the SHA-256 of the certificate: 64 hex characters."
+            ) from exc
+        # Settings is frozen. The stored form is 64 lower-case hex characters.
+        object.__setattr__(s, "bc_cert_sha256", pin)
     if s.bc_tls == "pin" and not _SHA256_HEX.match(s.bc_cert_sha256):
-        raise SettingsError("BC_TLS pin needs BC_CERT_SHA256: 64 lower-case hex characters.")
-    if s.bc_cert_sha256 and not _SHA256_HEX.match(s.bc_cert_sha256):
-        raise SettingsError("BC_CERT_SHA256 must be 64 lower-case hex characters.")
+        raise SettingsError("BC_TLS pin needs BC_CERT_SHA256: 64 hex characters.")
     if s.bc_mode not in ("", "api", "odata"):
         raise SettingsError("BC_MODE must be api or odata.")
     if s.bc_instance and not _BC_INSTANCE.match(s.bc_instance):
@@ -182,15 +192,33 @@ def _check_bc_url(url: str, tls: str) -> None:
         raise SettingsError("BC_TLS plain needs an http:// BC_URL.")
 
 
+#: The only nets that plain HTTP may reach. ``is_private`` is not used: on
+#: Python 3.12 it is true for 6to4 (2002::/16) and NAT64 (64:ff9b:1::/48),
+#: which route to public addresses.
+_LOCAL_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
 def _is_local_address(host: str) -> bool:
     """A loopback or private IP address. A host name is not an address."""
     if host == "localhost":
         return True
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
+        ip = ipaddress.ip_address(host.strip("[]").split("%")[0])
     except ValueError:
         return False
-    return ip.is_loopback or ip.is_private
+    return any(ip.version == net.version and ip in net for net in _LOCAL_NETS)
 
 
 def _check_tally_exe(path: str) -> None:
