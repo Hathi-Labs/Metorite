@@ -227,6 +227,15 @@ _LEGACY_URL_COUNT_SQL = (
     "AND name = ANY(CAST(:names AS text[])) AND url IS NOT NULL AND url <> ''"
 )
 
+#: Task 5434: before its first UPDATE, the strip locks the old rows that it
+#: can clear, in the order of :data:`_LEGACY_SQL` (``created_at, name``). The
+#: move locks every old row of the org in that order. Both take their locks
+#: in one order, so neither holds a row that the other took first.
+_LEGACY_LOCK_SQL = (
+    "SELECT name FROM mcp_servers WHERE organization_id = CAST(:org AS uuid) "
+    "AND name = ANY(CAST(:names AS text[])) ORDER BY created_at, name FOR UPDATE"
+)
+
 _LEGACY_DELETE_SQL = (
     "DELETE FROM mcp_servers WHERE organization_id = CAST(:org AS uuid) "
     "AND name = :name"
@@ -618,6 +627,24 @@ def _connector_facts(meta: dict[str, Any]) -> dict[str, str]:
 def _is_oauth(conn: store.Connection) -> bool:
     """True when the row holds OAuth tokens (WS-54 IN-8a)."""
     return (conn.provider_meta or {}).get("auth") == store.AUTH_OAUTH
+
+
+def _link_kind(conn: store.Connection) -> str:
+    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
+    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
+    facts = (conn.provider_meta or {}).get("connector")
+    if not isinstance(facts, dict):
+        return ""
+    return str(facts.get("kind") or "").strip().lower()
+
+
+def _kind_dark(org: str, conn: store.Connection) -> bool:
+    """True when the kind of the ``link`` row is gated off for *org*: the
+    kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The run
+    read and the meta read then drop the row (§3.8.15.7)."""
+    from acb_auth import connector_pairing
+
+    return not connector_pairing.connector_kind_allowed(_link_kind(conn), org)
 
 
 def _is_link(conn: store.Connection) -> bool:
@@ -1414,17 +1441,52 @@ async def _link_health(org: str, conn: store.Connection) -> Any:
     (``redis_slots``), and never across a DB call. A Redis fault logs the
     class name only, and gives :data:`_HEALTH_FAULT`. The caller then drops
     the row."""
+    return await _read_link_health(org, conn.id, conn.provider[len(PREFIX):])
+
+
+async def _read_link_health(org: str, connection_id: str, name: str) -> Any:
+    """The one ``read_health`` of :func:`_link_health`, by id and name."""
     from acb_auth import connector_link
 
     from gateway.connections.link_transport import redis_slots
 
     try:
         async with redis_slots():
-            return await connector_link.read_health(org, conn.id)
+            return await connector_link.read_health(org, connection_id)
     except Exception as exc:  # the class only: a message can echo a value
-        _log.warning("mcp.link_health_unavailable", name=conn.provider[len(PREFIX):],
-                     error=type(exc).__name__)
+        _log.warning("mcp.link_health_unavailable", name=name, error=type(exc).__name__)
         return _HEALTH_FAULT
+
+
+@dataclass(frozen=True, slots=True)
+class LinkView:
+    """What the console list shows of a ``link`` row (LNK-4c, §3.8.6): the
+    ``last_error`` code, the poll time and the age of the program's copy."""
+
+    code: str | None
+    polled_at: datetime | None
+    copy_at: str | None
+
+
+async def link_view(org: str, srv: StoredServer, now: float | None = None) -> LinkView | None:
+    """The :class:`LinkView` of a ``connected`` ``link`` row, or ``None``.
+
+    ``None`` means: the org is off ``LINK_CONNECTOR_ORGS`` (no Redis read),
+    or a Redis fault. The code is the one of :func:`_link_code`, so the
+    console and the run read share one mapping."""
+    from acb_auth import connector_pairing
+
+    if not connector_pairing.link_connector_allowed(org):
+        return None
+    health = await _read_link_health(org, srv.connection_id, srv.name)
+    if health is _HEALTH_FAULT:
+        return None
+    when = time.time() if now is None else now
+    return LinkView(
+        code=_link_code(health, when),
+        polled_at=_poll_time(health.at) if health is not None else None,
+        copy_at=health.copy_at if health is not None else None,
+    )
 
 
 def _link_live(row: store.Connection, health: Any, now: float) -> bool:
@@ -1440,6 +1502,8 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
     passes as it is.
 
     * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
+    * An org off ``BC_CONNECTOR_ORGS`` gets no ``business-central`` row
+      (BC-OP-4a, :func:`_kind_dark`).
     * Each ``link`` row reads its health key. A change of state writes the
       row (:func:`_write_link_state`). A stale ``link_no_poll`` row reads its
       credential once in 60 s at most (:func:`_link_recheck_due`).
@@ -1455,6 +1519,9 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
     keep = {c.id for c in conns if not _is_link(c)}
     if not connector_pairing.link_connector_allowed(org):
         return [c for c in conns if c.id in keep]
+    # BC-OP-4a: a ``business-central`` row of an org off ``BC_CONNECTOR_ORGS``
+    # leaves the read before its health read and its state write.
+    links = [c for c in links if not _kind_dark(org, c)]
     now = time.time()
     changed: dict[str, store.Connection] = {}
     for conn in links:
@@ -1513,6 +1580,8 @@ async def _link_meta_pass(org: str, conns: list[store.Connection],
 
     * No ``link`` row: no Redis read.
     * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
+    * An org off ``BC_CONNECTOR_ORGS`` gets no ``business-central`` row
+      (BC-OP-4a, :func:`_kind_dark`).
     * ``"flag"`` keeps each ``link`` row of an org on the flag, and reads no
       health.
     * ``"fresh"`` keeps a ``link`` row only when :func:`_link_live` passes,
@@ -1528,8 +1597,12 @@ async def _link_meta_pass(org: str, conns: list[store.Connection],
     keep = {c.id for c in conns if not _is_link(c)}
     if not connector_pairing.link_connector_allowed(org):
         return [c for c in conns if c.id in keep]
+    # BC-OP-4a: a ``business-central`` row of an org off ``BC_CONNECTOR_ORGS``
+    # leaves the read, also for ``"flag"``.
+    links = [c for c in links if not _kind_dark(org, c)]
     if link_filter == "flag":
-        return conns
+        live = {c.id for c in links}
+        return [c for c in conns if c.id in keep or c.id in live]
     now = time.time()
     for conn in links:
         health = await _link_health(org, conn)
@@ -2012,15 +2085,33 @@ async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
     (:func:`backfill_sealed_urls`). It raises :class:`MaskOnlyOff` unless
     *org* is on both URL flags, so a save never writes the full URL back.
 
-    One ``tenant_session(org)``. Each row goes through
-    ``store.strip_url_meta`` under its row lock. That writes the meta of a
-    mask-only writer (:func:`_mask_only_meta`): the mask, ``url_sealed`` and
-    a ``url_ref``. An OAuth row first seals its full plain ``resource`` in the
-    blob, then keeps only its mask. A row whose blob seals no URL stays, and
-    counts as ``not_sealed``. Then, in a second transaction, the old
-    ``mcp_servers`` row of each mask-only server loses its URL. The second
-    transaction locks old rows only, so it never waits on a registry lock
-    in the other order (:func:`migrate_legacy` locks the old rows first).
+    Two ``tenant_session(org)`` transactions. In the first, each registry row
+    goes through ``store.strip_url_meta`` under its row lock. That writes the
+    meta of a mask-only writer (:func:`_mask_only_meta`): the mask,
+    ``url_sealed`` and a ``url_ref``. An OAuth row first seals its full plain
+    ``resource`` in the blob, then keeps only its mask. A row whose blob
+    seals no URL stays, and counts as ``not_sealed``. The first transaction
+    takes no lock of an old ``mcp_servers`` row.
+
+    In the second transaction, the old ``mcp_servers`` row of each mask-only
+    server loses its URL. The lock order (task 5434):
+
+    * With *apply*, it FIRST locks those old rows with ``FOR UPDATE``, in the
+      order ``created_at, name`` (:data:`_LEGACY_LOCK_SQL`). Then it counts
+      and clears them. A dry run takes no old-row lock.
+    * It locks old rows only, and no registry row. So it never waits on a
+      registry lock in the other order.
+    * Each writer that locks more than one old row takes them in that one
+      order: :func:`migrate_legacy` locks every old row of the org with
+      :data:`_LEGACY_SQL`, and :func:`_read`, :func:`enabled_meta`,
+      :func:`set_switches` and :func:`save_link` lock them only through it.
+      :func:`remove` locks one old row only (:data:`_LEGACY_DELETE_SQL`).
+    * So two of them never each hold an old row that the other waits on,
+      and a strip and a read at one time do not deadlock on the old rows.
+      Fence: ``test_the_strip_locks_the_old_rows_in_the_order_of_the_move``
+      in ``test_mcp_url_mask_only_r8.py``.
+
+    Every statement names the org. ``mcp_servers`` is exempt from RLS.
 
     Idempotent: a second run writes nothing. With *apply* false it writes
     nothing and counts what a run would do. It returns counts only
@@ -2054,6 +2145,9 @@ async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
                 masked.append(conn.provider[len(PREFIX):])
     if masked:
         async with tenant_session(org) as db:
+            if apply:
+                # Task 5434: the locks first, in the one order of the old rows.
+                await db.execute(text(_LEGACY_LOCK_SQL), {"org": org, "names": masked})
             counts["legacy_url"] = int((await db.execute(
                 text(_LEGACY_URL_COUNT_SQL), {"org": org, "names": masked})).scalar_one())
             if apply and counts["legacy_url"]:

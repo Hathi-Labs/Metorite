@@ -513,6 +513,22 @@ def test_the_dispatch_record_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_answer_stand_in_record_is_tenant_scoped() -> None:
+    """WS-MCP SW-121a (task 5037, ``agent_coordination.md`` §5.13.8, "The
+    stand-in record"). ``pm_answer_stand_ins`` says which admin may answer an
+    agent question for a member of one organization. It must never be exempt,
+    and the committed policy phase must carry it (R5). Mutation: remove the
+    table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "pm_answer_stand_ins" in gen.discover_tables()
+    assert "pm_answer_stand_ins" not in gen.EXEMPT
+    assert "pm_answer_stand_ins" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_answer_stand_ins FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
@@ -550,6 +566,38 @@ def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     612). A web form and its submissions hold the data of one organization,
     and a submission holds what an outside person typed. Neither may be
     exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["team_channels", "team_channel_participants"])
+def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
+    """CH-TEAM-1a (task 2442, ``whatsapp_assistant_channel.md`` §19.3,
+    migration 647). A team channel and its participants hold the data of one
+    organization, and a participant holds a phone or an address. Neither may
+    be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
+    """FO-43b (task 5512, ``whatsapp_assistant_channel.md`` §19.3, migration
+    649). A policy binds a channel of one organization to one of its groups,
+    and it decides what the bot posts there. It may not be exempt, and the
+    committed policy phase must carry it (R5)."""
+    table = "team_channel_policies"
     gen = _generator()
     assert table in gen.discover_tables()
     assert table not in gen.EXEMPT
@@ -1310,3 +1358,19 @@ def test_the_crm_form_mails_table_is_tenant_scoped() -> None:
         encoding="utf-8",
     )
     assert "ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["data_sets", "data_set_rows"])
+def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
+    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 646). A
+    dataset holds rows that one member fetched from a source of the org.
+    Neither table may be exempt, and the committed policy phase must carry
+    each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

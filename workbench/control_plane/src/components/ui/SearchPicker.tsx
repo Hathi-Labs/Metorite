@@ -17,6 +17,13 @@
  * empty box asks nothing. When a value is held and `clearable` is set, the list ends with one
  * "Clear" row.
  *
+ * With `openOnFocus` false, a focus alone does not open the list. A key, a click or Down opens it.
+ * A caller that puts the focus back after a save uses it, so the list does not cover the answer.
+ *
+ * A hit may carry a `hint`, a muted second line under its name, such as the email of a person
+ * (task 5540, the people-and-group picker of "Who can write code"). A hit with no hint draws as
+ * before.
+ *
  * It only reads. The caller's `search` holds the read, and the caller holds the write.
  * Fence: `SearchPicker.test.ts`.
  */
@@ -29,6 +36,8 @@ import OptionList, { optionId, stepActive, type OptionRow } from "@/components/u
 export interface SearchHit {
   id: string;
   name: string;
+  /** A muted line under the name, such as an email. */
+  hint?: string;
 }
 
 /** The wait after the last key, in ms (DESIGN_SYSTEM.md M17). */
@@ -48,7 +57,9 @@ export const LIST_HEIGHT = 208;
 
 /** The rows of the list: the hits, then "Clear" when a value is held and the picker clears. */
 export function searchRows(hits: readonly SearchHit[], value: SearchHit | null, icon?: string, clearable = false): OptionRow[] {
-  const rows: OptionRow[] = hits.map((h) => ({ id: h.id, label: h.name || h.id, ...(icon ? { icon } : {}) }));
+  const rows: OptionRow[] = hits.map((h) => ({
+    id: h.id, label: h.name || h.id, ...(icon ? { icon } : {}), ...(h.hint ? { description: h.hint } : {}),
+  }));
   if (value && clearable) rows.push({ id: CLEAR_ROW, label: "Clear", icon: "X" });
   return rows;
 }
@@ -166,6 +177,12 @@ export interface SearchPickerProps {
   /** Focus the box on mount, which opens the list. */
   autoFocus?: boolean;
   id?: string;
+  /** The box takes the danger border (`data-refused`, `globals.css`). */
+  refused?: boolean;
+  /** More classes of the box, such as a touch height. */
+  className?: string;
+  /** A focus opens the list. False: only a key, a click or Down opens it. */
+  openOnFocus?: boolean;
 }
 
 export default function SearchPicker({
@@ -189,6 +206,9 @@ export default function SearchPicker({
   disabled = false,
   autoFocus = false,
   id,
+  refused = false,
+  className,
+  openOnFocus = true,
 }: SearchPickerProps) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -269,13 +289,15 @@ export default function SearchPicker({
           aria-invalid={invalid || undefined}
           aria-describedby={describedBy}
           aria-required={required || undefined}
+          data-refused={refused ? "true" : undefined}
+          className={className}
           placeholder={placeholder}
           disabled={disabled}
           autoFocus={autoFocus}
           value={editing ? query : (value?.name ?? "")}
           onFocus={() => {
             setEditing(true);
-            setOpen(true);
+            if (openOnFocus) setOpen(true);
           }}
           onBlur={() => {
             setOpen(false);

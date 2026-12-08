@@ -903,7 +903,7 @@ async def _run_facts(
     with contextlib.suppress(Exception):
         from orchestrator.stream_relay import get_run_actor
 
-        actor = (await get_run_actor(thread_id) or "").strip().lower()
+        actor = (await get_run_actor(thread_id, organization_id=org) or "").strip().lower()
     return org, run_id, agent, actor, message_id
 
 
@@ -1163,18 +1163,18 @@ async def park(request_id: str, thread_id: str, fut: Any = None) -> bool:
         from acb_skills.ask_tools import closed_card_text_events, take_closed_card_line
 
         for event in closed_card_text_events(take_closed_card_line()):
-            await stream_relay.push_event(thread_id, event)
+            await stream_relay.push_event(thread_id, event, organization_id=org)
     with contextlib.suppress(Exception):
         # Task 3595 (PARK-LINE): the approved acts that ran in this reply,
         # in one line, and the card that waits. No act sends nothing.
         from acb_skills.ask_tools import closed_card_text_events, take_park_line
 
         for event in closed_card_text_events(take_park_line(str(row.get("question") or ""))):
-            await stream_relay.push_event(thread_id, event)
+            await stream_relay.push_event(thread_id, event, organization_id=org)
     with contextlib.suppress(Exception):
         await stream_relay.push_event(thread_id, {
             "type": "RUN_FINISHED", "threadId": thread_id, "parked": True,
-        })
+        }, organization_id=org)
     # D-RES-7 (RESUME-2b): the park ends the stream here, so the stream lives
     # 24 hours from now. Only where a late Approve can go on in the same
     # reply: CHAT_RESUME_ORGS and CHAT_LATE_APPROVE_ORGS both name the org.
@@ -1184,7 +1184,7 @@ async def park(request_id: str, thread_id: str, fut: Any = None) -> bool:
         from acb_skills.stored_call import chat_resume_on
 
         if chat_resume_on(org) and late_approve_on(org):
-            await stream_relay.keep_parked_stream(thread_id)
+            await stream_relay.keep_parked_stream(thread_id, organization_id=org)
     _log.info("pending_ask.parked", request_id=request_id[:12], thread_id=thread_id[:12])
     # The drain's finally saves the reply so far (on_complete), marks the run
     # inactive and clears its live-run entry. That save is the checkpoint.

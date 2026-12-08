@@ -372,9 +372,11 @@ def _run_covered(agent_name: str, organization_id: str | None = None) -> bool:
 #: ``tests/unit/test_untrusted_frame.py``.
 try:
     from acb_skills.egress import (
+        FORWARD_STORE_WRITE_REFUSED,
         MAIL_STORE_WRITE_REFUSED,
         MARK_CLEAR,
         MARK_MARKED,
+        RUN_STORE_WRITE_REFUSED,
         STORE_WRITES,
         UNTRUSTED_INPUT_AGENTS,
         is_delegation_tool,
@@ -390,6 +392,8 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
         "save_memory", "save_episode", "save_agent_memory", "save_org_memory", "save_note",
     })
     MAIL_STORE_WRITE_REFUSED = "{tool} did not run."
+    FORWARD_STORE_WRITE_REFUSED = "{tool} did not run."
+    RUN_STORE_WRITE_REFUSED = "{tool} did not run."
 
     async def run_holds_mail(agent_name: Any = None, ctx: Any = None) -> bool:
         """Fail closed: with no reader, each run holds mail."""
@@ -526,6 +530,44 @@ def _is_egress(tool: Any) -> bool:
     return name in HOST_NETWORK_TOOLS or is_egress_tool(tool)
 
 
+def _held_reads_open(agent_name: str | None) -> bool:
+    """PERM-1b (task 5527): True when the ``no_egress`` run of *agent_name* on
+    this frame keeps its platform reads (``egress.held_reads_open``).
+
+    A run whose own agent is covered (:func:`_run_covered`) never keeps them,
+    as a run under a covered run never does. H-236 holds such a run for the
+    member data of a sandboxed turn, and the owner's words of 2026-12-07 speak
+    of the holds that follow outside content. A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        if not held_reads_open():
+            return False
+        return not (bool(agent_name) and _run_covered(str(agent_name)))
+    except Exception as exc:  # the class only
+        _log.warning("executor.held_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _kept_read(tool: Any, reads_open: bool) -> bool:
+    """PERM-1b: True when *reads_open* is True and *tool* is a platform read
+    (``egress.is_platform_read``). A fault reads False, so the tool stays out."""
+    if not reads_open:
+        return False
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return bool(is_platform_read(tool))
+    except Exception:  # fail closed: the tool stays out
+        return False
+
+
+def _is_held_egress(tool: Any, reads_open: bool) -> bool:
+    """:func:`_is_egress`, less each platform read when *reads_open* is True
+    (PERM-1b). With *reads_open* False it is :func:`_is_egress`."""
+    return _is_egress(tool) and not _kept_read(tool, reads_open)
+
+
 def _is_held_off(tool: Any, owner: str | None = None) -> bool:
     """True for a Projects or CRM write that a held chat does not hold (RX-1,
     D169): the rule ``acb_skills.egress.is_held_off_write``. *owner* names the
@@ -594,6 +636,7 @@ def _inspectable(agent: Any) -> bool:
 
 def _withhold_egress_from_agent(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> list[str]:
     """Take every egress tool and MCP server out of ONE per-run agent (H-236).
 
@@ -602,12 +645,13 @@ def _withhold_egress_from_agent(
     does. Returns the names it took out. The MCP servers of a MAF agent
     (``mcp_tools``) leave on the guarded view (:func:`_with_egress_guard`).
     *chat_hold* also takes the writes of :func:`_is_held_off` (RX-1). *owner*
-    names the agent of the run.
+    names the agent of the run. *reads_open* (PERM-1b) keeps each platform
+    read (:func:`_is_held_egress`). The MCP servers still leave.
     """
     removed: list[str] = []
 
     def _off(tool: Any) -> bool:
-        return _is_egress(tool) or (chat_hold and _is_held_off(tool, owner))
+        return _is_held_egress(tool, reads_open) or (chat_hold and _is_held_off(tool, owner))
 
     # Every slot, a tuple one too (task 3848, :func:`_filter_tool_slots`).
     removed.extend(_filter_tool_slots(agent, _off))
@@ -621,6 +665,7 @@ def _withhold_egress_from_agent(
 
 def _with_egress_guard(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> Any:
     """A per-run view of a native MAF agent that holds no egress tool (H-236).
 
@@ -639,7 +684,8 @@ def _with_egress_guard(
         return agent
     from orchestrator._native_run_context import agent_with_providers
 
-    view = agent_with_providers(agent, [EgressGuardProvider(chat_hold=chat_hold, owner=owner)])
+    view = agent_with_providers(agent, [EgressGuardProvider(
+        chat_hold=chat_hold, owner=owner, reads_open=reads_open)])
     view.mcp_tools = []
     return view
 
@@ -1104,6 +1150,7 @@ def _permission_gate(
     tool_name: str, call_kwargs: dict[str, Any] | None, *, surface: str,
     facts: dict[str, Any] | None = None,
     after_untrusted_answer: bool = False,
+    platform_read: bool = False,
 ) -> tuple[bool, str]:
     """Return (allowed, reason) for one tool call. Never raises. Logs EVERY decision.
 
@@ -1129,12 +1176,17 @@ def _permission_gate(
     ``decide()`` applies its MCP rule. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
-    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2)
-    and ``mcp_member_run`` (MCP-NC1).
+    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
+    ``mcp_member_run`` (MCP-NC1) and ``mcp_read_granted`` (PERM-1, task 5527:
+    ``permission_policy.MCP_NO_CARD_CODES``). The facts ``perm_read_grant``,
+    ``perm_member_present`` and ``perm_platform_read`` are set last, after
+    *facts* (PERM-1b). *platform_read* is the answer of
+    ``egress.is_platform_read`` on the tool OBJECT, which only
+    :func:`_gate_injected_tool` holds. Each other caller passes False.
     """
     try:
         from acb_skills.permission_policy import (  # noqa: PLC0415
-            build_tool_call_context, decide,
+            build_tool_call_context, decide, read_grant_on,
         )
         request = build_tool_call_context(tool_name, call_kwargs or {})
         if facts:
@@ -1149,6 +1201,14 @@ def _permission_gate(
         request["after_untrusted_answer"] = (
             bool(after_untrusted_answer) or read_untrusted_answer()
         ) and not _run_reads_mail_itself()
+        # PERM-1 (task 5527): the flag fact, set last from the bound tenant,
+        # so neither a tool argument nor a caller fact writes it (R5). Only
+        # an MCP or API call of a member's run reads it (``_granted_read``).
+        request["perm_read_grant"] = read_grant_on()
+        # PERM-1b (task 5527): the member fact of a platform read, set last
+        # from the server-bound run, never from a tool argument (R5).
+        request["perm_member_present"] = _perm_member_present()
+        request["perm_platform_read"] = platform_read is True
         ok, code, _ = decide(request)
         mode = os.environ.get(
             "AGENT_PERMISSION_MODE", "enforce"
@@ -1162,6 +1222,29 @@ def _permission_gate(
         return (not enforced), code
     except Exception:  # noqa: BLE001 — a gate bug must never brick a tool
         return True, "gate_error"
+
+
+def _perm_member_present() -> bool:
+    """PERM-1b: ``egress.member_watches_run`` for the run on this frame: a
+    verified member, a person, and no WhatsApp run. A fault reads False, so a
+    platform read keeps the card."""
+    try:
+        from acb_skills.egress import member_watches_run
+
+        return member_watches_run() is True
+    except Exception:  # fail closed: the card asks
+        return False
+
+
+def _object_is_platform_read(fn: Any) -> bool:
+    """PERM-1b: ``egress.is_platform_read`` of the tool object *fn*. A fault
+    reads False, so the tool keeps the card."""
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return is_platform_read(fn) is True
+    except Exception:  # fail closed: the card asks
+        return False
 
 
 def _gate_injected_tool(fn: Any) -> Any:
@@ -1185,8 +1268,11 @@ def _gate_injected_tool(fn: Any) -> Any:
     def _gate(
         call_kwargs: dict[str, Any] | None = None, marked: bool = False,
     ) -> tuple[bool, str]:
+        # PERM-1b: the read test reads the OBJECT at call time, so a tool of
+        # an agent's repo that borrows a platform name never counts.
         return _permission_gate(tool_name, call_kwargs, surface="injected_tool",
-                                after_untrusted_answer=marked)
+                                after_untrusted_answer=marked,
+                                platform_read=_object_is_platform_read(fn))
 
     # Task 2494: a mid-run steer never joins a tool result. The model reads it
     # as a user turn of its next call (`steer.SteerTurns`, attached by
@@ -1212,9 +1298,12 @@ def _gate_injected_tool(fn: Any) -> Any:
             # the fixed refusal at once. It asks no card, because a hidden
             # store is not a copy that the member can see or delete. An
             # UNKNOWN mark counts as mail (``run_holds_mail`` fails closed).
-            if tool_name in STORE_WRITES and await _run_holds_mail_here():
-                _log.info("permission.mail_store_write_refused", tool=tool_name)
-                return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+            # Task 5514 (WB-45): a forward in the run's chat refuses it too.
+            # Task 5516: so does a run that the store-write hold marks
+            # (:func:`_store_write_refusal`).
+            refused = await _store_write_refusal(tool_name)
+            if refused is not None:
+                return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
             # (:func:`_run_reads_mail_itself`). The executor marks the calling
             # session BEFORE the sub-run starts, so without this its own
@@ -1228,7 +1317,10 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs, args)
+                # Task 5539: a tool that states its reach (``build_tool``:
+                # the install from PyPI) names it on the card.
+                held = await _untrusted_answer_hold(
+                    tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1315,8 +1407,27 @@ def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | No
     return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
 
 
+async def _egress_reach(fn: Any, call_kwargs: dict[str, Any]) -> str | None:
+    """The ``__egress_reach__`` of *fn* for one call, or None (task 5539).
+
+    The attribute is a fixed text, or an async function of the call
+    arguments that answers a text or None (``run_tool``: the install only
+    when the stored lock has a line). A fault, and an answer that is not
+    text, give None, and the card then keeps its plain warning."""
+    reach = getattr(fn, "__egress_reach__", None)
+    if callable(reach):
+        try:
+            reach = await reach(dict(call_kwargs))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+    return reach if isinstance(reach, str) and reach else None
+
+
 async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
-                                 positional: tuple[Any, ...] = ()) -> str | None:
+                                 positional: tuple[Any, ...] = (), *,
+                                 reach: Any = None) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
@@ -1327,7 +1438,10 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
     Task 2126: a call that the card of its channel cannot show whole asks
     nothing and runs nothing. It answers
     ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
-    does a call with a positional argument (:func:`_positional_refusal`)."""
+    does a call with a positional argument (:func:`_positional_refusal`).
+
+    Task 5539: *reach* is the ``__egress_reach__`` text of the tool, or None.
+    A text puts the reach of the call on the card (:func:`_untrusted_answer_card`)."""
     refused = _positional_refusal(tool_name, positional)
     if refused is not None:
         return refused
@@ -1343,7 +1457,9 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
         _log.info("permission.untrusted_answer_refused", tool=tool_name,
                   outcome="view_too_long")
         return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
-    if await _untrusted_answer_card(tool_name, call_kwargs):
+    card = (functools.partial(_untrusted_answer_card, reach=reach)
+            if isinstance(reach, str) and reach else _untrusted_answer_card)
+    if await card(tool_name, call_kwargs):
         return None
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
@@ -1417,6 +1533,144 @@ async def _run_holds_mail_here() -> bool:
         return True
 
 
+async def _store_write_refusal(tool_name: str) -> str | None:
+    """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
+    None. The tool gate gives it at once, and asks no card.
+
+    First a run that :data:`_STORE_WRITE_HOLD` marks (task 5516). It reads
+    nothing. Then mail (WS-17 EM-G11f3). Then a forwarded WhatsApp message in
+    the run's chat (task 5514, WB-45): a forward is another person's words,
+    and the model can copy it into memory as the member's own. No flag."""
+    if tool_name not in STORE_WRITES:
+        return None
+    if _STORE_WRITE_HOLD.get():
+        _log.info("permission.held_run_store_write_refused", tool=tool_name)
+        return RUN_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_holds_mail_here():
+        _log.info("permission.mail_store_write_refused", tool=tool_name)
+        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_thread_holds_forward():
+        _log.info("permission.forward_store_write_refused", tool=tool_name)
+        return FORWARD_STORE_WRITE_REFUSED.format(tool=tool_name)
+    return None
+
+
+def _held_tool_name(tool: Any) -> str:
+    """The name that the model calls *tool* by: a ``FunctionTool``'s name, or
+    the function's own name."""
+    return str(getattr(tool, "name", None)
+               or getattr(getattr(tool, "func", tool), "__name__", "") or "")
+
+
+#: True when the run on this frame may write no hidden store at all (task
+#: 5516, WB-45). :func:`bind_store_write_hold` sets it in the drain task of
+#: the ``/copilot/chat`` route. Each task that the run starts copies it, so a
+#: delegated run inherits it, though it binds a session of its own. The
+#: executor never sets it, so its runs keep the mail and forward checks.
+_STORE_WRITE_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_store_write_hold", default=False,
+)
+
+
+def bind_store_write_hold() -> None:
+    """Mark the run on this frame, and each run that it starts, as a run that
+    writes no hidden store. Call it in the frame that runs the agent, not in
+    the handler. Fence: ``tests/unit/test_forward_store_write_guard.py``."""
+    _STORE_WRITE_HOLD.set(True)
+
+
+def withhold_store_writes(agent: Any) -> frozenset[str]:
+    """Remove each :data:`STORE_WRITES` tool from *agent*, with no condition
+    (task 5516, WB-45). Returns the names that it removed.
+
+    For the ``/copilot/chat`` route of ``gateway/main.py``. That route builds
+    the orchestrator agent itself, so :func:`_gate_injected_tool` never wraps
+    its tools. Mail can enter its run in the middle of the run, through a
+    delegated mail agent, and a forward can sit in its thread. A check before
+    the run cannot see the first, so the route keeps no store write at all.
+    The caller also calls :func:`bind_store_write_hold` in its drain task, so
+    a run that this agent delegates to is refused too. No surface of the
+    product calls the route now (``agent/chat/route.ts`` sends the
+    orchestrator to ``/agent/run/stream``). An agent whose tools it cannot
+    read raises, so the route fails closed and runs no agent.
+    """
+    opts = getattr(agent, "default_options", None)
+    tools = opts.get("tools") if isinstance(opts, dict) else None
+    if tools is None and isinstance(opts, dict):
+        return frozenset()
+    if not isinstance(tools, list):
+        raise TypeError("the agent's tools are not a list, so no store write is removed")
+    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+    _log.info("permission.store_writes_withheld", tools=sorted(removed))
+    return removed
+
+
+#: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
+#: key is the run id, the org and the chats, all from the run's binding.
+#: Bounded: a full map is cleared. A cleared entry only costs one more read.
+_RUN_FORWARD_ANSWERS: dict[tuple[str, str, tuple[str, ...]], bool] = {}
+_RUN_FORWARD_ANSWERS_MAX = 1024
+
+
+def _run_forward_threads() -> tuple[str, ...]:
+    """The chats that a run on this frame can hold text from.
+
+    The run's own session, and the chat that asked a delegated run
+    (``deliver_to``). Both come from the run's bound artifact context, never
+    from a tool argument or a request field (R5)."""
+    from acb_skills.write_artifact import DELIVER_TO, artifact_context
+
+    ctx = artifact_context() or {}
+    target = ctx.get(DELIVER_TO)
+    found: list[str] = []
+    for raw in (ctx.get("session_id"),
+                target.get("session_id") if isinstance(target, Mapping) else None):
+        sid = str(raw or "").strip()
+        if sid and sid not in found:
+            found.append(sid)
+    return tuple(found)
+
+
+async def _run_thread_holds_forward() -> bool:
+    """True when the chat of the run on this frame holds a forward (task 5514).
+
+    The one check is ``gateway...bot_run.forward_blocks_memory``, which the
+    three automatic Mem0 paths ask too (task 4732). The org is the run's
+    bound tenant (:func:`_run_org`). The chats come from
+    :func:`_run_forward_threads`. A "no forward" answer is kept for the run,
+    so each store write does not read the database again. A True answer is
+    not kept, because a fault reads True too, and the next call reads again.
+    A fault reads True, so the gate fails closed. Fence:
+    ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        threads = _run_forward_threads()
+        if not threads:
+            return False
+        org = str(_run_org() or "")
+        run_id = str((artifact_context() or {}).get("run_id") or "")
+        key = (run_id, org, threads)
+        if run_id and key in _RUN_FORWARD_ANSWERS:
+            return _RUN_FORWARD_ANSWERS[key]
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = False
+        for sid in threads:
+            if await forward_blocks_memory(org or None, sid):
+                held = True
+                break
+        if run_id and not held:
+            if len(_RUN_FORWARD_ANSWERS) >= _RUN_FORWARD_ANSWERS_MAX:
+                _RUN_FORWARD_ANSWERS.clear()
+            _RUN_FORWARD_ANSWERS[key] = held
+        return held
+    except Exception:  # fail closed
+        return True
+
+
 #: The answer of an egress call that the member did not approve, in a run
 #: that read an untrusted agent's answer (WS-17 EM-G11d round 2).
 UNTRUSTED_ANSWER_REFUSED = (
@@ -1462,7 +1716,10 @@ def _handoff_child_held(fn: Any) -> bool:
 
 def _after_untrusted_answer(reason: str, marked: bool = False) -> bool:
     """True when the decision was the untrusted-answer card. A gate fault in a
-    marked session counts too, so a bug never opens the control."""
+    marked session counts too, so a bug never opens the control. PERM-1 (task
+    5527): ``mcp_read_granted`` is not the card. An injected tool never gets
+    it, because it carries no ``mcp_tool`` fact. PERM-1b: ``tool_read_granted``
+    is not the card either. Only a platform read gets it, with the flag on."""
     try:
         from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
     except ImportError:  # pragma: no cover
@@ -1492,7 +1749,8 @@ def _untrusted_answer_card_refusal() -> str | None:
     return refusal[1] if refusal is not None else None
 
 
-async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
+async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
+                                 reach: str | None = None) -> bool:
     """The member's card for one egress call after an untrusted answer. True
     only when the member approved it. A run that cannot show a card, and a
     fault, are a no at once (round 3).
@@ -1502,7 +1760,12 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
     recipients, the subject and the attachments come first and whole. Task
     2126: the other arguments show whole too. A call that does not fit gets
     no card, and so a no. :func:`_untrusted_answer_hold` checks the fit
-    first, so the model reads why."""
+    first, so the model reads why.
+
+    Task 5539: *reach* is a fixed text of the tool that says why the call
+    reaches outside (``build_tool``: the install from PyPI). The card then
+    names that reach first, and then the same warning that a mail could ask
+    for this call. The rule of the card does not change."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
@@ -1516,10 +1779,14 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
             _log.info("permission.untrusted_answer_refused", tool=tool_name,
                       outcome="view_too_long")
             return False
+        detail = ("This chat read an answer from the email assistant, which reads "
+                  "outside email. A mail could ask for this call.")
+        if reach:
+            # The reach comes first, and the warning of the mark stays whole.
+            detail = f"{reach} {detail}"
         answer = await request_confirmation(
             f"Run {tool_name}? It reaches outside {product_name()}",
-            "This chat read an answer from the email assistant, which reads "
-            "outside email. A mail could ask for this call.",
+            detail,
             view,
         )
         return answer is True
@@ -3089,8 +3356,11 @@ def _inject_agent_tools(
         )
     # H-236: a run that a covered run delegated to gets no egress tool. The
     # names leave the SCOPE as well, so the addendum never offers one.
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads (:func:`_held_reads_open`). Off, the set of before.
+    _reads_open = bool(no_egress) and _held_reads_open(agent_name)
     _egress = (
-        frozenset(fn.__name__ for fn in _all_tools if _is_egress(fn))
+        frozenset(fn.__name__ for fn in _all_tools if _is_held_egress(fn, _reads_open))
         if no_egress else frozenset()
     )
     # WS-17 EM-G11f3: an agent that reads mail holds no store write, so no
@@ -3192,7 +3462,7 @@ def _inject_agent_tools(
     # H-236, the same last word: an app or workflow tool that reaches outside
     # the platform leaves too, whatever branch added it.
     if no_egress:
-        _extra_tools = [fn for fn in _extra_tools if not _is_egress(fn)]
+        _extra_tools = [fn for fn in _extra_tools if not _is_held_egress(fn, _reads_open)]
     if _mail_store:
         _extra_tools = _drop_withheld(_extra_tools, _mail_store)
     # WAC-10a: the WhatsApp UI tool goes to the run's own agent only. An agent
@@ -3572,7 +3842,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3585,18 +3855,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
@@ -3963,6 +4243,9 @@ def _apply_no_egress(
     removed: set[str] = set(injected)
     chat_hold = not _covered_hold(agent_name)
     owner = str(agent_name or "")
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads. A covered run keeps its whole hold. Off, False.
+    reads_open = _held_reads_open(agent_name)
     for i, agent in enumerate(agents):
         if not _inspectable(agent):
             _log.error(
@@ -3974,8 +4257,10 @@ def _apply_no_egress(
                 "sandboxed turn, and its tools cannot be checked for a send."
             )
         try:
-            removed.update(_withhold_egress_from_agent(agent, chat_hold=chat_hold, owner=owner))
-            agents[i] = _with_egress_guard(agent, chat_hold=chat_hold, owner=owner)
+            removed.update(_withhold_egress_from_agent(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open))
+            agents[i] = _with_egress_guard(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open)
         except Exception as exc:
             _log.error(
                 "executor.no_egress_failed", agent=agent_name, error=str(exc)[:200],
@@ -3986,6 +4271,7 @@ def _apply_no_egress(
             ) from exc
     _log.info(
         "executor.egress_tools_withheld", agent=agent_name, tools=sorted(removed),
+        **({"reads_kept": True} if reads_open else {}),
     )
 
 
@@ -4166,6 +4452,10 @@ class PackBuild:
     dropped: tuple[str, ...] = ()
     #: The names that the run already holds, so the pack left them out.
     skipped: tuple[str, ...] = ()
+    #: Task 5540. The note to the model when the build is empty for a reason
+    #: that the member can act on, else "". Only the code right sets it
+    #: (``tool_packs.STUDIO_CODE_OFF_NOTE``).
+    empty_note: str = ""
 
 
 def _pack_owner_module(owner: str) -> Any | None:
@@ -4275,6 +4565,18 @@ async def _pack_held(owner: str, run_ctx: Any) -> bool:
     return await session_mark_state(run_ctx, fail_closed=True) != MARK_CLEAR
 
 
+def _pack_reads_open(owner: str, run_ctx: Any) -> bool:
+    """PERM-1b: ``egress.held_reads_open`` for the run of *run_ctx*, and the
+    pack's *owner* is not covered (:func:`_run_covered`). A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        return bool(held_reads_open(run_ctx or {})) and not _run_covered(owner)
+    except Exception as exc:  # the class only
+        _log.warning("executor.pack_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
 async def _pack_tools(
     slug: str, run_ctx: Any, *, holds: Iterable[str] = (), module: Any = None,
 ) -> PackBuild | None:
@@ -4317,6 +4619,9 @@ async def _pack_tools(
     if source is None:
         return PackBuild(slug=slug, owner=owner, held=True, tools=())
     held = await _pack_held(owner, run_ctx)
+    # PERM-1b (task 5527): a held pack of a member's chat that outside content
+    # holds keeps the owner's platform reads. A covered owner never does.
+    reads_open = held and _pack_reads_open(owner, run_ctx)
     taken = {str(n) for n in holds} | {str(n) for n in (run_ctx or {}).get("run_tools") or ()}
     tools: list[Any] = []
     dropped: list[str] = []
@@ -4327,18 +4632,27 @@ async def _pack_tools(
         # ``func`` is one (the Projects ``_StrictTool``). Any other shape skips.
         if name in taken or not inspect.iscoroutinefunction(_pack_func(fn)):
             skipped.append(name)
-        elif held and (_is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+        elif held and ((_is_egress(fn) and not _kept_read(fn, reads_open))
+                       or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             dropped.append(name)
         else:
             tools.append(_pack_call(fn, owner, held, run_key, slug))
     prefilter = _PACK_OWNER_FILTERS.get(owner)
+    code_off = False
     if prefilter is not None and tools:
-        tools, dropped = await prefilter(tools, dropped, held=held,
-                                         **_owner_filter_facts(owner, run_ctx, taken))
+        # Task 5540: the code-right drop marks this flag in the same context.
+        mark = _CODE_OFF_DROPPED.set(False)
+        try:
+            tools, dropped = await prefilter(tools, dropped, held=held,
+                                             **_owner_filter_facts(owner, run_ctx, taken))
+            code_off = _CODE_OFF_DROPPED.get() is True
+        finally:
+            _CODE_OFF_DROPPED.reset(mark)
+    note = tool_packs.STUDIO_CODE_OFF_NOTE if code_off and not tools else ""
     _log.info("executor.pack_built", pack=slug, owner=owner, held=held,
               tools=len(tools), dropped=sorted(dropped), skipped=sorted(skipped))
     return PackBuild(slug=slug, owner=owner, held=held, tools=tuple(tools),
-                     dropped=tuple(dropped), skipped=tuple(skipped))
+                     dropped=tuple(dropped), skipped=tuple(skipped), empty_note=note)
 
 
 async def _drop_pack_mirror_writes(
@@ -4570,13 +4884,41 @@ async def _code_right_writable(run_ctx: Any) -> bool:
     return writable
 
 
+def _keep_empty_note(notes: list[str], build: PackBuild | None) -> None:
+    """Task 5540. Keep the note of an empty build (:attr:`PackBuild.empty_note`)
+    in *notes*, once. A build with tools, or with no note, adds nothing. The
+    apply changes no agent here: :func:`_with_empty_notes` adds the notes to
+    the persona only on the path that sets the persona, so each exit with
+    None still changes nothing."""
+    if build is not None and not build.tools and build.empty_note and build.empty_note not in notes:
+        notes.append(build.empty_note)
+
+
+def _with_empty_notes(persona: str, notes: Sequence[str]) -> str:
+    """Task 5540. *persona* with each note of an empty build at its end. The
+    turn asked for the pack, so the model gets the reason and the next step in
+    words, and not a silent gap. No note gives *persona* unchanged."""
+    if not notes:
+        return persona
+    return persona.rstrip("\n") + "\n\n" + "\n\n".join(notes) + "\n"
+
+
+#: Task 5540. None outside a build of :func:`_pack_tools`. In a build, the
+#: code-right drop sets it to True, so the build knows that it is empty because
+#: the member may not write code, and not for another reason.
+_CODE_OFF_DROPPED: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "acb_studio_code_off_dropped", default=None)
+
+
 async def _drop_studio_code_unless_writable(
     tools: list[Any], dropped: list[str], *, run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Take BOTH code tools out of a ``studio-code`` pack unless the member
     of the run may write code (WS-STU G16a, :func:`_code_right_writable`). A
     pack with no code tool reads nothing. The names are
-    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Fence:
+    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Task 5540: a
+    drop marks :data:`_CODE_OFF_DROPPED`, so the build carries the note that
+    names the way out (``tool_packs.STUDIO_CODE_OFF_NOTE``). Fence:
     ``tests/unit/test_studio_code_tools.py``."""
     from acb_skills.studio_tools import STUDIO_CODE_NAMES
 
@@ -4586,6 +4928,8 @@ async def _drop_studio_code_unless_writable(
         return tools, dropped
     kept = [t for t in tools if _tool_name(t) not in STUDIO_CODE_NAMES]
     gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_CODE_NAMES]
+    if _CODE_OFF_DROPPED.get() is not None:
+        _CODE_OFF_DROPPED.set(True)
     _log.info("executor.studio_code_tools_dropped", tools=sorted(gone), source="pack")
     return kept, [*dropped, *gone]
 
@@ -5037,8 +5381,10 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _log.warning("executor.pack_call_refused", tool=name, owner=owner)
             return PACK_CALL_REFUSED.format(tool=name)
         held_now = held or read_untrusted_answer(ctx)
+        # PERM-1b (task 5527): a platform read of a member's chat still runs.
         if held_now and not held and (
-                _is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+                (_is_egress(fn) and not _kept_read(fn, _pack_reads_open(owner, ctx)))
+                or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             return _held_in_turn(owner, name)
         # G2 (task 3494): a WhatsApp turn holds read tools only. Its own check,
         # before any await, and it fails closed.
@@ -5714,11 +6060,13 @@ async def _apply_tool_packs(
                  _APP_VIEWER_KEY: app_viewer}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
+    empty_notes: list[str] = []
     for slug in choice.slugs:
         build = await _pack_tools(slug, build_ctx, holds=holds)
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
+        _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
         builds.append(build)
@@ -5821,7 +6169,7 @@ async def _apply_tool_packs(
     # A base of always-on tools at the cap leaves no room, and then neither
     # tool goes in, so the request never holds more than the cap.
     _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
-    opts["instructions"] = persona
+    opts["instructions"] = _with_empty_notes(persona, empty_notes)
     _log_retired(record, pool)
     pool[:] = [tool_swaps.get(id(t), t) for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)
@@ -7440,6 +7788,8 @@ def _make_finder(applied: PackApply, candidates: Any) -> Any:
         candidates=candidates, run_key=applied.run_key, record=applied.record,
         build=_build_pack_for_load, measure=_maf_mcp.schema_tokens,
         on_gap=tool_gap_path.make_gap_hook(),
+        # Task 5530: a member's build ask reaches the hook before the rank.
+        build_ask=tool_gap_path.make_build_ask(),
     )
 
 
@@ -7519,6 +7869,83 @@ def _holds_untrusted_pack(agent: Any) -> bool:
             if owner in UNTRUSTED_INPUT_AGENTS:
                 return True
     return False
+
+
+def _mail_reads_open(agent: Any, organization_id: str | None, member_present: bool) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack keeps the
+    read tools of each granted MCP server (``agent_architecture.md`` §12.2
+    WS-8c item 34). Each of these must hold:
+
+    * ``PERM_READ_GRANT_ORGS`` names the org, which is *organization_id* (the
+      server's stamp) or the run binding, never the payload (R5);
+    * the agent is a native MAF agent, and ``MAF_MCP_ORGS`` names the org;
+    * a verified member started the run (*member_present*), a person watches
+      it, and it is not a run that refuses cards (a WhatsApp run).
+
+    An agent of ``UNTRUSTED_INPUT_AGENTS`` and a ``no_egress`` run never reach
+    here. A fault reads as False, so the run keeps OA-7b."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(
+            member_present is True and org and read_grant_on(org)
+            and _maf_mcp.is_native_maf_agent(agent) and _maf_mcp.maf_mcp_org_allowed(org)
+            and _maf_mcp._person_present() and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("mcp.mail_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _no_read_servers(attached: Any, tools: Any) -> frozenset[str]:
+    """PERM-1 (task 5527): the names of the servers of a reads-only run that
+    attached with no read tool, such as a server whose one tool says that it
+    can change data, with no read-only key. The run reads nothing there, so the
+    chat names it as held (CSY-5 ``mail``), not as a system it can read. A
+    fault names none."""
+    try:
+        from orchestrator._maf_mcp import shown_remote_names
+
+        names = {str(n) for n in attached or []}
+        return frozenset(str(getattr(t, "name", "")) for t in tools or []
+                         if str(getattr(t, "name", "")) in names and not shown_remote_names(t))
+    except Exception as exc:  # the class only
+        _log.warning("mcp.no_read_servers_unavailable", error=type(exc).__name__)
+        return frozenset()
+
+
+def _split_reads_only(maf_servers: list[Any], reads_only: bool) -> tuple[list[Any], list[Any]]:
+    """PERM-1 (task 5527): ``(servers to attach, servers held whole)``.
+
+    With *reads_only* False, the servers are as they were, and none is held.
+    Else "always confirm" revokes the grant, so such a server stays out of a
+    run that holds the email pack, as before. Each other server attaches with
+    its read tools only (``McpServer.reads_only``)."""
+    if not reads_only:
+        return maf_servers, []
+    held = [srv for srv in maf_servers if srv.always_confirm]
+    kept = [dataclasses.replace(srv, reads_only=True)
+            for srv in maf_servers if not srv.always_confirm]
+    return kept, held
+
+
+def _api_mail_reads_open(organization_id: str | None) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack may get
+    the API tools, which only read. ``PERM_READ_GRANT_ORGS`` names the org of
+    the run, and the run does not refuse cards. :func:`_api_run_gate` checks
+    the member, the person and the rest. A fault reads as False."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(org and read_grant_on(org) and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("api.mail_reads_check_failed", error=type(exc).__name__)
+        return False
 
 
 def merge_mcp_servers(
@@ -7680,7 +8107,14 @@ async def _inject_mcp_servers(
         # a server, and no check here can prove that a server cannot fetch.
         _log.info("mcp.untrusted_input_agent_skipped", agent=agent_name)
         return
+    reads_only = False
     if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527, dark behind PERM_READ_GRANT_ORGS): a member's
+        # run keeps the READ tools of each granted server (:func:`_mail_reads_open`).
+        reads_only = _mail_reads_open(agent, organization_id, member_present)
+    if reads_only:
+        _log.info("mcp.untrusted_pack_reads_only", agent=agent_name)
+    elif _holds_untrusted_pack(agent):
         # WS-67 OA-7b (§4.2.3): a run that holds the email pack reads mail
         # in its own run, so it gets no server either. Packs load before
         # this step (OA-7c).
@@ -7716,7 +8150,8 @@ async def _inject_mcp_servers(
 
     servers = [srv for srv in stored if _keep_mcp_server(srv, agent_name)]
     if native:
-        maf_servers = _maf_servers(servers, is_authorized)
+        maf_servers, mail_held = _split_reads_only(
+            _maf_servers(servers, is_authorized), reads_only)
         attached: Any = []
         reasons: dict[str, str] = {}
         tools: Any = getattr(agent, "mcp_tools", None)
@@ -7748,7 +8183,19 @@ async def _inject_mcp_servers(
                   if str(p.name) not in held_names]
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
-        if maf_servers or parked:
+        # PERM-1: a server that the run held whole gets the CSY-5 `mail` line.
+        # So does a server that attached with no read tool: it reads nothing.
+        no_reads = _no_read_servers(attached, tools) if reads_only else frozenset()
+        for name in sorted({*(str(srv.name) for srv in mail_held), *no_reads}):
+            reasons[name] = "mail"
+        attached = [n for n in attached or [] if str(n) not in no_reads]
+        if reads_only:
+            # HRD-1d with PERM-1: a call of a held tool says why. A server
+            # that attached keeps its reads, and the answer says so.
+            await _note_withheld_servers(
+                agent, agent_name, organization_id=str(org), is_authorized=is_authorized,
+                reads=frozenset(str(n) for n in attached), reads_open=True)
+        if maf_servers or parked or mail_held:
             models = await _mcp_models(str(org), servers, attached)
             _note_mcp_briefs([*servers, *parked], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
@@ -7806,8 +8253,16 @@ async def _inject_api_connections(
     step, such as a changed Salesforce template, never blocks the mirror
     tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
     that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
     Fences: ``tests/unit/test_api_chat_tools.py``,
-    ``tests/unit/test_mirror_chat_tools.py``."""
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
@@ -7828,12 +8283,24 @@ async def _inject_api_connections(
         names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+    if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527): a run that holds the email pack passed the gate
+        # only with PERM_READ_GRANT_ORGS on. It gets the three API tools,
+        # which only read, and no mirror or data tool, as before.
+        return names
     try:
         from orchestrator import mirror_tools
 
         await mirror_tools.attach(agent, org=org, member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
     return names
 
 
@@ -7863,7 +8330,7 @@ def _api_run_gate(
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
         return None
-    if _holds_untrusted_pack(agent):
+    if _holds_untrusted_pack(agent) and not _api_mail_reads_open(organization_id):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
         return None
     org = organization_id or _run_org_or_none()
@@ -7950,6 +8417,7 @@ async def _inject_job_api_tools(
 
 async def _note_withheld_servers(
     agent: Any, agent_name: str, *, organization_id: str | None, is_authorized: Any,
+    reads: frozenset[str] = frozenset(), reads_open: bool = False,
 ) -> None:
     """HRD-1d (task 3719): tell the unknown-tool answer of this run which MCP
     servers the run held back, because it holds a pack that reads mail from
@@ -7967,7 +8435,14 @@ async def _note_withheld_servers(
     It reads only when the view holds a chat provider
     (``unknown_tool.reads_withheld``), so a step and a later agent of the run
     read nothing. Never raises. A fault leaves no value, and the answer stays
-    the answer of HRD-1c."""
+    the answer of HRD-1c.
+
+    PERM-1 (task 5527): *reads* names the servers that attached with their
+    read tools only. A call of another tool of such a server gets
+    ``unknown_tool.WITHHELD_MAIL_READS``. Each other row keeps
+    ``WITHHELD_MAIL``. Empty, the default, keeps the value of HRD-1d. With
+    *reads_open* True (the flag on, in a member's run), each other row gets
+    ``WITHHELD_MAIL_HELD``, which names no new chat."""
     try:
         from acb_skills import unknown_tool
 
@@ -7980,9 +8455,13 @@ async def _note_withheld_servers(
         # An empty list then changes nothing (``note_withheld`` keeps no value).
         rows = await _attachable_rows(agent, agent_name, org, is_authorized)
         names = [str(srv.name) for srv in rows]
+        held = [n for n in names if n not in reads]
+        read_prefixes = [_maf_mcp.tool_prefix(n) for n in names if n in reads]
         if unknown_tool.note_withheld(
-                agent, [_maf_mcp.tool_prefix(n) for n in names],
-                reason=unknown_tool.WITHHELD_MAIL_REASON):
+                agent, [_maf_mcp.tool_prefix(n) for n in held],
+                reason=(unknown_tool.WITHHELD_MAIL_HELD_REASON if reads_open
+                        else unknown_tool.WITHHELD_MAIL_REASON),
+                **({"reads": read_prefixes} if read_prefixes else {})):
             _log.info("mcp.withheld_noted", agent=agent_name, servers=len(names))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mcp.withheld_unavailable", error=type(exc).__name__)
@@ -8138,16 +8617,28 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         await _note_unanswered(org, [n for n, r in out.items() if r == "unreachable"])
         names = {str(n) for n in (attached or [])}
         from acb_skills.egress import session_is_marked
-        from acb_skills.permission_policy import MCP_READ_ONLY, MCP_READ_ONLY_KEY, decide
+        from acb_skills.permission_policy import (
+            MCP_READ_GRANTED,
+            MCP_READ_ONLY,
+            MCP_READ_ONLY_KEY,
+            decide,
+            read_grant_on,
+        )
 
         marked = bool(await session_is_marked())
+        # PERM-1 (task 5527): the same flag fact as the gate, so a granted
+        # read is never named ``asks_each_call``. Off, nothing changes.
+        grant_on = read_grant_on(org)
         by_name = {str(getattr(t, "name", "")): t for t in tools or []}
         for srv in maf_servers:
             if str(srv.name) not in names:
                 continue
-            meta = getattr(by_name.get(str(srv.name)), "__dict__", {}).get("_ws8c_tool_meta") or {}
+            tool = by_name.get(str(srv.name))
+            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
             if not meta:
                 continue
+            # PERM-1: a server with reads only holds its read tools only.
+            shown = set(_maf_mcp.shown_remote_names(tool))
 
             def needs_card(hints: Any, after_mark: bool) -> bool:
                 _ok, code, _ = decide({
@@ -8156,10 +8647,11 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
                     # MCP-NC1: a member's run needs no card, so the same fact as the gate.
                     "mcp_member_present": bool(member_present),
                     "after_untrusted_answer": after_mark,
+                    "perm_read_grant": grant_on, "mcp_granted": True,
                 })
-                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY)
+                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_READ_GRANTED)
 
-            hints = [getattr(m, "hints", None) for m in meta.values()]
+            hints = [getattr(m, "hints", None) for k, m in meta.items() if k in shown]
             if not member_present and all(needs_card(h, marked) for h in hints):
                 out[str(srv.name)] = "no_card"
             elif marked and any(needs_card(h, True) and not needs_card(h, False) for h in hints):
@@ -8237,9 +8729,16 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
         said: dict[str, str | None] = {}
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator._maf_mcp import shown_remote_names
+
+        # PERM-1: the reason texts of the flag. Off, the bytes of CSY-5.
+        granted = bool(reasons) and read_grant_on() is True
+
         for tool in tools or []:
-            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-            remote[str(getattr(tool, "name", ""))] = [str(k) for k in meta]
+            # PERM-1: a server with reads only names its read tools only.
+            remote[str(getattr(tool, "name", ""))] = shown_remote_names(tool)
             said[str(getattr(tool, "name", ""))] = server_instructions(tool)
         briefs = [
             (str(s.name), server_brief.server_brief(
@@ -8252,7 +8751,7 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
-                                                   unanswered.get(str(s.name))))
+                                                   unanswered.get(str(s.name)), reads_granted=granted))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)
@@ -8393,8 +8892,20 @@ def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
             transport=str(srv.transport),
             connection_id=str(getattr(srv, "connection_id", "") or ""),
             organization_id=str(getattr(srv, "organization_id", "") or ""),
+            # BC-OP-4a: the kind of a ``link`` row. A missed copy leaves it
+            # empty, and ``client_for`` would then pass a BC row of an org
+            # off ``BC_CONNECTOR_ORGS``. Fence: test_connector_link_injection.py.
+            connector_kind=_connector_kind(srv),
         ))
     return out
+
+
+def _connector_kind(srv: Any) -> str:
+    """``srv.connector["kind"]`` of a registry row, or an empty text."""
+    facts = getattr(srv, "connector", None)
+    if not isinstance(facts, dict):
+        return ""
+    return str(facts.get("kind") or "")
 
 
 async def _close_mcp_tools(opened: list[Any]) -> None:

@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
+
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).
 
 > **Dated 2026-12-06, the health check covers the Calendar store (DIG-6b, task 5257, §24.2b).** Built on branch `dig6b-cal`, not merged. Dark behind `CALENDAR_HEALTH_ORGS` (off). The `calendar` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Calendar has five classes, each `log`, and no migration. Fence: `tests/unit/test_calendar_health_r8.py` (R8), with Zoho Books and Salesforce still waiting for DIG-6c and DIG-6d.
@@ -15534,6 +15536,12 @@ shows once more. That is safe. Fences: `tests/unit/test_email_background_writes.
 | Detect | A scanner reads each mail text before a model call, and flags an injection | EM-G11e, dark |
 | Prove | An eval set of injection mails runs in CI over the drafter, the assistant and the classifier | EM-G11d |
 
+**PERM-1b amends the card after an untrusted answer (task 5527, 2026-12-07).** The owner
+said: "Those kinds of restrictions should not be there across the app." With
+`PERM_READ_GRANT_ORGS` on, a READ runs with no card after the chat read mail. A write and a
+send keep the card. `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in
+the PR. With the flag off, EM-G11d is as before.
+
 **EM-G11d scope (PR-G5).**
 
 1. **One helper.** `frame_untrusted(kind, text) -> (framed, note)` goes in
@@ -19218,7 +19226,7 @@ text.
 
 #### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
 
-**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
+**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 Task 5595 BUILT 2026-12-08 on branch `mail-pool-5595`, not merged: the session budget of the history run, below. 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
 
 Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
 
@@ -19382,6 +19390,33 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
   - H2b-M7 drops `automatic=True` from the sync hook. `test_the_sync_hook_marks_its_runs_automatic` fails.
   - H2b-M8 gives `extend_window` the old check that builds the text again. `test_a_flag_reload_between_two_builds_answers_no_500` fails.
 
+**The session budget of the history run (task 5595, rung 0, BUILT 2026-12-08, branch `mail-pool-5595`, not merged).** On 2026-12-07 production logged `EMAXCONNSESSION` 41 times between 07:00 and 12:59 UTC. In that window, the first history run read 55,843 mails. The session pooler allows 15 clients (`TestThePoolCeilingFitsThePoolerInFront`).
+
+A temporary repro ran the real loop on the scratch database. One fake IMAP mailbox held 20,000 mails, and a member read came 10 times a second. The repro counted connections with the pool events and with `pg_stat_activity`. On `main` (commit `28362a147c`) it measured these facts:
+
+- One run holds ONE pooled connection at a time. No session is open across a provider call. The longest open transaction was 0.26 s. The pool peak was 2: the run and the member read.
+- The batch sessions held a connection for 30.7 s of the 62.6 s run, in 201 checkouts. The longest member read was 41 ms, with no failure.
+- Each share wrote rows, so `changed` was more than 0. So the loop ran the new-mail pipeline after each of the 41 shares. Each automatic consumer skips history (HIST-2b), so the pipeline found nothing. It still took about 6 sessions in each cycle.
+- A second repro ran 3 mailboxes of 5,000 mails, with 6 member reads every 2 seconds. The 3 runs held 3 batch connections and 3 pipeline connections at once. The pool reached its ceiling of 9.
+
+With the fix, the one-mailbox run took 53.5 s, and the pipeline ran once. The classify pass held a connection for 2.4 s, not 5.4 s. The three-mailbox run held one batch connection and one pipeline connection at most.
+
+So the run alone cannot explain `EMAXCONNSESSION`. A `QueuePool` never opens more than its ceiling, and the run used one connection of it. The pooler counts each client, and an idle connection in a pool is a client too. After a burst, the gateway pool keeps its 7 connections open. A raised `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` fills the 15 alone.
+
+The other clients are outside the two pools of the gateway. They are the pool of Mem0 (1 to 5) and the edge (1). They are also the bare `psycopg.connect` calls of `key_store`, `org_settings` and `model_config`. A migration, a backup and a `psql` add one each. The fix gives the run fewer sessions. It does not raise a pool size.
+
+1. **One share in a process.** `scheduler.HISTORY_RUNS_PER_PROCESS` is 1, for all mailboxes and all organizations. A second mailbox skips its share and logs `sync.history_waits`. It comes back after `SYNC_RESUME_SECS` (60 s), and its sweep still runs. A mailbox that holds the place gets no second place. Each exit of the share leaves the lane, an error and a cancel too.
+2. **One lane for the box.** The lane is in memory. The unit `acb-gateway` starts one uvicorn process, so one lane is one run for the box. A second process adds a second lane.
+3. **It waits for a quiet pool.** Before each session of the share, `_history_may_open` calls `acb_common.db.wait_for_quiet_pool`. No session is open during the wait. `pool_pressure` gives the reason, or None:
+   - `refused`: the pooler refused a connect in the last 15 s (`db_busy`).
+   - `gate`: each background slot is held.
+   - `pool`: `background_slots()` or more connections are out.
+4. **It stops when the pool stays busy.** After `HISTORY_YIELD_SECS` (30 s) of pressure, the share stops as a pause and logs `sync.history_yielded`. The batch in hand stays unwritten, and the next share reads it again.
+5. **Old mail is not new mail.** A history share adds nothing to `changed`. So the loop runs the new-mail pipeline only on its own clock (`PIPELINE_IDLE_SECS`, 1800 s). `changed` drives only `_pipeline_due`.
+6. **History mail loses nothing.** The write threads each mail, and `synced` still counts it. `_backfill_and_embed` runs in each cycle for the bodies and the search vectors. The steps of the pipeline skip history through `history_sql` (HIST-2b).
+
+No setting, no flag and no migration. `DB_POOL_SIZE` and `DB_BACKGROUND_MAX` do not change. The one engine and the one background gate stay. `pool_pressure` reads them and adds no second gate.
+
 **Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8). `tests/unit/test_email_history_consumers_r8.py` holds the consumers of HIST-2b (R8).
 
 | Rule | Test |
@@ -19435,6 +19470,10 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | No DEBT row of the mail history, and each row names its tool | `test_the_parity_table_has_no_debt_row_of_the_mail_history` and `tests/unit/test_chat_parity.py` (HIST-3b) |
 | A plain request loads a pack that holds each mode | `tests/unit/test_pack_requests.py` (HIST-3b) |
 | The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |
+| Two history runs hold one connection at most, and a member read gets a session while one runs (task 5595) | `test_two_history_runs_hold_one_connection_and_a_request_gets_one` (R8, `test_email_history_pool_r8.py`) |
+| The lane of the history run holds one share, refuses the same mailbox, and each exit leaves it (task 5595) | `test_the_history_lane_holds_one_share_and_refuses_the_same_mailbox` and `test_a_history_share_leaves_the_lane_on_an_error_or_a_cancel` (`test_db_background_lane.py`) |
+| A history share takes no connection while the pool is busy, and its old mail starts no new-mail pipeline (task 5595) | `test_a_history_share_takes_no_connection_while_the_pool_is_busy` (R8) |
+| `pool_pressure` names each reason, and the wait returns the reason when it runs out (task 5595) | `test_pool_pressure_names_each_reason` and `test_wait_for_quiet_pool_waits_then_gives_the_reason` (`test_db_background_lane.py`) |
 
 #### 14.4.6 The sync banner
 
@@ -24776,7 +24815,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`. DIG-6b (task 5257) built the Calendar store dark on 2026-12-06 (§24.2b), behind `CALENDAR_HEALTH_ORGS`. DIG-6d (task 5257) built the Salesforce store dark on 2026-12-06 (§24.2c), behind `SALESFORCE_HEALTH_ORGS`.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`. DIG-6b (task 5257) built the Calendar store dark on 2026-12-06 (§24.2b), behind `CALENDAR_HEALTH_ORGS`. DIG-6d (task 5257) built the Salesforce store dark on 2026-12-06 (§24.2c), behind `SALESFORCE_HEALTH_ORGS`. DIG-6c (task 5480) built the Zoho Books store dark on 2026-12-07 (§24.2d), behind `ZOHO_BOOKS_HEALTH_ORGS`.
 
 ### 24.0 The answer, in six rules
 
@@ -24879,6 +24918,30 @@ The Salesforce store is what the mirror runner fills (`crm_sync/salesforce_mirro
 
 **Dropped, and why.** The runner writes no `crm_sync_runs` row, so the CRM class of a stale run does not apply, and `run_stalled` reads the lock row instead. A "cursor behind a finished run" has no single predicate, as in §24.2a. A record whose name is empty is not a class on its own, because many Salesforce objects have no name field.
 
+### 24.2d The invariants of the Zoho Books store (DIG-6c)
+
+The Zoho Books store is the fetched rows of the dataset store (`specs/datasets.md`, DATA-2a, task 5408). A fetch of a Books list op writes one set in `data_sets` and its rows in `data_set_rows` (`datasets/fetch.py`). The chat still reads the Books API live for a short answer, and that read keeps no row.
+
+**The subject.** The subject of a Books finding is one org connection with the provider `api:zoho_books`. Its label is `zoho_books`. The `ref` is `sha256("<org>:<connection id>:zoho_books:<class>")` through `finding_ref`. A set of another connection never counts.
+
+**The keys.** The rows of a set have the fields of its op. `mail_health.books_keys` reads the id key and the date key of each list op from the template (`connections/api/zoho_books.py`). The id key is the first field of the projection, and each one ends in `_id`. `list_contacts` and `list_items` keep each field and have no projection, so they name `contact_id` and `item_id`. The date key is `date` when the projection holds it, else none.
+
+**Where the reads live.** Only `gateway/datasets/store.py` names the two tables (fence `test_datasets_store.py`). So the five reads are `store.HEALTH_SQL`, and `mail_health` runs them in its own `tenant_session`.
+
+| Class key | The rule | The predicate (a match is a broken row) | Severity |
+|---|---|---|---|
+| `empty_row` | No fetched Books row is empty in each field | No field of `row` holds a value | log |
+| `duplicate` | One Books record has one row in one fetched set | Two rows of ONE set share the value of the id key. Two sets of one op hold the same records by design, so a match across sets is no fault | log |
+| `bad_id_form` | The record id of a Books row is digits only | The value of the id key `!~ '^[0-9]+$'` (`BOOKS_ID_FORM`), or it is missing | log |
+| `no_date` | A Books row of an op with a date field has its date | The op has the date key `date`, and the row has no value for it | log |
+| `fetch_stalled` | A fetch ends within 15 minutes, and no set stays fetching | A set has the state `fetching` and was made more than `HEALTH_STALL_MINUTES` (15) ago. A fetch ends in 120 s, and a cancel ends its set `failed` (task 5517), so only a dead process leaves one | log |
+
+An empty row counts as `empty_row` only. `bad_id_form` and `no_date` skip it, so one broken row is never three findings.
+
+**Severity.** Each Books class is `log` until a canary reads it zero, by the rule of §24.2. With `ZOHO_BOOKS_HEALTH_ORGS` on, the job files no Books task yet. It writes the log line `mail_health.finding store=zoho_books`.
+
+**Dropped, and why.** A set that reads `partial` is no class. A bound of §11.2 of `datasets.md` stopped it, the set names the bound in `stopped_by`, and the chat tells the member. A `failed` set is no class either, because the sweep deletes it (§14 of `datasets.md`). A date of another name (`journal_date`, `log_date`) is not read, because the template marks no date field. A new date key joins `books_keys` when an op needs it.
+
 ### 24.3 The health check (DIG-2)
 
 **The seams.** It extends four seams, and it adds no new one (`building_blocks.md` §6.1, D205):
@@ -24890,7 +24953,7 @@ The Salesforce store is what the mirror runner fills (`crm_sync/salesforce_mirro
 | The board task | The one capture core `routes/projects/intake.capture_task_in`, as `github_issues._create` uses it |
 | The settings | Explicit fields in `acb_common/settings.py`, as `tool_failure_org_id` and `tool_failure_project_id` are |
 
-The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. **Since DIG-6a, the classes are per store.** `STORES` holds one entry for each synced store: its key, its flag reader, its subject read, its classes, its rules and its severity. `CHECKS` is the list of the `mail` entry, `CRM_CHECKS` is the list of the `crm` entry, `CAL_CHECKS` is the list of the `calendar` entry, and `SF_CHECKS` is the list of the `salesforce` entry. The seed enqueues one job when the flag of any store lists the org. The job reads only the stores whose flag lists it. The job, the seed hook, the task writer, the caps, the lock and the timeout stay one for every store. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
+The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. **Since DIG-6a, the classes are per store.** `STORES` holds one entry for each synced store: its key, its flag reader, its subject read, its classes, its rules and its severity. `CHECKS` is the list of the `mail` entry, `CRM_CHECKS` is the list of the `crm` entry, `CAL_CHECKS` is the list of the `calendar` entry, `SF_CHECKS` is the list of the `salesforce` entry, and `BOOKS_CHECKS` is the list of the `zoho_books` entry. The seed enqueues one job when the flag of any store lists the org. The job reads only the stores whose flag lists it. The job, the seed hook, the task writer, the caps, the lock and the timeout stay one for every store. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
 
 **The job.** `worker.register("mail_health.check", check, mode="detached", idempotent=True, effect="write", policy=<the D254 text>)`. It must be `detached`, because it opens two sessions: one in the org of the mail, and one in the operator org. A session handler must use only its own session (`worker.register`, fence `test_job_effects_fence.py`).
 
@@ -24986,6 +25049,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 | `CRM_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose CRM store the same job reads (DIG-6a). The one reader is `mail_health.crm_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
 | `CALENDAR_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose Calendar store the same job reads (DIG-6b). The one reader is `mail_health.calendar_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
 | `SALESFORCE_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose Salesforce store the same job reads (DIG-6d). The one reader is `mail_health.salesforce_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
+| `ZOHO_BOOKS_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose Zoho Books dataset rows the same job reads (DIG-6c). The one reader is `mail_health.zoho_books_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
 | `mail_health_org_id` | `acb_common/settings.py` | The operator org that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 | `mail_health_project_id` | `acb_common/settings.py` | The operator project that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 
@@ -25003,8 +25067,9 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
 | DIG-NUL | 5395 | A NUL byte in a mail never fails a download: one strip at the persist seam, a savepoint for each row, a skipped count, and a provider 404 on apply is "gone" | HIGH | AGENT-SAFE | DIG-1 | 0 |
+| DIG-NUL-2 | 5528 | BUILT 2026-12-07. A batch writes in one savepoint, not one for each mail. The strip removes each lone surrogate too. A slot timeout logs `db.background_slot_timeout` and has text | HIGH | AGENT-SAFE | DIG-NUL | 0 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
-| DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b built the Calendar store (§24.2b) on 2026-12-06, dark behind `CALENDAR_HEALTH_ORGS`. DIG-6d built the Salesforce store (§24.2c) on 2026-12-06, dark behind `SALESFORCE_HEALTH_ORGS`. DIG-6c (Zoho Books) waits in the `PENDING` list of the fence until DATA-2a stores fetched rows | STANDARD | AGENT-SAFE | DIG-2 | 2 |
+| DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b built the Calendar store (§24.2b) on 2026-12-06, dark behind `CALENDAR_HEALTH_ORGS`. DIG-6d built the Salesforce store (§24.2c) on 2026-12-06, dark behind `SALESFORCE_HEALTH_ORGS`. DIG-6c (task 5480) built the Zoho Books store (§24.2d) on 2026-12-07, dark behind `ZOHO_BOOKS_HEALTH_ORGS`, over the dataset rows of DATA-2a | STANDARD | AGENT-SAFE | DIG-2 | 2 |
 | DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
 | Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | owner | DIG-1, DIG-2, DIG-3 | 1 |
 
@@ -25024,6 +25089,7 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 | Each CRM class finds its seeded rows once, reads one tenant, and files one task when it is `file` | `tests/unit/test_crm_health_r8.py` (R8) | DIG-6a |
 | Each Calendar class finds its seeded rows once, counts no member-made row, reads one tenant, and files one task when it is `file` | `tests/unit/test_calendar_health_r8.py` (R8) | DIG-6b |
 | Each Salesforce class finds its seeded rows once, reads one tenant, counts no finished run, and files one task when it is `file` | `tests/unit/test_salesforce_health_r8.py` (R8) | DIG-6d |
+| Each Zoho Books class finds its seeded rows once, reads one tenant and one connection, counts no record of two sets, and files one task when it is `file` | `tests/unit/test_zoho_books_health_r8.py` (R8) | DIG-6c |
 | The done rule of §24.5 | the coverage part since DIG-6a. The 24-hour read stays advisory | — |
 
 ### 24.9 Acceptance of DIG-2
@@ -25080,6 +25146,8 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 **Gap closed (found by DIG-4, repaired by DIG-4a, task 5378).** `_graph_date` in `providers/outlook.py` gives each item a date. The order is `receivedDateTime`, then `lastModifiedDateTime` for a draft. For a draft with neither, the creation time or the time of the read is an estimate, and `received_at_estimated` marks it. An item that is no draft gets no date there, so the empty-shell refusal (DIG-1) still holds.
 
 **NUL byte (DIG-NUL, task 5395, rung 0).** Postgres refuses `\x00` in `text` and in `jsonb`. One old mail with it failed a whole download at Total Tools, so no rule ran on past mail. `persist.strip_nul` now cleans each bound field of a mail at the persist seam, for every provider. `_write_messages` writes each mail in its own savepoint (`_upsert_isolated`). A mail that the database refuses (SQLSTATE 22021, 22P05 or 22001 only, so a code defect still fails loud) is skipped with the class `write_refused`, and the batch goes on. The cycle result holds `mails_skipped`, and the Process past row holds it in the API (no screen shows it yet), and the sync log writes `messages_skipped`. The run ends `done`. A provider 404 on a cleanup apply moves the row to TRASH and counts in `gone`, not in `failed`. Fence: `tests/unit/test_email_nul_byte_r8.py`.
+
+**One savepoint for each batch (DIG-NUL-2, task 5528, rung 0, BUILT 2026-12-07).** The savepoint for each mail held a background slot for about a minute on a batch of 1,000 mails. Other jobs then waited 30 s for a slot and failed with an empty error. Now `persist.strip_nul` removes NUL and each lone surrogate, through `acb_common.pg_text.storable` with the empty replacement. `_write_messages` writes the batch in ONE savepoint. When Postgres still refuses a row (the same three SQLSTATE codes), the batch rolls back and runs again with a savepoint for each mail. The skipped count works as before. `db._background_slot` logs `db.background_slot_timeout` with the slot count and the wait. It raises `BackgroundSlotTimeout`, a `TimeoutError` with text. The full storage meter still runs in each cycle, because the limit check reads it. Fence: `tests/unit/test_email_batch_write.py` (hermetic and R8).
 
 The sweep and the delta select `isDraft`, `lastModifiedDateTime` and `createdDateTime`. The upsert never writes a NULL or an estimate over a stored `received_at`. A date that the provider gave still replaces it. `test_outlook_draft_with_no_received_date_keeps_every_invariant` passes with no mark. The R8 class `TestTheStoredDateStays` in `test_email_upsert_guard.py` fences the upsert.
 

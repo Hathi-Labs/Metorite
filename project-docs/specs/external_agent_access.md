@@ -1133,6 +1133,7 @@ A resource read uses the same authority rule as a tool call.
 A task title, a description and a comment come from other people. An outside agent reads them. A hostile comment can tell the agent to leak data. We cannot stop that inside the agent. We reduce the damage as follows:
 
 - **The shape (EA-3).** Every free-text field comes back as an object, `{"untrusted_text": "<string>"}`, and never as a bare string. The free-text fields are titles, descriptions and comment bodies. They are also the names of projects, statuses, task types, tags and custom fields. A null stays null.
+- **Hidden characters (EOS-2).** `untrusted()` in `acb_common/door_values.py` replaces each run of tag characters and bidi controls with the text `[hidden characters removed]`. The same rule also reaches the Studio chat `app_read`, because that tool uses the same module. A flag emoji that uses tag characters and an RTL isolate lose those characters, and the zero-width joiner stays. An agent that writes a read value back stores the marker. Fence: `tests/unit/test_untrusted_invisible_chars.py`.
 - **The values (EA3-15).** Each string value of a custom field is `untrusted_text`, and so is each free-text value in the timeline `meta`. §9.1 pins the field list of each tool and the `meta` allowlist.
 - **One mapping module (EA3-9).** `agent_edge/agent_edge/tools.py` is the only edge module that reads a gateway response into a tool result. It is the only edge file that may hold an identity literal such as `"email"` or `"member"`, and only as a key that it reads from a gateway RESPONSE. `whoami` maps the `/auth/me` answer there.
 - **The fence edit (EA-3b-2).** `test_no_module_reads_a_tenant_or_a_member_from_input` (`tests/unit/test_agent_oauth_server.py:951`) refuses each name of `_IDENTITY_INPUTS` (`:921`) in every edge module. EA-3b-2 exempts `tools.py` from that test, and adds AST tests in the same file. Every other edge module keeps the old refusal. The new tests (R7) hold three rules for `tools.py`:
@@ -2527,6 +2528,8 @@ Each run gets its own savepoint in every step, so one failure does not undo the 
    - **Second miss.** The fingerprint is older than one lease, and no activity came since. The sweep turns it into a recovery record ONCE, with `recovered_at` and `evidence`. It writes one system line on the run and one `system` row on the task timeline, by `system:agent-runs`.
    - Any other state writes nothing.
 
+**An early nudge (EOS-5, dark).** While `AGENT_BLOCKER_NUDGE_ORGS` holds the org, step 5 of a tick sends one bell for a quiet run that blocks open work (`agent_coordination.md` §3.3). It writes no strand.
+
 **What the sweep never does.** It never reassigns the task, and it never picks another agent. It never moves the task, and it never ends the run at either miss. It ends two kinds of run only: a run of the old archive shape, and a quiet run of a closed task (steps 1 and 2).
 
 **A member who leaves (fix round).** `pm_agent_run_strands` holds `member_email`, so the member purge (`routes/admin/members.py`) names it. It is in `_PURGE_KEEPS`: the rows are kept and counted, not deleted. A strand is part of the record of its run, the run stays, and a purge deletes no `pm_` row (D63, `test_the_purge_names_no_task_table_and_deletes_no_pm_row`). The fence is `test_crm_answer_first_fix1.py::test_every_table_keyed_by_a_member_email_is_in_the_purge`.
@@ -2586,6 +2589,13 @@ Each run gets its own savepoint in every step, so one failure does not undo the 
    - **A link counts only when it matters.** The blocked task is active (`todo` or `in_progress`), or the blocker's epic has a slice in progress. A slice in progress is another child of the blocker's parent in `in_progress`. A done slice does not count (task 2817). A plan that waits wholly in the Backlog, or whose slices are all done, raises no row. A blocked `in_progress` task always raises its row. When a member starts a blocker, it has a holder and leaves the list of its blocked tasks.
    - **Fence.** `tests/unit/test_needs_attention_r8.py`, class `TestTheBlockedGrouping`.
 3. **Dangling run.** An open run (`created`, `in_progress`, `awaiting` or `stopping`) of a closed task. `filters.task_closed_sql` decides: the task is archived, or its status is `done` or `cancelled`. The owner is the run's member. The age counts from the last activity of the run. The action is Close the run. SW-10a's sweep closes an `in_progress` one of these after its lease, and only while `agent_run_sweep_enabled` is on. It never closes the other three statuses. So this list is how a person sees and closes them.
+
+**Quiet blocking rows (EOS-5, task 5465, dark).** While `AGENT_BLOCKER_NUDGE_ORGS` holds the org, the stalled kind also lists runs with the reason `quiet_blocking`.
+
+- The run was quiet for 30 minutes, and its task blocks an open task that the reader can see. It has no recovery record.
+- The row stays after the lease ends or the connection is revoked. The recovery record then replaces it.
+- The row offers Close the run only. Resume answers 409 for it.
+- The stalled rows then carry `blocks_open` and sort by it, the most first. `agent_coordination.md` §3.3 owns the rule.
 
 **"Waiting on no one" moves to SW-9.** It needs the named waiting path of SW-9, a run that waits on another person or on a system. SW-9 is not built (§12.6). SW-11a builds the three kinds above only.
 
@@ -2727,7 +2737,7 @@ Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question
 
 **Amendment of point 2 by D249 (owner, 2026-12-01, task 4821, answer `3ee46df4`). SW-121 (task 4825) BUILT it, dark, 2026-12-04.** `agent_coordination.md` §5.13.8 holds the whole rule. This part records what SW-121 built.
 
-- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a. Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
+- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a (below). Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
 - **The addressee who is the run's member.** When `for` names the run's member, that member answers as the addressee.
 - **A question with no `for`.** Points 1 to 5 stay as they were, in both states of the flag.
 - **The outside decision.** With the flag on, `record_outside_decision` refuses a question for another person than the run's member, with 409 `addressed_question`.
@@ -2738,6 +2748,18 @@ Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question
 - **The flag.** `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It acts only where `AGENT_QUESTIONS_ORGS` also names the organization. Its one reader is `filters.answer_addressee_only`. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`), and `work_plan.md` §6 holds the row.
 
 Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer_one_text.py` and `tests/unit/test_flag_reload.py`.
+
+**The stand-in. SW-121a (task 5037) BUILT it except the create and revoke bell (task 5456), dark, 2026-12-06, not merged.** The owner answered Q24a to Q24h with each recommendation (answer `8e5baab5`).
+
+- **The record.** A member names an admin who may answer for them. The table `pm_answer_stand_ins` (migration 653, FORCE RLS) holds the record. The routes `/projects/answer-stand-ins` are its one writer. The session names the giver, never the body. An agent connection gets 403.
+- **The answer.** A stand-in answers an addressed question when four tests pass. The record is active, and the session holds the role `owner` or `admin`. The stand-in can open the task, and is not the run's member. The stamp is `answered_as: stand_in`, with `on_behalf_of` and `stand_in_id`. The addressee gets one bell for each such answer. No chain: only a record of the addressee counts.
+- **The refusals.** A stand-in who is the run's member gets 403 `answer_own_run`. A question that the asker marks `giver_only` gets 403 `answer_giver_only` for a stand-in. Each other stand-in test that fails gives 403 `answer_addressee_only`. A stand-in who is no longer an active member of the org gets that 403 too.
+- **`giver_only` from an agent.** `ask_on_task` takes `giver_only`, and the edge passes it. SW-121g (task 5459) builds that half. The key is live in the tool, and its effect is dark behind `AGENT_ANSWER_STAND_INS_ORGS`. The edge refuses `giver_only` without `for` before any write.
+- **Not built.** The bell of a create and of a revoke waits for an owner choice (task 5456).
+- **Withdraw.** The addressee may also take back the answer of a stand-in.
+- **The flag.** `AGENT_ANSWER_STAND_INS_ORGS`, empty by default. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names the organization. Its one reader is `filters.answer_stand_ins_on`. Off, the routes answer 404 and no record gives a right. The flip is OWNER-GATE (`enforcement-flip`).
+
+Fences: `tests/unit/test_answer_stand_ins_r8.py` (R8), `tests/unit/test_tenant_coverage.py` and `tests/unit/test_tenancy_boundary.py`.
 
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 

@@ -207,7 +207,8 @@ def check_consent_id(consent_id: object) -> str:
 async def approve_account(db: Any, approver: str, package_id: str, version: int, *,
                           org: str, provider: object, connection_id: object,
                           consent_id: object, can_publish: bool,
-                          code_approval: bool = False) -> AccountApproval | None:
+                          code_approval: bool = False, files_sha256: str | None = None,
+                          code_screens: bool = False) -> AccountApproval | None:
     """Approve the org account *connection_id* of *provider* for *version*
     (WS-STU I9b-2), in the transaction of *db*.
 
@@ -219,7 +220,8 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
     1. ``packages_store.review_for_account``: the right, the version row
        ``FOR UPDATE OF v``, the refusal of the publisher and the owner, and
        the state (``pending`` or ``approved``). None when the bound org holds
-       no such version.
+       no such version. STU-CF-1a: a version that only its owner approved
+       needs *files_sha256*, the stored hash of its files, as an approve.
     2. ``connections/store.org_account``: the ``connected`` org row of the
        provider with this id, under ``FOR KEY SHARE``. No row raises
        :class:`AccountNotConnected`. A ``consent_id`` that is not the one of
@@ -241,7 +243,7 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
     expected = check_consent_id(consent_id)
     review = await packages_store.review_for_account(
         db, approver, package_id, version, can_publish=can_publish,
-        code_approval=code_approval)
+        code_approval=code_approval, files_sha256=files_sha256, code_screens=code_screens)
     if review is None:
         return None
     account = await connections_store.org_account(db, org, cid, p)

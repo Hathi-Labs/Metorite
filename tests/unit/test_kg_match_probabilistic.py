@@ -14,12 +14,16 @@ Spec: ``project-docs/specs/knowledge_graph.md`` §9 (the KG-22a row) and
    only: no network, no model, no database.
 5. The read and the write name the org, the write touches a live AMBIGUOUS
    row of the resolver only, and the job runs the scorer only behind the flag.
+6. KG-22a-2 (task 5384): a letter with no fold makes no false initial, the
+   scorer leaves time to the job, the review shows no suggestion with the
+   flag off, and a failed ``participant`` form stops the scorer.
 """
 
 from __future__ import annotations
 
 import ast
 import math
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -184,7 +188,8 @@ def test_probable_imports_the_standard_library_and_the_name_matcher_only() -> No
         elif isinstance(node, ast.ImportFrom):
             found |= {f"{node.module}.{a.name}" if node.module == "acb_common" else
                       str(node.module) for a in node.names}
-    assert found == {"__future__", "math", "collections.abc", "dataclasses",
+    assert found == {"__future__", "math", "unicodedata", "collections.abc",
+                     "dataclasses",
                      "acb_common.name_match"}, found
     source = PROBABLE.read_text(encoding="utf-8")
     assert "name_match.word_score" in source and "name_match.NEAR_SCORE" in source
@@ -207,6 +212,38 @@ def test_the_read_and_the_write_name_the_org_and_touch_own_rows_only() -> None:
                  "l.provenance = 'AMBIGUOUS'"):
         assert part in write, part
     assert "SET confidence = u.score " in write and "provenance =" not in write.split("WHERE")[0]
+
+
+class _Nested:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+
+class _Result:
+    rowcount = 0
+
+    def scalar_one(self) -> str:
+        return "0"
+
+    def fetchall(self) -> list[Any]:
+        return []
+
+
+class _FakeDb:
+    """A session with no database. It keeps each statement that it gets."""
+
+    def __init__(self) -> None:
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    def begin_nested(self) -> _Nested:
+        return _Nested()
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append((str(stmt), dict(params or {})))
+        return _Result()
 
 
 def _edge(i: str, conf: float, prov: str = "AMBIGUOUS", kept: bool = False) -> graph.Edge:
@@ -239,7 +276,8 @@ def test_the_review_answer_holds_the_suggestion_and_each_score() -> None:
     from gateway.routes.knowledge import graph_review
 
     got = graph_review.set_dict(graph.ReviewSet(
-        "email", "m1", "participant", 0.5, (_edge("a", 0.9974), _edge("b", 0.5))))
+        "email", "m1", "participant", 0.5, (_edge("a", 0.9974), _edge("b", 0.5))),
+        scored=True)
     assert got["suggestion"] == "a"
     assert [(c["edge_id"], c["score"]) for c in got["candidates"]] == [("a", 0.9974), ("b", 0.5)]
 
@@ -264,20 +302,9 @@ async def test_the_job_runs_the_scorer_behind_both_switches(
         calls.append("sweep")
         return graph.SweepResult()
 
-    async def fake_score(db: Any, org: str) -> graph.NameMatchResult:
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
         calls.append("score")
         return graph.NameMatchResult(sets=2, picks=1, written=1)
-
-    class _Nested:
-        async def __aenter__(self) -> None:
-            return None
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-    class _Db:
-        def begin_nested(self) -> _Nested:
-            return _Nested()
 
     monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
     monkeypatch.setattr(graph, "sweep_org", fake_sweep)
@@ -286,25 +313,214 @@ async def test_the_job_runs_the_scorer_behind_both_switches(
                         raising=False)
     monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme" if match_on else "",
                         raising=False)
-    await graph.sweep_job(_Db(), {})
+    await graph.sweep_job(_FakeDb(), {})
     assert calls.count("score") == runs
     assert calls[:1] == (["sweep"] if sweep_on else [])
 
 
 async def test_a_fault_of_the_scorer_never_stops_the_sweep(monkeypatch) -> None:
-    async def broken(db: Any, org: str) -> graph.NameMatchResult:
+    async def broken(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
         raise RuntimeError("boom")
 
-    class _Nested:
-        async def __aenter__(self) -> None:
-            return None
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-    class _Db:
-        def begin_nested(self) -> _Nested:
-            return _Nested()
-
     monkeypatch.setattr(graph, "score_names", broken)
-    await graph._name_match_step(_Db(), "acme")  # no raise
+    await graph._name_match_step(_FakeDb(), "acme", 60.0)  # no raise
+
+
+# ── 6. KG-22a-2 (task 5384) ─────────────────────────────────────────────────
+
+def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
+    """The dotless i (U+0131) and ø have no fold to a to z, so
+    ``name_match.words`` splits the Turkish "isik" with each i dotless into
+    ``s`` and ``k``, and "Søren" into ``s`` and ``ren``. Those pieces were
+    initials of the wrong candidate, and made a pick at 0.9926."""
+    cands = [probable.Candidate("a", "person", "Selim Kaya"),
+             probable.Candidate("b", "person", "Isik Kaya")]
+    assert probable.score_set("\u0131ş\u0131k Kaya", "", cands)[0] is None
+    cands = [probable.Candidate("a", "person", "Selim Ren Kaya"),
+             probable.Candidate("b", "person", "Isik Kaya")]
+    assert probable.score_set("Søren Kaya", "", cands)[0] is None
+    hole = probable._is_hole
+    assert [hole(w) for w in probable._words("\u0131ş\u0131k Kaya")] == [True, False]
+    assert probable._words("Søren Kaya") == ("\x00søren", "kaya")
+    # A token of two letters that folds to one letter gives no initial.
+    assert probable._words("\u0131d Kaya") == ("\x00\u0131d", "kaya")
+    assert probable.score_set("\u0131d Kaya", "", [
+        probable.Candidate("a", "person", "D Kaya"),
+        probable.Candidate("b", "person", "Isik Kaya")])[0] is None
+    # The company splits by the same rule, so its run still cuts the name.
+    holding = probable.Candidate("a", "contact", "Ali Kaya", "\u0131ş\u0131k Holding")
+    assert probable._company_words(holding) == ("\x00\u0131ş\u0131k", "holding")
+    assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
+        holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
+    # A first letter with no fold left a cut word that equals an initial.
+    # Each of these picked the initial at 0.9926 (verifier, 2026-12-07).
+    for shown, wrong, right in (
+            ("Łukasz Nowak", "U. Nowak", "Piotr Nowak"),
+            ("Øyvind Hansen", "Y. Hansen", "Erik Hansen"),
+            ("Đức Nguyen", "U. Nguyen", "Lan Nguyen"),
+            ("\u0131dris Kaya", "D. Kaya", "Selim Kaya")):
+        got = probable.score_set(shown, "", [probable.Candidate("a", "person", wrong),
+                                             probable.Candidate("b", "person", right)])
+        assert got[0] != "a", (shown, got)
+        assert [hole(w) for w in probable._words(shown)] == [True, False], shown
+    # A split whose first piece has two letters: the whole token goes.
+    from acb_common import name_match
+
+    assert name_match.words("I\u015f\u0131k") == ["is", "k"]
+    assert probable._words("I\u015f\u0131k Kaya") == ("\x00i\u015f\u0131k", "kaya")
+    assert probable._words("Łukasz Nowak") == ("\x00łukasz", "nowak")
+    # The placeholder keeps its place: the rest is not the whole name. At
+    # 9111dbb5a2 "Jan Michał Kowalski" read as FULL against "Jan Kowalski".
+    jan = probable.score_set("Jan Michał Kowalski", "", [
+        probable.Candidate("a", "person", "Jan Kowalski"),
+        probable.Candidate("b", "person", "Michał Kowalski")])
+    assert jan[0] is None and jan[1]["a"] < probable.PICK_THRESHOLD
+    assert probable.name_level(probable._words("Jan Michał Kowalski"),
+                               probable._words("Jan Kowalski")) == probable.NAME_FIRST
+    # Two placeholders never match: "Paweł Nowak" against itself is only
+    # ``first``, so it gives no pick, and never a wrong one.
+    pawel = probable._words("Paweł Nowak")
+    assert probable.name_level(pawel, pawel) == probable.NAME_FIRST
+    assert probable.score_set("Paweł Nowak", "", [
+        probable.Candidate("a", "person", "Paweł Nowak"),
+        probable.Candidate("b", "person", "Piotr Nowak")])[0] is None
+    # NFD text (macOS, vCard): each mark stays on its letter, so no mark
+    # splits a token into a false initial.
+    def nfd(x: str) -> str:
+        return unicodedata.normalize("NFD", x)
+
+    assert probable._words(nfd("Müller")) == ("muller",)
+    assert probable._words(nfd("José García")) == ("jose", "garcia")
+    assert probable._words(nfd("Nguyễn Văn An")) == ("nguyen", "van", "an")
+    assert probable._words(nfd("\u0131ş\u0131k Kaya")) == probable._words("\u0131ş\u0131k Kaya")
+    # A mark with no NFC form stays on its letter: one letter, one initial.
+    assert probable._words("J\u0301 Kaya") == ("j", "kaya")
+    # A mark that NFC cannot join (U+0332) stays on its letter too.
+    assert probable._words("Ka\u0332ya") == ("kaya",)
+    cafe = probable.Candidate("a", "contact", "Ana Ruiz", nfd("Café Müller"))
+    assert probable._company_words(cafe) == ("cafe", "muller")
+    assert probable.score_set(nfd("Ana Ruiz Café Müller"), "", [
+        cafe, probable.Candidate("b", "person", "Eva Ruiz")])[0] == "a"
+    # No false initial: the NFD name picks its own record, not "A N Garcia".
+    assert probable.score_set(nfd("José García"), "", [
+        probable.Candidate("a", "person", "A N Garcia"),
+        probable.Candidate("b", "person", "Jose Garcia")])[0] == "b"
+    assert probable.score_set(nfd("Nguyễn Văn An"), "", [
+        probable.Candidate("a", "person", "N V Nguye Va An"),
+        probable.Candidate("b", "person", "Nguyen Van An")])[0] == "b"
+    # A token of one word keeps it, so these names do not change.
+    assert probable._words("J. R. Tolkien") == ("j", "r", "tolkien")
+    assert probable._words("O'Brien") == ("o", "brien")
+    assert probable._words("Dr. Sofía Álvarez") == ("sofia", "alvarez")
+    # Non-vacuity: the folded spelling still picks its candidate.
+    assert probable.score_set("Isik Kaya", "", [
+        probable.Candidate("a", "person", "Selim Kaya"),
+        probable.Candidate("b", "person", "Isik Kaya")])[0] == "b"
+
+
+def test_the_scorer_leaves_time_to_the_job() -> None:
+    from gateway.jobs import worker
+
+    assert graph.NAME_MATCH_MARGIN_S > 0
+    assert graph.NAME_MATCH_MAX_S < worker.HANDLER_TIMEOUT
+    assert 0 < graph.NAME_MATCH_MIN_S < graph.NAME_MATCH_MAX_S
+    assert graph.name_match_budget(0.0) == graph.NAME_MATCH_MAX_S
+    late = worker.HANDLER_TIMEOUT - graph.NAME_MATCH_MARGIN_S - 5.0
+    assert graph.name_match_budget(late) == 5.0 < graph.NAME_MATCH_MIN_S
+
+
+async def test_each_statement_of_the_scorer_runs_under_the_time_left(monkeypatch) -> None:
+    db = _FakeDb()
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    await graph._name_match_step(db, "acme", 60.0)
+    kinds = [("read" if "current_setting('statement_timeout')" in q else
+              "limit" if "set_config('statement_timeout'" in q else
+              "sets" if "WITH amb AS" in q else "other") for q, _ in db.sql]
+    # No set: the read, then no write. The old timeout comes back at the end.
+    assert kinds == ["read", "limit", "sets", "limit"], kinds
+    first, last = db.sql[1][1]["ms"], db.sql[-1][1]["ms"]
+    assert 0 < int(first) <= 60_000 and last == "0"
+    # Past the deadline, the scorer reads nothing and writes nothing.
+    db = _FakeDb()
+    got = await graph.score_names(db, "acme", deadline=0.0)
+    assert got.late and db.sql == []
+
+
+async def test_with_too_little_time_the_scorer_does_not_run(monkeypatch) -> None:
+    import structlog
+    from gateway.jobs import worker
+
+    calls: list[str] = []
+
+    async def fake_sweep(db: Any, org: str) -> graph.SweepResult:
+        return graph.SweepResult()
+
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
+        calls.append("score")
+        return graph.NameMatchResult()
+
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    monkeypatch.setattr(graph, "sweep_org", fake_sweep)
+    monkeypatch.setattr(graph, "score_names", fake_score)
+    monkeypatch.setattr(get_settings(), "graph_sweep_orgs", "acme", raising=False)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme", raising=False)
+    monkeypatch.setattr(worker, "HANDLER_TIMEOUT", graph.NAME_MATCH_MARGIN_S + 5.0)
+    with structlog.testing.capture_logs() as logs:
+        await graph.sweep_job(_FakeDb(), {})
+    assert calls == []
+    assert [e["reason"] for e in logs if e["event"] == "graph.name_match.skipped"] == ["no_time"]
+
+
+def test_with_the_flag_off_the_review_shows_no_suggestion(monkeypatch) -> None:
+    """An unconfirm leaves the kept row at 1.0 when no sibling comes back, and
+    no scorer wrote it. With the scorer off, no row is a suggestion."""
+    from gateway.routes.knowledge import graph_review
+
+    lone = graph.ReviewSet("email", "m1", "participant", 0.5,
+                           (_edge("a", 1.0), _edge("b", 0.5)))
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "", raising=False)
+    assert graph_review.set_dict(lone)["suggestion"] is None
+    off = graph.name_match_allowed("acme")
+    assert graph_review.set_dict(lone, scored=off)["suggestion"] is None
+    # Non-vacuity: the same set with the scorer on suggests the row.
+    assert graph_review.set_dict(lone, scored=True)["suggestion"] == "a"
+
+
+async def test_a_failed_participant_form_stops_the_scorer(monkeypatch) -> None:
+    import structlog
+
+    calls: list[str] = []
+    broken = {"participant"}
+
+    async def fake_write(db: Any, org: str, form: Any, extra: Any = None) -> int:
+        if form.relation in broken:
+            raise RuntimeError("boom")
+        return 0
+
+    async def fake_reconcile(db: Any, org: str, form: Any, extra: Any = None) -> tuple[int, int]:
+        return 0, 0
+
+    async def fake_calling(db: Any, org: str) -> dict[str, Any]:
+        return {}
+
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
+        calls.append("score")
+        return graph.NameMatchResult()
+
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    monkeypatch.setattr(graph, "_write_edges", fake_write)
+    monkeypatch.setattr(graph, "_reconcile", fake_reconcile)
+    monkeypatch.setattr(graph, "_calling_params", fake_calling)
+    monkeypatch.setattr(graph, "score_names", fake_score)
+    monkeypatch.setattr(get_settings(), "graph_sweep_orgs", "acme", raising=False)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme", raising=False)
+    assert "participant" in {f.relation for f in graph.sweep_forms("acme")}
+    with structlog.testing.capture_logs() as logs:
+        await graph.sweep_job(_FakeDb(), {})
+    assert calls == []
+    assert [e["reason"] for e in logs if e["event"] == "graph.name_match.skipped"] == [
+        "form_failed"]
+    # Non-vacuity: with no failed form, the scorer runs.
+    broken.clear()
+    await graph.sweep_job(_FakeDb(), {})
+    assert calls == ["score"]

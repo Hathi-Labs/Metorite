@@ -95,8 +95,9 @@ class LoopDetector:
 # one :class:`ToolTurnBudget` for each turn (``orchestrator.tool_turn_budget``
 # makes it in ``before_run``). Nothing here is module state.
 
-#: Empty or refused answers from one tool in one turn before the stop.
-TOOL_TURN_LIMIT = 3
+#: Empty or refused answers from one tool in one turn before the stop. CAPS-2
+#: raised it from 3: a model that reformulates a search gets more tries.
+TOOL_TURN_LIMIT = 6
 #: The most tools that one budget tracks, so a run cannot grow it without end.
 _MAX_TOOLS = 64
 #: Each listed argument form is cut to this many characters.
@@ -199,7 +200,8 @@ class ToolTurnBudget:
     One instance serves one turn of one run, so a counter is never shared
     across runs, members or organizations. A call that is not a read, and a
     call with a real answer, never counts. A real answer does not reset the
-    count: the spec says "3 empty or refused answers from one tool in a turn".
+    count: the spec says ":data:`TOOL_TURN_LIMIT` empty or refused answers from
+    one tool in a turn".
     """
 
     def __init__(self, limit: int = TOOL_TURN_LIMIT) -> None:

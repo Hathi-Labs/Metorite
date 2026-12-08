@@ -219,7 +219,9 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
 
   it("drops the old drafts only after the new mailbox holds the message", () => {
     for (const src of [compose, detail]) {
-      expect(src).toContain("staleDraftsRef.current.length > 0) {");
+      // The draft path of a stale draft. Task 4965 adds one case before it:
+      // the direct send of the files of an IMAP mailbox.
+      expect(src).toMatch(/staleDraftsRef\.current\.length > 0\)[\s)]*\{/);
       expect(src).toContain("dropStaleDrafts();");
       // The direct path returns before the send runs, so it deletes none.
       expect(src).not.toMatch(/sendEmail\([\s\S]{0,400}dropStaleDrafts/);

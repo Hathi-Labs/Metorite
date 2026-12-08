@@ -185,6 +185,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).
     "SEAMLESS_TOOLS_ORGS",
+    # WS-DATA DATA-2a (task 5408): the orgs whose chat may fetch rows to a
+    # dataset, and the life of a dataset. Both move what the platform stores
+    # for a tenant, so only the owner writes them.
+    "DATASETS_ORGS", "DATASET_TTL_HOURS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
@@ -285,6 +289,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # integrations_console.md §3.8.15.7 BC-OP-4a: the orgs whose admins may
+    # approve and use the Business Central kind of a local connector. It
+    # opens a path to a customer's ERP data, so only the owner writes it.
+    "BC_CONNECTOR_ORGS",
     # WS-LNK LNK-5: LINK_DOWNLOAD_ON opens the public download of the program
     # on the agent edge, and CONNECTOR_DIST_DIR names the folder that holds the
     # files. A wrong folder serves files to the public, so only the owner
@@ -340,6 +348,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # PERM-1 (task 5527): the orgs where a read of a granted MCP server or
+    # API connection runs with no card after the chat read mail. It moves a
+    # security rule, so only the operator writes it.
+    "PERM_READ_GRANT_ORGS",
     # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
@@ -472,6 +484,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
+    # WS-47 FO-43b (task 5512): TEAM_CHANNELS_ORGS opens the policy API of a
+    # team channel for an org. A policy decides what the bot posts in a group,
+    # so only the owner writes it (D-CHT-6).
+    "TEAM_CHANNELS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -487,6 +503,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-121: AGENT_ANSWER_ADDRESSEE_ORGS lets only the addressee answer
     # an addressed agent question, so only the owner writes it.
     "AGENT_ANSWER_ADDRESSEE_ORGS",
+    # WS-MCP SW-121a: AGENT_ANSWER_STAND_INS_ORGS lets an admin answer an
+    # addressed agent question for the addressee, so only the owner writes it.
+    "AGENT_ANSWER_STAND_INS_ORGS",
     # WS-MCP SW-48: APP_LEAD_RUNS_ORGS lets the app lead Release and Resume a
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
@@ -530,6 +549,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
+    # org and changes its Needs attention list, so only the owner writes it.
+    "AGENT_BLOCKER_NUDGE_ORGS",
     # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
@@ -684,6 +706,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5593: the UX lint of the visual rig (warn, fail or off).
+    "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
     # Do not name that key in this file: only the proof module and the
     # settings may name it (test_studio_direct_proof.py).
@@ -711,6 +735,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
+    # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
+    # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
+    # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
+    # tool may point it elsewhere.
+    "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
@@ -816,6 +845,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # DIG-6d: the hourly health check of the Salesforce store. A tenant that
     # set it could start the read for every org.
     "SALESFORCE_HEALTH_ORGS",
+    # DIG-6c: the hourly health check of the Zoho Books dataset store. A
+    # tenant that set it could start the read for every org.
+    "ZOHO_BOOKS_HEALTH_ORGS",
     # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
     # tenant that set it could send replies for every org.
     "CALENDAR_RSVP_ORGS",

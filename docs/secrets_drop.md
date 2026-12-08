@@ -358,7 +358,7 @@ Each other secret-like setting of `Settings` is optional. `OPTIONAL` in
 | `object_store_secret_access_key`, `object_store_auth_password` | A call fails at use. No start check |
 | `vapid_private_key` | Empty sends no web push |
 | `customer_console_deployment_key`, `customer_console_org_key` | Each box sets one of the two only |
-| `customer_console_sandbox_key` | The sandbox meter admits no step when the value is empty (SBX-7b) |
+| `customer_console_sandbox_key` | With `SANDBOX_METER_MODE=on`, the sandbox meter admits no step when the value is empty (SBX-7b). The modes `off` and `included` do not read it |
 | `web_worker_token` | The web worker refuses to start when the value is empty |
 | `neo4j_password` | Graphiti does not connect when the value is empty |
 | `agent_edge_signing_key_previous` | It is set only during a key rotation |

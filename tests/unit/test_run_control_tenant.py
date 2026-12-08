@@ -77,8 +77,9 @@ def test_a_caller_with_no_org_never_controls_a_live_run(fake_redis):  # noqa: F8
 
 
 def test_a_long_run_that_lost_its_owner_key_stays_its_orgs(fake_redis):  # noqa: F811
-    """``cc:runowner`` is not refreshed. The org's live-run index is, so it
-    places the run in its org, and only in its org."""
+    """A run with no holder (it lapsed, or an older build) keeps the
+    live-run index rule until slice 2b-2b: the org's index places the run
+    in its org, and only in its org."""
 
     async def _go():
         await fake_redis.set(stream_relay._active_key(_TID), "1")
@@ -124,7 +125,7 @@ def test_cancel_run_refuses_a_run_of_another_org(fake_redis):  # noqa: F811
         task = _local_task(held)
         stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_B)
         await asyncio.sleep(0)
-        out = (stopped, task.done(), await stream_relay.is_active(_TID),
+        out = (stopped, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A),
                fake_redis.store.get(stream_relay._stream_key(_TID)))
         task.cancel()
         return out
@@ -148,27 +149,65 @@ def test_cancel_run_stops_a_run_of_the_callers_org(fake_redis):  # noqa: F811
         await _live(fake_redis, record={"org": _ORG_A})
         task = _local_task(held)
         stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_A)
-        return stopped, task.done(), await stream_relay.is_active(_TID)
+        return stopped, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A)
 
     assert asyncio.run(_go()) == (True, True, False)
 
 
-def test_cancel_run_with_the_default_org_runs_no_check_and_writes_no_mark(
-    fake_redis,  # noqa: F811
-):
-    """The default ``_ORG_UNCHECKED`` stops the run with no run check, as
-    before task 4831. Since task 4348 it writes no Stop mark."""
-    held: list = []
+def test_the_holder_decides_before_the_active_flag(fake_redis, monkeypatch):  # noqa: F811
+    """Task 4348 slice 2b-2a, acceptance row 4 (the 2b-2 audit, §5a rows 2
+    to 7). With a holder present, ``run_control_verdict`` answers from the
+    org of the holder's record BEFORE any other read. After the cutover a
+    caller reads only its OWN ``cc:<org>:active``, so org B reads ``idle``
+    on a live run of org A. Then a Stop of org B would go on to
+    ``mark_inactive``, which deletes A's holder. So the holder must decide
+    first. The test makes the active flag read ``idle``, as it reads for
+    org B after the cutover. Red when the verdict reads the active flag
+    first."""
+    flag_reads: list[str | None] = []
 
-    async def _go():
-        await _live(fake_redis, record={"org": _ORG_A})
-        task = _local_task(held)
-        stopped = await stream_relay.cancel_run(_TID)
-        return stopped, task.done()
+    async def _idle_for_b(thread_id, *, organization_id):
+        flag_reads.append(organization_id)
+        return False
 
-    assert asyncio.run(_go()) == (True, True)
-    # Task 4348: the default is no org, so no Stop mark is written.
-    assert not any("steer-stopped" in k for k in fake_redis.store)
+    asyncio.run(_live(fake_redis, record={"org": _ORG_A, "runId": "r1"}))
+    monkeypatch.setattr(stream_relay, "is_active", _idle_for_b)
+    assert _verdict(_ORG_B) == run_liveness.RUN_FOREIGN
+    assert flag_reads == [], "the verdict read the active flag before the holder"
+    # The caller's own org reads its flag after the holder, with its org.
+    assert _verdict(_ORG_A) == run_liveness.RUN_IDLE
+    assert flag_reads == [_ORG_A]
+
+
+def test_a_holder_read_fault_is_unknown_before_the_active_flag(monkeypatch):
+    """Row 2 of the 2b-2 audit §5a: a fault on the holder read answers
+    ``unknown``, and the active flag is never read."""
+    flag_reads: list[str | None] = []
+
+    async def _flag(thread_id, *, organization_id):
+        flag_reads.append(organization_id)
+        return True
+
+    async def _boom(*_a, **_k):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "is_active", _flag)
+    monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _boom)
+    assert _verdict(_ORG_A) == run_liveness.RUN_UNKNOWN
+    assert flag_reads == []
+
+
+def test_cancel_run_has_no_default_org():
+    """Task 4348 slice 2b-2a, acceptance row 2: ``cancel_run`` takes the org
+    as a required keyword. The unchecked default of slice 2b-1 is gone, so
+    each Stop runs the run check. Red when a default comes back."""
+    import inspect
+
+    param = inspect.signature(stream_relay.cancel_run).parameters["organization_id"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
+    with pytest.raises(TypeError):
+        asyncio.run(stream_relay.cancel_run(_TID))  # type: ignore[call-arg]
 
 
 def _stop_mark_key(org: str) -> str:
@@ -259,7 +298,7 @@ def test_cancel_run_union_a_stop_of_another_orgs_run_is_refused_with_no_mark(
         task = _local_task(held)
         answer = await agent.cancel_agent_run(_TID, user=user)
         direct = await stream_relay.cancel_run(_TID, organization_id=_ORG_B)
-        out = (answer, direct, task.done(), await stream_relay.is_active(_TID))
+        out = (answer, direct, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A))
         task.cancel()
         return out
 
@@ -288,7 +327,7 @@ def test_cancel_run_union_none_is_checked_and_refuses_a_live_run(
         task = _local_task(held)
         stopped = await stream_relay.cancel_run(_TID, organization_id=None)
         await asyncio.sleep(0)
-        out = (stopped, task.done(), await stream_relay.is_active(_TID))
+        out = (stopped, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A))
         task.cancel()
         return out
 
@@ -315,7 +354,7 @@ def test_cancel_run_union_a_bare_stop_of_the_callers_org_marks_it_under_that_org
         )
         task = _local_task(held)
         answer = await _bare_stop(_ORG_A)
-        return answer, task.done(), await stream_relay.is_active(_TID)
+        return answer, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A)
 
     answer, done, active = asyncio.run(_go())
     body = json.loads(answer.body)
@@ -341,7 +380,7 @@ def test_cancel_run_union_a_bare_stop_of_another_org_is_refused_with_no_mark(
         task = _local_task(held)
         answer = await _bare_stop(_ORG_B)
         await asyncio.sleep(0)
-        out = (answer, task.done(), await stream_relay.is_active(_TID))
+        out = (answer, task.done(), await stream_relay.is_active(_TID, organization_id=_ORG_A))
         task.cancel()
         return out
 
@@ -565,8 +604,8 @@ def _read_verdict(org):
 async def _ended_stream(r, org: str | None) -> None:
     """A stream on ``_TID`` with no live run. *org* marks it, as the drain
     task of ``start_detached`` does at the end of a run."""
-    await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
-    await stream_relay.push_event(_TID, {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"})
+    await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"}, organization_id=_ORG_A)
+    await stream_relay.push_event(_TID, {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}, organization_id=_ORG_A)
     if org is not None:
         assert await stream_relay.mark_stream_org(_TID, org) is not None
 
@@ -601,10 +640,10 @@ def test_read_a_mark_never_covers_a_newer_run_of_another_org(fake_redis):  # noq
 
     async def _go():
         await _ended_stream(fake_redis, _ORG_A)
-        await stream_relay.mark_active(_TID, reset=True)
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r2"})
+        await stream_relay.mark_active(_TID, reset=True, organization_id=_ORG_A)
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r2"}, organization_id=_ORG_A)
         await stream_relay.mark_stream_org(_TID, _ORG_B)
-        await stream_relay.mark_inactive(_TID)
+        await stream_relay.mark_inactive(_TID, organization_id=_ORG_A)
 
     asyncio.run(_go())
     assert _read_verdict(_ORG_A) == run_liveness.RUN_FOREIGN
@@ -724,8 +763,8 @@ def _mark_of(r, org: str):
 
 def test_a_mark_names_only_the_head_it_was_given(fake_redis):  # noqa: F811
     async def _go():
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED"})
-        head = await stream_relay.stream_head_ms(_TID)
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED"}, organization_id=_ORG_A)
+        head = await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
         missed = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head + 1)
         hit = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head)
         return head, missed, hit
@@ -740,8 +779,8 @@ async def _reset_by_another_run(r) -> int:
     """Another run resets the stream of ``_TID`` and writes its first event.
     Returns the new head."""
     await r.delete(stream_relay._stream_key(_TID))
-    await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"})
-    return await stream_relay.stream_head_ms(_TID)
+    await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"}, organization_id=_ORG_A)
+    return await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
 
 
 def test_a_drain_that_outlives_a_reset_keeps_its_first_head(fake_redis):  # noqa: F811
@@ -752,7 +791,7 @@ def test_a_drain_that_outlives_a_reset_keeps_its_first_head(fake_redis):  # noqa
 
     async def _gen():
         yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
-        seen["first"] = await stream_relay.stream_head_ms(_TID)
+        seen["first"] = await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
         seen["next"] = await _reset_by_another_run(fake_redis)
 
     async def _go():
@@ -799,8 +838,8 @@ def test_a_recovered_dead_run_marks_its_stream(fake_redis, monkeypatch):  # noqa
 
     async def _go():
         await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
-        await run_liveness.interrupt_run(_TID, reason="restart")
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"}, organization_id=_ORG_A)
+        await run_liveness.interrupt_run(_TID, reason="restart", organization_id=_ORG_A)
 
     asyncio.run(_go())
     assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
@@ -815,9 +854,9 @@ def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
 
     async def _go():
         for i in range(4):
-            await stream_relay.push_event(_TID, {"type": "X", "i": i})
+            await stream_relay.push_event(_TID, {"type": "X", "i": i}, organization_id=_ORG_A)
         ids = [eid for eid, _f in fake_redis.store[stream_relay._stream_key(_TID)]]
-        head = await stream_relay.stream_head_ms(_TID)
+        head = await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
         out = {}
         b = _StreamBinding(_TID, head)
         out["same"] = await b.holds()
@@ -832,7 +871,7 @@ def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
         # live run is the binding's org's.
         await _live(fake_redis, record={"org": _ORG_A, "runId": "next"})
         b2 = _StreamBinding(_TID, None, organization_id=_ORG_A)
-        out["bind"] = (await b2.holds(), b2.head == await stream_relay.stream_head_ms(_TID))
+        out["bind"] = (await b2.holds(), b2.head == await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A))
         await fake_redis.delete(stream_relay._stream_key(_TID))
         out["gone"] = await _StreamBinding(_TID, head).holds()
         return out
@@ -853,12 +892,12 @@ def test_an_own_check_runs_the_verdict_again_after_the_head_read(fake_redis, mon
 
     async def _go():
         await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"}, organization_id=_ORG_A)
         real = stream_relay.stream_head_ms
 
-        async def _head_after_a_takeover(tid):
+        async def _head_after_a_takeover(tid, *, organization_id):
             await _live(fake_redis, record={"org": _ORG_B, "runId": "r2"})
-            return await real(tid)
+            return await real(tid, organization_id=organization_id)
 
         monkeypatch.setattr(stream_relay, "stream_head_ms", _head_after_a_takeover)
         return await run_liveness.stream_read_check(_TID, _ORG_A)
@@ -872,18 +911,18 @@ def test_an_own_check_of_a_run_that_ended_leaves_the_mark_to_decide(fake_redis, 
 
     async def _go():
         await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"}, organization_id=_ORG_A)
         real = stream_relay.stream_head_ms
 
-        async def _head_after_the_end(tid):
+        async def _head_after_the_end(tid, *, organization_id):
             await stream_relay.mark_stream_org(_TID, _ORG_A)
             await fake_redis.delete(stream_relay._active_key(_TID))
-            return await real(tid)
+            return await real(tid, organization_id=organization_id)
 
         monkeypatch.setattr(stream_relay, "stream_head_ms", _head_after_the_end)
         got = await run_liveness.stream_read_check(_TID, _ORG_A)
         monkeypatch.setattr(stream_relay, "stream_head_ms", real)
-        return got, await real(_TID)
+        return got, await real(_TID, organization_id=_ORG_A)
 
     (verdict, head), real_head = asyncio.run(_go())
     assert (verdict, head) == (run_liveness.RUN_OWN, real_head)
@@ -897,7 +936,7 @@ def test_a_binding_never_takes_a_first_head_of_another_org(fake_redis):  # noqa:
 
     async def _go():
         await _live(fake_redis, record={"org": _ORG_B, "runId": "r2"})
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r2"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r2"}, organization_id=_ORG_A)
         b = _StreamBinding(_TID, None, organization_id=_ORG_A)
         return await b.holds(), b.stopped
 
@@ -916,7 +955,7 @@ def test_a_drain_with_no_head_that_lost_its_thread_writes_no_mark(fake_redis):  
         # A new start holds the thread (it sets its token before it cancels
         # this run), and its run writes the first entry of the new stream.
         stream_relay._RUN_TOKENS[_TID] = object()
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"}, organization_id=_ORG_A)
         yield 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}\n\n'
 
     async def _go():

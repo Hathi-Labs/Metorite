@@ -14,6 +14,7 @@
 
 import { IDLE_RUN, reduceRun, type RunEvent, type RunStatus } from "@/lib/runStatus";
 import { CARD_ANSWERED, type CardLogEntry } from "@/lib/cardReplay";
+import type { CardKept } from "@/lib/cardSlots";
 import type { FormEdits } from "@/lib/confirmationQueue";
 
 // ── ChatMessage type (co-located here to avoid circular imports) ────────────
@@ -318,11 +319,14 @@ export function noteCardEvent(threadId: string, name: string, value: unknown): v
 /** The member answered a card here: the redraw shows the answer at once,
  *  and never draws the card as waiting (review of #1171, P1). */
 export function noteCardAnswered(
-  threadId: string, requestId: string, answer: string, declined = false,
+  threadId: string, requestId: string, answer: string, declined = false, kept?: CardKept,
 ): void {
   if (!requestId) return;
   const log = _cardLog.get(threadId) ?? [];
-  log.push({ name: CARD_ANSWERED, value: { request_id: requestId, answer, ...(declined ? { declined } : {}) } });
+  log.push({
+    name: CARD_ANSWERED,
+    value: { request_id: requestId, answer, ...(declined ? { declined } : {}), ...(kept ? { kept } : {}) },
+  });
   if (log.length > CARD_LOG_MAX) log.splice(0, log.length - CARD_LOG_MAX);
   _cardLog.set(threadId, log);
 }

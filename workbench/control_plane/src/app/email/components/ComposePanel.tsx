@@ -21,10 +21,12 @@ import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
-  draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText,
+  draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText, sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   supersededDraft,
   type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 
 interface ComposePanelProps {
   open: boolean;
@@ -153,6 +155,8 @@ export function ComposePanel({
   const lastSaveRef = useRef<SavedDraft | null>(null);
   // `hasAttachments` of the row that the last save returned (EM-G3c-2 item 12).
   const draftHasFileRef = useRef(false);
+  // The files that a save before a send put on a draft (task 4965).
+  const draftFilesRef = useRef<DraftFiles | null>(null);
   // The bytes of the picks that are being read (EM-G3c-3 item 5).
   const readingRef = useRef(0);
   // Uploaded files (base64) + picked AI artifacts (resolved server-side).
@@ -492,6 +496,11 @@ export function ComposePanel({
     // that runs settles first: a first save gives its draft id, and no older
     // text lands after this save (EM-G3c-2 review round 2). A save of an
     // ended session still runs (EM-G3c-3 item 1).
+    // Task 4965: an IMAP draft holds no file, so a mail with files goes out
+    // with `sendWithFiles`, which waits for the server. It saves no draft of
+    // its own, so the pending save runs first.
+    const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
+    if (direct) await settleSaves(autosave);
     await autosave.drain(sessionRef.current);
     const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
     const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -504,7 +513,41 @@ export function ComposePanel({
       // From with an old draft also takes the draft path: that path awaits the
       // real send, so the old draft goes only after the new mailbox sent it
       // (§11.6 case 8). The direct path returns before the send runs.
-      if (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0) {
+      // Task 4965: each file goes on the draft once. A draft that holds a
+      // removed file gives way to a new draft, and it goes after the send.
+      const session = sessionRef.current;
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draftIdRef.current, session }, attachments, artifacts);
+      if (!direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!direct && removed === "replace" && draftIdRef.current) {
+        staleDraftsRef.current.push(draftIdRef.current);
+        draftIdRef.current = null;
+        draftHasFileRef.current = false;
+      }
+      if (direct) {
+        await sendWithFiles(
+          {
+            accountId: fromId,
+            to: toArr,
+            cc: ccArr.length ? ccArr : undefined,
+            subject,
+            bodyText: combinedBody(),
+            replyToMessageId: replyTarget,
+            attachments: attachments.length ? attachments : undefined,
+            artifacts: artifacts.length ? artifacts : undefined,
+          },
+          {
+            autosave,
+            session,
+            live: () => ({ session: sessionRef.current, draftId: draftIdRef.current }),
+            last: () => lastSaveRef.current,
+            stale: staleDraftsRef.current,
+          },
+          deleteEmail,
+        );
+        // A window that the member opened during the send stays open.
+        if (sessionRef.current === session) onClose();
+      } else if (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0) {
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftIdRef.current ?? undefined,
@@ -514,11 +557,19 @@ export function ComposePanel({
           cc: ccArr,
           subject,
           body: combinedBody(),
-          attachments: attachments.length ? attachments : undefined,
-          artifacts: artifacts.length ? artifacts : undefined,
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
         });
-        // When the send fails, the next autosave updates this draft, and it
-        // holds the files now (EM-G3c-2 item 12).
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: saved.id, session }, attachments, artifacts,
+          draftHasFileRef.current);
+        // When the send fails, the next Send and the next autosave update this
+        // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
+        if (sessionRef.current === session) {
+          draftIdRef.current = saved.id;
+          lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
+          setComposeDraftId(saved.id);
+        }
         if (saved.id === draftIdRef.current) draftHasFileRef.current = saved.hasAttachments;
         await sendDraft(fromId, saved.id);
         dropStaleDrafts();

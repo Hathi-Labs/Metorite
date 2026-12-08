@@ -368,8 +368,193 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
     blob = repr(rows["tally-office"].model_dump())
     assert "deadbeef" not in blob and "mlc_" not in blob and "credential" not in blob
     assert "machine" not in rows["fresh"].detail
-    # The domain and the kind stay in the row, and the console never gets them.
+    # The domain stays in the row, and the console never gets it.
     assert "domain" not in detail and "kind" not in detail and "notice_version" not in detail
+    # BC-OP-4a (BC-D3): the kind goes as ``connector_kind``, never as ``kind``.
+    assert detail["connector_kind"] == "tally"
+    assert "connector_kind" not in rows["fresh"].detail
+
+
+async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
+                     fault: bool = False) -> tuple[Any, list[str]]:
+    """The row of one connected link server, and the ids that were read."""
+    import time
+
+    from acb_auth import connector_link, connector_pairing
+    from gateway.connections import link_transport
+    from gateway.connections import mcp as mcp_registry
+
+    link = _stored("tally-office", transport="link", url="", status=status,
+                   connection_id="conn-1", connector={"machine": "OFFICE-PC"})
+    reads: list[str] = []
+
+    async def _list(_org: str) -> list[Any]:
+        return [link]
+
+    async def _read(_org: str, cid: str) -> Any:
+        reads.append(cid)
+        if fault:
+            raise ConnectionError("redis down")
+        return health
+
+    class _Slots:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    monkeypatch.setattr(connector_link, "read_health", _read)
+    monkeypatch.setattr(link_transport, "redis_slots", lambda: _Slots())
+    monkeypatch.setattr(connector_pairing, "link_connector_allowed", lambda _o: allowed)
+    monkeypatch.setattr(time, "time", lambda: 1_000.0)
+    rows = await mod._mcp_rows("org", _user("integrations:manage"))
+    return rows[0], reads
+
+
+def _health(at: float, tally: str, copy_at: str | None = None) -> Any:
+    from acb_auth.connector_link import Health
+
+    return Health(at=at, tally=tally, version="0.1.0", copy_at=copy_at)
+
+
+async def test_an_org_off_the_flag_sends_the_stored_row_and_reads_no_redis(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=False, health=_health(999.0, "down"))
+    assert reads == []
+    assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
+    assert "copy_at" not in row.detail
+
+
+async def test_a_fresh_poll_with_tally_down_is_source_down_with_the_copy_age(monkeypatch) -> None:
+    row, reads = await _link_rows(
+        monkeypatch, allowed=True, health=_health(990.0, "down", "2026-12-08T14:05:00+05:30"))
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error) == ("error", "link_source_down")
+    assert row.last_sync_at.startswith("1970-01-01T00:16:30")
+    assert row.detail["copy_at"] == "2026-12-08T14:05:00+05:30"
+
+
+async def test_source_down_with_no_copy_sends_no_copy_at(monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"))
+    assert row.last_error == "link_source_down"
+    assert "copy_at" not in row.detail
+
+
+async def test_a_stale_or_missing_poll_is_no_poll(monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(100.0, "up"))
+    assert (row.status, row.last_error) == ("error", "link_no_poll")
+    assert row.last_sync_at is not None
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=None)
+    assert (row.status, row.last_error, row.last_sync_at) == ("error", "link_no_poll", None)
+
+
+async def test_a_fresh_poll_with_tally_up_stays_connected_and_sends_the_poll_time(
+        monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(995.0, "up"))
+    assert (row.status, row.last_error) == ("connected", None)
+    assert row.last_sync_at is not None
+
+
+async def test_a_redis_fault_keeps_the_stored_row(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=None, fault=True)
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
+
+
+async def test_a_needs_reconnect_link_row_reads_no_health(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"),
+                                  status="needs_reconnect")
+    assert reads == []
+    assert row.status == "needs_reconnect"
+
+
+async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
+                     fault: bool = False) -> tuple[Any, list[str]]:
+    """LNK-4b part (d): the answer of the Test of one link row, and the Redis reads.
+    ``handshake`` and ``get_one`` are the only other doors, and a call to the
+    handshake fails the test."""
+    import time
+
+    from acb_auth import connector_link, connector_pairing
+    from gateway.connections import link_transport, mcp_tools
+    from gateway.connections import mcp as mcp_registry
+
+    link = _stored("tally-office", transport="link", url="", status=status,
+                   connection_id="conn-1")
+    reads: list[str] = []
+
+    async def _get(_org: str, _name: str) -> Any:
+        return link
+
+    async def _read(_org: str, cid: str) -> Any:
+        reads.append(cid)
+        if fault:
+            raise ConnectionError("redis down")
+        return health
+
+    async def _no_call(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the Test of a link row must make no call")
+
+    class _Slots:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    async def _rec(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_registry, "get_one", _get)
+    monkeypatch.setattr(mcp_tools, "handshake", _no_call)
+    monkeypatch.setattr(mod, "_record_test", _rec)
+    monkeypatch.setattr(connector_link, "read_health", _read)
+    monkeypatch.setattr(link_transport, "redis_slots", lambda: _Slots())
+    monkeypatch.setattr(connector_pairing, "link_connector_allowed", lambda _o: allowed)
+    monkeypatch.setattr(time, "time", lambda: 1_000.0)
+    user = UserContext(email="admin@example.test", role=UserRole.EMPLOYEE,
+                       access=build_access(["integrations:manage"]),
+                       organization_id="org")
+    out = await mod.run_stored_mcp_test("tally-office", user)
+    return out, reads
+
+
+async def test_the_test_of_a_link_row_answers_ok_for_a_fresh_poll_with_tally_up(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"))
+    assert (out.ok, out.tools, out.error) == (True, None, None)
+    assert reads == ["conn-1"]
+
+
+async def test_the_test_of_a_link_row_answers_source_down_and_no_poll(monkeypatch) -> None:
+    out, _ = await _link_test(monkeypatch, allowed=True, health=_health(990.0, "down"))
+    assert (out.ok, out.error) == (False, "link_source_down")
+    out, _ = await _link_test(monkeypatch, allowed=True, health=_health(100.0, "up"))
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    out, _ = await _link_test(monkeypatch, allowed=True, health=None)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+
+
+async def test_the_test_of_a_link_row_answers_no_poll_for_a_redis_fault(monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=None, fault=True)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert reads == ["conn-1"]
+
+
+async def test_the_test_of_a_needs_reconnect_link_row_is_revoked_with_no_read(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"),
+                                  status="needs_reconnect")
+    assert (out.ok, out.error) == (False, "link_revoked")
+    assert reads == []
+
+
+async def test_the_test_of_a_link_row_of_an_org_off_the_flag_reads_no_redis(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=False, health=_health(995.0, "up"))
+    assert (out.ok, out.error) == (False, "link_off")
+    assert reads == []
 
 
 def test_the_server_row_keeps_only_the_named_connector_keys() -> None:
@@ -469,6 +654,22 @@ def _templates() -> tuple[Any, Any, Any]:
     return ZOHO_BOOKS, with_write, SALESFORCE
 
 
+def _missing_of(template: Any, granted: tuple[str, ...]) -> dict[str, list[dict[str, str]]]:
+    """The ``missing`` that *granted* gives, derived from the ops of the
+    template. API-10c-2 (task 5219) added ops of more scopes, so the cases
+    derive it here and pin no op list (a change on purpose)."""
+    from gateway.connections.api import connect
+
+    need = {connect.op_scope(template, op): op for op in template.operations}
+    scopes = sorted(s for s in need if s not in granted)
+    return {
+        "scopes": [{"id": s, "title": connect.ZOHO_BOOKS_SCOPE_TITLES[s]} for s in scopes],
+        "operations": sorted(
+            ({"id": op.name, "title": op.title} for op in template.operations
+             if connect.op_scope(template, op) in scopes), key=lambda o: o["id"]),
+    }
+
+
 def _meta(template: Any, **extra: str) -> dict[str, str]:
     from gateway.connections.api import connect
 
@@ -530,12 +731,9 @@ def test_one_case_for_each_state_and_reason(
     assert set(found.reasons) <= set(connect.REASONS)
     assert "new_operations" not in found.reasons, "FLOW-2 owns new_operations"
     if state == "more_access":
-        assert found.missing() == {
-            "scopes": [{"id": _ZB_CONTACTS, "title": "Contacts"}],
-            "operations": [{"id": "list_contacts",
-                            "title": "List the contacts: the customers and the vendors, "
-                                     "one page at a time."}],
-        }
+        expected = _missing_of(_templates()[0], _TWO)
+        assert {"id": _ZB_CONTACTS, "title": "Contacts"} in expected["scopes"]
+        assert found.missing() == expected
     else:
         assert found.missing() == _EMPTY
 
@@ -544,17 +742,32 @@ def test_two_of_fifteen_scopes_names_each_missing_scope_of_the_template() -> Non
     """Two of the 15 granted: ``missing`` names each scope that an op of the
     template needs and the row lacks, with its title, and each op of those
     scopes, sorted by id. A scope that no op needs is never ``missing``."""
+    import dataclasses
+
     from gateway.connections.api import connect
 
-    zb, _, _ = _templates()
+    full, _, _ = _templates()
+    # API-10c-4 (task 5392): the bank ops need the banking scope, and each of
+    # the 15 scopes now has an op. So the case takes the template with no
+    # banking op, and the banking scope is the scope that no op needs (a
+    # change on purpose: the case took the whole template).
+    zb = dataclasses.replace(full, operations=tuple(
+        op for op in full.operations if connect.op_scope(full, op) != "ZohoBooks.banking.READ"))
+    assert len(zb.operations) < len(full.operations)
     found = _attention("connected", zb, meta=_meta(zb),
-                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ"))
+                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ"))
     assert found.attention == "more_access"
-    assert [s["id"] for s in found.missing()["scopes"]] == sorted(
-        {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS})
-    assert {s["title"] for s in found.missing()["scopes"]} == {"Contacts", "Invoices", "Settings"}
+    # API-10c-2 (task 5219): the sales ops need more scopes, so the list
+    # derives from the template (a change on purpose).
+    # API-10c-3 (task 5391): the bill ops need the bills scope, so the scope
+    # that no op needs is now the banking scope (a change on purpose).
+    need = {connect.op_scope(zb, op) for op in zb.operations}
+    assert [s["id"] for s in found.missing()["scopes"]] == sorted(need - {"ZohoBooks.estimates.READ"})
+    assert {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS} <= need
+    assert "ZohoBooks.banking.READ" not in need, "a scope that no op needs is never missing"
     ops = [o["id"] for o in found.missing()["operations"]]
-    assert ops == sorted(op.name for op in zb.operations)
+    assert ops == sorted(op.name for op in zb.operations
+                         if connect.op_scope(zb, op) != "ZohoBooks.estimates.READ")
     assert all(s["id"] in connect.ZOHO_BOOKS_SCOPES for s in found.missing()["scopes"])
 
 
@@ -667,7 +880,7 @@ async def test_the_list_carries_the_state_and_never_finishing(monkeypatch) -> No
     by_id = {r.id.rsplit(":", 1)[1]: r for r in rows}
     assert (by_id["full"].attention, by_id["full"].reasons) == ("none", [])
     assert (by_id["two"].attention, by_id["two"].reasons) == ("more_access", ["missing_scope"])
-    assert by_id["two"].missing["scopes"] == [{"id": _ZB_CONTACTS, "title": "Contacts"}]
+    assert by_id["two"].missing["scopes"] == _missing_of(_templates()[0], _TWO)["scopes"]
     assert by_id["two"].status == "needs_reconnect", "status stays as it was (R6)"
     assert (by_id["gone"].attention, by_id["gone"].reasons) == ("disconnected", ["disconnected"])
     assert (by_id["dead"].attention, by_id["dead"].reasons) == ("reconnect", ["token_refused"])

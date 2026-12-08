@@ -122,6 +122,21 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pending_ask = pytest.importorskip("orchestrator.pending_ask")
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 executor = pytest.importorskip("orchestrator.executor")
@@ -934,7 +949,7 @@ def _stand_in_run_agent_stream(agent_name, payload, *, run_id=None, thread_id=No
         RUNS.setdefault(thread_id, []).append({"run_id": run_id, "resume": resume_call})
         await _stand_in_hooks(thread_id)
         for evt in events:
-            await stream_relay.push_event(thread_id, evt)
+            await stream_relay.push_event(thread_id, evt, organization_id=_kw.get("organization_id"))
             yield f"data: {json.dumps(evt)}\n\n"
         if TRIM_THROUGH_START:
             TRIM_THROUGH_START.pop()
@@ -1122,7 +1137,7 @@ async def _parked_turn(w, tid: str, org: str) -> tuple[str, str, str]:
          "value": {"request_id": rid, "title": _title_of(tid)}},
         {"type": "RUN_FINISHED", "threadId": tid, "parked": True},
     ):
-        await stream_relay.push_event(tid, evt)
+        await stream_relay.push_event(tid, evt, organization_id=org)
     folded = await persist_final_assistant_message(
         tid, mid, user_id=_ALICE, agent_name="orchestrator", run_id=run_id,
         organization_id=org, expect_run_id=run_id, holds_mail=False)
@@ -1366,8 +1381,8 @@ def test_the_case_a_checks_on_real_rows(relay_scene, monkeypatch):
             assert await same(w.org_a, tid, row, {**stored, "message_id": None}) is None
             assert await same(w.org_a, tid, {**row, "run_id": "run-other"}, stored) is None
             assert await same(w.org_a, tid, {**row, "state": "open"}, stored) is None
-            await stream_relay.push_event(tid, {"type": "RUN_FINISHED", "cancelled": True})
-            assert await stream_relay.parked_end_of(tid, run_id) is None, "a Stop came after"
+            await stream_relay.push_event(tid, {"type": "RUN_FINISHED", "cancelled": True}, organization_id=w.org_a)
+            assert await stream_relay.parked_end_of(tid, run_id, organization_id=w.org_a) is None, "a Stop came after"
             assert await same(w.org_a, tid, row, stored) is None
             await client.delete(f"cc:stream:{tid}")
             assert await same(w.org_a, tid, row, stored) is None, "the stream expired"
@@ -1403,8 +1418,8 @@ def test_a_lost_parked_end_keeps_the_old_row_and_opens_a_new_reply(how, relay_sc
 
         reads: list[str] = []
 
-        async def _end_then_taken(thread_id, run_id):
-            end = await real_end(thread_id, run_id)
+        async def _end_then_taken(thread_id, run_id, *, organization_id):
+            end = await real_end(thread_id, run_id, organization_id=organization_id)
             reads.append(thread_id)
             if how == "taken" and end is not None and len(reads) == 2 and not lost:
                 # The second read is the start's own check. Another party
@@ -1701,8 +1716,8 @@ def test_a_continuation_with_no_start_never_writes_part_one_again(how, relay_sce
                 # record of the run (the hset of `record_instance_run`).
                 assert raw and json.loads(raw)["parkedEndId"] == parked_end, raw
                 run_liveness._LOCAL_RUNS.discard(tid)
-                assert await run_liveness.run_liveness(tid) == "dead"
-                assert await recover_dead_run(tid, why="test") is not None
+                assert await run_liveness.run_liveness(tid, organization_id=w.org_a) == "dead"
+                assert await recover_dead_run(tid, why="test", organization_id=w.org_a) is not None
                 # The sweep alone wrote the fallback row and its marker. The
                 # task that waits has not folded anything yet.
                 swept = {r[0]: r[1] for r in _assistant_rows(w, tid)}
@@ -1887,7 +1902,7 @@ def test_a_real_park_keeps_the_stream_24h(both, relay_scene, monkeypatch):
 
             async def _waits():
                 await stream_relay.push_event(
-                    tid, {"type": "RUN_STARTED", "runId": "run-p", "threadId": tid})
+                    tid, {"type": "RUN_STARTED", "runId": "run-p", "threadId": tid}, organization_id=w.org_a)
                 await hold.wait()
                 yield ""
 
@@ -1907,7 +1922,7 @@ def test_a_real_park_keeps_the_stream_24h(both, relay_scene, monkeypatch):
             assert await pending_ask.park(rid, tid, fut) is True
             with contextlib.suppress(BaseException):
                 await asyncio.wait_for(task, timeout=10)
-            await stream_relay.mark_inactive(tid)
+            await stream_relay.mark_inactive(tid, organization_id=w.org_a)
             events = await _stream(client, tid)
             assert events[-1] == {"type": "RUN_FINISHED", "threadId": tid, "parked": True}
             ttl = await client.ttl(f"cc:stream:{tid}")
@@ -1959,10 +1974,10 @@ def test_a_card_parked_at_the_stop_goes_on_in_the_same_reply(relay_scene, monkey
             async def _the_run():
                 _bind_run(tid, w.org_a, _ALICE)
                 await stream_relay.push_event(
-                    tid, {"type": "RUN_STARTED", "runId": run_id, "threadId": tid})
+                    tid, {"type": "RUN_STARTED", "runId": run_id, "threadId": tid}, organization_id=w.org_a)
                 await stream_relay.push_event(tid, {
                     "type": "TEXT_MESSAGE_CONTENT", "messageId": "seg-1",
-                    "delta": "Let me move it."})
+                    "delta": "Let me move it."}, organization_id=w.org_a)
                 await _wrapped(update_deal_status)(deal_id="d-neuro", stage="Payment Complete")
                 yield ""  # never reached: the park ends the run
 

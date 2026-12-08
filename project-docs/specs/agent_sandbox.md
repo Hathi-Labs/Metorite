@@ -2,7 +2,14 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
+- **Status:** ACTIVE, 2026-10-27. Task 5546 (2026-12-08) adds seven packages
+  to the image (§6.9) and the route for a missing package (§12.4 decision 12).
+  It is built and not merged, and no box holds the new image yet.
+  Task 5530 (2026-12-07) adds §12.4 decision
+  12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
+  §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
+  `sbx-p3`, and it is not merged. Task 5563 (2026-12-07) adds the OSV rule to
+  a build round. It is built on branch `sbx-p4`, and it is not merged. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
   (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
   (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
@@ -56,9 +63,12 @@
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
   SBX-7a (task 3806, §12.9) is built dark and merged (PR 3576). It adds
   Console migration 039 and the two doors of the sandbox meter. No key holds
-  `sandbox_meter`, and nobody set a price. SBX-7b is built dark on a branch,
-  not merged (2026-12-04, branch `sbx7b`). It puts `metered_step` at the
-  three call sites. The setting `sandbox_meter_mode` keeps it off.
+  `sandbox_meter`, and nobody set a price. SBX-7b is merged dark (PR 3615,
+  `97064485e1`). It puts `metered_step` at the three call sites. The setting
+  `sandbox_meter_mode` keeps it off. Task 5511 (2026-12-06, branch `sbx-7c`,
+  not merged) adds the mode `included`. The owner said that the sandbox is
+  part of each subscription, so that mode runs each step with no Console call
+  (§12.9 decision 9).
   Task 5399 is built dark and merged (2026-12-06, PR 3932, `231d284d48`). It
   sets the compute caps of the owner table of task 5428 (§12 row SBX-19,
   §4.6). `COMPUTE_RUN_ORGS` keeps it off. **The flip gate:** do not add an
@@ -574,7 +584,7 @@ reading.
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is built dark on a branch (2026-12-04). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
-| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b built dark on a branch, not merged (2026-12-04). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
+| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). Task 5511 adds the mode `included` (2026-12-06, branch `sbx-7c`, not merged). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
 | SBX-12 | Not built. §12.12 holds the spec, in SBX-12a (task 3427, needs SBX-5, merged, and merges after SBX-5c2), SBX-12b (task 4888, needs SBX-5c2) and SBX-12c (task 4889, needs SBX-6b) | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
@@ -804,7 +814,7 @@ row is rebuilt.
 |---|---|---|---|
 | The four shell tools | `packages/acb_skills/acb_skills/manifest.py:72`, `SHELL_TOOLS` | `code_task`, `run_script`, `install_dependency` and `run_command`. An agent that holds one is tier T2 (`manifest.py:289`) | Live |
 | The D85 withhold | `orchestrator/_tool_injection.py:235`, `_withheld_shell_tools` | A shared agent loses all four tools unless the broker covers it. The log line is `executor.shell_tools_withheld` (`:2128`). Since D129 a personal agent loses them too. Only the root `metorite` agent keeps them | Live (D85, D129) |
-| The no-egress rule | `_tool_injection.py:2619`, `_apply_no_egress`, and `acb_skills/egress.py` | A covered run, and each run under it, holds only tools that say `open_world=False`. The log line is `executor.egress_tools_withheld`. `egress.mark_untrusted_session` marks a session that read untrusted content | Live (H-236) |
+| The no-egress rule | `_tool_injection.py:2619`, `_apply_no_egress`, and `acb_skills/egress.py` | A covered run, and each run under it, holds only tools that say `open_world=False`. The log line is `executor.egress_tools_withheld`. `egress.mark_untrusted_session` marks a session that read untrusted content. PERM-1b (task 5527, dark behind `PERM_READ_GRANT_ORGS`): a member's run that outside content holds keeps its platform reads. A covered run keeps its whole hold, and writes do not change (`agent_architecture.md` §12.2 item 35) | Live (H-236) |
 | `run_script` on the host | `acb_skills/code_tools.py:204` | `subprocess.run` in the gateway's process tree, with the network and the agent's declared credentials. Its docstring says "process-level hygiene, not a container sandbox" | Live for the root `metorite` agent only (D129) |
 | The sandbox broker | `apps/services/orchestrator/orchestrator/sandbox_broker.py` (2330 lines) | The one module that runs `docker`. One container per organization, agent and thread. `--network none`, a read-only root, no capabilities, a non-root uid, CPU, memory and process limits, an image pinned by digest. The registry is in memory, in the gateway process | Built, dark (WS-43c) |
 | The scope setting | `acb_common/settings.py:1040`, `maf_coding_scope` | A comma list of `<target>:<org>`. Targets in code: `code_task`, `app_builder` and `projects`. Empty turns every target off | Built. The default is empty |
@@ -1714,7 +1724,7 @@ after SBX-5, so it is a later slice.
 
 ### 6.9 Building blocks for the model (D187)
 
-**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 24
+**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 31
 packages. `requirements.txt` beside it pins each one with a hash.
 
 | Set | Packages |
@@ -1724,6 +1734,7 @@ packages. `requirements.txt` beside it pins each one with a hash.
 | Analysis and charts | scipy, seaborn, networkx |
 | HTML, XML and templates | beautifulsoup4, lxml, jinja2 |
 | The data toolkit | duckdb. Only `sandbox/data_engine.py` imports it |
+| Codes, 3D files, math, charts and models (task 5546) | segno, qrcode, python-barcode, trimesh, sympy, plotly, scikit-learn |
 
 **Nothing installs at run time** (`requirements.in:16`). A build may install
 any wheel that its lock pins with a hash, through the egress proxy (§5.5,
@@ -1947,7 +1958,7 @@ runs code.
 | Share a tool with named people, a group or the org (D187) | Its owner asks, and a holder of `studio:publish` approves one version | The approver reads the five files, the scopes, the package list and the last 5 runs |
 | Run an installed tool (D187) | Each member that the install reaches | That member's own access and cards. A shared tool shares code, never authority |
 | Add a repair version (D187) | A member whose run of an installed tool failed (§6.7, level b) | The rules of §6.7. The version runs for that member only |
-| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10) |
+| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10). One exception (STU-CF-1a, owner "yes go", 2026-12-07): in the org install the owner approves their own version that is not a tool, behind `STUDIO_SELF_INSTALL_ORGS` |
 | Disable a tool | Its owner, or a holder of `studio:publish` (D187) | Each install goes to `paused`. Running steps finish, and no new step starts |
 | Revoke a tool (§12.7 decision 9) | A holder of `studio:publish` (D187) | Each non-private install is removed (PKG-8e), and the package is paused. SBX-6 builds no archive writer. The no-match path of `find_tools` never returns it again (§12.1 decision 6) |
 
@@ -3142,6 +3153,16 @@ merge commit names the Opus diff-reviewer review of the store digest.
 - ✅ SBX-4b2 (task 4049) is merged dark (2026-11-28, PR 2972, `c53cf6fde`).
   Done-when 28 to 36 and 36a to 36g pass. The owner preview of rung 6b is
   task 4230, and its P3 follow-ups are task 4222.
+- 🔨 Task 5539 (SBX-6f-P3, 2026-12-07) is built on branch `sbx-p3`, and it is
+  not merged. It changes decisions 5 and 6: the host adds the hashes of the
+  lock. A build round applies the licence and age rules at the resolve. A
+  failed round names a plain reason. The card of a marked chat names the
+  install from PyPI only when the call can install, and it keeps the mail
+  warning. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
+- 🔨 Task 5563 (SBX-6f-P4, 2026-12-07) is built on branch `sbx-p4`, and it is
+  not merged. A build round asks OSV at the resolve, before the grant.
+  `STUDIO_FAILED` and `RUN_FAILED` name a plain reason, as `FAILED` does.
+  Fence: `tests/unit/test_user_tool_lock_resolve.py`.
 
 **Depends on.**
 
@@ -3348,7 +3369,8 @@ the safe opener and follows no link. It refuses a package when:
 - `write_scopes` is not empty,
 - `smoke.json` holds no `input` that is valid under `input_schema`,
 - `SKILL.md` has no `name` and `description` front matter,
-- a lock line is not `<name>==<version>` with a `--hash=sha256:<64 hex>`,
+- a lock line is not `<name>==<version>`, with no, one or more
+  `--hash=sha256:<64 hex>` options (task 5539),
 - the lock has more than 20 lines.
 
 An empty lock is valid: the tool then uses the image packages only. Each
@@ -3356,7 +3378,81 @@ refusal has one fixed code, and the model hears that code only.
 
 **6. The install.** The step engine runs pip, never the model. The command is
 `pip install --require-hashes --only-binary :all: --no-deps --target
-/workspace/.run/site -r /workspace/.run/pkg/requirements.lock`.
+/workspace/.run/site -r /workspace/.run/install.lock`.
+
+**The host adds the hashes (task 5539, 2026-12-07).** A model in a sandbox
+with no network cannot know the SHA-256 of a wheel. So it left the lock
+empty, or it wrote a hash that it made up. Proof 3 on production showed the
+first case: no grant, no install, and a smoke run that failed on `import`.
+
+- The model writes one `<name>==<version>` line for each package, and one
+  for each indirect package, because of `--no-deps`.
+- Before the grant, the host reads the lock of the checked copy, never
+  `pkg/` again. It asks the JSON API of PyPI for each pin, through
+  `user_tool_pkgcheck.resolve_lock`. That module is the ONE PyPI client,
+  with its limits, its hosts and its stub in the tests.
+- The host keeps each `bdist_wheel` file of that exact release that is not
+  yanked. It writes the SHA-256 of each one as a `--hash=sha256:` option of
+  the line. pip then takes the wheel that fits the platform. The lock that
+  pip reads stays fully hashed.
+- **A hash of the model.** A line with a hash stays valid. The host keeps
+  that hash only when PyPI lists it as such a wheel of the release. Any
+  other hash refuses the round with `lock_resolve_hash_unknown`.
+- **Fail closed.** These fail the round: a yanked release, a release with no
+  wheel, and a release with more than 200 wheels. A bad name, a name twice
+  and each fault of PyPI fail it too. The code is `lock_resolve_<reason>`, with no grant and no pip.
+  The build model reads a fixed hint, and the chat reads a plain reason.
+- **The rules of a build round (fix round 2).** A build round applies the
+  licence and age rules of the persist check at the resolve, before the
+  grant. They read the same JSON answer of PyPI. Task 5563 adds the OSV rule.
+  `resolve_lock(rules=True)` does this.
+  - The licence rule is `_check_licence`, the one rule of the persist check.
+    A release outside the list fails the round with
+    `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
+    list stays MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and MPL-2.0.
+    The build model reads the package name and that list, so it can choose
+    another package. The chat reads a fixed reason with no package name.
+    Proof 3 showed the need: `qrcode` (a proprietary classifier) and
+    `pillow` (`MIT-CMU`) passed a full install and smoke run, and then the
+    persist refused them.
+  - The age rule keeps only the wheels that are at least 14 days old. A
+    release with no such wheel fails the round with `lock_resolve_young`.
+    So the stored set passes the persist check, and a new package never
+    runs in the smoke step.
+  - **The OSV rule (task 5563).** After the age rule, each line asks OSV
+    through `_check_osv`, the one OSV call of the persist check. It uses
+    the same client, limits and deadline, and the normalised name.
+    `api.osv.dev` is a gateway egress host already (SBX-G8). An advisory
+    refuses the round with `lock_resolve_advisory_high`,
+    `lock_resolve_advisory_no_severity` or `lock_resolve_advisory_unscored`.
+    Each other OSV refusal fails the round with `lock_resolve_osv_fault`.
+    The build model reads the package name and a fixed hint. The chat reads
+    a fixed reason with no package name. So an advisory never waits for a
+    full install and smoke run. A stored run asks no OSV.
+  - The five files with the resolved lock must pass the files check of the
+    store (`packages_store.check_files`, 256 KiB). A package that fits only
+    with the model's pins fails the round with
+    `lock_resolve_files_too_large`, before the install.
+  - `_LOCK_RULE` names the allowed licences and the age rule. It tells the
+    model to prefer a pure-Python package with few dependencies.
+- **The path.** The host writes `<tool-data>/install.lock` through the safe
+  opener under `host_files`. It writes it after the grant, because the grant
+  restarts the container and so ends each process of the session. A later
+  session command revokes the grant first. `pkg/` keeps its five files, and
+  the clean of the next round deletes `install.lock`.
+- **The stored tool.** The checked copy keeps the lock that pip read
+  (`CheckedCopy.installed_lock`). The persist and the Studio merge store it
+  as `requirements.lock` (`files_to_keep`). The package check of the host
+  reads each hash of each line, so each wheel must pass the age rule. The
+  persist check does not change.
+- **A stored run** confirms each stored hash with PyPI again, and installs
+  that same set. It applies no licence rule and no age rule at the resolve
+  (`rules=False`). So a stored tool keeps working when PyPI adds a wheel to
+  the release later, because the run never takes that wheel.
+- The resolved lock holds at most 64 KiB, so a version fits the 256 KiB of
+  `app_versions.files`. A larger lock fails with `lock_resolve_too_large`.
+- An inline build (§12.8 decision 4) still refuses a lock with any line, and
+  it never resolves.
 
 - `--no-deps` makes the lock hold each indirect package too (§19.5 of
   `ai_studio.md`).
@@ -3539,6 +3635,47 @@ reserved at agent registration.
 - **The answer of the no-match path.** `tool_gap_path.sentence` (main) adds
   the gap id to the `no_match` sentence, so the model can pass it. SBX-1a
   returned no gap id (§6.1).
+- **The member's build ask (task 5530, 2026-12-07).** Two asks on production
+  got no gap id, so `build_tool` never ran. These rules apply only when
+  `build_tool` is in the request, so an org without the four switches sees
+  no change.
+  - The gap hook turns an `unsure` pick into `no_match` when the member's
+    typed words of the turn ask to build a tool. Only
+    `assistant_profile.typed_words` counts. The query, a tool result and
+    `member_message` never count. A sure pick of the engine stays.
+  - A `compute_run` of the same run that failed for a missing module counts
+    too, but only `ModuleNotFoundError`. Its answer gets the fixed line
+    `compute_run.MISSING_PACKAGE`.
+  - `FindTools` runs the hook BEFORE its rank, once in a run, when the
+    typed ask says yes and the decide engine is on. So loosely related tools
+    cannot hide the gap. With no sentence, the rank runs as before. The
+    `compute` reason acts only after an empty rank.
+  - When that early call gives a gap id, a timeout or a fault, a later empty
+    rank gives `FIND_NONE` and runs no second hook call.
+  - When it gives another sentence or none, a later empty rank runs the hook
+    as before.
+  - With no decide engine, nothing changes.
+  - Each `no_match` of a typed ask shows the card, from an `unsure` pick or a
+    sure `none` pick. It is never an inline build.
+  - The hook records each such gap by org, run and gap id, from the run
+    binding (`user_tool_build.mark_asked_gap`). `build_tool` reads the record
+    and then shows the card. A fault of the read also shows the card.
+  - **A missing package (task 5546, 2026-12-08).** The text of `compute_run`
+    names each module of the image, from `studio_runtime.SANDBOX_MODULES`.
+    For another package, it tells the model to run the code and to follow the
+    `next` field. `MISSING_PACKAGE` names the build only when `build_tool` is
+    in the tools. The model calls `find_tools` with the module name only, and
+    then `build_tool` with the gap id and `pypi` true. **Open limit:** a
+    query that ranks a tool gives no gap id, because the `compute` reason acts
+    only after an empty rank.
+  - With `build_tool` in the request and no inline build, the `no_match`
+    sentence is `SAY_BUILD_CARD`. It names `build_tool`, the card and `pypi`. Each
+    `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,
+    and the model sends the member to no other agent.
+  - An inline build uses the packages of the image only. A call with `pypi`
+    true always shows the card, which grants the PyPI hosts.
+  - Fence: `tests/unit/test_tool_gap_build_ask.py`, and
+    `test_user_tool_inline_build.py::test_a_pypi_build_shows_the_card_with_the_flag_on`.
 
 **13. The build session (SBX-4b2).** It runs on `coding_harness_agent`
 (`code_session.py:365`, main), the one harness of CA-14, with the profile
@@ -5516,6 +5653,13 @@ SBX-6 owns these rules:
    version. Another holder approves it (PKG-Q10). That is the two-person rule.
    A move back to an earlier version waits for a later slice. `rollback` makes
    a new version, and an install stays on its approved one.
+   **Amended 2026-12-07** (STU-CF-1a, owner "yes go" on epic 5541). The
+   two-person rule has one exception. In the org install, the owner approves
+   their own version, while `STUDIO_SELF_INSTALL_ORGS` holds the org. A tool
+   version keeps the rule. A code version needs the same code flags as an
+   approve by another holder. Then the group install and the share with
+   people pass too, because the version is `approved`. A share outside the
+   org still needs a second holder. `package_host.md` §6.2 holds the risk.
 9. **Disable and revoke.** Disable is the J3 pause route over
    `pause_package`. SBX-6 fences only that a paused package or install refuses
    a step. Revoke is the PKG-8e uninstall of each non-private install, plus the
@@ -5757,8 +5901,11 @@ defaults of §0d.
 **SBX-20b (merged dark, PR 3415).** Tests are in `tests/unit/test_user_tool_inline_build.py`
 (SBX-F27) unless a file is named.
 
-6. Flag off: nothing changes (`test_flag_off_changes_nothing`). The SBX-F8 cases
-   of `test_tool_gap_detection.py` still pass.
+6. Flag off: the build shows its card (`test_flag_off_changes_nothing`). With
+   `build_tool` in the request, the no-match answer is `SAY_BUILD_CARD`, which
+   names `build_tool` and the card. Without `build_tool`, it is `SAY_NO_MATCH`.
+   Task 5530 set both texts (§12.4 decision 12). The SBX-F8 cases of
+   `test_tool_gap_detection.py` still pass.
 7. `test_inline_build_shows_no_card`.
 8. `test_a_marked_session_shows_the_build_card`.
 9. `test_inline_refuses_a_package_lock`.
@@ -5941,8 +6088,9 @@ the bound tenant. The failure row takes `current_tenant()`.
 ### 12.9 SBX-7 — the metering of sandbox time
 
 **Status:** SBX-7a is built dark and merged (PR 3576, task 3806). SBX-7b is
-built dark on a branch, not merged (2026-12-04, branch `sbx7b`). SBX-7c and
-SBX-7d are not built.
+merged dark (PR 3615, `97064485e1`). Task 5511 adds the mode `included`
+(2026-12-06, built on branch `sbx-7c`, not merged): decision 9 as the owner
+amended it. SBX-7c and SBX-7d are not built.
 
 The spec audit of 2026-12-01
 (Opus, task 3806) wrote this section. The owner confirmed decision 1 (the
@@ -6013,10 +6161,30 @@ and the owner inserts it. O-b: mint the production key with the capability
    checks the balance and the run ceiling always, with `decide_spend` and
    `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
    path is new and dark, so no live customer loses service.
-9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off` or `on`,
-   default `off`. With `on`, no answer, no key and a 5xx refuse the step. In
-   production, `off` refuses every step, as `_compute_production_guard` does, so
-   production never runs an unmetered step.
+9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off`, `on`
+   or `included`, default `off`. Any other value reads as `off`. With `on`, no
+   answer, no key and a 5xx refuse the step. In production, `off` refuses every
+   step, as `_compute_production_guard` does.
+   **Amended by the owner on 2026-12-06 (task 5511):** "sandbox is part of
+   everyones subscription. only the AI usage is mirrored". So the third mode
+   `included` runs each step in every env. It calls no Console, does no admit
+   and no record, and needs no `customer_console_sandbox_key`. Each step writes
+   one log line `sandbox.meter.included`, with the org, the kind, the seconds
+   and the outcome, also on a fault or a cancel. The old rule "production
+   never runs an unmetered step" holds only for the modes `off` and `on`.
+   The local caps bind in `included`:
+   - `compute` keeps its daily caps in tenant Redis: 1,000 runs for each org
+     and 300 for each member (`compute_run.DAILY_ORG_CAP`,
+     `DAILY_MEMBER_CAP`). `COMPUTE_RUN_ORGS` and the box caps
+     `compute_max_per_org` and `compute_max_total` also bind.
+   - `build` and `run` have no daily cap. They stay dark behind their own
+     gates: `tools:<org>` in `MAF_CODING_SCOPE` (`tools_enabled`),
+     `user_tool_disabled_orgs` and `SANDBOX_EGRESS_ENABLED`. When open, the
+     concurrent caps bind: `user_tool_max_per_org` (1) and
+     `user_tool_max_total` (1), inside `sandbox_max_per_org` (2) and
+     `sandbox_max_total` (4). Each build has at most `MAX_ROUNDS` (3) smoke
+     rounds and `user_tool_step_seconds_build` (600 s). Each run has
+     `RUN_BUDGET_S` (900 s). An inline build happens once for each chat run.
 10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
     `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
     the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
@@ -7423,6 +7591,11 @@ here, and each needs its own check before anyone acts on it.
   setting `sandbox_meter_mode` is `off` by default. Off outside dev, each
   step is refused. `user_tool_runs.credits` holds the bill. §12.9 records
   the points that the build decided. No tenant migration.
+- 2026-12-06: task 5511 built on branch `sbx-7c`. The owner amended §12.9
+  decision 9: "sandbox is part of everyones subscription. only the AI usage
+  is mirrored". The mode `included` runs each step in every env, with no
+  Console call and no key. It logs `sandbox.meter.included`. The local caps
+  bind. No migration and no flag flip.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group
@@ -7436,6 +7609,12 @@ here, and each needs its own check before anyone acts on it.
   pending version: the files, the scopes, the packages and the last 5 runs.
   An archived package shows nothing. The read shows each file of a version
   (G8.md decision 5). The refusal of an approve of a TS version stays.
+- 2026-12-07: STU-CF-1a (task 5543) built dark, with no migration. The 409
+  of SBX-6c above holds until a holder approves the live version. With
+  `STUDIO_SELF_INSTALL_ORGS` on, that holder can be the owner, in the org
+  install only (`package_host.md` §6.2). The owner decided it on epic 5541,
+  in the words "yes go". A version approved this way opens the group install
+  and the share with people inside the org. A tool version gets no self move.
 - 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
   audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
   SBX-20c, the owner call O4 about outside content.

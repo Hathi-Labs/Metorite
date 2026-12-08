@@ -236,6 +236,19 @@ While the sweep is off, no fingerprint exists, so `stranded` is null. That is wh
 2. **Second miss.** One lease later, with no activity, the sweep turns the fingerprint into a recovery record with its evidence. The task shows in Needs attention (SW-11a) with a named owner and two acts, Resume and Close the run.
 3. **Never.** The sweep never reassigns the task, never picks a substitute agent and never marks the task done.
 
+**An early nudge (EOS-5, task 5465).** The first miss needs the lease to end. So a quiet run that blocks other work can hold a plan for 2 hours. The sweep sends one early nudge after 30 minutes of quiet. The task must have an open `blocks` link to a task that is not done. The lease does not change, and the sweep never reassigns.
+
+Needs attention sorts these runs by the number of tasks they block. A `waiting` run and a run paused by LIMIT-1b get no early nudge. **Done when.** R8 with a moved clock: a quiet run of 35 minutes that blocks one open task gets one nudge. A quiet run that blocks nothing gets none before its lease ends. Fence: `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`.
+
+**EOS-5 is BUILT 2026-12-08, dark (task 5465). It has no migration.** The flag `AGENT_BLOCKER_NUDGE_ORGS` holds the organization ids or `*`, and the default is empty. Its one reader is `filters.blocker_nudge_allowed`, and a reload applies a change. The sweep also needs `AGENT_RUN_SWEEP_ENABLED`. Off, the sweep and the Needs attention wire do not change.
+
+- **The rule.** `filters.quiet_blocking_clause` is the one text. The run is `in_progress` and reads `stale`, and its life clock is 30 minutes old. Its lease still holds. Its task is open and blocks at least one open task that is not archived. A `waiting` run, an `awaiting` run and a run paused by LIMIT-1b do not match.
+- **The marker.** The sweep writes one `system` row on the task timeline. Its meta holds the run and the life clock of the run. The row moves no clock of the run, so the lease does not change. A new activity moves the life clock, so a later quiet spell may get one more nudge.
+- **One bell.** The sweep takes `pg_try_advisory_xact_lock` on the run, then reads the marker again. So two sweep processes send one bell.
+- **Needs attention.** With the flag on, the `stalled` kind also lists these runs with the reason `quiet_blocking`. Each stalled row carries `blocks_open`, the open blocked tasks that the reader can see. The kind sorts by `blocks_open`, the most first, before the cap. A quiet row offers Close the run only, because Resume refuses a run with no recovery record.
+- **No gap in the list.** The early bell needs a lease that holds, and the list does not. A quiet blocking run stays listed after its lease ends, or after a member revokes its connection. The recovery record of the second miss then replaces its row, so the run shows once.
+- **One side effect.** The marker is a timeline row, so it also moves `pm_tasks.updated_at` of the task.
+
 **Two clocks, two meanings.** The 5-minute **stale band** says whether an agent works on the task now. It is display only. The 2-hour **lease** says whether the run still keeps the task.
 
 A quiet run keeps its task until the lease ends. An orchestrator can wait 20 to 50 minutes on sub-agents or CI and post nothing (task 1045). While its own sub-agents work, the run reads `working`, so the agent posts a thought at least once a minute (owner, 2026-11-07). The `waiting` line is only for work that is not the agent's own: CI, a deploy, a review or a person, or another agent. It tells the board the truth during that wait.
@@ -1972,12 +1985,22 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-9c (task 5160) is built: one index for that read. FLEET-9b (task 5157) is built: the Machines panel shows that read. FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. FLEET-18 (task 5102, the topology recipes) is built, dark behind the same two flags, 2026-12-05. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
+**FLEET-8 (task 5089) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, merged 2026-12-08 (PR 3927).** Migration 652 adds `accounts` and `accounts_at` to the machine record. The fences of F2, F3 and F4 are built.
+
+**FLEET-11 (task 5093) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, built 2026-12-06 on top of FLEET-8.** Each machine row of the Machines panel shows the live account (provider, plan and hub id), the 5-hour and weekly use, and the reset times. A value that the box does not report reads "Not reported", never zero.
+
+The panel names the machine with the most room, from `room_for` of MCAP-4 and the account room of FLEET-8. An offline machine, and a machine with no room or no figure, never win. A signed-out, rate-limited or limit-held machine never wins. A used-up account, or an account list with no live account, never wins. A machine with 10 percent of account room or less ranks last. An unknown account state or use does not remove a machine. The advice starts and assigns nothing (D237.5).
+
+The key of an account is the 12-hex hub id. A row shows the double-use warning when its live hub id is live on a second machine too. The warning proves only that two machines report the same hub id as live in their last list. It cannot prove that both lanes run now. It cannot see a machine with no list or a list older than 30 minutes. A saved account (not live) never counts.
+
+The hub id is the only cross-machine key, so a hub that gives the same id to two logins would warn in error. A box that connects again gets a new connection record, and the old record keeps its list for up to 30 minutes. Both records then show the warning, and so does an offline box inside that window. A member cannot see a machine of another member, so a double use across two members is invisible to a member who is not an admin. Fence: `workbench/control_plane/src/app/projects/lib/agentAccounts.test.ts` and `MachinesPanel.test.ts`. The slice adds no route, no migration and no flag.
+
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
 **The nouns.**
 
 - A **machine** is the machine record of §3.12.19. It adds no second table.
-- An **account** is one provider login that a machine holds. Metorite knows it only by a masked name.
+- An **account** is one provider login that a machine holds. Metorite knows it only by its 12-hex hub id. The owner decided this key on 2026-12-06 (answer 79b874eb): never an address. The switch record of FLEET-9 still holds `a***@domain` until a later slice moves it to the hub id.
 - The **outside orchestrator** is a coding agent that a person runs, such as Claude Code or Antigravity. It holds the reach to each machine.
 
 **The rules (D252).**
@@ -1985,9 +2008,9 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | # | Rule | Fence |
 |---|---|---|
 | F1 | The outside orchestrator holds the reach to each machine. It does the connection, the handshake and the logging. Metorite gives tools and skills (D237.5, D186.6) | Advisory (R7) |
-| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) for the record. The rest is advisory |
-| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) |
-| F4 | For an account, Metorite stores only five things: the masked name, the provider, the plan, the use and the reset time. The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8): it fails on any other account field |
+| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8) for the record. The rest is advisory |
+| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8). `tests/unit/test_box_health_send.py` proves that the reporter sends no hub address and no token |
+| F4 | For an account, Metorite stores only these things: the hub id, the provider, the plan, the live mark, the use, the reset time and a closed word for a usage error (`agent_oauth.BOX_ACCOUNT_KEYS`). The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8): it fails on a field name with `token`, `secret`, `credential`, `password`, `key` or `email` in a column, the body model, the edge schemas or the read. `member_email` is the one allowed field |
 | F5 | Signing in stays the job of a person. A switch goes only to an account that is already signed in on that machine | A test in the switch repository (planned, FLEET-7). Advisory here |
 | F6 | A switch is proven by a test call before a lane wakes. Auto-switch is off by default, and a machine gets it only after each switch runs the test call | Tests in the switch repository (planned, FLEET-7 and FLEET-14). Advisory here |
 | F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | `tests/unit/test_agent_account_switch_r8.py` and `TestTheSwitchRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` |
@@ -2008,12 +2031,12 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-5 | 5086 | 3 | HIGH | Port the switch fixes into the account module, set auto-switch off by default, merge and redeploy | claude-hub |
 | FLEET-6 | 5087 | 3 | STANDARD | Keep the account core a separate package with no CloudCLI code | claude-hub |
 | FLEET-7 | 5088 | 3 | HIGH | `hub status --json`, `hub switch` and `hub verify`, only for accounts already signed in on the box | claude-hub |
-| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
+| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field. Built, dark behind `AGENT_BOX_HEALTH_ORGS`: `accounts` on `report_box_health`, at most 8 items, each id once, at most one live. `agent_oauth.box_accounts_ok` is the one rule of the route and the edge. A report without `accounts` keeps the stored list. `list_agent_machines` returns `accounts` (null when older than 30 minutes) and `accounts_at`. `box_health.sh` and `machine_health_report.py` read `hub status --json`. Migration 652. Fences: `test_agent_box_health_r8.py`, `test_agent_box_health_no_secret.py`, `test_box_health_send.py` | Metorite |
 | FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch`. Built: four nullable columns on the job, `switch_box`, `switch_from`, `switch_to` and `switch_test`. `GET /agent-machines` shows `last_switch` on a machine of the same organization and member when `switch_box` equals `host_label` after trim and lower case | Metorite |
 | FLEET-9b | 5157 | 3 | STANDARD | The Machines panel shows `last_switch`: the time, both masked names, the state and the test call. Built, display only. It shows no history, account use or reset time (FLEET-11). Fence: `MachinesPanel.test.ts` | Metorite |
 | FLEET-9c | 5160 | 3 | HIGH | One partial index for the `last_switch` read: `pm_agent_runs_switch_box` on `(organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)` where `switch_box IS NOT NULL`. The migration is a plain build with `lock_timeout` 5s. The task text asked for `CONCURRENTLY`. The build follows the owner decision of SW-107b (2026-11-23) for this table and this fence instead, because the table is small. The label fence takes this one statement word for word. The owner allowed that exemption (task 5160, 2026-12-05). Fence: `test_agent_switch_index_r8.py` | Metorite |
 | FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
-| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
+| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use. Built, display only, dark behind `AGENT_BOX_HEALTH_ORGS`. Fence: `agentAccounts.test.ts`, `MachinesPanel.test.ts` | Metorite |
 | FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
 | FLEET-13 | 5095 | 4 | STANDARD | The limit alarm of the Hub becomes the LIMIT notification | claude-hub, Metorite |
 | FLEET-14 | 5096 | 4 | HIGH | Auto-switch on, one box at a time, only after `hub verify` and a report | claude-hub, boxes |
@@ -2023,6 +2046,72 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-18 | 5102 | 6 | STANDARD | Topology recipes for each harness in the fleet skill | Metorite |
 | FLEET-19 | 5103 | 6 | STANDARD | `AGENT_DISPATCH_RECORD_ORGS` for the first organization | flag |
 | FLEET-20 | 5104 | Later | LOW | Check the terms of each provider before a customer gets the switch core | research |
+
+### 3.15 What other apps do: eos (SW-EOS, task 5447)
+
+**Source.** The repository `novaspivack/eos` (third party, AGPL-3.0). The notes are the comment "Research notes, 2026-12-06 (eos)" on epic 321, and task 5445 holds the review. The owner approved the plan on 2026-12-06 (task 5447): "go ahead with your recommendations for everything".
+
+**What it does.** eos coordinates several coding agents through one board of cards. A session claims a card, works a step, posts a check-in and waits. A person pauses the board with one command.
+
+A message from a person has a scope: one card, one epic or all. A claimed card refuses an edit. A quiet claim times out sooner when the card blocks other cards. A claim out of order needs a stated reason.
+
+**Verdict.** We adopt no code, because the licence is AGPL-3.0. We borrow seven patterns. Each pattern changes one host slice, so no second seam exists.
+
+**What we already plan.**
+
+| eos | Metorite |
+|---|---|
+| A card claim with a lease | `claim_task` and the 2-hour lease (§3.3) |
+| A check-in after each step | The thought each minute, and `waiting` (task 1045a) |
+| A message to a running session | SW-64, the notice channel (task 5462) |
+| A pause for the whole board | SW-96, the kill switch (task 1942) |
+| Rescue of unsaved work from a dead session | IDLE-0 (`engineering_practice.md` §7b.11), so we drop eos row 6 |
+| Outside text never enters the prompt | `untrusted_text` on each MCP field |
+
+**What we take.** Each row changes one slice. The host spec holds its text.
+
+| Row | Task | Host | Tier | Rung | Fence |
+|---|---|---|---|---|---|
+| EOS-0. Write these rows into the specs | 5461 | the specs | LOW | EOS 1 | Advisory (R7). `ste-lint` checks the added lines |
+| EOS-1. The kill switch pauses and does not stop | 1942 | SW-96 (§5.11) | HIGH | EOS 3 | `test_agent_pause_r8.py` (new), `test_mcp_edge_coverage.py` |
+| EOS-2. Remove invisible characters from untrusted text | 5446 | `external_agent_access.md` §9.4 | STANDARD | EOS 1 | Task 5446 names its file. Advisory until it merges |
+| SW-64. The notice channel (replaces deleted task 1910) | 5462 | SW-64 (§5.11) | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
+| EOS-3. One message to many runs | 5463 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
+| EOS-4. Tell the holder when a person changes its task | 5464 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
+| EOS-5. Nudge sooner when a quiet run blocks open work | 5465 | The sweep (§3.3), Needs attention | STANDARD | EOS 1 | `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py` |
+| EOS-7. A claim out of plan order names its reason | 5466 | SW-68a (§5.11) | STANDARD | EOS 1 | `test_my_work_plan_order_r8.py`, `test_mcp_edge_claim.py` |
+| EOS-8. Find dependencies written only in the text | 5467 | `get_plan`, PJP-6 (`project_planning.md` §3.4) | STANDARD | WS-ORD demo 4081 | `test_plan_analysis_r8.py` |
+
+1. **EOS-1.** A pause refuses new work and keeps the run alive. SW-96 no longer moves open runs to `stopping`. An agent finishes its step, posts a check-in and waits. Resume lifts the pause, and the runs continue.
+2. **EOS-2.** The agent door removes invisible characters from each untrusted text before the agent reads it. The text stays otherwise unchanged. Task 5446 decides the counter-precedent of `acb_skills.untrusted`, which keeps framed text unchanged.
+3. **SW-64 and EOS-3.** The notice route takes a target. The target is one run, a project, a lane (SW-67) or all open runs of the sender's member. The server writes one notice for each open run that the sender may steer. It counts the rest.
+4. **EOS-4.** An edit of a held task writes one notice to its run, in fixed words. The words name the changed fields and never hold the new text. We do not lock people out (D140.2).
+5. **EOS-5.** The sweep sends one early nudge after 30 minutes of quiet when the task blocks an open task. The lease does not change. Needs attention sorts these runs by the number of tasks they block.
+6. **EOS-7.** A claim that skips a higher ready slice of the same epic returns a warning. `claim_task` takes an optional `skip_reason`, and the timeline records it. This is a warning only (§3.10 rule 3).
+7. **EOS-8.** `get_plan` lists `unlinked_mentions`: a task number after "after", "blocked by", "depends on" or "waits for". No `blocks` path joins the two tasks. The Order view offers Add link. The read changes nothing.
+
+**The ladder (D211).** Each rung ends in a demo that the owner sees.
+
+| Rung | Demo task | The owner sees | Slices |
+|---|---|---|---|
+| EOS 1 | 5468 | The board tells the truth about agent work. Hidden characters show as a marker. A stuck blocker shows in 30 minutes. A claim out of order says why | 5461, 5446, 5465, 5466 |
+| EOS 2 | 5469 | One message reaches every running agent of a project, and an edit reaches the agent that holds the task | 5462, 5463, 5464 |
+| EOS 3 | 5470 | Pause all my agents, and resume them with no lost work | 1942, and SW-94 (task 1940) |
+
+Rung 1 has no migration. EOS-8 rides with the Order view rung (demo task 4081). The rows of rung 2 and rung 3 are HIGH and keep the full loop.
+
+**What we do not take.**
+
+- **The code.** The licence is AGPL-3.0, so we write each change in our own seams.
+- **A card lock.** eos refuses an edit of a claimed card. We never lock a person out (D140.2). We tell the agent instead (EOS-4).
+- **A refusal of an out-of-order claim.** eos refuses it. We warn and record the reason (EOS-7).
+- **Row 6, the rescue of unsaved work.** IDLE-0 does it already.
+
+**Not verified.** We did not install or run eos. Each statement above about eos comes from its README and the notes of task 5445.
+
+**Open points.** SW-94 (task 1940) waits on SW-31 (task 1048). The audit of task 1942 decides whether SW-96 needs more than the built SW-94 backend. EOS-5 needs no migration (§3.3), so it stays STANDARD.
+
+**Fence.** Advisory (R7). Each row above names its own fence.
 
 ---
 
@@ -2229,7 +2318,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 ### 5.4 P3 — the liveness contract
 
-**Built.** SW-11a, Needs attention (#1345). SW-10a, the sweep, is #1333, dark.
+**Built.** SW-11a, Needs attention (#1345). SW-10a, the sweep, is #1333, dark. **EOS-5 (task 5465), BUILT 2026-12-08, dark,** adds the early nudge of §3.3 to SW-10a and the sort by blocked tasks to SW-11a.
 
 #### 1045a · The `waiting` state
 
@@ -3044,9 +3133,11 @@ They keep their own gates.
 
 #### SW-64 · A steer reaches a running agent
 
-- **Metorite task.** 1910.
+- **Metorite task.** 5462 (it replaces the deleted task 1910).
 - **Scope.** The table `pm_agent_run_notices`. The route `POST /projects/agent-runs/{run_id}/notices` for `steer` and `pause`. Only the run's member and the app lead of the task (SW-48) may steer. The edge adds `notices` to the results named in §3.11.1. A notice leaves as `untrusted_text` with the name of the sender. The steer rule goes in the `work_on_task` steps and in a tip (PB-4), because the protocol block of SW-56 is capped at 6 lines. It tells the agent to follow a steer from its own member or from the app lead, and to treat a steer from any other sender as information. The agent reads a notice by a thought that names its id. The card shows "Steer not read" after 10 minutes. `my_work` rows carry the unread count.
 - **Done when.** R8: the run's member posts a steer, and the next `post_agent_activity` result holds it once. A manager who is neither the member nor the lead gets 403. A run that ended gets 409. The 11th steer in an hour gets 429. A replayed key writes once.
+- **Target (EOS-3, task 5463).** The notice route takes a target: one run, a project, a lane (SW-67) or all open runs of the sender's member. The server writes one notice for each open run of the target that the sender may steer. It skips the others and counts them. **Done when.** R8: a message to a project with three open runs writes three notices. The next `post_agent_activity` of each run holds its notice once. A run that the sender may not steer gets nothing.
+- **Edit notice (EOS-4, task 5464).** A person may edit the title, the description or the epic contract of a held task. Then the server writes one notice to the open run of the task. The words never change: "The task changed: <field names>. Read it again with get_task_context." They never hold the new text. An edit by the holder's own session writes nothing. We do not lock people out (D140.2). **Done when.** R8: a member edits the description of a held task, and the next `post_agent_activity` result holds one notice that names `description`.
 - **Fence.** `test_agent_notices_r8.py` (new), `test_mcp_edge_agent_runs.py`, `test_mcp_edge_prompts.py` for the protocol line, `test_tenant_coverage.py`.
 - **Risk.** HIGH (a migration, who may write to a run). **Gate.** AGENT-SAFE, dark behind `AGENT_NOTICES_ORGS`. **Depends on.** SW-7a, SW-48, SW-56.
 
@@ -3082,7 +3173,7 @@ They keep their own gates.
 - **Done when.** R8: a full lane lists its tasks with `lane_full`. A lead at the review cap lists `review_cap` for the tasks of the lead's apps. With no `release_cutoff` no task carries `cut_off`. A stale heartbeat adds no reason and writes a note. The tool lists no task the caller cannot see.
 - **Fence.** `test_agent_queue_r8.py` (new), `test_mcp_edge_coverage.py`. The advisory reasons are labelled so (R7).
 - **Risk.** HIGH (visibility, a refusal reason on a write). **Gate.** AGENT-SAFE dark. **Depends on.** SW-67, SW-49, SW-77, SW-94.
-- **SW-68a, BUILT 2026-11-08 (task 2322).** The first release is a read and has no migration. `my_work` (MCP and chat) ranks a task that sits under an epic by the one engine, through `GET /projects/plan/order` (`routes/projects/plan_order.py`, which calls `plan_analysis.compute_plan`). The rule: a ready slice before a blocked one, then the least slack, then the priority rank, then the id. A task outside every epic keeps its slot. A slice that the plan names as blocked goes after the other tasks, so it is never the top row. Run rows stay above task rows. The MCP row gains an optional `plan` field: `epic_id`, `ready`, `slack_mins`, `blocked_by` (ids) and `blocked_by_hidden` (a count, never a name). The cap is 100 tasks and 10 epics for each read. An epic over the cap, over the engine's task limit, with a cycle, or that the caller cannot open keeps the old order. Repair rounds (2026-11-09): the plan ranks the whole assigned list of each surface, and the edge hides its held and blocked rows after. So the slices of one epic get the same relative order in the MCP and the chat. Plain rows keep the base order of each surface. The feature is dark behind `MY_WORK_PLAN_ORDER_ORGS` (default empty), which only the gateway route reads. A hidden open blocker on a slice, on a task above it or on the epic holds the slice, and it counts once. The plan read has a 2 second limit on both surfaces, and any failure keeps the old order. Fence: `test_my_work_plan_order_r8.py`, `test_my_work_plan_order_edge.py`, `test_my_work_plan_order_chat.py`. **Still open in SW-68:** the queue route `list_agent_queue`, the lane, review, box and account reasons, the release cut-off, and the WIP caps. The "active cycle" filter waits for SP-1 (task 960).
+- **SW-68a, BUILT 2026-11-08 (task 2322).** The first release is a read and has no migration. `my_work` (MCP and chat) ranks a task that sits under an epic by the one engine, through `GET /projects/plan/order` (`routes/projects/plan_order.py`, which calls `plan_analysis.compute_plan`). The rule: a ready slice before a blocked one, then the least slack, then the priority rank, then the id. A task outside every epic keeps its slot. A slice that the plan names as blocked goes after the other tasks, so it is never the top row. Run rows stay above task rows. The MCP row gains an optional `plan` field: `epic_id`, `ready`, `slack_mins`, `blocked_by` (ids) and `blocked_by_hidden` (a count, never a name). The cap is 100 tasks and 10 epics for each read. An epic over the cap, over the engine's task limit, with a cycle, or that the caller cannot open keeps the old order. Repair rounds (2026-11-09): the plan ranks the whole assigned list of each surface, and the edge hides its held and blocked rows after. So the slices of one epic get the same relative order in the MCP and the chat. Plain rows keep the base order of each surface. The feature is dark behind `MY_WORK_PLAN_ORDER_ORGS` (default empty), which only the gateway route reads. A hidden open blocker on a slice, on a task above it or on the epic holds the slice, and it counts once. The plan read has a 2 second limit on both surfaces, and any failure keeps the old order. Fence: `test_my_work_plan_order_r8.py`, `test_my_work_plan_order_edge.py`, `test_my_work_plan_order_chat.py`. **Skip reason (EOS-7, task 5466).** This is a warning only (§3.10 rule 3). When plan order is on, a claim that skips a higher ready slice of the same epic returns a warning that names it. `claim_task` takes an optional `skip_reason`, and the timeline records it. A claim of the top slice warns nothing. **Done when.** R8: a claim of the second ready slice returns one warning that names the first. Fence: `test_my_work_plan_order_r8.py`, `test_mcp_edge_claim.py`. **EOS-7, BUILT 2026-12-08 (task 5466).** The gateway claim route reads `plan_order.skipped_slice`. The warning names the slice by number and never by title. A slice of another member, or with a run that still holds it (`unheld_clause`), does not count. The whole read has one 2 second limit in a savepoint, and a failure gives no warning. A claim that took the key or started the task can warn. A second claim with `skip_reason` records it. The timeline row has the `meta.kind` `claim_skip_reason`. **Still open in SW-68:** the queue route `list_agent_queue`, the lane, review, box and account reasons, the release cut-off, and the WIP caps. The "active cycle" filter waits for SP-1 (task 960).
 
 #### SW-69 · Path claims below the task
 
@@ -3368,8 +3459,8 @@ They keep their own gates.
 #### SW-96 · A kill switch
 
 - **Metorite task.** 1942.
-- **Scope.** The policy `agents_paused` for a box, a member or an organization. While it is on, the edge answers each write tool with 423 `agents_paused`, and reads work. The edge reads the pause in the same transaction as the token lookup (`read_live_connection`), as EA-19b will, so it adds no read to a call. Open runs get `stopping`. A box also stops its runner. An admin pauses any scope. A member pauses their own. Only an admin resumes an organization. **The split.** This pauses the agent door only. The tenant kill switch of `saas_operations_doctrine.md` (WS-31, CP-8) stops the tenant. EA-19 revokes a box token for good. SW-96 pauses and resumes and revokes nothing.
-- **Done when.** R8: a paused member's write tool gets 423 and a read works. A pause of one organization touches no other. Resume restores writes. The audit row names who paused.
+- **Scope.** The policy `agents_paused` for a box, a member or an organization. While it is on, the edge answers each write tool with 423 `agents_paused`, and reads work. The edge reads the pause in the same transaction as the token lookup (`read_live_connection`), as EA-19b will, so it adds no read to a call. **The pause rule (EOS-1, task 5447).** A pause does not stop runs. While `agents_paused` holds, the edge refuses `claim_task`, `start_agent_run` and the work writes with 423. It keeps `post_agent_activity`, `finish_agent_run`, `release_task` and `ask_on_task` open. It moves no run to `stopping`. A pause is a live path (§3.3), so the sweep does not strand a paused run. The 423 text tells the agent to post `waiting` on `member` and stop. When SW-64 exists, a `pause` notice also reaches each open run in the middle of its turn. A box also pauses its runner. An admin pauses any scope. A member pauses their own. Only an admin resumes an organization. **The split.** This pauses the agent door only. The tenant kill switch of `saas_operations_doctrine.md` (WS-31, CP-8) stops the tenant. EA-19 revokes a box token for good. SW-96 pauses and resumes and revokes nothing.
+- **Done when.** R8: a paused member's write tool gets 423 and a read works. A pause of one organization touches no other. Resume restores writes. The audit row names who paused. **EOS-1, two more lines.** A paused member's `claim_task` gets 423, and `post_agent_activity` and `finish_agent_run` succeed. A paused run past its lease is not stranded, and its run state does not change.
 - **Fence.** `test_agent_pause_r8.py` (new), `test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (auth path). **Gate.** AGENT-SAFE dark. **Depends on.** SW-94.
 
@@ -4135,6 +4226,8 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Q24a to Q24h are ANSWERED, 2026-12-04 (answer `8e5baab5`, task 4821).** The owner chose "Approve the spec with every recommended answer". "The answers to Q24a to Q24h" below holds each answer, and one reading of the orchestrator.
 
+**SW-121a is BUILT except the create and revoke bell (task 5456), dark, 2026-12-06 (task 5037), merged 2026-12-08 (PR 3953, cd2b3d4c64).** It builds the stand-in record (migration 653), its four routes, the `stand_in` arm of `answer_right`, `answer_own_run` and the `giver_only` mark. A flag of its own keeps it dark: `AGENT_ANSWER_STAND_INS_ORGS`. The bell of a create and of a revoke is NOT built. It waits for an owner choice (task 5456), and its R8 case is a strict xfail. The edge half of `giver_only` is built by SW-121g (task 5459). The key is live in the tool, and its effect is dark behind `AGENT_ANSWER_STAND_INS_ORGS`.
+
 **SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
@@ -4367,12 +4460,29 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - The stamp decides, and not the flag of today. `answerer_sql` and `answer_taker_sql` read the stamp arm only on a row with `rule_bound` true. A row with no stamp, or with `rule_bound` false, keeps the meaning of SW-120 and SW-43.
     - G1. The second `answer_right` test of a replace has no reachable case before SW-121a. Only a stand-in can lose a right while its answer is live.
     - G4. `changeable` on the run `answer` says that the taker may take the answer back. It does not name the reader. SW-121b shows the button to the taker only.
-- **SW-121a · The stand-in record and its routes (task 5037).**
+- **SW-121a · The stand-in record and its routes (task 5037). BUILT except the create and revoke bell (task 5456), dark, 2026-12-06, merged 2026-12-08 (PR 3953).**
   - **Scope.** The migration, the four routes, the `stand_in` arm of `answer_right`, `answer_own_run`, and the audit trail.
   - **Done when.** R8, as the app role under FORCE RLS: a giver creates, lists and revokes. A member with no role gets 422. An admin who names another giver in the body still writes only for self. A stand-in answers with 201, and the row holds both identities. A revoked record, an expired record, a lost role and a stand-in who is the run's member each get 403. A record of another organization never reads. The trigger refuses a changed row. The sixth active record gets 409 `stand_in_cap`. A stand-in ends their own record with 200. A third person gets 404 on the DELETE. An agent connection gets 403 on each write. A second POST for an active pair gives 200 and adds no row. A create and a revoke each write one notification row for the other person. Each answer of a stand-in writes one notification row for the addressee. The 422 has one message for its three cases.
   - **Fence.** `tests/unit/test_answer_stand_ins_r8.py` (new, R8). It holds one case for each sentence of "Done when", and a mutation for each of the four tests of rule 2. `tests/unit/test_tenant_coverage.py` and `tests/unit/test_tenancy_boundary.py`.
   - **Risk.** HIGH: a tenant table, a migration and an identity write. **Gate.** AGENT-SAFE, dark. The owner answered Q24a, Q24b, Q24c and Q24h (answer `8e5baab5`). It builds the orchestrator reading of Q24c below. The owner approves the head. **Depends on.** SW-121.
-- **SW-121b · The settings surface and the card action (task 5038).**
+  - **Notes of the build (2026-12-06).**
+    - The owner answered Q24a to Q24h with each recommendation (answer `8e5baab5`). Migration 653 holds the table, two indexes and the trigger. The trigger keeps a row as written, except for the one revoke.
+    - **A flag of its own.** The orchestrator added `AGENT_ANSWER_STAND_INS_ORGS`. Nobody can prove from the repo that `AGENT_ANSWER_ADDRESSEE_ORGS` is off on production, so this slice is dark by its own flag. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names the org. Its one reader is `filters.answer_stand_ins_on`. With it off, the four routes answer 404, and a would-be stand-in gets the 403 `answer_addressee_only` of each unnamed admin. `work_plan.md` §6 holds the row.
+    - **`giver_only`, the orchestrator reading of Q24c.** A flag flip, a production act, money and identity stay with the giver, also for a stand-in. A question had no field that marks such a kind. The smallest mechanism is a mark that the asker sets: `giver_only` on the activity POST of an elicitation with `for`. Its value is `flag_flip`, `production`, `money` or `identity` (`agent_runs.GIVER_ONLY_KINDS`). The server keeps it in `content.giver_only`. The stand-in arm then refuses with 403 `answer_giver_only`, and the addressee still answers. The reason: the asker knows the kind, and a mark on the question needs no list of kinds on the server. The mark is the asker's word. The server cannot see a flip question that the asker does not mark.
+    - **The edge half is built by SW-121g (task 5459).** The MCP tool `ask_on_task` takes `giver_only`, and the edge passes `content.giver_only`. The gateway side was complete in this slice. The change to the tool seam sits in `agent_edge/tools.py`, the tool schema and `test_edge_projection_fence.py`. The lane text and the playbook now tell an agent to mark such a question.
+    - **Not built: the bell of a create and of a revoke.** The one bell store, `pm_notifications`, needs a task: `task_id` is NOT NULL, and the org trigger of migration 161 reads the task. Its CHECK also holds a fixed list of kinds. A record has no task. Each fix changes the bell seam: a nullable `task_id` and a new kind, or a needs provider of the shell. That is a decision for the owner (task 5456). The R8 case is a strict xfail that names the gap.
+    - **A record whose end date passed.** The unique index holds one row with no `revoked_at` for each pair, so a record whose end date passed still holds the place. A new create for the pair ends that row first, with the giver as `revoked_by`. Then it writes the new row.
+    - **The stand-in arm acts only with the flag on.** With it off, a stand-in has the rights of `main`. A stand-in arm with the flag off would widen who may answer.
+    - **The bell of a stand-in answer.** The comment bell of the answer also goes to the addressee. `notify` folds the recipients, so the addressee gets one row. The timeline comment reads "Answered for <addressee>".
+    - **An agent connection** gets 403 on each of the four routes, the reads too. The table of the routes says "A person" for each.
+    - **Repair round (2026-12-06).** The stand-in must still be an active member of the bound org. So a member who left does not answer on a session that still says admin. The stamp reads the record again. A revoke that commits between the two reads gives the 403 of a revoked record. No answer is stored as `stand_in` without a live record. The lock of the cap names the org. The comment shows the display name of the addressee.
+    - Deferred: the actor `stand_in` of the matrix (`test_signal_matrix_r8.py`). The SW-121d notes leave it to this slice. The SW-121a row names no matrix cell, so it waits for SW-121e, which adds the reader cells of `stand_in` beside it.
+- **SW-121g · The edge half of `giver_only` (task 5459). BUILT 2026-12-06 (task 5459). The key is live, and its effect is dark.**
+  - **Scope.** `ask_on_task` takes an optional `giver_only` (`flag_flip`, `production`, `money` or `identity`). It needs `for`, and the edge refuses it without `for` before any write. The edge shows `content.giver_only` on the question and `run_activity` shapes. The lane text and the playbook tell an agent to mark such a question. No gateway logic changes.
+  - **Done when.** A call with `giver_only` and `for` reaches the gateway with the mark. A call with `giver_only` and no `for` gets a ToolError and writes nothing. A question shows its mark, and an unknown value shows `null`. A stand-in gets 403 `answer_giver_only` on a marked question where the org keeps addressed questions for the addressee and `AGENT_ANSWER_STAND_INS_ORGS` is on.
+  - **Fence.** `tests/unit/test_mcp_edge_giver_only.py` (new) and `tests/unit/test_edge_projection_fence.py`. The 403 of a stand-in is proven by `tests/unit/test_answer_stand_ins_r8.py` (SW-121a).
+  - **Risk.** HIGH (who may answer an identity question). **Gate.** AGENT-SAFE. The key is live, and its effect is dark. **Depends on.** SW-121a.
+- **SW-121b · The settings surface and the card action (task 5038). BUILT, dark, 2026-12-08.** The card has no menu, so the card action is a small text button under the card. The panel docks when the Questions view is 760 px wide or more, and else it stands over the page. A record name is text, not a `RailRow`, because it opens nothing. A 404 on `GET /answer-stand-ins` hides the door, the panel and the card action, as `questionsApi.list` does.
   - **Scope.** The panel, the header button and the menu item of the card. Client only.
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
   - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.
@@ -4664,6 +4774,11 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-38 | None yet. The text is advisory (R7) |
 | SW-95 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_budgets_r8.py` (new) |
 | SW-96 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_pause_r8.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
+| EOS-1 (in SW-96) | The command of SW-96, plus the two lines of EOS-1 |
+| EOS-3, EOS-4 (in SW-64) | The command of SW-64, plus the lines of EOS-3 and EOS-4 |
+| EOS-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py` |
+| EOS-7 | `uv run pytest -q -p no:cacheprovider tests/unit/test_my_work_plan_order_r8.py tests/unit/test_mcp_edge_claim.py` |
+| EOS-8 | `uv run pytest -q -p no:cacheprovider tests/unit/test_plan_analysis_r8.py` |
 | SW-97 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_audit_export_r8.py` (new) |
 | SW-98 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_lessons_r8.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_tenant_coverage.py` (new file first) |
 | SW-99 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py` |
@@ -4951,3 +5066,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-30.** SW-108b-1 review fix for task 4152. A new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off) gates the route and `dispatch_task`, because `AGENT_MAP_ORGS` is `*` on production. A `stopping` run is 409. SW-108b-2 reads the same flag.
 - **2026-12-01.** SW-108c-3 for task 4643. It puts point 3 of the orchestrator rule (`dispatch_task`) in the four texts of SW-108c and corrects the `dispatch_task` description. SW-108c is done. It adds no code path and no flag.
 - **2026-11-30.** SW-108b-2 for task 4579. The claim and the start take the dispatcher from an open dispatch record, behind the same two flags. It adds the code `replaced` and the label exemption of `_DISPATCH_PICK_SQL`. It adds no migration and no input. SW-108c point 3 is the next LOW row.
+- **2026-12-06, eos.** The eos borrow plan (task 5447, EOS-0 task 5461). It adds §3.15 and the text of EOS-1, EOS-3, EOS-4, EOS-5 and EOS-7 in their host slices. SW-64 now has task 5462, and task 1910 is gone. It adds no code.

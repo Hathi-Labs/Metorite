@@ -25,11 +25,15 @@ The provider clients make the one bounded retry (``OutlookProvider``
 ``_graph_read`` when the caller sets ``read_retry_429``, and ``GmailBearer``
 for Gmail). This module only reads the error that is left.
 
-Fence: ``tests/unit/test_email_provider_errors.py``.
+:func:`gmail_draft_error` is the map of a draft write at Gmail (task 4965).
+
+Fence: ``tests/unit/test_email_provider_errors.py`` and
+``tests/unit/test_email_draft_gmail_refusals.py``.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from email_ingestion.providers.base import ProviderRateLimited, ProviderSignInUnchecked
@@ -51,6 +55,18 @@ RECONNECT_DETAIL = (
     "The mail provider refused the sign-in of this mailbox. Reconnect the "
     "mailbox in Email settings, then try again."
 )
+
+DRAFT_GONE_DETAIL = (
+    "This draft is no longer in Gmail. Copy your text and start a new reply."
+)
+#: The start of the 502 when Gmail refused a draft write. Gmail's own
+#: ``error.message`` follows it.
+GMAIL_DRAFT_REFUSED_PREFIX = "Gmail did not accept this draft."
+#: The longest part of Gmail's message that the member reads.
+_GMAIL_MESSAGE_CHARS = 200
+#: A reason that is a code of Google, such as ``invalidArgument``. Each other
+#: value stays out of the log.
+_GMAIL_REASON = re.compile(r"[A-Za-z_]{1,60}")
 
 SIGN_IN_UNCHECKED_DETAIL = (
     "The mail provider did not answer the sign-in check. Try again in a "
@@ -212,3 +228,48 @@ def provider_http_error(
         status_code=500,
         detail="The mail provider failed. Try again later.",
     )
+
+
+def _gmail_error_fields(exc: BaseException) -> tuple[str, str]:
+    """``(reason, message)`` of Gmail's error body, each "" when absent."""
+    try:
+        error = exc.response.json()["error"]  # type: ignore[attr-defined]
+        reasons = [str(e.get("reason") or "") for e in error.get("errors") or []]
+        reason = next((r for r in reasons if r), str(error.get("status") or ""))
+        message = " ".join(str(error.get("message") or "").split())
+    except Exception:  # a body that is not Google's JSON
+        return "", ""
+    safe = reason if _GMAIL_REASON.fullmatch(reason) else ""
+    return safe, message[:_GMAIL_MESSAGE_CHARS]
+
+
+def gmail_draft_error(
+    exc: BaseException, *, route: str, updating: bool,
+) -> HTTPException | None:
+    """The answer of a draft write that Gmail refused with a 4xx, else None.
+
+    * A rate limit keeps :func:`throttled`, and a refused sign-in keeps
+      :func:`reconnect`, as each other email route does.
+    * A 404 of an update: the draft left Gmail, so 404 with
+      :data:`DRAFT_GONE_DETAIL`.
+    * Each other 4xx: 502 with Gmail's own ``error.message``.
+    * Not a 4xx: None, and the caller raises the error as before.
+
+    The log line names the status and the reason code. It holds no message of
+    Gmail, because that text can name an address.
+    """
+    got = _http_failure(exc)
+    if got is None or not 400 <= got[0] < 500:
+        return None
+    status = got[0]
+    reason, message = _gmail_error_fields(exc)
+    _log.warning("email.gmail_draft_refused", route=route, status=status,
+                 reason=reason or None)
+    if is_provider_429(exc):
+        return throttled(provider_retry_after(exc))
+    if is_sign_in_refused(exc):
+        return reconnect()
+    if status == 404 and updating:
+        return HTTPException(status_code=404, detail=DRAFT_GONE_DETAIL)
+    detail = f"{GMAIL_DRAFT_REFUSED_PREFIX} {message or f'Gmail status {status}.'}"
+    return HTTPException(status_code=502, detail=detail)

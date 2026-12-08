@@ -60,6 +60,29 @@ export interface LastSwitch {
   state: "passed" | "failed" | null;
 }
 
+/** FLEET-8: the providers of an account. */
+export type AccountProvider = "claude" | "codex" | "gemini";
+
+/** FLEET-8: the closed words of a use that the box could not read. */
+export type AccountUsageError = "signed_out" | "token_expired" | "renewing" | "unreachable" | "unavailable";
+
+/**
+ * FLEET-8 (task 5089, §3.14 rule F4): one account of a machine. `id` is the
+ * 12-hex hub id, the one key across machines. No address and no token.
+ * A figure that the box does not know is `null`.
+ */
+export interface MachineAccount {
+  id: string;
+  provider: AccountProvider;
+  plan: string | null;
+  live: boolean;
+  session_pct: number | null;
+  session_resets_at: string | null;
+  weekly_pct: number | null;
+  weekly_resets_at: string | null;
+  usage_error: AccountUsageError | null;
+}
+
 /**
  * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
  * an old server sends none of them.
@@ -97,6 +120,9 @@ export interface AgentMachine {
   limits?: MachineLimit[] | null;
   // FLEET-9. Absent or `null`: no switch to show.
   last_switch?: LastSwitch | null;
+  // FLEET-8. `null`: the box sent no list, or the list is older than 30 minutes. An empty list: no login.
+  accounts?: MachineAccount[] | null;
+  accounts_at?: string | null;
 }
 
 export interface AgentMachines {
@@ -160,6 +186,50 @@ function parseLastSwitch(raw: unknown): LastSwitch | null {
   };
 }
 
+const ACCOUNT_PROVIDERS: readonly string[] = ["claude", "codex", "gemini"];
+const USAGE_ERRORS: readonly string[] = ["signed_out", "token_expired", "renewing", "unreachable", "unavailable"];
+const HUB_ID = /^[0-9a-f]{12}$/;
+
+const validTime = (v: unknown): string | null => {
+  const t = str(v);
+  return t !== null && !Number.isNaN(Date.parse(t)) ? t : null;
+};
+/** A use percent: a number from 0 to 100, else `null`. */
+const usePct = (v: unknown): number | null => {
+  const n = num(v);
+  return n !== null && n >= 0 && n <= 100 ? n : null;
+};
+
+/**
+ * FLEET-8. The accounts of one row. No list reads `null`. An item with no
+ * 12-hex id or with an unknown provider is dropped, and an id counts once.
+ */
+function parseAccounts(raw: unknown): MachineAccount[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MachineAccount[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const id = str(r.id);
+    const provider = str(r.provider);
+    if (id === null || !HUB_ID.test(id) || provider === null || !ACCOUNT_PROVIDERS.includes(provider)) continue;
+    if (out.some((a) => a.id === id)) continue;
+    const error = str(r.usage_error);
+    out.push({
+      id,
+      provider: provider as AccountProvider,
+      plan: str(r.plan),
+      live: r.live === true,
+      session_pct: usePct(r.session_pct),
+      session_resets_at: validTime(r.session_resets_at),
+      weekly_pct: usePct(r.weekly_pct),
+      weekly_resets_at: validTime(r.weekly_resets_at),
+      usage_error: error !== null && USAGE_ERRORS.includes(error) ? (error as AccountUsageError) : null,
+    });
+  }
+  return out;
+}
+
 function parseMachine(raw: unknown): AgentMachine | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
@@ -206,6 +276,8 @@ function parseMachine(raw: unknown): AgentMachine | null {
     // The key stays distinct: the reread of the hook starts only when it is there.
     ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
     last_switch: parseLastSwitch(r.last_switch),
+    accounts: parseAccounts(r.accounts),
+    accounts_at: validTime(r.accounts_at),
   };
 }
 

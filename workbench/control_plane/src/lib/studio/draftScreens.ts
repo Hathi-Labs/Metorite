@@ -4,9 +4,15 @@
  *
  * A screen is a file `screens/<Name>.tsx` of the draft files. The page
  * `/studio/screen-preview?pkg=<id>` draws one cell for each screen. The compile
- * map of a screen is each draft file outside `modules/`, with the screen file as
- * the entry. A file under `modules/` runs on the server, so it never enters a
- * compile map (decision D).
+ * map of a screen is each `.ts` and `.tsx` file outside `modules/`, with the
+ * screen file as the entry. A file under `modules/` runs on the server, so it
+ * never enters a compile map (decision D).
+ *
+ * L1b-2 D9 (task 5543, `ai_studio_rows/L1.md`). This module holds the ONE path
+ * rule of a screen on the client: {@link isScreenSource}, {@link compileMap} and
+ * {@link screenEntry}. The draft preview and the `code` cell of an app page
+ * (`screenFiles.ts`) both read it. The gateway twin is
+ * `packages_store.is_screen_source`, which the approve and the viewer read use.
  *
  * Each compile gives one {@link ScreenCheck}: `{based_on, compiler, runtime, ok,
  * errors}`. It holds at most 20 errors, and each is cut at 300 characters.
@@ -24,6 +30,7 @@
  */
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import type { CheckSendResult, LoadResult, LoadedFiles } from "./draftFiles";
+import { isSourceFile } from "./filePaths";
 import type { ScreenCompileOutcome, ScreenFiles } from "./screenCompile";
 import { SOURCE_FACT_ERRORS } from "./screenErrors";
 
@@ -44,6 +51,17 @@ export function isUnderModules(path: string): boolean {
   return path.split("/")[0].toLowerCase() === "modules";
 }
 
+/**
+ * True for a file that a screen compiles (L1b-2 D9): a source file of `isSourceFile`
+ * (`filePaths.ts`, each path rule of a draft file) with no segment that starts with `.`. The
+ * compiler refuses such a segment (`PATH_RE` of `screenCompile.ts`), and one such file would fail
+ * the whole map. So such a file is approved and hashed, and it never runs. The gateway twin is
+ * `packages_store.is_screen_source`, and `tests/fixtures/studio_screen_source_cases.json` pins both.
+ */
+export function isScreenSource(path: unknown): boolean {
+  return isSourceFile(path) && !(path as string).split("/").some((part) => part.startsWith("."));
+}
+
 /** The screen files of a draft, sorted. */
 export function draftScreenPaths(files: Readonly<Record<string, string>>): string[] {
   return Object.keys(files)
@@ -56,11 +74,30 @@ export function screenName(path: string): string {
   return path.replace(/^screens\//, "").replace(/\.tsx$/, "");
 }
 
-/** The compile map of a draft: each file outside `modules/`. One map serves each screen of the draft. */
-export function compileMap(files: Readonly<Record<string, string>>): ScreenFiles {
+/**
+ * The compile map of a set of files: each text of {@link isScreenSource}. One map serves each
+ * screen. `AGENTS.md`, a module file and a value that is not text stay out (L1b-2 D9).
+ */
+export function compileMap(files: Readonly<Record<string, unknown>>): ScreenFiles {
   const out: Record<string, string> = {};
-  for (const [p, t] of Object.entries(files)) if (!isUnderModules(p)) out[p] = t;
+  for (const [p, t] of Object.entries(files)) if (typeof t === "string" && isScreenSource(p)) out[p] = t;
   return Object.freeze(out);
+}
+
+/**
+ * The entry of the screen `name` of a `code` view in a compile map, or null (L1b-2 D9). The
+ * entry is `screens/<Name>.tsx`. The `screen` of a view is lower case (L1b D1), so the match
+ * ignores the case of the letters. The gateway refuses two paths that differ only in case, so one
+ * name finds one file at most. A map with no such file keeps the old shape
+ * `screens/<name>/index.tsx`. The rest of the map is the compile map of the screen in both shapes.
+ */
+export function screenEntry(files: ScreenFiles, name: string): string | null {
+  if (!name) return null;
+  const want = `screens/${name}.tsx`.toLowerCase();
+  const found = Object.keys(files).find((p) => SCREEN_PATH.test(p) && p.toLowerCase() === want);
+  if (found) return found;
+  const old = `screens/${name}/index.tsx`;
+  return Object.hasOwn(files, old) ? old : null;
 }
 
 /** The result of one compile of one screen (decision F). */

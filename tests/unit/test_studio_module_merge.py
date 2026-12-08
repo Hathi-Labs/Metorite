@@ -1,8 +1,9 @@
 """A module in the draft of a Studio package, the hermetic half (WS-STU CE-3a).
 
 Spec: ``project-docs/specs/ai_studio_rows/CE-3.md``, section CE-3a (task 4957).
-Code: ``gateway/studio/packages_store.py`` (``is_module_path``,
-``check_file_paths``, ``merge_module_files``, ``save_draft_files``) and the
+Code: ``acb_common/studio_paths.py`` (``is_module_path``, ``check_file_paths``,
+PUB-2a), ``gateway/studio/packages_store.py`` (``merge_module_files``,
+``save_draft_files``) and the
 file route of ``gateway/routes/studio/packages.py``. The R8 half, with the
 real gate, the real revisions and two orgs under FORCE RLS, is
 ``test_studio_module_merge_r8.py``. The shared path cases are
@@ -10,7 +11,7 @@ real gate, the real revisions and two orgs under FORCE RLS, is
 
 **What this file holds.**
 
-* ``MODULE_FILES`` of the store equals ``PACKAGE_FILES`` of the build (R7).
+* ``MODULE_FILES`` of ``studio_paths`` equals ``PACKAGE_FILES`` of the build (R7).
 * The merge: the order of its steps, a fresh and a stale ``based_on``, a bad
   name, a sixth file, a missing file, the size cap, a stored tool and a
   package of another member. Each refusal writes nothing.
@@ -140,11 +141,14 @@ def _save(db: FakeDB, files: Any, *, expected: str | None) -> Any:
 
 
 def test_the_module_files_are_the_package_files() -> None:
-    """R7 fence of CE-3a decision 1. The store keeps a copy of the five names,
-    because the gateway store does not import the build module."""
+    """R7 fence of CE-3a decision 1. ``acb_common.studio_paths`` keeps a copy
+    of the five names, because ``acb_common`` does not import ``acb_skills``
+    (PUB-2a). The store reads that one copy."""
+    from acb_common import studio_paths
     from acb_skills.user_tool_build import PACKAGE_FILES
 
-    assert store.MODULE_FILES == PACKAGE_FILES
+    assert studio_paths.MODULE_FILES == PACKAGE_FILES
+    assert store.MODULE_FILES is studio_paths.MODULE_FILES
 
 
 def test_a_member_save_of_a_ts_file_under_modules_is_refused(gate: dict[str, Any]) -> None:
@@ -160,6 +164,9 @@ def test_a_member_save_of_a_ts_file_under_modules_is_refused(gate: dict[str, Any
 
 
 def test_is_module_path() -> None:
+    from acb_common import studio_paths
+
+    assert store.is_module_path is studio_paths.is_module_path
     for good in ("modules/count/main.py", "modules/a/SKILL.md", "modules/a_1/smoke.json",
                  "modules/" + "a" * 40 + "/tool.json"):
         assert store.is_module_path(good), good

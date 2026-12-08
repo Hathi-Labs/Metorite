@@ -34,6 +34,7 @@ import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
+import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import SelectButton from "@/components/ui/SelectButton";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
 
@@ -74,9 +75,19 @@ import {
   whyTag,
   agentName,
 } from "../lib/agentQuestions";
+import {
+  STAND_INS_COPY,
+  STAND_INS_DOCK_MIN_PX,
+  type StandInVia,
+  type StandInsPage,
+  cardActionShown,
+  panelOpenFrom,
+  standInsApi,
+} from "../lib/answerStandIns";
 import { ProjectsApiError, agentRunsApi, questionsApi } from "../lib/api";
 import { AgentQuestionCard } from "./AgentQuestionCard";
 import { SendToMeLine } from "./SendToMeLine";
+import { StandInsPanel } from "./StandInsPanel";
 
 /** One option of the project picker. `depth` indents a subproject. */
 export interface QuestionProjectOption {
@@ -158,6 +169,46 @@ export function QuestionsView({
   const [pageKey, setPageKey] = useState<string | null>(null);
   const pageKeyRef = useRef<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+
+  /** SW-121b. `on` is null until the first read, then false for a 404 (the flag is off). */
+  const [standIns, setStandIns] = useState<{ on: boolean | null; page: StandInsPage | null; error: string | null }>({
+    on: null,
+    page: null,
+    error: null,
+  });
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelVia, setPanelVia] = useState<StandInVia>("settings");
+
+  const loadStandIns = useCallback(async () => {
+    try {
+      const got = await standInsApi.list();
+      setStandIns({ on: got !== null, page: got, error: null });
+    } catch {
+      // A failed read says so with Retry. It never draws an empty list.
+      setStandIns((held) => ({ on: true, page: held.page, error: STAND_INS_COPY.readFailed }));
+    }
+  }, []);
+  useEffect(() => {
+    void loadStandIns();
+    // The link `?app=questions&panel=stand-ins` opens the panel.
+    if (panelOpenFrom(new URLSearchParams(window.location.search).get("panel"))) setPanelOpen(true);
+  }, [loadStandIns]);
+  const standInsOn = standIns.on === true;
+  // The card action needs a read that succeeded: a failed read does not show
+  // that the flag is on. The door stays, so the error and Retry have a place.
+  const standInsRead = standInsOn && standIns.page !== null;
+  // A docked column needs room beside the list. The test reads the width of
+  // this view, not of the window: the shell rails and the assistant take room
+  // too. With less room, and inside a card, the panel stands over the page.
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const [roomy, setRoomy] = useState(false);
+  useEffect(() => {
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(([entry]) => setRoomy(entry.contentRect.width >= STAND_INS_DOCK_MIN_PX));
+    watch.observe(root);
+    return () => watch.disconnect();
+  }, [root]);
+  const dockStandIns = roomy && !embedded;
 
   const query = useRef({ scope, project, sort });
   useEffect(() => {
@@ -343,7 +394,8 @@ export function QuestionsView({
   }
 
   return (
-    <section aria-label={QUESTIONS_COPY.title} className="flex min-h-0 flex-1 flex-col" data-questions="">
+    <section ref={setRoot} aria-label={QUESTIONS_COPY.title} className="flex min-h-0 flex-1" data-questions="">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         className={limited ? "hidden" : "flex min-w-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2"}
       >
@@ -381,6 +433,20 @@ export function QuestionsView({
           ) : null}
         </div>
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+          {standInsOn && !embedded ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="UserCheck"
+              data-stand-ins-door=""
+              onClick={() => {
+                setPanelVia("settings");
+                setPanelOpen(true);
+              }}
+            >
+              {STAND_INS_COPY.door}
+            </Button>
+          ) : null}
           {embedded ? null : (
           <SelectButton
             label={QUESTIONS_COPY.projectFilter}
@@ -547,6 +613,14 @@ export function QuestionsView({
                       personLabels={personLabels}
                       onAnswer={(answers) => void answer(row, answers)}
                       onDecision={(decision) => void decide(row, decision)}
+                      onStandIn={
+                        cardActionShown(row.why, standInsRead)
+                          ? () => {
+                              setPanelVia("card");
+                              setPanelOpen(true);
+                            }
+                          : undefined
+                      }
                     />
                     {noArchiveDecision && answerRoute(row) === "archive-approval" ? (
                       <Button variant="text" size="none" data-questions-decide-in-app="" onClick={() => onOpenTask(row.task_id)}>
@@ -577,6 +651,21 @@ export function QuestionsView({
           </p>
         ) : null}
       </div>
+      </div>
+      {standInsOn ? (
+        <SidePanelMotion docked={dockStandIns}>
+          {panelOpen ? (
+            <StandInsPanel
+              docked={dockStandIns}
+              page={standIns.page}
+              error={standIns.error}
+              via={panelVia}
+              onReload={() => void loadStandIns()}
+              onClose={() => setPanelOpen(false)}
+            />
+          ) : null}
+        </SidePanelMotion>
+      ) : null}
     </section>
   );
 }

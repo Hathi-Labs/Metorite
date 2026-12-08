@@ -527,6 +527,19 @@ async def test_the_description_is_a_pure_function_of_the_candidates(store, studi
     assert first.tool.parameters()["required"] == ["query"]
 
 
+def test_the_description_sends_a_tool_or_script_request_here_once() -> None:
+    """Task 5526: a request for a tool or a script that no held tool makes
+    goes to one ``find_tools`` call, and the model then follows its answer.
+    The line names no tool that the run may lack. Mutation: drop the line ->
+    red."""
+    line = ("For a tool or script that your tools cannot make, call this once, "
+            "then do what its answer says.")
+    assert line in tp._FIND_DESCRIPTION
+    assert len(line.split()) < 20 and ";" not in line
+    assert "build_tool" not in tp._FIND_DESCRIPTION
+    assert "run_tool" not in tp._FIND_DESCRIPTION
+
+
 def test_only_first_party_text_enters_the_index() -> None:
     """D222 decision 6: first-party tools only until TS-9. A tool that the
     family of its pack does not name never enters the candidates or the

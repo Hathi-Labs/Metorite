@@ -1,0 +1,82 @@
+# The UX rubric
+
+This file is the scale for the words, the order and the weight of a screen.
+`DESIGN_SYSTEM.md` owns the look. This file owns what a member reads first,
+and how plain it is. Task 5593 (STU-UX-2) made it on 2026-12-08, after the
+owner said that the harness did not make sure that a screen follows the UX
+rules.
+
+## The six owner rules (2026-12-08)
+
+The owner gave six rules. Each row below names the rule it comes from, or a
+dated complaint from `project-docs/ux_ledger.md`.
+
+1. Few terms.
+2. A setup screen shows the result.
+3. Setup takes one click.
+4. AI copy is plain.
+5. An error says what to do.
+6. The app comes first, and the admin comes second.
+
+## How to use it
+
+1. Run the `visual-review` skill. The rig runs the UX lint on each capture.
+   It writes `<capture>.ux.txt` beside each PNG.
+2. A reviewer who did not build the change scores the captures against
+   each row. The reviewer gives each finding the rank of its row.
+3. A P0 or a P1 finding blocks the change. Fix it, and capture again.
+4. Write the result on the "UX review:" line of the PR body.
+
+The lint runs as a warning by default. Set `UX_LINT=fail` and a P0 or P1
+finding of the lint fails the capture run. `UX_LINT=off` skips the lint.
+
+Mira's look step and the example scoring of task 5554 use this rubric. That
+wiring is not built yet.
+
+## The rows
+
+A row with a fence has a test in
+`workbench/control_plane/src/lib/theme/uxLint.test.ts`. The fence names the
+`describe` block of that test. An advisory row has no test. A reviewer
+checks it by eye.
+
+| Id | Rule | Source | Rank | Fence |
+|---|---|---|---|---|
+| U1 | No member-visible snake_case or dotted id, such as `ticket_reply` or `object:x.list`. An email, a URL, a file name, a version and `e.g.` pass | few terms | P1 | `uxLint.test.ts` › U1 |
+| U2 | No raw internal term: "ops:", "Kind", "Action sets", "View sources", "slug", "manifest", or the marks « and » | few terms | P1 | `uxLint.test.ts` › U2 |
+| U3 | No list of 3 or more rows that say "None" or "None yet" | a setup screen shows the result | P2 | `uxLint.test.ts` › U3 |
+| U4 | The first viewport of an app page shows the app's own content, not a settings, install or lifetime card | the app first, the admin second | P1 | `uxLint.test.ts` › U4 |
+| U5 | No name cut with an ellipsis where it could wrap | complaint 2026-12-08, cut names in the app grid | P2 | `uxLint.test.ts` › U5 |
+| U6 | Each error state names what to do | an error says what to do | P1 | `uxLint.test.ts` › U6 |
+| U7 | At most one main button (the `primary` variant) in a view | setup takes one click | P2 | `uxLint.test.ts` › U7 |
+| U8 | No count of internal parts, such as "3 parts" or "10 fields", without plain words | few terms | P2 | `uxLint.test.ts` › U8 |
+| U9 | One "(Recommended)" mark in a choice | complaint 2026-12-08, the duplicate "(Recommended)" | P2 | `uxLint.test.ts` › U9 |
+| U10 | A receipt sits beside its step, not bunched at the bottom of the reply | complaint 2026-12-08, receipts bunched at the bottom | P2 | `uxLint.test.ts` › U10 |
+| U11 | A step receipt says what happened, not the tool name, such as "Used studio patch" | AI copy is plain | P1 | `uxLint.test.ts` › U11 |
+| J1 | A setup screen shows what the setup makes: the app, the record or the result. It does not show only a form | a setup screen shows the result | P1 | advisory |
+| J2 | Setup needs one click from the place where the member starts. A second step asks only for what the app cannot guess | setup takes one click | P1 | advisory |
+| J3 | The app comes first in the navigation and on the page. An admin view is one click away, never the landing view | the app first, the admin second | P1 | advisory |
+| J4 | The assistant's words are plain. It names what it did and what the member sees next, with no tool, field or model name | AI copy is plain | P1 | advisory |
+| J5 | One thing has one name on each screen. A screen adds no new term when a known one fits | few terms | P2 | advisory |
+
+## The ranks
+
+The ranks are the scale of the `visual-review` skill.
+
+| Rank | What it is | Blocks |
+|---|---|---|
+| P0 | Broken. The member cannot do the task | Yes |
+| P1 | Wrong. The member reads an internal word, sees the admin first, or gets no next step | Yes |
+| P2 | Polish. The screen works, and it reads worse than it could | No |
+| P3 | Preference | No |
+
+## What the lint cannot see
+
+- The words in an attribute: a placeholder, a tooltip or an `aria-label`.
+- Whether a plain word is the right word. A reviewer checks J4 and J5.
+- A page that wraps all its content in one block with an app heading. U4
+  then reads the whole page as app content. Mark the blocks with
+  `data-ux="app"` and `data-ux="admin"`.
+- The order of the navigation. J3 is advisory.
+
+`e2e/visual/uxRules.ts` holds the markers and the exclusions of each rule.

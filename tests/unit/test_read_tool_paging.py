@@ -126,6 +126,9 @@ ALLOWED: dict[str, str] = {
         'Text, not rows: the cut shortens one string.',
     'packages/acb_skills/acb_skills/ask_tools.py::clip_words::t[:room]':
         'Text, not rows: the cut shortens one string.',
+    'packages/acb_skills/acb_skills/ask_tools.py::skipped_call_line::entries[:SKIP_LINE_MAX]':
+        "PERM-1 (task 5527): the 'Not run' line names five calls. It ends with "
+        "'N more', and no call runs.",
     'apps/agents/agent-email-assistant/agents.py::_card_files::items[:cap]':
         "A confirm card's file line. It ends with '+N more', and the files are the member's own.",
     'apps/agents/agent-email-assistant/agents.py::_card_targets::addrs[:cap]':
@@ -373,7 +376,7 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 102
+ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -1389,7 +1392,7 @@ def test_crm_timeline_clamps_a_deep_offset_and_says_so(monkeypatch, crm_agent) -
 # ── 9. The shared tools: the parallel join and the attachment listing ──────
 
 def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> None:
-    """Five run in one call. Tasks 6 and 7 used to vanish from the join."""
+    """Ten run in one call (CAPS-2). Tasks 11 and 12 used to vanish from the join."""
     import json
 
     executor = pytest.importorskip("orchestrator.executor")
@@ -1399,11 +1402,11 @@ def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> Non
         return f"done: {message}"
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
-    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 8)]
+    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 13)]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "done: task 5" in out and "done: task 6" not in out
-    assert "Ran 5 of 7 tasks" in out
-    assert "agent-6" in out and "agent-7" in out
+    assert "done: task 10" in out and "done: task 11" not in out
+    assert "Ran 10 of 12 tasks" in out
+    assert "agent-11" in out and "agent-12" in out
 
 
 def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> None:
@@ -1419,10 +1422,10 @@ def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> Non
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
     tasks = [{"agent": "a", "message": "m"}, {"agent": "b"}, *(
-        {"agent": f"x{k}", "message": "m"} for k in range(3, 8))]
+        {"agent": f"x{k}", "message": "m"} for k in range(3, 13))]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "Ran 4 of 7 tasks" in out and "x6, x7" in out
-    bad = [{"agent": f"b{k}"} for k in range(5)] + [{"agent": "late", "message": "m"}]
+    assert "Ran 9 of 12 tasks" in out and "x11, x12" in out
+    bad = [{"agent": f"b{k}"} for k in range(10)] + [{"agent": "late", "message": "m"}]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(bad)))
     assert "late" in out and "did not run" in out
 

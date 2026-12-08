@@ -17,7 +17,7 @@ mints the link credential.
 RLS-EXEMPT, because the program starts and polls before any tenant exists,
 and the door finds a credential before it knows the tenant. So :func:`start`,
 :func:`poll`, :func:`lookup_link_credential`, :func:`touch_link_credential`,
-:func:`revoke_link_credential` and :func:`sweep` open the one UNBOUND session
+:func:`revoke_link` and :func:`sweep` open the one UNBOUND session
 of ``agent_tokens``. The
 approval runs in the caller's ``tenant_session(org)``, and the functions that
 take a ``db`` use that session.
@@ -58,9 +58,13 @@ _log = get_logger("acb_auth.connector_pairing")
 #: wait for the owner's answer to LNK-Q2, so the value says "draft".
 DATA_NOTICE_VERSION = "lnk-q2-draft"
 
-#: The kinds of program that may pair (§3.8.3). The migration's CHECK names
-#: the same list.
-CONNECTOR_KINDS: tuple[str, ...] = ("tally",)
+#: The kind of the Business Central on-premises program (§3.8.15, BC-OP-4a).
+#: ``BC_CONNECTOR_ORGS`` gates it at four sites (:func:`connector_kind_allowed`).
+BC_KIND = "business-central"
+
+#: The kinds of program that may pair (§3.8.3, §3.8.15 BC-D2). The CHECK of
+#: migration 654 names the same list. Fence: ``test_connector_pairing_r8.py``.
+CONNECTOR_KINDS: tuple[str, ...] = ("tally", BC_KIND)
 
 #: The life of a pending record, and the poll interval (§3.8.4 step 2).
 EXPIRES_IN_S = 600
@@ -209,6 +213,15 @@ class LinkCredential:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class RevokedLink:
+    """The ids of a credential that :func:`revoke_link` ended. No secret."""
+
+    credential_id: str
+    organization_id: str
+    connection_id: str
+
+
 # ── The flag ────────────────────────────────────────────────────────────────
 
 
@@ -231,6 +244,40 @@ def link_connector_allowed(organization_id: object) -> bool:
         return False
     orgs = _flag_orgs()
     return "*" in orgs or org in orgs
+
+
+def _bc_flag_orgs() -> set[str]:
+    try:
+        raw = str(getattr(get_settings(), "bc_connector_orgs", "") or "")
+    except Exception:  # a settings fault reads as off
+        return set()
+    return {p.strip().lower() for p in raw.split(",") if p.strip()}
+
+
+def bc_connector_allowed(organization_id: object) -> bool:
+    """True when ``BC_CONNECTOR_ORGS`` holds the org, or holds ``*``.
+
+    The ONE reader of the flag (§3.8.15.7, BC-OP-4a). The caller passes the
+    org of the session or of a stored row, never a request input. Empty is
+    off. It is a product gate. ``LINK_CONNECTOR_ORGS`` stays the gate of
+    each kind (rule i)."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = _bc_flag_orgs()
+    return "*" in orgs or org in orgs
+
+
+def connector_kind_allowed(kind: object, organization_id: object) -> bool:
+    """False only for the kind :data:`BC_KIND` of an org off
+    ``BC_CONNECTOR_ORGS``. Each other kind passes, also an empty one, so the
+    Tally behaviour does not change. The four gate sites of §3.8.15.1 call it:
+    ``outbound_guard.client_for``, the run read and the meta read of
+    ``connections/mcp.py``, and the lookup and the approve of
+    ``routes/integrations_connectors.py``."""
+    if str(kind or "").strip().lower() != BC_KIND:
+        return True
+    return bc_connector_allowed(organization_id)
 
 
 def link_connector_any() -> bool:
@@ -764,12 +811,18 @@ async def touch_link_credential(credential_id: str, *, every_s: int = 3600) -> b
     return (await agent_tokens._run(_work)) is not None
 
 
-async def revoke_link_credential(raw: object, *, reason: str) -> bool:
-    """End one live credential by its raw value. ``True`` when a row changed.
-    An unknown or badly shaped value changes nothing (RFC 7009)."""
+async def revoke_link(raw: object, *, reason: str) -> RevokedLink | None:
+    """End one live credential by its raw value. Give the ids of the row that
+    changed, or ``None``. An unknown or badly shaped value changes nothing
+    (RFC 7009).
+
+    The door uses the org and the connection of the result to delete the
+    health key of that connection (LNK-4b part a). Both come from the row,
+    never from the request (R5).
+    """
     why = _reason(reason)
     if not well_formed_credential(raw):
-        return False
+        return None
     digest = agent_tokens.hash_token(str(raw))
 
     async def _work(session: Any) -> Any:
@@ -777,9 +830,17 @@ async def revoke_link_credential(raw: object, *, reason: str) -> bool:
 
     row = await agent_tokens._run(_work)
     if row is None:
-        return False
+        return None
     _log.info("connector_link.revoked", connection=str(row.connection_id), reason=why)
-    return True
+    return RevokedLink(credential_id=str(row.id), organization_id=str(row.organization_id),
+                       connection_id=str(row.connection_id))
+
+
+async def revoke_link_credential(raw: object, *, reason: str) -> bool:
+    """End one live credential by its raw value. ``True`` when a row changed.
+    An unknown or badly shaped value changes nothing (RFC 7009). The bool
+    form of :func:`revoke_link`."""
+    return (await revoke_link(raw, reason=reason)) is not None
 
 
 async def revoke_connection_credentials(db: Any, org: str, connection_id: str, *,
@@ -907,6 +968,7 @@ def domain_matches(typed: str, stored: str) -> bool:
 
 
 __all__ = [
+    "BC_KIND",
     "CONNECTOR_KINDS",
     "DATA_NOTICE_VERSION",
     "EXPIRED",
@@ -923,11 +985,14 @@ __all__ = [
     "Paired",
     "PairingUnavailable",
     "Pending",
+    "RevokedLink",
     "StartFields",
     "Started",
     "approve",
     "attach_connection",
+    "bc_connector_allowed",
     "check_start",
+    "connector_kind_allowed",
     "domain_matches",
     "find_pending",
     "gate",
@@ -942,6 +1007,7 @@ __all__ = [
     "poll",
     "record_miss",
     "revoke_connection_credentials",
+    "revoke_link",
     "revoke_link_credential",
     "source_of",
     "start",

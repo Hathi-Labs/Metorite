@@ -2,6 +2,7 @@
 # Each nullable time column with no default, in the public schema.
 access_read_at
 account_state_at
+accounts_at
 acted_at
 actual_end
 actual_start
@@ -106,6 +107,7 @@ last_sync_at
 last_synced_at
 last_used_at
 lease_until
+left_at
 limits_at
 linked_at
 live_at
