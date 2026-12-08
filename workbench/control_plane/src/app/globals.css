@@ -3599,8 +3599,11 @@ aside[data-design-refresh] .text-muted-foreground {
      12 px or less. The glass floor above sets 0.75rem, and compact density
      scales the root, so there it fell to about 11 px. `max(12px, ...)` changes
      nothing at default and comfortable density for a plain `text-xs`.
-     It skips (a) an element with a size variant (`glass:text-footnote`,
-     `md:text-sm`), because this rule would beat the larger size and shrink it,
+     It skips (a) an element with a SIZE variant (`glass:text-footnote`,
+     `md:text-sm`, `md:text-[13px]`), because this rule would beat the larger
+     size and shrink it. A COLOUR variant (`hover:text-foreground`) does not
+     skip it (THEME-1l, task 5450: a bare `:text-` match left 43 small texts
+     at 10.5 px, the Settings tabs and the Appearance choices among them),
      (b) a fixed-height pill or count (`h-3`, `h-4`, `h-5`) and (c) a
      `leading-none` line, so no badge grows past its box.
    • The dim. `text-muted-foreground/50`, `/60` and `/70` paint the muted ink
@@ -3612,11 +3615,38 @@ aside[data-design-refresh] .text-muted-foreground {
    The scope is the rail, the main card and the desktop title bar. The chat
    rows keep their own rules below, which are more specific. Without the
    flag no element carries `data-refresh`, so these rules match nothing. */
-html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-xs"], [class*=":text-sm"], [class*=":text-base"], [class*=":text-lg"], [class*=":text-xl"], [class*=":text-2xl"], [class*=":text-3xl"], [class*=":text-caption"], [class*=":text-footnote"], [class*=":text-label"], [class*=":text-subhead"], [class*=":text-callout"], [class*=":text-body"], [class*=":text-headline"], [class*=":text-title"], [class*=":text-largetitle"], [class*=":text-[0"], [class*=":text-[1"], [class*=":text-[2"], [class*=":text-[3"], [class*=":text-[4"], [class*=":text-[5"], [class*=":text-[6"], [class*=":text-[7"], [class*=":text-[8"], [class*=":text-[9"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
   font-size: max(12px, var(--text-caption));
 }
 html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70):not([class*="hover:text-"], [class*="group-hover:text-"]) {
   color: var(--rf-ink-3);
+}
+
+/* THEME-1h (task 5440): the buttons of the Tasks capture row keep the 12 px
+   floor. The THEME-1f rule skips any element with a `:text-` class, to spare a
+   size variant, and `hover:text-foreground` is one. So the list chip ("My task
+   inbox") and the Mind sweep button stayed at 0.75rem x 0.875 = 10.5 px at
+   compact density, and the label inside them inherits it. Those two buttons
+   carry the mark `data-capture-btn`, so this reaches them and no others.
+   Same floor as THEME-1f. Fence: `src/app/tasks/components/refreshCaptureRow.test.ts`. Without the flag
+   it matches nothing. */
+html[data-refresh] button[data-capture-btn].text-xs {
+  font-size: max(12px, var(--text-caption));
+}
+
+/* THEME-1g (task 5171): the footnote size keeps the same 12 px floor.
+   The rule above skips an element with a size variant, so the view tabs and
+   buttons (`glass:text-footnote`) and the list rows of My Tasks
+   (`text-[0.8125rem]`) stayed at 0.8125rem x 0.875 = 11.4 px at compact
+   density. Both are exactly 0.8125rem, so `max(12px, 0.8125rem)` can never
+   shrink them: 13 px at default and comfortable density stays 13 px. The
+   glass variant is read only in the glass look, so the rule asks for it. Fence:
+   `refreshTextFloor.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) .text-\[0\.8125rem\] {
+  font-size: max(12px, 0.8125rem);
+}
+html[data-refresh][data-look="glass"] :is(main, aside, [data-app-bar="desktop"]) [class*="glass:text-footnote"] {
+  font-size: max(12px, 0.8125rem);
 }
 
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
@@ -3749,6 +3779,15 @@ html:not(.light) .rf-pic-light {
   gap: 1rem;
   margin-top: 1.5rem;
 }
+/* THEME-1p (task 5454): the active row of the phone nav drawer. It is
+   `bg-primary/10 text-primary`, which read 4.46 : 1 in Aroh dark (12.25 px).
+   The row takes the heading ink and keeps its tint, so the row still reads as
+   the current one. The mark is set only under the flag (AppShell.tsx). Fence:
+   `src/lib/refreshDrawer.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] [data-drawer-row="active"] {
+  color: var(--rf-ink);
+}
+
 .rf-tile-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -3938,7 +3977,7 @@ aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
 }
 aside[data-design-refresh] [data-nav-heading] {
   padding-block: 0.375rem;
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--rf-ink-3);
@@ -3967,6 +4006,13 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent {
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
   color: inherit;
 }
+/* THEME-1k (task 5449): the link of the active row takes the row's ink. The
+   rail link rule above sets the sidebar ink on every `a`, and the label and
+   icon sit in that `a`. So they kept the sidebar ink on the accent fill, at
+   2.73 : 1 in Aroh light. Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
+  color: inherit;
+}
 /* The classic sidebar puts a note under each item. On the accent fill of the
    active row, the note takes the accent's own ink at full strength, so it passes AA. */
 aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
@@ -3975,6 +4021,31 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
+}
+
+/* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
+   avatar initial, under the refresh. THEME-1f scopes its floor to `main`,
+   `aside` and the desktop title bar, and it skips a size variant, so four
+   pieces of the chrome stayed at 10.5 px at compact density (the rail heading
+   rule above now has its own `max(12px, ...)`):
+   • The count pill of a rail row and of the phone drawer (both are in an
+     `aside`). It carries `glass:text-caption`, a size variant. The
+     `[role="menu"]` arm is spare: no pill sits in one today.
+   • The app chip of the Ask bar (`data-ask-field-context`, in the shell bar).
+     The bar sits outside `main` and `aside`.
+   • The account avatar initial is `text-cat-N` on a 10 percent tint of the same
+     hue, which measured 3.71 to 4.43 : 1. The tint and the border keep the
+     hue that tells accounts apart. The letter takes the heading ink.
+   Each rule raises text and sets no colour of its own. Fence:
+   `src/lib/refreshChrome.test.ts`. Without the flag they match nothing. */
+html[data-refresh] :is(aside, [role="menu"]) .tabular-nums.rounded-full.bg-primary\/15 {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-ask-field-context] {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-account-avatar] {
+  color: var(--rf-ink);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Artifacts page (AROH-8, task 4947) ──────
@@ -4388,5 +4459,65 @@ html[data-refresh] [data-design-refresh="projects"] [data-rf-row]:hover {
 }
 html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"],
 html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"]:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+/* ── DESIGN REFRESH, stage 8c: the People directory (AROH-8, task 5442) ───
+   `people/page.tsx` sets `data-design-refresh="people"` on its root,
+   `data-rf-group` on each department section and `data-rf-row` on each
+   person row (the value `selected` on the open person). All of them only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with `html[data-refresh]`
+   and the People page mark, so no other page changes. Fence:
+   people/designRefresh.test.ts.
+
+   The directory list only. The tabs, the person panel, the editor, the org
+   chart and the search keep their look. The status chip keeps its tone. */
+html[data-refresh] [data-design-refresh="people"] {
+  background: var(--rf-canvas);
+}
+
+/* Each department is one warm card with a sage line, the 8b radius and shadow. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+  padding-block: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 > span {
+  font-weight: 500;
+  color: var(--rf-ink-3);
+}
+
+/* A row: a 15 px bold name, a 13 px quiet line under it, 12 px chips. The small
+   sizes keep the 12 px floor of THEME-1f at compact density. The row
+   tints on hover, and the open person tints with the accent. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] {
+  border-color: var(--rf-card-line);
+  border-radius: var(--radius);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-sm.text-foreground {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .block.text-xs {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row]:hover {
+  background: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"],
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"]:hover {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }

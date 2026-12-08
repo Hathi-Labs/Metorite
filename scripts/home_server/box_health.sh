@@ -35,7 +35,15 @@
 # (MCAP-5b, task 5123): machine_health_report.py sends the one report.
 # A failed send writes one log line, and the TSV line still stands.
 #
-# It never names an account. The token goes to builtins and to the stdin of
+# FLEET-8 (task 5089, agent_coordination.md §3.14 F2 to F4): when `hub`
+# (claude-hub) is on the PATH, record_body runs `hub status --json` with a
+# timeout of 20 seconds and sends `accounts`. Each item holds the 12-hex hub
+# id, the provider, the plan, the live mark, two use percents, two reset
+# times and one closed word for a usage error. No address, no token and no
+# hub text leaves the box. With no hub, or a hub that fails, the record holds
+# no `accounts`, and the server keeps what it has.
+#
+# It never names an account by its address. The token goes to builtins and to the stdin of
 # curl (-H @-), never to argv, a log, the TSV or a file. Fence:
 # tests/unit/test_heavy_sh.py (the box_health tests) and
 # tests/unit/test_box_health_send.py (the record).
@@ -116,7 +124,7 @@ log() { printf 'box_health: %s\n' "$1"; }
 # the values of this line. No argument holds a token.
 record_body() { # <memavail_mb> <load1> <lanes_live> <quota>
   python3 - "$IDLE_REPORT" "$BOX_IDLE_KEYS" "$@" <<'PY'
-import datetime as dt, json, sys, time
+import datetime as dt, json, math, os, re, shutil, subprocess, sys, time
 
 # idle_work.py runs every 2 hours (engineering_practice.md 7b.11). An older
 # run is stale: send no idle_counts, so a hand run of last month never reads live.
@@ -162,6 +170,87 @@ except ValueError:
 if live.isdigit() and int(live) <= 1000:
     args["sessions"] = int(live)
 args["quota_state"] = "limited" if quota.startswith("limited") else "ok"
+
+# FLEET-8: the accounts of the box. The same rule as clean_accounts of
+# scripts/machine_health_report.py (test_box_health_send.py holds them equal).
+ACCOUNT_ID = re.compile(r"[0-9a-f]{12}")
+ACCOUNT_PLAN = re.compile(r"[A-Za-z0-9 ._-]{1,40}")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+                  r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
+WORDS = {"Not signed in": "signed_out", "Sign in again": "signed_out",
+         "Token expired": "token_expired", "Token renews on the next request": "renewing",
+         "Usage service unreachable": "unreachable", "Usage unavailable": "unavailable"}
+
+
+def pct_of(window):
+    pct = window.get("pct") if isinstance(window, dict) else None
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        return None
+    return pct if math.isfinite(pct) and 0 <= pct <= 100 else None
+
+
+def reset_of(window):
+    when = window.get("resetsAt") if isinstance(window, dict) else None
+    if not isinstance(when, str) or not TIME.fullmatch(when):
+        return None
+    try:
+        dt.datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return when
+
+
+def word_of(text):
+    if text is None:
+        return None
+    return WORDS.get(text, "unavailable") if isinstance(text, str) else "unavailable"
+
+
+def accounts_of(status):
+    items = status.get("accounts") if isinstance(status, dict) else None
+    if not isinstance(items, list):
+        return None
+    out, seen = [], set()
+    for item in items:
+        if len(out) >= 8:
+            break
+        if not isinstance(item, dict):
+            continue
+        ident, provider, plan = item.get("id"), item.get("provider"), item.get("plan")
+        if not isinstance(ident, str) or not ACCOUNT_ID.fullmatch(ident) or ident in seen:
+            continue
+        if not isinstance(provider, str) or provider not in ("claude", "codex", "gemini"):
+            continue
+        seen.add(ident)
+        session, weekly = item.get("session"), item.get("weekly")
+        out.append({
+            "id": ident, "provider": provider,
+            "plan": plan if isinstance(plan, str) and ACCOUNT_PLAN.fullmatch(plan) else None,
+            "live": item.get("live") is True and not any(o["live"] for o in out),
+            "session_pct": pct_of(session), "session_resets_at": reset_of(session),
+            "weekly_pct": pct_of(weekly), "weekly_resets_at": reset_of(weekly),
+            "usage_error": word_of(item.get("usageError")),
+        })
+    # Review: each listed account dropped out, so the hub format is unknown.
+    # Send no field, so the stored list stays.
+    if items and not out:
+        return None
+    return out
+
+
+hub = shutil.which("hub")
+# Review: the second send after a refusal leaves the accounts out.
+if hub and os.environ.get("BOX_HEALTH_NO_ACCOUNTS") != "1":
+    try:
+        # The answer and the errors of the hub stay here: never a log line.
+        done = subprocess.run([hub, "status", "--json"], capture_output=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=20)
+        if done.returncode == 0:
+            accounts = accounts_of(json.loads(done.stdout[:1 << 20].decode("utf-8")))
+            if accounts is not None:
+                args["accounts"] = accounts
+    except Exception:
+        pass
 print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                   "params": {"name": "report_box_health", "arguments": args}}))
 PY
@@ -190,7 +279,7 @@ except OSError:
     log "no runner token file at $RUNNER_ENV. The machine record is not sent."
     return 0
   fi
-  local hdr tok code rc
+  local hdr tok sent
   # tmp is not local: the EXIT trap reads it after the function returns.
   tmp="$(mktemp -d)" || { log "could not make a temp folder. The record is not sent."; return 0; }
   # send_record runs in a subshell, so its EXIT is the end of the send.
@@ -207,25 +296,43 @@ except OSError:
     return 0
   fi
   record_body "$@" > "$tmp/body.json" || { unset -v tok; log "could not build the record."; return 0; }
+  post_record
+  if [ "$sent" = refused ] && grep -q '"accounts"' "$tmp/body.json"; then
+    # FLEET-8 review: an edge of an older release refuses the accounts key.
+    # Send the record once more without it, as machine_health_report.py does.
+    BOX_HEALTH_NO_ACCOUNTS=1 record_body "$@" > "$tmp/body.json" \
+      || { unset -v tok; log "could not build the record."; return 0; }
+    post_record
+    [ "$sent" = ok ] && log "the edge refused the accounts. The record went without them."
+  fi
+  unset -v tok
+  [ "$sent" = refused ] && log "the edge refused the record (a tool error). The record is not sent."
+  return 0
+}
+
+# One POST of $tmp/body.json. Sets sent to ok, refused or failed.
+post_record() {
+  local code rc
   # printf is a builtin. curl reads the header from stdin, so argv holds no token.
   code="$(printf 'Authorization: Bearer %s\n' "$tok" | "$CURL" -sS -o "$tmp/answer.json" \
     -w '%{http_code}' --max-time 20 -H @- -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
     --data-binary @"$tmp/body.json" "$MCP_URL" 2>/dev/null)"
   rc=$?
-  unset -v tok
+  sent=failed
   if [ "$rc" != 0 ]; then
     log "curl failed (exit $rc). The record is not sent."
   elif [ "$code" != 200 ]; then
     log "the edge answered HTTP $code. The record is not sent."
-  elif ! python3 -c '
+  elif python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
 sys.exit(0 if isinstance(m, dict) and "error" not in m and not (m.get("result") or {}).get("isError") else 1)
 ' "$tmp/answer.json" 2>/dev/null; then
-    log "the edge refused the record (a tool error). The record is not sent."
+    sent=ok
+  else
+    sent=refused
   fi
-  return 0
 }
 
 ( send_record "$(mem MemAvailable)" "$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" \
