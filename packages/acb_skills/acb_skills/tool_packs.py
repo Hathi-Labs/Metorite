@@ -1474,7 +1474,7 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
-  xlsx, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core and
+  three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core and
   @dnd-kit/sortable. Style with Tailwind.
 - THE KIT, from @cc/ui/blocks. Blocks: StudioStat, StudioBlockState,
   StudioDetail, StudioForm, StudioTable, StudioBoard, Tabs, Button, Input,

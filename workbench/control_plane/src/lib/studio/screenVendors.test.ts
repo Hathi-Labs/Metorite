@@ -36,9 +36,10 @@ const screen = (index: string): ScreenFiles => ({ "index.tsx": index });
 const OK = "export default function S() { return null; }\n";
 
 describe("the curated libraries", () => {
-  it("lists the 13 libraries of the slice, and each version is the pin in package.json", () => {
+  it("lists the 12 libraries of the slice, and each version is the pin in package.json", () => {
+    // STU-LAND (task 5554): `xlsx` 0.18.5 left the list (CVE-2023-30533, CVE-2024-22363).
     expect(SCREEN_VENDOR_SPECS).toEqual([
-      "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "xlsx", "three",
+      "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "three",
       "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable",
     ]);
     for (const v of SCREEN_VENDOR_IMPORTS) expect(PKG.devDependencies[v.spec], v.spec).toBe(v.version);

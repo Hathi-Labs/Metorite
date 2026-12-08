@@ -367,7 +367,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
     assert [n for n in kit if n not in words] == []
     libs = _vendor_specs()
-    assert len(libs) == 13 and "three" in libs and "recharts" in libs, libs
+    assert len(libs) == 12 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
     assert len(tp.PACKS["studio-code"].rules.split()) <= 1300, "the rules keep to 1300 words (900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.

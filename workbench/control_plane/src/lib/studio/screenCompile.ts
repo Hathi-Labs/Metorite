@@ -70,6 +70,9 @@ export interface ScreenVendor {
   needs: readonly string[];
 }
 
+// STU-LAND (task 5554): no `xlsx`. The npm 0.18.5 has CVE-2023-30533 and CVE-2024-22363, the fixed
+// SheetJS ships only as a tarball from its own CDN, and no part of the product needs it. CSV goes
+// through papaparse.
 export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "recharts", version: "3.11.3", needs: [] },
   { spec: "date-fns", version: "4.4.0", needs: [] },
@@ -77,7 +80,6 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "react-hook-form", version: "7.93.0", needs: [] },
   { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
   { spec: "papaparse", version: "5.7.1", needs: [] },
-  { spec: "xlsx", version: "0.18.5", needs: [] },
   { spec: "three", version: "0.187.0", needs: [] },
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
   { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
