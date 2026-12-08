@@ -18,6 +18,7 @@ import Icon from "@/components/Icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { workspaceFileUrl } from "@/lib/artifactKind";
 import { useLiveRefresh } from "@/lib/liveRefresh";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -184,11 +185,12 @@ function TreeNodeRow({
         <button
           className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-secondary transition-colors"
           style={{ paddingLeft }}
+          {...(DESIGN_REFRESH ? { "data-rf-art-folder": "" } : {})}
           onClick={() => setExpanded((e) => !e)}
         >
 
           {expanded ? <Icon name="ChevronDown" size={11} className="shrink-0" /> : <Icon name="ChevronRight" size={11} className="shrink-0" />}
-          <span className="truncate font-medium text-foreground">{node.name || "/"}</span>
+          <span className="truncate font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{node.name || "/"}</span>
         </button>
         {expanded && children.map((child) => (
           <TreeNodeRow key={child.path} node={child} depth={depth + 1} onFileOpen={onFileOpen} sessionId={sessionId} onDeleteFile={onDeleteFile} onOpenInSidePanel={onOpenInSidePanel} />
@@ -264,13 +266,14 @@ function TreeNodeRow({
       <div
         className="group flex items-center gap-1.5 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-secondary cursor-pointer transition-colors glass:rounded-[10px] glass:px-2 glass:py-1 glass:text-footnote"
         style={{ paddingLeft: paddingLeft + 14 }}
+        {...(DESIGN_REFRESH ? { "data-rf-art-file": "" } : {})}
         onClick={() => onFileOpen(entry)}
         onContextMenu={openContext}
         title={`${entry.path} · ${formatBytes(entry.size)}${deletable ? "\nClick 🗑 to delete" : "\nProtected file"}\nClick to open${onOpenInSidePanel ? " · Right-click for more" : ""}`}
       >
         {fileIcon(entry)}
-        <span className="flex-1 truncate">{entry.name}</span>
-        <span className="shrink-0 text-muted-foreground text-[10px]">{formatBytes(entry.size)}</span>
+        <span className="flex-1 truncate" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{entry.name}</span>
+        <span className="shrink-0 text-muted-foreground text-[10px]" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatBytes(entry.size)}</span>
         <a
           href={downloadUrl}
           download={entry.name}
@@ -504,6 +507,7 @@ export default function ArtifactSidebar({
   const edgeBorder = side === "left" ? "border-r" : "border-l";
   return (
     <aside
+      {...(DESIGN_REFRESH ? { "data-rf-art-files": "" } : {})}
       className={
         fullWidth
           ? "h-full w-full border-l border-border bg-card flex flex-col glass:border-transparent"

@@ -125,13 +125,13 @@ def world(monkeypatch):
     async def _noop(*_a, **_k):
         return None
 
-    async def _is_active(_tid):
+    async def _is_active(_tid, *, organization_id):
         return w.active
 
-    async def _source(_tid):
+    async def _source(_tid, *, organization_id):
         return "chat"
 
-    async def _alive(_tid):
+    async def _alive(_tid, *, organization_id):
         return "alive"
 
     async def _false(*_a, **_k):
@@ -445,7 +445,7 @@ def test_a_buffered_steer_survives_the_owner_dying(world):
     steer._PENDING_GUIDANCE.clear()
     steer._SEEN_STEER_IDS.clear()
     world.active = False
-    asyncio.run(stream_relay.push_event("t-crash", {"type": "RUN_FINISHED", "interrupted": True}))
+    asyncio.run(stream_relay.push_event("t-crash", {"type": "RUN_FINISHED", "interrupted": True}, organization_id=_ORG))
     code, _ = _post(_body("t-crash", "", followup=True))
     assert code == 200
     assert world.payloads[-1]["message"] == f"[steer from {_ALICE}] and the owner"

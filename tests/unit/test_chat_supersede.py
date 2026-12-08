@@ -152,7 +152,8 @@ def test_the_route_deletes_only_after_every_refusal():
     route = src.index("_decision = await _route_incoming_turn(")
     no_steer = src.index('if _supersedes and _decision.route.name != "ENGAGE":')
     steer = src.index("_steered = await _apply_turn_decision(")
-    refuse = src.index("await _refuse_if_another_run_is_active(thread_id, _actor)")
+    refuse = src.index(
+        "await _refuse_if_another_run_is_active(\n            thread_id, _actor, organization_id=_room_org,")
     delete = src.index("supersede_rows, req.thread_id")
     assert check < route < no_steer < steer < refuse < delete
     assert "supersede_turn(" not in src

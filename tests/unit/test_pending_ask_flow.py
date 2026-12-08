@@ -563,7 +563,7 @@ def test_a_live_question_sends_no_parked_run(flag_on, ask_db, liveness, db_down,
     """A question that a live run waits on is not parked, so its row names
     no parked run."""
     _resume_flags(monkeypatch, resume="*", late="*")
-    asyncio.run(stream_relay.mark_active("t-live", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-live", reset=True, actor=_ALICE, organization_id=_ORG_A))
     asyncio.run(stream_relay.register_live_run(
         "t-live", organization_id=_ORG_A, actor=_ALICE, token="tok-t-live",
     ))
@@ -617,7 +617,7 @@ def test_a_live_run_that_asks_is_needs_input_and_others_run(
     flag_on, ask_db, liveness, db_down,
 ):
     for tid in ("t-asks", "t-works"):
-        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE))
+        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG_A))
         asyncio.run(stream_relay.register_live_run(
             tid, organization_id=_ORG_A, actor=_ALICE, token=f"tok-{tid}",
         ))
@@ -678,7 +678,7 @@ def test_the_chat_gets_its_parked_card_back(flag_on, ask_db, liveness, monkeypat
 def test_an_open_card_of_a_live_run_is_answered_by_that_run(flag_on, ask_db, liveness, monkeypatch):
     from orchestrator import run_liveness
 
-    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE, organization_id=_ORG_A))
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {"t-livecard"})
     _seed_open_row(ask_db, _ORG_A, "t-livecard", _ALICE)
     res = _pending(monkeypatch, can_send=True, thread_id="t-livecard")

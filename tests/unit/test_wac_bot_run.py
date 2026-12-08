@@ -366,7 +366,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     import orchestrator.stream_relay as relay
 
-    async def _is_active(thread_id: str) -> bool:
+    async def _is_active(thread_id: str, *, organization_id) -> bool:
         return w.busy
 
     monkeypatch.setattr(relay, "is_active", _is_active)

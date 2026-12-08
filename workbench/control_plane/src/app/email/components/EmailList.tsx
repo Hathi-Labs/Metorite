@@ -12,6 +12,7 @@ import { MailboxChip } from "./MailboxChip";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { LabelChip, ColorSwatch, LabelColorGrid } from "./LabelChip";
 import { presetForLabel } from "../lib/labelColors";
 import { FixDialog } from "./automation/ai-settings/fixDialog";
@@ -370,7 +371,7 @@ export function EmailList({
   }, [emails, listKey, schedulePrefetch, still]);
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="flex flex-col h-full overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-list": "" } : {})}>
       {/* Contextual toolbar row — MOBILE ONLY. On desktop the single
           EmailToolbar below the page top bar (spanning both columns) provides
           these actions instead.
@@ -539,6 +540,7 @@ export function EmailList({
               <div
                 key={email.id}
                 data-email-row={email.id}
+                {...(DESIGN_REFRESH ? { "data-rf-mail-row": email.isRead ? "read" : "unread" } : {})}
                 className={`group relative flex items-stretch border-b border-border ${
                   isSel ? "bg-primary/5" : ""
                 }`}
@@ -567,12 +569,13 @@ export function EmailList({
                 onTouchEnd={cancelLongPress}
                 onTouchCancel={cancelLongPress}
                 className={rowButtonClass(selectedId === email.id)}
+                {...(DESIGN_REFRESH ? { "data-rf-mail-open": selectedId === email.id ? "on" : "off" } : {})}
               >
                 <UnreadLabel isRead={email.isRead} />
                 {/* Sender + indicators + time */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`text-xs truncate ${tone.sender}`}>
+                    <span className={`text-xs truncate ${tone.sender}`} {...(DESIGN_REFRESH ? { "data-rf-mail-sender": "" } : {})}>
                       {email.from.name}
                     </span>
                     {(() => {
@@ -602,7 +605,7 @@ export function EmailList({
                     {email.isStarred && (
                       <AppIcon name="Star" size={10} className="text-warning fill-warning" />
                     )}
-                    <span className={`text-[10px] whitespace-nowrap ${tone.time}`}>
+                    <span className={`text-[10px] whitespace-nowrap ${tone.time}`} {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
                       {timeLabel(email.receivedAt)}
                     </span>
                   </div>
@@ -611,6 +614,7 @@ export function EmailList({
                 {/* Subject */}
                 <div
                   className={`text-xs truncate ${tone.subject}`}
+                  {...(DESIGN_REFRESH ? { "data-rf-mail-subject": "" } : {})}
                 >
                   {email.subject}
                 </div>
@@ -620,10 +624,11 @@ export function EmailList({
                 {email.highlight ? (
                   <div
                     className="text-[11px] text-muted-foreground truncate leading-relaxed"
+                    {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}
                     dangerouslySetInnerHTML={renderHighlight(email.highlight)}
                   />
                 ) : (
-                  <div className="text-[11px] text-muted-foreground truncate leading-relaxed">
+                  <div className="text-[11px] text-muted-foreground truncate leading-relaxed" {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}>
                     {email.snippet}
                   </div>
                 )}
