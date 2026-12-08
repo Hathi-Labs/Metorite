@@ -3847,6 +3847,11 @@ _FIX_LINES = {
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
 }
+#: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
+#: member cannot fix it by editing the manifest. The words say what happened and the two ways out.
+_LIMIT_WORDS = "The workspace is full, so the app is not published. The draft is safe."
+_LIMIT_FIX = ("Tell the member: delete an old app that they do not use, then publish again, or ask "
+              "an admin to remove one. Do not retry before.")
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."
 #: The longest name in one problem. Three names, the longest kind and the
@@ -4672,6 +4677,8 @@ def _problems(reply: _Reply, manifest: dict[str, Any]) -> dict[str, Any]:
                 where.append(f"{label} {_problem_name(p.get(label))}")
         words = _KIND_WORDS.get(kind, _OTHER_WORDS)
         fix = _FIX_LINES.get(kind, _OTHER_FIX)
+        if p.get("budget") is True:
+            words, fix = _LIMIT_WORDS, _LIMIT_FIX
         errors.append({
             "path": _problem_path(manifest, p.get("object"), p.get("field"), p.get("rule")),
             "message": f"{kind}: {', '.join(where)}. {words} {fix}"})
@@ -4721,6 +4728,9 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         plan = await _plan_on_record(stored, pid)
         if plan is None:
             return _refusal(_NO_PLAN, package_id=pid)
+        broken = await _screen_gate(pid)
+        if broken is not None:
+            return broken
         if await _must_ask():
             held = await _held_publish(pid, current, stored, digest, notes, plan)
             if held is not None:
@@ -4753,6 +4763,29 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         return _package_fail(reply, "published")
     await _drop_plan(stored)
     return _published(reply, pid)
+
+
+#: STU-CF-R3. The refusal of a publish while the latest check of the draft found a screen that does not
+#: compile, throws, or draws nothing. It says what happened and what to do, in words for the member.
+_PKG_SCREEN_BROKEN = ("Nothing was published. The latest check of the draft found a screen that does not "
+                      "work: it does not compile, it throws an error, or it shows a blank page. Fix the "
+                      "screen with a file save, and check it again. Publish only after the check says ok. "
+                      "Tell the member that the app is not live yet, and why.")
+
+
+async def _screen_gate(pid: str) -> dict[str, Any] | None:
+    """The refusal of a publish with a failed check, or None to go on. It reads the check of the browser of
+    the member once, with no wait, and spends no round of the repair loop. A draft with no result, a draft
+    with no screen and a fault of the read go on: the rules of Mira say never to call an app live before
+    an ok check."""
+    try:
+        found = await _check_once(pid, count_round=False)
+    except Exception:  # a fault of the read never blocks a publish by itself
+        return None
+    if found.get("check") != "errors":
+        return None
+    return _refusal(_PKG_SCREEN_BROKEN, package_id=pid, check="errors",
+                    failed=found.get("failed"))
 
 
 async def _held_publish(
@@ -11331,7 +11364,10 @@ _CHECK_UNCHECKED = f"{CHECK_UNCHECKED}. Never say that a screen compiles before 
 _CHECK_NO_SCREEN = ("The draft has no screen to check. A screen is a file screens/<name>/index.tsx "
                     "or screens/<Name>.tsx. "
                     "Never say that a screen compiles.")
-_CHECK_OK = "Each screen of the draft compiles in the browser of the author."
+_CHECK_OK = ("Each screen of the draft compiled, drew on the screen and threw no error in the "
+             "browser of the author.")
+_CHECK_NOT_PAINTED = ("The screen compiled, but the browser has not shown that it drew. Never say "
+                      "that the app is built, live or published before a check says ok.")
 _CHECK_ERRORS = ("A screen does not compile. Fix the lines below with a file save, then check "
                  "again after the member opens the app in Studio.")
 _CHECK_NOTE = "The lines below are compile errors of the screens of the draft."
@@ -11423,8 +11459,9 @@ async def studio_check_screen(package_id: str) -> dict[str, Any]:
         waited += _CHECK_POLL_SECONDS
 
 
-async def _check_once(pid: str) -> dict[str, Any]:
-    """One read of the check results of the draft, as :func:`studio_check_screen` answers it."""
+async def _check_once(pid: str, *, count_round: bool = True) -> dict[str, Any]:
+    """One read of the check results of the draft, as :func:`studio_check_screen` answers it.
+    With *count_round* false (the gate of a publish), an ``errors`` answer uses no repair round."""
     try:
         reply = await _send("GET", f"/studio/packages/{pid}/files/check", None,
                             miss=_CHECK_UNCHECKED)
@@ -11444,8 +11481,11 @@ async def _check_once(pid: str) -> dict[str, Any]:
                        screens=[], note=_CHECK_NO_SCREEN)
     bad = [p for p in screens if isinstance(results.get(p), dict)
            and results[p].get("ok") is False]
+    # STU-CF-R3: an ok result counts only with the render verdict. A browser that sent none is unchecked.
     missing = [p for p in screens if not (isinstance(results.get(p), dict)
-                                          and isinstance(results[p].get("ok"), bool))]
+                                          and isinstance(results[p].get("ok"), bool)
+                                          and (results[p]["ok"] is False
+                                               or results[p].get("rendered") is True))]
     if bad:
         from acb_skills.untrusted import UntrustedFrame
 
@@ -11454,11 +11494,12 @@ async def _check_once(pid: str) -> dict[str, Any]:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="errors",
                        screens=screens, failed=bad, unchecked=missing,
                        lines=frame.wrap("STUDIO CHECK", "\n".join(lines)),
-                       rounds_left=_take_check_round(),
+                       rounds_left=_take_check_round() if count_round else 0,
                        note=f"{_CHECK_ERRORS} {frame.note(_CHECK_NOTE)}")
     if missing:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="unchecked",
-                       screens=screens, unchecked=missing, note=_CHECK_UNCHECKED)
+                       screens=screens, unchecked=missing,
+                       note=f"{_CHECK_UNCHECKED} {_CHECK_NOT_PAINTED}")
     return _result(True, [], [], package_id=pid, based_on=based_on, check="ok",
                    screens=screens, note=_CHECK_OK)
 

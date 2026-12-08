@@ -369,7 +369,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     libs = _vendor_specs()
     assert len(libs) == 13 and "three" in libs and "recharts" in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
-    assert len(tp.PACKS["studio-code"].rules.split()) <= 900, "the rules keep to 900 words (800 plus the KIT2 part names)"
+    assert len(tp.PACKS["studio-code"].rules.split()) <= 1050, "the rules keep to 1050 words (900 plus the build-flow rules of STU-CF-R3)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -1024,7 +1024,7 @@ async def test_a_file_read_does_not_mark_the_chat(gw: Gateway, monkeypatch) -> N
 # Spec: ``G16.md``, "G16c design", acceptance 8 to 12. Each fence ran red
 # under its mutation, and the code came back after each.
 
-OK_RESULT = {"ok": True, "errors": [], "compiler": "esbuild-wasm@0.28.1", "runtime": "r1"}
+OK_RESULT = {"ok": True, "errors": [], "compiler": "esbuild-wasm@0.28.1", "runtime": "r1", "rendered": True}
 ZWSP = chr(0x200B)
 
 
@@ -1247,3 +1247,63 @@ def test_the_cap_keeps_the_code_pack_on_a_studio_build() -> None:
     assert tp._new_pack_victim(order, layers, "email the approver") != "studio-code"
     assert tp.matched_layer("studio-approvals",
                             "each request has a stage: draft, pending approval, approved") is None
+
+
+# STU-CF-R3 (tasks 5548, 5554): the render verdict, the publish gate, the limit words and the build rules.
+
+
+async def test_an_ok_result_with_no_render_verdict_is_never_ok(screens: Gateway) -> None:
+    """A compile that passed is not a screen that drew. A result with no ``rendered: true`` stays
+    unchecked. Mutation: drop the ``rendered`` test in ``_check_once`` -> red."""
+    no_verdict = {k: v for k, v in OK_RESULT.items() if k != "rendered"}
+    screens.results = {"screens/Visits.tsx": no_verdict, "screens/Pay.tsx": OK_RESULT}
+    out = await st.studio_check_screen(PID)
+    assert out["ok"] is False and out["check"] == "unchecked"
+    assert out["unchecked"] == ["screens/Visits.tsx"]
+    assert "Never say that the app is built, live or published" in out["note"]
+
+
+async def test_a_blank_screen_is_errors_not_ok(screens: Gateway) -> None:
+    screens.results = {"screens/Visits.tsx": OK_RESULT,
+                       "screens/Pay.tsx": _bad("screens/Pay.tsx:1:1 render error: The screen drew nothing.")}
+    out = await st.studio_check_screen(PID)
+    assert out["ok"] is False and out["check"] == "errors" and out["failed"] == ["screens/Pay.tsx"]
+
+
+async def test_a_publish_is_refused_while_a_screen_check_failed(screens: Gateway, monkeypatch) -> None:
+    """The gate reads the latest check and spends no repair round. A failed screen refuses with words
+    for the member. A good or missing check goes on. Mutation: drop ``_screen_gate`` -> red."""
+    monkeypatch.setattr(st, "_CHECK_ROUNDS", {})
+    screens.results = {"screens/Pay.tsx": _bad("screens/Pay.tsx:1:1 render error: The screen drew nothing.")}
+    out = await st._screen_gate(PID)
+    assert out is not None and out["ok"] is False and out["check"] == "errors"
+    assert "blank page" in out["errors"][0]["message"] and "not live yet" in out["errors"][0]["message"]
+    assert st._CHECK_ROUNDS == {}, "the gate counts no round"
+    screens.results = {"screens/Visits.tsx": OK_RESULT, "screens/Pay.tsx": OK_RESULT}
+    assert await st._screen_gate(PID) is None
+    screens.results = {}
+    assert await st._screen_gate(PID) is None
+
+
+def test_the_publish_calls_the_screen_gate_after_the_plan_and_before_the_card() -> None:
+    src = inspect.getsource(st.studio_publish)
+    assert src.index("_plan_on_record") < src.index("_screen_gate(pid)") < src.index("_must_ask()")
+
+
+def test_a_full_workspace_says_what_happened_and_what_to_do() -> None:
+    reply = st._Reply(409, {"detail": {"code": st._OUT_OF_SYNC, "problems": [
+        {"kind": "store_refused", "object": "visit", "field": None, "rule": None, "budget": True,
+         "message": "An organization holds at most 200 objects"}]}})
+    out = st._problems(reply, {"objects": []})
+    msg = out["errors"][0]["message"]
+    assert "workspace is full" in msg and "delete an old app" in msg and "ask an admin" in msg
+    assert "A limit stopped it" not in msg
+    assert len(msg) <= st.MAX_ERROR_MESSAGE_CHARS
+
+
+def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:
+    rules = " ".join(tp.PACKS["studio-code"].rules.split())
+    for needle in ("Never say built, live or published before ok", "SAMPLE DATA", "Customer 1",
+                   "relative to today", "board columns", "ONE TITLE", "placed in the AppShell actions",
+                   "FIGURES", "formatMoney", "purchase_request", "plural label", "workspace is full"):
+        assert needle in rules, needle

@@ -763,7 +763,8 @@ def _store_errors() -> Iterator[None]:
             "Nothing was published.",
             "problems": [
                 {"kind": p.kind, "object": p.object, "field": p.field, "rule": p.rule,
-                 "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
+                 "message": p.message, "budget": bool(p.budget)}
+                for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
         detail = {"code": DRAFT_CHANGED, "message": str(exc)}

@@ -497,7 +497,9 @@ const SCREEN_SDK = `
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
-      })
+      }),
+      // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.
+      rendered: function (painted, note) { postConsole("render", (painted ? "painted" : "blank") + (note ? ": " + String(note) : ""), null); }
     });
   })();
 </script>`;
