@@ -78,8 +78,6 @@ window.addEventListener("error", (e) => report("kit-error", e.message));
   }
   const frame = page.frames().find((f) => f !== page.mainFrame());
   const text = frame ? await frame.locator("body").innerText() : "";
-  console.log(`TEXT[${NAME}]: ${text.slice(0, 300).replace(/\n/g, " | ")}`);
-  console.log(`ERRORS[${NAME}]: ${JSON.stringify(errors)}`);
   expect(text).not.toContain("did not load");
   expect(errors).toEqual([]);
 });
