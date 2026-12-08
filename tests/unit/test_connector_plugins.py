@@ -57,7 +57,8 @@ def test_this_system_reads_the_platform(platform, system):
 
 
 def test_windows_and_dev_offer_tally_and_macos_does_not():
-    assert catalog.offered(catalog.WINDOWS) == ("tally",)
+    assert catalog.offered(catalog.WINDOWS) == ("tally", "business-central")
+    assert catalog.offered(catalog.MACOS) == ("business-central",)
     assert catalog.offered(catalog.DEV) == tuple(p.kind for p in catalog.PLUGINS)
     assert "tally" not in catalog.offered(catalog.MACOS)
 
@@ -170,16 +171,23 @@ def test_an_unknown_kind_is_refused(monkeypatch, system):
 
 
 def test_dev_keeps_each_kind_of_the_settings(monkeypatch):
-    """The catalog has no BC row yet (BC-OP-4b adds it). ``dev`` keeps the BC
-    settings valid, so the BC tests run on Linux."""
+    """``dev`` keeps the BC settings valid, so the BC tests run on Linux."""
     _on(monkeypatch, catalog.DEV)
+    assert Settings(**BC).validate().kind == "business-central"
+
+
+@pytest.mark.parametrize("system", [catalog.WINDOWS, catalog.MACOS])
+def test_windows_and_macos_keep_the_bc_settings_valid(monkeypatch, system):
+    """BC-OP-2 merged BC settings that validate on Windows. The BC row keeps
+    them valid there, and on macOS with the sign-in mode ``basic``."""
+    _on(monkeypatch, system)
     assert Settings(**BC).validate().kind == "business-central"
 
 
 def test_windows_refuses_a_kind_that_the_catalog_does_not_hold(monkeypatch):
     _on(monkeypatch, catalog.WINDOWS)
-    with pytest.raises(SettingsError, match="not offered"):
-        Settings(**BC).validate()
+    with pytest.raises(SettingsError, match=r"not offered|must be"):
+        Settings(kind="sap").validate()
 
 
 def test_bc_auth_windows_is_refused_on_macos(monkeypatch):
