@@ -195,7 +195,6 @@ HERE = "http://127.0.0.1:{port}"
         HERE + f"/BC230/api/v2.0/companies({FIRST})/vendors",  # another entity
         HERE + "/BC230/api/v2.0/companies",  # another resource
         HERE + "/BC230/../OTHER/" + RES,  # a dot segment
-        HERE + "/BC230/api/../" + RES,  # an absolute dot link back to page 1
         HERE + "/BC230/%2e%2e/OTHER/" + RES,  # encoded
         HERE + "/BC230/%2E%2E/OTHER/" + RES,  # encoded, upper case
         HERE + "/BC230/%252e%252e/OTHER/" + RES,  # encoded twice
@@ -212,6 +211,8 @@ HERE = "http://127.0.0.1:{port}"
         "/BC230/../OTHER/" + RES,  # a relative link to another instance
         HERE + "/BC230/" + RES + "/..",  # a dot segment at the end
         HERE + "/BC230/" + RES + "%2F",  # an encoded slash at the end
+        "http://[::1/x",  # a host that does not parse
+        "http://[zz]/BC230/x",  # a bracket host that is not IPv6
     ],
 )
 async def test_a_next_link_to_another_resource_is_refused(fake, link):
@@ -220,6 +221,60 @@ async def test_a_next_link_to_another_resource_is_refused(fake, link):
     with pytest.raises(BcUnreadable):
         await _client(fake.url).api_rows(FIRST, "customers")
     assert len(fake.seen) == 1  # the reader never followed it
+
+
+@pytest.mark.parametrize("name", ["x/../../../OTHER/ODataV4/Q", "x/../../OTHER"])
+async def test_a_raw_slash_name_that_httpx_resolves_elsewhere_is_refused(fake, name):
+    """Page 1 sends the name encoded. A raw nextLink holds its slashes and
+    dots, and httpx would remove the dot segments and send another path. The
+    reader compares the path that httpx sends, so it refuses the link."""
+    fake.extra_ledger = {name: [{"Entry_No": n} for n in range(3)]}
+    fake.max_page = 1
+    fake.raw_next_link = True
+    with pytest.raises(BcUnreadable):
+        await _client(fake.url).odata_rows(name, "CustomerLedgerEntries")
+    assert len(fake.seen) == 1
+    assert not any("OTHER" in s.path.split("Company(")[0] for s in fake.seen)
+
+
+SAME_PLACE = "http://127.0.0.1:7048"
+
+
+@pytest.mark.parametrize(
+    "first,link,ok",
+    [
+        ("/BC230/" + RES, "/bc230/" + RES, True),  # ASCII case folds
+        (
+            q.odata_path("BC230", MULLER, "X"),
+            "/BC230/ODataV4/Company('M\u00fcller (DE)')/X",  # raw against encoded
+            True,
+        ),
+        (
+            "/BusinessCentral/ODataV4/Company('Strasse%20K')/X",
+            "/Busine%C3%9FCentral/ODataV4/Company('Strasse%20K')/X",  # sharp s
+            False,
+        ),
+        (
+            "/BusinessCentral/ODataV4/Company('Strasse%20K')/X",
+            "/BusinessCentral/ODataV4/Company('Stra%C3%9Fe%20%E2%84%AA')/X",  # Kelvin sign
+            False,
+        ),
+        # httpx removes the dots, so it sends page 1 itself: the same resource.
+        ("/BC230/" + RES, "http://127.0.0.1:7048/BC230/api/../" + RES, True),
+        ("/BC230/" + RES, "http://127.0.0.1:7048/BC230/../OTHER/" + RES, False),
+        ("/BC230/" + RES, "http://[::1/x", False),
+        ("/BC230/" + RES, "http://[zz]/BC230/x", False),
+    ],
+)
+def test_same_place_compares_bytes_with_ascii_case_only(first, link, ok):
+    instance = first.split("/")[1]
+    reader = _client(SAME_PLACE, bc_instance=instance)
+    start = SAME_PLACE + first
+    if ok:
+        assert reader._same_place(start, start, link)
+    else:
+        with pytest.raises(BcUnreadable):
+            reader._same_place(start, start, link)
 
 
 def test_the_canonical_path_of_a_raw_and_an_encoded_name_is_equal():

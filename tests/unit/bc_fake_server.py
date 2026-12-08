@@ -213,6 +213,8 @@ class FakeBc:
     #: and raw characters outside ASCII, as a BC server may send it. False:
     #: the path exactly as the client sent it, with its encoding.
     raw_next_link: bool = False
+    #: More OData companies and their ledger rows, for one test.
+    extra_ledger: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     forced: deque[tuple[int, dict[str, str]]] = field(default_factory=deque)
     certfile: str | None = None
     keyfile: str | None = None
@@ -398,12 +400,12 @@ class FakeBc:
         if not m:
             return Response(status_code=404)
         name = m.group(1).replace("''", "'")
-        if name not in {c["Name"] for c in self._odata_companies}:
+        if name not in {c["Name"] for c in self._odata_companies} | set(self.extra_ledger):
             return Response(status_code=404)
         service = m.group(2)
         if service not in self.services:
             return Response(status_code=404)
-        rows = self._ledger["by_company"].get(name, [])
+        rows = self._ledger["by_company"].get(name) or self.extra_ledger.get(name, [])
         return self._list(request, rows, query)
 
     def _list(

@@ -13,9 +13,9 @@ connection, and no call waits on the pool of another call.
   deadline.
 - **Paging.** ``$top=<cap + 1>`` and ``Prefer: odata.maxpagesize=100``. The
   reader follows ``@odata.nextLink`` for 10 pages at most. A link must keep
-  the scheme, the host and the port, and point to the resource of page 1:
-  its path, decoded once and case-folded, equals that of the first request.
-  Only the query may change.
+  the scheme, the host and the port, and point to the resource of page 1.
+  The reader compares the paths that httpx sends, decoded once, with ASCII
+  letters in lower case. Only the query may change.
 - **The mode detect.** ``api/v2.0/companies`` first. A 404 or a 405 makes the
   reader read ``ODataV4/Company``.
 
@@ -327,20 +327,23 @@ class BcClient:
         port, have no user part, and have the canonical path of the first
         request of this read. The reader built that path itself, so it is the
         trusted reference. The path comes only from the joined link, never
-        from its query.
+        from its query. Both sides are the path that httpx sends, so a raw
+        ``/../`` in a name cannot move the request after the check.
         """
-        target = urljoin(current, next_link)
-        here, there, start = urlsplit(self._settings.bc_url), urlsplit(target), urlsplit(first)
+        start = urlsplit(first)
         try:
+            target = urljoin(current, next_link)
+            here, there = urlsplit(self._settings.bc_url), urlsplit(target)
             same = (
                 there.scheme == here.scheme
                 and (there.hostname or "") == (here.hostname or "")
                 and _port(there) == _port(here)
                 and not there.username
                 and not there.password
-                and canonical_path(there.path) == canonical_path(start.path)
+                # The paths that httpx SENDS, after it removes dot segments.
+                and canonical_path(_sent_path(target)) == canonical_path(_sent_path(first))
             )
-        except ValueError:
+        except (ValueError, httpx.InvalidURL):
             same = False
         if not same:
             log.warning("bc read: bc_unreadable, a nextLink to another place on %s", start.path)
@@ -415,12 +418,21 @@ class BcClient:
         raise last
 
 
-def canonical_path(path: str) -> str:
-    """The path decoded once, as UTF-8, and case-folded. A raw form and an
-    encoded form of the same name give the same text. A ``%`` that does not
-    start two hex digits stays as it is. Bytes that are not UTF-8 stay as
-    surrogates, so they never equal a clean path."""
-    return unquote(path, encoding="utf-8", errors="surrogateescape").casefold()
+def _sent_path(url: str) -> bytes:
+    """The path that httpx sends for this URL, before the ``?``."""
+    return httpx.URL(url).raw_path.split(b"?", 1)[0]
+
+
+def canonical_path(path: str | bytes) -> bytes:
+    """The path decoded once, as UTF-8, with ASCII letters made lower case.
+
+    The result is bytes. A raw form and an encoded form of the same name give
+    the same bytes. A ``%`` that does not start two hex digits stays as it
+    is. Only ASCII case folds, so ``ß`` never equals ``ss`` and the Kelvin
+    sign never equals ``K``."""
+    text = path.decode("latin-1") if isinstance(path, bytes) else path
+    decoded = unquote(text, encoding="utf-8", errors="surrogateescape")
+    return decoded.encode("utf-8", "surrogateescape").lower()
 
 
 def _port(parts: Any) -> int:
