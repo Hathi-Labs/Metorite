@@ -134,9 +134,15 @@ describe("the line of an email card", () => {
     expect(again.resolved.has(card.key)).toBe(true);
   });
 
-  it("reads Not sent with one step when the card expired", () => {
+  it("reads Not sent with one step when the card expired, as an alert", () => {
     const gone = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", { outcome: "expired" }));
     expect(line(gone)).toBe(`Not sent · ${LABEL}. This card expired. Draft it again.`);
+    // Mutation: keep the kind of the press, and the refusal draws a green check.
+    expect(gone.receipts[0].kind).toBe("refused");
+    const sent = confirmationReducer(pressed(), settleAnswer(card, "ok", undefined, { outcome: "sent", at: AT }));
+    expect(sent.receipts[0].kind).toBe("approved");
+    const unknown = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", { outcome: "unknown" }));
+    expect(unknown.receipts[0].kind).toBe("notDone");
   });
 
   it("keeps the line of each other card as before", () => {

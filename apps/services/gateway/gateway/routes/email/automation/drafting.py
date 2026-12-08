@@ -4551,6 +4551,17 @@ DRAFT_SEND_LOCK_SQL = (
 DRAFT_SENDING_DETAIL = "This draft is sending now. Check Sent in a moment."
 
 
+async def _lock_draft_send(db: Any, draft_id: str) -> None:
+    """Task 5642: one send of a draft at a time, or a 409.
+
+    The lock is of the transaction of *db*, so it ends with the DELETE of the
+    row in the same block. A second send of the same draft gets 409 and calls
+    no provider. Never a row lock: ``_commit_draft_move`` updates the row from
+    a second session, and it would wait on the first for ever."""
+    if not (await db.execute(text(DRAFT_SEND_LOCK_SQL), {"id": draft_id})).scalar():
+        raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
+
+
 @router.post("/drafts/send")
 async def send_draft_endpoint(
     req: DraftSendRequest,
@@ -4563,12 +4574,7 @@ async def send_draft_endpoint(
     _refuse_bad_draft_id(req.draft_id)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
-        # Task 5642: one send of a draft at a time. The lock is of the
-        # transaction, so it ends with the DELETE of the row below. A second
-        # send of the same draft gets 409 and calls no provider. Never a row
-        # lock: `_commit_draft_move` updates this row from a second session.
-        if not (await db.execute(text(DRAFT_SEND_LOCK_SQL), {"id": req.draft_id})).scalar():
-            raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
+        await _lock_draft_send(db, req.draft_id)
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
             " bcc_addresses, body_text, thread_id, internet_message_id"

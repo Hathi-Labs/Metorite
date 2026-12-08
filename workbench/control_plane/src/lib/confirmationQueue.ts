@@ -587,6 +587,25 @@ function receiptHead(r: ConfirmationReceipt): string {
   }
 }
 
+/** Task 5642: the look of the line of a card act. A mail that went keeps the
+ *  check, a send in flight spins, a refusal is an alert, and a send that the
+ *  mail server did not confirm is a warning. */
+function cardActKind(card: CardActResult): ConfirmationReceipt["kind"] {
+  switch (card.outcome) {
+    case "sent":
+    case "saved":
+    case "already_sent":
+    case "already_saved":
+      return "approved";
+    case "sending":
+      return "applying";
+    case "unknown":
+      return "notDone";
+    default:
+      return "refused";
+  }
+}
+
 function placeOf(a: { cutoff?: number; answeredAt?: number }): { cutoff?: number; at?: number } {
   return {
     ...(a.cutoff === undefined ? {} : { cutoff: a.cutoff }),
@@ -950,7 +969,7 @@ export function confirmationReducer(
         answering: withRemoved(state.answering, action.key),
         errors: withoutError(state.errors, action.key),
         receipts: settleReceipt(state.receipts, action.key, (r) =>
-          ({ ...r, kind: r.intent, card: action.card, undo: undefined })),
+          ({ ...r, kind: cardActKind(action.card), card: action.card, undo: undefined })),
         ...(state.reopenable?.has(action.key) ? { reopenable: withRemoved(state.reopenable, action.key) } : {}),
       };
     case "notDone":

@@ -38,10 +38,8 @@ from typing import Any
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
-from gateway.routes.email.automation import card_sent
-from gateway.routes.email.automation import drafting
+from gateway.routes.email.automation import card_sent, drafting, late_card
 from gateway.routes.email.automation import held_card as hc
-from gateway.routes.email.automation import late_card
 from gateway.routes.email.automation import new_mail_card as nm
 from gateway.routes.email.automation import reply_card as rc
 
