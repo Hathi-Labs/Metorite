@@ -502,6 +502,13 @@ def _apply_macos(
     if not _wait_up(f"http://127.0.0.1:{port}/health"):
         print("The connector did not start. Run setup-link --macos later.", file=sys.stderr)
         return 1
+    # CONN-3c: the menu-bar icon is an extra. A failure keeps the install whole.
+    try:
+        menubar_code = launchagent.install_menubar(runner or launchagent.run)
+    except OSError:
+        menubar_code = 1
+    if menubar_code != 0:
+        print("The menu-bar icon did not load. The connector runs without it.", file=sys.stderr)
     (opener or webbrowser.open)(f"http://127.0.0.1:{port}/setup?k={key}")
     print("Applied. The setup page is open in your browser.")
     return 0
@@ -560,7 +567,13 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
 
 def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
     """TLY-3: the tray icon of the signed-in person. It reads the status file
-    and starts ``setup-link`` beside it, with a consent prompt."""
+    and starts ``setup-link`` beside it, with a consent prompt. CONN-3c:
+    ``--macos`` shows the menu-bar icon, with no consent prompt."""
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+        from tally_bridge.tray.app import macos_launch, run_tray_macos
+
+        return run_tray_macos(macos_stores.status_path(), macos_launch())
     from tally_bridge.tray.app import elevated_launch, run_tray
     from tally_bridge.windows import stores
 
