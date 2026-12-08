@@ -94,3 +94,45 @@ def test_a_sample_row_may_use_a_field_key_that_looks_like_style():
     assert any("style choice" in e.message for e in validate_manifest(m))
     m2 = _manifest([{"title": "#ff0000"}])
     assert validate_manifest(m2) != []
+
+
+# --- STU-CF-R4: a sample value meets the rule of its field type -----------------------------------
+
+
+def _typed(rows: list[dict[str, Any]], *fields: dict[str, Any]) -> dict[str, Any]:
+    m = _manifest()
+    m["objects"] = [{"name": "candidate", "fields": list(fields), "samples": rows}]
+    return m
+
+
+def _messages(m: dict[str, Any]) -> list[str]:
+    return [e.message for e in validate_manifest(m)]
+
+
+def test_a_phone_with_spaces_is_refused_with_the_row_and_the_form():
+    m = _typed([{"name": "A", "phone": "+91 98765 43210"}, {"name": "B", "phone": "+919876543210"}],
+               {"key": "name", "type": "text"}, {"key": "phone", "type": "phone"})
+    assert _messages(m) == [
+        "samples of candidate, row 1, phone: use the international form with no spaces, such as +919876543210"]
+
+
+def test_a_file_field_takes_no_sample_value():
+    m = _typed([{"name": "A", "receipt": "receipt.pdf"}], {"key": "name", "type": "text"}, {"key": "receipt", "type": "file"})
+    msgs = _messages(m)
+    assert len(msgs) == 1 and "row 1, receipt: a file field takes no sample value" in msgs[0]
+    assert "receipt.pdf" not in msgs[0]
+
+
+def test_one_line_for_each_bad_value_and_a_missing_required_value():
+    m = _typed([{"name": "A", "start": "tomorrow", "stage": "Gone"}, {"start": "2026-12-01"}],
+               {"key": "name", "type": "text", "required": True}, {"key": "start", "type": "date"},
+               {"key": "stage", "type": "select", "options": ["New", "Hired"]})
+    assert len(_messages(m)) == 3
+    assert any("row 2, name: this field is required" in x for x in _messages(m))
+
+
+def test_good_typed_samples_pass():
+    m = _typed([{"name": "A", "phone": "+919876543210", "fee": {"minor": 1500, "currency": "INR"}, "on": "2026-12-08"}],
+               {"key": "name", "type": "text"}, {"key": "phone", "type": "phone"},
+               {"key": "fee", "type": "money"}, {"key": "on", "type": "date"})
+    assert validate_manifest(m) == []

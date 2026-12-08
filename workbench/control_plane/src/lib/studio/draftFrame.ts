@@ -74,6 +74,10 @@ export function frameDoorSamples(manifest: unknown): Record<string, Record<strin
   for (const o of raw) {
     if (typeof o.name !== "string" || !Array.isArray(o.samples)) continue;
     const rows = o.samples.filter(isObject).slice(0, 8);
+    // STU-CF-R4: a row that the preview leaves out is named, never dropped in silence.
+    if (rows.length < o.samples.length) {
+      console.error(`${o.samples.length - rows.length} sample row(s) of ${o.name} are left out: a sample row is an object, and an object holds at most 8.`);
+    }
     if (rows.length) out[o.name.trim()] = rows;
   }
   return out;

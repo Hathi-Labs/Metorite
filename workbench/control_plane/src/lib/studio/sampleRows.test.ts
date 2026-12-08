@@ -7,7 +7,7 @@
  * Mutation 4: call `fetch` in `sampleRows.ts`. "calls no network" turns red.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
@@ -217,7 +217,13 @@ describe("STU-CF-R3: believable sample rows", () => {
 
   it("uses the own rows by slot, and drops an own row that fails the field check", () => {
     const f: FieldSpec[] = [{ key: "title", type: "text", required: true }, { key: "n", type: "number" }];
-    const rows = sampleRowsFor(f, 5, { today: TODAY, own: [{ title: "Mine one", n: 7 }, { n: 1 }, { title: "Mine three", extra: 1 }, { title: "Mine four" }] });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const rows = sampleRowsFor(f, 5, { today: TODAY, self: "job", own: [{ title: "Mine one", n: 7 }, { n: 1 }, { title: "Mine three", extra: 1 }, { title: "Mine four" }] });
+    // STU-CF-R4: each dropped row is named in a console.error, with its reason.
+    expect(err).toHaveBeenCalledTimes(2);
+    expect(String(err.mock.calls[0][0])).toContain("Sample row 2 of job is dropped");
+    expect(String(err.mock.calls[0][0])).toContain("title: This field is required.");
+    err.mockRestore();
     expect(rows).toHaveLength(5);
     expect(rows[0]).toEqual({ id: "s1", title: "Mine one", n: 7 });
     expect(rows[1].title).not.toBeUndefined();

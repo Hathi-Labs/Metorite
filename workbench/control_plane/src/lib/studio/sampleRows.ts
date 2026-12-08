@@ -12,6 +12,7 @@ import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
 import { writeBody } from "./outsideKit/writeBody";
+import { SAMPLE_ME } from "./screenMe";
 
 export const SAMPLE_COUNT = 5;
 export const SAMPLE_LABEL = "Sample data. Changes stay in this session only.";
@@ -149,6 +150,11 @@ export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMP
   const rows: Row[] = [];
   for (let i = 0; i < total; i++) {
     const given = own[i] === undefined ? null : validateRecord(fields, own[i]);
+    // STU-CF-R4: a swap is never silent. The render check reads this error, so the build fails and Mira fixes the row.
+    if (given && !given.ok) {
+      const why = given.problems.map((p) => (p.field ? `${p.field}: ${p.message}` : p.message)).join(" | ");
+      console.error(`Sample row ${i + 1} of ${opts.self ?? "an object"} is dropped, and a generated row stands in its place. ${why}`);
+    }
     if (given?.ok) {
       const row: Row = { id: `s${i + 1}` };
       for (const f of fields) if (Object.hasOwn(given.value, f.key)) row[f.key] = given.value[f.key];
@@ -247,6 +253,7 @@ export function makeRefusingDoor(
   return {
     scope: `sample-frame:${scope}`,
     sample: true,
+    me: SAMPLE_ME,
     vet: vetOf(objects, doorOpts),
     async read(source) {
       const listed = listedObject(source.action);
@@ -287,6 +294,7 @@ export function makeDraftDoor(
   };
   return {
     scope: `sample:${scope}`,
+    me: SAMPLE_ME,
     vet: vetOf(objects, doorOpts),
     async read(source) {
       const name = listedObject(source.action);
