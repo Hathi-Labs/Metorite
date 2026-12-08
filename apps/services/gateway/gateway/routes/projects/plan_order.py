@@ -51,6 +51,7 @@ from gateway.routes.projects.core import (
     router,
     task_visibility_clause,
 )
+from gateway.routes.projects.filters import unheld_clause
 from gateway.routes.projects.plan_analysis import _rank, compute_plan
 from sqlalchemy import text
 
@@ -246,14 +247,13 @@ _log = logging.getLogger(__name__)
 SKIP_READ_MS = 2000
 
 #: The ready slices of an epic that a claim may have skipped: the ones that no
-#: open run holds and that no other member holds. ``:me`` is the claimer, in
-#: lower case.
+#: run holds (``filters.unheld_clause``, the rule of the claim itself) and that
+#: no other member holds. ``:me`` is the claimer, in lower case.
 _SKIP_CANDIDATES_SQL = """
 SELECT t.id, t.task_number
   FROM pm_tasks t
  WHERE t.id = ANY(CAST(:ids AS uuid[]))
-   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs r
-                    WHERE r.task_id = t.id AND r.status = ANY(:open))
+   AND {unheld}
    AND NOT EXISTS (SELECT 1 FROM pm_task_assignees a
                     WHERE a.task_id = t.id AND lower(a.assignee) <> :me)
 """
@@ -286,8 +286,6 @@ async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, A
     candidate goes through :func:`plan_tasks`, so a hidden blocker holds it as
     it does in ``my_work``. The title of the slice never leaves.
     """
-    from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
-
     begin_nested = getattr(db, "begin_nested", None)
     if begin_nested is None:  # pragma: no cover — only the fakes lack it
         return None
@@ -305,8 +303,8 @@ async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, A
             if not ready:
                 return None
             numbers = {str(r.id): r.task_number for r in (await timed.execute(
-                text(_SKIP_CANDIDATES_SQL),
-                {"ids": ready, "open": list(AGENT_RUN_OPEN_STATUSES), "me": me},
+                text(_SKIP_CANDIDATES_SQL.format(unheld=unheld_clause())),
+                {"ids": ready, "me": me},
             )).fetchall()}
             # `plan_tasks` takes MAX_TASKS ids at a time, so read them all.
             found = sorted(numbers)

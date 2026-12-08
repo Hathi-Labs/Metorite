@@ -42,7 +42,7 @@ the timeline.
   ``test_a_claim_of_the_second_ready_slice_warns_and_names_the_first``.
 * E2. ``G/tasks.py`` ``claim_task`` skips the ``plan_order_allowed`` test.
   ``test_with_plan_order_off_a_claim_changes_nothing``.
-* E3. ``G/plan_order.py`` ``_SKIP_CANDIDATES_SQL`` drops the open-run arm.
+* E3. ``G/plan_order.py`` ``_SKIP_CANDIDATES_SQL`` drops the `{unheld}` arm.
   ``test_a_slice_with_an_open_run_is_not_skipped``.
 * E4. ``G/tasks.py`` ``claim_task`` writes no ``claim_skip_reason`` row.
   ``test_a_skip_reason_writes_one_timeline_line``.
