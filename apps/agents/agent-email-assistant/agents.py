@@ -148,7 +148,9 @@ def _lookalike_check(texts: dict[str, Any]) -> tuple[str | None, str | None]:
 # for the member and the model.
 
 #: The card line of a body with a Markdown mark.
-_FORMATTED_NOTICE = ("This text is Markdown. The sent email shows its headings, lists, "
+#: Task 5536: the card opens on the formatted mail, so the line names the
+#: formatting that the card shows, not the Markdown under it.
+_FORMATTED_NOTICE = ("The email goes out formatted, as the card shows it: headings, lists, "
                      "bold and links.")
 #: The line of a draft save of a body whose formatting did not go into it.
 #: ``send_draft`` sends the draft text as typed, marks and all.
@@ -4735,6 +4737,9 @@ async def compose_reply(
             return f"Not shown. {str(getattr(exc, 'detail', '') or exc)}"
         raise
     form = _reply_form(prep, bool(prep.get("reply_all", reply_all)))
+    if _egress_held():
+        # Task 5536: the act sends the text part alone, so the card previews it.
+        form["held"] = True
     if held_cards:
         _held_reply_form(form, prep)
     refusal, warning = _lookalike_check({"text": form["body"]})

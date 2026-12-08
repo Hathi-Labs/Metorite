@@ -268,7 +268,7 @@ describe("a card whose draft left Drafts collapses (fix round 1, item 4)", () =>
   );
   const DROPPED = [
     "data-reply-tick",
-    "<textarea",
+    "data-mail-body",
     "data-reply-send",
     "data-reply-save",
     "data-reply-discard",
@@ -328,7 +328,7 @@ describe("a card whose draft write had an unknown outcome (item 11)", () => {
     );
     expect(html).toContain(DRAFT_UNSAVED_LINE);
     expect(html).toContain("data-reply-close");
-    for (const part of ["data-reply-send", "data-reply-save", "<textarea", "data-reply-tick"]) {
+    for (const part of ["data-reply-send", "data-reply-save", "data-mail-body", "data-reply-tick"]) {
       expect(html, part).not.toContain(part);
     }
     expect(DRAFT_UNSAVED_LINE).toBe(
