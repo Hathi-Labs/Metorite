@@ -4167,9 +4167,12 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
 aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
+/* A count pill on the active row is the row's pair, turned around: the ink is
+   the pill and the fill is its text, so it reads as well as the row does. A
+   24 % wash of the ink gave about 3.1 : 1 in dark (task 5647). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
-  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
-  color: var(--primary-foreground);
+  background-color: var(--primary-foreground);
+  color: var(--primary-fill, var(--primary));
 }
 
 /* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable

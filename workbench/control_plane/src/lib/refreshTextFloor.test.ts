@@ -155,6 +155,12 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
     expect(contrast(light["--primary-foreground"], light["--primary"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
   });
 
+  it("a count pill on the row turns the same pair around, so it keeps the row's contrast (task 5647)", () => {
+    const pill = body('aside[data-design-refresh] .glass\\:bg-sidebar-accent [class*="bg-primary"] {');
+    expect(pill).toContain("background-color: var(--primary-foreground);");
+    expect(pill).toContain("color: var(--primary-fill, var(--primary));");
+  });
+
   it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
     const light = tokens(`html[data-look="glass"]${AROH}.light`);
     const dark = tokens(`html[data-look="glass"]${AROH}`);
