@@ -2,7 +2,7 @@
 
 > **Product:** Metorite (customer name Aroh) · **Workstream:** WS-DIR · **Updated:** 2026-12-09 · **Owner:** vjvarada
 
-> **Status: ACTIVE (D262).** The owner asked for the plan in chat on 2026-12-08. The owner then wrote: "whatever you think is sound ... realistically achievable ... plan it out and put it up on Metorite". That accepts the recommendations of §9.1.
+> **Status: ACTIVE (D262, accepted by delegation).** The owner asked for the plan in chat on 2026-12-08. The owner then wrote: "whatever you think is sound ... realistically achievable ... plan it out and put it up on Metorite". So the recommendations of §9.1 stand by delegation. Points 2 and 4 wait for a confirm on epic 5708.
 
 > **Built:** nothing yet. DIR-0 (task 5709) writes this spec.
 
@@ -29,7 +29,9 @@
 5. **Change course on the record.** A re-plan is a founder decision. Each answer makes a new plan version, and the old one stays (§5.5).
 6. **Later rungs:** the flow from enquiry to cash, and the worth of a lever. Then scenarios and pivots, and the team.
 
-**The founder is the first user. The team comes at rung 7.** The pilot is Fracktal Works: Tally is connected, and deals are worked in the CRM.
+**The founder is the first user. The team comes at rung 7.** The pilot is Fracktal Works. Tally is connected. Its CRM holds 575 deals, but only 12 have a close date and none has a lost reason. So the first review shows the open pipeline, and lists the gaps.
+
+**The mockups:** `specs/mockups/company_direction.html` (eight screens, at 390 px and at desktop width).
 
 ---
 
@@ -96,7 +98,7 @@ Checked on `origin/main` and the board on 2026-12-09.
 | Scheduled report email | The saved reports of Projects, with a weekly schedule | Send not built (H-111) | No monthly send |
 | A model of what the company is | `company_model.md` (WS-ONT) | Backlog | Holds definitions, not plan values |
 
-**Data on production (read-only counts, 2026-12-08).** Books are connected in three orgs, through three different doors: a Tally MCP, a Zoho Books MCP and a Zoho Books API. The Tally org (Fracktal Works) has 575 native deals and 18 stage moves.
+**Data on production (read-only counts, 2026-12-08 and 2026-12-09).** Books are connected in three orgs, through three different doors: a Tally MCP, a Zoho Books MCP and a Zoho Books API. The Tally org (Fracktal Works) has 575 deals, 18 stage moves, 12 deals with a close date and no deal with a lost reason. So a win rate cannot show for the pilot until deals carry a reason and a close date.
 
 ---
 
@@ -104,7 +106,7 @@ Checked on `origin/main` and the board on 2026-12-09.
 
 ### 4.1 Principles
 
-Each rule has its source in the research note.
+Each rule has its source in the research note. The mockups in `specs/mockups/company_direction.html` show each screen of this section.
 
 1. **The founder first.** One honest monthly ritual gives value before any nudge to the team does.
 2. **App first, plain words.** Compass opens on the destination. Setup sits behind one button (UX harness, task 5593). Members see "What we are counting on", "the plan was off" and "we fell short". The words "assumption" and "variance" stay in specs.
@@ -193,6 +195,11 @@ Only the founder and the named co-owners get it.
 - **Privacy.** The destination lives in a private project of the founder. The founder shares it with named co-owners through a D12 grant. A year goal may name it as its parent. A reader who cannot open it sees "a goal you cannot open", never its title (tier A §4.4).
 - **A change of the destination** makes a new plan version (§5.5).
 - **The migration** is expand only, and takes the next free number at build time (R1, R6).
+- **DIR-1 starts with a design check.** Three rules are not yet proven:
+  - `core.assert_goal_link` lets a writer link only a Goal that the writer can see. So the founder links the year goals, or a co-owner grant lets a lead see the destination.
+  - A D12 grant on a private project for named co-owners.
+  - A parent goal in another project, for the tier A parent of PPL-A4.
+  The check writes its answer into this section before the migration.
 
 ### 5.2 Measures, money from the books, and progress in the path's unit (DIR-5, DIR-6)
 
@@ -210,14 +217,19 @@ Their measure source kind is `books`. When ONT-3d exists, each definition points
 - **Tally:** the bridge reports (`trial_balance`, `profit_and_loss`, `outstanding`).
 - **Zoho Books:** invoices with balance. Its API has no P&L of the org, so revenue comes from invoices, and EBITDA needs the books MCP or an entered figure.
 
-**The refresh** runs on the workflow engine, as an unattended run of the connecting admin, for an org on `WORKFLOW_UNATTENDED_ORGS` (`jobs/unattended.py`). A finding on books data reaches only that admin (`proactive_loop.md` §8.5). Each value passes `number_check` before it is saved.
+**The refresh starts with a design check (DIR-5).**
+- A scheduled read of a connection, as its connecting admin, is the connector rung of `proactive_loop.md` (CSY-R0, CSY-1, CSY-2, LOOP-12, LOOP-13).
+- The workflow engine starts an unattended run only for an org on `WORKFLOW_UNATTENDED_ORGS`. `jobs/unattended.py` keeps the at-most-once ledger of such runs. It does not read a connection.
+- A finding on books data reaches only the connecting admin (`proactive_loop.md` §8.5).
+- Each value passes `number_check` before it is saved.
+- Until the check passes, rung 2 refreshes when the founder runs "Where do we stand?" in the chat.
 
 **Progress in the unit of the path (DIR-6):**
 
 | Path | What the card shows | Rule |
 |---|---|---|
 | Sale | A value range: trailing EBITDA × a multiple range | The founder or an advisor enters and confirms the multiple range. Aroh never picks it. The range carries the estimate mark |
-| IPO | The eligibility line of NSE Emerge: EBITDA of ₹1 crore from operations in 2 of the last 3 years, positive net worth, positive FCFE in 2 of 3 years, post-issue paid-up capital up to ₹25 crore | NSE circular NSE/CML/65739, 23 Dec 2024. The SEBI consultation paper of 14 Oct 2026 shows as "proposed" only, until a notification |
+| IPO | The eligibility line of NSE Emerge: EBITDA of ₹1 crore from operations in 2 of the last 3 financial years, positive net worth, positive FCFE in 2 of 3 years, post-issue paid-up capital up to ₹25 crore | NSE circular NSE/CML/65739, 23 Dec 2024. Each test is annual. DIR-3 reads the NSE definition of FCFE first. Until then, the line shows FCFE as "check with your auditor". The SEBI consultation paper of 14 Oct 2026 shows as "proposed" only, until a notification |
 | Lifestyle | Take-home against target, and the cash reserve in months of fixed cost | Take-home is entered or read from a named ledger account |
 | Growth | Revenue and EBITDA growth against the targets | None |
 
@@ -231,10 +243,12 @@ Their measure source kind is `books`. When ONT-3d exists, each definition points
 **Code computes each figure:**
 - the revenue and margin trend
 - debtor days and ageing
-- the pipeline and win rate
+- the open pipeline by stage, and the win rate when deals carry a reason and a close date
 - top-1 and top-5 customer share
 - cash
 - the drivers of the path (§5.2)
+
+**Where the arithmetic runs.** A server tool in the gateway computes each figure in Python, from the tool results of the reads. It does not use `compute_run`, which waits on an owner flip (KG-25).
 
 **The rules:**
 - Each figure passes `number_check`.
@@ -325,6 +339,12 @@ Each rung ends in its demo on production, on the pilot (D211). Each slice blocks
 | DIR-3 | 5712 | The review "Where do we stand?" (§5.3) | HIGH (model calls, credits, connector reads) · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_review.py` (new) | DIR-1 |
 | DIR-4 | 5713 | The Compass page v1 (§4.2, §6) | STANDARD UI · owner preview before the nav entry goes live | `COMPASS_ORGS` | The UI conformance suite, the UI gate, a Vitest of the page (new) | DIR-2, DIR-3 |
 
+**Done when (each task holds the full text):**
+- **DIR-1:** one destination per org. A year goal under it. A member outside the grant reads no title, path or target. A second destination is refused.
+- **DIR-2:** in a scripted session of 8 answers, the card shows each value before the confirm, and nothing saves before it.
+- **DIR-3:** on Tally fixtures, each figure has a source link. The eligibility line is right for 3 fixture years. A missing source is listed with its fix. A figure that `number_check` rejects does not show.
+- **DIR-4:** the UI gate captures pass. A member outside the grant sees no Compass entry and gets a 404.
+
 ### 7.2 Rung 2: goals under the destination move with the books (demo task 5721)
 
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
@@ -332,6 +352,10 @@ Each rung ends in its demo on production, on the pilot (D211). Each slice blocks
 | DIR-5 | 5716 | Six money measures from the books, refreshed as the connecting admin (§5.2) | HIGH (connector reads, credits) · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_books_measures_r8.py` (new) | PPL-A6 (3878), DIR-1 |
 | DIR-6 | 5718 | Progress in the unit of the path (§5.2) | STANDARD · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_progress.py` (new) | DIR-5 |
 | PPL-A6, PPL-A7 | 3878, 3879 | Sourced measures and the goal tree view, from tier A | As in `people_intelligence.md` §4.7 | `GOAL_ALIGN_ORGS` | As there | As there |
+
+**Done when:**
+- **DIR-5:** on Tally fixtures, the six measures equal the hand-computed values. A value that fails `number_check` is not saved. A refresh for an org that is not on the list does not run.
+- **DIR-6:** fixtures for each path give the expected card. With no multiple entered, the sale card shows "add a multiple range" and no value.
 
 ### 7.3 Rung 3: the monthly review and a new plan version (demo task 5728)
 
@@ -343,6 +367,14 @@ Each rung ends in its demo on production, on the pilot (D211). Each slice blocks
 | DIR-10 | 5725 | Change course, and plan versions (§5.5) | HIGH (migration, decision writes) · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_plan_versions_r8.py` (new) | DIR-7 |
 | DIR-11 | 5726 | Mira's challenge (§5.6) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_challenge.py` (new) | DIR-7 |
 | DIR-12 | 5727 | The Monday line (§4.5) | STANDARD · AGENT-SAFE dark | `COMPASS_ORGS` | `test_company_direction_brief_line.py` (new) | DIR-9 |
+
+**Done when:**
+- **DIR-7:** a value outside the range sets "at risk". Two periods outside set "broken". A reader inherits the visibility of the goal.
+- **DIR-8:** fixtures with known driver values give the expected split, and the parts sum to the total.
+- **DIR-9:** a scripted review runs end to end at 390 px and on desktop. Each step has a chat twin.
+- **DIR-10:** a broken assumption raises one decision. The answer makes version 2, and version 1 stays readable. Without an answer, nothing changes.
+- **DIR-11:** each claim cites a record that exists. A claim with no record drops. The run stays inside its credit cap.
+- **DIR-12:** the founder's Monday brief holds the line, and a team member's brief does not.
 
 ### 7.4 Rung 4: the flow from enquiry to cash (demo task 5731)
 
@@ -391,7 +423,9 @@ Exit checklists and a data room. The wealth gap (Exit Planning Institute). A Wha
 
 ## 9. Decisions and owner gates
 
-### 9.1 D262: the recommendations that the owner accepted on 2026-12-08
+### 9.1 D262: the recommendations accepted by delegation on 2026-12-08
+
+The owner delegated the choices in chat. The owner may overrule any point on epic 5708. Points 2 and 4 wait for a confirm, because point 2 amends D240.
 
 1. **The founder is the first user.** The team comes at rung 7.
 2. **The destination is a Goal with the period `horizon`, above the year.** It amends `people_intelligence.md` §4.2.
@@ -463,7 +497,7 @@ Verified on `origin/main` `548b8403fa`, 2026-12-09.
 | `apps/services/gateway/gateway/connections/api/zoho_books.py` | The Zoho Books ops. No P&L of the org |
 | `apps/services/gateway/gateway/routes/crm/reports.py` | Pipeline, funnel, win/loss, owners |
 | `packages/acb_common/acb_common/number_check.py`, `packages/acb_common/acb_common/number_sense.py` | The number checks |
-| `apps/services/gateway/gateway/jobs/unattended.py` | The unattended run for a refresh |
+| `apps/services/gateway/gateway/jobs/unattended.py` | The at-most-once ledger of unattended runs, for a refresh (DIR-5 design check) |
 | `apps/services/gateway/gateway/routes/shell/finding_contract.py` | The finding contract (rung 5) |
 | `apps/services/gateway/gateway/brief/` | The brief, for the Monday line |
 | `apps/services/orchestrator/orchestrator/api_tools.py` | `make_document`, the review document |

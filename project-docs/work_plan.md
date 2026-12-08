@@ -7190,9 +7190,9 @@ The question that the owner approved also says that an update comes "by an admin
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
 
-### D262 — Compass: the founder's destination is the root of the plan, the founder is the first user, and a plan changes only through a founder decision (DECIDED, owner in chat, 2026-12-08)
+### D262 — Compass: the founder's destination is the root of the plan, the founder is the first user, and a plan changes only through a founder decision (ACCEPTED BY DELEGATION, owner in chat, 2026-12-08)
 
-Owner words in chat, 2026-12-08: "whatever you think is sound and ultimately will be a product that will be loved by all SMEs and MSMEs in India ... realistically achievable ... plan it out and put it up on Metorite". Owning spec: **`specs/company_direction.md`**. Board: **WS-DIR**, epic 5708, DIR-0 task 5709.
+Owner words in chat, 2026-12-08: "whatever you think is sound and ultimately will be a product that will be loved by all SMEs and MSMEs in India ... realistically achievable ... plan it out and put it up on Metorite". Owning spec: **`specs/company_direction.md`**. Board: **WS-DIR**, epic 5708, DIR-0 task 5709. The owner delegated the choices, so each point below stands by delegation. The owner may overrule any point on epic 5708. Points 2 and 4 wait for a confirm, because point 2 amends D240.
 
 1. The founder is the first user. The team comes at rung 7.
 2. The destination is a Goal with the period `horizon`, above the year. It is private to the founder and the named co-owners.
