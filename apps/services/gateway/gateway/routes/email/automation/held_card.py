@@ -1530,6 +1530,8 @@ def new_mail_form(
         # The act refuses a longer text (``_clean_text``), so the card caps
         # its box here and says so before Send (fix round 1, P3).
         "max_body": HELD_TEXT_MAX,
+        # Task 5536: the act sends the text part alone (``_act_new``).
+        "held": True,
         "recipients": {"reply": people, "reply_all": people},
         "ticked": {"reply": start, "reply_all": start},
         "classes": {str(r["address"]).lower(): str(r.get("class") or CLASS_NEW) for r in shown},
@@ -1658,7 +1660,8 @@ async def _act_new(
 
     attachments, count = await _new_attachments(rec, files, user)
     # Task 3605: the body is Markdown. A held run (a ``no_egress`` run, H-236)
-    # sends text only: the Markdown as written, so each link shows its address.
+    # sends text only: the text part with no marks (task 5536), so each link
+    # shows its address.
     res = await send_email(SendEmailRequest(
         account_id=rec["account_id"], to=ticked[KIND_TO], cc=ticked[KIND_CC] or None,
         bcc=ticked[KIND_BCC] or None, subject=rec.get("subject") or "",

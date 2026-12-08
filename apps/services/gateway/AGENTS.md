@@ -441,6 +441,13 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - The server escapes each attribute value of a code. The browser builds no code. The QR image comes from `segno`, with `nosniff` and `default-src 'none'`.
      - 🔴 The page posts its height only inside a frame, with `embed=1`, to the origin of `public_form.resize_target`. With an allowed list, an origin that the list does not hold gets no message, and the page never posts to `*`. `_context` keeps the origin and the path of a URL, and drops a value with a NUL, a C0 control or a lone surrogate.
      - Fences: `test_crm_form_embed.py`, `test_crm_forms_r8.py` (R8, `TestTheEmbed`).
+   - **CRM-M10-UX-4, the test submit** (`form_test.py`, task 5014, `crm_conversational.md` "UX-4 build notes", no migration). `POST /crm/forms/{id}/test` is for a CRM admin only, dark behind `CRM_FORMS_ORGS`. The door has no test mode and reads no test key.
+     - 🔴 The door and the test call ONE write helper, `public_form.write_post`: the `create`, the submission row, the consent rows and the mail, in that order. Do not copy a step of it into `form_test.py`.
+     - 🔴 The run is one savepoint that ALWAYS rolls back, also on a raise and on a refusal. The test queues no job, emits no event, bumps no count and moves no cursor. It writes no Change history row and no audit row. The log line `crm.forms.tested` holds the form id, the outcome and the door state only.
+     - The lock order is that of the door: the mode `FOR SHARE`, then the form `FOR UPDATE`. Before the savepoint, `pg_try_advisory_xact_lock` on the org lets one test run at a time. A second test gets 429 `test_busy`.
+     - The answer names no id, no owner and no value of a match. A `linked` deal post shows its NEW deal and the deal owner. `task_to` is `match_owner` only when the task really goes to the owner of the match.
+     - A form past `closes_at` is 409 `form_closed`, as at the door. Only a draft gets the checks of a publish. The `door` key says when a real post now gets no record.
+     - Fences: `test_crm_form_test.py`, `test_crm_form_test_r8.py` (R8, every table and every sequence).
    - **CRM-FORMS S3b, the "form submitted" event** (task 5009, no migration). `public_form.with_event` puts `core_events.emit_form_submitted` on the thank-you as a `BackgroundTask`. `public_door.finish` keeps it, so it runs after the door commits.
      - 🔴 The task binds `req.door.organization_id`, emits and releases it. Never take the org from the body. A failed commit sends the flat 404 with no task.
      - Only `created`, `linked` and `needs_fix` emit, behind `CORE_EVENTS_ORGS`. The payload has exactly seven keys and no visitor text. `tag` comes only from `_tag()`. The emit never raises and never tries again.

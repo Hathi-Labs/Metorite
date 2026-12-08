@@ -70,6 +70,13 @@ _OWNER_PREDICATE = re.compile(
 #: EM-T3d added the fourteenth, and EM-G7 added ``oauth_providers``. A new
 #: entry needs a reason that a reviewer can check against the code.
 OWNER_SCOPE_EXEMPT: dict[str, str] = {
+    "preview_markdown": (
+        "Task 5536. Reads no table and no mailbox. It converts the body that "
+        "the request carries with markdown_mail.mail_bodies and answers the two "
+        "parts to the same member, so it shows nobody else's data. The router "
+        "keeps the member and the email feature gate. Fence: "
+        "test_email_markdown_preview.py."
+    ),
     "mark_done_state": (
         "Task 3995 (§6.6). Reads no table and no mailbox, and takes no value "
         "from the request. It answers whether EMAIL_MARK_DONE_ORGS names the "
