@@ -1,8 +1,9 @@
 """The pure half of the catalog ingest (WS-STU PUB-2a-3, task 5600, ``app_store.md`` §6.2).
 
 Code: ``packages/acb_common/acb_common/app_release.py``. The tag, the assets
-and the strict JSON are ``test_app_release_format.py``. The tables, the sync
-and the signature check are later PUB-2a slices (R8).
+and the strict JSON are ``test_app_release_format.py``. The tables and the
+sync are ``test_app_release_ingest.py`` and ``test_app_release_ingest_r8.py``
+(PUB-2a-4). The end of this file pins the pure checks that the sync calls.
 
 1. The safe unzip: a path escape, a link, a special file, a nested archive,
    a duplicate name, encryption, another method, a header that disagrees,
@@ -1010,3 +1011,70 @@ def test_nothing_in_the_check_writes_to_a_disk(monkeypatch: Any, tmp_path: Path)
     assets = _assets()
     monkeypatch.setattr(builtins, "open", guarded)
     _check(assets=assets)
+
+
+# --- the checks that the Console ingest calls (PUB-2a-4, task 5601) ---------
+
+
+def _sig() -> bytes:
+    return (_GOLDEN / "assets" / "release.json.sig").read_bytes()
+
+
+def _data() -> bytes:
+    return (_GOLDEN / "assets" / "release.json").read_bytes()
+
+
+def test_check_signature_passes_the_raw_key_the_raw_signature_and_the_exact_bytes() -> None:
+    seen: list[tuple[bytes, bytes, bytes]] = []
+
+    def verify(key: bytes, signature: bytes, data: bytes) -> bool:
+        seen.append((key, signature, data))
+        return True
+
+    ar.check_signature(_data(), _sig(), _source(), verify)
+    key, signature, data = seen[0]
+    assert key == base64.b64decode(_golden_source()["source"]["public_key"])
+    assert len(key) == 32 and len(signature) == 64
+    assert data is not None and data == _data()
+
+
+def test_check_signature_refuses_a_false_answer() -> None:
+    _refused("signature_invalid", ar.check_signature, _data(), _sig(), _source(),
+             lambda *_: False)
+
+
+def test_check_signature_refuses_an_answer_that_is_not_true() -> None:
+    """A verifier that answers a value that is not ``True`` (such as None
+    from a function that forgot its return) refuses."""
+    _refused("signature_invalid", ar.check_signature, _data(), _sig(), _source(),
+             lambda *_: None)
+
+
+def test_check_signature_refuses_a_malformed_signature_before_the_verifier() -> None:
+    def verify(*_: bytes) -> bool:
+        raise AssertionError("the verifier ran")
+
+    _refused("signature_malformed", ar.check_signature, _data(), b"not base64!", _source(),
+             verify)
+
+
+def test_check_signature_does_nothing_for_the_proof_none() -> None:
+    def verify(*_: bytes) -> bool:
+        raise AssertionError("the verifier ran")
+
+    ar.check_signature(_data(), b"", _source(proof_type="none", public_key=None), verify)
+
+
+def test_check_commit_place() -> None:
+    release = _release()
+    ar.check_commit_place(release, release.commit, True)
+    _refused("tag_moved", ar.check_commit_place, release, "f" * 40, True)
+    _refused("tag_moved", ar.check_commit_place, release, None, True)
+    _refused("commit_not_default", ar.check_commit_place, release, release.commit, False)
+    _refused("commit_not_default", ar.check_commit_place, release, release.commit, 1)
+
+
+def test_check_slug_owner() -> None:
+    ar.check_slug_owner(None, 7)
+    ar.check_slug_owner(7, 7)
+    _refused("slug_owned", ar.check_slug_owner, 8, 7)

@@ -2,14 +2,14 @@
 
 An app reaches the catalog as a GitHub release: one tag ``<slug>@<version>``,
 one zip of the Studio folder, one ``release.json`` and, with a publisher key,
-``release.json.sig``. The Console ingest (PUB-2a, later slices) and the
+``release.json.sig``. The Console ingest (``customer_console/app_releases.py``) and the
 "Load from GitHub" path of the gateway (§7.5) call THIS module, so both read
 one rule.
 
 Pure: no I/O, no network, no database, no ``cryptography``. The caller reads
 the assets and the git tree at ``commit``, and passes them in as bytes and a
-map. The Console checks the Ed25519 signature (slice D). This module checks
-only the shape of the key and of the signature (G3).
+map. The Console gives the Ed25519 check to :func:`check_signature`. This
+module checks only the shape of the key and of the signature (G3).
 
 Each refusal raises :class:`ReleaseRefused`. Its :attr:`~ReleaseRefused.code`
 is a stable reason code of :data:`REASONS`, and its
@@ -38,7 +38,7 @@ import stat
 import struct
 import zipfile
 import zlib
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -95,10 +95,13 @@ __all__ = [
     "app_root",
     "blob_sha1",
     "check_assets",
+    "check_commit_place",
     "check_commit_tree",
     "check_folder",
     "check_kit",
     "check_release",
+    "check_signature",
+    "check_slug_owner",
     "check_source",
     "check_source_record",
     "check_version",
@@ -241,6 +244,12 @@ REASONS: Mapping[str, str] = {
     "proof_mismatch": "The proof of the release is not the proof of the source.",
     "proof_unsupported": "The ingest does not check a GitHub attestation yet.",
     "signature_malformed": "The file release.json.sig is not the base64 of a 64-byte signature.",
+    "signature_invalid": "The file release.json.sig is not a valid signature of release.json by "
+                         "the key of the source.",
+    "tag_moved": "The tag does not name the commit of release.json.",
+    "commit_not_default": "The default branch of the repository does not hold the commit.",
+    "slug_owned": "Another source owns this slug. Only the first source that stages a slug "
+                  "releases it.",
     "zip_invalid": "The zip cannot be read.",
     "zip_too_many_entries": "The zip holds more than 400 entries.",
     "zip_unpacked_too_large": "The zip unpacks to more than 1 MiB.",
@@ -390,7 +399,7 @@ class CheckedRelease:
     ``new`` is False when the slug already holds this version with this
     SHA-256 (G2): the ingest writes no row and no audit row. ``signature`` is
     the 64 raw bytes for the proof ``publisher_key``, which the Console
-    checks (slice D)."""
+    checks with :func:`check_signature`."""
 
     release: Release
     folder: CheckedFolder
@@ -846,6 +855,41 @@ def check_source(release: Release, listing_publisher: str | None, source: Releas
         raise ReleaseRefused("proof_mismatch")
     if release.proof_type == PROOF_PUBLISHER_KEY and release.key_id != key_id(source.public_key):
         raise ReleaseRefused("proof_mismatch")
+
+
+def check_signature(data: bytes, signature_asset: bytes, source: ReleaseSource,
+                    verify: Callable[[bytes, bytes, bytes], bool]) -> None:
+    """Refuse a release whose signature is not valid (§5.3, G3).
+
+    *data* is the exact bytes of ``release.json`` that the caller parsed.
+    *signature_asset* is ``release.json.sig``. For the proof
+    ``publisher_key`` of *source*, this decodes the key and the signature
+    with the strict rules, then calls ``verify(public_key, signature, data)``
+    with the raw bytes. The Console gives the Ed25519 check, so this module
+    imports no ``cryptography``. For each other proof, the check does nothing."""
+    if source.proof_type != PROOF_PUBLISHER_KEY:
+        return
+    public = decode_public_key(source.public_key)
+    signature = decode_signature(signature_asset)
+    if verify(public, signature, data) is not True:
+        raise ReleaseRefused("signature_invalid")
+
+
+def check_commit_place(release: Release, tag_commit: object, on_default_branch: object) -> None:
+    """Refuse a release whose commit the tag does not name, or that the
+    default branch does not hold (§6.2 step 3). The caller reads the commit
+    of the tag and the branch from GitHub, and passes them in."""
+    if not isinstance(tag_commit, str) or tag_commit != release.commit:
+        raise ReleaseRefused("tag_moved")
+    if on_default_branch is not True:
+        raise ReleaseRefused("commit_not_default")
+
+
+def check_slug_owner(owner: int | None, source_id: int) -> None:
+    """Refuse a release of a slug that another source owns (§6.1 item 4).
+    *owner* is the source id of the slug owner row, or None for a new slug."""
+    if owner is not None and owner != source_id:
+        raise ReleaseRefused("slug_owned")
 
 
 def check_zip_bytes(release: Release, data: bytes) -> None:
@@ -1340,8 +1384,10 @@ def check_release(*, tag: str, assets: Mapping[str, bytes], source: ReleaseSourc
     it, the assets against its proof, the source, the shape of the
     signature, the size and SHA-256 of the zip, the safe unzip, the commit,
     the folder, and the version. The network checks of step 3 (the tag
-    names ``commit``, the default branch holds it) and the signature check
-    are the caller's (slice D)."""
+    names ``commit``, the default branch holds it), the signature check and
+    the slug owner are the caller's (``customer_console/app_releases.py``),
+    with :func:`check_commit_place`, :func:`check_signature` and
+    :func:`check_slug_owner`."""
     slug, version = parse_tag(tag)
     check_assets(slug, version, assets)
     release = parse_release_json(assets[RELEASE_FILE])

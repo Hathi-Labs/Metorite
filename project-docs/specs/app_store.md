@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-08 · **Owner:** vjvarada
 
-> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) is built: the pure release checks live in `acb_common/app_release.py`, with the golden release in `tests/fixtures/app_release/`. The tables, the sync and the signature check of PUB-2a and each other slice are open.**
+> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) and PUB-2a-4 (task 5601) are built: the pure release checks in `acb_common/app_release.py`, then the catalog tables (`041_app_release_catalog.sql`) and the ingest (`customer_console/app_releases.py`). The GitHub reader, the sync job and each other slice are open.**
 
 > **Board:** WS-STU in `work_plan.md` §2. Epic STU-PUB, task 5575, in the AI Studio project. §10 holds the slices.
 
@@ -241,6 +241,7 @@ Each step has these rules too.
 2. The actor is `system:app-release-sync`. The organization is NULL, because a catalog row is not tenant data.
 3. The action is `app_release.staged` for a version that enters. It is `app_release.ingest_refused` for a refusal, with the reason code.
 4. The ingest writes one row for each source, tag, release `sha256` and reason. So a sync that reads the same bad release again writes no second row.
+   For a refusal, the release `sha256` is the SHA-256 of `release.json`. The row holds the SHA-256 of the tag, not the tag.
 5. A version that is already staged writes no row.
 
 **The ingest runs no code of the release.** It builds nothing and installs no package.
@@ -394,7 +395,7 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 
 The rungs follow `orchestration_playbook.md` §6d. Rung 1 ends at the PUB-2c demo: a staged Aroh app shows in HathiLabs. Rung 2 is the install and the update. The `Rung N` tags on the board are the authority.
 
-PUB-2a has three build slices. PUB-2a-1 (task 5598) moves the path rules to `acb_common`. PUB-2a-2 (task 5599) makes `listing.json` a named file. PUB-2a-3 (task 5600) adds the pure release checks of `acb_common/app_release.py`. The tables, the sync and the signature check follow in later PUB-2a slices.
+PUB-2a has these build slices. PUB-2a-1 (task 5598) moves the path rules to `acb_common`. PUB-2a-2 (task 5599) makes `listing.json` a named file. PUB-2a-3 (task 5600) adds the pure release checks of `acb_common/app_release.py`. PUB-2a-4 (task 5601) adds the catalog tables and the ingest of `customer_console/app_releases.py`, behind the `ReleaseReader` contract. The GitHub reader and the sync job follow in a later PUB-2a slice.
 
 PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the parent of PUB-5a to PUB-5c.
 
@@ -454,6 +455,8 @@ timeout 600 uv run pytest tests/unit/test_app_release_format.py tests/unit/test_
 # PUB-2a, the later slices: the tables and the sync need a database (R8)
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest tests/unit/test_studio_listing_file_r8.py -q -n 2
+# PUB-2a-4: the catalog tables and the ingest
+timeout 900 uv run pytest tests/unit/test_app_release_ingest.py tests/unit/test_app_release_ingest_r8.py -q -n 2
 ```
 
 ## Changelog
