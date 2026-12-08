@@ -1,0 +1,160 @@
+"""The LOCAL model router of one dev stack (task 5594, DEVX-LOCAL).
+
+``bash scripts/dev_up.sh --model`` starts this file. It serves LiteLLM on
+127.0.0.1, on the model port of the stack, with the tier map in
+``scripts/dev_up/model_router.yaml``. The gateway of the stack reaches it at
+``LITELLM_BASE_URL``. It is for a developer's own machine only.
+
+**The key.** The key never goes on argv and never goes into a log:
+
+* ``dev_up.sh`` passes the PATH of the key file (``DEV_MODEL_KEY_FILE``), never
+  the key. This file reads the key, and only the names in :data:`KEY_NAMES`,
+  into its own ``os.environ``. LiteLLM reads the key from there.
+* The argv that this file gives LiteLLM holds the config, the host and the port.
+* :class:`Redacted` wraps stdout and stderr BEFORE LiteLLM loads. Each key value
+  that reaches a log line prints as ``***``.
+
+**The Gemini 4 patch.** LiteLLM 1.103.0 keeps the thought signatures of a tool
+call only for a model that names ``gemini-3``. So the second tool round of
+``gemini-4-hydrogen`` fails with HTTP 400. This file applies the patch of task
+5552 (``customer_console/litellm_gemini4.py``), the one copy in the repo. It
+loads that file by path, so the router needs no install of the repo. When
+LiteLLM names Gemini 4 itself, the patch answers ``native`` and changes nothing.
+
+Run it with Python 3.12, because LiteLLM has no wheels for 3.14 yet::
+
+    uv run --no-project --python 3.12 --with "litellm[proxy]==1.103.0" \\
+        python scripts/dev_up/run_model_router.py
+
+``--dry-run`` prints the plan (the provider, the config, the argv) and starts
+nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import TextIO
+
+#: The only names that the runner takes from the key file.
+KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY")
+
+HERE = Path(__file__).resolve().parent
+REPO = Path(os.environ.get("DEV_MODEL_REPO") or HERE.parent.parent)
+CONFIGS = {
+    "gemini": HERE / "model_router.yaml",
+    "anthropic": HERE / "model_router_anthropic.yaml",
+}
+PATCH = REPO / "apps/services/customer_console/customer_console/litellm_gemini4.py"
+DEFAULT_KEY_FILE = Path.home() / ".metorite" / "secrets" / "llm.env"
+
+
+def read_keys(path: Path) -> dict[str, str]:
+    """The keys of :data:`KEY_NAMES` in *path*. Each line is ``NAME=value``,
+    with an optional ``export`` and optional quotes. Other lines are skipped,
+    so a key file can hold notes. A missing file gives an empty dict."""
+    out: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        name, sep, value = line.partition("=")
+        name = name.strip()
+        if not sep or name not in KEY_NAMES:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if value:
+            out[name] = value
+    return out
+
+
+def provider_for(keys: dict[str, str]) -> str | None:
+    """``gemini`` when a Gemini key is there, else ``anthropic``, else None."""
+    if keys.get("GEMINI_API_KEY"):
+        return "gemini"
+    if keys.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    return None
+
+
+class Redacted:
+    """A text stream that writes ``***`` in place of each secret value."""
+
+    def __init__(self, stream: TextIO, secrets: list[str]) -> None:
+        self._stream = stream
+        # The longest first, so a key that holds another key is masked whole.
+        self._secrets = sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True)
+
+    def write(self, text: str) -> int:
+        for secret in self._secrets:
+            text = text.replace(secret, "***")
+        return self._stream.write(text)
+
+    def __getattr__(self, name: str):  # flush, fileno, isatty, encoding
+        return getattr(self._stream, name)
+
+
+def apply_gemini4_patch() -> str:
+    """Load the patch of task 5552 by path and apply it. Returns its outcome."""
+    spec = importlib.util.spec_from_file_location("metorite_litellm_gemini4", PATCH)
+    if spec is None or spec.loader is None:
+        return "unavailable"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return str(module.apply())
+
+
+def router_argv(config: Path, port: str) -> list[str]:
+    """The argv for LiteLLM. It holds no key, by construction."""
+    return ["litellm", "--config", str(config), "--host", "127.0.0.1", "--port", port]
+
+
+def main(argv: list[str]) -> int:
+    dry = "--dry-run" in argv
+    key_file = Path(os.environ.get("DEV_MODEL_KEY_FILE") or DEFAULT_KEY_FILE).expanduser()
+    port = os.environ.get("DEV_MODEL_PORT", "8080")
+    if not port.isdigit():
+        print("run_model_router: DEV_MODEL_PORT is not a port number", file=sys.stderr)
+        return 2
+    keys = read_keys(key_file)
+    provider = provider_for(keys)
+    if provider is None:
+        print(f"run_model_router: {key_file} holds no GEMINI_API_KEY and no "
+              "ANTHROPIC_API_KEY. Make it with one line: GEMINI_API_KEY=<your key>",
+              file=sys.stderr)
+        return 2
+    if os.name != "nt" and key_file.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        print(f"run_model_router: warning: other users can read {key_file}. "
+              f"Run: chmod 600 {key_file}", file=sys.stderr)
+    config = Path(os.environ.get("DEV_MODEL_CONFIG") or CONFIGS[provider])
+    # From here on, no output can show a key.
+    secrets = list(keys.values())
+    sys.stdout = Redacted(sys.stdout, secrets)  # type: ignore[assignment]
+    sys.stderr = Redacted(sys.stderr, secrets)  # type: ignore[assignment]
+    args = router_argv(config, port)
+    print(f"run_model_router: provider {provider}, config {config}, "
+          f"key names {sorted(keys)}", flush=True)
+    if dry:
+        print("run_model_router: argv " + " ".join(args), flush=True)
+        return 0
+    os.environ.update(keys)
+    print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
+    # The import comes after the patch, so LiteLLM loads the widened check.
+    from litellm.proxy.proxy_cli import run_server
+
+    sys.argv = args
+    run_server()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

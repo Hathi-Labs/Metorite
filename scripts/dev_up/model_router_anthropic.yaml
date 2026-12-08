@@ -1,0 +1,26 @@
+# The tier map of the LOCAL model router (task 5594, DEVX-LOCAL), for a
+# developer with an ANTHROPIC_API_KEY and no GEMINI_API_KEY. The runner takes
+# this file only when the key file holds no GEMINI_API_KEY. The image tiers
+# need Gemini, so they do not work with this file.
+#
+# No key is in this file. LiteLLM reads ANTHROPIC_API_KEY from the environment
+# of the router. Fence: tests/unit/test_dev_model.py.
+model_list:
+  - model_name: tier-fast
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier1
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier1-fast
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier-balanced
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+  - model_name: tier-powerful
+    litellm_params: {model: anthropic/claude-opus-5-5}
+  - model_name: tier2
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+  - model_name: tier3
+    litellm_params: {model: anthropic/claude-opus-5-5}
+  - model_name: "*"
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+litellm_settings:
+  drop_params: true

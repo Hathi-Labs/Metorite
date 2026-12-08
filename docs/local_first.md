@@ -1,0 +1,271 @@
+# Local first: build and see a feature on your own machine
+
+**Status: ACTIVE.** Task 5594 (DEVX-LOCAL), owner request 2026-12-08.
+**Fences:** `tests/unit/test_dev_model.py` and `tests/unit/test_dev_up.py`.
+
+This page is for a developer who has never seen this repo. Follow §1 once. It
+gives you the whole app on your machine, with a working Mira, in about 15
+minutes. Then use the loop in §2 for each change.
+
+The rule is simple. **You build and see a change on your own machine first.**
+Then you open a pull request. The merge and the release come after that.
+
+---
+
+## 1. The first run (about 15 minutes)
+
+### 1.1 Install the tools
+
+You need these five tools. Each one must be on your `PATH`.
+
+| Tool | Why | Check it |
+|---|---|---|
+| Git, and on Windows Git Bash | The repo, and the shell that runs the scripts | `git --version` |
+| Docker (Docker Desktop on Windows and macOS) | Postgres and Redis of your stack | `docker info` |
+| `uv` | Python, the gateway and the model router | `uv --version` |
+| Node.js 20 or later | The web app | `node --version` |
+| `curl` | The health checks | `curl --version` |
+
+On Windows, run every command in this page in **Git Bash**, not in PowerShell.
+
+### 1.2 Get the repo and make a worktree
+
+Each piece of work gets its own worktree. Two sessions in one checkout destroy
+each other's work.
+
+```bash
+git clone https://github.com/<org>/Metorite.git && cd Metorite
+bash scripts/worktree.sh new my-first-change    # then cd into the path it prints
+cd workbench/control_plane && npm install && cd -
+```
+
+### 1.3 Put your model key in its file
+
+Mira needs a model. On your machine, Mira uses **your own key**. Make the file
+`~/.metorite/secrets/llm.env` with an editor. Put one line in it:
+
+```
+GEMINI_API_KEY=<your key>
+```
+
+An `ANTHROPIC_API_KEY=<your key>` line also works. With both lines, the router
+uses Gemini. Then make the file private:
+
+```bash
+chmod 600 ~/.metorite/secrets/llm.env
+```
+
+⚠️ **Never type the key on a command line, and never paste it into a chat.** A
+command line goes into your shell history and into the process list. The
+scripts read the key from the file. Only the path of the file goes through
+`dev_up.sh`.
+
+### 1.4 Start the stack
+
+```bash
+bash scripts/dev_up.sh --model --profile studio
+```
+
+The first start takes about 10 minutes. It builds the database, seeds two
+made-up companies, installs the model router and starts the web app. When it
+ends, it prints `Ready.` and the URLs:
+
+```
+  App       http://127.0.0.1:34NN   signed in as dev@fracktal.in (Kite & Co. Interiors)
+  Gateway   http://127.0.0.1:84NN
+  Model     http://127.0.0.1:84NN   your key, from ~/.metorite/secrets/llm.env
+  Profile   studio
+```
+
+### 1.5 Check that it works
+
+1. Open the App URL in your browser. **Use `localhost`, not `127.0.0.1`.** The
+   web app refuses its own scripts across those two names, and then no button
+   works.
+2. Open **AI Studio** (`/studio`). Type a short request, for example "A tool
+   that lists my open quotes". Click **Build it**.
+3. Mira answers, asks questions on cards, and asks you to approve. When Mira
+   answers, your stack works.
+
+Also run the checks of the stack:
+
+```bash
+bash scripts/dev_up.sh --check     # the gateway, the web app and the tenant isolation
+bash scripts/dev_up.sh --status    # each process, its port, the model and the profile
+```
+
+If a step fails, read §5.
+
+---
+
+## 2. The loop for each change
+
+1. **Make a worktree** for the change: `bash scripts/worktree.sh new <slug>`.
+2. **Start the stack** in it: `bash scripts/dev_up.sh --model --profile <name>`.
+   The options stay with the stack. A later `bash scripts/dev_up.sh` keeps them.
+3. **Edit the code.**
+   - A web app edit shows at once (`next dev`).
+   - A Python edit reloads the gateway by itself on Linux and macOS. On
+     Windows, run `bash scripts/dev_up.sh --restart gateway`. §4.2 tells why.
+4. **See it in the browser.** Click through the change as a member does. Look
+   at it in light mode, at compact density, under a changed accent and at
+   phone width.
+5. **Prove it with the robot** when the change is in a Mira flow (§3).
+6. **Run the tests that your diff can affect:**
+   `uv run python scripts/affected_tests.py --run`.
+7. **Do the visual review** for a UI change. The skill `visual-review` holds the
+   steps. Put a `Visual review:` line in the pull request body.
+8. **Open the pull request.** GitHub `pr-check` is the gate.
+9. **Merge.** Production takes the merge at the next release slot: 05:30,
+   13:30 or 21:30 UTC. You do not deploy.
+
+`CLAUDE.md` §4 holds the full loop, with the owner preview and the risk tiers.
+
+### 2.1 A feature in several slices: the integration branch
+
+A large feature often lands in several pull requests. Each one is small, but
+you must see them work together before they merge. Use an integration branch
+for that:
+
+1. Make a branch from `origin/main`, for example `stu-local`.
+2. Merge each slice branch into it **locally**. Do not open a pull request for
+   the integration branch.
+3. Start the stack in the worktree of the integration branch, and test the
+   slices together.
+4. A defect goes back to its slice branch. Fix it there, then merge the slice
+   into the integration branch again.
+5. Each slice merges to `main` through its own pull request. When all have
+   merged, delete the integration branch.
+
+Never merge the integration branch into `main`. It holds no review of its own.
+
+### 2.2 What local cannot prove
+
+Your stack has no outbound keys. It holds two made-up companies. So these
+things do not work here, and you must not claim that they do:
+
+| Not here | Why | Where it is proved |
+|---|---|---|
+| Mail sync and mail send | No mailbox credentials, and the switches are held off | Production, behind a flag that the owner flips |
+| WhatsApp | No provider credentials | Production |
+| CRM sync | No partner credentials | Production |
+| Production data | The stack holds the demo seed | `dev_up.sh --data prod` (engineering_practice.md §1.3.1), on the owner's PC only |
+| Cost and latency of the real tiers | Your key and your network are not production's | Production |
+
+---
+
+## 3. The proof robot
+
+`scripts/local_proof/proof.cjs` drives Mira in a real browser, as a member
+does. It types your request and answers each question card. It approves each
+approval card, waits until the page is quiet, and captures each step.
+
+```bash
+eval "$(bash scripts/dev_up.sh --env)"
+node scripts/local_proof/proof.cjs \
+  --request "A tool that lists my open quotes" \
+  --out ~/proof/quotes
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `--request "<text>"` | required | The request that the robot types |
+| `--out <dir>` | required | Where the captures, `log.txt` and `summary.json` go |
+| `--answers recommended\|first` | `recommended` | On each question card, take the option marked Recommended, or the first option |
+| `--path /studio` | `/studio` | The page that the robot opens |
+| `--minutes 14` | `14` | The time limit |
+| `--url <app url>` | `DEV_UP_APP_URL` | The web app. The robot changes `127.0.0.1` to `localhost` |
+| `--lint "<command>"` | none | Run this command on the captures. The out folder is its last argument |
+| `--headed` | off | Show the browser |
+
+The robot exits 0 when it saw an approval and the page went quiet. It exits 3
+when the time ran out, and 4 when the chat showed its error card. It exits 2 on
+a bad argument. On a fresh stack, the robot skips the first-run dialog.
+
+**The UX lint.** Task 5593 builds a UX lint for rendered screens. When it lands,
+pass its command to `--lint`, so each proof run checks its own captures.
+
+Read the captures yourself. A robot that ends with exit 0 proves that the flow
+ran. It does not prove that the screens look right.
+
+---
+
+## 4. The options of `dev_up.sh` for local first
+
+### 4.1 `--model`: a real model
+
+`--model` starts a LiteLLM router for your stack, on port 8450 + the slot of
+the stack. The gateway reaches it through `LITELLM_BASE_URL`. `--no-model`
+turns it off. `--stop` and `--down` stop it with the stack.
+
+- **The tier map** is `scripts/dev_up/model_router.yaml` (Gemini), or
+  `scripts/dev_up/model_router_anthropic.yaml` when your file has only an
+  Anthropic key. The image tiers need Gemini.
+- **The key.** `dev_up.sh` passes the path of your key file
+  (`DEV_MODEL_KEY_FILE`), never the key. `scripts/dev_up/run_model_router.py`
+  reads the key into its own environment, and writes `***` in place of the key
+  in each log line. Another file: `DEV_MODEL_KEY_FILE=<path> bash scripts/dev_up.sh --model`.
+- **The Gemini 4 patch.** LiteLLM 1.103.0 drops the thought signatures of
+  `gemini-4-hydrogen`, and then the second tool round fails with HTTP 400. The
+  runner applies the patch of task 5552
+  (`apps/services/customer_console/customer_console/litellm_gemini4.py`). When
+  LiteLLM fixes it, the patch reports `native` and does nothing.
+- **Python 3.12.** LiteLLM has no wheels for Python 3.14, so the router runs on
+  3.12. `uv` downloads it on the first start.
+- **The log** is `.dev_up/model.log`: `bash scripts/dev_up.sh --logs model`.
+
+### 4.2 `--restart gateway|web|model`
+
+This stops one process and starts it again with the settings of the stack.
+
+**Why Windows needs it.** On Windows, the reload of `uvicorn` sends Ctrl+C to
+its worker, and then waits for the worker with no time limit. Git Bash starts
+the worker in the background with no console, so the Ctrl+C never arrives. The
+log shows `Reloading...`, and no new worker starts. So on Windows the gateway
+starts with no reload, and `--restart gateway` is the fast path.
+`DEV_UP_RELOAD=1` turns the reload on again, if you want to try it.
+
+On Linux and macOS the reload stays on. A limit of 5 seconds on the shutdown
+stops a worker that an open stream holds.
+
+### 4.3 `--profile <name>`: the switches of a feature
+
+A feature behind a flag is dark on your stack too. A profile turns on the
+switches of one feature, for the two made-up companies of your stack only.
+`--profile none` clears it.
+
+The profiles are in `scripts/dev_up/profiles/`. The first one is `studio`. It
+turns on the Studio switches, the Studio tool packs and the Studio screens of
+the web app. It also opens the code right, so no settings row is needed.
+
+A profile line is `root:<NAME>=<value>` for the gateway, or
+`workbench:<NAME>=<value>` for the web app. `dev_up.sh` takes only three
+shapes:
+
+- `root:<NAME>_ORGS=*`
+- `root:TOOL_PACKS=<slugs>`
+- `workbench:NEXT_PUBLIC_<NAME>=1`
+
+It refuses an outbound name (mail, WhatsApp, send, sync and others) and a name
+with `KEY`, `SECRET` or `TOKEN`. So a profile cannot open an outbound path and
+cannot hold a secret. To add a profile for your feature, copy `studio.env`.
+`test_each_studio_profile_name_is_a_real_switch` shows how to fence a new one.
+
+---
+
+## 5. When something fails
+
+| What you see | What to do |
+|---|---|
+| `--model needs your key file` | Make `~/.metorite/secrets/llm.env` (§1.3) |
+| `the model router did not answer` | Read `bash scripts/dev_up.sh --logs model`. The first start installs LiteLLM, and a slow network can take minutes |
+| Mira fails with HTTP 400 and "thought_signature" | The patch did not apply. The model log names its result: `the Gemini 4 patch: ...` |
+| Mira fails with an auth error | Your key is wrong or has no quota. Change the file, then `bash scripts/dev_up.sh --restart model` |
+| The page renders, and no button works | You used `127.0.0.1`. Use `localhost` |
+| A Python edit does not show (Windows) | `bash scripts/dev_up.sh --restart gateway` |
+| `npm ci failed` | Read `.dev_up/npm.log`. Delete `workbench/control_plane/node_modules`, then start again |
+| `port ... is in use by another process` | Another stack or program holds the port. `bash scripts/dev_up.sh --status` names your ports |
+| A Studio screen is missing | Start with `--profile studio` |
+
+To stop: `bash scripts/dev_up.sh --stop`. To remove the stack and its data:
+`bash scripts/dev_up.sh --down`. Do this before you remove the worktree.
