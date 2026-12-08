@@ -21,6 +21,7 @@ import SharedRecordTabBar from "@/components/RecordTabBar";
 import { TaskHeaderRow } from "@/components/TaskPanelHeader";
 import Button from "@/components/ui/Button";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import type { ReactNode } from "react";
 import type { FieldRow } from "../lib/fields";
 import FieldValue from "./FieldValue";
@@ -59,7 +60,7 @@ export function RecordCard({
     // The URL owns whether it is open, and every way out (Escape, the scrim,
     // the close button) runs `onClose`.
     <CardPanel stop={stop} label={`${noun}: ${title}`} onClose={onClose} asideRef={asideRef}>
-      <header className="shrink-0 border-b border-border bg-card px-3 py-3">
+      <header className="shrink-0 border-b border-border bg-card px-3 py-3" {...(DESIGN_REFRESH ? { "data-rf-crm-record-head": "" } : {})}>
         <TaskHeaderRow
           taskRef={noun}
           noun="record"
