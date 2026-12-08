@@ -2,8 +2,9 @@
 
 ``status.json`` holds the time of the write, ``tally_up`` and the link mode
 (``off``, ``not_linked``, ``waiting_approval``, ``waiting_confirm``,
-``linked`` or ``disconnected``). It holds no secret, no token, no company
-name and no address, so any signed-in user may read it.
+``linked`` or ``disconnected``). CONN-2 adds the connector ``kind``, such as
+``tally``, so the tray names the right local system. It holds no secret, no
+token, no company name and no address, so any signed-in user may read it.
 
 ``state_of`` is the one rule that turns the file into the state of the icon.
 It is a pure function, so a test on Linux covers it.
@@ -20,6 +21,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from tally_bridge.plugins import catalog
 
 log = logging.getLogger("tally_bridge.tray")
 
@@ -42,10 +45,27 @@ STATES = (CONNECTED, TALLY_CLOSED, NOT_CONNECTED)
 LINK_OK = frozenset({"off", "linked"})
 
 
-def snapshot(tally_up: bool, link_mode: str, now: datetime | None = None) -> dict[str, Any]:
-    """The content of the file. Only these three facts, never a secret."""
+def snapshot(
+    tally_up: bool, link_mode: str, now: datetime | None = None, kind: str | None = None
+) -> dict[str, Any]:
+    """The content of the file. Only these facts, never a secret. ``tally_up``
+    is the state of the local system of the kind, under its old name."""
     at = (now or datetime.now(UTC)).astimezone(UTC)
-    return {"v": 1, "at": at.isoformat(timespec="seconds"), "tally_up": tally_up, "link": link_mode}
+    out: dict[str, Any] = {
+        "v": 1,
+        "at": at.isoformat(timespec="seconds"),
+        "tally_up": tally_up,
+        "link": link_mode,
+    }
+    if kind is not None:
+        out["kind"] = kind
+    return out
+
+
+def closed_words(status: dict[str, Any] | None) -> str:
+    """CONN-2: the words of ``TALLY_CLOSED`` for the kind of *status*. A file
+    with no kind gives "TallyPrime is closed"."""
+    return catalog.closed_words(status.get("kind") if isinstance(status, dict) else None)
 
 
 def state_of(status: dict[str, Any] | None, now: datetime | None = None) -> str:
@@ -93,6 +113,7 @@ async def status_loop(
     link_mode: Callable[[], str],
     stop: asyncio.Event,
     every_s: float = WRITE_EVERY_S,
+    kind: str | None = None,
 ) -> None:
     """Write the file until *stop*, then delete it, so the icon shows Not
     connected at once when the service stops. A failed write is logged and the
@@ -104,7 +125,7 @@ async def status_loop(
             except Exception:
                 up = False
             try:
-                write_status(path, snapshot(up, link_mode()))
+                write_status(path, snapshot(up, link_mode(), kind=kind))
             except Exception:
                 log.exception("could not write the status file")
             with contextlib.suppress(TimeoutError):

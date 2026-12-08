@@ -529,6 +529,22 @@ def test_the_answer_stand_in_record_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_answer_stand_ins FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_notice_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-64 (task 5462, ``agent_coordination.md`` §3.11.1, migration
+    655). ``pm_agent_run_notices`` holds the steers to the running agents of
+    one organization. It must never be exempt, and the committed policy phase
+    must carry it (R5). Mutation: remove the table from ``generated/04``, and
+    this fails."""
+    gen = _generator()
+    assert "pm_agent_run_notices" in gen.discover_tables()
+    assert "pm_agent_run_notices" not in gen.EXEMPT
+    assert "pm_agent_run_notices" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_run_notices FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
