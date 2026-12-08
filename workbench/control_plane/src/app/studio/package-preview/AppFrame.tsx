@@ -38,6 +38,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
+import { objectLabels } from "@/lib/studio/installConsent";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -764,7 +765,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
-      <AppInstallBar pkg={pkg} purpose={detail.purpose} />
+      <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>

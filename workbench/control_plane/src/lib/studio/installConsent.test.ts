@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   type ConsentAnswer, type InstallView, actionOf, createInstallFlow, getConsent, humanKey, installPackage,
-  SHAPES_LINE, linesOf, parseConsent, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel,
+  SHAPES_LINE, linesOf, pluralOf, parseConsent, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel,
 } from "./installConsent";
 
 const answer = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -253,11 +253,11 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(plainSummaryOf(SUPPORT_DESK).map((r) => r.label)).toEqual(
       ["What it does", "What it reads", "What it changes", "Who sees it", "What it sends", "Where it runs"]);
     expect(rows(SUPPORT_DESK)).toEqual({
-      does: ["Works with these records: ticket, ticket reply."],
-      reads: ["Records: ticket, ticket reply."],
-      changes: ["Ticket: add, edit.", "Ticket reply: add."],
-      sees: ["Everyone who opens the app sees: ticket, ticket reply.", "Marked private: ticket customer email."],
-      sends: ["Sends through: gmail."],
+      does: ["Keeps your tickets and replies."],
+      reads: ["Tickets and Ticket replies."],
+      changes: ["Adds and edits tickets.", "Adds replies."],
+      sees: ["Everyone who opens the app sees: Tickets and Ticket replies.", "Marked private: customer email in tickets."],
+      sends: ["Sends through: Gmail."],
       runs: ["In each person's browser, with their own access."],
     });
   });
@@ -291,9 +291,9 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     });
     expect(wide.changes).toContain("Adds parts to the shell or to other apps.");
     expect(wide.does).toContain("Has parts that this screen cannot describe: brand new.");
-    expect(wide.sees[0]).toBe("Only some roles see: ticket.");
-    expect(wide.sends).toContain("Connects to: xero.");
-    expect(wide.sends).toContain("Uses one shared account for: xero.");
+    expect(wide.sees[0]).toBe("Only some roles see: Tickets.");
+    expect(wide.sends).toContain("Connects to: Xero.");
+    expect(wide.sends).toContain("Uses one shared account for: Xero.");
   });
 
   it("says nothing leaves, and nothing changes, for an app that only reads", () => {
@@ -303,8 +303,22 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(quiet.sees).toEqual(["Everyone who opens the app."]);
   });
 
-  it("puts the purpose of the app first", () => {
-    expect(plainSummaryOf(SUPPORT_DESK, " Answers customer mail. ")[0].lines[0]).toBe("Answers customer mail.");
+  it("puts the purpose of the app first, and never lists the records as its purpose", () => {
+    const does = plainSummaryOf(SUPPORT_DESK, " Answers customer mail. ")[0].lines;
+    expect(does).toEqual(["Answers customer mail."]);
+  });
+
+  it("uses the label of an object when the manifest has one", () => {
+    const labelled = Object.fromEntries(plainSummaryOf(SUPPORT_DESK, null, { ticket: "Case", ticket_reply: "Reply" })
+      .map((r) => [r.key, r.lines]));
+    expect(labelled.does).toEqual(["Keeps your cases and replies."]);
+    expect(labelled.reads).toEqual(["Cases and Replies."]);
+    expect(labelled.changes).toEqual(["Adds and edits cases.", "Adds replies."]);
+  });
+
+  it("makes plurals of the last word", () => {
+    expect([pluralOf("ticket reply"), pluralOf("box"), pluralOf("day"), pluralOf("company")])
+      .toEqual(["ticket replies", "boxes", "days", "companies"]);
   });
 });
 

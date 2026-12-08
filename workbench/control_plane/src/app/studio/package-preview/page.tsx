@@ -41,7 +41,7 @@ import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
 import { RunAsConsent } from "@/components/studio/InstallConsent";
-import { runAsConsentOn } from "@/lib/studio/installConsent";
+import { objectLabels, runAsConsentOn } from "@/lib/studio/installConsent";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { tableBlock } from "@/lib/studio/blocks";
@@ -142,7 +142,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // The owner's actions of the top bar. A viewer gets none (J2a).
   const ownerBar = controls.owner ? (
     <>
-      <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} />
+      <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>

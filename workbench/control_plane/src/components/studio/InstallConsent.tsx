@@ -67,8 +67,10 @@ function WithCode({ text }: { text: string }) {
 }
 
 /** The six plain rows, then the detail behind "Show the detail". Pure, so the fence draws it for each answer. */
-export function ConsentBody({ answer, purpose }: { answer: ConsentAnswer; purpose?: string | null }) {
-  const summary = plainSummaryOf(answer.consent, purpose);
+export function ConsentBody({ answer, purpose, labels }: {
+  answer: ConsentAnswer; purpose?: string | null; labels?: Record<string, string>;
+}) {
+  const summary = plainSummaryOf(answer.consent, purpose, labels);
   const sections = sectionsOf(answer.consent);
   return (
     <div className="flex flex-col gap-3">
@@ -107,8 +109,8 @@ function stateLine(answer: ConsentAnswer): string {
  * the one Install action. It is pure, so the fence draws it for each state (a portal draws nothing
  * on the server).
  */
-export function InstallDialogBody({ view, onInstall, onClose, purpose }: {
-  view: InstallView; onInstall: () => void; onClose: () => void; purpose?: string | null;
+export function InstallDialogBody({ view, onInstall, onClose, purpose, labels }: {
+  view: InstallView; onInstall: () => void; onClose: () => void; purpose?: string | null; labels?: Record<string, string>;
 }) {
   const { answer, busy, changed, problem, result } = view;
   if (!answer) return null;
@@ -139,7 +141,7 @@ export function InstallDialogBody({ view, onInstall, onClose, purpose }: {
             </ul>
           </div>
         ) : null}
-        <ConsentBody answer={answer} purpose={purpose} />
+        <ConsentBody answer={answer} purpose={purpose} labels={labels} />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
         <Button type="button" variant="secondary" size="sm" onClick={onClose}>{done ? "Close" : "Not now"}</Button>
@@ -156,9 +158,9 @@ export function InstallDialogBody({ view, onInstall, onClose, purpose }: {
  * team", or "Installed ✓" when the scope holds this version. The dialog holds the plain summary and
  * the one Install action (`InstallDialogBody`).
  */
-export function InstallConsentView({ view, scope, onInstall, open = false, onOpen = () => {}, onClose = () => {}, purpose }: {
+export function InstallConsentView({ view, scope, onInstall, open = false, onOpen = () => {}, onClose = () => {}, purpose, labels }: {
   view: InstallView; scope: string; onInstall: () => void;
-  open?: boolean; onOpen?: () => void; onClose?: () => void; purpose?: string | null;
+  open?: boolean; onOpen?: () => void; onClose?: () => void; purpose?: string | null; labels?: Record<string, string>;
 }) {
   const { answer, problem } = view;
   if (view.phase === "hidden" || view.phase === "loading") return null;
@@ -174,7 +176,7 @@ export function InstallConsentView({ view, scope, onInstall, open = false, onOpe
       <Button type="button" variant={done ? "secondary" : "primary"} size="sm" icon={done ? undefined : "Download"}
         aria-haspopup="dialog" onClick={onOpen}>{triggerLabel(answer, scope)}</Button>
       <Modal open={open} onClose={onClose} title={scopeTitle(scope)} description={stateLine(answer)} size="lg">
-        <InstallDialogBody view={view} onInstall={onInstall} onClose={onClose} purpose={purpose} />
+        <InstallDialogBody view={view} onInstall={onInstall} onClose={onClose} purpose={purpose} labels={labels} />
       </Modal>
     </>
   );
@@ -187,9 +189,11 @@ export interface InstallConsentProps {
   scope: string;
   /** The line that the app states for itself ("What it does"). Absent: the dialog derives the line from the records. */
   purpose?: string | null;
+  /** The label of each object by name, from the manifest. Absent: the name in words. */
+  labels?: Record<string, string>;
 }
 
-export default function InstallConsent({ pkg, scope, purpose }: InstallConsentProps) {
+export default function InstallConsent({ pkg, scope, purpose, labels }: InstallConsentProps) {
   const [view, setView] = useState<InstallView>(INITIAL_VIEW);
   const [open, setOpen] = useState(false);
   const flow = useRef<InstallFlow | null>(null);
@@ -200,7 +204,7 @@ export default function InstallConsent({ pkg, scope, purpose }: InstallConsentPr
     void f.load();
     return () => { f.dispose(); flow.current = null; };
   }, [pkg, scope]);
-  return <InstallConsentView view={view} scope={scope} purpose={purpose} open={open}
+  return <InstallConsentView view={view} scope={scope} purpose={purpose} labels={labels} open={open}
     onOpen={() => setOpen(true)} onClose={() => setOpen(false)} onInstall={() => { void flow.current?.install(); }} />;
 }
 

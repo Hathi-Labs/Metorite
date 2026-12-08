@@ -11,16 +11,18 @@
 import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 
-export default function AppInstallBar({ pkg, purpose, lifetime = true }: {
+export default function AppInstallBar({ pkg, purpose, labels, lifetime = true }: {
   pkg: string;
   /** The line that the manifest states for the app. */
   purpose?: string | null;
+  /** The label of each object by name, from the manifest. */
+  labels?: Record<string, string>;
   /** False for the floor view, which draws no end date. */
   lifetime?: boolean;
 }) {
   return (
     <>
-      <InstallConsent pkg={pkg} scope="org" purpose={purpose} />
+      <InstallConsent pkg={pkg} scope="org" purpose={purpose} labels={labels} />
       {lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
     </>
   );

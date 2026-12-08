@@ -58,8 +58,8 @@ describe("InstallConsent", () => {
       expect(html).toContain(label);
     }
     expect(html).toContain("In each person&#x27;s browser, with their own access.");
-    expect(html).toContain("orders");
-    expect(html).toContain("invoices");
+    expect(html).toContain("Orders");
+    expect(html).toContain("Adds invoice");
   });
 
   it("draws every key of the answer in the detail, behind Show the detail", () => {
@@ -96,7 +96,7 @@ describe("InstallConsent", () => {
     const text = html.replace(/<[^>]+>/g, " ");
     expect(text).not.toMatch(/[a-z]+_[a-z]+/);
     for (const banned of ["ops:", "Kind", "Action sets", "View sources", "&quot;"]) expect(text).not.toContain(banned);
-    expect(text).toContain("ticket reply");
+    expect(text).toContain("Ticket replies");
   });
 
   it("gives the rules and layout one line and no count", () => {

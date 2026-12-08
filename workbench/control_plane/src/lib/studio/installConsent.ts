@@ -47,6 +47,8 @@ export const CHANGED_LINE = "The app changed after you read it. Read the terms a
 export const GONE_LINE = "This app is no longer available to install.";
 export const PENDING_LINE = "Sent for review. The app installs for your organization after a reviewer approves it.";
 
+import { providerLabel } from "@/app/integrations/lib/providerLabel";
+
 const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -281,31 +283,77 @@ export const RUNS_LINE = "In each person's browser, with their own access.";
 export const NOTHING_LINE = "Nothing.";
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : []);
-const names = (v: unknown): string => list(v).map(humanName).join(", ");
 const objectsOf = (v: unknown): string[] => (Array.isArray(v)
   ? v.flatMap((r) => (isObject(r) && typeof r.object === "string" ? [r.object] : [])) : []);
+
+const names = (v: unknown): string => list(v).map(humanName).join(", ");
+
+/** The label of each object by name, for the plain summary. An object with no label has no entry. */
+export function objectLabels(objects: ReadonlyArray<{ name: string; label: string | null }>): Record<string, string> {
+  return Object.fromEntries(objects.flatMap((o) => (o.label?.trim() ? [[o.name, o.label.trim()]] : [])));
+}
+
+/** "a", "a and b", "a, b and c". */
+const joinAnd = (items: string[]): string => (items.length < 2
+  ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+
+/** The plural of the last word: "reply" gives "replies", "box" gives "boxes", "ticket" gives "tickets". */
+export function pluralOf(phrase: string): string {
+  if (/[^aeiou]y$/i.test(phrase)) return `${phrase.slice(0, -1)}ies`;
+  if (/(s|x|z|ch|sh)$/i.test(phrase)) return `${phrase}es`;
+  return `${phrase}s`;
+}
+
+/** How each operation reads in a sentence about what the app does. */
+const OP_VERBS: Record<string, string> = {
+  list: "looks through",
+  get: "opens",
+  create: "adds",
+  update: "edits",
+  delete: "removes",
+  aggregate: "counts",
+  tree: "looks through",
+  history: "reads the history of",
+  render: "makes documents from",
+  runs: "reads the runs of",
+};
+
+/** The display name of a connection: "gmail" reads "Gmail". The same table as `providerLabel`. */
+export const connectionName = (name: string): string => providerLabel(name);
 
 /**
  * The six rows of the install dialog, in plain words. It walks the same answer as `sectionsOf`, so a
  * part that this summary does not name still shows in the detail. The Python twin is `_plain_rows` in
  * `acb_skills/studio_tools.py`, and both read the same case in their fences. `purpose` is the line
- * that the app states for itself, when the page has it.
+ * that the app states for itself, and `labels` holds the label of each object. A page that has neither
+ * gets a line from the names of the records.
  */
-export function plainSummaryOf(consent: Record<string, unknown>, purpose?: string | null): PlainRow[] {
+export function plainSummaryOf(
+  consent: Record<string, unknown>, purpose?: string | null, labels: Record<string, string> = {},
+): PlainRow[] {
   const get = (k: string): Record<string, unknown> => (isObject(consent[k]) ? (consent[k] as Record<string, unknown>) : {});
   const reads = objectsOf(consent.reads);
   const writes = objectsOf(consent.writes);
-  const works = [...new Set([...reads, ...writes])].map(humanName);
+  const all = [...new Set([...reads, ...writes])];
+  /** "Ticket replies" for a list. The label of the object wins, and else its name in words. */
+  const plural = (name: string): string => sentenceCase(pluralOf(labels[name] ?? humanName(name)));
+  /** "replies" in a sentence: an object named after another ("ticket_reply" after "ticket") drops that name. */
+  const noun = (name: string): string => {
+    if (labels[name]) return pluralOf(labels[name]).toLowerCase();
+    const parent = all.find((o) => o !== name && name.startsWith(`${o}_`));
+    return pluralOf(humanName(parent ? name.slice(parent.length + 1) : name)).toLowerCase();
+  };
+  const plurals = (v: unknown): string => joinAnd(list(v).map(plural));
 
   const does: string[] = [];
   if (purpose?.trim()) does.push(purpose.trim());
-  if (works.length > 0) does.push(`Works with these records: ${works.join(", ")}.`);
+  else if (all.length > 0) does.push(`Keeps your ${joinAnd(all.map(noun))}.`);
   const odd = Object.entries(get("unclassified")).filter(([, x]) => !isEmpty(x)).map(([k]) => humanName(k));
   if (odd.length > 0) does.push(`Has parts that this screen cannot describe: ${odd.join(", ")}.`);
   if (does.length === 0) does.push("This app holds no records of its own.");
 
   const readLines: string[] = [];
-  if (reads.length > 0) readLines.push(`Records: ${reads.map(humanName).join(", ")}.`);
+  if (reads.length > 0) readLines.push(`${joinAnd(reads.map(plural))}.`);
   const links = names(consent.links);
   if (links) readLines.push(`Records of other apps: ${links}.`);
   const knowledge = names(consent.knowledge);
@@ -313,27 +361,27 @@ export function plainSummaryOf(consent: Record<string, unknown>, purpose?: strin
 
   const changeLines = (Array.isArray(consent.writes) ? consent.writes : []).flatMap((r) => {
     if (!isObject(r) || typeof r.object !== "string") return [];
-    const ops = list(r.ops).map(opWord).join(", ");
-    return [`${sentenceCase(humanName(r.object))}: ${ops || "change"}.`];
+    const verbs = [...new Set(list(r.ops).map((o) => OP_VERBS[o] ?? humanName(o)))];
+    return [`${sentenceCase(joinAnd(verbs.length > 0 ? verbs : ["changes"]))} ${noun(r.object)}.`];
   });
   const hooks = get("hooks");
   if (!isEmpty(hooks)) changeLines.push("Adds parts to the shell or to other apps.");
 
   const viewers = get("viewers");
   const seesLines: string[] = [];
-  const open = names(viewers.open);
-  const restricted = names(viewers.restricted);
+  const open = plurals(viewers.open);
+  const restricted = plurals(viewers.restricted);
   if (open) seesLines.push(`Everyone who opens the app sees: ${open}.`);
   if (restricted) seesLines.push(`Only some roles see: ${restricted}.`);
   if (seesLines.length === 0) seesLines.push("Everyone who opens the app.");
   const sensitive = (Array.isArray(consent.sensitive_fields) ? consent.sensitive_fields : []).flatMap((r) =>
     (isObject(r) && typeof r.object === "string" && typeof r.field === "string"
-      ? [`${humanName(r.object)} ${humanName(r.field)}`] : []));
+      ? [`${humanName(r.field)} in ${noun(r.object)}`] : []));
   if (sensitive.length > 0) seesLines.push(`Marked private: ${sensitive.join(", ")}.`);
 
   const sends = get("sends");
   const sendLines: string[] = [];
-  const through = names(sends.integrations);
+  const through = list(sends.integrations).map(connectionName).join(", ");
   if (through) sendLines.push(`Sends through: ${through}.`);
   const tools = names(sends.mcp_tools);
   if (tools) sendLines.push(`Calls tools of other services: ${tools}.`);
@@ -349,9 +397,9 @@ export function plainSummaryOf(consent: Record<string, unknown>, purpose?: strin
   const connections = get("connections");
   const sent = new Set(list(sends.integrations));
   const connected = [...list(connections.providers), ...list(connections.mcp_servers)].filter((c) => !sent.has(c));
-  if (connected.length > 0) sendLines.push(`Connects to: ${connected.map(humanName).join(", ")}.`);
+  if (connected.length > 0) sendLines.push(`Connects to: ${connected.map(connectionName).join(", ")}.`);
   const needs = Array.isArray(connections.needs) ? connections.needs.filter(isObject) : [];
-  const shared = needs.filter((n) => n.as === "org" && typeof n.name === "string").map((n) => humanName(n.name as string));
+  const shared = needs.filter((n) => n.as === "org" && typeof n.name === "string").map((n) => connectionName(n.name as string));
   if (shared.length > 0) sendLines.push(`Uses one shared account for: ${shared.join(", ")}.`);
   const unreadable = names(connections.unknown);
   if (unreadable) sendLines.push(`Has connection items that this screen cannot describe: ${unreadable}.`);
