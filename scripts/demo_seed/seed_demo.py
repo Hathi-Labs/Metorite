@@ -118,7 +118,7 @@ NAME = {k: n for k, n, *_ in TEAM}
 def refuse_non_local() -> None:
     for what, url in (("database", DSN), ("gateway", GATEWAY)):
         host = urlparse(url.replace("postgresql+psycopg", "postgresql")).hostname
-        if host not in ("127.0.0.1", "localhost"):
+        if host not in ("127.0.0.1", "localhost", "host.docker.internal"):  # the last: the dev container (task 5638)
             sys.exit(f"refusing: the {what} URL is not local ({host})")
 
 

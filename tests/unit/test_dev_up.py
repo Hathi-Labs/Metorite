@@ -927,3 +927,7 @@ class TestDevContainer:
 
     def test_in_a_container_the_files_go_in_by_copy_and_not_by_bind_mount(self):
         assert "dk cp" in BODY and 'IN_CONTAINER" = 1' in BODY
+
+    def test_the_demo_seed_accepts_the_host_name_of_the_container_and_no_remote_host(self):
+        text = (ROOT / "scripts" / "demo_seed" / "seed_demo.py").read_text(encoding="utf-8")
+        assert '("127.0.0.1", "localhost", "host.docker.internal")' in text

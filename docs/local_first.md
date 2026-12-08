@@ -329,7 +329,7 @@ a path inside the container. `DEV_UP_DB_HOST=host.docker.internal` is the name
 of the host, where the database port is published. `DEV_UP_SLOT=40` fixes the
 ports: the app on 3440, the gateway on 8440 and the model on 8490. The file
 `.devcontainer/devcontainer.json` forwards those three ports to your browser.
-Open `http://localhost:3440`.
+Open `http://localhost:3440`. VS Code forwards the ports. The `devcontainer` CLI does not, so use VS Code for the browser steps.
 
 ### 7.2 The fast path on Windows and macOS
 
