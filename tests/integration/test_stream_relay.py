@@ -80,7 +80,7 @@ async def test_run_detached_pushes_all_events_in_order():
     assert got.count("TEXT_MESSAGE_CONTENT") == 5
 
     # Replay must return the identical sequence.
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert [e["type"] for e in replayed] == got
     # Deltas must be in emission order.
     deltas = [e["delta"] for e in replayed if e["type"] == "TEXT_MESSAGE_CONTENT"]
@@ -115,12 +115,12 @@ async def test_run_survives_subscriber_disconnect():
     await asyncio.wait_for(task, timeout=5)
 
     # Full run must be in Redis: 1 start + 10 deltas + 1 finish.
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     types = [e["type"] for e in replayed]
     assert types[0] == "RUN_STARTED"
     assert types[-1] == "RUN_FINISHED"
     assert types.count("TEXT_MESSAGE_CONTENT") == 10
-    assert not await is_active(tid)
+    assert not await is_active(tid, organization_id=_ORG)
 
 
 @requires_redis
@@ -146,11 +146,11 @@ async def test_reconnect_replays_then_follows_live():
 
     # Reconnect: replay from cursor, then subscribe live from replay tail.
     types: list[str] = []
-    replayed = await replay_events(tid, since_id=cursor)
+    replayed = await replay_events(tid, since_id=cursor, organization_id=_ORG)
     for e in replayed:
         types.append(e["type"])
         cursor = e["_stream_id"]
-    async for e in subscribe_events(tid, since_id=cursor):
+    async for e in subscribe_events(tid, since_id=cursor, organization_id=_ORG):
         types.append(e["type"])
 
     # Replay + live must cover the remaining 5 events exactly once, ending
@@ -170,16 +170,16 @@ async def test_mark_active_reset_gives_fresh_stream():
     )
 
     tid = "test-relay-reset"
-    await mark_active(tid, reset=True)
-    await push_event(tid, {"type": "OLD_EVENT"})
-    await mark_inactive(tid)
+    await mark_active(tid, reset=True, organization_id=_ORG)
+    await push_event(tid, {"type": "OLD_EVENT"}, organization_id=_ORG)
+    await mark_inactive(tid, organization_id=_ORG)
 
     # New run resets the stream — old events must be gone.
-    await mark_active(tid, reset=True)
-    await push_event(tid, {"type": "NEW_EVENT"})
-    await mark_inactive(tid)
+    await mark_active(tid, reset=True, organization_id=_ORG)
+    await push_event(tid, {"type": "NEW_EVENT"}, organization_id=_ORG)
+    await mark_inactive(tid, organization_id=_ORG)
 
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert [e["type"] for e in replayed] == ["NEW_EVENT"]
 
 
@@ -193,13 +193,13 @@ async def test_push_sse_event_handles_multiline_frames():
     )
 
     tid = "test-relay-multiline"
-    await mark_active(tid, reset=True)
+    await mark_active(tid, reset=True, organization_id=_ORG)
     # AG-UI EventEncoder format: event-type line + data line.
     eid = await push_sse_event(
-        tid, 'event: TEXT_MESSAGE_CONTENT\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hi"}\n\n'
+        tid, 'event: TEXT_MESSAGE_CONTENT\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hi"}\n\n', organization_id=_ORG
     )
     assert eid
-    await mark_inactive(tid)
+    await mark_inactive(tid, organization_id=_ORG)
 
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert replayed[0]["delta"] == "hi"

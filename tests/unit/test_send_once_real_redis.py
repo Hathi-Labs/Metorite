@@ -172,7 +172,7 @@ async def test_the_real_scripts_compare_first(real) -> None:
 
 async def test_replay_events_of_a_missing_stream_returns_at_once(real) -> None:
     events = await asyncio.wait_for(
-        stream_relay.replay_events("thread-none", since_id="0-0"), ANSWER_WITHIN_S)
+        stream_relay.replay_events("thread-none", since_id="0-0", organization_id=ORG), ANSWER_WITHIN_S)
     assert events == []
 
 
@@ -183,10 +183,10 @@ async def test_replay_events_of_a_full_batch_returns(real) -> None:
     await _push(real, "thread-full", [{"type": "TEXT_MESSAGE_CONTENT", "delta": str(i)}
                                       for i in range(10)])
     events = await asyncio.wait_for(
-        stream_relay.replay_events("thread-full", since_id="0-0", count=5, drain=True),
+        stream_relay.replay_events("thread-full", since_id="0-0", count=5, drain=True, organization_id=ORG),
         ANSWER_WITHIN_S)
     assert [e["delta"] for e in events] == [str(i) for i in range(10)]
 
 
 async def test_the_stream_head_reads_a_missing_stream_at_once(real) -> None:
-    assert await asyncio.wait_for(stream_relay.stream_head("thread-none"), 1.0) == []
+    assert await asyncio.wait_for(stream_relay.stream_head("thread-none", organization_id=ORG), 1.0) == []

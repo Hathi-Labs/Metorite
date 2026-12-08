@@ -72,6 +72,10 @@ from tests.unit.test_pending_ask_flow import (  # noqa: E402, F401
     flag_on,
 )
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 @pytest.fixture(autouse=True)
 def _no_stale_futures():
     """Path A pops its Future only on a timeout, so a test leaves one behind.
@@ -556,7 +560,7 @@ def test_an_open_card_of_a_live_run_stays_open_on_a_late_decline(
     from orchestrator import run_liveness
 
     tid = "t-live-open"
-    asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_KEY_ORG))
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {tid})
     rid = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
     res = _decline(monkeypatch, tid, rid)

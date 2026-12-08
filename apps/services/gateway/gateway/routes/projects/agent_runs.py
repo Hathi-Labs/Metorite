@@ -184,6 +184,8 @@ from gateway.routes.projects.filters import (
     agent_runs_enabled,
     answer_addressee_only,
     answer_change_enabled,
+    answer_giver_sql,
+    answer_stand_ins_on,
     answer_taker_sql,
     app_lead_runs_allowed,
     ask_for_is_sql,
@@ -504,6 +506,18 @@ class WaitingIn(BaseModel):
     ref: WaitingRefIn | None = None
 
 
+#: SW-121a (``agent_coordination.md`` §5.13.8, the orchestrator reading of
+#: Q24c). The kinds of question that stay with the addressee, also when the
+#: addressee has a stand-in: a flag flip, a production act, money and
+#: identity. The asker marks the question with ``giver_only`` at ask time,
+#: and the server keeps the mark in ``content.giver_only``. The stand-in arm of
+#: :func:`answer_right` then refuses (403 :data:`ANSWER_GIVER_ONLY`).
+GIVER_ONLY_KINDS: tuple[str, ...] = ("flag_flip", "production", "money", "identity")
+GiverOnlyKind = Literal["flag_flip", "production", "money", "identity"]
+#: SW-121a. The key of ``content`` of a question that holds the mark.
+GIVER_ONLY_KEY = "giver_only"
+
+
 class ActivityIn(BaseModel):
     """``POST /projects/agent-runs/{id}/activities``.
 
@@ -516,6 +530,9 @@ class ActivityIn(BaseModel):
     ``agent_oauth.ACTIVITY_IMAGES_MAX`` images of the run's task.
     AP-16 (D239): ``for`` goes on an agent ``elicitation`` only. It names
     the person that the question is for (:func:`ask_for_of`).
+    SW-121a: ``giver_only`` goes on an elicitation with ``for`` only. It marks
+    a question that only the addressee answers, never a stand-in
+    (:data:`GIVER_ONLY_KINDS`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -535,6 +552,8 @@ class ActivityIn(BaseModel):
     waiting: WaitingIn | None = None
     attachment_ids: list[uuid.UUID] | None = Field(
         default=None, min_length=1, max_length=agent_oauth.ACTIVITY_IMAGES_MAX)
+    #: SW-121a. The kind of a question that stays with the addressee.
+    giver_only: GiverOnlyKind | None = None
 
 
 #: SW-24. The most characters of one text of a handoff note.
@@ -1736,6 +1755,9 @@ def _validate_fields(payload: ActivityIn) -> None:
     if payload.ask_for is not None and kind != "elicitation":
         # AP-16: only a question waits on a person, so only a question names one.
         raise HTTPException(status_code=422, detail="Only an elicitation carries for.")
+    if payload.giver_only is not None and (kind != "elicitation" or payload.ask_for is None):
+        # SW-121a: only an addressed question has a giver to keep it.
+        raise HTTPException(status_code=422, detail="Only an elicitation with for carries giver_only.")
 
 
 def _validate_waiting(payload: ActivityIn) -> None:
@@ -1767,9 +1789,12 @@ def _validate_action(payload: ActivityIn) -> None:
         raise HTTPException(status_code=422, detail="The action parameters are too large.")
 
 
-def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None) -> str:
+def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None, *,
+                  giver_name: str | None = None) -> str:
     """The Markdown of the timeline comment. An elicitation lists its options,
-    so a reader with no card still sees the choices."""
+    so a reader with no card still sees the choices. SW-121a: *giver_name* is
+    the display name of the addressee of a stand-in answer
+    (:func:`_giver_name`)."""
     body = str(content.get("body") or "")
     if kind == "elicitation":
         lines = [body]
@@ -1794,7 +1819,10 @@ def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None) 
         if content.get("signal") == "stop":
             return "Stopped the agent run." + (f"\n\n{body}" if body else "")
         labels = content.get("labels") or []
-        answer = f"Answered: {', '.join(labels)}" if labels else ""
+        # SW-121a: the answer of a stand-in names the addressee.
+        giver = _stand_in_giver(content)
+        head = f"Answered for {giver_name or giver}" if giver else "Answered"
+        answer = f"{head}: {', '.join(labels)}" if labels else (head if giver else "")
         return "\n\n".join(part for part in (answer, body) if part)
     return body
 
@@ -2216,18 +2244,24 @@ ASK_FOR_REFUSAL = (
 #: (the slug of each ``org_role`` of the account). ``leads``: it leads the
 #: project of the task or an ancestor, by the walk of ``authority.py``,
 #: embedded and not copied.
-_ASK_FOR_SQL = (
-    "SELECT"
-    " EXISTS (SELECT 1 FROM app_user fu"
-    "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
-    f"    AND fu.organization_id = {BOUND_ORG_SQL}) AS member,"
-    " EXISTS (SELECT 1 FROM app_user fu"
+#: SW-121a reads ``RANKED_SQL`` alone at the create of a stand-in record, with
+#: :data:`STAND_IN_ROLES` as ``:ranks``: the first half of the role test
+#: ("The stand-in record", item 3).
+RANKED_SQL = (
+    "EXISTS (SELECT 1 FROM app_user fu"
     "   JOIN user_role fur ON fur.user_id = fu.id"
     "   JOIN org_role fro ON fro.id = fur.role_id"
     "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
     f"    AND fu.organization_id = {BOUND_ORG_SQL}"
     "    AND fro.organization_id = fu.organization_id"
-    "    AND fro.slug = ANY(:ranks)) AS ranked,"
+    "    AND fro.slug = ANY(:ranks))"
+)
+_ASK_FOR_SQL = (
+    "SELECT"
+    " EXISTS (SELECT 1 FROM app_user fu"
+    "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
+    f"    AND fu.organization_id = {BOUND_ORG_SQL}) AS member,"
+    f" {RANKED_SQL} AS ranked,"
     " EXISTS (SELECT 1 FROM pm_tasks ft WHERE ft.id = CAST(:tid AS uuid)"
     f"   AND ft.project_id IN ({LED_SUBTREE_SQL})) AS leads"
 )
@@ -2253,8 +2287,9 @@ async def _stamp_answer(
     ``answered_as`` is :func:`answer_right`, with the flag off too (item 6).
     ``rule_bound`` is true when the flag binds and the question names a
     person, the only case that the rule table changes. ``steers`` reads it,
-    so a row keeps its value after a flip. SW-121a adds ``on_behalf_of`` and
-    ``stand_in_id`` for a stand-in.
+    so a row keeps its value after a flip. SW-121a writes ``on_behalf_of``
+    (the addressee) and ``stand_in_id`` (the record) for a stand-in, and
+    takes both keys out of each other answer.
 
     Only the server writes these keys: no request body holds them
     (``extra="forbid"``), and :func:`_write_activity` calls this after
@@ -2272,14 +2307,33 @@ async def _stamp_answer(
     bound = addressee_of(question) is not None and answer_addressee_only(
         getattr(user, "organization_id", None))
     if bound and right is None and run.status == "awaiting":
-        raise await _addressee_only_refusal(db, question)
+        raise await _answer_refusal(db, run, question, user)
     content["answered_as"] = right
     content["rule_bound"] = bound
+    content.pop("on_behalf_of", None)
+    content.pop("stand_in_id", None)
+    if right == "stand_in":
+        # SW-121a: both identities. `actor` is the stand-in. A revoke that
+        # committed after `answer_right` leaves no live record here, and then
+        # the answer gets the 403 of a revoked record: never a stand-in stamp
+        # with no record.
+        record, block = await _stand_in_test(db, run, question, user)
+        if record is None or block is not None:
+            raise await _answer_refusal(db, run, question, user)
+        content["on_behalf_of"] = addressee_of(question)
+        content["stand_in_id"] = record
 
 
-def _addressed(addressee: str | None) -> dict[str, str]:
-    """AP-16. The ``content`` key of the named person, or nothing."""
-    return {ASK_FOR_KEY: addressee} if addressee is not None else {}
+def _addressed(addressee: str | None, giver_only: str | None = None) -> dict[str, str]:
+    """AP-16. The ``content`` key of the named person, or nothing. SW-121a:
+    with a named person, the ``giver_only`` mark of the asker too. Only an
+    addressed question has a giver to keep it."""
+    content: dict[str, str] = {}
+    if addressee is not None:
+        content[ASK_FOR_KEY] = addressee
+        if giver_only is not None:
+            content["giver_only"] = giver_only
+    return content
 
 
 def _ask_for_refused() -> HTTPException:
@@ -2353,6 +2407,7 @@ async def _write_activity(
     waiting: WaitingIn | None = None,
     attachment_ids: list[str] | None = None,
     ask_for: str | None = None,
+    giver_only: str | None = None,
 ) -> _Written:
     """Write one activity on a LOCKED run, inside the caller's transaction.
 
@@ -2410,6 +2465,10 @@ async def _write_activity(
     write (:func:`_refuse_dead_connection`). A revoke that commits after this
     check meets the live arm of :func:`_move_run`, and that 401 rolls back
     the activity, its comment and its bells.
+
+    SW-121a. *giver_only* marks an addressed question that only the addressee
+    answers (:data:`GIVER_ONLY_KINDS`). It goes into ``content.giver_only``
+    with the flag off too, so a later flip reads the mark of the asker.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
@@ -2472,7 +2531,7 @@ async def _write_activity(
     # SW-121 item 2: the stamp of an answer. After `extra`, so no caller key
     # can stand in for it.
     await _stamp_answer(db, run, user, content, kind=kind, in_reply_to=in_reply_to)
-    content.update(_addressed(addressee))
+    content.update(_addressed(addressee, giver_only))
     content.update(images)
     if waiting is not None:
         content["waiting"] = {
@@ -2527,11 +2586,13 @@ async def _write_activity(
     if commented:
         made = await _comment(
             db, run, made, author=me, via=via,
-            text_=_comment_body(kind, content, signal_meta) or kind,
+            text_=_comment_body(kind, content, signal_meta,
+                                giver_name=await _giver_name(db, content)) or kind,
             question=(kind == "elicitation" and new_status == "awaiting"),
             member_only=request is not None,
             quiet=quiet,
             addressee=addressee,
+            on_behalf_of=_stand_in_giver(content),
         )
 
     cleared = await _move_run(
@@ -2548,10 +2609,29 @@ async def _write_activity(
     return _Written(made, True, commented, cleared)
 
 
+async def _giver_name(db: Any, content: dict[str, Any]) -> str | None:
+    """SW-121a. The display name of the addressee of a stand-in answer, as
+    the pill row and the refusals read it (:data:`_DISPLAY_NAME_SQL`), or
+    ``None`` for each other activity."""
+    giver = _stand_in_giver(content)
+    if giver is None:
+        return None
+    return (await db.execute(text(_DISPLAY_NAME_SQL), {"e": giver})).scalar() or giver
+
+
+def _stand_in_giver(content: dict[str, Any]) -> str | None:
+    """SW-121a. The addressee for whom a stand-in wrote this answer, from the
+    stamp of :func:`_stamp_answer`, or ``None``."""
+    if content.get("answered_as") != "stand_in":
+        return None
+    giver = content.get("on_behalf_of")
+    return giver if isinstance(giver, str) and giver else None
+
+
 async def _comment(
     db: Any, run: Any, made: Any, *, author: str, via: str | None, text_: str,
     question: bool, member_only: bool = False, quiet: bool = False,
-    addressee: str | None = None,
+    addressee: str | None = None, on_behalf_of: str | None = None,
 ) -> Any:
     """The timeline comment of one non-ephemeral activity, and its bell rows.
 
@@ -2585,6 +2665,10 @@ async def _comment(
     me and of the write route. So a watcher who may not answer gets no bell,
     and the bell never names a person whom For me leaves out. With the flag
     off, the audience stays the member and ``task_audience()``.
+
+    SW-121a. *on_behalf_of* is the addressee of an answer that a stand-in
+    wrote. The comment bell reaches that person too. ``notify`` folds the
+    recipients, so the addressee gets one row for each answer of a stand-in.
     """
     task_id = str(run.task_id)
     meta: dict[str, Any] = {
@@ -2623,7 +2707,8 @@ async def _comment(
         )
     else:
         await notify(
-            db, recipients=audience, kind="comment", task_id=task_id,
+            db, recipients=[*audience, *([on_behalf_of] if on_behalf_of else [])],
+            kind="comment", task_id=task_id,
             actor_id=author, activity_id=str(comment.id), excerpt=snippet,
         )
     return linked
@@ -5595,7 +5680,7 @@ async def post_agent_activity(
             waiting=payload.waiting,
             attachment_ids=([str(a) for a in payload.attachment_ids]
                             if payload.attachment_ids is not None else None),
-            ask_for=payload.ask_for,
+            ask_for=payload.ask_for, giver_only=payload.giver_only,
         )
         if not written.created:
             response.status_code = 200
@@ -5653,8 +5738,9 @@ async def _refuse_an_outside_answer(
     if named is not None and answer_addressee_only(
             getattr(user, "organization_id", None)):
         # SW-121 rule 5: the rule table refuses with a code, and the text
-        # names the addressee only.
-        raise await _addressee_only_refusal(db, question)
+        # names the addressee only. SW-121a: a stand-in that Q24h or a
+        # `giver_only` mark stops gets its own code.
+        raise await _answer_refusal(db, run, question, user)
     if named:
         # AP-16: the refusal names the person that the question is for.
         shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
@@ -5848,6 +5934,12 @@ async def may_end_run(db: Any, run: Any, user: UserContext) -> bool:
 #: end. "Manager" is this role, not the manager of a space.
 ANSWER_REVIEW_ROLES: frozenset[str] = frozenset({"owner", "admin", "manager"})
 
+#: SW-121a (Q24a, owner answer ``8e5baab5``). The organization roles that may
+#: be a stand-in: a person whom an addressee lets answer for them. The create
+#: reads them from the database (:data:`RANKED_SQL`), and the answer reads
+#: them from the session (:func:`holds_stand_in_role`).
+STAND_IN_ROLES: frozenset[str] = frozenset({"owner", "admin"})
+
 #: The 403 of an answer from a person outside the set. It says who may answer
 #: and what the person can do next. A comment stays open to them.
 ANSWER_REFUSED = (
@@ -6024,8 +6116,19 @@ def holds_answer_role(user: UserContext) -> bool:
     return bool(user.roles & ANSWER_REVIEW_ROLES)
 
 
+def holds_stand_in_role(user: UserContext) -> bool:
+    """SW-121a, rule 2 test 2. True for a PERSON with a role of
+    :data:`STAND_IN_ROLES`, from the session, as :func:`holds_answer_role`
+    reads it. A stand-in who loses the role loses the right at once, with no
+    write. A signed agent holds no role here."""
+    if getattr(user, "agent", None) is not None:
+        return False
+    return bool(user.roles & STAND_IN_ROLES)
+
+
 #: SW-121 (spec §5.13.8). The rights of :func:`answer_right`, by the reason
-#: of :func:`answer_reason_sql` that gives them. ``stand_in`` joins in SW-121a.
+#: of :func:`answer_reason_sql` that gives them. ``stand_in`` is not a reason:
+#: :func:`_stand_in_test` gives it (SW-121a).
 ANSWER_RIGHT_OF_REASON: dict[str, str] = {
     "asked_you": "addressee", "created": "creator", "assigned": "assigned",
     "my_agent": "member",
@@ -6043,6 +6146,38 @@ _NO_COLUMN = object()
 ANSWER_ADDRESSEE_ONLY_TEXT = (
     "Only {named} can answer this question, or an admin that {named} chose. "
     "Add a comment on the task."
+)
+
+#: SW-121a (Q24h). The 403 of a stand-in who is the run's member. The run's
+#: member asked through their own agent, so they may not also answer it for
+#: the addressee.
+ANSWER_OWN_RUN = "answer_own_run"
+ANSWER_OWN_RUN_TEXT = (
+    "You run this agent, so you cannot answer its question for {named}. "
+    "Ask {named} to answer it."
+)
+
+#: SW-121a, the orchestrator reading of Q24c. The 403 of a stand-in on a
+#: question that the asker marked ``giver_only`` (:data:`GIVER_ONLY_KINDS`).
+ANSWER_GIVER_ONLY = "answer_giver_only"
+ANSWER_GIVER_ONLY_TEXT = (
+    "Only {named} can answer this question. It is about a flag flip, a "
+    "production act, money or identity. Add a comment on the task."
+)
+
+#: SW-121a, rule 2 test 1. The active record that names the addressee as its
+#: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
+#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
+#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
+#: a member who left does not answer on a session that still says admin.
+_ACTIVE_STAND_IN_SQL = (
+    "SELECT s.id FROM pm_answer_stand_ins s"
+    " WHERE s.giver = :giver AND s.stand_in = :me AND s.revoked_at IS NULL"
+    "   AND (s.expires_at IS NULL OR s.expires_at > now())"
+    "   AND EXISTS (SELECT 1 FROM app_user su"
+    "     WHERE lower(su.email) = s.stand_in AND su.status = 'active'"
+    f"      AND su.organization_id = {BOUND_ORG_SQL})"
+    " ORDER BY s.created_at DESC LIMIT 1"
 )
 
 
@@ -6080,7 +6215,8 @@ async def _answer_right_of(
         # Rule 1: the addressee answers as the addressee, the run's member too.
         return "addressee"
     if named is not None and addressee_only:
-        # The rule table: only the addressee, or a stand-in (SW-121a), answers.
+        # The rule table: only the addressee answers here. `answer_right`
+        # adds a stand-in (SW-121a).
         return None
     reason = (await db.execute(
         text(f"SELECT {answer_reason_sql('r')} FROM pm_agent_runs r"
@@ -6092,16 +6228,69 @@ async def _answer_right_of(
     return "role" if role else None
 
 
+async def _stand_in_test(
+    db: Any, run: Any, question: Any, user: UserContext,
+) -> tuple[str | None, str | None]:
+    """SW-121a, rule 2. ``(record, block)`` for *user* as a stand-in of the
+    addressee of *question*. *record* is the id of the active record, or
+    ``None``. *block* is :data:`ANSWER_OWN_RUN` or :data:`ANSWER_GIVER_ONLY`
+    when a record and the role exist but the answer is refused, else ``None``.
+
+    The four tests: the record is active and its stand-in is an active member
+    of the org (:data:`_ACTIVE_STAND_IN_SQL`), the
+    session holds a stand-in role (:func:`holds_stand_in_role`), the stand-in
+    can open the task (the caller passed ``_load_visible_run``), and the
+    stand-in is not the run's member (Q24h). It acts only with
+    :func:`filters.answer_stand_ins_on` for the org of the session (R5)."""
+    named = addressee_of(question)
+    if (named is None or _agent_via(user) is not None
+            or not answer_stand_ins_on(getattr(user, "organization_id", None))
+            or not holds_stand_in_role(user)):
+        return None, None
+    me = _member(user)
+    if me == named:
+        return None, None
+    record = (await db.execute(text(_ACTIVE_STAND_IN_SQL), {"giver": named, "me": me})).scalar()
+    if record is None:
+        return None, None
+    if me == str(run.member_email or "").strip().lower():
+        return str(record), ANSWER_OWN_RUN
+    content = from_jsonb(getattr(question, "content", None)) or {}
+    if content.get(GIVER_ONLY_KEY):
+        return str(record), ANSWER_GIVER_ONLY
+    return str(record), None
+
+
+async def _answer_refusal(
+    db: Any, run: Any, question: Any, user: UserContext,
+) -> HTTPException:
+    """SW-121a. The 403 of a person with no right on the addressed
+    *question*: :data:`ANSWER_OWN_RUN` or :data:`ANSWER_GIVER_ONLY` for a
+    stand-in that one of those two tests stops, else the 403
+    ``answer_addressee_only`` of rule 5. Each text names the addressee only,
+    and never a stand-in."""
+    _record, block = await _stand_in_test(db, run, question, user)
+    if block is None:
+        return await _addressee_only_refusal(db, question)
+    named = addressee_of(question) or ""
+    shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar() or named
+    if block == ANSWER_OWN_RUN:
+        return _refusal(403, ANSWER_OWN_RUN, ANSWER_OWN_RUN_TEXT.format(named=shown))
+    return _refusal(403, ANSWER_GIVER_ONLY, ANSWER_GIVER_ONLY_TEXT.format(named=shown))
+
+
 async def answer_right(db: Any, run: Any, question: Any, user: UserContext) -> str | None:
     """SW-121 (spec §5.13.8, "The one answerer text" item 1). The right by
     which *user* answers the elicitation *question* of *run*: ``addressee``,
-    ``member``, ``creator``, ``assigned``, ``role``, or ``None`` with no right.
-    SW-121a adds ``stand_in``.
+    ``stand_in``, ``member``, ``creator``, ``assigned``, ``role``, or ``None``
+    with no right.
 
     * The addressee of *question* (``for``) answers as ``addressee`` in both
       states of the flag (rule 1).
     * With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on (:func:`answer_addressee_only`),
-      nobody else answers an addressed question.
+      nobody else answers an addressed question, except a stand-in of the
+      addressee that passes the four tests of :func:`_stand_in_test`, with
+      ``AGENT_ANSWER_STAND_INS_ORGS`` on too (SW-121a).
     * Else the rule of D-EA-14 as on ``main``: the reason of
       :func:`answer_reason_sql` (the one text of For me), then the role test.
 
@@ -6113,10 +6302,15 @@ async def answer_right(db: Any, run: Any, question: Any, user: UserContext) -> s
     """
     if _agent_via(user) is not None:
         return None
-    return await _answer_right_of(
+    addressee_only = answer_addressee_only(getattr(user, "organization_id", None))
+    right = await _answer_right_of(
         db, run, question, _member(user), role=holds_answer_role(user),
-        addressee_only=answer_addressee_only(getattr(user, "organization_id", None)),
+        addressee_only=addressee_only,
     )
+    if right is not None or not addressee_only:
+        return right
+    record, block = await _stand_in_test(db, run, question, user)
+    return "stand_in" if record is not None and block is None else None
 
 
 async def may_answer_run(db: Any, run: Any, user: UserContext) -> bool:
@@ -6932,7 +7126,8 @@ _WITHDRAW_MARK_SQL = (
 _ANSWER_TAKER_SQL = (
     f"SELECT p.question_id, {addressed_answer_sql('p')} AS addressed,"
     f" {rule_bound_sql('p')} AS bound,"
-    f" {answer_taker_sql('p', 'r', 'TRUE')} AS taker"
+    f" {answer_taker_sql('p', 'r', 'TRUE')} AS taker,"
+    f" {answer_giver_sql('p')} AS giver"
     " FROM (SELECT x.id, x.run_id, x.type, x.actor, x.content, q.id AS question_id,"
     "              q.id AS in_reply_to"
     "         FROM pm_agent_run_activities x"
@@ -6957,6 +7152,8 @@ async def _refuse_a_taker(
     * An answer that the rule bound: the person who wrote it, with the stamp
       of the addressee (:func:`filters.answer_taker_sql`). The run's member
       has no such right. Else 403 ``answer_addressee_only``.
+    * SW-121a: the addressee may also take back the answer of a stand-in
+      (:func:`filters.answer_giver_sql`).
     * A replace writes a new answer, so *replace* runs :func:`answer_right`
       again. A person who lost the right gets the 403 of the rule table, and
       the old answer stays. The shared write (:func:`_stamp_answer`) checks
@@ -6973,10 +7170,10 @@ async def _refuse_a_taker(
              " WHERE a.id = CAST(:qid AS uuid)"),
         {"qid": str(row.question_id)},
     )).fetchone()
-    if row.taker != _member(user):
+    if _member(user) not in {row.taker, row.giver}:
         raise await _addressee_only_refusal(db, question)
     if replace and await answer_right(db, run, question, user) not in ADDRESSEE_RIGHTS:
-        raise await _addressee_only_refusal(db, question)
+        raise await _answer_refusal(db, run, question, user)
 
 
 def _is_withdraw(row: Any) -> bool:

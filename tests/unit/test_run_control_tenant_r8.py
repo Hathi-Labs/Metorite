@@ -126,7 +126,7 @@ def test_org_b_cannot_stop_a_live_run_of_org_a(graph_as_app, fake_redis, cancel_
         await asyncio.sleep(0)
         state = (
             task.done(),
-            await stream_relay.is_active(tid),
+            await stream_relay.is_active(tid, organization_id=a),
             await fake_redis.hget(instance_runs_key(INSTANCE_ID), tid),
             record_before,
         )
@@ -152,7 +152,7 @@ def test_a_member_of_the_runs_org_still_stops_it(graph_as_app, fake_redis, cance
     async def _go():
         task = await _start_run(tid, a)
         answer = await cancel_agent_run(tid, user=_user(_BOB, a))
-        return answer, task.done(), await stream_relay.is_active(tid)
+        return answer, task.done(), await stream_relay.is_active(tid, organization_id=a)
 
     answer, done, active = asyncio.run(_go())
     assert answer == {"ok": True, "cancelled": True, "threadId": tid}
@@ -288,7 +288,7 @@ async def _start_run_that_ends(tid: str, org: str) -> tuple[asyncio.Task, asynci
     )
     # Let the drain task push the two events.
     for _ in range(50):
-        if len(await stream_relay.replay_events(tid, since_id="0-0")) >= 2:
+        if len(await stream_relay.replay_events(tid, since_id="0-0", organization_id=org)) >= 2:
             break
         await asyncio.sleep(0.01)
     return task, done
@@ -366,9 +366,9 @@ def test_org_b_cannot_read_a_run_of_org_a_after_it_ends(graph_as_app, fake_redis
         task, done = await _start_run_that_ends(tid, a)
         await _end(task, done)
         gone = (
-            not await stream_relay.is_active(tid),
+            not await stream_relay.is_active(tid, organization_id=a),
             await fake_redis.hget(instance_runs_key(INSTANCE_ID), tid) is None,
-            await stream_relay.stream_exists(tid),
+            await stream_relay.stream_exists(tid, organization_id=a),
         )
         return gone, await _reconnect(tid, _user(_CAROL, b))
 
@@ -415,8 +415,8 @@ def test_a_stream_with_no_org_mark_fails_closed(graph_as_app, fake_redis):  # no
     tid = _tid()
 
     async def _go():
-        await stream_relay.push_event(tid, {"type": "RUN_STARTED", "runId": "old"})
-        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "delta": _SECRET})
+        await stream_relay.push_event(tid, {"type": "RUN_STARTED", "runId": "old"}, organization_id=a)
+        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "delta": _SECRET}, organization_id=a)
         return [await _reconnect(tid, _user(u, o)) for u, o in ((_BOB, a), (_CAROL, b))]
 
     for status, lines in asyncio.run(_go()):
@@ -476,7 +476,7 @@ async def _start_run_of(tid: str, org: str, secret: str, *, actor=_ALICE):
         organization_id=org, record={"runId": f"run-{org[:4]}-{tid}"},
     )
     for _ in range(50):
-        evs = await stream_relay.replay_events(tid, since_id="0-0")
+        evs = await stream_relay.replay_events(tid, since_id="0-0", organization_id=org)
         if any(secret in str(e) for e in evs):
             break
         await asyncio.sleep(0.01)

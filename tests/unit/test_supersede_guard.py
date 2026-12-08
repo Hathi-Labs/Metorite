@@ -18,7 +18,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from orchestrator import stream_relay
+from orchestrator import run_liveness, stream_relay
 from orchestrator.stream_relay import SupersedeRefused
 
 #: The server-side org of every run here (task 4348 slice 2b-1: a detached
@@ -34,12 +34,19 @@ def relay_world(monkeypatch):
         "active": False,
         "resets": [],      # every mark_active(reset=True) that actually happened
         "marked": [],
+        "holder_orgs": [],  # the org of each design G holder read
     }
 
-    async def _get_run_actor(_tid: str) -> str | None:
+    async def _no_holder(_tid: str, *, organization_id, **_k: Any):
+        # Slice 2b-2a: the holder read fails closed, so the fake world
+        # answers it. No other process holds the thread.
+        state["holder_orgs"].append(organization_id)
+        return None
+
+    async def _get_run_actor(_tid: str, *, organization_id) -> str | None:
         return state["owner"]
 
-    async def _is_active(_tid: str) -> bool:
+    async def _is_active(_tid: str, *, organization_id) -> bool:
         return bool(state["active"])
 
     async def _mark_active(tid: str, **kw: Any) -> None:
@@ -47,12 +54,13 @@ def relay_world(monkeypatch):
             state["resets"].append(tid)
         state["marked"].append(kw)
 
-    async def _mark_inactive(_tid: str) -> None:
+    async def _mark_inactive(_tid: str, *, organization_id) -> None:
         return None
 
-    async def _subscribe(_tid: str, since_id: str = "0"):
+    async def _subscribe(_tid: str, since_id: str = "0", *, organization_id):
         yield {"type": "RUN_FINISHED"}
 
+    monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _no_holder)
     monkeypatch.setattr(stream_relay, "get_run_actor", _get_run_actor)
     monkeypatch.setattr(stream_relay, "is_active", _is_active)
     monkeypatch.setattr(stream_relay, "mark_active", _mark_active)
@@ -121,6 +129,8 @@ def test_the_owner_may_still_supersede_their_own_run(relay_world):
 
     _run("t-solo", "alice@x.io")
     assert relay_world["resets"] == ["t-solo"]
+    # Slice 2b-2a: the design G holder read names the caller's org.
+    assert relay_world["holder_orgs"] == [_ORG]
 
 
 def test_an_idle_thread_is_not_protected(relay_world):
@@ -157,7 +167,7 @@ def test_an_anonymous_caller_fails_open(relay_world):
 
 def test_a_failing_check_never_blocks_a_run(relay_world, monkeypatch):
     """The guard must not become a new way for Redis to break every run."""
-    async def _boom(_tid: str) -> Any:
+    async def _boom(_tid: str, *, organization_id) -> Any:
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "get_run_actor", _boom)

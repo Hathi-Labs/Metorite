@@ -112,6 +112,14 @@ _TAKE_QUESTION_REASON = (
     "tab of Questions. The route refuses an agent caller. The chat has no "
     "tool for it."
 )
+#: SW-121a: the stand-in record. SW-121c (task 5039) gives the chat its three
+#: tools (one read, two class B writes with one card each). Until then the
+#: chat does not reach the routes, and they refuse an agent caller.
+_STAND_IN_REASON = (
+    "SW-121a: who may answer for a member is an identity write of that member. "
+    "SW-121c adds the chat tools. Until then the panel of SW-121b is the door, "
+    "and the routes refuse an agent caller."
+)
 #: SW-62 item 4: the release of a session on the Agents map. SW-62 item 5 gives
 #: the chat its own tool (class B, one confirm card). Until then the chat
 #: releases one run at a time through `release_agent_run`.
@@ -696,6 +704,11 @@ MANIFEST: tuple[Route, ...] = (
     # AP-16 (task 5284): the take is a person act on the Everyone tab.
     Route("POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take", "", "X",
           _TAKE_QUESTION_REASON),
+    # SW-121a (task 5037): the stand-in record. SW-121c maps the chat tools.
+    Route("GET", "/projects/answer-stand-ins", "", "X", _STAND_IN_REASON),
+    Route("GET", "/projects/answer-stand-ins/candidates", "", "X", _STAND_IN_REASON),
+    Route("POST", "/projects/answer-stand-ins", "", "X", _STAND_IN_REASON),
+    Route("DELETE", "/projects/answer-stand-ins/{record_id}", "", "X", _STAND_IN_REASON),
     # SW-39: the child runs of a run. Not a chat act (see the reason). SW-114:
     # the POST is a pair of MCP_WRITE_ROUTES, the route of `report_subagent`,
     # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
