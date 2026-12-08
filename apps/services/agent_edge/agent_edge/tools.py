@@ -953,7 +953,7 @@ def assignee(value: Any) -> str | dict[str, str]:
         return text
     if text.startswith(_AGENT_PREFIX) and _AGENT_NAME_RE.fullmatch(text[len(_AGENT_PREFIX):]):
         return text
-    return {"untrusted_text": text}
+    return untrusted(text)
 
 
 def _assignees(value: Any) -> list[str | dict[str, str]]:

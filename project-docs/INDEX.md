@@ -199,7 +199,10 @@ shipped; B/C research)* · `specs/task_manager_hr_planning_and_memory.md` *(HR
 data layer WS-28 reads)* · `specs/multi_tenancy_leak_audit.md` *(the 14-finding
 audit feeding WS-29 MT-1i)* · `research/` *(research records that own no work.
 `research/README.md` lists all ten, for example the Plane and Paca reviews.
-#956 restored them on 2026-10-29.)*
+#956 restored them on 2026-10-29.)* · `plans/` *(the build plan of one
+epic: rungs, slices and code points. A plan sets the order, its spec keeps the
+scope, and Metorite keeps the status. `plans/stu-cf-plan.md` is the plan of
+epic 5541, the code-first Studio.)*
 
 ## DEFERRED / PARKED / HISTORICAL — banner-marked; nothing dispatches from these
 

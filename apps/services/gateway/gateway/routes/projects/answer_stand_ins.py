@@ -10,7 +10,7 @@ record" and the routes of "The two surfaces". Owner answers Q24a to Q24h
     DELETE /projects/answer-stand-ins/{id}        the giver or the stand-in ends it
 
 This module is the ONE writer of ``pm_answer_stand_ins`` (migration
-``645_answer_stand_ins.sql``, FORCE RLS). ``agent_runs.answer_right`` is the
+``653_answer_stand_ins.sql``, FORCE RLS). ``agent_runs.answer_right`` is the
 one reader that grants a right from a row.
 
 The rules:

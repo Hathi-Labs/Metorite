@@ -110,6 +110,11 @@ class _FakeDB:
         #: Each read of the rules, as its SQL text. ACC-1 fix round 1 checks
         #: the row lock of the group gates.
         self.rule_reads: list[str] = []
+        #: FO-43b: ``group:<slug>`` to the titles of the active team channels
+        #: whose policy binds it. The channel case of the group gates reads it.
+        self.channel_bindings: dict[str, list[str]] = {}
+        #: Each row lock of the channel case, as its SQL text.
+        self.group_locks: list[str] = []
         self.committed = 0
 
     # helpers -----------------------------------------------------------
@@ -171,6 +176,17 @@ class _FakeDB:
         if "settings -> 'integration_access'" in s and "FROM organization WHERE id" in s:
             self.rule_reads.append(s)
             return _Rows([{"rules": self.integration_access}])
+
+        # FO-43b: the channel case of the group gates (`team_channels.policy`).
+        # The package names the bound org, so the fake takes the org as given.
+        if s.startswith("SELECT id::text AS id FROM org_group WHERE organization_id = CAST("
+                        "NULLIF(current_setting('app.tenant_id', true)"):
+            self.group_locks.append(s)
+            g = self._group_by_slug(p["slug"])
+            return _Rows([{"id": g["id"]}] if g else [])
+
+        if "FROM team_channel_policies p JOIN team_channels c" in s:
+            return _Rows([{"title": t} for t in self.channel_bindings.get(p["subject"], [])])
 
         if "FROM app_user WHERE lower(email)" in s:
             row = next(

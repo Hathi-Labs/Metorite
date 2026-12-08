@@ -4,7 +4,7 @@
  * CodeScreenCell — the `code` view of a Studio app page (L1b, task 4877,
  * `ai_studio_rows/L1.md`).
  *
- * It reads the files of one screen (`lib/studio/screenFiles.ts`) and draws them through
+ * It reads the files and the entry of one screen (`lib/studio/screenFiles.ts`, L1b-2 D9) and draws them through
  * the one code block, `CustomScreen`, inside `ScreenCellBoundary`. It adds no compile
  * path, no bridge, no door and no frame (`seams.test.ts`): `CustomScreen` owns all four,
  * and each `cc.door.read` runs on the door of the app page.
@@ -39,7 +39,7 @@ export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "
 export interface CodeScreenCellProps {
   pkg: string;
   access: PackageAccess;
-  /** The `screen` of the view: the folder `screens/<name>/` of the files. */
+  /** The `screen` of the view: the file `screens/<Name>.tsx`, or the old folder `screens/<name>/` (L1b-2 D9). */
   screen: string;
   door: StudioDataDoor;
 }
@@ -51,13 +51,13 @@ function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
     () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
   const load = read.data;
   // A revalidation that gives the same files keeps the same map, so the frame does not mount again.
-  const text = load?.kind === "ok" ? JSON.stringify(load.files) : null;
+  const text = load?.kind === "ok" ? JSON.stringify([load.entry, load.files]) : null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const files = useMemo(() => (load?.kind === "ok" ? load.files : null), [text]);
-  if (files) {
+  const source = useMemo(() => (load?.kind === "ok" ? { files: load.files, entry: load.entry } : null), [text]);
+  if (source) {
     return (
       <div data-code-screen-cell="">
-        <CustomScreen screenId={`screen:${screen}`} files={files} door={door} author={access === "owner"}
+        <CustomScreen screenId={`screen:${screen}`} files={source.files} entry={source.entry} door={door} author={access === "owner"}
           onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} />
         {ask.card}
       </div>

@@ -304,11 +304,11 @@ export function genUiAnswersFromTurns(
  * What the chat does once it knows what became of a card answer's resend
  * (review of #942, P2). The notice says only what HAS happened:
  *
- * - `sent`: the server took the turn as a new run. The card closes, and the
- *   notice says the answer went as a new message.
+ * - `sent`: the server took the turn as a new run. The card closes. No
+ *   notice draws (task 5535 item 5): the thread simply continues.
  * - `steered`: a run is live in this thread, so the answer STEERED it (#920,
  *   `lib/chatSteer.ts`), and the server folded it into that run. The card
- *   closes, and the notice says the answer went into the running reply.
+ *   closes, and no notice draws (task 5535 item 5).
  *   Before this, a resend that met a live run was dropped, and the notice
  *   still said "went": the answer was lost.
  * - `held`: the app is updating, or the same words are already on their way.
@@ -323,8 +323,10 @@ export function resendPlan(outcome: ResendOutcome): {
   card: "close" | "keep";
 } {
   switch (outcome) {
-    case "sent": return { notice: "run_restarted", card: "close" };
-    case "steered": return { notice: "run_restarted_steered", card: "close" };
+    // Task 5535 item 5 (owner, 2026-12-07): a late answer is not an error.
+    // The answer continues the same thread, so no notice draws.
+    case "sent": return { notice: null, card: "close" };
+    case "steered": return { notice: null, card: "close" };
     case "held": return { notice: null, card: "close" };
     default: return { notice: null, card: "keep" };
   }

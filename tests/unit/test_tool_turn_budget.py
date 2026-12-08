@@ -6,12 +6,13 @@ Modules: ``orchestrator.watchdog`` (the rule and the counter) and
 
 1. The predicate reads pinned copies of the real texts of the chat tools
    (``test_the_pinned_texts_still_exist_in_the_tool_source`` fails on drift).
-2. After 3 empty or refused answers from one tool, the 4th call is stopped.
+2. After 6 empty or refused answers from one tool, the 7th call is stopped
+   (CAPS-2, task 5429, raised it from 3).
    A real answer does not count and does not reset. Tools have separate
    budgets, and a new budget (a new turn) starts at zero.
 3. The stop text is Simplified Technical English, lists at most 3 bounded
    argument forms, and holds no result text.
-4. Through a real ``Agent``: the 4th call does not run, and the model reads
+4. Through a real ``Agent``: the 7th call does not run, and the model reads
    the stop text. A write tool is never stopped. A new turn resets.
 5. The flag is dark: ``TOOL_TURN_BUDGET_ORGS`` empty attaches nothing.
 """
@@ -88,10 +89,14 @@ def test_real_answers_and_odd_values_do_not_count(text):
 # ── 2. The budget ────────────────────────────────────────────────────────────
 
 
-def test_three_empty_answers_then_the_fourth_call_is_stopped():
-    assert TOOL_TURN_LIMIT == 3
+#: One query for each answer that the budget allows (CAPS-2: 6).
+SIX = ("alpha", "beta", "gamma", "delta", "eps", "zeta")
+
+
+def test_six_empty_answers_then_the_seventh_call_is_stopped():
+    assert TOOL_TURN_LIMIT == 6
     budget = ToolTurnBudget()
-    for word in ("alpha", "beta", "gamma"):
+    for word in SIX:
         assert budget.stop_for("find_tasks") is None
         assert budget.record("find_tasks", {"query": word}, EMPTY_TASKS)
     stop = budget.stop_for("find_tasks")
@@ -102,26 +107,26 @@ def test_three_empty_answers_then_the_fourth_call_is_stopped():
         assert f"query={word}" in stop
 
 
-def test_two_empty_answers_do_not_stop():
+def test_five_empty_answers_do_not_stop():
     budget = ToolTurnBudget()
-    budget.record("find_tasks", {"query": "a1"}, EMPTY_TASKS)
-    budget.record("find_tasks", {"query": "a2"}, EMPTY_TASKS)
+    for word in SIX[:5]:
+        budget.record("find_tasks", {"query": word}, EMPTY_TASKS)
     assert budget.stop_for("find_tasks") is None
 
 
 def test_a_real_answer_does_not_count_and_does_not_reset():
     budget = ToolTurnBudget()
-    budget.record("find_tasks", {"query": "a1"}, EMPTY_TASKS)
-    budget.record("find_tasks", {"query": "a2"}, EMPTY_TASKS)
-    assert not budget.record("find_tasks", {"query": "a3"}, REAL_HIT)
+    for word in SIX[:5]:
+        budget.record("find_tasks", {"query": word}, EMPTY_TASKS)
+    assert not budget.record("find_tasks", {"query": "hit"}, REAL_HIT)
     assert budget.stop_for("find_tasks") is None  # the real answer did not count
-    budget.record("find_tasks", {"query": "a4"}, EMPTY_TASKS)
+    budget.record("find_tasks", {"query": "last"}, EMPTY_TASKS)
     assert budget.stop_for("find_tasks") is not None  # and it did not reset
 
 
 def test_each_tool_has_its_own_budget():
     budget = ToolTurnBudget()
-    for word in ("a1", "a2", "a3"):
+    for word in SIX:
         budget.record("find_tasks", {"query": word}, EMPTY_TASKS)
     assert budget.stop_for("find_tasks") is not None
     assert budget.stop_for("search_company") is None
@@ -130,7 +135,7 @@ def test_each_tool_has_its_own_budget():
 
 def test_a_new_budget_is_a_new_turn_and_nothing_is_shared():
     first, second = ToolTurnBudget(), ToolTurnBudget()
-    for word in ("a1", "a2", "a3"):
+    for word in SIX:
         first.record("find_tasks", {"query": word}, EMPTY_TASKS)
     assert first.stop_for("find_tasks") is not None
     assert second.stop_for("find_tasks") is None
@@ -167,7 +172,7 @@ def test_the_stop_text_lists_three_forms_at_most_and_is_short_sentences():
 def test_the_stop_text_holds_no_result_text():
     budget = ToolTurnBudget()
     leak = "No task matches PRIVATE-NAME-IN-RESULT."
-    for word in ("a1", "a2", "a3"):
+    for word in SIX:
         budget.record("find_tasks", {"query": word}, leak)
     assert "PRIVATE-NAME" not in (budget.stop_for("find_tasks") or "")
 
@@ -252,37 +257,39 @@ def _view(agent: Agent) -> Any:
     return agents[0]
 
 
-def test_the_fourth_call_does_not_run_and_the_model_reads_the_stop(flag_on):
+def test_the_seventh_call_does_not_run_and_the_model_reads_the_stop(flag_on):
     ran: list[str] = []
-    calls = [("calls", [("find_tasks", {"query": q})]) for q in ("aa1", "bb2", "cc3", "dd4")]
+    qs = ("aa1", "bb2", "cc3", "dd4", "ee5", "ff6", "gg7")
+    calls = [("calls", [("find_tasks", {"query": q})]) for q in qs]
     client = ScriptedClient([*calls, ("text", "Which project?")])
     view = _view(Agent(client=client, name="probe", tools=[_read_tool(ran)]))
     asyncio.run(view.run("find it"))
-    assert ran == ["aa1", "bb2", "cc3"], "the 4th call never ran the tool"
+    assert ran == list(qs[:6]), "the 7th call never ran the tool"
     assert any(r.startswith("Stop. You tried: ") for r in client.results)
     assert "query=aa1" in "".join(client.results)
 
 
 def test_a_write_tool_is_never_stopped(flag_on):
     ran: list[str] = []
-    calls = [("calls", [("create_task", {"title": t})]) for t in ("t1", "t2", "t3", "t4", "t5")]
+    titles = [f"t{n}" for n in range(1, 9)]
+    calls = [("calls", [("create_task", {"title": t})]) for t in titles]
     client = ScriptedClient([*calls, ("text", "Done.")])
     view = _view(Agent(client=client, name="probe", tools=[_write_tool(ran)]))
     asyncio.run(view.run("make"))
-    assert ran == ["t1", "t2", "t3", "t4", "t5"]
+    assert ran == titles
     assert not any(r.startswith("Stop.") for r in client.results)
 
 
 def test_a_new_turn_starts_at_zero(flag_on):
     ran: list[str] = []
     tool = _read_tool(ran)
-    first = [("calls", [("find_tasks", {"query": q})]) for q in ("aa1", "bb2", "cc3")]
+    first = [("calls", [("find_tasks", {"query": q})]) for q in SIX]
     second = [("calls", [("find_tasks", {"query": q})]) for q in ("dd4", "ee5")]
     client = ScriptedClient([*first, ("text", "One."), *second, ("text", "Two.")])
     view = _view(Agent(client=client, name="probe", tools=[tool]))
     asyncio.run(view.run("one"))
     asyncio.run(view.run("two"))
-    assert ran == ["aa1", "bb2", "cc3", "dd4", "ee5"], "the second turn runs its calls"
+    assert ran == [*SIX, "dd4", "ee5"], "the second turn runs its calls"
 
 
 # ── 5. The flag ──────────────────────────────────────────────────────────────
@@ -436,7 +443,7 @@ def test_a_read_tool_outside_the_allow_list_is_never_stopped(flag_on):
     assert not any(r.startswith("Stop.") for r in client.results)
 
 
-def test_five_parallel_awaiting_calls_all_run_and_the_next_round_is_stopped(flag_on):
+def test_six_parallel_awaiting_calls_all_run_and_the_next_round_is_stopped(flag_on):
     ran: list[str] = []
 
     async def find_tasks(query: str) -> str:
@@ -445,7 +452,7 @@ def test_five_parallel_awaiting_calls_all_run_and_the_next_round_is_stopped(flag
         ran.append(query)
         return EMPTY_TASKS
     find_tasks.__tool_risk__ = {"read_only": True}  # type: ignore[attr-defined]
-    qs = ("a1", "a2", "a3", "a4", "a5")
+    qs = ("a1", "a2", "a3", "a4", "a5", "a6")
     client = ScriptedClient([
         ("calls", [("find_tasks", {"query": q}) for q in qs]),
         ("calls", [("find_tasks", {"query": "later"})]),

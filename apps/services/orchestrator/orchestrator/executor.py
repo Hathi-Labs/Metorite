@@ -3901,11 +3901,46 @@ class AgentRunError(Exception):
         self.mutation_pr = mutation_pr
 
 
-# The longest sub-agent answer that goes back to the orchestrator whole. The
-# orchestrator relays a drafted email or document as it is, so 8000 cut real
-# drafts. Override with SUB_AGENT_MAX_RESULT_CHARS.
-# Fence: tests/unit/test_sub_agent_result_cap.py.
+# The longest sub-agent answer that goes back to the orchestrator whole when
+# the spill does not keep it. The orchestrator relays a drafted email or
+# document as it is, so 8000 cut real drafts. CAPS-2: an answer above the spill
+# size (TOOL_RESULT_SPILL_CHARS) is kept as a stored result under the PARENT's
+# key, and only its preview goes back (`_sub_agent_answer`). The cut binds when
+# the spill is not `on`, the parent cannot read a handle, or the store refuses
+# the text. It stays 24000, because call_agents_parallel and spawn_subagents
+# join up to 10 answers in one tool result. Override with
+# SUB_AGENT_MAX_RESULT_CHARS. Fence: tests/unit/test_sub_agent_result_cap.py.
 _SUB_AGENT_RESULT_CHARS_DEFAULT = 24000
+
+
+def _sub_agent_answer(raw: str, agent_name: str, parent_owner: Any, cap: int) -> str:
+    """The text of a sub-agent answer that goes back to the parent (CAPS-2).
+
+    An answer above the spill size goes to the one spill store under
+    *parent_owner*, the key that ``tool_result_spill.owner_key`` read on the
+    PARENT's frame before the sub-run. The parent gets the preview and the
+    footer, and reads the rest with ``read_tool_result``. *parent_owner* is
+    ``None`` when the parent has no key or does not hold ``read_tool_result``,
+    because a handle that the parent cannot read is a dead end. When the spill
+    keeps nothing, an answer above *cap* is cut, head and tail kept.
+    """
+    from acb_common.settings import tool_result_preview_chars, tool_result_spill_chars
+    from acb_skills.tool_result_spill import spill_result
+
+    if parent_owner is not None and len(raw) > tool_result_spill_chars():
+        spilled = spill_result(raw, f"agent:{agent_name}", tool_result_preview_chars(),
+                               owner=parent_owner)
+        if spilled is not None:
+            return spilled[0]
+    if len(raw) > cap:
+        _log.debug(
+            "executor.sub_agent_result_truncated",
+            agent=agent_name,
+            original=len(raw),
+            capped=cap,
+        )
+        return _cap_sub_agent_result(raw, cap)
+    return raw
 
 
 def _cap_sub_agent_result(text: str, cap: int) -> str:
@@ -4164,6 +4199,15 @@ async def _run_sub_agent_streaming(
     # or when its own agent is covered. Decided once, from the parent's
     # binding, and bound at once, so no later path reads the parent's frame.
     _parent_ctx_sub = artifact_context()
+    # CAPS-2: the PARENT's spill key (org, member, thread), read on the
+    # parent's frame. A long answer of this sub-run is kept under it, so the
+    # parent reads the ref and no other owner does. A parent that does not
+    # hold the page reader gets no handle, only the cut answer.
+    from acb_skills.tool_result_spill import READ_TOOL as _SPILL_READ_TOOL
+    from acb_skills.tool_result_spill import owner_key as _spill_owner_key
+    from acb_skills.write_artifact import run_holds_tool as _run_holds_tool
+    _parent_spill_owner = (
+        _spill_owner_key() if _run_holds_tool(_SPILL_READ_TOOL) else None)
     _sub_no_egress = _run_no_egress(agent_name, _parent_ctx_sub)
     # RX-1 (D169): a covered run keeps H-236 as it was, down the whole chain.
     _sub_cover = _covered_chain(agent_name, _parent_ctx_sub)
@@ -4609,15 +4653,9 @@ async def _run_sub_agent_streaming(
             raw_result = "\n".join(text_parts)
             if not raw_result:
                 return f"({agent_name!r} returned an empty response)"
-            if len(raw_result) > _MAX_SUB_RESULT_CHARS:
-                _log.debug(
-                    "executor.sub_agent_result_truncated",
-                    agent=agent_name,
-                    original=len(raw_result),
-                    capped=_MAX_SUB_RESULT_CHARS,
-                )
-                return _cap_sub_agent_result(raw_result, _MAX_SUB_RESULT_CHARS)
-            return raw_result
+            return _sub_agent_answer(
+                raw_result, agent_name, _parent_spill_owner, _MAX_SUB_RESULT_CHARS,
+            )
 
     except Exception as exc:
         await _emit_sub_event({
@@ -7804,15 +7842,25 @@ def _take_card_line() -> str:
     A chat message closed a write card that nobody answered. The server adds
     the line, not the model. Each finished run takes it BEFORE it saves the
     native session, so the stored session holds it too
-    (:func:`_finish_native_session`). Never raises."""
+    (:func:`_finish_native_session`). Never raises.
+
+    PERM-1 (task 5527): the line of the calls of a connected system that did
+    not run (``ask_tools.take_skipped_call_line``) comes after it, in the same
+    text. Only a run with ``PERM_READ_GRANT_ORGS`` on records such a call, so
+    with the flag off the line is the line of task 3130, byte for byte."""
     try:
-        from acb_skills.ask_tools import take_closed_card_line
+        from acb_skills.ask_tools import take_closed_card_line, take_skipped_call_line
     except ImportError:
         return ""
     try:
-        return take_closed_card_line()
+        card = take_closed_card_line()
     except Exception:  # a run never fails on its last line
-        return ""
+        card = ""
+    try:
+        skipped = take_skipped_call_line()
+    except Exception:  # a run never fails on its last line
+        skipped = ""
+    return "\n\n".join(p for p in (card, skipped) if p)
 
 
 def _closed_card_events(line: str, run_id: str = "") -> list[dict[str, Any]]:

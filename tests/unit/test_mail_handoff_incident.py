@@ -220,6 +220,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "the profile on holds no make_document (whatsapp_ui.WITHHELD_TOOLS), "
         "and a run with it off sets no current_run. Finding: WhatsApp has no "
         "way to get an Excel file."),
+    ("packages/acb_skills/acb_skills/spreadsheets.py",
+     "A CSV file cannot be sent on WhatsApp yet"): (
+        "The same second guard for make_csv (DATA-2e). A WhatsApp run holds no "
+        "make_document, and a run with the profile off sets no current_run. "
+        "Finding: WhatsApp has no way to get a CSV file of a dataset."),
     # ── Writes that a WhatsApp turn can reach, where no card shows ──
     ("apps/agents/agent-crm/agents.py",
      "which the card cannot show"): (

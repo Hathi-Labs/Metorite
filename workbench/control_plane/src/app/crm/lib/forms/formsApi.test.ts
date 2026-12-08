@@ -114,6 +114,16 @@ describe("each refusal has plain words", () => {
       expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
     }
   });
+  it.each(["choice_not_in_list", "choice_ambiguous"])("422 %s says the server message, and the map words with none (FX-6)", async (code) => {
+    const { api } = setup();
+    const refuse = (detail: object) =>
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail }), { status: 422 }));
+    const message = "Choice 'Gold' is not in the CRM list. Add it or remove it.";
+    refuse({ code, message, choices: ["Gold"] });
+    expect(await words(() => api.publish("form-draft"))).toBe(message);
+    refuse({ code });
+    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
+  });
   it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
     const { api, stub } = setup();
     // Publish also needs a privacy contact (S4, S9b).
