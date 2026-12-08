@@ -47,6 +47,41 @@ describe("streamZipEntries", () => {
   });
 });
 
+describe("the second pass and the list of the zip", () => {
+  const limits = { maxFileBytes: 4 * 1024 * 1024, maxTotalBytes: 4 * 1024 * 1024 };
+  /** Change the name in the header in front of an entry, and not in the central directory. */
+  const renameLocal = (zip: Uint8Array, from: string, to: string): Uint8Array => {
+    const text = Buffer.from(zip).toString("latin1");
+    return new Uint8Array(Buffer.from(text.replace(from, to), "latin1"));
+  };
+
+  it("names a wanted entry that never came, and one that came two times", async () => {
+    const zip = await zipOf({ "a.ts": "A", "b.ts": "B" });
+    const sizes = new Map([["a.ts", 1], ["b.ts", 1]]);
+    const lost = await streamZipEntries(renameLocal(zip, "b.ts", "c.ts"), new Set(["a.ts", "b.ts"]), sizes, limits);
+    expect(lost.unmatched).toEqual(["b.ts"]);
+    const twice = await streamZipEntries(renameLocal(zip, "b.ts", "a.ts"), new Set(["a.ts", "b.ts"]), sizes, limits);
+    expect(twice.unmatched.sort()).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("stops a bomb before it inflates in full", async () => {
+    const { zipSync } = await import("fflate");
+    const zip = zipSync({ "big.bin": new Uint8Array(64 * 1024 * 1024) }, { level: 9 });
+    const small = { maxFileBytes: 1024, maxTotalBytes: 1024 };
+    const out = await streamZipEntries(zip, new Set(["big.bin"]), new Map([["big.bin", 10]]), small);
+    expect(out.over).toBe("big.bin");
+    expect(out.entries).toEqual([]);
+    expect(out.unmatched).toEqual([]);
+  });
+
+  it("reads an entry that is longer than one push in full", async () => {
+    const text = Array.from({ length: 40000 }, (_, i) => String((i * 7919) % 10007)).join(",");
+    const out = await streamZipEntries(await zipOf({ "long.ts": text }), new Set(["long.ts"]), new Map([["long.ts", text.length]]), limits);
+    expect(out.entries.map((e) => e.bytes.length)).toEqual([text.length]);
+    expect(out.unmatched).toEqual([]);
+  });
+});
+
 describe("zipEntryPath", () => {
   it("cleans a path, and refuses one that is not safe", () => {
     expect(zipEntryPath("./a\\b.md")).toEqual({ path: "a/b.md" });

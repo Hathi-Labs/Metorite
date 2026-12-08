@@ -12,9 +12,14 @@
 // read has two passes. `listZipEntries` reads the central directory and
 // inflates nothing. The caller checks the declared sizes against its limits.
 // `streamZipEntries` then streams only the entries that the caller wants,
-// through `Unzip`. It ignores the declared size and stops at the file limit,
+// through `Unzip`. It ignores the declared size and stops at the file limit.
+// The bytes go in as small slices, because one push inflates all that it gets,
 // so memory stays bounded. An entry whose real size is not its declared size
 // comes back in `lied`, and it is never cut to the declared size (K-6).
+//
+// Pass 1 takes the names from the central directory, and pass 2 takes them
+// from the header in front of each entry. A zip can make the two differ, so a
+// wanted name that did not come back exactly one time is in `unmatched`.
 //
 // Fences: `src/lib/zipRead.test.ts`, and the two callers' tests
 // (`importExport/zip.test.ts`, `lib/studio/folderUpload.test.ts`).
@@ -111,7 +116,12 @@ export interface ZipStream {
    * Otherwise that one entry is over `maxFileBytes`.
    */
   over: string | null;
+  /** Wanted names that pass 2 met zero times or more than one time. Empty when a limit stopped the read. */
+  unmatched: string[];
 }
+
+/** The slice of zip bytes in one push. Deflate grows at most about 1030 times, so a chunk stays near 16 MB. */
+export const ZIP_PUSH_BYTES = 16 * 1024;
 
 /**
  * Pass 2: stream the entries named in `wanted`. `declared` maps a name to its
@@ -129,6 +139,7 @@ export async function streamZipEntries(
   const lied: LyingZipEntry[] = [];
   let bytes = 0;
   let over: string | null = null;
+  const met = new Map<string, number>();
   try {
     // A streamed entry is not cut to its declared size.
     const unzipper = new Unzip();
@@ -136,6 +147,7 @@ export async function streamZipEntries(
     unzipper.register(UnzipPassThrough);
     unzipper.onfile = (file) => {
       if (!wanted.has(file.name)) return;
+      met.set(file.name, (met.get(file.name) ?? 0) + 1);
       const chunks: Uint8Array[] = [];
       let real = 0;
       file.ondata = (err, chunk, final) => {
@@ -168,11 +180,17 @@ export async function streamZipEntries(
       };
       file.start();
     };
-    unzipper.push(data, true);
+    let at = 0;
+    do {
+      const end = Math.min(at + ZIP_PUSH_BYTES, data.length);
+      unzipper.push(data.subarray(at, end), end === data.length);
+      at = end;
+    } while (at < data.length && over === null);
   } catch {
     throw new ZipDamaged();
   }
-  return { entries, lied, bytes, over };
+  const unmatched = over === null ? [...wanted].filter((name) => met.get(name) !== 1) : [];
+  return { entries, lied, bytes, over, unmatched };
 }
 
 /** Why an entry path is not safe. */

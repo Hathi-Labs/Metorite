@@ -116,6 +116,10 @@ export async function readAppFolder(data: Uint8Array, fileName = ""): Promise<Ap
       );
     }
     const path = safe.path;
+    // A plain object cannot hold this name, so the file would go with no word.
+    if (path.split("/").includes("__proto__")) {
+      throw new FolderRefusal(`The zip has an entry with a path that is not allowed (${quoted(path)}). Nothing was sent.`);
+    }
     if (seen.has(path)) {
       throw new FolderRefusal(`The zip holds ${quoted(path)} two times. Remove one, then upload again. Nothing was sent.`);
     }
@@ -148,6 +152,15 @@ export async function readAppFolder(data: Uint8Array, fileName = ""): Promise<Ap
     const l = read.lied[0];
     throw new FolderRefusal(
       `${quoted(pathOf.get(l.name) ?? l.name)} declares ${l.declared} bytes and holds ${l.real}. The zip may be damaged. Nothing was sent.`,
+    );
+  }
+
+  // The list of the zip and its entries must agree, or the member would save a folder that differs
+  // from the one their zip tool shows.
+  if (read.unmatched.length > 0) {
+    const name = read.unmatched[0];
+    throw new FolderRefusal(
+      `The zip does not agree with its own list at ${quoted(pathOf.get(name) ?? name)}. Make the zip again. Nothing was sent.`,
     );
   }
 
