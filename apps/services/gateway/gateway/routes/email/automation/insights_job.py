@@ -135,6 +135,16 @@ class BatchStats:
         }
 
 
+class _BadAnswer(Exception):
+    """Stage 2 gave an answer that does not parse. It counts a try."""
+
+
+#: The reasons of ``decide_features.last_no_answer`` after which a model was
+#: asked, or a caller bug: these add a try. None is a model that answered
+#: with no decision. Every other reason made no call.
+_TRY_REASONS = frozenset({None, "request_invalid"})
+
+
 class _Busy(Exception):
     """The shared reader is busy. The message waits for the next cycle and
     counts no try (§13.5 item 4)."""
@@ -297,6 +307,10 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
         max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract")
     checked = check_answer(data, source, domains=domains)
     stats.drops.update(checked.drops)
+    if data is None or checked.drops.get("bad_answer"):
+        # An answer that does not parse is an error, never "no facts"
+        # (§13.5 item 8). The caller adds a try, and nothing is marked read.
+        raise _BadAnswer
     return checked.facts
 
 
@@ -330,7 +344,19 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     passed = await insights_screen.screen(account_id, mid, state, DOMAINS,
                                           member=owner)
     if passed is None:
-        # Undecided is never a yes (D-EM-8): one more try, no facts.
+        # Undecided is never a yes (D-EM-8). A try counts only when the model
+        # was asked. With no call (a cool-down, a timeout, the Router down),
+        # the message waits for a later batch and keeps its tries.
+        from email_ingestion.llm_cap import LLMBudgetExhausted
+
+        reason = decide_features.last_no_answer()
+        if reason == "budget":
+            stats.calls -= 1
+            raise LLMBudgetExhausted("decide budget")
+        if reason not in _TRY_REASONS:
+            stats.calls -= 1
+            stats.screen["no_call"] += 1
+            raise _Busy
         stats.screen["undecided"] += 1
         await _add_try(account_id, mid)
         return

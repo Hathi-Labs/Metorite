@@ -23,6 +23,8 @@ R7 fences named here:
   hours only. ``LLMBudgetExhausted`` leaves each row unread. ``max_calls`` is
   a hard cap.
 * ``email-insights-job-no-session``: no session is open during a model call.
+* ``email-insights-job-overdue`` (R8): the list route that ``query_insights``
+  calls answers "overdue invoices" from the facts that the job wrote.
 * ``email-insights-job-file`` (R8): a file of another mailbox answers None
   from ``fetch_attachment_for_account``. A file fact keeps its attachment id,
   and the body is written last.
@@ -59,6 +61,7 @@ from gateway import decide_features
 from gateway.routes.email import core as email_core
 from gateway.routes.email import scheduler_hooks
 from gateway.routes.email.automation import assistant as assistant_mod
+from gateway.routes.email.automation import insights as insights_route
 from gateway.routes.email.automation import insights_job as job
 from gateway.routes.email.automation import insights_store as store
 from gateway.routes.email.transport import attachments as att_mod
@@ -371,6 +374,35 @@ class TestDefaultOnAndHistory:
 
 
 @_DB_GATE
+class TestTheOverdueAnswer:
+    """``email-insights-job-overdue``: the done-when of task 5644."""
+
+    async def test_the_route_of_query_insights_answers_overdue_invoices(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        late = "Invoice INV-9 for INR 1,200 was due on 3 Mar 2025."
+        Model(monkeypatch, answer={"facts": [{
+            "type": "invoice", "quote": late, "ref": "INV-9",
+            "amount": "INR 1,200", "due_on": "3 Mar 2025",
+            "direction": "payable"}]})
+        _message(p.admin_engine, org=p.org_a, aid=box.aid, body=late)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+                body = await insights_route.list_insights(
+                    user=SimpleNamespace(email=box.owner), account_id=None,
+                    domain="finance", fact_type="invoice", window="overdue",
+                    counterpart=None, state="open", limit=20, offset=0)
+            assert body["enabled"] is True
+            assert [r["ref"] for r in body["rows"]] == ["INV-9"]
+            assert body["rows"][0]["due_on"] == "2025-03-03"
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
 class TestTheFreeFilters:
     """``email-insights-job-filters``."""
 
@@ -463,6 +495,62 @@ class TestTheScreen:
                 await job.extract_insights(box.aid)
             row = _row(p.admin_engine, mid)
             assert (row.insights_at, row.insights_tries) == (None, 1)
+        finally:
+            _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize("reason", ["cooldown", "timeout", "unavailable"])
+    async def test_a_screen_with_no_call_counts_no_try(
+        self, promoted, app_engine, ready, monkeypatch, reason,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: reason)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert stats.busy == 1 and stats.calls == 0 and model.calls == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_screen_past_the_budget_stops_the_batch(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: "budget")
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "budget"
+            assert _row(p.admin_engine, mid).insights_tries == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_an_answer_that_does_not_parse_adds_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _cut(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            return None, '{"facts": [{"type": "invoice"', model_name
+        monkeypatch.setattr(email_core, "_llm_json", _cut)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 1)
+            assert stats.failed == 1 and _facts(p.admin_engine, box.aid) == []
         finally:
             _purge(p.admin_engine, tag)
 
