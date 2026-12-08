@@ -9861,6 +9861,130 @@ async def crm_delete_form(form: str) -> str:
     return f"Deleted the form {data(title)} (id={record}). Its submissions stay."
 
 
+# ── The web forms, the test (CRM-M10-UX-4, task 5014) ────────────────────────
+#
+# ``POST /crm/forms/{id}/test`` runs the write of a real post in a savepoint,
+# answers what it did, and rolls the savepoint back. So it writes nothing, and
+# the tool is a read (class A): no card, and a held chat keeps it. Only a CRM
+# admin can test. The route is the one gate, and the tool relays each refusal
+# in words. The answer of ``linked`` and ``duplicate`` names no person.
+
+#: The words of each refusal code of ``routes/crm/form_test.py``.
+#: ``test_crm_form_test.py`` reads the codes of the route and fails for a
+#: code with no words here. A code of the publish checks uses
+#: :data:`_FORM_CODE_WORDS`.
+_FORM_TEST_CODE_WORDS: dict[str, str] = {
+    "not_crm_admin": "Only a CRM admin can test a form. Ask a CRM admin.",
+    "form_closed": "This form is closed, so it takes no test.",
+    "test_busy": "Another test of a form of this company runs now. Try again in a moment.",
+    "unavailable": "The test did not run, and the CRM kept nothing. Try again.",
+    "invalid": "Some test answers are not valid. Repair them and test again.",
+    "privacy_contact_required": _FORM_CODE_WORDS["privacy_contact_required"],
+}
+
+#: What a real post would do, by outcome.
+_FORM_TEST_OUTCOMES: dict[str, str] = {
+    "created": "A real post with these answers makes a new {kind}.",
+    "needs_fix": ("A real post with these answers makes a new {kind}. A field of the form "
+                  "saves to no CRM field now, so some answers stay on the submission only."),
+    "linked": ("A real post with these answers finds a person whom the CRM has already. "
+               "It adds a note and a task there, and changes no field of that person."),
+    "duplicate": ("A real post with these answers is a duplicate of a post of the last 10 "
+                  "minutes, so it writes nothing."),
+    "failed": ("A real post with these answers makes no record. The CRM keeps the "
+               "submission as failed and tries again."),
+}
+
+_FORM_TEST_KEPT_NOTHING = "The CRM kept nothing: no record, no submission and no mail."
+
+
+def _form_test_refusal(refused: GatewayRefusal) -> str:
+    """The words of a refused test. Nothing was kept in each case."""
+    if isinstance(refused, _MirrorBlocked):
+        return "Forms are not available while your CRM is synced from Zoho. Nothing was tested."
+    if refused.status == 404:
+        if "form not found" in str(refused).lower():
+            return _FORM_GONE + " Nothing was tested."
+        return ("Web forms are not on for this organization, so the chat cannot test a "
+                "form. Nothing was tested.")
+    found = _FORM_CODE_RE.search(str(refused))
+    code = found.group(1) if found else ""
+    words = _FORM_TEST_CODE_WORDS.get(code) or _FORM_CODE_WORDS.get(code)
+    said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if words:
+        return f"Nothing was tested. {words} (code {code}){said}"
+    if refused.status == 422:
+        names = ", ".join(data(f) for f in refused.fields)
+        return ("Nothing was tested. The CRM refused a value of the test (422)"
+                + (f": {names}." if names else ".") + said)
+    raise refused
+
+
+def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
+    """The answer of a test as lines. Each value of a record is fenced."""
+    outcome = str(got.get("outcome") or "")
+    kind = str(got.get("record_kind") or "record")
+    out = [f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}"]
+    if outcome == "linked" and kind == "deal":
+        out.append("A real post with these answers makes a new deal for a person whom the "
+                   "CRM has already.")
+    else:
+        out.append(_FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
+                   .format(kind=kind))
+    rec = got.get("record") if isinstance(got.get("record"), dict) else None
+    if rec is not None:
+        values = rec.get("values") if isinstance(rec.get("values"), dict) else {}
+        out.append(f"The new {kind} would hold:")
+        out += [f"  - {data(k)}: {_form_value(v)}" for k, v in values.items()] or ["  (no value)"]
+        owner = rec.get("owner_email")
+        out.append(f"Its owner would be {data(owner)}." if owner else "It would have no owner.")
+    task_to = got.get("task_to")
+    if task_to == "match_owner":
+        out.append("A task would go to the owner of that person in the CRM.")
+    elif task_to:
+        out.append(f"A task would go to {data(task_to)}.")
+    else:
+        out.append("No task would be made.")
+    consent = [str(c).replace("_", " ") for c in got.get("consent") or []]
+    out.append("Consent rows: " + (", ".join(consent) if consent else "none") + ".")
+    mail = got.get("mail")
+    if mail == "queued":
+        out.append("Thank-you mail: one mail would be queued. No mail was sent.")
+    elif mail:
+        out.append(f"Thank-you mail: it would be skipped ({data(mail)}). No mail was sent.")
+    else:
+        out.append("Thank-you mail: off for this form.")
+    return out
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_test_form(form: str, answers: dict[str, Any], tag: str = "",
+                        marketing: bool = False) -> str:
+    """Test a saved web form: send test answers, and read what a real post
+    would do. That is a new lead or deal, a link to a person whom the CRM has
+    already, a duplicate or a failure, who gets the task, the consent rows and
+    the thank-you mail. The CRM keeps nothing: no record, no submission and
+    no mail. Only a CRM admin can test. A test reads the saved form.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form.
+    ``answers`` maps each field key of the form (crm_get_form) to its answer.
+    ``tag`` is a source tag of the form, or empty. ``marketing`` is true
+    when the visitor ticks the marketing box."""
+    record, refusal = await _form_pick(form)
+    if refusal:
+        return refusal.replace("Nothing was read.", "Nothing was tested.")
+    body: dict[str, Any] = {"fields": dict(answers) if isinstance(answers, dict) else {}}
+    if str(tag or "").strip():
+        body["tag"] = str(tag).strip()
+    if marketing is True:
+        body["marketing"] = True
+    try:
+        got = await _post(f"/crm/forms/{record}/test", body)
+    except GatewayRefusal as refused:
+        return _form_test_refusal(refused)
+    return "\n".join(_form_test_lines(got if isinstance(got, dict) else {}, record))
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -9972,6 +10096,9 @@ _TOOLS = [
     crm_close_form,
     crm_new_form_link,
     crm_delete_form,
+    # CRM-M10-UX-4 (task 5014): the test submit of a form. It writes nothing,
+    # so it is a read, and a held chat keeps it.
+    crm_test_form,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,
