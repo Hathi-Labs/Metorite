@@ -871,6 +871,11 @@ class Manifest(_Strict):
     name: str | None = None
     purpose: str | None = None
     team: str | None = None
+    #: STU-LOGO (task 5588). The stamp of the app logo: the first 12 hex digits of the SHA-256
+    #: of the 256 px PNG. The bytes live in `studio_package_logos`, never in the manifest, so
+    #: the stamp is no URL and no data. The route that writes the logo writes the stamp, and a
+    #: manifest with no `logo` shows the glyph that the UI draws today.
+    logo: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
     #: STU-I1a. The registry connections that the app needs. `_check_connections`
     #: holds the grammar, and an unmet name makes the install `needs_setup`.
     #: STU-I9a: an item is a name, or ``{name, as, scopes}``. A plain name is
