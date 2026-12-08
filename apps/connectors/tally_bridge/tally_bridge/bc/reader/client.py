@@ -15,7 +15,8 @@ connection, and no call waits on the pool of another call.
   reader follows ``@odata.nextLink`` for 10 pages at most. A link must keep
   the scheme, the host and the port, and point to the resource of page 1.
   The reader compares the paths that httpx sends, decoded once, with ASCII
-  letters in lower case. Only the query may change.
+  letters in lower case. Only the query may change. A link with a raw ``\\``
+  in its path, or a link to the page just read, is refused.
 - **The mode detect.** ``api/v2.0/companies`` first. A 404 or a 405 makes the
   reader read ``ODataV4/Company``.
 
@@ -331,7 +332,11 @@ class BcClient:
         ``/../`` in a name cannot move the request after the check.
         """
         start = urlsplit(first)
+        # IIS reads a \ in a path as a /, so a raw \ can move the request.
+        raw_place = next_link.split("?", 1)[0].split("#", 1)[0]
         try:
+            if "\\" in raw_place:
+                raise ValueError("a \\ in the path of a nextLink")
             target = urljoin(current, next_link)
             here, there = urlsplit(self._settings.bc_url), urlsplit(target)
             same = (
@@ -343,11 +348,16 @@ class BcClient:
                 # The paths that httpx SENDS, after it removes dot segments.
                 and canonical_path(_sent_path(target)) == canonical_path(_sent_path(first))
             )
+            # A link to the page just read would read it again, up to MAX_PAGES.
+            again = same and httpx.URL(target) == httpx.URL(current)
         except (ValueError, httpx.InvalidURL):
-            same = False
+            same, again = False, False
         if not same:
             log.warning("bc read: bc_unreadable, a nextLink to another place on %s", start.path)
             raise BcUnreadable(f"a nextLink to another place on {start.path}")
+        if again:
+            log.warning("bc read: bc_unreadable, a nextLink to the same page on %s", start.path)
+            raise BcUnreadable(f"a nextLink to the same page on {start.path}")
         return target
 
     # -- one GET, with the retries ----------------------------------------

@@ -213,6 +213,11 @@ HERE = "http://127.0.0.1:{port}"
         HERE + "/BC230/" + RES + "%2F",  # an encoded slash at the end
         "http://[::1/x",  # a host that does not parse
         "http://[zz]/BC230/x",  # a bracket host that is not IPv6
+        HERE + "/BC230\\..\\OTHER/" + RES,  # a raw \, which IIS reads as /
+        HERE + "/BC230/" + RES.replace("/customers", "\\customers"),  # a raw \ in the resource
+        "\\\\127.0.0.1:{port}/BC230/" + RES,  # a raw \\ in front
+        pytest.param(HERE + "/BC230/" + RES + "\x00", id="nul-only-httpx-refuses"),
+        pytest.param(HERE + "/BC230/" + "a" * 70_000, id="long-only-httpx-refuses"),
     ],
 )
 async def test_a_next_link_to_another_resource_is_refused(fake, link):
@@ -221,6 +226,63 @@ async def test_a_next_link_to_another_resource_is_refused(fake, link):
     with pytest.raises(BcUnreadable):
         await _client(fake.url).api_rows(FIRST, "customers")
     assert len(fake.seen) == 1  # the reader never followed it
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("http://127.0.0.1:7048/BC230/" + RES + "\x00", id="nul"),
+        pytest.param("http://127.0.0.1:7048/BC230/" + "a" * 70_000, id="long"),
+    ],
+)
+def test_a_link_that_only_httpx_refuses_is_bc_unreadable(link):
+    """urllib parses these links, and the scheme, the host and the port match.
+    Only ``httpx.URL`` raises, with ``httpx.InvalidURL``, which is not a
+    ValueError. So the catch of InvalidURL is what refuses them."""
+    assert not issubclass(httpx.InvalidURL, ValueError)
+    with pytest.raises(httpx.InvalidURL):
+        httpx.URL(link)
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES
+    with pytest.raises(BcUnreadable):
+        reader._same_place(start, start, link)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://127.0.0.1:7048/BC230\\OTHER/" + RES,
+        "http://127.0.0.1:7048/BC230/" + RES.replace("/customers", "\\customers"),
+    ],
+)
+def test_a_raw_backslash_in_the_path_of_a_link_is_refused(link):
+    """IIS reads a \\ as a /. A backslash in the query stays allowed."""
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES
+    with pytest.raises(BcUnreadable):
+        reader._same_place(start, start, link)
+    ok = start + "?$filter=contains(displayName,'a\\b')&$skiptoken=100"
+    assert reader._same_place(start, start, ok) == ok
+
+
+async def test_a_next_link_to_the_page_just_read_is_refused(fake):
+    """A link that equals the URL just read would read the same page again."""
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}?$top=201"
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 1
+
+
+def test_a_link_equal_to_the_current_url_is_refused_but_a_new_query_is_not():
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES + "?$top=201"
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, start, start)
+    later = start + "&$skiptoken=100"
+    assert reader._same_place(start, later, start) == start  # back to page 1 is not the same page
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, later, later)
 
 
 @pytest.mark.parametrize("name", ["x/../../../OTHER/ODataV4/Q", "x/../../OTHER"])
@@ -270,11 +332,13 @@ def test_same_place_compares_bytes_with_ascii_case_only(first, link, ok):
     instance = first.split("/")[1]
     reader = _client(SAME_PLACE, bc_instance=instance)
     start = SAME_PLACE + first
+    # The page just read has a query, so no link here is that page itself.
+    current = start + "?$top=201"
     if ok:
-        assert reader._same_place(start, start, link)
+        assert reader._same_place(start, current, link)
     else:
         with pytest.raises(BcUnreadable):
-            reader._same_place(start, start, link)
+            reader._same_place(start, current, link)
 
 
 def test_the_canonical_path_of_a_raw_and_an_encoded_name_is_equal():
