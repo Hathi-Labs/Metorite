@@ -372,6 +372,100 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
     assert "domain" not in detail and "kind" not in detail and "notice_version" not in detail
 
 
+async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
+                     fault: bool = False) -> tuple[Any, list[str]]:
+    """The row of one connected link server, and the ids that were read."""
+    import time
+
+    from acb_auth import connector_link, connector_pairing
+    from gateway.connections import link_transport
+    from gateway.connections import mcp as mcp_registry
+
+    link = _stored("tally-office", transport="link", url="", status=status,
+                   connection_id="conn-1", connector={"machine": "OFFICE-PC"})
+    reads: list[str] = []
+
+    async def _list(_org: str) -> list[Any]:
+        return [link]
+
+    async def _read(_org: str, cid: str) -> Any:
+        reads.append(cid)
+        if fault:
+            raise ConnectionError("redis down")
+        return health
+
+    class _Slots:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    monkeypatch.setattr(connector_link, "read_health", _read)
+    monkeypatch.setattr(link_transport, "redis_slots", lambda: _Slots())
+    monkeypatch.setattr(connector_pairing, "link_connector_allowed", lambda _o: allowed)
+    monkeypatch.setattr(time, "time", lambda: 1_000.0)
+    rows = await mod._mcp_rows("org", _user("integrations:manage"))
+    return rows[0], reads
+
+
+def _health(at: float, tally: str, copy_at: str | None = None) -> Any:
+    from acb_auth.connector_link import Health
+
+    return Health(at=at, tally=tally, version="0.1.0", copy_at=copy_at)
+
+
+async def test_an_org_off_the_flag_sends_the_stored_row_and_reads_no_redis(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=False, health=_health(999.0, "down"))
+    assert reads == []
+    assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
+    assert "copy_at" not in row.detail
+
+
+async def test_a_fresh_poll_with_tally_down_is_source_down_with_the_copy_age(monkeypatch) -> None:
+    row, reads = await _link_rows(
+        monkeypatch, allowed=True, health=_health(990.0, "down", "2026-12-08T14:05:00+05:30"))
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error) == ("error", "link_source_down")
+    assert row.last_sync_at.startswith("1970-01-01T00:16:30")
+    assert row.detail["copy_at"] == "2026-12-08T14:05:00+05:30"
+
+
+async def test_source_down_with_no_copy_sends_no_copy_at(monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"))
+    assert row.last_error == "link_source_down"
+    assert "copy_at" not in row.detail
+
+
+async def test_a_stale_or_missing_poll_is_no_poll(monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(100.0, "up"))
+    assert (row.status, row.last_error) == ("error", "link_no_poll")
+    assert row.last_sync_at is not None
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=None)
+    assert (row.status, row.last_error, row.last_sync_at) == ("error", "link_no_poll", None)
+
+
+async def test_a_fresh_poll_with_tally_up_stays_connected_and_sends_the_poll_time(
+        monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(995.0, "up"))
+    assert (row.status, row.last_error) == ("connected", None)
+    assert row.last_sync_at is not None
+
+
+async def test_a_redis_fault_keeps_the_stored_row(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=None, fault=True)
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
+
+
+async def test_a_needs_reconnect_link_row_reads_no_health(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"),
+                                  status="needs_reconnect")
+    assert reads == []
+    assert row.status == "needs_reconnect"
+
+
 def test_the_server_row_keeps_only_the_named_connector_keys() -> None:
     from gateway.connections import mcp as mcp_registry
 

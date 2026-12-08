@@ -633,7 +633,7 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
   return Object.entries(row.detail ?? {})
     .filter(
       ([key]) =>
-        key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description",
+        key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description" && key !== "copy_at",
     )
     .map(([key, value]) => ({
     label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
