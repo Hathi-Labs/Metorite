@@ -521,3 +521,60 @@ def test_the_factories_import_no_reader_tools_or_bc_at_the_top_level():
         if m.startswith(("tally_bridge.reader", "tally_bridge.tools", "tally_bridge.bc", "."))
     }
     assert not bad, bad
+
+
+# --- BC-OP-4b: the BC routes of the setup page (BC-D7, §3.8.15.1) ------------------
+
+#: What ``setup/bc_routes.py`` may not import. It reads BC through the BC
+#: reader, says each error with the sentences of ``bc/tools/guard.py``, and
+#: takes the credential store from its caller.
+_BC_ROUTES_REFUSED = (
+    "tally_bridge.transport",  # the store comes in from the entry point
+    "tally_bridge.reader",  # the Tally reader
+    "tally_bridge.tools.common",  # the Tally map of the tools
+    "tally_bridge.windows",
+    "tally_bridge.macos",
+    "tally_bridge.plugins.factories",  # only the entry point imports them
+    "tally_bridge.linkcli",
+)
+
+
+def _bc_routes_refused(path: Path) -> set[str]:
+    return {
+        m for m in _full_imports(path)
+        if any(m == r or m.startswith(r + ".") for r in _BC_ROUTES_REFUSED)
+    }
+
+
+def test_the_bc_setup_routes_import_no_transport_tally_reader_or_factories():
+    path = PKG / "setup" / "bc_routes.py"
+    assert path.is_file(), "setup/bc_routes.py is missing (BC-D7)"
+    bad = _bc_routes_refused(path)
+    assert not bad, bad
+
+
+def test_only_the_setup_page_imports_the_bc_setup_routes():
+    """BC-D7: the BC routes are a part of the setup page. The reader, the
+    tools and the transport never import them."""
+    bad = {
+        str(f.relative_to(PKG))
+        for f in _py_files(PKG)
+        if f.parent != PKG / "setup"
+        and any(m.startswith("tally_bridge.setup.bc_routes") for m in _full_imports(f))
+    }
+    assert not bad, bad
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from tally_bridge.reader import TallyClient\n",
+        "from tally_bridge.transport.link.store import Blob\n",
+        "import tally_bridge.plugins.factories\n",
+        "from tally_bridge.tools import common\n",
+    ],
+)
+def test_the_bc_routes_fence_fails_on_a_refused_import(tmp_path, source):
+    path = tmp_path / "bc_routes.py"
+    path.write_text(source, encoding="utf-8")
+    assert _bc_routes_refused(path)
