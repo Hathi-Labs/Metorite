@@ -12,11 +12,14 @@ The reader never logs a header, and the repr of each auth hides the secret.
 
 from __future__ import annotations
 
+import asyncio
 import base64
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from typing import Protocol
 
 import httpx
+
+from tally_bridge.bc.reader.errors import BcAuth
 
 AUTH_MODES = ("basic", "windows")
 
@@ -61,7 +64,12 @@ def _negotiate_token(response: httpx.Response) -> bytes | None:
 
 class NegotiateSignIn(httpx.Auth):
     """Negotiate over ``pyspnego``. ``protocol`` is ``negotiate`` on a
-    customer's machine. A test can ask for ``ntlm``."""
+    customer's machine. A test can ask for ``ntlm``.
+
+    The reader is async, so only ``async_auth_flow`` runs. Each step of the
+    context runs in a worker thread. On Windows, SSPI and Kerberos can block
+    for seconds, and a step on the event loop would stall the link loop.
+    """
 
     def __init__(self, sign_in: SignIn, host: str, protocol: str = "negotiate") -> None:
         self._sign_in = sign_in
@@ -83,15 +91,21 @@ class NegotiateSignIn(httpx.Auth):
         )
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
-        from spnego.exceptions import SpnegoError
+        raise RuntimeError("NegotiateSignIn runs on an async client only.")
 
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         try:
-            context = self._context()
-            token = context.step()
-        except SpnegoError:
-            # No token: send the request with no header, and BC answers 401.
-            yield request
-            return
+            from spnego.exceptions import SpnegoError
+        except (ImportError, OSError):
+            raise BcAuth("the Windows sign-in library does not load") from None
+        try:
+            context = await asyncio.to_thread(self._context)
+            token = await asyncio.to_thread(context.step)
+        except (SpnegoError, ImportError, OSError):
+            # The text of these errors can name the user, so it stays out.
+            raise BcAuth("the Windows sign-in could not start") from None
         # NTLM ties the handshake to the connection. Ask the server to keep it.
         request.headers["Connection"] = "keep-alive"
         prefix = "NTLM" if self._protocol == "ntlm" else "Negotiate"
@@ -106,6 +120,7 @@ class NegotiateSignIn(httpx.Auth):
             if challenge is None or context.complete:
                 return
             try:
-                token = context.step(challenge)
-            except SpnegoError:
+                token = await asyncio.to_thread(context.step, challenge)
+            except (SpnegoError, OSError):
+                # BC refused the handshake. The last 401 answers it as bc_auth.
                 return

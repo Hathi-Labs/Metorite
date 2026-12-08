@@ -12,12 +12,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import ssl
 import sys
+import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -42,6 +45,12 @@ from tests.unit.bc_fake_server import (  # noqa: E402
 )
 
 FIRST = "1b2c3d4e-0001-4a5b-8c6d-000000000001"
+#: The fake runs the NTLM acceptor of pyspnego with NTLM_USER_FILE. On Windows,
+#: pyspnego takes SSPI instead, which checks real Windows accounts.
+LINUX_ACCEPTOR = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the NTLM acceptor of the fake BC server runs on Linux only (BC-Q10)",
+)
 SECRETS = (
     KEY,
     WIN_PASSWORD,
@@ -91,6 +100,7 @@ async def test_basic_with_a_wrong_key_is_bc_auth_and_one_request():
 # -- windows (Negotiate, NTLM) ---------------------------------------------------
 
 
+@LINUX_ACCEPTOR
 async def test_windows_runs_the_handshake_on_one_connection():
     fake = _started(auth="windows")
     try:
@@ -106,6 +116,7 @@ async def test_windows_runs_the_handshake_on_one_connection():
         fake.stop()
 
 
+@LINUX_ACCEPTOR
 async def test_windows_pages_on_the_signed_in_connection():
     fake = _started(auth="windows")
     fake.extra_customers = 150
@@ -119,6 +130,7 @@ async def test_windows_pages_on_the_signed_in_connection():
         fake.stop()
 
 
+@LINUX_ACCEPTOR
 async def test_windows_with_a_wrong_password_is_bc_auth():
     fake = _started(auth="windows")
     try:
@@ -170,6 +182,20 @@ async def test_verify_refuses_a_certificate_that_the_machine_does_not_trust(tls_
     assert fake.seen == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows store exists on Windows only")
+async def test_verify_runs_the_windows_store_on_windows(tls_fake):
+    """On Windows, truststore checks the chain with the Windows store. A
+    self-signed certificate is not in it, so the reader refuses it."""
+    import truststore
+
+    fake, _der = tls_fake
+    assert isinstance(tls.verify_context(), truststore.SSLContext)
+    reader = _reader(fake.url, BcCredential(USER, KEY), bc_tls="verify")
+    with pytest.raises(BcTls):
+        await reader.api_rows(FIRST, "customers")
+    assert fake.seen == []
+
+
 def test_verify_uses_the_store_of_the_machine():
     import truststore
 
@@ -202,18 +228,22 @@ async def test_no_log_line_error_text_or_repr_holds_the_secret(tls_fake, caplog)
     errors: list[BcError] = []
     texts: list[str] = []
     basic = _started()
-    windows = _started(auth="windows")
+    # The Windows sign-in runs only where the fake can accept it (Linux).
+    windows = _started(auth="windows") if sys.platform != "win32" else None
     try:
         good = BcCredential(USER, KEY)
         win = BcCredential(f"{DOMAIN}\\{WIN_USER}", WIN_PASSWORD)
         runs = [
             _reader(basic.url, good),
             _reader(basic.url, BcCredential(USER, KEY + "x")),
-            _reader(windows.url, win, bc_auth="windows"),
-            _reader(windows.url, BcCredential(win.user, WIN_PASSWORD + "x"), bc_auth="windows"),
             _reader(tls_server.url, good, bc_tls="pin", bc_cert_sha256="cd" * 32),
             _reader(tls_server.url, good, bc_tls="verify"),
         ]
+        if windows is not None:
+            runs += [
+                _reader(windows.url, win, bc_auth="windows"),
+                _reader(windows.url, BcCredential(win.user, WIN_PASSWORD + "x"), bc_auth="windows"),
+            ]
         basic.forced.append((503, {}))
         for reader in runs:
             texts.append(repr(reader))
@@ -231,9 +261,84 @@ async def test_no_log_line_error_text_or_repr_holds_the_secret(tls_fake, caplog)
         ]
     finally:
         basic.stop()
-        windows.stop()
+        if windows is not None:
+            windows.stop()
     assert len(errors) >= 4
     texts += [str(e) for e in errors] + [repr(e) for e in errors] + [caplog.text]
     for text in texts:
         for secret in SECRETS:
             assert secret not in text
+
+
+# -- the Negotiate steps run off the event loop ------------------------------------
+
+
+class _SlowContext:
+    """A pyspnego context whose each step blocks, as SSPI or Kerberos can."""
+
+    def __init__(self) -> None:
+        self.complete = False
+        self.steps = 0
+
+    def step(self, token: bytes | None = None) -> bytes | None:
+        time.sleep(0.3)
+        self.steps += 1
+        if token is not None:
+            self.complete = True
+        return b"token-%d" % self.steps
+
+
+async def test_a_slow_negotiate_step_does_not_stall_the_event_loop(monkeypatch):
+    ctx = _SlowContext()
+    monkeypatch.setattr(NegotiateSignIn, "_context", lambda self: ctx)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["authorization"] == "Negotiate " + base64.b64encode(b"token-1").decode():
+            challenge = base64.b64encode(b"challenge").decode()
+            return httpx.Response(401, headers={"WWW-Authenticate": f"Negotiate {challenge}"})
+        return httpx.Response(200, json={"value": [{"id": "x"}]})
+
+    reader = bc_client.BcClient(
+        Settings(
+            bc_url="http://127.0.0.1:7048", bc_instance=INSTANCE, bc_tls="plain", bc_auth="windows"
+        ).validate(),
+        BcCredential(f"{DOMAIN}\\{WIN_USER}", WIN_PASSWORD),
+        transport=httpx.MockTransport(handler),
+        sleep=_no_wait,
+    )
+    ticks = 0
+    done = asyncio.Event()
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.02)
+
+    tick_task = asyncio.create_task(ticker())
+    try:
+        page = await reader.api_rows(FIRST, "customers")
+    finally:
+        done.set()
+        await tick_task
+    assert page.rows == [{"id": "x"}] and ctx.steps == 2
+    # Two steps block for 0.6 s in all. The other coroutine ran meanwhile.
+    assert ticks >= 10
+
+
+async def test_a_sign_in_library_that_does_not_load_is_bc_auth(monkeypatch):
+    def broken(self):
+        raise OSError("the SSPI library does not load")
+
+    monkeypatch.setattr(NegotiateSignIn, "_context", broken)
+    reader = bc_client.BcClient(
+        Settings(
+            bc_url="http://127.0.0.1:7048", bc_instance=INSTANCE, bc_tls="plain", bc_auth="windows"
+        ).validate(),
+        BcCredential(f"{DOMAIN}\\{WIN_USER}", WIN_PASSWORD),
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"value": []})),
+        sleep=_no_wait,
+    )
+    with pytest.raises(BcAuth) as exc:
+        await reader.api_rows(FIRST, "customers")
+    assert exc.value.__cause__ is None and WIN_PASSWORD not in str(exc.value)

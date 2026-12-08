@@ -19,7 +19,25 @@ HIDDEN = [
     # BC-OP-2: the BC reader imports these two inside a function, and no entry
     # point imports the BC reader until BC-OP-4b. So the build names them.
     "spnego",
+    "spnego._negotiate",
+    "spnego._ntlm",
+    "spnego._sspi",
     "truststore",
+    # pyspnego imports sspilib inside a try, and the modules of sspilib.raw
+    # are compiled (.pyd). They import each other from C, where PyInstaller
+    # cannot see it, so the build names each one.
+    "sspilib",
+    "sspilib.raw",
+    "sspilib.raw._context_attributes",
+    "sspilib.raw._credential",
+    "sspilib.raw._credential_attributes",
+    "sspilib.raw._message",
+    "sspilib.raw._ntstatus",
+    "sspilib.raw._security_buffer",
+    "sspilib.raw._security_context",
+    "sspilib.raw._security_package",
+    "sspilib.raw._text",
+    "sspilib.raw._winerror",
 ]
 
 cli = Analysis(["cli_entry.py"], pathex=[str(ROOT)], datas=DATAS, hiddenimports=HIDDEN)
