@@ -13,6 +13,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import pytest
@@ -190,7 +191,11 @@ async def test_paging_stops_after_ten_pages(fake):
         "http://127.0.0.1:{port}/BC230/x%2F..%2F..%2FOTHER/api/v2.0/companies",
         "/BC230/../OTHER/api/v2.0/companies",  # a relative link
         "http://127.0.0.1:{port}/BC2300/api/v2.0/companies",  # a longer instance
-        "http://127.0.0.1:{port}/bc230/api/v2.0/companies",  # not the same segment
+        "http://127.0.0.1:{port}/BC230/..;/OTHER/api/v2.0/companies",  # a path parameter
+        "http://127.0.0.1:{port}/BC230/%25252e%25252e/OTHER/api/v2.0/companies",  # 3 times
+        "http://127.0.0.1:{port}/BC230/%c0%ae%c0%ae/OTHER/api/v2.0/companies",  # overlong
+        "http://127.0.0.1:{port}/BC230/%EF%BC%8E%EF%BC%8E/OTHER/api/v2.0/companies",  # fullwidth
+        "http://127.0.0.1:{port}/BC230/\uff0e\uff0e/OTHER/api/v2.0/companies",  # raw fullwidth
     ],
 )
 async def test_a_next_link_to_another_place_is_refused(fake, link):
@@ -201,6 +206,30 @@ async def test_a_next_link_to_another_place_is_refused(fake, link):
     assert len(fake.seen) == 1  # the reader never followed it
     assert not any("OTHER" in s.path or "OTHER" in s.raw_path for s in fake.seen)
     assert not any(s.path.startswith("/BC2300") for s in fake.seen)
+
+
+async def test_the_raw_link_guard_alone_refuses_a_resolved_dot_link(fake):
+    """urljoin resolves the dots of a relative link, so the joined target is
+    clean and on the instance. Only the guard on the raw link refuses it: a BC
+    server never sends a dot segment, so such a link is not a BC answer."""
+    link = "/BC230/api/../api/v2.0/companies"
+    target = urljoin(fake.url + "/BC230/api/v2.0/companies", link)
+    assert bc_client._clean_path(urlsplit(target).path)
+    assert urlsplit(target).path.split("/")[1] == INSTANCE
+    fake.extra_customers = 300
+    fake.next_link_to = link
+    with pytest.raises(BcUnreadable):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 1
+
+
+async def test_the_instance_segment_ignores_case(fake):
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + "/bc230/api/v2.0/companies"
+    page = await _client(fake.url).api_rows(FIRST, "customers", cap=150)
+    # The reader followed it, and the fake (as BC) ignores the case too.
+    assert [s.path for s in fake.seen][1] == "/bc230/api/v2.0/companies"
+    assert len(page.rows) == 102
 
 
 async def test_a_next_link_on_the_same_instance_is_followed(fake):

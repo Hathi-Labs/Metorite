@@ -27,7 +27,9 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -326,10 +328,13 @@ class BcClient:
                 and _port(there) == _port(here)
                 and not there.username
                 and not there.password
+                # The raw link too: urljoin resolves the dots of a relative
+                # link, and a BC server never sends a dot segment.
                 and _clean_path(urlsplit(next_link).path)
                 and _clean_path(there.path)
-                # The first segment is the instance, the whole segment.
-                and there.path.split("/")[1] == self._settings.bc_instance
+                # The first segment is the instance, the whole segment. A BC
+                # instance path ignores case.
+                and there.path.split("/")[1].casefold() == self._settings.bc_instance.casefold()
             )
         except (ValueError, IndexError):
             same = False
@@ -406,14 +411,44 @@ class BcClient:
         raise last
 
 
+#: The characters of one raw path segment of OData: RFC 3986 ``pchar``
+#: without ``;``, so a path parameter such as ``..;`` cannot hide a dot
+#: segment. A raw character outside ASCII is refused too.
+_SEGMENT = re.compile(r"^(?:[A-Za-z0-9\-._~!$&'()*+,=:@]|%[0-9A-Fa-f]{2})*$")
+#: Dots that a server can fold to ``.`` after NFKC, such as the fullwidth dot.
+_DOTS = str.maketrans({"\uff0e": ".", "\u3002": ".", "\uff61": ".", "\u2024": "."})
+_DECODE_ROUNDS = 4
+
+
+def _decoded(segment: str) -> str | None:
+    """The segment, decoded until it does not change. None when it does not
+    settle in a few rounds, or when its bytes are not UTF-8 (an overlong
+    form such as ``%c0%ae`` is not)."""
+    for _ in range(_DECODE_ROUNDS):
+        try:
+            once = unquote(segment, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if once == segment:
+            return segment
+        segment = once
+    return None
+
+
 def _clean_path(path: str) -> bool:
-    """False for a path with a ``.`` or ``..`` segment. The check decodes
-    each segment first (``%2e%2e``, and twice for ``%252e``), and splits it
-    again on an encoded ``/`` or ``\\``. Such a path can leave the instance
+    """True only for a path whose segments are all OData path characters,
+    and whose decoded segments hold no ``.`` or ``..`` part. The check splits
+    a decoded segment again on ``/`` and ``\\``, and folds the dot forms
+    of NFKC and the fullwidth dots first. Such a path can leave the instance
     after the server decodes it."""
     for segment in path.split("/"):
-        decoded = unquote(unquote(segment)).replace("\\", "/")
-        if any(part in (".", "..") for part in decoded.split("/")):
+        if not _SEGMENT.match(segment):
+            return False
+        decoded = _decoded(segment)
+        if decoded is None:
+            return False
+        folded = unicodedata.normalize("NFKC", decoded).translate(_DOTS)
+        if any(p in (".", "..") for p in folded.replace("\\", "/").split("/")):
             return False
     return True
 

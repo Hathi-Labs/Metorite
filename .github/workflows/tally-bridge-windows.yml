@@ -84,6 +84,9 @@ jobs:
         run: |
           $out = uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
             pytest -p no:cacheprovider -o timeout_method=thread -rs `
-            tests/unit/test_bc_reader_auth.py tests/unit/test_bc_credentials.py -k "windows_store or real_dpapi" 2>&1 | Out-String
+            tests/unit/test_bc_reader_auth.py::test_verify_runs_the_windows_store_on_windows `
+            tests/unit/test_bc_credentials.py::test_real_dpapi_round_trip_of_bc_bin 2>&1 | Out-String
+          $code = $LASTEXITCODE
           Write-Output $out
-          if ($out -notmatch '2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }
+          if ($code -ne 0) { Write-Error "The BC Windows cases failed (exit $code)."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }

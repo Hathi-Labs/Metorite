@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import itertools
 import logging
 import ssl
 import sys
@@ -306,24 +307,27 @@ async def test_a_slow_negotiate_step_does_not_stall_the_event_loop(monkeypatch):
         transport=httpx.MockTransport(handler),
         sleep=_no_wait,
     )
-    ticks = 0
+    stamps: list[float] = []
     done = asyncio.Event()
 
     async def ticker() -> None:
-        nonlocal ticks
         while not done.is_set():
-            ticks += 1
+            stamps.append(time.monotonic())
             await asyncio.sleep(0.02)
 
     tick_task = asyncio.create_task(ticker())
+    await asyncio.sleep(0)  # the ticker takes its first stamp
     try:
         page = await reader.api_rows(FIRST, "customers")
     finally:
         done.set()
         await tick_task
+    stamps.append(time.monotonic())
     assert page.rows == [{"id": "x"}] and ctx.steps == 2
-    # Two steps block for 0.6 s in all. The other coroutine ran meanwhile.
-    assert ticks >= 10
+    # Each step blocks for 0.3 s. A step on the event loop leaves a gap of
+    # 0.3 s or more between two ticks. In a thread, no gap reaches 0.1 s.
+    gaps = [b - a for a, b in itertools.pairwise(stamps)]
+    assert max(gaps) < 0.1, max(gaps)
 
 
 async def test_a_sign_in_library_that_does_not_load_is_bc_auth(monkeypatch):

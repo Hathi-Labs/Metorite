@@ -345,7 +345,7 @@ class FakeBc:
     def _route(self, request: Request, raw_query: str) -> Response:
         path = request.url.path
         prefix = f"/{self.instance}/"
-        if not path.startswith(prefix):
+        if not path.casefold().startswith(prefix.casefold()):  # BC ignores the case
             return Response(status_code=404)
         rest = path[len(prefix) :]
         query = dict(parse_qsl(raw_query, keep_blank_values=True))
