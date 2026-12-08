@@ -276,6 +276,10 @@ async def test_a_save_under_the_flag_answers_what_the_read_gives(
             again = await assistant.get_assistant_settings(g.aid, user=g.me)
         assert put["auto_run"] is True and again["auto_run"] is True
         assert await _auto(g) is True
+        # The one-way edge: an empty flag keeps the stored ON.
+        _flag(monkeypatch, "")
+        assert await _auto(g) is True
+        _flag(monkeypatch, promoted.org_b)
         # The member's own OFF, with its stamp, stays OFF under the flag.
         body["auto_run"], body["auto_run_choice"] = False, True
         async with _as_member(g):

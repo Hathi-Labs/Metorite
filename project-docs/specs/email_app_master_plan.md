@@ -15527,10 +15527,16 @@ listed org, six points bind.
    **The one-way edge (review round 2).** Each client spreads the GET body into the PUT. So a save
    while the flag is on stores what the read gives, ON, as main does for Outlook. The PUT answer,
    the stored row and the GET then agree. An empty flag stops new seeds, but that stored ON stays.
-   To undo it, an operator clears the rows that a save wrote after the flip with no stamp:
+   **Before the flip**, the operator keeps the ids of the Gmail rows that already hold an ON with
+   no stamp. A member chose that ON before migration 390, or before the stamp of task 2305:
+   `SELECT s.account_id FROM email_assistant_settings s JOIN email_accounts a ON a.id =
+   s.account_id WHERE a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL`.
+   To undo the edge, the operator clears the rows that a save wrote after the flip with no stamp,
+   and leaves out the kept ids. A background job (`drafting._maybe_refresh_learned_style`) also
+   moves `updated_at`, so the date alone does not find a member's choice:
    `UPDATE email_assistant_settings s SET auto_run = false FROM email_accounts a WHERE
    a.id = s.account_id AND a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL
-   AND s.updated_at >= '<flip time>'`.
+   AND s.updated_at >= '<flip time>' AND s.account_id <> ALL('<kept ids>'::uuid[])`.
 5. **New mail only.** The automatic rule run acts on mail received after the first enabled rule, and
    never on history (`runner._NEW_MAIL_ONLY`, D-EM-74). So the seeded rules do not touch the
    imported mail. ⚠️ The cleanup sweep of each sync cycle (`cleanup.sweep_uncategorized`,
