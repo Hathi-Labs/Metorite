@@ -125,6 +125,8 @@ class BatchStats:
     failed: int = 0
     busy: int = 0
     stopped: str | None = None
+    #: Ids only, for the backfill script. Never in the log line.
+    busy_ids: set[str] = field(default_factory=set)
 
     def fields(self) -> dict[str, Any]:
         return {
@@ -233,6 +235,7 @@ _BATCH_SQL = text(
     f"{_RECENT} AS recent, {_SKIP_CASE} AS skip "
     f"FROM email_messages em WHERE {_PENDING}"
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
+    "AND NOT (em.id = ANY(CAST(:skip_ids AS uuid[]))) "
     f"ORDER BY {_RECENT} DESC, "
     f"CASE WHEN {_RECENT} THEN em.received_at END DESC NULLS LAST, "
     "em.received_at ASC NULLS LAST, em.id "
@@ -321,9 +324,16 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
         fetch_attachment_for_account,
     )
 
-    async with _tenant_session() as db:
-        got = await fetch_attachment_for_account(
-            db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
+    try:
+        async with _tenant_session() as db:
+            got = await fetch_attachment_for_account(
+                db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
+    except Exception as exc:
+        # A sign-in that expired, a provider outage or a 429 is no fault of
+        # the mail. It waits for a later batch and keeps its tries.
+        _log.info("email.insights.file_busy", account_id=account_id,
+                  error_type=type(exc).__name__)
+        raise _Busy from exc
     if got is None or not got.content:
         return None
     parsed = await parse_bounded(got.content, _suffix(att.filename), ocr=False)
@@ -336,13 +346,23 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
 
 async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) -> list[Any]:
     """One stage 2 call, with no session open, and its checks."""
+    from email_ingestion.llm_cap import LLMBudgetExhausted
     from gateway.routes.email.automation.assistant import EMAIL_TASK_TIERS
     from gateway.routes.email.core import _llm_json
 
     stats.calls += 1
-    data, _content, _used = await _llm_json(
-        EMAIL_TASK_TIERS["insights"], build_prompt(source, domains=domains),
-        max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract", job="structured")
+    try:
+        data, _content, _used = await _llm_json(
+            EMAIL_TASK_TIERS["insights"], build_prompt(source, domains=domains),
+            max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract", job="structured")
+    except LLMBudgetExhausted:
+        raise
+    except Exception as exc:
+        # The model did not answer (an outage, a timeout). No try, but the
+        # call stays counted, so max_calls stays a hard cap.
+        stats.screen["extract_wait"] += 1
+        _log.info("email.insights.extract_busy", error_type=type(exc).__name__)
+        raise _Busy from exc
     checked = check_answer(data, source, domains=domains)
     stats.drops.update(checked.drops)
     if data is None or checked.drops.get("bad_answer"):
@@ -387,7 +407,12 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
         # the message waits for a later batch and keeps its tries.
         from email_ingestion.llm_cap import LLMBudgetExhausted
 
-        outcome = _screen_outcome(decide_features.last_no_answer())
+        if decide_features.mode_for(insights_screen.FEATURE) != "on":
+            # The screen returned before ``ask``, so last_no_answer is the
+            # reason of an earlier mail. No call happened.
+            outcome = "no_call"
+        else:
+            outcome = _screen_outcome(decide_features.last_no_answer())
         if outcome == "budget":
             stats.calls -= 1
             raise LLMBudgetExhausted("decide budget")
@@ -454,6 +479,7 @@ async def count_pending(db: Any, account_id: str) -> Pending:
 
 async def _plan(
     account_id: str, *, limit: int, backlog: bool, stats: BatchStats,
+    skip_ids: frozenset[str] = frozenset(),
 ) -> tuple[str | None, list[tuple[Any, list[Any]]]] | None:
     """The read session of a batch, then the marks of the free filters.
 
@@ -470,6 +496,7 @@ async def _plan(
             "aid": account_id, "max_tries": MAX_TRIES,
             "grace": RULES_GRACE_MINUTES, "backlog": backlog,
             "skip_labels": list(SKIP_LABELS), "limit": limit,
+            "skip_ids": sorted(skip_ids),
         })).fetchall()
         ids = [str(r.id) for r in rows if r.skip is None]
         file_rows = (await db.execute(_FILES_SQL, {"ids": ids})).fetchall() if ids else []
@@ -499,12 +526,15 @@ async def _plan(
 async def run_batch(
     account_id: str, *, limit: int = BATCH, backlog: bool | None = None,
     max_calls: int | None = None, daily_cap: bool = True,
+    skip_ids: frozenset[str] = frozenset(),
 ) -> BatchStats:
     """One batch of one mailbox. The caller binds the tenant and the owner
     (``as_mailbox_owner``). ``backlog`` None follows the throttle of §13.6.
     ``max_calls`` is a hard cap on the model calls of this batch, screen
     and extraction both. ``daily_cap`` False skips the 100 % stop (the
-    backfill script, which carries its own cap)."""
+    backfill script, which carries its own cap). ``skip_ids`` are messages
+    that this run found busy: the backfill reads none of them again, and
+    ``BatchStats.busy_ids`` names the new ones."""
     from email_ingestion.llm_cap import LLMBudgetExhausted
 
     stats = BatchStats()
@@ -515,7 +545,8 @@ async def run_batch(
         return stats
     read_backlog = under_share if backlog is None else backlog
 
-    plan = await _plan(account_id, limit=limit, backlog=read_backlog, stats=stats)
+    plan = await _plan(account_id, limit=limit, backlog=read_backlog, stats=stats,
+                       skip_ids=skip_ids)
     if plan is None:
         stats.stopped = "opted_out"
         return stats
@@ -539,6 +570,7 @@ async def run_batch(
             break
         except _Busy:
             stats.busy += 1
+            stats.busy_ids.add(str(r.id))
         except Exception as exc:  # one message, never the batch
             stats.failed += 1
             _log.warning("email.insights.message_failed", account_id=account_id,

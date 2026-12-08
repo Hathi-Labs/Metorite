@@ -18434,6 +18434,9 @@ are the departures from the text above, and the reason for each.
     - A cool-down, or another path with no Router call, adds no try and counts no call.
     - A timeout or an outage adds no try, but the call stays counted. So `max_calls` stays a hard cap.
     - Every call of a message runs before its first write. A failed call leaves the mail unread.
+    - A file that the job cannot fetch (a sign-in that expired, an outage, a 429) adds no try.
+    - A stage 2 call with no answer adds no try. The call stays counted.
+    - `run_batch(skip_ids=...)` lets the backfill skip a row that it found busy in the same run.
 
 **Fences (as built).** `tests/unit/test_email_insights_job.py`: the gate, the one writer, the
 opt-in rule, default ON with new and history mail, stored OFF, the free filters, the rules grace,
