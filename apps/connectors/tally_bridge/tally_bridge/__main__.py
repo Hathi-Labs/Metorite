@@ -161,7 +161,29 @@ def main(argv: list[str] | None = None) -> int:
         print("Its SHA-256 (set TALLY_BRIDGE_READ_TOKEN_SHA256 to this):")
         print(token_sha256(token))
         return 0
+    if getattr(args, "macos", False):
+        return _serve_macos(args)
     return _serve(args)
+
+
+def _serve_macos(args: argparse.Namespace) -> int:
+    """CONN-3a: ``serve --macos``, which the LaunchAgent runs.
+
+    ``KeepAlive`` restarts the program after an exit that is not 0. So it
+    serves with no secret yet, like the Windows service, and a refused
+    Keychain ends it with 0: ``launchd`` then does not loop, and does not
+    ask for the Keychain again and again."""
+    from tally_bridge.macos import macos_product_name
+    from tally_bridge.protected import ProtectError
+
+    try:
+        return _serve(args, need_secret=False)
+    except ProtectError:
+        logging.getLogger("tally_bridge").error(
+            "The Keychain refused the key. Open the %s Connector menu to try again.",
+            macos_product_name(),
+        )
+        return 0
 
 
 def _record(args: argparse.Namespace) -> int:
@@ -438,7 +460,24 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     return 0
 
 
-def _apply_macos(args: argparse.Namespace, runner: Any = None, opener: Any = None) -> int:
+#: CONN-3a: the words of a macOS command that runs as root.
+MACOS_ROOT_REFUSED = "Run this command as the person who uses the Mac, without sudo."
+
+
+def _macos_as_root(euid: int | None) -> bool:
+    """True, with one sentence on stderr, when a macOS command runs as root.
+
+    The LaunchAgent, the data folder and the Keychain item belong to the
+    person (CONN-D6). As root, they go to the wrong home and Keychain."""
+    if (os.geteuid() if euid is None else euid) != 0:
+        return False
+    print(MACOS_ROOT_REFUSED, file=sys.stderr)
+    return True
+
+
+def _apply_macos(
+    args: argparse.Namespace, runner: Any = None, opener: Any = None, euid: int | None = None
+) -> int:
     """CONN-3a: the steps after the install on a Mac. The ``.pkg`` runs it as
     the person, never as root. It writes and loads the LaunchAgent, then it
     opens the setup page once, in the browser of that person.
@@ -449,6 +488,8 @@ def _apply_macos(args: argparse.Namespace, runner: Any = None, opener: Any = Non
 
     from tally_bridge.macos import launchagent
 
+    if _macos_as_root(euid):
+        return 2
     args.macos = True
     # The stores and the setup secret go first: ``serve --macos`` exits when
     # it finds no secret, and the bootstrap starts it at once.
@@ -467,12 +508,14 @@ def _apply_macos(args: argparse.Namespace, runner: Any = None, opener: Any = Non
     return 0
 
 
-def _uninstall_macos(args: argparse.Namespace, runner: Any = None) -> int:
+def _uninstall_macos(args: argparse.Namespace, runner: Any = None, euid: int | None = None) -> int:
     """CONN-3a: undo every change on a Mac. It revokes the link while the
     link is up, then it unloads the LaunchAgent and removes the plist, the
     Keychain item, the data folder and the local copy."""
     from tally_bridge.macos import launchagent
 
+    if _macos_as_root(euid):
+        return 2
     args.macos = True
     settings_store, _secrets = _stores(args)
     _unlink_quietly(args, settings_store)

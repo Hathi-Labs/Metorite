@@ -519,6 +519,9 @@ def mac_home(tmp_path, monkeypatch):
     ring = FakeKeyring()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(keychain, "system_keyring", lambda: ring)
+    # A CI runner can run as root. The commands refuse root, so each case
+    # here runs as a person unless it passes euid=0.
+    monkeypatch.setattr("os.geteuid", lambda: 501)
     return tmp_path, ring
 
 
@@ -732,3 +735,95 @@ def test_the_macos_bc_store_takes_no_windows_name():
     mac = body.split('getattr(args, "macos", False)', 1)[1].split("if getattr", 1)[0]
     assert "windows" not in mac.lower() and "Dpapi" not in mac
     assert "bc_file" in mac
+
+
+# --- No run as root ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["apply", "uninstall"])
+def test_a_macos_command_refuses_root_and_changes_nothing(mac_home, monkeypatch, capsys, command):
+    from tally_bridge import __main__ as entry
+
+    home, ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    run = FakeRunner()
+    opened: list[str] = []
+    if command == "apply":
+        code = entry._apply_macos(_args(), runner=run, opener=opened.append, euid=0)
+    else:
+        code = entry._uninstall_macos(_args(), runner=run, euid=0)
+    assert code == 2
+    assert run.calls == [] and ring.calls == [] and opened == []
+    assert not (home / "Library").exists()
+    assert capsys.readouterr().err.strip() == entry.MACOS_ROOT_REFUSED
+    assert "without sudo" in entry.MACOS_ROOT_REFUSED
+
+
+def test_the_root_check_reads_the_effective_uid(monkeypatch, capsys):
+    from tally_bridge import __main__ as entry
+
+    monkeypatch.setattr(entry.os, "geteuid", lambda: 0)
+    assert entry._macos_as_root(None) is True
+    monkeypatch.setattr(entry.os, "geteuid", lambda: 501)
+    assert entry._macos_as_root(None) is False
+    assert capsys.readouterr().err.count("without sudo") == 1
+
+
+def test_a_normal_uid_still_applies_and_uninstalls(mac_home, monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    home, ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    run = FakeRunner()
+    assert entry._apply_macos(_args(), runner=run, opener=lambda url: None, euid=501) == 0
+    assert launchagent.plist_path(home).is_file() and ring.items
+    assert entry._uninstall_macos(_args(), runner=run, euid=501) == 0
+    assert not launchagent.plist_path(home).exists() and ring.items == {}
+
+
+# --- serve --macos under launchd -----------------------------------------------------
+
+
+def test_serve_macos_serves_with_no_secret_yet(monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    seen: list[dict] = []
+    monkeypatch.setattr(entry, "_serve", lambda args, **kw: seen.append(kw) or 0)
+    assert entry.main(["serve", "--macos"]) == 0
+    assert seen == [{"need_secret": False}]
+
+
+def test_serve_without_macos_keeps_the_default(monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    seen: list[dict] = []
+    monkeypatch.setattr(entry, "_serve", lambda args, **kw: seen.append(kw) or 0)
+    assert entry.main(["serve"]) == 0
+    assert seen == [{}]
+
+
+def test_a_refused_keychain_ends_serve_macos_with_0_and_one_line(monkeypatch, caplog):
+    from tally_bridge import __main__ as entry
+
+    def refused(args, **kw):
+        raise ProtectError("The Keychain refused the read (RuntimeError).")
+
+    monkeypatch.setattr(entry, "_serve", refused)
+    with caplog.at_level("ERROR", logger="tally_bridge"):
+        assert entry.main(["serve", "--macos"]) == 0
+    [record] = [r for r in caplog.records if r.name == "tally_bridge"]
+    assert record.getMessage() == (
+        "The Keychain refused the key. Open the Metorite Connector menu to try again."
+    )
+    assert BC_SECRET not in caplog.text and PLAIN.decode() not in caplog.text
+
+
+def test_serve_macos_lets_another_error_through(monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    def broken(args, **kw):
+        raise RuntimeError("not a Keychain error")
+
+    monkeypatch.setattr(entry, "_serve", broken)
+    with pytest.raises(RuntimeError):
+        entry.main(["serve", "--macos"])
