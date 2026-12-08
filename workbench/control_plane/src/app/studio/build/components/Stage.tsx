@@ -15,15 +15,18 @@
 import { useMemo, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
+import { EmptyState } from "@/components/EmptyState";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { frameDoorFields } from "@/lib/studio/draftFrame";
-import { APP_PAGE, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
+import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
 import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
 import PreviewTab from "./PreviewTab";
 
 export type StageDevice = "desktop" | "phone";
+
+const APP_LOADING = "Loading the app…";
 
 /** A link of a screen does not leave the IDE. */
 const STAY = () => {};
@@ -41,6 +44,9 @@ export interface StageProps {
   onObject: (name: string) => void;
   /** The page to draw: `APP_PAGE`, the name of a screen, or null when nothing is built. */
   page: string | null;
+  /** The files are still on the way, or their read failed. Null: the page above is the truth. */
+  status: "loading" | "failed" | null;
+  onRetry: () => void;
   screens: readonly IdeScreen[];
   /** False when custom screens are off at build time. */
   screensOn: boolean;
@@ -61,12 +67,12 @@ interface Box {
   height: number;
 }
 
-/** The place of an app that Mira has not built yet. */
-function Waiting() {
+/** The place of an app that is not here: on its way, or not built yet. */
+function Waiting({ line }: { line: string }) {
   return (
     <div className="flex h-full items-center justify-center p-6" data-app-waiting>
       <div className="w-full max-w-lg rounded-xl border border-dashed border-border bg-card/40 p-8">
-        <p role="status" className="text-center text-sm text-muted-foreground">{WAITING_LINE}</p>
+        <p role="status" className="text-center text-sm text-muted-foreground">{line}</p>
         <div className="mt-5 space-y-2.5">
           <Skeleton className="h-3 w-2/5" />
           <Skeleton className="h-8 w-full" />
@@ -88,8 +94,9 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
     <div className="flex min-h-full flex-col items-center gap-2 p-4">
       <div data-part-label={screen.name} data-preview-frame={device}
         className={phone
-          ? "shrink-0 overflow-y-auto rounded-3xl border-4 border-border bg-card p-2 shadow-lg"
-          : "w-full max-w-3xl rounded-xl border border-border bg-card p-3 shadow-sm"}
+          // The frame of a screen paints the page background, so the card paints it too.
+          ? "shrink-0 overflow-y-auto rounded-3xl border-4 border-border bg-background p-2 shadow-lg"
+          : "w-full max-w-3xl rounded-xl border border-border bg-background p-3 shadow-sm"}
         style={phone ? { width: 390, maxWidth: "100%", height: 780 } : undefined}>
         {screensOn ? (
           <ScreenCellBoundary key={`${screen.name}:${runKey}`}>
@@ -130,7 +137,12 @@ export default function Stage(p: StageProps) {
   return (
     <div ref={wrap} className="relative min-h-0 flex-1 overflow-hidden bg-background" data-stage={p.page ?? "waiting"}>
       <div ref={content} className="h-full overflow-auto" onScroll={() => setBox(null)}>
-        {p.page === null ? <Waiting /> : null}
+        {p.status === "loading" ? <Waiting line={APP_LOADING} /> : null}
+        {p.status === "failed" ? (
+          <EmptyState icon="TriangleAlert" message={FILES_FAILED} hint="Check the connection, then try again."
+            action={{ label: "Retry", icon: "RefreshCw", onClick: p.onRetry }} />
+        ) : null}
+        {p.status === null && p.page === null ? <Waiting line={WAITING_LINE} /> : null}
         {p.page === APP_PAGE ? (
           <PreviewTab key={p.runKey} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
             live={p.live} device={p.device} />

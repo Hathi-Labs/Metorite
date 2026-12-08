@@ -30,7 +30,18 @@ export interface FilesState {
   notice: FilesNotice | null;
   /** A new number mounts a new editor, so Undo cannot bring back text of an older copy. */
   rev: number;
+  /**
+   * The newer stored files, when they changed a file that the member edits. The page keeps the copy
+   * of the member as it is. The server refuses the save, and Revert shows these files.
+   */
+  clash?: LoadedFiles | null;
 }
+
+export const CLASH_LINE =
+  "A file that you edit also changed in the draft. Save cannot keep both, so copy your text first. Revert shows the new files.";
+
+/** The warning of a clash, or null. */
+export const clashNotice = (s: FilesState): string | null => (s.clash ? CLASH_LINE : null);
 
 export const FILES_START: FilesState = { load: "loading", loaded: null, edit: null, selected: null, saving: false, notice: null, rev: 0 };
 
@@ -55,16 +66,53 @@ export const editLocked = (s: FilesState): boolean => s.saving || refusalOf(s) !
 /** The stored files arrived (first read, a reload, a 409). The edit is dropped. */
 export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNotice | null = null): FilesState {
   const selected = s.selected && Object.prototype.hasOwnProperty.call(loaded.files, s.selected) ? s.selected : null;
-  return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1 };
+  return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1, clash: null };
 }
 
 /**
- * A quiet re-read (STU-CF-R2): Mira writes files while the page is open. A read with the same hash
- * changes nothing. An unsaved edit and a save in flight keep the screen as it is.
+ * A quiet re-read (STU-CF-R2): Mira writes files while the page is open. A read with the hash of the
+ * page ends a clash and changes nothing else, and a read during a save changes nothing. With no
+ * unsaved edit the read is the new truth. With an unsaved edit, the edit stays ({@link joinedStep}).
  */
 export function refreshedStep(s: FilesState, loaded: LoadedFiles): FilesState {
-  if (s.saving || isDirty(s) || (s.loaded && s.loaded.sha === loaded.sha)) return s;
-  return loadedStep(s, loaded, s.notice);
+  if (s.saving) return s;
+  if (s.loaded && s.loaded.sha === loaded.sha) return s.clash ? { ...s, clash: null } : s;
+  if (!isDirty(s)) return loadedStep(s, loaded, s.notice);
+  return s.clash && s.clash.sha === loaded.sha ? s : joinedStep(s, loaded);
+}
+
+const has = (m: FilesMap, p: string): boolean => Object.prototype.hasOwnProperty.call(m, p);
+const samePath = (a: FilesMap, b: FilesMap, p: string): boolean => has(a, p) === has(b, p) && a[p] === b[p];
+
+/**
+ * A newer read meets an unsaved edit. When Mira did not touch a file that the member edits, her files
+ * come in and the edit sits on top of them, with the new hash. So her new file shows, and the save of
+ * the member keeps it. When both changed one file, nothing is mixed: the copy of the member stays as
+ * it is with the old hash, and `clash` holds hers. A mix would send her files back with the old hash
+ * after the draft returned to its old content.
+ */
+function joinedStep(s: FilesState, next: LoadedFiles): FilesState {
+  const base = s.loaded?.files ?? {};
+  const edit = s.edit ?? {};
+  const paths = [...new Set([...Object.keys(base), ...Object.keys(edit), ...Object.keys(next.files)])];
+  const mine = paths.filter((p) => !samePath(base, edit, p));
+  if (mine.some((p) => !samePath(base, next.files, p) && !samePath(edit, next.files, p))) {
+    return { ...s, load: "ok", clash: next };
+  }
+  const work: Record<string, string> = { ...next.files };
+  for (const p of mine) {
+    if (has(edit, p)) work[p] = edit[p];
+    else delete work[p];
+  }
+  const selected = s.selected !== null && has(work, s.selected) ? s.selected : null;
+  // A new number mounts a new editor, so only a change of the open file may take its place and its Undo.
+  const moved = selected !== null && edit[selected] !== work[selected];
+  return { ...s, load: "ok", loaded: next, edit: work, selected, rev: moved ? s.rev + 1 : s.rev, clash: null };
+}
+
+/** A read starts. Before the first answer the page says "loading", also on a retry. */
+export function readingStep(s: FilesState): FilesState {
+  return s.loaded ? s : { ...s, load: "loading", notice: null };
 }
 
 export function loadFailedStep(s: FilesState, off: boolean, message: string): FilesState {
@@ -75,6 +123,10 @@ export function loadFailedStep(s: FilesState, off: boolean, message: string): Fi
 
 const apply = (s: FilesState, r: FileEdit, selected: string | null | undefined, bump: boolean): FilesState => {
   if (!r.ok) return { ...s, notice: { tone: "error", text: r.message } };
+  // The member undid their change during a clash. Nothing is unsaved, so the newer files show.
+  if (s.clash && sameFiles(r.files, s.loaded?.files ?? {})) {
+    return loadedStep({ ...s, selected: selected === undefined ? s.selected : selected }, s.clash);
+  }
   return {
     ...s, edit: r.files, selected: selected === undefined ? s.selected : selected, notice: null, rev: bump ? s.rev + 1 : s.rev,
   };
@@ -128,8 +180,9 @@ export function clearStep(s: FilesState): FilesState {
   return { ...s, edit: kept, selected, notice: null, rev: s.rev + 1 };
 }
 
-/** Drop the edit and show the stored files. */
+/** Drop the edit and show the stored files. In a clash, those are the newer files. */
 export function revertStep(s: FilesState): FilesState {
+  if (s.clash) return loadedStep(s, s.clash);
   const selected = s.selected && s.loaded && Object.prototype.hasOwnProperty.call(s.loaded.files, s.selected) ? s.selected : null;
   return { ...s, edit: null, selected, notice: null, rev: s.rev + 1 };
 }

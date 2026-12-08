@@ -33,6 +33,7 @@
 
 import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
 import { projectsPhoneTabs } from "@/app/projects/lib/phoneTabs";
+import { shellChatOn } from "@/lib/shell/chatFlag";
 
 export interface PhoneTab {
   /** Unique within the bar. A page names a tab by this in `active`, `hide` and `counts`. */
@@ -198,15 +199,16 @@ export const PHONE_BARS: RegisteredBar[] = [
     },
   },
   {
-    // STU-CF-R2: the Studio IDE has App and Files, and the Ask tab reads "Mira". Off with the one IDE
-    // flag, so the page as before keeps the plain bar.
+    // STU-CF-R2: the Studio IDE has App and Files, and the Ask tab reads "Mira". The two tabs work only
+    // in the one IDE on a phone, which needs its flag AND the shell chat (`build/page.tsx`). With either
+    // off the page as before shows, and the bar stays plain: a tab with no listener would be dead.
     app: "Studio IDE",
     path: "/studio/build",
     exact: true,
     askLabel: "Mira",
     entry: {
       tabs: () =>
-        process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1"
+        process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1" && shellChatOn()
           ? [
               { id: "studio-ide-app", event: "studio-ide-app", label: "App", icon: "Play", kind: "place" },
               { id: "studio-ide-files", event: "studio-ide-files", label: "Files", icon: "FolderTree", kind: "place" },

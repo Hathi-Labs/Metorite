@@ -80,26 +80,51 @@ export function draftHash(manifest: unknown): string {
   return `${text.length.toString(36)}-${h.toString(16)}`;
 }
 
-/** The words that open a brief and name no app: a request, a verb and an article. */
+/**
+ * The words that open a brief and name no app: a request, a verb and an article. The apostrophe is
+ * written as `\x27`. A bare one starts a false string for the vendor-call fence
+ * (`test_no_direct_ai_vendor_calls_web.py`), which then runs until its timeout.
+ */
 const BRIEF_LEAD =
-  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:i|we)(?:\s+(?:want|need|would like)|'d like)\s+)?(?:to\s+)?(?:(?:build|make|create|design)(?:\s+(?:me|us))?\s+)?(?:(?:a|an|the|our|my)\s+)?(?:(?:simple|small|basic|quick|little|new)\s+)*/i;
-/** Where a title ends: the first clause or mark after the name of the thing. */
-const BRIEF_BREAK = /\s+(?:that|which|where|who|when|so|to|and|with|from|by|using)\s+|[.,;:!?(\n+]/i;
-const TRAILING = /(?:\s+(?:a|an|the|of|for|in|on|each|every|my|our))+$/i;
-const NO_NAME = new Set(["", "app", "application", "tool", "it", "something"]);
+  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:i|we)(?:\s+(?:want|need|would like)|\x27d like)\s+)?(?:to\s+)?(?:(?:build|make|create|design)(?:\s+(?:me|us))?\s+)?(?:(?:a|an|the|our|my)\s+)?(?:(?:simple|small|basic|quick|little|new)\s+)*/i;
+/** "A tool to ..." names its job and not itself, so the job is the title. */
+const BRIEF_GENERIC =
+  /^(?:app|application|tool|system|program|something|thing)\s+(?:to|that|which|for|where)\s+(?:(?:can|will|lets?\s+(?:me|us)|helps?\s+(?:me|us))\s+)?/i;
+/**
+ * Where a title ends. "and" never ends it ("Sales and marketing dashboard"). "to" ends it only
+ * before a verb, and "with", "from", "by" and "using" only before an article, so "Order to cash"
+ * and "Profit by region" stay whole.
+ */
+const BRIEF_BREAK =
+  /\s+(?:that|which|where|who|when|so)\s+|\s+to\s+(?=(?:track|log|manage|record|calculate|estimate|show|keep|view|plan|see|help|check|list|book|count|store|collect|send)\b)|\s+(?:with|from|by|using)\s+(?=(?:a|an|the|our|my|their|each|every)\b)|[.,;:!?(\n+]/i;
+const TRAILING = /(?:\s+(?:a|an|the|of|for|in|on|and|or|to|with|each|every|my|our))+$/i;
+const NO_NAME = new Set(["", "app", "application", "tool", "it", "something", "do it", "does it", "does this", "does that"]);
+
+const withoutAsk = (brief: string): string => brief.replace(/^\s*build me an app:\s*/i, "").replace(/\s+/g, " ").trim();
+const capital = (title: string): string => title[0].toUpperCase() + title.slice(1);
 
 /**
- * The name of a new app (STU-CF-R2, task 5548). It is a short title, and never the first words of
- * the ask: "A simple calculator that takes an STL file" gives "Calculator". Mira renames the app
- * from her plan. A brief that names nothing gives "New app".
+ * A short title of a brief (STU-CF-R2, task 5548), and never its first words: "A simple calculator
+ * that takes an STL file" gives "Calculator". A brief that names nothing gives "New app".
  */
-export function nameFromBrief(brief: string): string {
+export function shortTitle(brief: string): string {
   // The stock brief of "New app" holds no name, so the app is "New app" and not the first words of the ask.
   if (brief.trim() === appBrief("")) return "New app";
-  const text = brief.replace(/^\s*build me an app:\s*/i, "").replace(/\s+/g, " ").trim();
-  const head = text.replace(BRIEF_LEAD, "").split(BRIEF_BREAK)[0].trim();
+  const head = withoutAsk(brief).replace(BRIEF_LEAD, "").replace(BRIEF_GENERIC, "").split(BRIEF_BREAK)[0].trim();
   const title = head.split(" ").slice(0, 5).join(" ").slice(0, 60).replace(TRAILING, "").replace(/[\s.,;:-]+$/, "");
-  return NO_NAME.has(title.toLowerCase()) ? "New app" : title[0].toUpperCase() + title.slice(1);
+  return NO_NAME.has(title.toLowerCase()) ? "New app" : capital(title);
+}
+
+/**
+ * The name of a new app. With the one IDE (`NEXT_PUBLIC_STUDIO_ONE_IDE`) it is the short title, and
+ * Mira renames the app from her plan. With the flag off it is the first words of the brief, as before.
+ */
+export function nameFromBrief(brief: string): string {
+  if (process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1") return shortTitle(brief);
+  // The stock brief of "New app" holds no name, so the app is "New app" and not the first words of the ask.
+  if (brief.trim() === appBrief("")) return "New app";
+  const title = withoutAsk(brief).split(" ").slice(0, 5).join(" ").slice(0, 60).replace(/[\s.,;:]+$/, "");
+  return title ? capital(title) : "New app";
 }
 
 /** A valid manifest with nothing in it. The id is unique, so a second app never meets a 409. */

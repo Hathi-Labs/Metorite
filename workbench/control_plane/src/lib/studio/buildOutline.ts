@@ -215,7 +215,9 @@ export function settingsNode(manifest: unknown, opts: Pick<OutlineOptions, "fram
   if (!isObject(manifest)) return null;
   const declared = (id: string) => (id === "branch:pages" ? list(manifest.pages).length > 0 : id === "branch:rail" ? list(manifest.nav).length > 0 : true);
   const children = modelBranches(manifest, { frame: opts.frame })
-    .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"));
+    .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"))
+    // The pane is narrow. The long grant text of an action would cut the action name.
+    .map((b) => (b.id === "branch:actions" ? { ...b, children: b.children?.map((c) => ({ ...c, hint: undefined })) } : b));
   return children.length ? { id: "settings", kind: "settings", label: "Settings", children } : null;
 }
 
@@ -242,6 +244,13 @@ export function fileOutline(paths: readonly string[]): OutlineNode[] {
   ];
   return walk(buildFileTree(paths.map((path) => ({ path }))), "");
 }
+
+/**
+ * A row that only opens and closes: a click on it picks nothing. In the one IDE (`oneIde`) a branch
+ * under Settings is one too, so to open "Data" or "Actions" never leaves the tree for another view.
+ */
+export const rowOnlyOpens = (kind: OutlineKind, oneIde: boolean): boolean =>
+  kind === "folder" || kind === "settings" || (oneIde && kind === "branch");
 
 /** Every id of a node that has children, so the page can open the tree. */
 export function branchIds(outline: Outline): string[] {

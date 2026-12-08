@@ -521,7 +521,7 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 - **The app, in the middle.** The real app in the app frame of §5.5 (D219), on sample rows. A switch sets the desktop or the phone width (ONE-2).
 - **Mira, on the right.** The dock of the shell, open and bound to THIS app. Chat is the main way to build.
 
-On a phone, the chat and the app are two full-screen views. The chat is the shell sheet (owner shape, 2026-12-05, ONE-1b).
+On a phone, the IDE has three tabs in the bar of the shell: App, Files and Mira. The App opens first (STU-CF-R2). Mira is the shell sheet.
 
 The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes.
 
@@ -543,15 +543,29 @@ The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a 
 └────────────────┴──────────────────────────────┴────────────────┘
 ```
 
+**The shape (STU-CF-R2, task 5548).** 🔨 **BUILT** (2026-12-07), dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`. The owner approved the shape on task 5545. It is on branch `stu-local-ide` and waits for the owner preview. `app/studio/build/components/OneShell.tsx` draws it, and `lib/studio/ideShell.ts` holds its rules.
+
+- **The bar** holds the icon, the name, "Draft · only you", Run, a tests pill, History and Share. The tests pill says "No tests yet" until G10. "Build outside Studio", "Open app" and "Delete app" are in the "…" menu.
+- **History** holds the newest change with its Undo, and the versions of G17 with "Undo last step".
+- **Share** publishes through the G5 dialog. For a live app it shows the install card of the organization.
+- **Files** is a folder tree of the draft files. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch. A group under it only opens and closes.
+- **Marks** ("new" and "changed") and "Mira is working" follow a run of a build thread of THIS app. A save of the member makes no mark. A new file of Mira shows while another file is unsaved.
+- **A save beside Mira.** She can change other files while the member edits, and the save of the member then keeps her files. If both changed one file, the page warns and keeps the copy of the member as it is. The server refuses a save over the newer draft. Revert then shows the new files.
+- **Reads** say "loading" or "failed" with a Retry. The new-app words show only after a good read of an empty draft. An old read never replaces newer text (`lib/studio/draftFilesIo.ts`).
+- **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on sample rows. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
+- **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here. "Console clean" shows only after a good compile. The strip compiles in the browser on its own, apart from the check that Mira reads.
+
+The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. A phone with no shell chat gets the page as before, with the versions and no App or Files tab. With the one IDE on, a new app takes a short title from the brief. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
+
 **The route** is `/studio/build?pkg=<id>`. It is under `/studio`, so the access gate of `/studio` covers it. It is no nav pane. An org outside `STUDIO_ORGS` sees an empty state. The page reads the DRAFT manifest from `GET /studio/packages/{id}`, so it needs no new route.
 
 "Build it" and "New app" make a draft package first. They then open the IDE, and open the dock with the brief in the box. A library card and the app page have an "Open in Studio IDE" link.
 
-**Files** is the tree of the folder that the server splits from the draft (ONE-3, §6.5). It replaces the Explorer of `lib/studio/buildOutline.ts`. An empty folder of the layout shows "None yet", so a member sees what an app can hold. A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
+**Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
 
 **The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
 
-**The Problems panel** shows only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
+**The Problems panel** opens from the strip, only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
 
 **The chat** is the dock of the shell. The dock agent is `orchestrator` on every page (D99). `studio-builder` only owns the `studio` pack. So the IDE mounts no `AgentChat` (rule 10, `seams.test.ts`).
 

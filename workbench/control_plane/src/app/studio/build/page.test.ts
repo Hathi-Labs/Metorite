@@ -441,9 +441,11 @@ describe("/studio/build", () => {
     expect(shell).toContain("rail={phone ? undefined : p.rail}");
   });
 
-  // ── ONE-1b: Mira on a phone ──
-  it("opens Mira in the shell sheet on a phone and mounts no chat (ONE-1b)", () => {
-    expect(page).toContain('if (onePhone && !assistantState().open) openAssistant({ mode: "full" });');
+  // ── The phone: the App first ──
+  it("opens a phone on the App, raises Mira only for a sent brief, and mounts no chat", () => {
+    expect(page).toContain('if (sent && onePhone) openAssistant({ mode: "full" });');
+    expect(page.match(/openAssistant\(\{ mode: "full" \}\)/g)).toHaveLength(1);
+    expect(page).toContain('useState<PhoneView>("app")');
     expect(page).toContain("const problemsPanel = (");
     expect(page.match(/\? problemsPanel : null/g)).toHaveLength(1);
     expect(page.match(/<ProblemsPanel /g)).toHaveLength(2);
@@ -457,5 +459,41 @@ describe("/studio/build", () => {
   });
   it("a pick shows the App on the phone (ONE-1b)", () => {
     expect(page).toContain('if (isMobile) setPhoneView("app");');
+  });
+});
+
+// STU-CF-R2, the verifier findings that live in the page wiring.
+describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
+  // F1. Mutation: call router.push from the menu with no question.
+  it("asks before a menu item leaves the page", () => {
+    expect(page).toContain("if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined));");
+    // Each move of the page, by name: Off (no app), after a delete, the same page with a new object, and "Open app".
+    expect(page.match(/router\.(?:push|replace)\([^;]*/g)?.map((m) => m.split("(")[1].split(/[,)]/)[0])).toEqual(
+      ['"/studio"', '"/studio"', "buildHref", "previewHref"],
+    );
+    for (const part of parts) expect(part).not.toMatch(/router\.(?:push|replace)\(|location\.(?:assign|href\s*=)/);
+  });
+
+  // F6. Mutation: give the dock the clean name with the flag off.
+  it("gives the dock the stored name with the one IDE off", () => {
+    expect(page).toContain('name: !draft ? "" : ONE_IDE ? cleanAppName(draft.name, draft.manifest) : draft.name');
+  });
+
+  // F8. Mutation: drop the versions from the page as before, or the hide of the two tabs.
+  it("keeps the versions in the page as before, and hides App and Files outside the one IDE", () => {
+    expect(page).toMatch(/const explorer = \(\s*<>\s*<Explorer[^\n]*\/>\s*\{ONE_IDE \? <RevisionsPanel/);
+    expect(page).toContain("const versions = one ? <RevisionsPanel");
+    expect(page).toContain("{ONE_IDE ? <NoIdeTabs /> : null}");
+    expect(page).toContain("usePhoneBar({ hide: [PHONE_APP_EVENT, PHONE_FILES_EVENT] });");
+  });
+
+  // F5 and F11. Mutation: give a fixed off line, or do not count a restore.
+  it("names the Undo only when it is there, and counts a restore", () => {
+    expect(page).toContain("offLine={versionsOffLine(change.landed !== null)}");
+    expect(page).toContain("setRestores((n) => n + 1);");
+    expect(page).toContain("restores={restores}");
+    expect(read("components/OneShell.tsx")).toContain(
+      "versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores)",
+    );
   });
 });

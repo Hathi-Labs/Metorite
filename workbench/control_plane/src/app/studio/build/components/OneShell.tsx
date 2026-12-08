@@ -35,8 +35,8 @@ import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
-  NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleWords, ideScreens, problemsWords, selectDraft,
-  stagePage, stagePages, stateLabel, APP_PAGE,
+  FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
+  ideScreens, problemsWords, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, versionKey, APP_PAGE,
 } from "@/lib/studio/ideShell";
 import {
   APP_TAB, JSON_TAB, PHONE_APP_EVENT, PHONE_FILES_EVENT, phoneViewOf, tabFile, tabForm, tabList,
@@ -64,6 +64,10 @@ export interface OneShellProps {
   live: boolean;
   /** The Pages and Rail parts of the app frame are on. */
   frame: boolean;
+  /** The files are on for this build (`NEXT_PUBLIC_STUDIO_FILES`). */
+  filesOn: boolean;
+  /** The count of the restores of this visit, so the version count reads again after one. */
+  restores: number;
   object: string | null;
   onObject: (name: string) => void;
   files: DraftFiles;
@@ -97,7 +101,7 @@ export interface OneShellProps {
 }
 
 /** The count of the versions for the History button: "6", or "20+" with more to load. Null: none to show. */
-function useVersionCount(pkg: string, hash: string | null): string | null {
+function useVersionCount(pkg: string, key: string): string | null {
   const [count, setCount] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -106,7 +110,7 @@ function useVersionCount(pkg: string, hash: string | null): string | null {
       setCount(r.kind === "page" && r.page.revisions.length ? `${r.page.revisions.length}${r.page.nextBefore === null ? "" : "+"}` : null);
     });
     return () => { alive = false; };
-  }, [pkg, hash]);
+  }, [pkg, key]);
   return count;
 }
 
@@ -129,14 +133,17 @@ export default function OneShell(p: OneShellProps) {
   const pages = useMemo(() => stagePages(p.manifest, screens), [p.manifest, screens]);
   const [pickedPage, setPickedPage] = useState<string | null>(null);
   const page = stagePage(pages, pickedPage);
+  // The strip compiles on its own, in this browser. The check that Mira reads is `DraftScreenChecker`.
   const compile = useScreenCompile(screens, CODE_SCREENS_ON);
-  const { marks, building } = useTurnMarks(files, true);
+  const { marks, building } = useTurnMarks(pkg, files);
+  const read = filesRead(p.filesOn, files.state.load);
+  const stage = stageState(read, page, p.manifest);
 
   const [device, setDevice] = useState<StageDevice>("desktop");
   const [selecting, setSelecting] = useState(false);
   const [runKey, setRunKey] = useState(0);
   const [sheet, setSheet] = useState<"history" | "share" | null>(null);
-  const versionCount = useVersionCount(pkg, draft.manifestHash);
+  const versionCount = useVersionCount(pkg, versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
 
   // The console of the screen on the stage. A new screen, new files or Run start it empty.
   const logKey = `${page}:${files.state.loaded?.sha ?? ""}:${runKey}`;
@@ -145,7 +152,8 @@ export default function OneShell(p: OneShellProps) {
   const onConsole = (e: CcConsoleEvent) =>
     setLogs((l) => ({ key: logKey, list: [...(l.key === logKey ? l.list : []), e].slice(-100) }));
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const listening = page !== null && page !== APP_PAGE && CODE_SCREENS_ON;
+  const listening = stage === "run" && page !== APP_PAGE && CODE_SCREENS_ON;
+  const consoleText = listening ? consoleLine(entries.length, compile.phase) : null;
 
   const compileProblems = useMemo(
     () => compile.errors.map((message) => ({ severity: "error" as const, path: message.split(/[: ]/)[0], message })),
@@ -190,6 +198,8 @@ export default function OneShell(p: OneShellProps) {
   }, [paths, p.manifest, p.frame]);
   const startClosed = useMemo(() => ["settings"], []);
 
+  const line = treeLine(read, paths.length);
+
   const tree = (
     <div className="flex min-h-0 flex-1 flex-col" data-files-pane>
       <div className="flex shrink-0 items-center gap-1 px-3 pt-2">
@@ -199,16 +209,21 @@ export default function OneShell(p: OneShellProps) {
         ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1">
-        {paths.length === 0 ? (
-          <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Files appear here as Mira writes them.</p>
+        {line === "loading" ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{FILES_LOADING}</p> : null}
+        {line === "failed" ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 px-2 py-2 text-xs text-destructive">
+            <span>{FILES_FAILED}</span>
+            <Button variant="secondary" size="sm" icon="RefreshCw" onClick={files.reload}>Retry</Button>
+          </div>
         ) : null}
+        {line === "waiting" ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{FILES_WAITING}</p> : null}
         <Explorer outline={{ root: null, hint: null }} nodes={nodes} startClosed={startClosed} marks={marks}
           selectedObject={null} selectedFile={tabFile(active)} onPick={p.onPick} fullNames />
       </div>
     </div>
   );
 
-  const stageControls = onApp && page !== null ? (
+  const stageControls = onApp && stage === "run" && page !== null ? (
     <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Preview">
       {pages.length > 1 ? (
         <SelectButton label="Screen" value={page} widthClass="w-36" options={pages.map((x) => ({ value: x.id, label: x.label }))}
@@ -232,10 +247,10 @@ export default function OneShell(p: OneShellProps) {
   const compiled = compileWords(compile);
   const strip = (
     <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border bg-card/40 px-2 py-0.5" data-status-strip>
-      {listening ? (
+      {consoleText ? (
         <Button variant="ghost" size="sm" icon={entries.length ? "CircleAlert" : "CircleCheck"} aria-expanded={consoleOpen}
           onClick={() => setConsoleOpen((o) => !o)}>
-          <span className={entries.length ? "text-destructive" : undefined}>{consoleWords(entries.length)}</span>
+          <span className={entries.length ? "text-destructive" : "text-success"}>{consoleText}</span>
         </Button>
       ) : null}
       <Button variant="ghost" size="sm" aria-expanded={p.problemsOpen && problemCount > 0} disabled={problemCount === 0 && !p.panel.failure}
@@ -268,11 +283,12 @@ export default function OneShell(p: OneShellProps) {
       {/* The app stays mounted while a file is open, so its state is there on the way back. */}
       <div className={onApp ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <Stage pkg={pkg} manifest={p.manifest} hash={p.hash} filesKey={files.state.loaded?.sha ?? null} live={p.live} object={p.object} onObject={p.onObject}
-          page={page} screens={screens} screensOn={CODE_SCREENS_ON} device={phone ? "desktop" : device} runKey={runKey}
+          page={stage === "run" ? page : null} status={stage === "loading" || stage === "failed" ? stage : null} onRetry={files.reload}
+          screens={screens} screensOn={CODE_SCREENS_ON} device={phone ? "desktop" : device} runKey={runKey}
           selecting={selecting} onSelected={pickPart} onConsole={onConsole} />
       </div>
-      {onApp ? null : <div className="min-h-0 flex-1 overflow-y-auto">{p.editor}</div>}
-      {consoleOpen && listening ? (
+      {onApp ? null : <div className="flex min-h-0 flex-1 flex-col">{p.editor}</div>}
+      {consoleOpen && consoleText ? (
         <div className="max-h-36 shrink-0 overflow-y-auto border-t border-border px-3 py-1.5 font-mono text-[11px]" data-console>
           {entries.length === 0 ? <p className="text-muted-foreground">The console is empty.</p> : entries.map((e, i) => (
             <p key={i} className={`whitespace-pre-wrap break-words ${e.level === "error" ? "text-destructive" : "text-muted-foreground"}`}>

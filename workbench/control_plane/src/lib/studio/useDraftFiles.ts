@@ -8,9 +8,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { filesBranchShown, loadFiles, saveFiles, type FilesMap } from "./draftFiles";
+import { createFilesIo } from "./draftFilesIo";
 import {
-  FILES_START, addStep, clearStep, deleteStep, isDirty, loadFailedStep, loadedStep, readOnlyNotice, refreshedStep, refusalOf,
-  renameStep, revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesNotice, type FilesState,
+  FILES_START, addStep, clearStep, deleteStep, isDirty, readOnlyNotice, refusalOf, renameStep, revertStep, selectStep,
+  shownFiles, typeStep, type FilesNotice, type FilesState,
 } from "./draftFilesState";
 import { useLeaveGuard } from "./useLeaveGuard";
 
@@ -37,9 +38,13 @@ export interface DraftFiles {
   /** Clear every file and save the empty map. Works without the code right. */
   clear: () => void;
   reload: () => void;
-  /** STU-CF-R2: read again in silence. It gives the stored files, or null when the read failed. */
+  /** STU-CF-R2: read again in silence. It gives the stored files, or null when the read failed or is old. */
   refresh: () => Promise<FilesMap | null>;
+  /** STU-CF-R2: hear each save of the member, with the stored files before and after it. */
+  onOwnSave: (fn: OwnSave) => () => void;
 }
+
+export type OwnSave = (was: FilesMap, now: FilesMap) => void;
 
 /**
  * `enabled` is the build-time flag `NEXT_PUBLIC_STUDIO_FILES`, read by the page. Off, the hook makes no
@@ -54,39 +59,27 @@ export function useDraftFiles(pkg: string, enabled: boolean): DraftFiles {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  const read = useCallback(async (notice: FilesNotice | null) => {
-    const r = await loadFiles(pkg);
-    if (!alive.current) return;
-    if (r.kind === "ok") step((s) => loadedStep(s, r.loaded, notice));
-    else step((s) => loadFailedStep(s, r.kind === "off", r.kind === "failed" ? r.message : ""));
-  }, [pkg, step]);
+  // STU-CF-R2: who wants to know that the member saved (the marks of Mira's turn).
+  const savers = useRef(new Set<OwnSave>());
+  const onOwnSave = useCallback((fn: OwnSave) => {
+    savers.current.add(fn);
+    return () => { savers.current.delete(fn); };
+  }, []);
+
+  // The reads and the saves, in order, so an old answer changes nothing (`draftFilesIo.ts`).
+  const io = useMemo(() => createFilesIo({
+    load: () => loadFiles(pkg),
+    save: (files, basedOn) => saveFiles(pkg, files, basedOn),
+    get: () => ref.current,
+    put,
+    alive: () => alive.current,
+    saved: (was, now) => { for (const fn of savers.current) fn(was, now); },
+  }), [pkg, put]);
+  const { read, commit } = io;
 
   useEffect(() => { if (enabled) void read(null); }, [enabled, read]);
 
-  const refresh = useCallback(async () => {
-    if (!enabled) return null;
-    const r = await loadFiles(pkg);
-    if (!alive.current || r.kind !== "ok") return null;
-    step((s) => refreshedStep(s, r.loaded));
-    return r.loaded.files;
-  }, [enabled, pkg, step]);
-
-  const commit = useCallback(async () => {
-    const s = ref.current;
-    if (s.saving || s.edit === null) return;
-    const sent = s.edit;
-    put(savingStep(s));
-    const r = await saveFiles(pkg, sent, s.loaded?.sha ?? null);
-    if (!alive.current) return;
-    if (r.kind === "stale") {
-      // The stored files are newer. Load them, say so, and keep nothing silently.
-      const again = await loadFiles(pkg);
-      if (!alive.current) return;
-      step((cur) => savedStep(cur, r, again.kind === "ok" ? again.loaded : null));
-      return;
-    }
-    step((cur) => savedStep(cur, r, null));
-  }, [pkg, put, step]);
+  const refresh = useCallback(async () => (enabled ? io.refresh() : null), [enabled, io]);
 
   const dirty = isDirty(state);
   useLeaveGuard(dirty, skip);
@@ -109,5 +102,6 @@ export function useDraftFiles(pkg: string, enabled: boolean): DraftFiles {
     clear: () => { step(clearStep); void commit(); },
     reload: () => { void read(null); },
     refresh,
-  }), [enabled, state, dirty, step, commit, read, refresh]);
+    onOwnSave,
+  }), [enabled, state, dirty, step, commit, read, refresh, onOwnSave]);
 }
