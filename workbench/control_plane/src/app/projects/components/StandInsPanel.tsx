@@ -109,6 +109,12 @@ export function StandInsPanel({ page, error, via, docked, onReload, onClose }: S
     };
   }, []);
 
+  // A write disables or removes the button that held the focus. The panel
+  // takes it back, so Escape still closes it.
+  useEffect(() => {
+    if (busy === null && !asking && document.activeElement === document.body) rootRef.current?.focus();
+  }, [busy, asking, page]);
+
   const search = useCallback(async (q: string) => {
     const all = await standInsApi.candidates();
     const needle = q.trim().toLowerCase();
@@ -173,9 +179,13 @@ export function StandInsPanel({ page, error, via, docked, onReload, onClose }: S
       data-stand-ins-panel=""
       ref={rootRef}
       tabIndex={-1}
-      // Scoped to the panel. The picker and the dialog take their own Escape first.
+      // Scoped to the panel. The picker and the dialog take their own Escape
+      // first. The event stops here: a host card closes its list on Escape.
       onKeyDown={(e) => {
-        if (e.key === "Escape" && !e.defaultPrevented && !asking) onClose();
+        // The dialog is a child in the React tree. It owns its own Escape.
+        if (e.key !== "Escape" || asking) return;
+        e.stopPropagation();
+        if (!e.defaultPrevented) onClose();
       }}
       className={`flex min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         docked

@@ -25,8 +25,8 @@ import type { QuestionWhy } from "./agentQuestions";
 /** The query value that opens the panel: `?app=questions&panel=stand-ins`. */
 export const STAND_INS_PANEL = "stand-ins";
 
-/** The window width from which the panel is a docked column. */
-export const STAND_INS_DOCK_MIN_PX = 1280;
+/** The width of Questions from which the panel docks: the 24rem panel and a list of the same width. */
+export const STAND_INS_DOCK_MIN_PX = 760;
 
 export const STAND_INS_COPY = {
   door: "Who answers for me",

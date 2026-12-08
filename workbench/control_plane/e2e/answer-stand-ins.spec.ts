@@ -329,3 +329,48 @@ test("a person who already answers is not added again, and the empty line holds"
   await panel(page).getByRole("button", { name: "Remove" }).click();
   await expect(panel(page).locator("[data-stand-ins-empty]")).toBeVisible();
 });
+
+test("with the assistant beside the page, a narrow view puts the panel over it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page, { url: "/projects?app=questions&panel=stand-ins", mine: [record()] });
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+  await expect(panel(page)).toHaveCSS("position", "static");
+  // The room goes, as it does when the assistant opens. The window stays 1440.
+  await page.locator("[data-questions]").evaluate((el) => {
+    (el.parentElement as HTMLElement).style.maxWidth = "500px";
+  });
+  await expect(panel(page)).toHaveCSS("position", "fixed");
+});
+
+test("Escape after Remove still closes the panel", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { url: "/projects?app=questions&panel=stand-ins", mine: [record()] });
+  await panel(page).getByRole("button", { name: "Remove" }).click({ timeout: 30_000 });
+  await expect(panel(page).locator("[data-stand-ins-empty]")).toBeVisible();
+  await expect(panel(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test("one Escape closes one surface: the dialog, then the panel, and no host above it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { url: "/projects?app=questions&panel=stand-ins" });
+  await panel(page).getByRole("combobox").click({ timeout: 30_000 });
+  await page.getByRole("option", { name: /Ada Admin/ }).click();
+  await panel(page).getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
+  // A host above the panel (the My Day card) must not see the panel's Escape.
+  await page.evaluate(() => {
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") document.body.dataset.escaped = "yes";
+    });
+  });
+  await panel(page).locator('input[type="date"]').focus();
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+  await expect(page.locator("body[data-escaped]")).toHaveCount(0);
+});

@@ -36,7 +36,6 @@ import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import SelectButton from "@/components/ui/SelectButton";
-import { useViewportWidth } from "@/lib/shell/assistant";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
 
 import {
@@ -198,9 +197,18 @@ export function QuestionsView({
   // The card action needs a read that succeeded: a failed read does not show
   // that the flag is on. The door stays, so the error and Retry have a place.
   const standInsRead = standInsOn && standIns.page !== null;
-  // A docked column needs room beside the shell and the Projects rail. Below
-  // that, and inside a card, the panel stands over the page.
-  const dockStandIns = useViewportWidth() >= STAND_INS_DOCK_MIN_PX && !embedded;
+  // A docked column needs room beside the list. The test reads the width of
+  // this view, not of the window: the shell rails and the assistant take room
+  // too. With less room, and inside a card, the panel stands over the page.
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const [roomy, setRoomy] = useState(false);
+  useEffect(() => {
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(([entry]) => setRoomy(entry.contentRect.width >= STAND_INS_DOCK_MIN_PX));
+    watch.observe(root);
+    return () => watch.disconnect();
+  }, [root]);
+  const dockStandIns = roomy && !embedded;
 
   const query = useRef({ scope, project, sort });
   useEffect(() => {
@@ -386,7 +394,7 @@ export function QuestionsView({
   }
 
   return (
-    <section aria-label={QUESTIONS_COPY.title} className="flex min-h-0 flex-1" data-questions="">
+    <section ref={setRoot} aria-label={QUESTIONS_COPY.title} className="flex min-h-0 flex-1" data-questions="">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         className={limited ? "hidden" : "flex min-w-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2"}
