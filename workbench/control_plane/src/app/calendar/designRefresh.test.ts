@@ -165,7 +165,7 @@ describe("the Calendar page refresh (AROH-8 stage 8c)", () => {
   });
 
   it("puts the warning buttons in the heading ink and floors the ritual one (task 5452)", () => {
-    // `text-warning` on `bg-warning/20` read 3.91 to 4.18 : 1 in light.
+    // `text-warning` on `bg-warning/20` read 3.59 to 3.94 : 1 in light.
     const css = calendarBlock();
     expect(css).toContain(`[data-design-refresh="calendar"] [data-rf-cal-warn] {\n  color: var(--rf-ink);`);
     expect(css).toContain(`[data-rf-cal-warn="sheet"] {\n  font-size: max(12px, 0.75rem);`);
