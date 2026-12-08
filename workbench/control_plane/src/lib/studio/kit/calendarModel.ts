@@ -3,8 +3,9 @@
 export interface CalendarEventData {
   id: string | number;
   title: string;
-  /** "2026-12-24", an ISO text, or a Date. Only the day counts. */
-  start: string | Date;
+  /** "2026-12-24", an ISO text, or a Date. Only the day counts. `date` is the same. */
+  start?: string | Date;
+  date?: string | Date;
   end?: string | Date;
   /** A hue by name, as in the KanbanBoard. */
   tone?: string;
@@ -19,6 +20,7 @@ export function dayNumber(y: number, m: number, d: number): DayNumber {
 
 /** The day of a date text or a Date. A text reads its own `yyyy-mm-dd`. A Date reads local time. */
 export function toDay(v: string | Date): DayNumber {
+  if (!(typeof v === "string" || v instanceof Date)) return Number.NaN;
   if (typeof v === "string") {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
     if (m) return dayNumber(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -59,7 +61,8 @@ export function monthGrid(year: number, month: number, weekStartsOn: 0 | 1 = 1):
 /** The events that touch `day`, an event with an `end` on each day from start to end. */
 export function eventsOn(events: readonly CalendarEventData[], day: DayNumber): CalendarEventData[] {
   return events.filter((e) => {
-    const s = toDay(e.start);
+    // An event with no readable day is left out. It never stops the month from drawing.
+    const s = toDay((e.start ?? e.date) as string | Date);
     const t = e.end === undefined ? s : Math.max(s, toDay(e.end));
     return day >= s && day <= t;
   });
