@@ -7,12 +7,12 @@
  * Mutation 4: call `fetch` in `sampleRows.ts`. "calls no network" turns red.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, liveLine, makeDraftDoor, makeRefusingDoor, sampleRowsFor } from "./sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, sampleRowsFor } from "./sampleRows";
 
 const all: FieldSpec[] = FIELD_TYPE_LIST.map((type) => ({
   key: `f_${type}`, type, ...(type === "select" || type === "multiSelect" ? { options: ["Open", "Done"] } : {}),
@@ -217,13 +217,32 @@ describe("STU-CF-R3: believable sample rows", () => {
 
   it("uses the own rows by slot, and drops an own row that fails the field check", () => {
     const f: FieldSpec[] = [{ key: "title", type: "text", required: true }, { key: "n", type: "number" }];
-    const rows = sampleRowsFor(f, 5, { today: TODAY, own: [{ title: "Mine one", n: 7 }, { n: 1 }, { title: "Mine three", extra: 1 }, { title: "Mine four" }] });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const rows = sampleRowsFor(f, 5, { today: TODAY, self: "job", own: [{ title: "Mine one", n: 7 }, { n: 1 }, { title: "Mine three", extra: 1 }, { title: "Mine four" }] });
+    // STU-CF-R4: each dropped row is named in a console.error, with its reason.
+    expect(err).toHaveBeenCalledTimes(2);
+    expect(String(err.mock.calls[0][0])).toContain("Sample row 2 of job is dropped");
+    expect(String(err.mock.calls[0][0])).toContain("title: This field is required.");
+    err.mockRestore();
     expect(rows).toHaveLength(5);
     expect(rows[0]).toEqual({ id: "s1", title: "Mine one", n: 7 });
     expect(rows[1].title).not.toBeUndefined();
     expect(rows[2].title).not.toBe("Mine three");
     expect(rows[3]).toEqual({ id: "s4", title: "Mine four" });
     expect(rows.map((r) => r.id)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+  });
+
+  // STU-CF-R4 (task 5554). The author check reads these lines as errors, so a swapped row fails it.
+  it("lists the own rows that the preview drops, and treats a required file field as no fault", () => {
+    const fields = { job: [{ key: "title", type: "text" as const, required: true }, { key: "receipt", type: "file" as const, required: true }, { key: "phone", type: "phone" as const }] };
+    const lines = droppedSampleLines(fields, { job: [{ title: "A", phone: "+919876543210" }, { title: "B", phone: "+91 98765 43210" }] });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Sample row 2 of job is dropped");
+    expect(lines[0]).toContain("phone:");
+    expect(lines[0]).not.toContain("98765");
+    expect(droppedSampleLines(fields, undefined)).toEqual([]);
+    // An empty text in a field that is not required is checked, as the store does, and it passes.
+    expect(droppedSampleLines({ job: [{ key: "title", type: "text" as const }] }, { job: [{ title: "" }] })).toEqual([]);
   });
 
   it("shows up to 8 own rows, and the doors serve them first", async () => {

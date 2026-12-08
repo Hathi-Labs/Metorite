@@ -56,6 +56,8 @@ from acb_common.studio_fields import (
     NAME_PATTERN,
     FieldError,
     FieldSpec,
+    check_value,
+    is_blank,
     lines_problem,
     notes_problem,
     off_list_target,
@@ -1921,12 +1923,15 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
     _check_notes(m, parsed, out)
-    _check_samples(m, out)
+    _check_samples(m, out, parsed)
 
 
-def _check_samples(m: Manifest, out: list[ManifestError]) -> None:
+def _check_samples(m: Manifest, out: list[ManifestError],
+                   parsed: _Parsed | None = None) -> None:
     """STU-CF-R3. A sample row names fields of its own object, never `id`, and the rows of one object
-    fit :data:`MAX_SAMPLE_BYTES`. The value rules are the preview's: a row that fails them is dropped there."""
+    fit :data:`MAX_SAMPLE_BYTES`. STU-CF-R4: each value meets the rule of its field type, the one that the
+    store and the preview (`fieldCheck.ts`) hold. A file field takes no sample value. A bad value is a
+    refusal with one line for each value, and never a row that the preview swaps in silence."""
     for oi, o in enumerate(m.objects):
         if not o.samples:
             continue
@@ -1939,9 +1944,47 @@ def _check_samples(m: Manifest, out: list[ManifestError]) -> None:
                 elif k not in keys:
                     out.append(_err(f"{base}[{si}].{_short(k)}",
                                     "A sample row names only fields of its object." + _got(k)))
+        specs = parsed[oi] if parsed is not None and oi < len(parsed) else None
+        if specs:
+            _check_sample_values(o.name, specs, o.samples, base, out)
         size = len(json.dumps(o.samples, ensure_ascii=False).encode("utf-8"))
         if size > MAX_SAMPLE_BYTES:
             out.append(_err(base, f"The sample rows of one object hold at most {MAX_SAMPLE_BYTES // 1024} KiB. Shorten them."))
+
+
+#: What Mira reads for a phone that fails: the rule says E.164, and a sample is easy to write with spaces.
+_SAMPLE_PHONE_HINT = "use the international form with no spaces, such as +919876543210"
+
+
+def _check_sample_values(name: str, specs: list[FieldSpec], rows: list[dict[str, Any]],
+                         base: str, out: list[ManifestError]) -> None:
+    """One refusal for each bad value of a sample row, in the order of the fields (STU-CF-R4).
+    It never echoes a value. A key that is not a field has its own refusal in :func:`_check_samples`."""
+    for si, row in enumerate(rows):
+        for f in specs:
+            where = f"samples of {_short(name)}, row {si + 1}, {f.key}"
+            path = f"{base}[{si}].{f.key}"
+            value = row.get(f.key)
+            if f.lines is not None:
+                continue
+            if f.type == "file":
+                # No valid sample of a file exists, so a required file field is never a fault of a sample row.
+                if f.key in row and value is not None:
+                    out.append(_err(path, f"{where}: a file field takes no sample value. Leave `{f.key}` out."))
+                continue
+            # The order of `studio_fields.validate_record`, and of `validateRecord` in `fieldCheck.ts`: a blank
+            # required value fails, a missing value (None) is skipped, and any other value meets its type.
+            if is_blank(value):
+                if f.required:
+                    out.append(_err(path, f"{where}: this field is required. Give it a value."))
+                    continue
+                if value is None:
+                    continue
+            try:
+                check_value(f, value)
+            except FieldError as e:
+                why = _SAMPLE_PHONE_HINT if f.type == "phone" else e.message
+                out.append(_err(path, f"{where}: {why}"))
 
 
 def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:

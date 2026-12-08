@@ -738,6 +738,11 @@ export interface RunOptions {
     view?: string;
 }
 
+export interface ScreenMe {
+    email: string;
+    name: string;
+}
+
 export declare function Select(props: SelectProps): ReactElement;
 
 export declare function SelectContent(props: SelectContentProps): ReactElement;
@@ -863,6 +868,7 @@ export interface StudioDataDoor {
     scope: string;
     read(source: StudioSource): Promise<Row[]>;
     sample?: boolean;
+    me?: ScreenMe;
     fileAddress?: FileAddress;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
@@ -1105,8 +1111,14 @@ export declare function linkId(value: unknown): string | null;
 
 export declare function linkIds(value: unknown): string[];
 
+export declare function moneyMinor(value: unknown, currency?: string): number;
+
 export declare function moneyValue(value: unknown): number;
 
 export declare function sameLink(a: unknown, b: unknown): boolean;
+
+export declare function sumMoney(values: Iterable<unknown>, currency?: string): MoneyValue;
+
+export declare function useMe(): ScreenMe;
 
 export declare function useToast(): KitToastApi;

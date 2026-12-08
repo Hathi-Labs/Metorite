@@ -11,6 +11,7 @@
  */
 import { text } from "@/lib/genUiText";
 import { type RelationNames, fieldGrid, parseFields } from "./blocks";
+import type { ScreenMe } from "./screenMe";
 
 /** One row of a source. The block reads the keys it needs. */
 export type Row = Record<string, unknown>;
@@ -154,6 +155,11 @@ export interface StudioDataDoor {
    * (`relationPick.ts` `pickerOf`). Absent: the picker reads its live list, as before.
    */
   sample?: boolean;
+  /**
+   * STU-CF-R4. The member of a PREVIEW door, for `cc.me` of a custom screen: a sample member, never the real one.
+   * Absent on the real door, so the screen reads the signed-in member from the session (`CustomScreen.tsx`).
+   */
+  me?: ScreenMe;
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
   /**

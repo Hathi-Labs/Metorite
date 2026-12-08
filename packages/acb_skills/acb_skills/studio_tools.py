@@ -10949,6 +10949,19 @@ _FILES_BAD_BASED_ON = ("based_on is the value that studio_files gave: 64 hexadec
                        "or empty for a draft with no files. Nothing was saved.")
 _FILES_STALE = ("The files changed after your read, so nothing was saved. Read the files "
                 "again, then make the change again.")
+#: STU-CF-R4 (task 5554). The answer for a save whose based_on is old because ANOTHER writer changed the
+#: files. The answer holds the fresh based_on and the changed paths, so the model retries by itself. It
+#: never tells the model to ask the member to refresh.
+_FILES_MOVED_BY_OTHER = ("The files were changed after your read, and not by your own saves of this "
+                         "turn, so nothing was saved. This answer holds the fresh based_on and the changed paths. Read "
+                         "those files with studio_files, then send your change again with the fresh "
+                         "based_on. Do not ask the member.")
+#: STU-CF-R4. The answer when the based_on is none that this run read or wrote: a hash of another thing,
+#: such as the manifest hash of studio_save, or one of an old session. Also no word to the member.
+_FILES_WRONG_BASED_ON = ("The based_on is not the hash of the draft files now, so nothing was saved. "
+                         "The based_on of studio_save is the hash of the manifest, a different value. "
+                         "This answer holds the fresh files based_on. Send your change again with it. "
+                         "Do not ask the member.")
 _FILES_NO_CHANGES = (f"Send changes: a list of 1 to {MAX_FILE_CHANGES} changes, each with a "
                      "path and an op. Nothing was saved.")
 _FILES_BAD_CHANGE = "Change {n} is not valid: {why} Nothing was saved."
@@ -11100,13 +11113,103 @@ async def _code_plan(pid: str) -> str | dict[str, Any]:
     return _app_line(pid, found)
 
 
+#: STU-CF-R4. What this run knows of the draft files, by run id. ``_OWN_SAVES[run]`` maps the hash that
+#: a save was based on to the hash that the save wrote: a chain of the saves of THIS run. ``_SEEN[run]``
+#: maps a hash that the run read or wrote to the hash of each file then, so a refusal can name the paths
+#: that another writer changed. Both hold no file text. The oldest run goes first.
+_OWN_SAVES: dict[str, dict[str, str]] = {}
+_SEEN: dict[str, dict[str, dict[str, str]]] = {}
+_FILES_RUNS_KEPT = 512
+_SEEN_PER_RUN = 12
+
+
+def _path_hashes(files: dict[str, str]) -> dict[str, str]:
+    return {p: hashlib.sha256(t.encode("utf-8")).hexdigest()[:16] for p, t in files.items()}
+
+
+def _touch(table: dict[str, Any], key: str) -> Any:
+    """The entry of *key*, made when new, and moved last. Trims the oldest runs."""
+    entry = table.pop(key, None)
+    if entry is None:
+        entry = {}
+    table[key] = entry
+    while len(table) > _FILES_RUNS_KEPT:
+        table.pop(next(iter(table)))
+    return entry
+
+
+def _see_draft(draft: _Draft) -> None:
+    """Remember the file hashes of a draft that this run read."""
+    key = _run_key()
+    if not key:
+        return
+    seen = _touch(_SEEN, key)
+    seen.pop(draft.based_on, None)
+    seen[draft.based_on] = _path_hashes(draft.files)
+    while len(seen) > _SEEN_PER_RUN:
+        seen.pop(next(iter(seen)))
+
+
+def _own_saves_only(want: str, now: str) -> bool:
+    """True when the files moved from *want* to *now* by saves of THIS run only. Each save of a run was
+    based on the draft at its time, so a chain of own saves from *want* to *now* has no other writer."""
+    key = _run_key()
+    edges = _OWN_SAVES.get(key) if key else None
+    if not edges:
+        return False
+    at = want
+    for _ in range(len(edges) + 1):
+        nxt = edges.get(at)
+        if nxt is None:
+            return False
+        if nxt == now:
+            return True
+        at = nxt
+    return False
+
+
+def _note_own_save(was: str, now: str) -> None:
+    key = _run_key()
+    if not key or was == now:
+        return
+    edges = _touch(_OWN_SAVES, key)
+    edges[was] = now
+    while len(edges) > 64:
+        edges.pop(next(iter(edges)))
+
+
+def _changed_paths(want: str, draft: _Draft) -> list[str]:
+    """The paths that differ between the files at *want* (when this run read them) and the draft now.
+    With no record of *want*, every path of the draft, because any may have changed."""
+    key = _run_key()
+    before = (_SEEN.get(key) or {}).get(want) if key else None
+    now = _path_hashes(draft.files)
+    if before is None:
+        return sorted(now)
+    return sorted(p for p in set(before) | set(now) if before.get(p) != now.get(p))
+
+
+def _moved_by_other(pid: str, want: str, draft: _Draft) -> dict[str, Any]:
+    """The refusal for a stale based_on that THIS run cannot trace to its own saves: the fresh based_on and
+    the changed paths. A *want* that the run never read or wrote (a manifest hash, an old session) gets the
+    plainer sentence, because no writer is known to have changed anything."""
+    key = _run_key()
+    known = not key or want == EMPTY_DRAFT or want in (_SEEN.get(key) or {})
+    return _refusal(_FILES_MOVED_BY_OTHER if known else _FILES_WRONG_BASED_ON, status=409,
+                    code=_DRAFT_CHANGED, package_id=pid, based_on=draft.based_on,
+                    changed_paths=_changed_paths(want, draft))
+
+
 async def _read_draft(pid: str) -> _Draft | dict[str, Any]:
     """The draft files of the package *pid*, or the result of a refusal."""
     reply = await _send("GET", f"/studio/packages/{pid}/files", None, miss=_FILES_UNREAD)
     if not reply.ok:
         return _files_fail(reply)
     found = _draft_of(reply)
-    return found if found is not None else _refusal(_FILES_SHAPE)
+    if found is None:
+        return _refusal(_FILES_SHAPE)
+    _see_draft(found)
+    return found
 
 
 def _gate_extra(draft: _Draft) -> dict[str, Any]:
@@ -11315,7 +11418,8 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
                for key in ("text", "find", "replace"))
 
 
-async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
+async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
+                      retry: bool = True) -> dict[str, Any]:
     """Read the files, compare the hash, apply the changes, show the card,
     then send the PUT with the hash of the read. Raise
     :class:`_Refused` when the network fails. The plan check (G16b decision
@@ -11326,8 +11430,12 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     draft = await _read_draft(pid)
     if isinstance(draft, dict):
         return draft
-    if want != draft.based_on:
-        return _refusal(_FILES_STALE, status=409, code=_DRAFT_CHANGED, package_id=pid)
+    # STU-CF-R4. A stale based_on never ends a build. When only the saves of THIS run moved the files, the
+    # read just above is the truth: the changes apply to it, once, with no word to the member. When another
+    # writer moved them, the refusal gives the fresh based_on and the changed paths.
+    rebased = want != draft.based_on
+    if rebased and not _own_saves_only(want, draft.based_on):
+        return _moved_by_other(pid, want, draft)
     if not draft.writable:
         code = draft.code or "code_off"
         return _refusal(ERROR_CODES[code], status=403, code=code, package_id=pid)
@@ -11354,12 +11462,23 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     else:
         reply = await _send("PUT", f"/studio/packages/{pid}/files?based_on={draft.based_on}",
                             after, "save", _FILES_MAYBE)
+    if reply.status == 409 and _code(reply) == _DRAFT_CHANGED:
+        # A writer landed between the read and the PUT. Read again, and name what moved since our read.
+        fresh = await _read_draft(pid)
+        if isinstance(fresh, _Draft):
+            if retry and _own_saves_only(draft.based_on, fresh.based_on):
+                # Two saves of this run met at the lock. The other one is ours, so apply once more on its result.
+                return await _save_files(pid, fresh.based_on, changes, retry=False)
+            return _moved_by_other(pid, draft.based_on, fresh)
     if not reply.ok:
         return _files_fail(reply, package_id=pid)
     data = reply.data if isinstance(reply.data, dict) else {}
     sha = data.get("draft_files_sha256")
     if sha is not None and not (isinstance(sha, str) and re.fullmatch(_FILES_HASH, sha, re.ASCII)):
         return _refusal(_FILES_MAYBE, package_id=pid)
+    _note_own_save(draft.based_on, sha if sha is not None else EMPTY_DRAFT)
+    _see_draft(_Draft(files=after, based_on=sha if sha is not None else EMPTY_DRAFT,
+                      writable=True, code=None))
     from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
@@ -11367,7 +11486,8 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     return {"ok": True, "errors": [], "package_id": pid,
             "based_on": sha if sha is not None else EMPTY_DRAFT,
             "changed": rows, "diff": frame.wrap("STUDIO FILE DIFF", "\n".join(diff)),
-            "diff_lines": len(diff), "note": f"{_FILES_SAVED} {frame.note(_FILES_DIFF_NOTE)}"}
+            "diff_lines": len(diff),
+            "note": f"{_FILES_SAVED} {'Your based_on was old, and only your own saves had moved the files, so the change was applied to the fresh files. ' if rebased else ''}{frame.note(_FILES_DIFF_NOTE)}"}
 
 
 # ── The compile result of the draft screens, for Mira (WS-STU G16c-1) ───────

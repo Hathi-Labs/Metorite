@@ -18,6 +18,7 @@ import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import { sampleRowsFor } from "./sampleRows";
+import { SAMPLE_ME } from "./screenMe";
 
 /** One object with a field of each of the 22 types. */
 export const SAMPLE_FIELDS: FieldSpec[] = [
@@ -173,6 +174,7 @@ export function makeSampleDoor(
   let next = store.length + 1;
   return {
     scope: "sample:draft",
+    me: SAMPLE_ME,
     // The pictures of the sample files, for the Gallery (STU-D19a). No real door has this.
     fileAddress: sampleFileAddress,
     async read(source) {

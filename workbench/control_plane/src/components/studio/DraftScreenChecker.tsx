@@ -29,7 +29,7 @@ import {
 } from "@/lib/studio/draftScreens";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { getPackage } from "@/lib/studio/realDoor";
-import { makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { droppedSampleLines, makeRefusingDoor } from "@/lib/studio/sampleRows";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { ScreenCompileOutcome } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -43,6 +43,8 @@ interface ProbeProps {
   basedOn: string;
   files: LoadedFiles["files"];
   door: StudioDataDoor;
+  /** STU-CF-R4. Sample rows that the preview drops. Each is an error of the check, so a swapped row fails it. */
+  notes: readonly string[];
   /** Send a body. `again` is true for a body that replaces one that this page sent for the same key. */
   report: (body: CheckBody, again: boolean) => void;
 }
@@ -51,7 +53,7 @@ interface ProbeProps {
  * One screen of one draft hash. A new hash mounts a new probe, so no state of an old read lives on. It collects
  * the compile verdict and the runtime errors, and it reports once the frame is quiet.
  */
-function Probe({ entry, basedOn, files, door, report }: ProbeProps) {
+function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
   const source = useMemo(() => screenSource(files, entry), [files, entry]);
   const outcome = useRef<ScreenCompileOutcome | null>(null);
   const runtime = useRef<string[]>([]);
@@ -68,10 +70,10 @@ function Probe({ entry, basedOn, files, door, report }: ProbeProps) {
     if (!base) return;
     // A frame that never reported counts as a blank screen, so an `ok` always holds a paint.
     const seen = render.current ?? { painted: false, note: "" };
-    const body = withRuntimeErrors(withRender(base, seen.painted, seen.note), runtime.current);
+    const body = withRuntimeErrors(withRender(base, seen.painted, seen.note), [...notes, ...runtime.current]);
     report(body, sent.current);
     sent.current = true;
-  }, [entry, basedOn, report]);
+  }, [entry, basedOn, report, notes]);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
@@ -131,6 +133,12 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   const door = useMemo(() => (draft === undefined ? null : makeRefusingDoor(`${pkg}:check:${draftKey}`, frameDoorFields(draft), {
     samples: frameDoorSamples(draft), actions: frameDoorActions(draft),
   })), [pkg, draftKey, draft !== undefined]);
+  // STU-CF-R4: an own sample row that the preview would swap in silence is an error of the check.
+  const sampleNotes = useMemo(
+    () => (draft === undefined ? [] : droppedSampleLines(frameDoorFields(draft), frameDoorSamples(draft))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draftKey, draft !== undefined],
+  );
   // The files and the package are two reads. A save of Mira changes both, and one can land first. A screen that reads
   // an object that the old manifest lacks would then fail a check that the next poll makes good, and the stored
   // result cannot be replaced. So no probe mounts before the pair (files hash, draft hash) has held for one poll.
@@ -200,7 +208,7 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   return (
     <div aria-hidden="true" inert data-draft-checker={held.sha} className={CHECK_FRAME_BOX}>
       {screens.map((entry) => (
-        <Probe key={`${held.sha}\n${entry}`} entry={entry} basedOn={held.sha as string} files={held.files} door={door} report={report} />
+        <Probe key={`${held.sha}\n${entry}`} entry={entry} basedOn={held.sha as string} files={held.files} door={door} notes={sampleNotes} report={report} />
       ))}
     </div>
   );

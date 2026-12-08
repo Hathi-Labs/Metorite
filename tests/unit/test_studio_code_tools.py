@@ -798,6 +798,59 @@ async def test_a_stale_based_on_writes_nothing(gw: Gateway, card: Card) -> None:
     assert out["code"] == "draft_changed" and len(gw.puts()) == 1
 
 
+async def test_a_stale_based_on_after_own_saves_applies_once_by_itself(gw: Gateway) -> None:
+    """STU-CF-R4 (task 5554, the purchase-requests P0). Two saves of one run were sent with one read. The
+    second one is stale only by the first one, so it applies to the fresh files, once, and ends ok.
+    Mutation: drop the ``_own_saves_only`` branch -> the second save is refused -> red."""
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-r4-own")
+        first = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/A.tsx", "a\n")])
+        assert first["ok"] is True, first
+        out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/B.tsx", "b\n")])
+        assert out["ok"] is True, out
+        assert "applied to the fresh files" in out["note"]
+        assert set(gw.files) == {"screens/A.tsx", "screens/B.tsx"}
+        assert out["based_on"] == _sha(gw.files)
+        assert len(gw.puts()) == 2
+
+
+async def test_a_based_on_that_this_run_never_saw_gets_the_fresh_one_and_no_blame(gw: Gateway) -> None:
+    """STU-CF-R4. A hash of another thing (the manifest hash of studio_save) is no stale read. The answer says
+    so, holds the fresh files based_on, and never asks the member."""
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-r4-wrong")
+        gw.files = {"screens/App.tsx": APP}
+        out = await st.studio_file_save(PID, "ab" * 32, [_write("screens/B.tsx", "b\n")])
+        assert out["ok"] is False and out["code"] == "draft_changed" and out["based_on"] == _sha(gw.files)
+        message = out["errors"][0]["message"]
+        assert "hash of the manifest" in message and "Do not ask the member" in message
+        assert "refresh" not in message.lower() and gw.puts() == []
+
+
+async def test_a_stale_based_on_after_another_writer_gives_the_fresh_hash_and_the_paths(
+    gw: Gateway,
+) -> None:
+    """STU-CF-R4. Another writer changed one file after the run saved. The refusal holds the fresh
+    based_on and the changed path, and never asks the member to refresh. Mutation: treat every stale
+    as own -> the save lands over the other writer -> red."""
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-r4-other")
+        first = await st.studio_file_save(PID, st.EMPTY_DRAFT, [
+            _write("screens/A.tsx", "a\n"), _write("screens/B.tsx", "b\n")])
+        assert first["ok"] is True, first
+        gw.files = {**gw.files, "screens/B.tsx": "b changed in another tab\n"}
+        out = await st.studio_file_save(PID, first["based_on"], [_write("screens/C.tsx", "c\n")])
+        assert out["ok"] is False and out["status"] == 409 and out["code"] == "draft_changed"
+        assert out["based_on"] == _sha(gw.files)
+        assert out["changed_paths"] == ["screens/B.tsx"]
+        message = out["errors"][0]["message"]
+        assert "refresh" not in message.lower() and "Do not ask the member" in message
+        assert "screens/C.tsx" not in gw.files and len(gw.puts()) == 1
+        # Retried with the fresh based_on, the save lands.
+        again = await st.studio_file_save(PID, out["based_on"], [_write("screens/C.tsx", "c\n")])
+        assert again["ok"] is True and "screens/C.tsx" in gw.files
+
+
 @pytest.mark.parametrize("find,count", [("absent()", 0), ("return", 2)])
 async def test_a_patch_whose_find_text_is_not_once_writes_nothing(
     gw: Gateway, find: str, count: int,

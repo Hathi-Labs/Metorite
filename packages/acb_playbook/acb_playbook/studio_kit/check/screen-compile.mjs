@@ -279,8 +279,12 @@ function tailwindCandidates(files) {
   }
   return [...out];
 }
-async function screenTailwindCss(tailwind, themeCss, files) {
-  const candidates = tailwindCandidates(files);
+function screenCandidates(files, kitSet) {
+  const all = tailwindCandidates(files);
+  return kitSet && kitSet.size ? all.filter((c) => !kitSet.has(c)) : all;
+}
+async function screenTailwindCss(tailwind, themeCss, files, kitSet) {
+  const candidates = screenCandidates(files, kitSet);
   if (!candidates.length) return "";
   const compiler = await tailwind.compile(themeCss, {
     loadStylesheet: async (id) => {
@@ -323,7 +327,7 @@ async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwin
     let css = "";
     if (tailwind) {
       try {
-        css = await screenTailwindCss(tailwind.api, tailwind.themeCss, files);
+        css = await screenTailwindCss(tailwind.api, tailwind.themeCss, files, tailwind.kitClasses);
       } catch {
         css = "";
       }
