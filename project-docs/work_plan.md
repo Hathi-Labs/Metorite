@@ -224,6 +224,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
 | WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: after CI rungs 1, 2 and 4, in the place of CI rung 3 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
+| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · not started | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
@@ -7490,6 +7491,17 @@ and one thing that cannot be written until a second person exists.
 > (task 5456) and for the merge of SW-121g (task 5459), which builds the edge half of `giver_only`. The owner approves the flip
 > after a preview (D218 step 4). `specs/agent_coordination.md` §5.13.8 is the
 > authority. No plan-guard rule names this flag, so this text is the only fence.
+>
+> **WS-MCP — `AGENT_NOTICES_ORGS`, a steer reaches a running agent.**
+> *(Registered 2026-12-08 with SW-64, task 5462. Gate id `enforcement-flip`.)*
+> With the flag on, a person may send a steer or a pause to a running agent
+> through `POST /projects/agent-runs/{run_id}/notices`. The run's own agent
+> then reads the notice on five results.
+>
+> `AGENT_NOTICES_ORGS` changes who may direct an agent, so the flip is an
+> owner act. The owner approves the flip after a preview (D218 step 4).
+> `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
+> rule names this flag, so this text is the only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

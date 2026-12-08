@@ -461,7 +461,9 @@ def test_the_metadata_guard_runs_before_the_gateway():
 
 def test_the_seed_keeps_its_local_only_guard():
     seed = _read(ROOT / "scripts" / "demo_seed" / "seed_demo.py")
-    assert 'if host not in ("127.0.0.1", "localhost"):' in seed
+    assert 'if host not in ("127.0.0.1", "localhost") and not container:' in seed
+    # The dev container's host name passes only inside the dev container (task 5638).
+    assert 'os.environ.get("DEV_UP_IN_CONTAINER") == "1" and host == "host.docker.internal"' in seed
     deploy = _read(GCP / "deploy.sh")
     assert "socat \"TCP-LISTEN:$fwd_port,bind=127.0.0.1" in deploy
     assert 'kill "$fwd_pid"' in deploy

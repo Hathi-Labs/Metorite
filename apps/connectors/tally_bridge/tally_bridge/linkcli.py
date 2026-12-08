@@ -40,7 +40,12 @@ log = logging.getLogger("tally_bridge.link")
 
 
 def link_store(args: argparse.Namespace) -> LinkStore | None:
-    """The DPAPI blob on Windows, the DEV ONLY file on a dev box, or None."""
+    """The DPAPI blob on Windows, the Keychain blob on macOS (CONN-3a), the
+    DEV ONLY file on a dev box, or None."""
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return BlobLinkStore(macos_stores.link_file())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -54,9 +59,14 @@ def link_store(args: argparse.Namespace) -> LinkStore | None:
 
 def bc_store(args: argparse.Namespace) -> BcStore | None:
     """BC-OP-2: the store of the BC credential. The DPAPI blob ``bc.bin`` on
-    Windows, the DEV ONLY file on a dev box, or None."""
+    Windows, the Keychain blob ``bc.bin`` on macOS (CONN-D5), the DEV ONLY
+    file on a dev box, or None."""
     from tally_bridge.bc.credentials import BlobBcStore, DevFileBcStore
 
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return BlobBcStore(macos_stores.bc_file())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -94,7 +104,7 @@ def do_pair(
     if old is not None and old.confirmed:
         print(f"This machine is linked to {old.company_name}. Run `unlink` first.", file=sys.stderr)
         return 2
-    api = api or LinkApi(settings.link_url)
+    api = api or LinkApi(settings.link_url, kind=settings.kind)
     if old is not None:
         # §3.8.4 step 11: an unconfirmed pairing that the customer does not
         # take is revoked, so it does not stay live at Metorite.
@@ -177,14 +187,24 @@ def do_unlink(
     return 0 if revoked else 1
 
 
-def link_controller(args: argparse.Namespace, live: Any, reader: Any, copy: Any) -> Any:
+def link_controller(
+    args: argparse.Namespace,
+    live: Any,
+    is_up: Callable[[], Awaitable[bool]],
+    copy: Any,
+) -> Any:
     """The link controller of ``serve`` (TLY-2b), or None with no link store.
-    It reads LINK_URL from the live settings, so the page sees a change."""
+    It reads LINK_URL from the live settings, so the page sees a change.
+
+    CONN-2: *is_up* is the state check of the plug-in of the kind
+    (``source.is_up``). The pairing start sends the kind of the settings."""
     from tally_bridge.transport.link.controller import LinkController
 
     store = link_store(args)
     if store is None:
         return None
+    # One kind for each install (BC-D2). A new kind needs a restart.
+    kind = live.current.kind
 
     def copy_at() -> str | None:
         if copy is None:
@@ -195,9 +215,10 @@ def link_controller(args: argparse.Namespace, live: Any, reader: Any, copy: Any)
     return LinkController(
         store,
         lambda: live.current.link_url,
-        reader.is_up,
+        is_up,
         __version__,
         platform.node(),
+        api_factory=lambda url: LinkApi(url, kind=kind),
         copy_at=copy_at,
         on_disconnect=copy.delete_all if copy is not None else None,
     )
