@@ -1241,6 +1241,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
+    # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
+    #
+    # `email_save_attachment_orgs` lists the organization ids whose
+    # `read_email_attachment` also takes `save_file`, or `*`. Empty is off, the
+    # default: the tool is as before, and nothing saves. On, `save_file` puts
+    # the bytes of one attachment of the member's own mail into the chat's input
+    # folder. The one reader is `acb_skills.chat_inputs.save_attachment_on`.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart
+    # (`docs/flag_reload.md`). A production flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_email_save_attachment.py.
+    email_save_attachment_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose
