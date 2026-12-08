@@ -1670,6 +1670,14 @@ card. No notice about a restart shows.
 | 6 | A second device or a second tab | It reads the run from the poll and replays it with the open card. Only the asked member sees `needs_input`. Two answers to a confirmation: `confirmation_resolved` closes the other card, and the loser reads "Not applied · <title>. Nothing waits on this answer now. The run ended, or someone answered it." Two answers to a question card: no event closes it, and the losing answer becomes a steer | One answer counts. The other device shows that someone answered the card | HRD-16. For a parked card the row moves once, and the loser gets the plain 409. HRD-16 (2026-11-26): a repeat answer to a card that a run took gets the 409 `answered_once`, and the browser sends nothing again |
 | 7 | A dropped network | The read throws. The row shows "Checking the run", and then "Done" after 20 s with no answer from the server, while the run can still go on. The toast says "You are offline". A send while offline shows "Metorite is updating", and the chat holds it in memory only | "Checking the run" stays until a complete poll answers. Offline says offline. A send waits in an outbox | HRD-17 |
 
+**Task 5642 (2026-12-08), scenario 4 for an email card.** A Send or a Save
+draft on a parked reply card or new-mail card no longer takes the 409
+`run_restarted`. The gateway acts on the old card once, with no model and no
+new card (`email_app_master_plan.md` §18.9.2). The claim of the card's row is
+`pending_ask.move_ask`, so two presses send once. The line of the card says
+"Sent 14:05", or one refusal and one next step. Each other card keeps the path
+of this table.
+
 **A defect that the map found.** The BFF route of the pending asks answers
 200 `[]` on each failure (`src/app/api/chat/pending-asks/route.ts` 27-31).
 The chat reads that as a true list, and `cardsToSettle` closes a card that

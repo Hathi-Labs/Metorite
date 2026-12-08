@@ -21949,7 +21949,9 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 3. **The checks before the claim.** The answer parses as a reply or a new-mail answer. No
    mark of an earlier press exists. The ask row waits in the session's tenant, for the
    session's member, in the request's thread, with kind `confirmation`. An `open` row
-   needs a dead or an idle run, as for a late answer. Each miss takes the old path.
+   needs a dead or an idle run, as for a late answer. A held new-mail card (§21) keeps
+   the old path, because `held_card_act` is its act: a `held-card` record of the id
+   returns None. Each miss takes the old path.
 4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Ask the
    assistant to draft it again." The reply act takes its record in a strict mode here, so a gone record never
    sends with no check. A refusal of the act sends nothing and gives the act's own words.
@@ -21959,9 +21961,10 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    words tell the member to check Sent, and they never say that nothing was sent.
 6. **The mark.** `card_sent` writes one mark for each card in tenant Redis. The states are
    `sending`, `sent`, `saved`, `not_sent` and `unknown`, each with the time. A second press
-   reads the mark and answers "Already sent at 14:05". The mark gives words, never the
-   guard. The log line of a send, `email.card_sent`, names the card id and the provider id
-   only.
+   reads the mark and answers "Already sent at 14:05". A `sending` mark older than 300
+   seconds reads as `unknown`, because its process stopped during the send. The mark gives
+   words, never the guard. The log line of a send, `email.card_sent`, names the card id
+   and the provider id only.
 7. **The life of a record.** The record of a reply card and of a new-mail card lives as
    long as the ask row. That is `CHAT_ASK_TTL_HOURS` (168 hours) and 100 seconds. A held
    card keeps `held_card.RECORD_TTL_S`, 3700 seconds.
@@ -21973,13 +21976,21 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 9. **The words.** A 200 carries `card: {action, at}`. Each refusal is a 409 with
    `detail.error` `card_act` and an `outcome`. The browser reads it as answered, so it
    never sends the answer again as a message. The line reads "Sent 14:05" in the member's
-   own clock. A live card reads "You pressed Send", because its reply says if the mail went.
-   No email card line reads "Approved".
+   own clock. A live card reads "You pressed Send" with the neutral look, because its reply
+   says if the mail went. No email card line reads "Approved", in this tab or in another.
+   Each refusal names one next step, such as "Ask the assistant to draft it again".
+10. **The sent record.** A late send writes the sent record of the chat (task 3594,
+    `card_record`) with the session's org and member and the row's thread. The next turn
+    then reads that the mail went. It is dark behind `CHAT_CARD_RECORD_ORGS`, as the
+    record is.
 
 **Known limits.**
 
-- The chat model does not learn of a late send. The next turn reads the parked reply and
-  its card only. A model that offers to send again needs a new card and a new press.
+- A reload loses the line "Sent 14:05". The line is state of the browser, and no reply
+  row records the late send. After a reload the thread shows the parked reply with no
+  card. The member can then ask for the mail again, and a new card can send it twice.
+  The sent record closes this for the model only where `CHAT_CARD_RECORD_ORGS` names the
+  org.
 - A held card (§21), a draft card and a WhatsApp card keep the old path.
 - The line of a live card says "You pressed Send". It does not change to "Sent 14:05",
   because no event of the run tells the chat when the mail went.

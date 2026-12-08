@@ -505,3 +505,60 @@ async def test_a_draft_sends_under_one_lock(monkeypatch, held: bool) -> None:
     else:
         assert exc.value.status_code == 404, "the free lock reads the row"
         assert db.calls[0] == drafting.DRAFT_SEND_LOCK_SQL
+
+
+# ── 8. Review fixes: a held card, an old mark, the sent record ───────────────
+
+
+async def test_a_parked_held_card_keeps_the_old_path(world) -> None:
+    """A held new-mail card takes the same form answer, and ``held_card_act``
+    is its act. Mutation: drop ``_is_held_card``, and the late act claims the
+    row, finds no new-mail record and says "expired"."""
+    out = await hc.held_card(hc.HeldCardRequest(
+        kind="new", account_id=F.BOX, to=[F.KNOWN], subject="Rates", note=TEXT), F.user())
+    rid = str(out.get("card_id") or out.get("request_id") or "")
+    assert rid, out
+    world["rows"].park(rid)
+    assert await _press(rid) is None
+    assert world["rows"].moves == [], "the late act claimed a held card"
+    assert world["sends"].mails == []
+
+
+async def test_an_old_sending_mark_reads_as_unknown(world, monkeypatch) -> None:
+    """A restart during a send leaves a sending mark. Mutation: drop the age
+    check, and the line says "sending" for 168 hours."""
+    card_id = await _parked_card(world)
+    await card_sent.claim(F.user(), card_id)
+    assert (await _refused(card_id))["outcome"] == late_card.SENDING
+    monkeypatch.setattr(card_sent, "age_s", lambda _at: late_card.SENDING_STALE_S + 1)
+    assert (await _refused(card_id))["outcome"] == late_card.UNKNOWN
+
+
+@pytest.mark.parametrize("flag", ["*", ""])
+async def test_a_late_send_writes_the_sent_record_of_the_chat(world, monkeypatch, flag) -> None:
+    """The next turn reads the send (task 3594), so it does not send again.
+    Mutation: drop ``_note_sent``."""
+    from acb_common import get_settings
+    from gateway.routes.email.transport import send as snd
+    from orchestrator import card_record
+
+    monkeypatch.setattr(get_settings(), "chat_card_record_orgs", flag, raising=False)
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(card_record, "insert_row", lambda org, **kw: rows.append(
+        {"insert": kw}) or True)
+    monkeypatch.setattr(card_record, "update_sent", lambda org, **kw: rows.append(
+        {"sent": kw}) or True)
+
+    async def mail(req: Any, background: Any, user: Any) -> dict[str, Any]:
+        return {"id": "m-7", "ok": True}
+
+    monkeypatch.setattr(snd, "send_email", mail)
+    card_id = await _parked_card(world)
+    await _press(card_id)
+    if not flag:
+        assert rows == []
+        return
+    assert rows[0]["insert"] == {"session_id": THREAD, "member": F.MEMBER,
+                                 "request_id": card_id, "act_kind": "late_card.new_mail"}
+    assert rows[1]["sent"]["message_id"] == "m-7"
+    assert rows[1]["sent"]["recipients"] == [F.KNOWN, F.COLLEAGUE]

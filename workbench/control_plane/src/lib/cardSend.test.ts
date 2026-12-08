@@ -145,6 +145,22 @@ describe("the line of an email card", () => {
     expect(unknown.receipts[0].kind).toBe("notDone");
   });
 
+  // Mutation: drop `!shown.reply` from `approvedElsewhere`.
+  it("draws no Approved line when another tab answered a mail card", () => {
+    const shown = confirmationReducer(EMPTY_CONFIRMATIONS, { type: "requested", value: {
+      title: card.title, detail: LABEL, request_id: card.requestId,
+      reply: { kind: "new", message_id: "", mailbox: "Work", subject: "Rates", body: "Hi",
+               recipients: { reply: { to: ["kim@contoso.test"], cc: [] }, reply_all: { to: ["kim@contoso.test"], cc: [] } },
+               reply_all: true, original: { from: "", subject: "", received: "", excerpt: "" } },
+    } });
+    expect(shown.cards).toHaveLength(1);
+    const closed = confirmationReducer(shown, {
+      type: "resolved", requestId: card.key, answer: SEND, elsewhere: true,
+    });
+    expect(closed.cards).toHaveLength(0);
+    expect(closed.receipts.map(receiptText).join(" ")).not.toContain("Approved");
+  });
+
   it("keeps the line of each other card as before", () => {
     const plain = confirmationReducer(EMPTY_CONFIRMATIONS, {
       type: "answering", key: "p", label: "Archive Apollo", intent: "approved",

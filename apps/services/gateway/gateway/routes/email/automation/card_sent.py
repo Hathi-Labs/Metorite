@@ -160,6 +160,17 @@ async def read(user: UserContext, card_id: str) -> dict[str, str] | None:
     return {k: str(v) for k, v in mark.items() if k in ("state", "at", "id")}
 
 
+def age_s(at: str) -> float:
+    """Seconds since the ISO time *at*. A time that does not parse is old."""
+    try:
+        when = datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return float("inf")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - when).total_seconds()
+
+
 def clock_utc(at: str) -> str:
     """``HH:MM UTC`` of an ISO time, for a text that the model reads. The
     browser shows the member's own clock from the ISO time."""

@@ -878,7 +878,10 @@ export function confirmationReducer(
       // RESUME-3a: another tab or device approved a parked card that shows
       // here, and this tab did not answer it. The card leaves with the same
       // line as an Approve of this tab (§4.12.4 item 5).
-      const approvedElsewhere = !!shown && action.elsewhere === true && isApproveAnswer(action.answer) &&
+      // Task 5642: an email card form never reads "Approved" here. Its own
+      // tab says what became of the send.
+      const approvedElsewhere = !!shown && !shown.reply && action.elsewhere === true &&
+        isApproveAnswer(action.answer) &&
         !state.answering.has(key) && !state.receipts.some((r) => r.key === key);
       return {
         ...state,

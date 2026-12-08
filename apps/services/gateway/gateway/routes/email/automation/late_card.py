@@ -107,8 +107,15 @@ def refusal(outcome: str, message: str = "", at: str = "") -> HTTPException:
     return HTTPException(status_code=409, detail=detail)
 
 
+#: A ``sending`` mark older than this reads as ``unknown``: the process that
+#: sent it stopped before it wrote the end (a restart during the send).
+SENDING_STALE_S = 300
+
+
 def _from_mark(mark: dict[str, str]) -> HTTPException:
     outcome = _FROM_MARK.get(mark.get("state", ""), NOT_SENT)
+    if outcome == SENDING and card_sent.age_s(mark.get("at", "")) > SENDING_STALE_S:
+        outcome = UNKNOWN
     return refusal(outcome, at=mark.get("at", ""))
 
 
@@ -152,6 +159,25 @@ async def _wait_mark(user: UserContext, card_id: str) -> dict[str, str] | None:
         if mark is not None or loop.time() >= deadline:
             return mark
         await asyncio.sleep(_MARK_STEP_S)
+
+
+async def _is_held_card(user: UserContext, card_id: str) -> bool:
+    """True when *card_id* is a card of a held chat (§21, ``held-card``).
+
+    A held new-mail card takes the same form answer as a plain one, and its
+    act is ``held_card_act``, with every rule of §21. The late act does not
+    take it, so the old path keeps it. A fault answers 503, before the claim."""
+    from acb_common.tenant_redis import organization_scope
+    from gateway.routes.email.automation import held_card as hc
+
+    try:
+        with organization_scope(str(getattr(user, "organization_id", None) or "")):
+            raw = await hc._tenant_redis().get(hc._record_key(card_id))
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_refused", reason="held_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=UNCHECKED) from None
+    return bool(raw)
 
 
 async def _waiting_row(org: str, me: str, card_id: str, thread_id: str
@@ -248,6 +274,9 @@ async def act_parked_card(
     if mark is not None:
         _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
         raise _from_mark(mark)
+    # A held card keeps its own act (``held_card_act``), on the old path.
+    if kind == "new" and await _is_held_card(user, request_id):
+        return None
     if await _waiting_row(org, me, request_id, thread_id) is None:
         return None
     # 2. THE claim: one statement moves the row once.
@@ -301,4 +330,38 @@ async def act_parked_card(
     action = "save" if out.get("action") == "save" else "send"
     at = str(out.get("sent_at") or out.get("saved_at") or card_sent.now_iso())
     _log.info("email.card_acted_late", card_id=request_id, action=action)
+    if action == "send":
+        await _note_sent(org, me, thread_id, request_id, kind, out)
     return {"ok": True, "card": {"action": action, "at": at}}
+
+
+#: The act kind of the sent record of a late card act (``card_record``).
+_ACT_KINDS = {"new": "late_card.new_mail", "reply": "late_card.reply"}
+
+
+async def _note_sent(org: str, me: str, thread_id: str, card_id: str, kind: str,
+                     out: dict[str, Any]) -> None:
+    """The sent record of the chat (task 3594, ``card_record``), after the mail
+    went. A send tool writes it in a live run. A late act has no run, so it
+    writes the row of the card and its send here, with the session's org and
+    member and the row's thread. The next turn of the chat then reads "the
+    system sent an email to ...", and does not send the same mail again. It
+    holds the provider id and the approved addresses, and no text. Dark behind
+    ``CHAT_CARD_RECORD_ORGS``, as the record is. It never raises."""
+    try:
+        from orchestrator import card_record
+
+        if not card_record.record_allowed(org):
+            return
+        refused = {str(a).lower() for a in out.get("refused") or []}
+        people = [str(a) for k in ("to", "cc", "bcc") for a in (out.get(k) or [])
+                  if str(a).lower() not in refused]
+        await asyncio.wait_for(asyncio.to_thread(
+            card_record.insert_row, org, session_id=thread_id, member=me,
+            request_id=card_id, act_kind=_ACT_KINDS[kind]), 3.0)
+        await asyncio.wait_for(asyncio.to_thread(
+            card_record.update_sent, org, session_id=thread_id, member=me,
+            request_id=card_id, message_id=str(out.get("id") or ""),
+            recipients=people), 3.0)
+    except Exception as exc:  # the record never costs the send its answer
+        _log.warning("email.card_late_record_failed", error=type(exc).__name__)

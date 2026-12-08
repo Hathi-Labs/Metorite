@@ -29,7 +29,9 @@ stream, and the run's detached task is cancelled. The drain's ``on_complete``
 then saves the reply so far: that is the checkpoint. The card's answer
 reaches ``POST /agent/respond-input`` later, and the gateway answers 409
 ``run_restarted`` with the question and the answer as one message, the shape
-of #797 (``gateway.chat_recovery.card_answer_from_ask``).
+of #797 (``gateway.chat_recovery.card_answer_from_ask``). A Send on an email
+card form acts on that card once instead, with :func:`move_ask` as its claim
+(task 5642, ``gateway/routes/email/automation/late_card.py``).
 
 **Tenancy (R5).** Every read and write opens ``acb_graph.tenant_session(org)``
 under FORCE row level security. The org of a write is the run's own,
