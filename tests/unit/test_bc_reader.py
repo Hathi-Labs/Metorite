@@ -280,9 +280,84 @@ def test_a_link_equal_to_the_current_url_is_refused_but_a_new_query_is_not():
     with pytest.raises(BcUnreadable, match="same page"):
         reader._same_place(start, start, start)
     later = start + "&$skiptoken=100"
-    assert reader._same_place(start, later, start) == start  # back to page 1 is not the same page
+    assert reader._same_place(start, later, later + "0") == later + "0"
     with pytest.raises(BcUnreadable, match="same page"):
         reader._same_place(start, later, later)
+
+
+PAGE_1 = "http://127.0.0.1:7048/BC230/" + RES + "?$top=201"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param(PAGE_1, id="exact"),
+        pytest.param(PAGE_1.replace("?$top", "?%24top"), id="encoded-dollar"),
+        pytest.param(PAGE_1 + "#x", id="fragment"),
+        pytest.param(PAGE_1 + "&", id="trailing-ampersand"),
+        pytest.param(PAGE_1.replace("/BC230/", "/bc230/"), id="instance-case"),
+        pytest.param("customers?$top=201", id="relative"),
+    ],
+)
+def test_each_form_of_a_page_already_read_is_refused(link):
+    reader = _client("http://127.0.0.1:7048")
+    start = PAGE_1
+    read = {bc_client.canonical_url(start)}
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, start, link, read)
+
+
+def test_a_loop_from_a_to_b_and_back_to_a_is_refused():
+    reader = _client("http://127.0.0.1:7048")
+    a = PAGE_1
+    b = PAGE_1 + "&$skiptoken=100"
+    read = {bc_client.canonical_url(a)}
+    assert reader._same_place(a, a, b, read) == b
+    read.add(bc_client.canonical_url(b))
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(a, b, a, read)
+    # A new page C still passes.
+    c = PAGE_1 + "&$skiptoken=200"
+    assert reader._same_place(a, b, c, read) == c
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("?%24top=201", id="encoded-dollar"),
+        pytest.param("?$top=201#x", id="fragment"),
+        pytest.param("?$top=201&", id="trailing-ampersand"),
+    ],
+)
+async def test_a_next_link_to_page_1_in_another_form_is_refused_live(fake, link):
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}" + link
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 1
+
+
+async def test_a_next_link_loop_through_a_second_page_is_refused_live(fake):
+    """Page 1 links to B, and B links to B again: the read stops after B."""
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}?$top=201&$skiptoken=100"
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 2
+
+
+async def test_a_raw_backslash_name_whose_next_link_holds_the_backslash_is_refused(fake):
+    """Page 1 sends the name with each \\ encoded as %5C. The raw nextLink
+    holds the \\, which IIS reads as a /. The canonical paths are equal, so
+    only the check of the raw \\ refuses the link."""
+    name = "x\\..\\..\\..\\OTHER\\ODataV4\\Q"
+    fake.extra_ledger = {name: [{"Entry_No": n} for n in range(3)]}
+    fake.max_page = 1
+    fake.raw_next_link = True
+    with pytest.raises(BcUnreadable, match="another place"):
+        await _client(fake.url).odata_rows(name, "CustomerLedgerEntries")
+    assert len(fake.seen) == 1
+    assert "%5C" in fake.seen[0].raw_path
 
 
 @pytest.mark.parametrize("name", ["x/../../../OTHER/ODataV4/Q", "x/../../OTHER"])

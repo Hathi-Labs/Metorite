@@ -72,6 +72,7 @@ API_ENTITIES = (
     "purchaseInvoices",
     "purchaseCreditMemos",
     "trialBalances",
+    "companyInformation",
 )
 #: The OData V4 service names of the fake. Each one has ``SYNTHETIC_odata_<service>.json``.
 ODATA_SERVICES = ("CustomerLedgerEntries", "VendorLedgerEntries")

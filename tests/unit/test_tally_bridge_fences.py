@@ -249,7 +249,12 @@ def _base_reader_imports(source: str) -> set[str]:
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             mods = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+        elif isinstance(node, ast.ImportFrom) and node.level > 0:
+            # A relative import hides what it reaches, so base.py has none.
+            dots = "." * node.level
+            out.add(f"relative import {dots}{node.module or ''}")
+            continue
+        elif isinstance(node, ast.ImportFrom) and node.module:
             mods = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
         else:
             continue
@@ -352,6 +357,9 @@ def test_the_bc_d8_fence_passes_an_import_of_the_base_names():
         "from tally_bridge.bc.reader import BcError\n",
         "from tally_bridge import reader\n",
         "from tally_bridge.localcopy.store import CopyStore\n",
+        "from ..reader import X\n",
+        "from . import common\n",
+        "from .base import answer\n",
     ],
 )
 def test_the_bc_d8_fence_fails_when_base_imports_a_reader(source):

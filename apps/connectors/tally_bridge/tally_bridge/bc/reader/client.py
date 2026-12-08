@@ -16,7 +16,7 @@ connection, and no call waits on the pool of another call.
   the scheme, the host and the port, and point to the resource of page 1.
   The reader compares the paths that httpx sends, decoded once, with ASCII
   letters in lower case. Only the query may change. A link with a raw ``\\``
-  in its path, or a link to the page just read, is refused.
+  in its path, or a link to a page that the read has read already, is refused.
 - **The mode detect.** ``api/v2.0/companies`` first. A 404 or a 405 makes the
   reader read ``ODataV4/Company``.
 
@@ -34,9 +34,10 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -303,6 +304,8 @@ class BcClient:
         rows: list[dict[str, Any]] = []
         more = False
         first = url
+        # The canonical form of each URL that this read has read already.
+        read: set[tuple[bytes, tuple[tuple[str, str], ...]]] = {canonical_url(first)}
         async with self._client() as client:
             for page_no in range(1, MAX_PAGES + 1):
                 answer = await self._get(client, url, deadline, service)
@@ -316,10 +319,17 @@ class BcClient:
                 if page_no == MAX_PAGES:
                     more = True
                     break
-                url = self._same_place(first, url, next_link)
+                url = self._same_place(first, url, next_link, read)
+                read.add(canonical_url(url))
         return Page(rows[:cap], more)
 
-    def _same_place(self, first: str, current: str, next_link: str) -> str:
+    def _same_place(
+        self,
+        first: str,
+        current: str,
+        next_link: str,
+        read: set[tuple[bytes, tuple[tuple[str, str], ...]]] | None = None,
+    ) -> str:
         """The ``nextLink``, only when it points to the resource of page 1.
 
         An OData or API ``nextLink`` points to the same resource as the
@@ -348,8 +358,10 @@ class BcClient:
                 # The paths that httpx SENDS, after it removes dot segments.
                 and canonical_path(_sent_path(target)) == canonical_path(_sent_path(first))
             )
-            # A link to the page just read would read it again, up to MAX_PAGES.
-            again = same and httpx.URL(target) == httpx.URL(current)
+            # A link to a page that this read has read already loops, up to
+            # MAX_PAGES. *read* holds the canonical URL of each page read.
+            done = read if read is not None else {canonical_url(current)}
+            again = same and canonical_url(target) in done
         except (ValueError, httpx.InvalidURL):
             same, again = False, False
         if not same:
@@ -445,13 +457,25 @@ def canonical_path(path: str | bytes) -> bytes:
     return decoded.encode("utf-8", "surrogateescape").lower()
 
 
+def canonical_url(url: str) -> tuple[bytes, tuple[tuple[str, str], ...]]:
+    """The canonical path that httpx sends, and the query decoded and sorted.
+
+    The fragment is not part of it, and an empty pair of the query (a ``&``
+    at the end) adds nothing. So ``?%24top=201``, ``?$top=201#x`` and
+    ``?$top=201&`` are all the same page."""
+    query = urlsplit(url).query
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return canonical_path(_sent_path(url.split("#", 1)[0])), tuple(sorted(pairs))
+
+
 def _port(parts: Any) -> int:
     return parts.port or (443 if parts.scheme == "https" else 80)
 
 
 def _page(answer: httpx.Response, path: str) -> tuple[list[dict[str, Any]], str | None]:
     try:
-        body = json.loads(answer.content)
+        # A number with a fraction stays a Decimal, so no digit of an amount is lost.
+        body = json.loads(answer.content, parse_float=Decimal)
     except ValueError:
         body = None
     value = body.get("value") if isinstance(body, dict) else None

@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import socket
 import sys
+from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 from mcp import types
 
@@ -35,10 +37,11 @@ from tally_bridge.bc.reader.errors import (  # noqa: E402
 )
 from tally_bridge.bc.tools import build_bc_server  # noqa: E402
 from tally_bridge.bc.tools import server as bc_server  # noqa: E402
+from tally_bridge.bc.tools import values as bc_values  # noqa: E402
 from tally_bridge.bc.tools.guard import bc_errors  # noqa: E402
 from tally_bridge.bc.tools.values import money, quantity  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
-from tally_bridge.tools.base import NONE_ALLOWED, READ_ONLY  # noqa: E402
+from tally_bridge.tools.base import MAX_ANSWER_BYTES, NONE_ALLOWED, READ_ONLY  # noqa: E402
 
 from tests.unit.bc_fake_server import INSTANCE, KEY, USER, FakeBc  # noqa: E402
 
@@ -616,6 +619,51 @@ def test_money_is_decimal_text(value, want):
     assert money(value) == want
 
 
+@pytest.mark.parametrize(
+    "value,want",
+    [
+        ("1,00,000.00", "100000.00"),
+        ("12,34,567.89", "1234567.89"),
+        ("-12,34,567.89", "-1234567.89"),
+        ("1,23,45,67,890.12", "1234567890.12"),
+        ("999.00", "999.00"),
+        ("1,000.00", "1000.00"),
+    ],
+)
+def test_money_reads_the_indian_lakh_form(value, want):
+    assert money(value) == want
+
+
+@pytest.mark.parametrize("bad", ["1,00,00.00", "72.893,84", "1,234", "1,00,000", "1,00,000.0"])
+def test_money_refuses_a_lakh_form_that_is_not_exact(bad):
+    with pytest.raises(BcUnreadable):
+        money(bad)
+
+
+def _german(n: Decimal) -> str:
+    return f"{n:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def _french(n: Decimal, space: str) -> str:
+    return f"{n:,.2f}".replace(",", space).replace(".", ",")
+
+
+def test_no_text_form_matches_a_german_or_a_french_amount():
+    """Each form ends with a . and two decimals, or has no separator. A
+    German or a French amount ends with a , and two decimals, so it never
+    matches, and with no decimals it holds a . or a space."""
+    forms = [bc_values._GROUPED, bc_values._LAKH, bc_values._PLAIN]
+    numbers = [Decimal(n) / 100 for n in (1, 99, 100_000, 123_456, 7_289_384, 10**12 + 7)]
+    numbers += [-n for n in numbers]
+    for n in numbers:
+        for text in (
+            _german(n), _french(n, " "), _french(n, "\u202f"), _french(n, "\u00a0"),
+            _german(n).rsplit(",", 1)[0] if "." in _german(n) else "1.234",
+        ):
+            assert not any(f.fullmatch(text) for f in forms), text
+    assert bc_values._LAKH.pattern == r"-?[0-9]{1,2}(?:,[0-9]{2})*,[0-9]{3}\.[0-9]{2}"
+
+
 @pytest.mark.parametrize("bad", [True, float("nan"), float("inf"), "1,234", "1.5", [1], {}])
 def test_money_refuses_a_value_that_can_be_wrong(bad):
     with pytest.raises(BcUnreadable):
@@ -628,3 +676,108 @@ def test_a_quantity_keeps_its_decimals():
 
 def test_the_balance_operator_is_one_of_the_two_that_the_recorder_proves():
     assert bc_server.BALANCE_DATE_OPERATOR in ("le", "eq")
+
+
+def test_money_keeps_a_decimal_of_17_digits():
+    assert money(Decimal("12345678901234.567")) == "12345678901234.567"
+    with pytest.raises(BcUnreadable):
+        money(Decimal("NaN"))
+
+
+async def test_a_17_digit_amount_reaches_the_answer_with_every_digit():
+    """The reader parses a JSON fraction as a Decimal, so no digit is lost on
+    the way from BC to the answer. A float would give 12345678901234.566."""
+    company = json.dumps(
+        {"id": "1b2c3d4e-0001-4a5b-8c6d-000000000001", "name": TRADING, "displayName": "x",
+         "systemVersion": "23.0"}
+    )
+    vendor = '{"number":"V1","displayName":"SYNTHETIC V","balance":12345678901234.567,' \
+             '"currencyCode":"","blocked":" "}'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        row = company if path.endswith("/companies") else vendor
+        return httpx.Response(200, content=('{"value":[' + row + "]}").encode())
+
+    settings = _settings("http://127.0.0.1:7048", allowed=(TRADING,))
+    client = bc_client.BcClient(
+        settings, BcCredential(USER, KEY), transport=httpx.MockTransport(handler),
+        sleep=_no_wait,
+    )
+    body = _ok(await _call(build_bc_server(client, settings), "bc_vendors"))
+    assert body["rows"][0]["balance"] == "12345678901234.567"
+    page = await client.api_rows("1b2c3d4e-0001-4a5b-8c6d-000000000001", "vendors")
+    assert isinstance(page.rows[0]["balance"], Decimal)
+
+
+# -- the size of an answer -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", ["bc_gl_entries", "bc_customer_ledger"])
+async def test_200_long_rows_drop_from_the_end_to_fit_and_say_more(fake, tool):
+    long = "SYNTHETIC " + "x" * 190
+    if tool == "bc_gl_entries":
+        fake.api_rows["generalLedgerEntries"]["value"] = [
+            {"entryNumber": n, "postingDate": "2026-05-01", "documentType": "Invoice",
+             "documentNumber": f"SI-{n}", "accountNumber": "13100", "description": long,
+             "debitAmount": 1, "creditAmount": 0}
+            for n in range(1, 201)
+        ]
+        args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
+        key = "entry"
+    else:
+        fake.extra_ledger = {}
+        fake._ledger["by_company"][KAYS] = [
+            {"Entry_No": n, "Customer_No": "C00010", "Posting_Date": "2026-05-01",
+             "Document_Type": "Invoice", "Document_No": f"SI-{n}", "Description": long,
+             "Amount": 1, "Remaining_Amount": 1, "Due_Date": "2026-06-01", "Open": True}
+            for n in range(1, 201)
+        ]
+        args = {"company": KAYS, "customer": "C00010", "from_date": "2026-04-01",
+                "to_date": "2026-06-30"}
+        key = "entry"
+    result = await _call(_server(fake.url), tool, args)
+    body = _ok(result)
+    assert len(result.content[0].text.encode("utf-8")) <= MAX_ANSWER_BYTES
+    assert body["more"] is True
+    assert 0 < body["count"] == len(body["rows"]) < 200
+    assert [r[key] for r in body["rows"]] == list(range(1, body["count"] + 1))
+    # One more row would not fit, so the answer is as full as it can be.
+    assert len(result.content[0].text.encode("utf-8")) > MAX_ANSWER_BYTES - 400
+
+
+async def test_an_answer_that_fits_keeps_every_row(fake):
+    body = _ok(await _call(_server(fake.url), "bc_gl_entries",
+                           {"company": TRADING, "from_date": "2026-04-01",
+                            "to_date": "2026-06-30"}))
+    assert body["count"] == 4 and body["more"] is False
+
+
+# -- the local currency ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", ["bc_gl_entries", "bc_balance_at_date"])
+async def test_the_range_and_balance_tools_name_the_local_currency(fake, tool):
+    body = _ok(await _call(_server(fake.url), tool, CALLS[tool][0]))
+    assert body["currency"] == "INR"
+    assert any(s.path.endswith("/companyInformation") for s in fake.seen)
+
+
+@pytest.mark.parametrize("tool", ["bc_customer_ledger", "bc_vendor_ledger"])
+async def test_a_ledger_tool_names_the_currency_or_null(fake, tool):
+    # The fake holds companyInformation for the first company only.
+    body = _ok(await _call(_server(fake.url), tool, CALLS[tool][0]))
+    assert "currency" in body and body["currency"] is None
+
+
+async def test_the_currency_is_null_when_bc_has_no_company_information(fake):
+    del fake.api_rows["companyInformation"]
+    body = _ok(await _call(_server(fake.url), "bc_gl_entries", CALLS["bc_gl_entries"][0]))
+    assert body["currency"] is None and body["count"] == 4
+
+
+async def test_the_currency_is_read_once_for_the_company_list(fake):
+    server = _server(fake.url)
+    for _ in range(3):
+        _ok(await _call(server, "bc_gl_entries", CALLS["bc_gl_entries"][0]))
+    assert sum(s.path.endswith("/companyInformation") for s in fake.seen) == 1

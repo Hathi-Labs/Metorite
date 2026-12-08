@@ -16,6 +16,10 @@ Rules that bind each tool:
    values (``bc/reader/query.py``).
 5. Each answer is compact JSON with ``company``, ``rows``, ``count`` and
    ``more``. An amount is decimal text (``values.money``), never a float.
+   A row with its own currency has ``currency``. The range tools and
+   ``bc_balance_at_date`` give ``currency`` once, for the whole answer: the
+   local currency of the company. Rows past 20,000 bytes drop from the end,
+   and ``more`` is then true.
 6. An error is one plain sentence (``guard.guarded``).
 
 **To confirm with the recorder (BC-OP-5).** The API v2.0 field names, the
@@ -26,6 +30,8 @@ its amounts. The fixtures of this slice are SYNTHETIC.
 
 from __future__ import annotations
 
+import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,11 +42,12 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge import __version__
-from tally_bridge.bc.reader import BcClient, Detected, Page
+from tally_bridge.bc.reader import BcClient, BcError, BcTimeout, Detected, Page
 from tally_bridge.bc.reader import query as q
 from tally_bridge.bc.tools.guard import guarded
 from tally_bridge.bc.tools.values import flag, money, quantity, text
 from tally_bridge.tools.base import (
+    MAX_ANSWER_BYTES,
     READ_ONLY,
     Refusal,
     compact_schemas,
@@ -67,6 +74,8 @@ BALANCE_DATE_OPERATOR = "le"
 
 NEEDS_API = "This tool needs Business Central 17 or later."
 
+log = logging.getLogger("tally_bridge.bc.tools")
+
 # The descriptions are short, so that tools/list stays at 5,000 bytes or less.
 # ``company`` has none: ``bc_companies`` names the allowed companies for it.
 Company = str | None
@@ -84,13 +93,44 @@ class Companies:
         self._client = client
         self._clock = clock
         self._held: tuple[float, Detected] | None = None
+        #: The local currency code of each company, kept with the company list.
+        self._currency: dict[str, str | None] = {}
 
     async def read(self, fresh: bool = False) -> Detected:
         if not fresh and self._held and self._clock() - self._held[0] < COMPANIES_TTL_S:
             return self._held[1]
         found = await self._client.companies()
         self._held = (self._clock(), found)
+        self._currency = {}
         return found
+
+    async def local_currency(self, name: str) -> str | None:
+        """The local currency code of a company, or None when BC does not say.
+
+        It reads ``currencyCode`` of the API v2.0 ``companyInformation``
+        entity, and keeps it with the company list. In ``odata`` mode, or when
+        the read fails with anything but a timeout, it is None. Which entity
+        holds the code on a real BC, and if it is blank for a company with no
+        code, is to confirm with the recorder (BC-OP-5).
+        """
+        if name in self._currency:
+            return self._currency[name]
+        found = await self.read()
+        cid = next((c["id"] for c in found.companies if c["name"] == name), None)
+        code: str | None = None
+        if found.mode == "api" and cid:
+            try:
+                page = await self._client.api_rows(
+                    cid, "companyInformation", select="currencyCode", cap=1
+                )
+            except BcTimeout:
+                raise
+            except BcError as exc:
+                log.info("bc tools: no local currency for a company, %s", exc.code)
+            else:
+                code = text(page.rows[0].get("currencyCode")) if page.rows else None
+        self._currency[name] = code
+        return code
 
     async def api_id(self, name: str) -> str:
         """The API v2.0 id of an allowed company. Raises Refusal."""
@@ -125,8 +165,33 @@ PURCHASES = {
 }
 
 
+def _size(payload: dict[str, Any]) -> int:
+    """The bytes of the answer, in the JSON form of ``base.answer``."""
+    return len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
 def _body(company: str | None, page: Page, rows: list[dict[str, Any]], **extra: Any) -> dict:
-    return {"company": company, **extra, "rows": rows, "count": len(rows), "more": page.more}
+    """The answer. Rows that do not fit in ``MAX_ANSWER_BYTES`` drop from the
+    end, and ``more`` is then true. So a range of 200 long rows answers its
+    first rows, and never ``too_large``."""
+    body = {"company": company, **extra, "rows": rows, "count": len(rows), "more": page.more}
+    if _size(body) <= MAX_ANSWER_BYTES:
+        return body
+    empty = _size({**body, "rows": [], "count": 0, "more": True})
+    # Each kept row adds its own JSON and one comma. Five bytes spare cover
+    # the longer digits of ``count``.
+    room = MAX_ANSWER_BYTES - empty - 5
+    kept = 0
+    for row in rows:
+        room -= _size(row) + 1
+        if room < 0:
+            break
+        kept += 1
+    body.update(rows=rows[:kept], count=kept, more=True)
+    while kept and _size(body) > MAX_ANSWER_BYTES:
+        kept -= 1
+        body.update(rows=rows[:kept], count=kept)
+    return body
 
 
 def _limit(limit: int) -> int:
@@ -309,6 +374,7 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
             short(account)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
+            currency = await companies.local_currency(name)
             parts = [q.ge("postingDate", first), q.le("postingDate", last)]
             if account:
                 parts.append(q.eq("accountNumber", account))
@@ -332,7 +398,9 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
                 }
                 for r in page.rows
             ]
-            return _body(name, page, rows, from_date=iso(first), to_date=iso(last))
+            return _body(
+                name, page, rows, currency=currency, from_date=iso(first), to_date=iso(last)
+            )
 
         return await guarded(settings, "bc_gl_entries", work)
 
@@ -359,11 +427,14 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
             ]
             if open_only:
                 parts.append(q.eq("Open", True))
+            currency = await companies.local_currency(name)
             page = await client.odata_rows(
                 name, service, filter=q.all_of(parts), select=_LEDGER_SELECT
             )
             rows = [_ledger_row(r) for r in page.rows]
-            return _body(name, page, rows, from_date=iso(first), to_date=iso(last))
+            return _body(
+                name, page, rows, currency=currency, from_date=iso(first), to_date=iso(last)
+            )
 
         return await guarded(settings, tool, work)
 
@@ -416,6 +487,7 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
             short(account)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
+            currency = await companies.local_currency(name)
             op = q.le if BALANCE_DATE_OPERATOR == "le" else q.eq
             parts = [op("dateFilter", on)]
             if account:
@@ -436,7 +508,7 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
                 }
                 for r in page.rows
             ]
-            return _body(name, page, rows, date=iso(on))
+            return _body(name, page, rows, currency=currency, date=iso(on))
 
         return await guarded(settings, "bc_balance_at_date", work)
 

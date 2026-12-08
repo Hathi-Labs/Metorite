@@ -1,15 +1,18 @@
 """The values of a BC answer, as the tools give them (§3.8.15.5).
 
-An amount is a decimal as text, never a float. A JSON number of BC comes back
-from the reader as an ``int`` or a ``float``. The shortest text of a float
-(``repr``) is the decimal text that BC sent, for the 15 digits or fewer of
-an amount. A text amount, such as ``"72,893.84"`` of ``trialBalances``,
-parses only in a form that cannot give a wrong number:
+An amount is a decimal as text, never a float. The reader parses each JSON
+number with a fraction as a ``Decimal`` (``parse_float=Decimal``), so all the
+digits that BC sent stay. A text amount, such as ``"72,893.84"`` of
+``trialBalances``, parses only in a form that cannot give a wrong number:
 
 - digits, with ``,`` between groups of three and a ``.`` with two decimals,
+- the Indian form (lakh and crore): one or two digits, groups of two, a last
+  group of three, and a ``.`` with two decimals, such as ``12,34,567.89``,
 - or digits, with an optional ``.`` and two decimals.
 
-Any other text, such as ``"72.893,84"``, is ``bc_unreadable``. The format for
+Each form ends with a ``.`` and two decimals, or has no separator at all. So
+a German form (``72.893,84``) or a French form (``72 893,84``) never
+matches. Any other text is ``bc_unreadable``. The format for
 each region of the BC user is still to confirm (BC-Q1).
 """
 
@@ -23,6 +26,7 @@ from typing import Any
 from tally_bridge.bc.reader import BcUnreadable
 
 _GROUPED = re.compile(r"-?[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{2}")
+_LAKH = re.compile(r"-?[0-9]{1,2}(?:,[0-9]{2})*,[0-9]{3}\.[0-9]{2}")
 _PLAIN = re.compile(r"-?[0-9]+(?:\.[0-9]{2})?")
 _CENT = Decimal("0.01")
 
@@ -39,13 +43,15 @@ def _decimal(value: Any, field: str) -> Decimal | None:
             raise BcUnreadable(f"a number that is not finite in {field}")
         return Decimal(repr(value))
     if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise BcUnreadable(f"a number that is not finite in {field}")
         return value
     if isinstance(value, str):
         text = value.strip()
         if not text:
             return None
         try:
-            if _GROUPED.fullmatch(text):
+            if _GROUPED.fullmatch(text) or _LAKH.fullmatch(text):
                 return Decimal(text.replace(",", ""))
             if _PLAIN.fullmatch(text):
                 return Decimal(text)
