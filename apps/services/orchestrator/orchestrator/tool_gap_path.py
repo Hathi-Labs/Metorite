@@ -142,7 +142,8 @@ SAY_BUILD = ("No tool, saved app or AI Studio action does this yet. Call build_t
 SAY_BUILD_CARD = ("No tool, saved app or AI Studio action does this yet. Call build_tool now "
                   "with gap_id {gap_id}, the read scopes that the need takes, a brief of what "
                   "the tool must do, and the inputs of this request. The member approves the "
-                  "build on a card, and then the build may install packages from PyPI. "
+                  "build on a card, and then the build may install packages from PyPI. If "
+                  "the tool needs a Python package from PyPI, also set pypi to true. "
                   + SAY_PLAIN)
 SAY_UNSURE = "Some tools may do this: {ids}. Try one first, or ask the member."
 SAY_UNSURE_EMPTY = "No clear match was found. Ask the member what the tool must do."
