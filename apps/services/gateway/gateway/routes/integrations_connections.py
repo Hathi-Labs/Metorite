@@ -522,8 +522,15 @@ def _mcp_can_connect(srv: Any, user: UserContext, oauth_on: bool) -> bool:
     return bool(srv.oauth) or not srv.header_names
 
 
-#: The keys of ``provider_meta.connector`` that a link row sends to the console.
-_LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
+#: The detail key of the console, and the key of ``provider_meta.connector``
+#: that a link row sends under it. BC-OP-4a (BC-D3): ``connector_kind`` holds
+#: ``connector.kind``, so it does not clash with the row field ``kind``.
+_LINK_DETAIL_KEYS = (
+    ("machine", "machine"),
+    ("version", "version"),
+    ("notice_accepted_at", "notice_accepted_at"),
+    ("connector_kind", "kind"),
+)
 
 
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
@@ -552,9 +559,9 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
         if srv.transport == mcp_registry.LINK_TRANSPORT:
             # LNK-4: the facts the console draws on the row of a local
             # connector. Display facts only, never a credential (§3.8.3).
-            for key in _LINK_DETAIL_KEYS:
-                if srv.connector.get(key):
-                    detail[key] = srv.connector[key]
+            for key, source in _LINK_DETAIL_KEYS:
+                if srv.connector.get(source):
+                    detail[key] = srv.connector[source]
         status = _mcp_status(srv)
         last_error = (store.safe_error_code(srv.last_error)
                       if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error

@@ -16,6 +16,9 @@ the admin's session, and the program's next poll takes the credential.
 ``LINK_CONNECTOR_ORGS``), the feature ``integrations``, then the right
 ``integrations:manage``. Each handler reads its body by hand AFTER the gates,
 so a dark route is 404 for any body, and no 422 of FastAPI echoes a code.
+BC-OP-4a (§3.8.15.7): a record of the kind ``business-central`` is also a
+404 for an org off ``BC_CONNECTOR_ORGS``. That answer writes no miss and
+keeps the record (``connector_pairing.connector_kind_allowed``).
 
 **The org (LNK-Q1, owner answer of 2026-12-01).** The org comes only from
 the session. The typed domain is a label: the lookup says when it differs
@@ -168,7 +171,9 @@ def _code_of(body: dict[str, Any]) -> str:
 
 
 async def _lookup_in(org: str, code: str) -> tuple[str, Any]:
-    """``("gate", Gate)``, ``("miss", None)`` or ``("ok", (Pending, domain))``.
+    """``("gate", Gate)``, ``("miss", None)``, ``("dark", None)`` or
+    ``("ok", (Pending, domain))``. ``"dark"`` is a record of a kind that is
+    off for *org* (``BC_CONNECTOR_ORGS``, BC-OP-4a).
 
     It returns rather than raises, so the miss row commits."""
     async with tenant_session(org) as db:
@@ -180,6 +185,9 @@ async def _lookup_in(org: str, code: str) -> tuple[str, Any]:
         if pending is None:
             await pairing.record_miss(db, org)
             return "miss", None
+        if not pairing.connector_kind_allowed(pending.kind, org):
+            # BC-OP-4a (§3.8.15.7): no miss, and the record stays.
+            return "dark", None
         return "ok", (pending, await pairing.org_domain(db, org))
 
 
@@ -208,6 +216,10 @@ async def lookup_pairing(
     if outcome == "miss":
         _log.info("connector_pair.miss", act="lookup")
         raise _wrong_code()
+    if outcome == "dark":
+        # BC-OP-4a: the kind is off for the org, as an org off the link flag.
+        _log.info("connector_pair.kind_dark", act="lookup")
+        raise HTTPException(status_code=404, detail="Not Found")
     pending, stored = value
     return {
         "kind": pending.kind,
@@ -248,8 +260,9 @@ async def _approve_in(
     org: str, user: UserContext, code: str, *, name: str, label: str,
     mode: str, slugs: list[str], people: list[str], notice: str, confirm: bool,
 ) -> tuple[str, Any]:
-    """``("gate", Gate)``, ``("miss", None)`` or ``("ok", dict)``. A refusal
-    that must write nothing raises inside the session, so it rolls back."""
+    """``("gate", Gate)``, ``("miss", None)``, ``("dark", None)`` or
+    ``("ok", dict)``. ``"dark"`` is as in :func:`_lookup_in`. A refusal that
+    must write nothing raises inside the session, so it rolls back."""
     service = mcp_service(name)
     async with tenant_session(org) as db:
         await pairing.lock_org(db, org)
@@ -260,6 +273,9 @@ async def _approve_in(
         if pending is None:
             await pairing.record_miss(db, org)
             return "miss", None
+        if not pairing.connector_kind_allowed(pending.kind, org):
+            # BC-OP-4a (§3.8.15.7): no miss, and the record stays.
+            return "dark", None
         stored_domain = await pairing.org_domain(db, org)
         matches = pairing.domain_matches(pending.domain, stored_domain)
         if not matches and not confirm:
@@ -351,6 +367,10 @@ async def approve_pairing(
     if outcome == "miss":
         _log.info("connector_pair.miss", act="approve")
         raise _wrong_code()
+    if outcome == "dark":
+        # BC-OP-4a: the kind is off for the org, as an org off the link flag.
+        _log.info("connector_pair.kind_dark", act="approve")
+        raise HTTPException(status_code=404, detail="Not Found")
 
     pending: pairing.Pending = value["pending"]
     service = mcp_service(name)
