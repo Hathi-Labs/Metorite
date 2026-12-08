@@ -7,6 +7,7 @@ import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
+import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
 import {
   APP_METHOD_NAMES,
   BridgeCallError,
@@ -278,7 +279,27 @@ describe("the screen SDK (L1a D4, D5)", () => {
     await expect(p).resolves.toEqual([{ id: "v1" }]);
     const q = cc.door.read({ action: "object:visit.list" });
     reply({ __ccsdk: true, id: posted[1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
-    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
+    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: "Not open.", hint: STUDIO_CODE_ERRORS.door_refused });
+  });
+
+  // STU-CF-R3 (task 5554). A screen shows err.message to a member, so it holds member words. The developer sentence is err.hint.
+  // Mutation: set `message` back to the sentence of the code in `fail` -> both cases below turn red.
+  it("gives a screen member words in message and keeps the developer hint (STU-CF-R3)", async () => {
+    const { win, posted, reply } = runScreenSdk("abc123");
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown> } };
+    const refuse = async (reason?: string) => {
+      const q = cc.door.read({ action: "object:visit.list" });
+      reply({ __ccsdk: true, id: posted[posted.length - 1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", ...(reason ? { reason } : {}) });
+      return q.catch((e: Error & { hint?: string; code?: string }) => e);
+    };
+    const plain = await refuse("Not open.");
+    expect(plain).toMatchObject({ message: "Not open.", hint: STUDIO_CODE_ERRORS.door_refused, code: "door_refused" });
+    for (const reason of [undefined, 'Unknown action "ticket_list". Read rows with door.read({action: "x"}).']) {
+      const e = await refuse(reason);
+      expect(e).toMatchObject({ message: READ_REFUSED_WORDS, hint: STUDIO_CODE_ERRORS.door_refused, code: "door_refused" });
+    }
+    const gone = await refuse("The door has no such action.");
+    expect(gone.message).toBe(READ_REFUSED_WORDS);
   });
 
   it("stops a click on a link, and asks the parent", () => {
@@ -434,7 +455,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(runSeconds(SCREEN_CALL_LIMITS)).toBe(360);
     expect(SCREEN_CALL_LIMITS.approval_seconds).toBe(300);
     timeouts[1].fn();
-    await expect(run).rejects.toMatchObject({ code: "timeout", message: STUDIO_CODE_ERRORS.timeout });
+    await expect(run).rejects.toMatchObject({ code: "timeout", message: "The screen took too long.", hint: STUDIO_CODE_ERRORS.timeout });
     timeouts[0].fn();
     await expect(read).rejects.toMatchObject({ code: "timeout" });
   });

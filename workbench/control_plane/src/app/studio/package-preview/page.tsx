@@ -55,6 +55,7 @@ import {
   previewControls, previewHref, recordTitle, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
+import { DRAFT_PAGE_LINE, pageDoorFor } from "@/lib/studio/draftFrame";
 import {
   READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
@@ -113,7 +114,14 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // page draws no edit, no delete and no IDE for it.
   const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions),
     [detail.data?.access, detail.data?.actions]);
-  const door = detail.data ? keeper(pkg, controls.actions) : null;
+  // STU-CF-R3: a draft has no records, so its page reads the app's own samples. A live app keeps the real door.
+  const d = detail.data;
+  const door = useMemo(
+    () => (d ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+  );
+  const draftLine = d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
@@ -165,6 +173,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       <LayoutProbe draftHash={detail.data.draftHash} />
       <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
         above={controls.owner || RUN_AS_LINE ? <>
+          {draftLine}
           {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
           <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         </> : undefined} />
@@ -173,6 +182,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   if (!object) {
     return (
       <Shell title={detail.data.name} actions={ownerBar}>
+        {draftLine}
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
         <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
@@ -197,6 +207,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         {controls.owner ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>}
       </>
     }>
+      {draftLine}
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {!canList ? (

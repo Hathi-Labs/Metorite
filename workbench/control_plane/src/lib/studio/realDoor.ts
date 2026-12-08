@@ -743,6 +743,11 @@ export interface PackageDetail {
    * `samples` and the action ids from it, so it draws a screen on the same rows as the app pane. A viewer's answer has none.
    */
   manifest?: unknown;
+  /**
+   * STU-CF-R3. True for an owner's app that was never published (`status` is `draft`). It has no object rows, so the app
+   * page reads it on the preview door with its own samples. Absent for a live app and for a viewer.
+   */
+  draft?: boolean;
 }
 
 /** A `manifest_hash`: 64 hexadecimal digits. */
@@ -850,7 +855,8 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
     ? pkg.manifest_hash : null;
   const withHash = hash ? { ...detail, draftHash: hash } : detail;
-  return access === "owner" && pkg.manifest !== undefined ? { ...withHash, manifest: pkg.manifest } : withHash;
+  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withHash, draft: true } : withHash;
+  return access === "owner" && pkg.manifest !== undefined ? { ...withDraft, manifest: pkg.manifest } : withDraft;
 }
 
 /**

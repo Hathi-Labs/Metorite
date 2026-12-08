@@ -58,6 +58,7 @@ import { useEffect, useRef } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
+import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
@@ -406,8 +407,15 @@ const SCREEN_SDK = `
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var seq = 0;
     var pending = Object.create(null);
+    var MEMBER_WORDS = __MEMBER_WORDS__;
+    var DEV_REASON = new RegExp(__DEV_REASON__, "i");
+    // STU-CF-R3: a screen shows err.message to a member. The sentence of the code is a note for the author and for Mira,
+    // so it moves to err.hint. The message is the plain reason of the door, or the member sentence of the code.
     function fail(code, message, reason) {
-      var e = new Error(String(message));
+      var r = reason ? String(reason).trim() : "";
+      var plain = code === "door_refused" && r && r.length <= 200 && !DEV_REASON.test(r);
+      var e = new Error(plain ? r : (Object.prototype.hasOwnProperty.call(MEMBER_WORDS, code) ? MEMBER_WORDS[code] : MEMBER_WORDS.door_refused));
+      e.hint = String(message);
       e.code = code;
       if (reason) e.reason = String(reason);
       return e;
@@ -521,7 +529,9 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
     .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
-    .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
+    .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout))
+    .replace("__MEMBER_WORDS__", () => safeScriptJson(memberWordsByCode()))
+    .replace("__DEV_REASON__", () => safeScriptJson(DEV_REASON_SOURCE));
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
