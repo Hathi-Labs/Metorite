@@ -264,7 +264,8 @@ async def test_no_log_line_error_text_or_repr_holds_the_secret(tls_fake, caplog)
         basic.stop()
         if windows is not None:
             windows.stop()
-    assert len(errors) >= 4
+    # The wrong key, the pin and verify fail. On Linux the wrong Windows password fails too.
+    assert len(errors) >= (4 if windows is not None else 3)
     texts += [str(e) for e in errors] + [repr(e) for e in errors] + [caplog.text]
     for text in texts:
         for secret in SECRETS:
