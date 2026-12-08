@@ -655,11 +655,11 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
 
     from tally_bridge.transport import build_address_app
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    # Link mode (TLY-2): one httpx line per poll and per request is noise.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     store, secrets = _stores(args)
     settings = store.load()
+    _configure_logging(settings.log_dir or _service_log_dir(args))
+    # Link mode (TLY-2): one httpx line per poll and per request is noise.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     open_call_log(settings.log_dir)
     if isinstance(secrets, DevFileSecretStore):
         logging.getLogger("tally_bridge").warning(
@@ -768,7 +768,52 @@ def _server_options(settings: Settings) -> dict[str, Any]:
         # key never reaches a log file.
         "access_log": False,
         "timeout_graceful_shutdown": GRACEFUL_SHUTDOWN_S,
+        # CONN-7a: no uvicorn logging config. Its default formatter calls
+        # sys.stdout.isatty(), and a Windows service has no sys.stdout, so
+        # the service crashed at every start. The uvicorn loggers reach the
+        # root handler of _configure_logging instead.
+        "log_config": None,
     }
+
+
+#: CONN-7a. The file of the bridge log in LOG_DIR, when there is no console.
+BRIDGE_LOG = "bridge.log"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+
+
+def _service_log_dir(args: argparse.Namespace) -> str:
+    """The log folder of ``--windows`` when LOG_DIR is empty:
+    ``%ProgramData%\\TallyBridge\\logs``. Empty off Windows."""
+    if not getattr(args, "windows", False):
+        return ""
+    from tally_bridge.windows import stores
+
+    try:
+        return str(stores.data_dir() / "logs")
+    except RuntimeError:
+        return ""
+
+
+def _configure_logging(log_dir: str) -> None:
+    """Send the log to stderr in a console. A Windows service has no
+    stderr (``sys.stderr is None``), so there the log goes to
+    LOG_DIR/bridge.log, rotated daily and kept 14 days. With no console and
+    no LOG_DIR, the log is dropped and nothing writes to a None stream."""
+    from logging.handlers import TimedRotatingFileHandler
+
+    handler: logging.Handler
+    if sys.stderr is not None:
+        handler = logging.StreamHandler(sys.stderr)
+    elif log_dir:
+        folder = Path(log_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        handler = TimedRotatingFileHandler(
+            folder / BRIDGE_LOG, when="midnight", backupCount=14, encoding="utf-8", utc=True
+        )
+    else:
+        handler = logging.NullHandler()
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
 
 
 def _awake_while(keep_awake: bool, run: Any, awake: Any = None) -> None:
