@@ -40,7 +40,7 @@
 | The store surface and the three build paths | Task 5573 (STU-STORE) |
 | Packages, scopes and contribution points | `package_host.md` |
 | The Metorite GitHub App | `github_integration.md` |
-| Operator sign-in and operator roles | `customer_console.md` |
+| Operator sign-in and operator roles | `operator_identity_and_access.md` (D64.3), `customer_console.md` |
 
 ### 1.3 Non-goals
 
@@ -77,12 +77,14 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 
 **The app format is the Studio folder of `ai_studio.md` §6.5.** `app.json` and the manifest schema do not change.
 
-**One file is new: `listing.json`, at the root of the folder.** It holds the facts of a release that the manifest does not hold. Its field names are the names of the listing file of `app_marketplace.md` §5.1.
+**One file is new: `listing.json`, at the root of the folder.** It holds the facts of a release. Its field names are the names of the listing file of `app_marketplace.md` §5.1.
+
+**Why not `app.json`.** Task 5576 asked for the version, icon, kit range and publisher in `app.json`. The manifest model refuses an unknown key (`studio_manifest.py`, `extra="forbid"`). A release fact is not part of the app definition, so it must not change `manifest_hash`.
 
 | Field | Rule |
 |---|---|
 | `version` | `MAJOR.MINOR.PATCH`. It rises with each release |
-| `publisher` | The publisher id. `aroh` for an Aroh app |
+| `publisher` | The publisher id. `aroh` for an Aroh app. A repository bundle keeps `metorite` |
 | `icon` | An icon name of the UI kit |
 | `category`, `description`, `support`, `data_statement` | Text |
 | `licence` | An SPDX id, or `proprietary` |
@@ -92,7 +94,8 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 
 1. The slug is the `id` of `app.json`.
 2. **No person types what an app asks for.** `acb_common/studio_consent.consent` computes it from the manifest.
-3. The ingest reads `listing.json` and removes it before the join. So it never enters a draft.
+3. **`listing.json` becomes a named file of the draft store, as `AGENTS.md` is (ONE-3).** It runs nothing. So a push and an export keep it, and no step removes it.
+4. Today the draft store refuses it. PUB-2a adds it to the path rules, the client twin and their shared cases.
 
 ## 5. The release
 
@@ -104,7 +107,9 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | Tag | `<slug>@<version>` |
 | Assets | `<slug>-<version>.zip`, `release.json` and, with a publisher key, `release.json.sig` |
 | Zip | The folder content at the zip root, with no top directory |
-| Left out of the zip | `tests/`, captures, `node_modules/` and dot files |
+| The paths that the zip may hold | `app.json`, `listing.json`, `AGENTS.md`, `data/`, `pages/`, `logic/`, `workflows/` and `skill/` |
+| Code files | A page screen is `.ts` or `.tsx`. A logic module holds the module files of the draft store only |
+| Each other path | The release is refused. So `tests/`, captures, `README.md` and dot files stay out |
 
 ### 5.2 `release.json`
 
@@ -115,7 +120,7 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | `zip`, `size`, `sha256` | The asset name, its bytes, and 64 lowercase hex characters |
 | `kit`, `changelog`, `licence`, `publisher` | Copies of `listing.json`. A difference refuses the release |
 | `repository`, `commit` | `owner/name`, and 40 hex characters |
-| `proof` | `{"type": ...}`, one of the types of §5.3. A publisher key also names `key_id` |
+| `proof` | `{"type": ...}`, one of the types of §5.3. A publisher key also names `key_id`. An attestation names `attestation_url` |
 
 ### 5.3 The proof
 
@@ -125,11 +130,15 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 | `publisher_key` | `release.json.sig` is a valid Ed25519 signature over the exact bytes of `release.json` | Any repository. The source row holds the public key |
 | `none` | `sha256` only | From GitHub. An Aroh or Community version with `none` cannot be promoted |
 
+The slice that first checks an attestation adds a Sigstore verifier. No dependency holds one today.
+
 ⚠️ **`Hathi-Labs` is on the GitHub Team plan (read on 2026-12-08).** So a private `aroh-apps` makes no attestation. PUB-Q1 holds the choice.
 
 ## 6. The catalog (PUB-2)
 
-**The catalog is operator data, not tenant data.** Its tables live in the Console database (`infra/customer_console/`). No tenant table holds a catalog row. The apps service of the Console is the one writer.
+**The catalog is operator data, not tenant data.** Its tables live in the Console database (`infra/customer_console/`). No tenant table holds a catalog row. The Console service (`apps/services/customer_console`) is the one writer.
+
+**One module checks a release: `acb_common/app_release.py` (new).** The Console ingest and the gateway of §7.5 both call it. PUB-2a moves the path and size rules of the draft store into `acb_common`, and the gateway imports them from there. PUB-2a also adds `acb-common` to the Console dependencies.
 
 ### 6.1 Sources
 
@@ -144,12 +153,13 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 
 1. The release has the assets of §5.1.
 2. The zip `sha256` and `size` match `release.json`.
-3. The proof of §5.3 passes for this source.
-4. The unzip is safe. It refuses a path escape, a link and a nested archive. It refuses a size above the draft file store caps.
+3. The proof of §5.3 passes for this source. The tag names `commit`, and the default branch holds that commit. A tag runs the workflow file of its own commit, so the CI of the repository alone is no gate.
+4. The unzip is safe. It refuses a path escape, a link and a nested archive. Each path and size obeys §5.1 and the draft store rules.
 5. The unpacked size is counted while the bytes are read, not from the zip headers.
 6. `listing.json` passes the rules of §4, and `release.json` agrees with it.
 7. `acb_common/studio_folder.join_folder` and `studio_manifest.validate_manifest` accept the folder.
-8. The version is higher than each version of the slug. A component leaves only after a version that deprecates it.
+8. The `kit` range holds a contract version that the server serves (`studio_contract.check_contract`).
+9. The version is higher than each version of the slug. A component leaves only after a version that deprecates it.
 
 **The ingest runs no code of the release.** It builds nothing and installs no package.
 
@@ -179,11 +189,16 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 
 ### 6.4 The tenant read
 
-1. The gateway reads the catalog from the Console with its deployment key, as it reads seats.
-2. The gateway names the organization from the session, never from the request (R5).
-3. The read is read-only. No tenant route writes a catalog row.
-4. The flag `APP_CATALOG_ORGS` is new and empty by default. An organization outside it gets 404.
-5. A Console that does not answer hides the catalog listings. It breaks no installed app.
+1. A new Console route serves the read. A deployment key with the new capability `catalog_read` opens it.
+2. **The gateway never names an organization.** The Console refuses a deployment key that names one (R11).
+3. **An `available` version is the same for each organization.** Its read needs no organization.
+4. **A `staged` version needs one.** The gateway sends the acting member's address. The Console derives the organization from placement and membership, for each role.
+5. When the Console derives no organization, or more than one, the answer holds `available` versions only.
+6. The read of the version bytes follows the same rule.
+7. The read is read-only. No tenant route writes a catalog row.
+8. The flag `APP_CATALOG_ORGS` is new and empty by default. An organization outside it gets 404.
+9. A Console that does not answer hides the catalog listings. It breaks no installed app.
+10. The new gateway caller joins `_ALLOWED_CALLERS` of `test_console_dependency_boundary.py`.
 
 ## 7. Install, update and fork (PUB-3)
 
@@ -194,8 +209,10 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 1. The gateway reads the version bytes from the catalog and checks `sha256` again.
 2. It runs the join and the validator again, with the action catalog of the deployment and the screen checks.
 3. One session writes the app, its version, its files and the origin row. A refusal writes nothing.
-4. The origin row names the source (`repository` or `catalog`), the slug, the version and the hash. The new columns are nullable (R6).
-5. The promote is the review of the exact bytes of an Aroh or Community version. This extends the bundle approval of `app_marketplace.md` §6.3.
+4. The origin row names the source, the slug, the version and the hash. The new columns are nullable (R6).
+5. The source is `bundle` (the Metorite repository), `catalog` or `github`. The "Not reviewed by Aroh" mark follows `github`.
+6. The promote is the review of the exact bytes of an Aroh or Community version. This extends the bundle approval of `app_marketplace.md` §6.3.
+7. That move compares `manifest_hash` and `files_sha256` of the stored version with those of the verified bytes.
 
 ### 7.2 A linked app
 
@@ -220,10 +237,26 @@ A sync job reads the releases of each source. A webhook may start it sooner. For
 
 ### 7.5 From GitHub
 
-1. The admin gives a repository URL. The gateway reads one release of it and runs the steps of §6.2 for that organization.
-2. The install screen shows "Not reviewed by Aroh" and the consent of §4 before the install.
-3. The gateway fetches only from the GitHub API hosts. It follows no other URL from the release.
-4. PUB-Q2 holds who approves the loaded version.
+1. The admin gives a repository URL. The gateway reads one release of it and checks it with `app_release.py`.
+2. It runs steps 1, 2 and 4 to 8 of §6.2. It runs step 3 when the release has a proof, and it always checks the commit.
+3. It runs step 9 against the version that this organization holds. There is no source row and no catalog row.
+4. The install screen shows "Not reviewed by Aroh" and the consent of §4 before the install.
+5. The gateway fetches only from GitHub: the API, and the download host to which the API redirects an asset.
+6. It follows no URL that a release file names.
+7. PUB-Q2 holds who approves the loaded version.
+
+### 7.6 Export to GitHub (PUB-4)
+
+1. The Studio IDE splits the draft into its folder (`split_folder`). The draft holds `listing.json`.
+2. A draft with no `listing.json` asks the member for its fields first.
+3. The export opens a pull request through the Metorite GitHub App, with the member's connection (`github_integration.md`).
+4. It writes a new branch only. It never writes the default branch, and it makes no tag.
+
+### 7.7 Community publishers (PUB-5a)
+
+1. A publisher account lives in the Console. It is not an organization member and not an operator.
+2. It proves control of the repository that it submits. PUB-5a writes the account and proof design before its build.
+3. A submitted source stays stopped until an admin operator starts it.
 
 ## 8. Containment, the same for every tier
 
@@ -243,6 +276,9 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 | Rule | Test | Slice |
 |---|---|---|
 | `release.json` and `listing.json` have the fields of §4 and §5, and they agree | `tests/unit/test_app_release_format.py` | PUB-2a |
+| A release that `aroh-apps` builds from a sample app passes the same checks | The CI of `aroh-apps`, with a copy of that fixture | PUB-1 |
+| A publisher account moves no catalog state and reads no organization | `tests/unit/test_app_publisher_accounts_r8.py` | PUB-5a |
+| A Community version with no recorded human review cannot be promoted | `tests/unit/test_app_catalog_states_r8.py` | PUB-5b |
 | A bad hash, signature, tag move, path escape, link or zip bomb writes no version | `tests/unit/test_app_catalog_ingest.py` | PUB-2a |
 | The ingest uses the one join and the one validator | `tests/unit/test_studio_folder.py`, widened | PUB-2a |
 | Only an admin operator moves a state, and each move writes one audit row | `tests/unit/test_app_catalog_states_r8.py` | PUB-2b |
@@ -250,7 +286,7 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 | Install v1, update to v1.1, data kept. Company B reads no row of company A | `tests/unit/test_store_catalog_install_r8.py` | PUB-3 |
 | Auto-update applies no widened or clashing version | `tests/unit/test_store_auto_update.py` | PUB-3 |
 | A fork has no origin row and gets no update | `tests/unit/test_store_catalog_install_r8.py` | PUB-3 |
-| An export opens a pull request and pushes no branch of its own to the default branch | `tests/unit/test_studio_export_github.py` | PUB-4 |
+| An export opens a pull request and never writes the default branch | `tests/unit/test_studio_export_github.py` | PUB-4 |
 | "Load from GitHub" is off by default, admin only, and reaches no other organization | `tests/unit/test_store_load_github_r8.py` | PUB-5c |
 
 ## 10. The slices
@@ -259,7 +295,7 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 |---|---|---|---|---|---|
 | PUB-0 | LOW | This spec, the index row and D259 | D207 | The doc fences pass | 5576 |
 | PUB-1 | STANDARD | `aroh-apps`: the template, the CI and the release on a tag (§4, §5) | PUB-0 | A tag makes a release with the assets of §5.1 | 5577 |
-| PUB-2a | HIGH | The catalog tables, the sources and the ingest (§6.1, §6.2) | PUB-0 | A release enters as staged, and a bad one does not | 5582 |
+| PUB-2a | HIGH | The shared release checks, the catalog tables, the sources and the ingest (§4, §6.1, §6.2) | PUB-0 | A release enters as staged, and a bad one does not | 5582 |
 | PUB-2b | HIGH | The states, promote and pull in the Operator Console (§6.3) | PUB-2a | Promote and pull work, with the audit | 5583 |
 | PUB-2c | HIGH | The tenant read and the flag (§6.4) | PUB-2b | A staged release shows in HathiLabs only. Promote shows it to each organization | 5584 |
 | PUB-3 | HIGH | Install, update, auto-update and fork from the catalog (§7) | PUB-2c, MKT-6 (task 4520) | Install v1, release v1.1, update in one click, data kept | 5579 |
@@ -275,16 +311,17 @@ PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the pa
 ## 11. Owner acts
 
 1. Give the Console a GitHub credential that reads `aroh-apps`.
-2. Make the publisher key, when PUB-Q1 takes that answer.
-3. Add each source in the Console, and promote each version.
-4. Flip `APP_CATALOG_ORGS`.
+2. Give each deployment key the capability `catalog_read`.
+3. Make the publisher key, when PUB-Q1 takes that answer.
+4. Add each source in the Console, and promote each version.
+5. Flip `APP_CATALOG_ORGS`.
 
 ## 12. Open questions
 
 | Id | Question | Recommendation | Blocks |
 |---|---|---|---|
 | PUB-Q1 | What proves a release of the private `aroh-apps` repository? | A publisher key. The repository stays private, with no new plan | The first promote |
-| PUB-Q2 | Who approves a From GitHub version before members run it? | A second holder of `studio:publish` (D180). In a one-admin organization, the admin who loads it | PUB-5c |
+| PUB-Q2 | Who approves a From GitHub version before members run it? | A second holder of `studio:publish` (D180). In a one-admin organization, the admin who loads it. That is a new exception to PKG-Q10, so only the owner grants it | PUB-5c |
 | PUB-Q3 | Does a security pull stop installed apps? | No remote stop in the first release. Tell each admin the reason, with a switch-off button | PUB-5b |
 
 ## 13. What this spec changes in other specs
@@ -295,6 +332,12 @@ PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the pa
 | `app_marketplace.md` §1.2 item 3 | No code from a bundle runs | **Amended by D259** for a catalog app, under §8. A repository bundle stays declarative |
 | `app_marketplace.md` §1.2 item 4 | A bundle comes from the repository | **Amended by D259.** The catalog is a second source |
 | `app_marketplace.md` §1.2 item 7 | No automatic update | **Amended by D259** for Aroh apps that an admin turns on (§7.3) |
+| `app_marketplace.md` §3, stage 3 | Third-party publishers are not decided | **Amended by D259** for free apps |
+| `app_marketplace.md` §5.1 | Do not add a second registry (D205) | **Amended by D259 (Q2).** The repository registry holds repository bundles. The catalog holds released apps. There is no third |
+| `app_marketplace.md` §10 item 5 | No listing leaves the company | **Holds** for the private catalog. A Community app comes from its publisher's repository, not from a company's listing |
+| `ai_studio.md` §1.2 item 5, `package_host.md` §1.2 item 8 | No cross-company marketplace, lifted by D207 for stages 1 and 2 | **D259 also lifts it** for Community and From GitHub |
+| `agent_sandbox.md`, the non-goal on a tool marketplace | Holds because the store copies a reviewed bundle | A From GitHub app is not reviewed. It is still a copy of source into one company, and no running tool crosses |
+| PKG-Q10, `ai_studio.md` §19.10 rule 7 | Another holder approves a version | **No change here.** PUB-Q2 asks the owner |
 | `app_marketplace.md` §11 | The store is a page of AI Studio | Task 5573 moves the surface to All apps. That task amends §11 |
 
 ## 14. Verification commands

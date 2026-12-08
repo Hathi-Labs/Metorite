@@ -53,6 +53,7 @@ Every company has work that no general product covers. A 3D-printer maker tracks
 5. **No cross-company marketplace in this spec.** Templates are first-party. Sharing between organizations needs its own spec.
    A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
    **Amended by D207 (2026-11-11) for stages 1 and 2:** `app_marketplace.md` owns the App Store. A template with a listing file is a listed app.
+   **D259 (2026-12-08)** also lifts it for community apps and for "Load from GitHub" (`app_store.md` §13).
 6. **No agent creator.** A member builds a skill that Mira loads, not a second assistant (D125, D141).
 7. **No member-authored code on the box.** A member's logic module (B5) runs only on the off-box sandbox (D127.2, D130). A custom screen (L1) compiles and runs only in the browser of the member and of the viewer (D202.4). First-party logic (B4) is reviewed repo code, like any gateway route.
 8. **No general ledger.** Accounting stays in Tally and Zoho Books. A Studio app posts to them through connectors.
