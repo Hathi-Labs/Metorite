@@ -1037,6 +1037,8 @@ async def run_stored_mcp_test(
         return McpTestOut(ok=False, error="request_failed")
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
+    if srv.transport == mcp_registry.LINK_TRANSPORT:
+        return await _link_test(org, srv)
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")
@@ -1068,6 +1070,30 @@ async def run_stored_mcp_test(
         return McpTestOut(ok=False, error=code)
     await _record_test(org, srv, ok=True)
     return McpTestOut(ok=True, tools=tools)
+
+
+async def _link_test(org: str, srv: Any) -> McpTestOut:
+    """LNK-4b part (d) (§3.8.6): the Test of a ``link`` row makes no call.
+
+    It reads the row and its health key, through ``mcp_registry.link_view``.
+    An org off ``LINK_CONNECTOR_ORGS`` answers ``link_off`` with no Redis
+    read. A row in ``needs_reconnect`` answers ``link_revoked``. A Redis fault
+    answers ``link_no_poll``, because the run read also drops the row then and
+    no fresh poll is proven. A fresh poll with the source up answers ok with
+    no tool count."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    if not connector_pairing.link_connector_allowed(org):
+        return McpTestOut(ok=False, error="link_off")
+    if getattr(srv, "status", None) == store.STATUS_NEEDS_RECONNECT:
+        return McpTestOut(ok=False, error=mcp_registry.LINK_REVOKED)
+    view = await mcp_registry.link_view(org, srv) if srv.connection_id else None
+    if view is None:
+        return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
+    if view.code:
+        return McpTestOut(ok=False, error=view.code)
+    return McpTestOut(ok=True)
 
 
 async def _record_test(org: str, srv: Any, *, ok: bool, code: str | None = None) -> None:

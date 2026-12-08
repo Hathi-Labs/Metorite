@@ -1101,6 +1101,11 @@ const TEST_TEXT: Record<string, string> = {
   stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
+  // LNK-4b part (d): the Test of a local connector reads its last poll. It calls nothing.
+  link_source_down: "The program polls, but TallyPrime is closed. Open TallyPrime on that machine.",
+  link_no_poll: "The program has not polled in the last minute. Check that it runs on that machine.",
+  link_revoked: "This connector was revoked. Pair it again.",
+  link_off: "Local connectors are not on for this organization.",
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */

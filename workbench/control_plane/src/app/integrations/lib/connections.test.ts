@@ -295,6 +295,14 @@ describe("IN-2 visual fixes", () => {
     expect(testMessage({ ok: false, error: "token_expired" })).toBe(
       "The sign-in to this server has expired. Connect it again.",
     );
+    // LNK-4b part (d): each code of the Test of a local connector has its own line.
+    for (const code of ["link_source_down", "link_no_poll", "link_revoked", "link_off"]) {
+      const line = testMessage({ ok: false, error: code });
+      expect(line).not.toBe("The test failed.");
+      expect(line).not.toMatch(/link_/);
+    }
+    expect(testMessage({ ok: false, error: "link_source_down" })).toMatch(/TallyPrime is closed/);
+    expect(testMessage({ ok: true, error: null })).toBe("The server answered.");
     expect(testMessage({ ok: false, error: "request_failed" })).toBe("The test failed.");
     expect(testMessage({ ok: false, error: "weird" })).toBe("The test failed.");
     expect(testMessage({ ok: false, error: null })).toBe("The test failed.");
