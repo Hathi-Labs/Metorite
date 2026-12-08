@@ -65,3 +65,23 @@ export function pageSlice(rows: readonly Row[], page: number, size: number): Row
   const at = Math.min(Math.max(0, page), last);
   return rows.slice(at * size, at * size + size);
 }
+
+export type CellKind = "text" | "number" | "money" | "date" | "id";
+
+const DATE_TEXT = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * What a column holds, from its first value that is not blank. A number or a money value aligns right
+ * and never wraps. A date and a short text with no space (an id, a code, an email) never wrap either.
+ */
+export function cellKind(values: readonly unknown[]): CellKind {
+  const v = values.find((x) => x !== null && x !== undefined && x !== "");
+  if (typeof v === "number") return "number";
+  if (v && typeof v === "object" && !Array.isArray(v) && typeof (v as { minor?: unknown }).minor === "number" && typeof (v as { currency?: unknown }).currency === "string") return "money";
+  if (v instanceof Date) return "date";
+  if (typeof v === "string") {
+    if (DATE_TEXT.test(v)) return "date";
+    if (v.length <= 40 && !/\s/.test(v)) return "id";
+  }
+  return "text";
+}

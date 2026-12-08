@@ -6,7 +6,7 @@
 export const KIT_PART_NAMES: readonly string[] = [
   "Card", "CardHeader", "CardTitle", "CardDescription", "CardContent", "CardFooter",
   "Table", "TableHeader", "TableBody", "TableRow", "TableHead", "TableCell", "TableCaption",
-  "DataTable",
+  "DataTable", "OverflowTip", "formatMoney", "formatNumber",
   "Dialog", "DialogTrigger", "DialogClose", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogFooter",
   "Sheet", "SheetTrigger", "SheetClose", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription", "SheetFooter",
   "Select", "SelectTrigger", "SelectValue", "SelectContent", "SelectItem", "SelectGroup", "SelectLabel",

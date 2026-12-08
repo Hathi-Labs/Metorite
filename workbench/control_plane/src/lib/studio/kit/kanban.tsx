@@ -28,11 +28,16 @@ import { Avatar, AvatarFallback, Badge } from "./parts";
 import type { KitBadgeVariant } from "./parts";
 import "./utilities";
 
-export interface KanbanColumnDef {
+export interface KanbanColumnDef<T = unknown> {
   id: string;
   title: string;
   /** A hue by name: gray, red, amber, green, blue or violet. A word such as "done" or "blocked" works too. */
   tone?: string;
+  /**
+   * The cards of this lane. Use it INSTEAD of the `items` and `columnOf` of the board, when the
+   * screen groups the cards by lane already. The board reads the lane of a card from where it sits.
+   */
+  items?: T[];
 }
 
 /** What the default card reads. A screen with other fields passes `renderCard`. */
@@ -43,17 +48,24 @@ export interface KanbanCardData {
   chips?: (string | { label: string; variant?: KitBadgeVariant })[];
   /** A name. The card draws its initials in an avatar. */
   assignee?: string;
+  /** A quiet line under the title. */
+  subtitle?: string;
+  /** A second quiet line, such as a date. */
+  meta?: string;
 }
 
 export interface KanbanBoardProps<T> {
-  columns: KanbanColumnDef[];
-  items: T[];
-  /** The id of the column that an item sits in. */
-  columnOf: (item: T) => string;
+  columns: KanbanColumnDef<T>[];
+  /** Every card. Leave it out when each column holds its own `items`. */
+  items?: T[];
+  /** The id of the column that an item sits in. Leave it out when each column holds its own `items`. */
+  columnOf?: (item: T) => string;
   /** The card. Leave it out to draw the default card. */
   renderCard?: (item: T) => ReactNode;
-  /** A card was dropped. `index` counts the other cards of the target column. */
-  onMove: (itemId: string | number, toColumn: string, index: number) => void;
+  /** A card was dropped. `index` counts the other cards of the target column. Leave it out for a board to look at. */
+  onMove?: (itemId: string | number, toColumn: string, index: number) => void;
+  /** The same as `onMove`. */
+  onMoveItem?: (itemId: string | number, toColumn: string, index: number) => void;
   /** The id of an item. Default: `item.id`. */
   getId?: (item: T) => string | number;
   /** A click or Enter on a card that is not lifted. */
@@ -79,6 +91,8 @@ export function KanbanCardBody({ item }: { item: KanbanCardData }): ReactElement
   return (
     <>
       <TaskCardTitle>{item.title ?? String(item.id)}</TaskCardTitle>
+      {item.subtitle ? <p className="truncate text-xs text-muted-foreground">{item.subtitle}</p> : null}
+      {item.meta ? <p className="truncate text-xs tabular-nums text-muted-foreground">{item.meta}</p> : null}
       {chips.length > 0 || item.assignee ? (
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -113,17 +127,39 @@ interface Drag {
   width: number;
 }
 
+/** The cards of the board, and the lane of each. A column may hold its own `items`, or the screen passes them all. */
+export function boardCards<T>(
+  columns: readonly KanbanColumnDef<T>[],
+  items: readonly T[] | undefined,
+  columnOf: ((item: T) => string) | undefined,
+): { items: T[]; columnOf: (item: T) => string } {
+  const lane = new Map<T, string>();
+  const nested: T[] = [];
+  for (const c of columns) {
+    for (const it of c.items ?? []) {
+      lane.set(it, c.id);
+      nested.push(it);
+    }
+  }
+  const all = items ?? nested;
+  return { items: [...all], columnOf: (it) => columnOf?.(it) ?? lane.get(it) ?? "" };
+}
+
 export function KanbanBoard<T>({
-  columns,
-  items,
-  columnOf,
+  columns: columnsIn,
+  items: itemsIn,
+  columnOf: columnOfIn,
   renderCard,
-  onMove,
+  onMove: onMoveIn,
+  onMoveItem,
   getId = (item) => (item as unknown as KanbanCardData).id,
   onItemClick,
   emptyLabel = "No cards",
   className,
 }: KanbanBoardProps<T>): ReactElement {
+  const columns = Array.isArray(columnsIn) ? columnsIn : [];
+  const { items, columnOf } = boardCards(columns, itemsIn, columnOfIn);
+  const onMove = onMoveIn ?? onMoveItem ?? (() => undefined);
   const keys = items.map((it) => String(getId(it)));
   const cols = items.map((it) => columnOf(it));
   const colIds = columns.map((c) => c.id);
@@ -280,7 +316,7 @@ export function KanbanBoard<T>({
 
   const target = drag ?? hold;
   return (
-    <div className={cx("flex items-start gap-3 overflow-x-auto pb-2", className)} role="group" aria-label="Board">
+    <div className={cx("flex w-full min-w-0 max-w-full items-start gap-3 overflow-x-auto pb-2", className)} role="group" aria-label="Board">
       <p className="sr-only" aria-live="polite">
         {live}
       </p>
@@ -331,7 +367,7 @@ export function KanbanBoard<T>({
             }}
             aria-label={col.title}
             className={cx(
-              "tech-transition flex w-72 shrink-0 flex-col rounded-lg border border-border bg-muted/30 p-2",
+              "tech-transition flex min-w-[16rem] max-w-[22rem] shrink-0 grow basis-64 flex-col rounded-lg border border-border bg-muted/30 p-2",
               here && "ring-2 ring-primary/40",
             )}
           >
