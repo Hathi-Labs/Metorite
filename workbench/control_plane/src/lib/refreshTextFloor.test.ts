@@ -157,6 +157,34 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
   });
 });
 
+/**
+ * THEME-1k (task 5448): the note under the active rail row. The THEME-1f dim
+ * rule paints every `text-muted-foreground/60` with the second ink at (0,4,1).
+ * It beat the note rule of the active row (0,3,1), so the note drew the second
+ * ink on the accent fill (1.03 : 1 in Aroh light).
+ */
+describe("THEME-1k: the note under the active rail row takes the row's ink (task 5448)", () => {
+  const DIM = "html[data-refresh] :is(main, aside, [data-app-bar=\"desktop\"]) :is(.text-muted-foreground\\/50, .text-muted-foreground\\/60, .text-muted-foreground\\/70)";
+  const NOTE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent .text-muted-foreground\\/60 {";
+
+  it("the rule exists, starts with html[data-refresh], and sets the accent's ink", () => {
+    const at = CSS.indexOf(NOTE);
+    expect(at, NOTE).toBeGreaterThan(-1);
+    expect(CSS.slice(at + NOTE.length, CSS.indexOf("}", at)).trim()).toBe("color: var(--primary-foreground);");
+  });
+
+  it("the rule comes after the dim rule, and its specificity (0,4,2) beats the dim rule's (0,4,1)", () => {
+    const dim = CSS.indexOf(DIM);
+    expect(dim, DIM).toBeGreaterThan(-1);
+    expect(CSS.indexOf(NOTE)).toBeGreaterThan(dim);
+    // Count the parts of the note selector: ids, then classes and attributes, then elements.
+    const sel = NOTE.slice(0, -2);
+    const classes = (sel.match(/\[[^\]]+\]/g) ?? []).length + (sel.replace(/\\./g, "").match(/\.[\w-]+/g) ?? []).length;
+    const elements = sel.split(/\s+/).filter((p) => /^[a-z]/.test(p)).length;
+    expect([classes, elements]).toEqual([4, 2]);
+  });
+});
+
 describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (task 5171)", () => {
   const AT = CSS.indexOf("THEME-1g (task 5171)");
   const BLOCK = CSS.slice(CSS.indexOf("*/", AT) + 2, CSS.indexOf("/* The Ask bar is plain under the refresh", AT));

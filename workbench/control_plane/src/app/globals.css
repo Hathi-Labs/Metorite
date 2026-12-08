@@ -4172,6 +4172,14 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
 aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
+/* THEME-1k (task 5448): under the refresh, the THEME-1f dim rule sets the
+   second ink on every `text-muted-foreground/60`, at specificity (0,4,1). It
+   beat the note rule above (0,3,1), so the note under the active row read
+   1.03 : 1 in Aroh light. This rule is (0,4,2), and it comes later.
+   Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+  color: var(--primary-foreground);
+}
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
