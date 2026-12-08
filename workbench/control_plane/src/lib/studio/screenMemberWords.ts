@@ -18,7 +18,7 @@ export const CHANGE_REFUSED_WORDS = "This app could not make that change. Try ag
  * backtick, is a note for the author. The SDK source reads this pattern as a string, so it has no flags in it.
  */
 export const DEV_REASON_SOURCE =
-  "\\b(actions?|args?|sources?|calls?|door|screens?|bridge|method|manifest|schema|sdk|handler|nonce)\\b|object:|[\"`]|\\bcc\\.";
+  "\\b(actions?|args?|sources?|calls?|door|bridge|method|manifest|schema|sdk|handler|nonce)\\b|object:|[\"`]|\\bcc\\.";
 
 /** True when the reason of a door is plain text that a member can read. */
 export function isMemberReason(reason: unknown): reason is string {
