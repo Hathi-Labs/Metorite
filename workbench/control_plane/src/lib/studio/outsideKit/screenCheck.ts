@@ -1,0 +1,106 @@
+/**
+ * The screen compile of the outside kit (STU-STORE-3, task 5574, `ai_studio.md` §6.5).
+ *
+ * A coding agent outside Metorite runs `npm run check` in an app folder. The kit file
+ * `check/screen-compile.mjs` holds this module, bundled by `scripts/build-studio-kit.mjs`. It
+ * compiles each screen of the folder with the policy of the Studio compile, over node esbuild:
+ * `compileWithEsbuild` of `screenCompile.ts` (the limits, the import plugin and the compile
+ * options), and the compile map of `draftScreens.ts` (`draftScreenPaths`, `screenSource`). So
+ * this file holds no second policy. Only the paths differ: the folder shows a stored
+ * `screens/<rest>` at `pages/<rest>` (`studio_folder.py` rule 4).
+ *
+ * Each problem prints as `file:line:column message`, with the path of the folder.
+ * Fence: `screenCheck.test.ts`, and `kitFiles.test.ts` for the bundled copy.
+ */
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+
+import { draftScreenPaths, screenSource } from "../draftScreens";
+import { compileWithEsbuild, problemLine, type EsbuildApi } from "../screenCompile";
+
+/** The folder of the screens in an app folder. */
+export const FOLDER_SCREENS_DIR = "pages";
+/** The folder of the screens in the stored draft. The gateway twin is `packages_store.SCREENS_DIR`. */
+export const STORED_SCREENS_DIR = "screens";
+
+const CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
+
+/** The stored path of a folder path under `pages/`, or null for each other path. */
+export function storedScreenPath(folderPath: string): string | null {
+  const prefix = `${FOLDER_SCREENS_DIR}/`;
+  return folderPath.startsWith(prefix) && CODE_FILE.test(folderPath) ? `${STORED_SCREENS_DIR}/${folderPath.slice(prefix.length)}` : null;
+}
+
+/** The folder path of a stored path under `screens/`. */
+export function folderScreenPath(stored: string): string {
+  const prefix = `${STORED_SCREENS_DIR}/`;
+  return stored.startsWith(prefix) ? `${FOLDER_SCREENS_DIR}/${stored.slice(prefix.length)}` : stored;
+}
+
+/** The code files under `pages/` of a folder, at their stored paths. */
+export function storedScreenFiles(folder: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [p, text] of Object.entries(folder)) {
+    const stored = storedScreenPath(p);
+    if (stored) out[stored] = text;
+  }
+  return out;
+}
+
+/** What one check of a folder gives: each screen, by its folder path, and each problem line. */
+export interface FolderCheck {
+  screens: string[];
+  lines: string[];
+}
+
+/** Compile each screen of *folder* (folder path to text). A problem line names the folder path. */
+export async function checkFolderScreens(esbuild: EsbuildApi, folder: Readonly<Record<string, string>>): Promise<FolderCheck> {
+  const files = storedScreenFiles(folder);
+  const screens = draftScreenPaths(files);
+  const lines = new Set<string>();
+  for (const entry of screens) {
+    const src = screenSource(files, entry);
+    // A folder screen compiles its own folder, so its problem paths start at that folder.
+    const base = src.entry === entry ? "" : entry.slice(0, entry.length - src.entry.length);
+    const result = await compileWithEsbuild(esbuild, src.files, src.entry);
+    if (result.ok) continue;
+    const err = result.error;
+    if (!err.problems?.length) {
+      lines.add(`${folderScreenPath(entry)}:1:1 ${err.code}: ${err.message}`);
+      continue;
+    }
+    for (const p of err.problems) lines.add(problemLine({ ...p, file: folderScreenPath(base + p.file) }));
+  }
+  return { screens: screens.map(folderScreenPath), lines: [...lines] };
+}
+
+/** The code files under `pages/` of the folder at *root*, folder path to text. */
+export function readFolderScreens(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (rel: string) => {
+    for (const name of readdirSync(path.join(root, rel)).sort()) {
+      const child = `${rel}/${name}`;
+      if (statSync(path.join(root, child)).isDirectory()) walk(child);
+      else if (storedScreenPath(child)) out[child] = readFileSync(path.join(root, child), "utf-8");
+    }
+  };
+  try {
+    if (statSync(path.join(root, FOLDER_SCREENS_DIR)).isDirectory()) walk(FOLDER_SCREENS_DIR);
+  } catch {
+    // No pages folder: the folder has no screen.
+  }
+  return out;
+}
+
+/** The command `node check/screen-compile.mjs`. Prints each problem, and answers the exit code. */
+export async function runScreenCheck(esbuild: EsbuildApi, root: string, print: (line: string) => void): Promise<number> {
+  const { screens, lines } = await checkFolderScreens(esbuild, readFolderScreens(root));
+  for (const line of lines) print(line);
+  if (!screens.length) {
+    print("No screen to compile. A screen is the file pages/<name>/index.tsx.");
+    return 0;
+  }
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  print(lines.length ? `${count(lines.length, "problem")}. ${count(screens.length, "screen")} checked.` : `${count(screens.length, "screen")} compiled: ${screens.join(", ")}.`);
+  return lines.length ? 1 : 0;
+}
