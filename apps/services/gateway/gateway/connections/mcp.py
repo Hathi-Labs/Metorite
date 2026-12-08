@@ -227,6 +227,15 @@ _LEGACY_URL_COUNT_SQL = (
     "AND name = ANY(CAST(:names AS text[])) AND url IS NOT NULL AND url <> ''"
 )
 
+#: Task 5434: before its first UPDATE, the strip locks the old rows that it
+#: can clear, in the order of :data:`_LEGACY_SQL` (``created_at, name``). The
+#: move locks every old row of the org in that order. Both take their locks
+#: in one order, so neither holds a row that the other took first.
+_LEGACY_LOCK_SQL = (
+    "SELECT name FROM mcp_servers WHERE organization_id = CAST(:org AS uuid) "
+    "AND name = ANY(CAST(:names AS text[])) ORDER BY created_at, name FOR UPDATE"
+)
+
 _LEGACY_DELETE_SQL = (
     "DELETE FROM mcp_servers WHERE organization_id = CAST(:org AS uuid) "
     "AND name = :name"
@@ -2012,15 +2021,33 @@ async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
     (:func:`backfill_sealed_urls`). It raises :class:`MaskOnlyOff` unless
     *org* is on both URL flags, so a save never writes the full URL back.
 
-    One ``tenant_session(org)``. Each row goes through
-    ``store.strip_url_meta`` under its row lock. That writes the meta of a
-    mask-only writer (:func:`_mask_only_meta`): the mask, ``url_sealed`` and
-    a ``url_ref``. An OAuth row first seals its full plain ``resource`` in the
-    blob, then keeps only its mask. A row whose blob seals no URL stays, and
-    counts as ``not_sealed``. Then, in a second transaction, the old
-    ``mcp_servers`` row of each mask-only server loses its URL. The second
-    transaction locks old rows only, so it never waits on a registry lock
-    in the other order (:func:`migrate_legacy` locks the old rows first).
+    Two ``tenant_session(org)`` transactions. In the first, each registry row
+    goes through ``store.strip_url_meta`` under its row lock. That writes the
+    meta of a mask-only writer (:func:`_mask_only_meta`): the mask,
+    ``url_sealed`` and a ``url_ref``. An OAuth row first seals its full plain
+    ``resource`` in the blob, then keeps only its mask. A row whose blob
+    seals no URL stays, and counts as ``not_sealed``. The first transaction
+    takes no lock of an old ``mcp_servers`` row.
+
+    In the second transaction, the old ``mcp_servers`` row of each mask-only
+    server loses its URL. The lock order (task 5434):
+
+    * With *apply*, it FIRST locks those old rows with ``FOR UPDATE``, in the
+      order ``created_at, name`` (:data:`_LEGACY_LOCK_SQL`). Then it counts
+      and clears them. A dry run takes no old-row lock.
+    * It locks old rows only, and no registry row. So it never waits on a
+      registry lock in the other order.
+    * Each writer that locks more than one old row takes them in that one
+      order: :func:`migrate_legacy` locks every old row of the org with
+      :data:`_LEGACY_SQL`, and :func:`_read`, :func:`enabled_meta`,
+      :func:`set_switches` and :func:`save_link` lock them only through it.
+      :func:`remove` locks one old row only (:data:`_LEGACY_DELETE_SQL`).
+    * So two of them never each hold an old row that the other waits on,
+      and a strip and a read at one time do not deadlock on the old rows.
+      Fence: ``test_the_strip_locks_the_old_rows_in_the_order_of_the_move``
+      in ``test_mcp_url_mask_only_r8.py``.
+
+    Every statement names the org. ``mcp_servers`` is exempt from RLS.
 
     Idempotent: a second run writes nothing. With *apply* false it writes
     nothing and counts what a run would do. It returns counts only
@@ -2054,6 +2081,9 @@ async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
                 masked.append(conn.provider[len(PREFIX):])
     if masked:
         async with tenant_session(org) as db:
+            if apply:
+                # Task 5434: the locks first, in the one order of the old rows.
+                await db.execute(text(_LEGACY_LOCK_SQL), {"org": org, "names": masked})
             counts["legacy_url"] = int((await db.execute(
                 text(_LEGACY_URL_COUNT_SQL), {"org": org, "names": masked})).scalar_one())
             if apply and counts["legacy_url"]:
