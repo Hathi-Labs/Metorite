@@ -7171,6 +7171,21 @@ Metorite, depending on their access control level."
 
 Fence: `tests/unit/test_studio_code_right.py` (the D258 section) and `tests/unit/test_studio_code_right_r8.py` (R8). `tests/unit/test_studio_code_approval_r8.py::test_r8_an_open_org_still_needs_a_second_holder_to_approve` holds item 4. `tests/unit/test_decision_ids.py` fails when two D258 entries merge. **Re-check this number at merge.**
 
+### D259 — Apps ship from GitHub through a checked catalog, and an organization may load a repository of its own (DECIDED, owner, 2026-12-08)
+
+Owner words in chat, 2026-12-08, recorded on task 5575: "approved, go ahead with all four". Owning spec: **`specs/app_store.md`**. Board: **WS-STU**. Epic STU-PUB, task 5575.
+
+```text
+Q1: one `aroh-apps` repo for Aroh apps; a repo for each app is accepted for community.
+Q2: the catalog lives in the Operator Console, staged in HathiLabs, then promoted.
+Q3: Install is a managed copy with updates; "Use as a starting point" is a private fork with none.
+Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warning, and the same containment for every source.
+```
+
+**It amends `app_marketplace.md` §1.2 items 1, 3, 4 and 7** (`app_store.md` §13). It opens the third-party publisher of D207.3 for free apps only. A paid app still needs an owner decision. This decision flips no flag.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
