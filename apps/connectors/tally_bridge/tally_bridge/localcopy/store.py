@@ -105,6 +105,9 @@ def to_json(s: Snapshot) -> bytes:
                     x.group,
                     _amount(x.opening),
                     _amount(x.closing) if x.closing_given else None,
+                    # TLY-4b: a fifth value. An old file has four, and reads as
+                    # "opening not given".
+                    x.opening_given,
                 ]
                 for x in s.ledgers
             ],
@@ -116,9 +119,19 @@ def to_json(s: Snapshot) -> bytes:
 
 
 def _ledger_in(x: list) -> Ledger:
+    opening_given = bool(x[4]) if len(x) > 4 else False
     if x[3] is None:
-        return Ledger(x[0], x[1], _amount_of(x[2]), Amount(Decimal(0), None), closing_given=False)
-    return Ledger(x[0], x[1], _amount_of(x[2]), _amount_of(x[3]))
+        return Ledger(
+            x[0],
+            x[1],
+            _amount_of(x[2]),
+            Amount(Decimal(0), None),
+            closing_given=False,
+            opening_given=opening_given,
+        )
+    return Ledger(
+        x[0], x[1], _amount_of(x[2]), _amount_of(x[3]), opening_given=opening_given
+    )
 
 
 def from_json(raw: bytes) -> Snapshot:

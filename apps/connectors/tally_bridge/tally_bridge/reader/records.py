@@ -25,6 +25,9 @@ class Ledger:
     # in the request) sent it empty for 3,390 of 4,012 ledgers, so an empty
     # text is "not given", never a proven zero (TLR-6).
     closing_given: bool = True
+    # False when Tally sent OPENINGBALANCE empty, or an old copy file holds no
+    # opening. The copy then gives no closing for the ledger (TLY-4b).
+    opening_given: bool = True
 
 
 def _text(el: ET.Element, tag: str) -> str:
@@ -111,7 +114,16 @@ def ledgers(root: ET.Element) -> list[Ledger]:
         except ValueError as exc:
             raise TallyAnswerError(f"A balance of ledger {name!r} is not an amount.") from exc
         given = bool(_text(el, "CLOSINGBALANCE"))
-        out.append(Ledger(name, _text(el, "PARENT"), opening, closing, given))
+        out.append(
+            Ledger(
+                name,
+                _text(el, "PARENT"),
+                opening,
+                closing,
+                given,
+                bool(_text(el, "OPENINGBALANCE")),
+            )
+        )
     return out
 
 

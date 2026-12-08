@@ -27,7 +27,6 @@ from pydantic import Field
 from tally_bridge.localcopy.store import CopyStore
 from tally_bridge.reader import TallyDown, TallyReader, envelope, records
 from tally_bridge.reader.heavy import heavy_post
-from tally_bridge.reader.values import Amount
 from tally_bridge.settings import Settings
 from tally_bridge.tools.books import Books, Window
 from tally_bridge.tools.common import (
@@ -36,13 +35,15 @@ from tally_bridge.tools.common import (
     amount,
     day,
     day_range,
+    from_signed,
     fy_start,
     guarded,
     iso,
     pick_company,
     short,
+    signed,
 )
-from tally_bridge.tools.fromcopy import source_of, tally_or_copy
+from tally_bridge.tools.fromcopy import fresh_copy, source_of, statement_from_copy, tally_or_copy
 
 VOUCHER_DAYS = 31
 PL_DAYS = 366
@@ -52,17 +53,9 @@ Company = Annotated[str | None, Field(description="Company name. Optional with o
 Day = Annotated[str, Field(description="YYYY-MM-DD.")]
 
 
-def _signed(a: Amount) -> Decimal:
-    """Credit is plus and debit is minus, for a sum only. Never answered bare."""
-    if a.side is None:
-        return Decimal(0)
-    return a.value if a.side == "Cr" else -a.value
-
-
-def _from_signed(total: Decimal) -> Amount:
-    if total == 0:
-        return Amount(Decimal(0), None)
-    return Amount(abs(total), "Cr" if total > 0 else "Dr")
+# The one sign rule lives in tools/common.py, for the local copy too (TLY-4b).
+_signed = signed
+_from_signed = from_signed
 
 
 def _rows(items: list[Any], cap: int) -> tuple[list[Any], bool]:
@@ -78,7 +71,7 @@ def register_report_tools(
 ) -> None:
     books = books or Books(reader, settings)
     _balances(mcp, reader, settings, books)
-    _ledgers(mcp, reader, settings, books)
+    _ledgers(mcp, reader, settings, books, copy)
     _vouchers(mcp, reader, settings, books, copy)
     _stock(mcp, reader, settings, books)
 
@@ -126,6 +119,8 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Book
     )
     async def trial_balance(as_of: Day, company: Company = None) -> CallToolResult:
         async def work() -> dict[str, Any]:
+            # TLY-4b: no copy fallback. A group total needs every ledger's
+            # closing and the group tree, and the copy keeps no tree.
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
             w = await books.window(name, fy_start(on), on)
@@ -196,7 +191,9 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Book
         return await guarded(settings, "profit_and_loss", work, company=company)
 
 
-def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
+def _ledgers(
+    mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books, copy: CopyStore | None
+) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -214,7 +211,17 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books
             short(ledger)
             first, last = day_range(from_date, to_date, settings.max_range_days)
             name = pick_company(settings, company)
-            w = await books.window(name, first, last)
+            w, down = await _window_or_down(books, name, first, last)
+            if down:
+                # TallyPrime is closed: the copy answers, or the sentence of
+                # fromcopy.fresh_copy refuses (too old), or TallyDown goes up.
+                snap = fresh_copy(copy, name, settings.copy_max_age_days)
+                if snap is None:
+                    raise TallyDown
+                body = statement_from_copy(snap, ledger, first, last, cap)
+                if body is None:
+                    raise Refusal(f"The company '{name}' has no ledger named '{ledger}'.")
+                return body
             first, last = w.first, w.last
             # R06, the Ledger Vouchers report, answered <ENVELOPE></ENVELOPE>
             # (2026-12-02). That answer is the same for an empty month and

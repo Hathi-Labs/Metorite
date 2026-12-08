@@ -313,13 +313,16 @@ LEDGER_FETCH = ("Name", "Parent", "OpeningBalance", "ClosingBalance")
 
 
 def ledger_names(*, company: str) -> bytes:
-    """Every ledger of *company*, with its name and group only (RERECORD R03c)."""
+    """Every ledger of *company*, with its name, group and opening balance
+    (RERECORD R03c). The opening is a stored master field, so Tally works
+    nothing out. Never ask ClosingBalance or a period here: R03b hung a real
+    TallyPrime (TLR-11). The local copy works the closing out (TLY-4b)."""
     env, desc = _envelope("Collection", _LEDGER_NAMES)
     _statics(desc, company)
     message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
     coll = ET.SubElement(message, "COLLECTION", {"NAME": _LEDGER_NAMES, "ISMODIFY": "No"})
     ET.SubElement(coll, "TYPE").text = "Ledger"
-    ET.SubElement(coll, "FETCH").text = "Name, Parent"
+    ET.SubElement(coll, "FETCH").text = "Name, Parent, OpeningBalance"
     return _bytes(env)
 
 

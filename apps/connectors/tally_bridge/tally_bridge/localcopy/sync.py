@@ -12,9 +12,11 @@ voucher above N": run 5 got 65 MB in 56 s that way (TLR-11). It stops after
 ``EMPTY_PAGES`` empty pages in a row, or after ``MAX_PAGES`` pages. The next
 copy goes on from there.
 
-**The ledgers carry no balance.** The ledger list with balances (R03b) hung a
-real TallyPrime (run 5). The copy keeps the names and groups only, and
-``find_ledgers`` answers a closing balance from the copy as "not given".
+**The ledgers carry the opening balance, never the closing.** The ledger list
+with balances (R03b) hung a real TallyPrime (run 5). The copy asks the names,
+the groups and ``OpeningBalance``, a stored field, and no period. A read
+works the closing out as the opening plus the copied entries of the ledger
+(``tools/fromcopy.py``, TLY-4b). A ledger with no opening answers "not given".
 
 Every request here is heavy, so it waits for Tally first and has a timeout
 (``reader/heavy.py``).
