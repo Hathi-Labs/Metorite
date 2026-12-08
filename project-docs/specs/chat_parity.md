@@ -2514,7 +2514,7 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   four return names a tool.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
 - **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
-  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
+  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 5 to 1.
   `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
 - **M12.** A row id or a run id that can leave its route gets no card, and
   nothing goes out. `unsafe_segment` copies the BFF rule.
