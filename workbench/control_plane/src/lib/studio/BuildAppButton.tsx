@@ -4,7 +4,9 @@
  * The ONE "Build an app" button (STORE-2, task 5573, `ai_studio.md` §6.8).
  *
  * The store head row (`AppLauncher.tsx`) and the Studio library (`/studio`)
- * draw this button, and nothing else opens `BuildAppDialog`. It draws
+ * draw this button. On `/studio` it opens `BuildAppDialog`. In the store it
+ * calls `onOpen`, and the store draws the panel in its own dialog, so no
+ * dialog opens over another. It draws
  * nothing while `NEXT_PUBLIC_STUDIO_STORE` is off, or for a member without
  * the `studio` right, so no member sees a path that would answer 403. The
  * dialog loads only on the first press.
@@ -20,12 +22,12 @@ import { BUILD_WORDS, buildPaths } from "./buildAppEntry";
 const BuildAppDialog = dynamic(() => import("./BuildAppDialog"), { ssr: false });
 
 export default function BuildAppButton({
-  onLeave,
+  onOpen,
   variant = "primary",
   size = "sm",
 }: {
-  /** Called when a path goes to another page, so a dialog under this one closes too. */
-  onLeave?: () => void;
+  /** The store: it draws the panel itself. With no `onOpen`, the button opens its own dialog. */
+  onOpen?: () => void;
   variant?: ButtonVariant;
   size?: ButtonSize;
 }) {
@@ -42,6 +44,7 @@ export default function BuildAppButton({
   return (
     <>
       <Button variant={variant} size={size} icon="Plus" onClick={() => {
+        if (onOpen) return onOpen();
         setLoaded(true);
         setOpen(true);
       }} data-build-app-button="">
@@ -51,7 +54,6 @@ export default function BuildAppButton({
         <BuildAppDialog
           open={open}
           onClose={() => setOpen(false)}
-          onLeave={onLeave}
           paths={{ ...paths, upload: paths.upload && !uploadOff }}
           onUploadOff={() => setUploadOff(true)}
         />

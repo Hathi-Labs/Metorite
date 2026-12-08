@@ -15,7 +15,7 @@
  * draws what they decide. It uses the shared `Modal`, `Button` and `Input`.
  */
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -54,66 +54,95 @@ export type UploadState =
   | { at: "checked"; file: string; folder: AppFolder; check: FolderCheck }
   | { at: "answer"; file: string; folder: AppFolder | null; refusal: UploadRefusal };
 
+/**
+ * The body of "Build an app": the three paths and the step of each. The store
+ * draws it in its own dialog, in place of its sections, so no dialog opens over
+ * another. `/studio` draws it in `BuildAppDialog`.
+ */
+export function BuildAppPanel({
+  paths,
+  onLeave,
+  onUploadOff,
+  onExit,
+  focusOnMount = false,
+}: {
+  paths: BuildPaths;
+  /** A path opens another page. The caller closes its dialog, then the panel goes. */
+  onLeave: () => void;
+  /** The server answered 404 for the upload: the organization does not have it. */
+  onUploadOff: () => void;
+  /** Leave the panel for the dialog that holds it (the store). */
+  onExit?: () => void;
+  /** Put the focus on the first path. The button that opened the panel is gone. */
+  focusOnMount?: boolean;
+}) {
+  const router = useRouter();
+  const [step, setStep] = useState<Step>("choose");
+  const box = useRef<HTMLDivElement | null>(null);
+  const onGo = (href: string) => {
+    onLeave();
+    router.push(href);
+  };
+  useEffect(() => {
+    if (focusOnMount) box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [focusOnMount]);
+  return (
+    <div ref={box} className="flex flex-col gap-4" data-build-app="" data-build-step={step}>
+      {step === "choose" && onExit && (
+        <div>
+          <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={onExit}>{BUILD_WORDS.backToStore}</Button>
+        </div>
+      )}
+      {step === "choose" && (
+        <ChoosePath
+          paths={paths}
+          onDescribe={() => onGo(buildBarHref())}
+          onAgent={() => setStep("agent")}
+          onUpload={() => setStep("upload")}
+        />
+      )}
+      {step === "agent" && <AgentPath onBack={() => setStep("choose")} />}
+      {step === "upload" && (
+        <UploadPath onBack={() => setStep("choose")} onOpen={(id) => onGo(buildHref(id))} onOff={onUploadOff} />
+      )}
+    </div>
+  );
+}
+
+/** "Build an app" as a dialog of its own, for `/studio`. */
 export default function BuildAppDialog({
   open,
   onClose,
-  onLeave,
   paths,
   onUploadOff,
 }: {
   open: boolean;
   onClose: () => void;
-  /** Called before the dialog goes to another page, so a dialog under it can close too. */
-  onLeave?: () => void;
   paths: BuildPaths;
-  /** The server answered 404 for the upload: the organization does not have it. */
   onUploadOff: () => void;
 }) {
-  const router = useRouter();
-  const [step, setStep] = useState<Step>("choose");
   const [leaving, setLeaving] = useState(false);
-  const close = () => {
-    setStep("choose");
+  const leave = () => {
+    setLeaving(true);
     onClose();
   };
-  const go = (href: string) => {
-    setLeaving(true);
-    close();
-    onLeave?.();
-    router.push(href);
-  };
-
   return (
     <Modal
       open={open}
-      onClose={close}
+      onClose={() => {
+        setLeaving(false);
+        onClose();
+      }}
       title={BUILD_WORDS.title}
       description={BUILD_WORDS.description}
       icon="Hammer"
       size="xl"
       placement="top"
-      // Path a hands the focus to the build bar, so the dialog gives none back.
+      // A path that opens a page hands the focus on (path a gives it to the bar), so the dialog gives none back.
       finalFocus={leaving ? false : undefined}
     >
-      <div className="flex max-h-[75vh] flex-col gap-4 overflow-y-auto p-4" data-build-app="" data-build-step={step}>
-        {step === "choose" && (
-          <ChoosePath
-            paths={paths}
-            onDescribe={() => go(buildBarHref())}
-            onAgent={() => setStep("agent")}
-            onUpload={() => setStep("upload")}
-          />
-        )}
-        {step === "agent" && <AgentPath onBack={() => setStep("choose")} />}
-        {step === "upload" && (
-          <UploadPath
-            onBack={() => setStep("choose")}
-            onOpen={(id) => go(buildHref(id))}
-            onOff={() => {
-              onUploadOff();
-            }}
-          />
-        )}
+      <div className="max-h-[75vh] overflow-y-auto p-4">
+        <BuildAppPanel paths={paths} onLeave={leave} onUploadOff={onUploadOff} />
       </div>
     </Modal>
   );
@@ -309,12 +338,11 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
           {state.at === "idle" ? BUILD_WORDS.uploadAction : "Choose another .zip"}
         </Button>
         {state.at !== "idle" && <span className="min-w-0 break-all text-xs text-muted-foreground">{state.file}</span>}
-      </div>
-
-      <div role="status" className="text-sm text-muted-foreground">
-        {state.at === "reading" && "Reading the zip..."}
-        {state.at === "checking" && "Checking the folder..."}
-        {saving && "Saving the draft..."}
+        <span role="status" className="text-xs text-muted-foreground">
+          {state.at === "reading" && "Reading the zip..."}
+          {state.at === "checking" && "Checking the folder..."}
+          {saving && "Saving the draft..."}
+        </span>
       </div>
 
       {state.at === "refused" && (
@@ -335,7 +363,6 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
       )}
 
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onBack}>{BUILD_WORDS.back}</Button>
         <Button variant="primary" size="sm" disabled={!canSave} loading={saving} onClick={() => void save()} data-build-save="">
           Save as a draft
         </Button>

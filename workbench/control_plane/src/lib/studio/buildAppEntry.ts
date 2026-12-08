@@ -2,7 +2,9 @@
  * The one "Build an app" entry (STORE-2, task 5573, `ai_studio.md` §6.8).
  *
  * The store head row and the Studio library each draw one "Build an app"
- * button. Both open `BuildAppDialog`, which offers three paths:
+ * button. The store then draws `BuildAppPanel` in place of its sections, and
+ * `/studio` opens it in `BuildAppDialog`. No dialog opens over another. The
+ * panel offers three paths:
  *
  *   a. Describe it to Mira: the build bar of `/studio` (`AppsGallery`). The
  *      path goes to `buildBarHref()`, and the bar takes the focus. The path
@@ -30,6 +32,7 @@ export const BUILD_WORDS = {
   uploadLine: "Upload an app folder from a coding agent or an export. Studio checks it before it saves.",
   uploadAction: "Choose a .zip",
   back: "Back",
+  backToStore: "Back to the app store",
 } as const;
 
 /**

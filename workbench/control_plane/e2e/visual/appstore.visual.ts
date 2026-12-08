@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { test, type Page } from "@playwright/test";
 
 import { capture, captureContexts, gotoAndSettle, stubApi, watchErrors, writeNotes } from "./harness";
@@ -112,4 +113,78 @@ test("the phone at 390", async ({ page }) => {
   await capture(page, `launcher-${TAG}--mobile-390`, OUT);
   await page.locator('[data-store-section="aroh"]').scrollIntoViewIfNeeded();
   await capture(page, `launcher-${TAG}-aroh--mobile-390`, OUT);
+});
+
+// ── STORE-2: the "Build an app" dialog ─────────────────────────────────────
+
+/** An app folder with one problem that the stubbed check places in a file and a line. */
+async function appZip(): Promise<Buffer> {
+  const { zipSync, strToU8 } = await import("fflate");
+  const app = JSON.stringify({ id: "stock_room", name: "Stock room" }, null, 2);
+  return Buffer.from(zipSync({
+    "stock-room/app.json": strToU8(app),
+    "stock-room/data/stock.json": strToU8("{}"),
+    "stock-room/pages/home.page.json": strToU8("{}"),
+    "stock-room/notes.txt": strToU8("notes"),
+    "__MACOSX/stock-room/._app.json": strToU8("mac"),
+    "stock-room/.DS_Store": strToU8("ds"),
+  }));
+}
+
+const CHECK = {
+  ok: false,
+  problems: [
+    { file: "pages/home.page.json", line: 1, path: "$.pages[0].id", message: "A page needs an id." },
+    { file: "data/stock.json", line: 1, path: "$.objects[0].name", message: "An object needs a name of lowercase letters." },
+  ],
+  other_paths: ["notes.txt"],
+  record_actions: { added: [], skipped: [] },
+};
+
+test("Build an app, at 1440 and 390", async ({ page }) => {
+  test.setTimeout(600_000);
+  if (!STORE) test.skip();
+  await stub(page, new Set());
+  await page.route("**/api/studio/folder/check", (r) => r.fulfill({ json: CHECK }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoAndSettle(page, "/projects", 15000);
+  await openAllApps(page);
+  await capture(page, "store-head--dark-1440", OUT);
+  await page.getByRole("button", { name: "Build an app" }).first().click();
+  await page.waitForTimeout(1500);
+  await capture(page, "build-app--dark-1440", OUT);
+  await page.evaluate(() => document.documentElement.classList.add("light"));
+  await capture(page, "build-app--light-1440", OUT);
+  await page.evaluate(() => document.documentElement.classList.remove("light"));
+  await page.getByRole("button", { name: /^Set up/ }).click();
+  await capture(page, "build-app-agent--dark-1440", OUT);
+  await page.getByRole("button", { name: "Back" }).first().click();
+  await page.getByRole("button", { name: /^Choose a \.zip/ }).click();
+  await page.locator("[data-build-file]").setInputFiles({ name: "stock-room.zip", mimeType: "application/zip", buffer: await appZip() });
+  await page.locator('[data-upload-check="problems"]').waitFor({ timeout: 15000 });
+  await capture(page, "build-app-upload-problems--dark-1440", OUT);
+  await page.evaluate(() => document.documentElement.classList.add("light"));
+  await capture(page, "build-app-upload-problems--light-1440", OUT);
+  await page.evaluate(() => document.documentElement.classList.remove("light"));
+
+  // The phone: the button beside the build bar of /studio.
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoAndSettle(page, "/studio", 15000);
+  await capture(page, "studio-bar--mobile-390", OUT);
+  await page.getByRole("button", { name: "Build an app" }).first().click();
+  await page.waitForTimeout(1500);
+  await capture(page, "build-app--mobile-390", OUT);
+  await page.getByRole("button", { name: /^Choose a \.zip/ }).click();
+  await page.locator("[data-build-file]").setInputFiles({ name: "stock-room.zip", mimeType: "application/zip", buffer: await appZip() });
+  await page.locator('[data-upload-check="problems"]').waitFor({ timeout: 15000 });
+  await capture(page, "build-app-upload-problems--mobile-390", OUT);
+
+  // Path a: the dialog closes, and the build bar of /studio takes the focus.
+  await page.getByRole("button", { name: "Back" }).first().click();
+  await page.getByRole("button", { name: /^Describe it:/ }).click();
+  await page.waitForTimeout(2000);
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+  fs.writeFileSync(`${OUT}/build-app-describe-focus.txt`, `focused: ${focused}\nurl: ${page.url()}\n`);
+  await capture(page, "build-app-describe--mobile-390", OUT);
 });

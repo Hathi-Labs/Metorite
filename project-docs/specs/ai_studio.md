@@ -939,7 +939,9 @@ All apps becomes the one app store. `navigation_shell.md` §3.2d holds the shape
 
 With the flag off, `/studio` keeps `ReadyApps` (STU-K1b) and draws its grid as before.
 
-**STORE-2, the shape.** `lib/studio/BuildAppButton.tsx` is the one button. The store head row and the build bar of `/studio` draw it. It shows only to a member who holds `studio`, so no path answers 403. Its dialog (`BuildAppDialog.tsx`) offers three paths:
+**STORE-2, the shape.** `lib/studio/BuildAppButton.tsx` is the one button. The store head row and the build bar of `/studio` draw it. It shows only to a member who holds `studio`, so no path answers 403.
+
+In the store, a press draws `BuildAppPanel` in place of the sections, so no dialog opens over another. On `/studio`, it opens `BuildAppDialog`. The panel offers three paths:
 
 1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.

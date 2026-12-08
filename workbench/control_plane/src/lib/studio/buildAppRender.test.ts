@@ -83,6 +83,13 @@ describe("the entry with the store flag on", () => {
     expect(html).toContain(`>${BUILD_WORDS.button}<`);
   });
 
+  it("opens no dialog over the store: the store draws the panel in its own dialog", () => {
+    const src = readFileSync(new URL("../shell/AppLauncher.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/import\("@\/lib\/studio\/BuildAppDialog"\)\.then\(\(m\) => m\.BuildAppPanel\)/);
+    expect(src).toMatch(/<BuildAppButton onOpen=/);
+    expect(src.match(/<Modal\b/g)?.length).toBe(2);
+  });
+
   it("shows no entry to a member without Studio, because each path would answer 403", () => {
     h.features = ["projects", "build.apps"];
     expect(button()).toBe("");

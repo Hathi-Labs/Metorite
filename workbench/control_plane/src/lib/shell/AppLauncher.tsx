@@ -32,8 +32,8 @@
  * the flag off, the dialog draws what it drew before.
  *
  * STORE-2: the head row of the store ends with the one "Build an app" button
- * (`lib/studio/BuildAppButton.tsx`). A path that goes to another page closes
- * the store too.
+ * (`lib/studio/BuildAppButton.tsx`). A press draws `BuildAppPanel` in place
+ * of the sections, in this one dialog. A path that opens a page closes it.
  */
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -47,7 +47,7 @@ import { STORE_WORDS, installedPublisher } from "@/lib/shell/appStore";
 import { appStoreOn } from "@/lib/shell/appStoreFlag";
 import { StoreCardBody, StoreCardFoot, storeCardFrame } from "@/lib/shell/AppStoreCard";
 import BuildAppButton from "@/lib/studio/BuildAppButton";
-import { buildPaths } from "@/lib/studio/buildAppEntry";
+import { BUILD_WORDS, buildPaths } from "@/lib/studio/buildAppEntry";
 import { EMPTY_SHELL, canStar, isStarred, starBase, toggleStar } from "@/lib/shell/presets";
 import { installNavPanes, mergeInstallNav, usePackageManifest } from "@/lib/shell/packageManifest";
 import { isActive, launcherGroups } from "@/lib/shell/shellNav";
@@ -55,6 +55,8 @@ import { keepDroppedHidden, latestShell, saveShellPrefs, useShellPrefs } from "@
 
 // Only the open store loads the sections under Installed.
 const AppStoreSections = dynamic(() => import("./AppStoreSections"), { ssr: false });
+// STORE-2: only a press of "Build an app" loads its panel.
+const BuildAppPanel = dynamic(() => import("@/lib/studio/BuildAppDialog").then((m) => m.BuildAppPanel), { ssr: false });
 
 /** Shown when the server did not keep a star. */
 export const STAR_DROPPED = "This app could not be starred. It may have been removed. Reload the page.";
@@ -83,8 +85,17 @@ export default function AppLauncher({
   const groups = launcherGroups(sections);
   // STORE-1: read once, so a render never flips between the list and the store.
   const [store] = useState(() => appStoreOn());
-  // STORE-2: the "Build an app" entry, for a member whose paths would not answer 403.
-  const canBuild = buildPaths(store, access.features).show;
+  // STORE-2: the "Build an app" entry, for a member whose paths would not answer 403. Its panel
+  // takes the place of the sections in this one dialog, so no dialog opens over the store.
+  const build = buildPaths(store, access.features);
+  const canBuild = build.show;
+  const [building, setBuilding] = useState(false);
+  // A 404 of the folder routes: the organization does not have the upload.
+  const [uploadOff, setUploadOff] = useState(false);
+  const closeStore = () => {
+    setBuilding(false);
+    onClose();
+  };
   const builtIn = new Set(held.flatMap((s) => s.items.map((p) => p.href)));
   // ⚠️ Focus the app the member is in, else the first app. Without this the
   // dialog focuses its first tabbable, the header's Close button, and Enter
@@ -207,14 +218,25 @@ export default function AppLauncher({
     return (
       <Modal
         open={open}
-        onClose={onClose}
-        initialFocus={focusHref ? focusRef : undefined}
-        title={STORE_WORDS.title}
-        description={STORE_WORDS.description}
-        icon="LayoutGrid"
-        size="4xl"
+        onClose={closeStore}
+        initialFocus={focusHref && !building ? focusRef : undefined}
+        title={building ? BUILD_WORDS.title : STORE_WORDS.title}
+        description={building ? BUILD_WORDS.description : STORE_WORDS.description}
+        icon={building ? "Hammer" : "LayoutGrid"}
+        size={building ? "xl" : "4xl"}
         placement="top"
       >
+        {building ? (
+          <div className="max-h-[75vh] overflow-y-auto p-4" data-testid="app-launcher" data-app-store="" data-store-building="">
+            <BuildAppPanel
+              paths={{ ...build, upload: build.upload && !uploadOff }}
+              onLeave={closeStore}
+              onUploadOff={() => setUploadOff(true)}
+              onExit={() => setBuilding(false)}
+              focusOnMount
+            />
+          </div>
+        ) : (
         <div className="flex max-h-[75vh] flex-col gap-6 overflow-y-auto p-4" data-testid="app-launcher" data-app-store="">
           {/* The head row. The one "Build an app" button sits at its end (STORE-2). */}
           {(hint || starError || canBuild) && (
@@ -225,7 +247,7 @@ export default function AppLauncher({
               </div>
               {canBuild && (
                 <div className="ml-auto shrink-0">
-                  <BuildAppButton onLeave={onClose} />
+                  <BuildAppButton onOpen={() => setBuilding(true)} />
                 </div>
               )}
             </div>
@@ -247,8 +269,9 @@ export default function AppLauncher({
               </div>
             )}
           </section>
-          {open && <AppStoreSections onClose={onClose} />}
+          {open && <AppStoreSections onClose={closeStore} />}
         </div>
+        )}
       </Modal>
     );
   }
