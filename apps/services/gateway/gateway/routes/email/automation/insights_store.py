@@ -10,7 +10,7 @@ This module holds four things. The job of EM-T14b-2
 * :func:`insights_enabled` — the ONE reader of ``EMAIL_INSIGHTS`` and
   ``EMAIL_INSIGHTS_ORGS``. The organization comes from ``current_tenant()``,
   never from request input (R11).
-* :func:`opt_in_sql` — the ONE text of the opt-in of a mailbox (D-EM-75,
+* :func:`opt_in_sql` — the ONE text of the opt-in of a mailbox (D-EM-76,
   owner 2026-12-08). Insights is ON unless the member chose OFF.
 * :data:`FACT_FIELDS` — the closed list of fact types of §13.4, with the fields
   of each type. The write path refuses any other type, so a new type needs no
@@ -200,7 +200,7 @@ def insights_enabled() -> bool:
 
 def opt_in_sql(alias: str = "s") -> str:
     """The SQL test that Insights is ON for the mailbox of the settings row
-    ``alias`` (D-EM-75, owner 2026-12-08, amends D-EM-39 and D-EM-44).
+    ``alias`` (D-EM-76, owner 2026-12-08, amends D-EM-39 and D-EM-44).
 
     Insights is ON by default. Only a member who chose OFF on purpose keeps
     it off: a row with a stamp in ``insights_chosen_at`` AND
@@ -332,7 +332,7 @@ _FILE_SQL = text(
     "SELECT 1 FROM email_attachments "
     "WHERE id = CAST(:att AS uuid) AND message_id = CAST(:mid AS uuid)")
 
-# D-EM-75: no settings row reads ON, so the read always gives one row.
+# D-EM-76: no settings row reads ON, so the read always gives one row.
 _OPT_IN_SQL = text(
     f"SELECT {opt_in_sql('s')} AS insights_enabled "
     "FROM (SELECT CAST(:aid AS uuid) AS aid) a "

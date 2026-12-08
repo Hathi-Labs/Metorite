@@ -23,7 +23,7 @@ R7 fences named here:
 * ``email-insights-cascade`` (R8): a delete of the message deletes its facts.
   A delete of the mailbox deletes its facts.
 * ``email-insights-opt-in`` (R8): the column is NOT NULL with a default of
-  false, and ``insights_chosen_at`` (migration 657) is nullable. D-EM-75
+  false, and ``insights_chosen_at`` (migration 658) is nullable. D-EM-76
   (owner 2026-12-08): a mailbox with no settings row reads ``insights_enabled``
   true through the real GET handler, and only a stamped choice turns it OFF.
 
@@ -424,7 +424,7 @@ def _attachment(admin, *, org: str, message_id: str) -> str:
 def _opt_in(admin, *, org: str, account_id: str, on: bool = True) -> None:
     with admin.begin() as c:
         c.execute(text(
-            # D-EM-75: a stored choice carries its stamp (migration 657).
+            # D-EM-76: a stored choice carries its stamp (migration 658).
             "INSERT INTO email_assistant_settings (account_id, insights_enabled, "
             "insights_chosen_at, organization_id) "
             "VALUES (CAST(:a AS uuid), :on, now(), CAST(:o AS uuid))"),
@@ -814,7 +814,7 @@ class TestTheMailboxCheck:
     async def test_a_mailbox_whose_member_chose_off_writes_nothing(
         self, promoted, app_engine,  # noqa: F811
     ):
-        """D-EM-75 (owner 2026-12-08): no settings row, and a row with no
+        """D-EM-76 (owner 2026-12-08): no settings row, and a row with no
         stamp, read ON. Only a stamped false (the member's choice) is OFF."""
         p, tag = promoted, uuid.uuid4().hex[:8]
         no_row = _mailbox(p, p.org_a, tag, opted_in=False)
@@ -992,7 +992,7 @@ class TestTheOptIn:
             async with _as_member(p, p.org_b):
                 body = await assistant_mod.get_assistant_settings(
                     account_id=box.aid, user=user)
-                # D-EM-75: ON by default.
+                # D-EM-76: ON by default.
                 assert body["insights_enabled"] is True
                 # A body with no marker changes no choice.
                 req = assistant_mod.AssistantSettingsModel.model_validate(

@@ -1,7 +1,7 @@
 """WS-17 EM-T14b-2 — the Insights job: ON by default, history in, the budget.
 
 Spec: ``project-docs/specs/email_app_master_plan.md`` §13.5, §13.6 and §13.9.2.
-Decisions D-EM-43 and D-EM-75 (owner 2026-12-08: "facts on history and on by
+Decisions D-EM-43 and D-EM-76 (owner 2026-12-08: "facts on history and on by
 default").
 
 R7 fences named here:
@@ -739,6 +739,39 @@ class TestTheFiles:
             async with _as_app(p, p.org_a), email_core._tenant_session() as db:
                 assert await att_mod.fetch_attachment_for_account(
                     db, fid, mine.aid, max_bytes=10_000) is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_broken_body_answer_after_a_file_writes_nothing(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Every call comes before any write: a failed body call after a good
+        file call leaves the mail unread with one try (verifier round 1)."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        good = email_core._llm_json
+
+        async def _body_breaks(model_name, messages, *, max_tokens, feature=None, **kw):
+            if _INVOICE in messages[-1]["content"]:
+                return await good(model_name, messages, max_tokens=max_tokens,
+                                  feature=feature, **kw)
+            model.calls.append(messages)
+            return None, '{"facts": [', model_name
+        monkeypatch.setattr(email_core, "_llm_json", _body_breaks)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid, body="See the file.")
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 1)
+            assert stats.failed == 1 and len(model.calls) == 2
+            assert _facts(p.admin_engine, box.aid) == []
         finally:
             _purge(p.admin_engine, tag)
 

@@ -281,7 +281,7 @@ class AssistantSettingsModel(BaseModel):
     # whose mail also counts as outbound/internal for direction-aware
     # classification. Read-only ``own_domain`` is returned by GET for display.
     org_domains: list[str] = Field(default_factory=list)
-    # Insights for this mailbox (WS-17 EM-T14a, migration 231). D-EM-75
+    # Insights for this mailbox (WS-17 EM-T14a, migration 231). D-EM-76
     # (owner 2026-12-08, amends D-EM-39): ON by default. A mailbox with no
     # settings row, or with no stamp in ``insights_chosen_at``, reads ON. Only
     # a member who chose OFF keeps it off (``insights_store.opt_in_sql``). The
@@ -297,7 +297,7 @@ class AssistantSettingsModel(BaseModel):
 
 
 def insights_on(row: Any) -> bool:
-    """True when Insights is ON for the mailbox of ``row`` (D-EM-75).
+    """True when Insights is ON for the mailbox of ``row`` (D-EM-76).
 
     The Python form of ``insights_store.opt_in_sql``, for the GET and the PUT
     answer: no row is ON, a row with no stamp is ON, and a stamped row reads
@@ -468,7 +468,7 @@ async def get_assistant_settings(
             "org_domains": (
                 list(getattr(row, "org_domains", None) or []) if row else []
             ),
-            # D-EM-75: a missing row, or a row with no stamp, reads ON. The
+            # D-EM-76: a missing row, or a row with no stamp, reads ON. The
             # rule of ``insights_store.opt_in_sql``, read in Python.
             "insights_enabled": insights_on(row),
             # Read-only: the account's own domain, always treated as internal.
@@ -649,7 +649,7 @@ async def put_assistant_settings(
             "multi_rule_execution": req.multi_rule_execution,
             "sensitive_data_protection": req.sensitive_data_protection,
             "org_domains": org_domains,
-            # D-EM-75: the stored choice, which the upsert RETURNs. A body
+            # D-EM-76: the stored choice, which the upsert RETURNs. A body
             # with no marker changes nothing.
             "insights_enabled": insights_on(saved),
             "own_domain": own_domain,

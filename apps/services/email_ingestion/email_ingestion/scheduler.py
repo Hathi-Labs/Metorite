@@ -2593,6 +2593,18 @@ def _forget_this_loop(account_id: str) -> None:
         _scheduler_tasks.pop(account_id, None)
 
 
+async def _run_insights_hook(hooks: Any, account_id: str) -> None:
+    """The Insights hook of one cycle. A failure never stops the cycle. The
+    log carries the error type only, never mail text."""
+    try:
+        await run_hook(hooks.extract_insights, account_id)
+    except Exception as exc:
+        logger.warning(
+            "sync.extract_insights_failed account_id=%s error_type=%s",
+            account_id, type(exc).__name__,
+        )
+
+
 async def _account_sync_loop(
     account_id: str, interval_secs: int, *, organization_id: str,
 ) -> None:
@@ -2695,13 +2707,7 @@ async def _account_sync_loop(
                         )
                 # WS-17 EM-T14b-2: the Insights job, every cycle. Its gate
                 # (EMAIL_INSIGHTS) runs before any session opens.
-                try:
-                    await run_hook(hooks.extract_insights, account_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "sync.extract_insights_failed account_id=%s error=%s",
-                        account_id, str(exc),
-                    )
+                await _run_insights_hook(hooks, account_id)
                 # Send a scheduled digest if one is due (opt-in per account).
                 try:
                     await run_hook(hooks.send_digest, account_id)

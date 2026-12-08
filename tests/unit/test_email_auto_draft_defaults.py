@@ -235,7 +235,7 @@ async def test_the_get_for_a_new_mailbox_answers_the_shared_fixture() -> None:
     # on ON, so these lines pin the decision itself (D-EM-6).
     assert _FIXTURE["draft_replies"] is False
     assert _FIXTURE["follow_up_auto_draft"] is False
-    # Insights is ON for a new mailbox (D-EM-75, owner 2026-12-08).
+    # Insights is ON for a new mailbox (D-EM-76, owner 2026-12-08).
     assert _FIXTURE["insights_enabled"] is True
     # Auto-run is OFF for a new GMAIL mailbox (WS-17 EM-G11c2, G2).
     assert _FIXTURE["auto_run"] is False
@@ -284,7 +284,7 @@ async def test_the_put_answer_keeps_morning_brief_enabled() -> None:
 
 
 async def test_the_put_stores_and_answers_insights_enabled() -> None:
-    """EM-T14b-2 (D-EM-75): the PUT writes the choice only with the marker
+    """EM-T14b-2 (D-EM-76): the PUT writes the choice only with the marker
     ``insights_choice``, and the answer carries the stored rule back. A body
     with no marker keeps the stored value and its stamp."""
     db = _db()
