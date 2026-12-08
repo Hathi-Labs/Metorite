@@ -58,6 +58,7 @@ import {
   cardQuestion,
   firstName,
 } from "../lib/agentRuns";
+import { STAND_INS_COPY } from "../lib/answerStandIns";
 import { readOnlyLine } from "../lib/agentQuestions";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { AgentImageStrip } from "./AgentImageStrip";
@@ -99,9 +100,32 @@ export interface AgentQuestionCardProps {
   onAnswer: (answers: ElicitationAnswers) => void;
   /** Approve or Decline of a typed archive request. */
   onDecision: (decision: ArchiveDecision) => void;
+  /**
+   * SW-121b. Given only to the addressee of an open question, with the flag on.
+   * It draws one text button, "Let an admin answer for me", under the card.
+   * The host opens the panel with `via` `card`.
+   */
+  onStandIn?: () => void;
 }
 
-export function AgentQuestionCard({
+export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProps) {
+  const shown = Boolean(onStandIn) && !props.answer && props.open;
+  // ⚠️ The same tree with and without the button. `onStandIn` arrives after the
+  // stand-in read, and a new element type above the card would mount it again
+  // and erase an answer that the member types.
+  return (
+    <>
+      <AgentQuestionCardBody {...props} />
+      {shown ? (
+        <Button variant="text" size="none" icon="UserPlus" className="mt-1.5 gap-1.5 text-xs font-normal" data-stand-in-card-action="" onClick={onStandIn}>
+          {STAND_INS_COPY.cardAction}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+function AgentQuestionCardBody({
   elicitation,
   run,
   clientLabel,

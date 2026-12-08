@@ -28,7 +28,10 @@ from gateway.routes.email import signature_preview as _signature_preview
 # signature row of one mailbox).
 from gateway.routes.email import signature_settings as _signature_settings
 
-_ = (_signature_images, _signature_preview, _signature_settings)
+# Task 5536: imported for its route only (the preview of a chat card's body).
+from gateway.routes.email import markdown_preview as _markdown_preview
+
+_ = (_signature_images, _signature_preview, _signature_settings, _markdown_preview)
 
 # Flatten submodule namespaces into the package so the historical public surface
 # (incl. private ``_helpers`` the scheduler/tests import by name) is preserved.

@@ -451,6 +451,9 @@ CRM = App(
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-M10-UX-4 (task 5014): the test submit of a CRM admin. It writes
+        # nothing: the route rolls its savepoint back, so a held chat keeps it.
+        Route("POST", "/crm/forms/{form_id}/test", "crm_test_form", "A", off_door=_DOOR_READ),
         # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
         Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
               reason=_MAIL_APPROVAL),
