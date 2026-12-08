@@ -20,7 +20,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 #: The words of a send that the member's own mail server (IMAP/SMTP) did not
@@ -49,6 +49,14 @@ class SendAttachment(BaseModel):
     filename: str
     mime_type: str = "application/octet-stream"
     content_b64: str  # base64-encoded file content
+
+    @field_validator("mime_type", mode="before")
+    @classmethod
+    def _a_type_with_two_parts(cls, value: object) -> str:
+        """A browser gives no type for a file that it does not know. Such a
+        value, and one with no ``/``, is ``application/octet-stream``."""
+        main, _, sub = str(value or "").strip().partition("/")
+        return f"{main}/{sub}" if main and sub else "application/octet-stream"
 
 
 class ArtifactAttachment(BaseModel):
