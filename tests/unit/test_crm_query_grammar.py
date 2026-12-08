@@ -790,3 +790,41 @@ def test_a_request_cannot_set_lowered() -> None:
                            {"any": [_leaf("Paid_On", "eq", "2026-11-01"),
                                     _leaf("Paid_On", "in", ["2026-11-02"])]}))
     assert all(not leaf.lowered for node in nodes for leaf in node)
+
+
+# ── 8. DATA-2d: the CRM refuses the dataset bucket `age` ──────────────────────
+#
+# Spec: ``datasets.md`` §6.2 and ``semantic_model.md`` §5.1. Only the dataset
+# store takes ``age``. The CRM group keeps its own bucket list, so ``age`` is
+# a 422 with the same shape as any unknown bucket, and the CRM query keeps
+# the default list of ``studio_query``. Mutation: add ``age`` to
+# ``field_sql.BUCKETS`` -> the first case goes red.
+
+
+@pytest.mark.parametrize("key", ["Invoice_Date", "Paid_On"])
+def test_the_crm_group_refuses_age_as_any_unknown_bucket(key: str) -> None:
+    assert studio_query.AGE_BUCKET not in field_sql.BUCKETS
+    with pytest.raises(HTTPException) as week:
+        field_sql.check_group(_SCOPE, key, "week")
+    with pytest.raises(HTTPException) as age:
+        field_sql.check_group(_SCOPE, key, studio_query.AGE_BUCKET)
+    assert age.value.status_code == week.value.status_code == 422
+    assert age.value.detail == week.value.detail
+    with pytest.raises(HTTPException) as pair:
+        field_sql.check_groups(_SCOPE, key, "Status", studio_query.AGE_BUCKET)
+    assert pair.value.status_code == 422
+
+
+def test_the_crm_takes_the_default_bucket_list_of_the_grammar() -> None:
+    """No CRM module passes ``buckets`` to the shared parser or its schema,
+    so the shared default refuses ``age`` there too."""
+    for path in sorted(_CRM.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                assert not [k for k in node.keywords if k.arg == "buckets"], path.name
+    with pytest.raises(QueryError) as refused:
+        studio_query.check_aggregate_shape(
+            None, {"field": "Invoice_Date", "bucket": "age", "edges": [30, 60, 90]})
+    assert refused.value.code == VALUE_INVALID
+    assert '"age"' not in json.dumps(studio_query.aggregate_input_schema())

@@ -178,7 +178,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-PP | **People and Profile** | 🟢 active · M1 | `specs/people_center_app.md` | Metorite: project My Profile · next E-58 |
 | WS-EM | **Email** | 🟢 active · M0 | `specs/email_app_master_plan.md` · `specs/shared_mailbox.md` | Metorite: project My Email · Gmail in test mode (D122.4) · next E-05, E-09, E-11 |
 | WS-CRM | **CRM**: native mode, the Zoho mirror, and the cutover from one to the other | 🟢 active · M1 | `specs/crm_platform.md` | Metorite: epic 477, cutover sub-epic CRM-Z10 · CRM-Z10f decided (D133) · next H-333, CRM-Z10a to Z10e (the switch, owner ask 2026-10-28), CRM-U13, the whole-app UX batch, H-366· CRM-M, the CRM you talk to: `specs/crm_conversational.md` (D164 to D166), epic #1429, CRM-M1 (Change history, #1431) PR 1 merged (2026-11-04, migration 341). Next CRM-M1 PR 2 · D181, one record card: `specs/one_record_card.md`, ORC-1 (#1834) · CRM-SIG, customer signals: `specs/crm_conversational.md` §14, epic task 2430, slices in tasks 2435 to 2441 (spec only) |
-| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 only (D122.3) · next BR-8a, E-20 · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic task 2431, slices in tasks 2442 to 2447 (spec only, and D115 binds the WhatsApp parts) · D205.3 (2026-11-10): the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold |
+| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 only (D122.3) · next BR-8a, E-20 · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic task 2431, slices in tasks 2442 to 2447 (CH-TEAM-1a built, task 2442, migration 647. The rest is spec only, and D115 binds the WhatsApp parts) · D205.3 (2026-11-10): the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold |
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
 | WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
@@ -229,7 +229,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
 | WS-FO | **Front office apps** (D241) | 🟢 active · M2 | `specs/front_office_apps.md` | epic 4425 · task 4414 |
-| WS-DATA | **Datasets**: rows never pass through the model. The platform fetches every page of a connection into a short-lived dataset, queries it with the one grammar, and writes the file (owner ask, 2026-12-06) | 🟢 active · M1 | `specs/datasets.md` · `specs/api_connections.md` §2.15 · `specs/one_assistant_context.md` §7.2 | Metorite: epic 5398 (DATA-0). The slices are its subtasks, with one `Demo` task for each rung · builds on 5396 (API-10c-P) and 5399 (SBX-PROD-6a′) · flag `DATASETS_ORGS`, default empty · next DATA-1a, DATA-2a |
+| WS-DATA | **Datasets**: rows never pass through the model. The platform fetches every page of a connection into a short-lived dataset, queries it with the one grammar, and writes the file (owner ask, 2026-12-06) | 🟢 active · M1 | `specs/datasets.md` · `specs/api_connections.md` §2.15 · `specs/one_assistant_context.md` §7.2 | Metorite: epic 5398 (DATA-0). The slices are its subtasks, with one `Demo` task for each rung · builds on 5396 (API-10c-P) and 5399 (SBX-PROD-6a′) · flag `DATASETS_ORGS`, default empty · DATA-2a, 2b, 2c, 2d, 2e, 2g and the texts of 2f are built dark · next the measurement of 2f (task 5532), DATA-1a |
 
 ### 2.2 Earlier rows (WS-0 to WS-67)
 
@@ -6025,7 +6025,7 @@ AI Studio."                                               (chat, 2026-11-08)
 3. **A sandbox per organization and per person (choice 3).**
    - No org shares a run with another org. Metorite stores a package layer once only when its hash is the same. The layer counts against the cap of each org that uses it.
    - Each org owns its secrets, connectors, credits and caps. An admin stops all code of the org with one switch.
-   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks.
+   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks. **Amended by D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts it.
    - A holder of `studio:publish` approves each version and each package list.
    - Code reads and writes with the rights of the viewer, never of the author.
    - A restricted field never enters a sandbox, unless a reviewer approves it.
@@ -7150,6 +7150,26 @@ The owner did not tick the options on the task. The agent metorite-78 read the w
 The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person certifies), D236.2 and D247 with its measurement. No person gets a score, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D257 entries merge. `tests/unit/test_cohesion_map.py` checks the new map row. The fences of each row of `company_model.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
+### D258 — Each member who can use AI Studio may write code, and an admin may restrict code to named people (DECIDED, owner, 2026-12-07)
+
+Owner words in chat, 17:05 UTC, relayed by metorite-78 on 2026-12-07. Task 5540. Owning spec: **`specs/ai_studio_rows/J7.md`** (J7-OPEN). Board: **WS-STU**.
+
+```text
+"I don't want any unnecessary limitations, just to prevent people from building
+small applications for their own workflows that connect with the rest of
+Metorite, depending on their access control level."
+```
+
+**It amends D202 item 3, the line "Writing code is off by default". It reopens no other decision.**
+
+1. **The default.** Each member who holds `feature:studio` may write code. No list is needed.
+2. **The restriction is optional.** An admin turns it on in Studio settings, then names people and groups (D12 grants). While it is off, the settings page says "Everyone who can use AI Studio".
+3. **An org with a list keeps it.** An org whose stored list names a person or a group stays restricted. A save that removes the last name never opens the org.
+4. **What stays.** The pause switch of the org stops all code. A private draft stays private. The sharing and approval rules do not change: tasks 5543 and 5550 own them. A second holder of `studio:publish` still approves a version before another member runs it.
+5. **Dark first.** `STUDIO_CODE_OPEN_ORGS` holds the new default, and it is empty by default. Empty means the rule of D202 item 3. The flip is the gate `enforcement-flip`. The admins default of task 5540 (`STUDIO_CODE_ADMINS_ORGS`, never set) is withdrawn.
+
+Fence: `tests/unit/test_studio_code_right.py` (the D258 section) and `tests/unit/test_studio_code_right_r8.py` (R8). `tests/unit/test_studio_code_approval_r8.py::test_r8_an_open_org_still_needs_a_second_holder_to_approve` holds item 4. `tests/unit/test_decision_ids.py` fails when two D258 entries merge. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

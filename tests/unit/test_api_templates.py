@@ -179,9 +179,11 @@ def test_the_query_keys_of_an_op_are_a_closed_list():
     call = build(ZOHO_BOOKS, "list_invoices", {"status": "unpaid", "page": 2, "per_page": 40})
     assert call.path == "/books/v3/invoices"
     assert call.query == (("page", "2"), ("per_page", "40"), ("status", "unpaid"))
+    # API-10c-2 takes ``search_text`` on the invoices. ``item_name`` is a key
+    # of invoices.yml that the template does not take (a change on purpose).
     with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_invoices", {"search_text": "acme"})
-    assert (caught.value.name, caught.value.why) == ("search_text", "unknown")
+        build(ZOHO_BOOKS, "list_invoices", {"item_name": "acme"})
+    assert (caught.value.name, caught.value.why) == ("item_name", "unknown")
     # API-10c-P: ``filter_by`` is a choice key now. The chat sends a word,
     # and a value with a dot never passes the closed shape.
     with pytest.raises(BadCall) as caught:
@@ -217,14 +219,20 @@ def test_list_contacts_is_a_paged_class_a_read_with_no_total():
     validate(ZOHO_BOOKS, CLIENT_HOSTS)
 
 
-def test_list_contacts_takes_the_page_keys_only():
+def test_list_contacts_takes_the_page_keys_and_the_closed_filters():
+    """API-10c-2 (task 5219): the contacts take the name filters of
+    ``contacts.yml``. A ``filter_by`` value holds a dot, and an email holds
+    ``@`` and a dot, so the closed grammar keeps both out."""
     op = ZOHO_BOOKS.op("list_contacts")
-    assert [k for k, _ in op.query] == ["page", "per_page"]
+    assert [k for k, _ in op.query] == [
+        "page", "per_page", "contact_type", "contact_name", "contact_name_startswith",
+        "contact_name_contains", "company_name", "company_name_startswith",
+        "company_name_contains", "search_text", "sort_column"]
     call = build(ZOHO_BOOKS, "list_contacts", {"page": 3, "per_page": op.paging.size})
     assert call.method == "GET" and call.path == "/books/v3/contacts"
     assert call.query == (("page", "3"), ("per_page", str(op.paging.size)))
     assert build(ZOHO_BOOKS, "list_contacts", {}).query == ()
-    for key in ("contact_name", "search_text", "filter_by", "email", "contact_id"):
+    for key in ("filter_by", "email", "contact_id", "phone"):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, "list_contacts", {key: "x"})
         assert (caught.value.name, caught.value.why) == (key, "unknown")

@@ -221,15 +221,12 @@ test.describe("A card answered after the assistant restarted", () => {
     await expect(answered).toContainText("Approved");
     for (const t of TASKS) await expect(answered).toContainText(t);
     await expect(page.getByText(REPLY).first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText("Your answer went to it as a new message.")).toBeVisible();
+    // Task 5535 item 5: a late answer draws no notice. The thread goes on.
+    await expect(page.getByText("The chat had stopped waiting")).toHaveCount(0);
     await expectNoEnvelope(page);
 
-    // The notice only informs, so the member can dismiss it (owner report,
-    // 2026-10-17). It is a slim line, not the warning card.
-    const marker = page.locator("[data-chat-notice-marker]");
-    await expect(marker).toBeVisible();
-    await marker.getByRole("button", { name: "Dismiss" }).click();
-    await expect(page.getByText("Your answer went to it as a new message.")).toHaveCount(0);
+    // No notice line at all, so there is nothing to dismiss (task 5535).
+    await expect(page.locator("[data-chat-notice-marker]")).toHaveCount(0);
   });
 
   test("an answer that meets a live run steers it, and is not lost", async ({ page }) => {
@@ -249,8 +246,8 @@ test.describe("A card answered after the assistant restarted", () => {
     const steer = (await chatBodies(page))[1];
     expect(steer.message).toBe(CONFIRM.resumeMessage);
     expect(steer.cardAnswer).toEqual(CONFIRM.resumeDisplay);
-    // The notice says where it went, and never "as a new message".
-    await expect(page.getByText("Your answer went into the current reply.")).toBeVisible();
+    // Task 5535 item 5: no notice, also for a steered answer.
+    await expect(page.getByText("The chat had stopped waiting")).toHaveCount(0);
     await expect(page.getByText("Your answer went to it as a new message.")).toHaveCount(0);
     // The steer box draws the answered card, with the steer cue.
     const box = page.locator("[data-chat-steer]");
@@ -430,7 +427,7 @@ async function parkAndReload(page: Page) {
   await startTurn(page, RESUME_TITLE);
   // The park: the row reads as a live wait, never "Done", and the card stays.
   await expect(resumeRow(page)).toHaveAttribute("data-run-tone", "parked", { timeout: 15_000 });
-  await expect(resumeRow(page)).toContainText("Waiting for your answer");
+  await expect(resumeRow(page)).toContainText("Waiting for your approval");
   await expect(resumeRow(page)).not.toContainText("·");
   await page.waitForTimeout(3_000);
   await expect(page.locator("[data-confirmation-approve]")).toBeVisible();
@@ -441,7 +438,7 @@ async function parkAndReload(page: Page) {
   // The card comes back from the pending asks, with the same words.
   await expect(page.locator("[data-confirmation-approve]")).toBeVisible({ timeout: 30_000 });
   await expect(resumeRow(page)).toHaveAttribute("data-run-tone", "parked", { timeout: 30_000 });
-  await expect(resumeRow(page)).toContainText("Waiting for your answer");
+  await expect(resumeRow(page)).toContainText("Waiting for your approval");
   await expect(resumeRow(page)).not.toContainText("·");
   await expect(page.getByText(PARKED_TEXT).first()).toBeVisible();
   expect(await doneSeen(page)).toBe(0);
@@ -662,7 +659,7 @@ const doneBeforePartTwo = (page: Page) =>
 async function parkCaseA(page: Page, reload: boolean) {
   await startTurn(page, RESUME_TITLE);
   await expect(resumeRow(page)).toHaveAttribute("data-run-tone", "parked", { timeout: 15_000 });
-  await expect(resumeRow(page)).toContainText("Waiting for your answer");
+  await expect(resumeRow(page)).toContainText("Waiting for your approval");
   // The lists of the park reach the chat. A list within DONE_HOLD_MS of the
   // park is held, so the 200's `sameReply` alone must carry this tab.
   await page.waitForTimeout(6_000);

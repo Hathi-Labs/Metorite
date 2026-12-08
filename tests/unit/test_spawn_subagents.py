@@ -2,7 +2,7 @@
 
 Spec ``project-docs/specs/one_assistant_context.md`` §4.5 (OA-9b narrowings 1
 to 7), §5 (the OA-9b acceptance line) and §6.2. The tool lets the main
-assistant run up to 5 read-only children at once, dark behind
+assistant run up to 10 read-only children at once (CAPS-2), dark behind
 ``SPAWN_SUBAGENTS_ORGS``.
 
 Hermetic: no database, no network, no Redis. The sub-run seam
@@ -14,11 +14,13 @@ Mutations this file catches (each run red, then restored):
 
 * M1 the flag check leaves the tool -> ``test_the_flag_off_runs_no_child``;
 * M2 ``_drop_spawn_tool`` is not called -> ``test_the_executor_drops_the_tool_for_another_org``;
-* M3 the spawn counter never counts -> ``test_a_turn_makes_at_most_two_spawn_calls``;
+* M3 the spawn counter never counts -> ``test_a_turn_makes_at_most_four_spawn_calls``;
 * M4 the job clock is gone -> ``test_a_job_past_its_clock_gives_an_error_item``;
 * M5 the fan-out does not cancel on Stop -> ``test_stop_during_a_fan_out_cancels_every_child``;
 * M6 ``spawn_subagents`` leaves ``DELEGATION_TOOLS`` -> ``test_the_tool_is_a_delegation_tool``;
-* M7 ``max_iterations`` rises above 3 -> ``test_a_child_stops_after_four_model_calls``;
+* M7 ``max_iterations`` leaves ``Job.rounds`` - 1 -> ``test_a_child_stops_after_its_rounds``;
+* M10 the headless round takes the spawn values ->
+  ``test_a_headless_round_runs_at_most_four_calls_and_90_seconds``;
 * M8 the parent reads the raw text of a child -> ``test_the_parent_reads_only_parsed_items``;
 * M9 the child binds no job on its own frame -> ``test_each_child_binds_its_own_job``.
 """
@@ -374,32 +376,32 @@ def test_the_orchestrator_held_set_is_the_same_with_the_flag_on(monkeypatch, _he
     assert open_run - held_run == EXPECTED_WITHHELD["orchestrator"]
 
 
-# ── Five at once, a sixth named (acceptance 1) ──────────────────────────────
+# ── Ten at once, an eleventh named (acceptance 1, CAPS-2) ───────────────────
 
 
 async def _barrier(fake: FakeSub, job) -> str:
-    """Wait until five children run at once, then answer."""
+    """Wait until ten children run at once, then answer."""
     gate = getattr(fake, "gate", None)
     if gate is None:
         gate = fake.gate = asyncio.Event()  # type: ignore[attr-defined]
-    if fake.running >= 5:
+    if fake.running >= 10:
         gate.set()
     await asyncio.wait_for(gate.wait(), 5)
     return _items(job.number)
 
 
-def test_five_jobs_run_at_once_and_a_sixth_is_named(spawn) -> None:
-    fake = spawn(FakeSub({n: _barrier for n in range(1, 6)}))
-    text = _run(at.spawn_subagents(_jobs(*[_job(f"Job text {n}.") for n in range(1, 7)])))
-    assert fake.max_running == 5
-    assert sorted(fake.started) == [1, 2, 3, 4, 5]
-    assert "fact 5" in text and "fact 1" in text
-    assert "At most 5 jobs run in one call" in text
-    assert 'job 6 ("Job text 6.")' in text
+def test_ten_jobs_run_at_once_and_an_eleventh_is_named(spawn) -> None:
+    fake = spawn(FakeSub({n: _barrier for n in range(1, 11)}))
+    text = _run(at.spawn_subagents(_jobs(*[_job(f"Job text {n}.") for n in range(1, 12)])))
+    assert fake.max_running == 10
+    assert sorted(fake.started) == list(range(1, 11))
+    assert "fact 10" in text and "fact 1" in text
+    assert "At most 10 jobs run in one call" in text
+    assert 'job 11 ("Job text 11.")' in text
 
 
 def test_the_cap_equals_the_cap_of_the_other_fan_out() -> None:
-    assert sc.MAX_JOBS == at._PARALLEL_MAX == 5
+    assert sc.MAX_JOBS == at._PARALLEL_MAX == 10
 
 
 def test_a_job_that_the_parser_refuses_does_not_stop_the_others(spawn) -> None:
@@ -414,7 +416,7 @@ def test_a_call_with_no_valid_job_runs_nothing_and_uses_no_spawn(spawn) -> None:
     fake = spawn()
     assert "jobs must be a JSON array" in _run(at.spawn_subagents("not json"))
     assert fake.calls == []
-    for _ in range(2):  # the bad calls did not use the 2 spawns of the turn
+    for _ in range(sc.MAX_SPAWNS_PER_TURN):  # the bad calls used no spawn of the turn
         assert "fact 1" in _run(at.spawn_subagents(_jobs(_job())))
 
 
@@ -446,8 +448,10 @@ def test_the_fan_out_has_its_own_clock(monkeypatch, spawn) -> None:
     assert fake.cancelled == [1]
 
 
-def test_the_clocks_are_120_and_180() -> None:
-    assert sc.JOB_TIMEOUT_S == 120.0 and sc.FANOUT_TIMEOUT_S == 180.0
+def test_the_clocks_are_900_and_960() -> None:
+    """CAPS-2: the loop budget < the job clock < the fan-out clock."""
+    assert sc.JOB_TIMEOUT_S == 900.0 and sc.FANOUT_TIMEOUT_S == 960.0
+    assert sc.CHILD_LOOP_BUDGET_S < sc.JOB_TIMEOUT_S < sc.FANOUT_TIMEOUT_S
 
 
 # ── Stop (acceptance 3) ─────────────────────────────────────────────────────
@@ -649,16 +653,17 @@ def test_a_child_with_nothing_gives_no_items_line(spawn) -> None:
     assert "No items found." in _run(at.spawn_subagents(_jobs(_job())))
 
 
-# ── Two spawn calls a turn (§6.2) ───────────────────────────────────────────
+# ── Four spawn calls a turn (§6.2, CAPS-2) ──────────────────────────────────
 
 
-def test_a_turn_makes_at_most_two_spawn_calls(spawn) -> None:
+def test_a_turn_makes_at_most_four_spawn_calls(spawn) -> None:
     fake = spawn()
-    for _ in range(2):
+    for _ in range(4):
         assert "fact 1" in _run(at.spawn_subagents(_jobs(_job())))
-    third = _run(at.spawn_subagents(_jobs(_job())))
-    assert third == at._SPAWN_LIMIT
-    assert len(fake.calls) == 2
+    fifth = _run(at.spawn_subagents(_jobs(_job())))
+    assert fifth == at._SPAWN_LIMIT
+    assert "4 spawn_subagents calls" in fifth
+    assert len(fake.calls) == 4
 
 
 def test_a_new_run_has_two_spawn_calls_again(spawn) -> None:
@@ -677,24 +682,41 @@ def test_a_frame_with_no_run_id_makes_no_spawn(spawn) -> None:
     assert fake.calls == []
 
 
-def test_a_turn_makes_at_most_ten_children() -> None:
-    assert sc.MAX_SPAWNS_PER_TURN * sc.MAX_JOBS == 10
+def test_a_turn_makes_at_most_forty_children() -> None:
+    assert sc.MAX_SPAWNS_PER_TURN * sc.MAX_JOBS == 40
 
 
-# ── Four model calls a child (acceptance 6) ─────────────────────────────────
+# ── The model calls of a child (acceptance 6, CAPS-2) ───────────────────────
 
 
-def test_a_child_stops_after_four_model_calls() -> None:
-    """A scripted child that always calls a tool: 3 rounds, then MAF's one final
-    call with ``tool_choice`` ``none``. The wall clock is the hard stop."""
+def _loop_child(job: sc.Job) -> tuple[WireModel, list[str]]:
+    """Drive the REAL worker for *job* on a wire that always calls a tool."""
     calls: list[str] = []
     wire = WireModel([completion(calls=[("remember", "{}")])])
-    job = sc.Job(number=1, job="Loop.", tools=("remember",), tier="fast")
     with artifact_context_scope():
         bind_artifact_context(run_id="run-r", agent_name="orchestrator", no_egress=False)
         sc.bind_job(job)
         agent = build_worker(wire, [counted("remember", calls)])
         asyncio.run(agent.run("do it"))
+    return wire, calls
+
+
+def test_a_child_stops_after_its_rounds() -> None:
+    """A scripted spawn child that always calls a tool: 14 rounds, then MAF's
+    one final call with ``tool_choice`` ``none``. The wall clock is the hard
+    stop."""
+    wire, calls = _loop_child(
+        sc.Job(number=1, job="Loop.", tools=("remember",), tier="fast"))
+    assert len(wire.bodies) == sc.MAX_CHILD_ROUNDS == 15
+    assert [b.get("tool_choice") for b in wire.bodies] == ["auto"] * 14 + ["none"]
+    assert calls == ["remember"] * 14, "the last call ran no tool"
+
+
+def test_a_child_of_four_rounds_stops_after_four_model_calls() -> None:
+    """A job that binds 4 rounds makes 4 model calls: 3 rounds, then the
+    final call with the tools off."""
+    wire, calls = _loop_child(sc.Job(number=1, job="Loop.", tools=("remember",),
+                                     tier="fast", rounds=4, loop_budget_s=90.0))
     assert len(wire.bodies) == 4
     assert [b.get("tool_choice") for b in wire.bodies] == ["auto", "auto", "auto", "none"]
     assert calls == ["remember"] * 3, "the fourth call ran no tool"
@@ -706,8 +728,37 @@ def test_the_worker_client_carries_the_round_cap() -> None:
         bind_artifact_context()
         agent = mod.build_agents()[0]
     config = agent.client.function_invocation_configuration
-    assert config["max_iterations"] == sc.MAX_CHILD_ROUNDS - 1 == 3
-    assert config["max_duration_seconds"] == sc.CHILD_LOOP_BUDGET_S
+    assert config["max_iterations"] == sc.MAX_CHILD_ROUNDS - 1 == 14
+    assert config["max_duration_seconds"] == sc.CHILD_LOOP_BUDGET_S == 870.0
+
+
+def test_a_headless_round_runs_at_most_four_calls_and_90_seconds(monkeypatch) -> None:
+    """CAPS-2: the headless AUTO round keeps 4 model calls and 90 s. Its turn
+    clock is 120 s, so the spawn values (15 calls, 870 s) would let the turn
+    clock stop a round before its final call. ``run_worker`` binds the job,
+    the REAL worker builds on that frame, and the scripted child stops after
+    4 calls."""
+    from gateway.jobs import headless_turn as ht
+    from orchestrator import executor
+
+    seen: dict[str, Any] = {}
+
+    async def _run_agent(name, payload, **_kw):
+        seen["job"] = sc.bound_job()
+        mod = load_agent_module(WORKER_DIR)
+        seen["config"] = mod.build_agents()[0].client.function_invocation_configuration
+        return "done"
+
+    monkeypatch.setattr(executor, "run_agent", _run_agent)
+    assert asyncio.run(ht.run_worker("Read.", run_id="r-1", org=ORG, member="m@x.test",
+                                     tools=("remember",))) == "done"
+    job = seen["job"]
+    assert (job.rounds, job.loop_budget_s) == (ht.ROUND_CALLS, ht.ROUND_LOOP_BUDGET_S) == (4, 90.0)
+    assert seen["config"]["max_iterations"] == 3
+    assert seen["config"]["max_duration_seconds"] == 90.0
+    assert ht.ROUND_LOOP_BUDGET_S < ht.DEFAULT_TIME_CAP_S
+    wire, calls = _loop_child(job)
+    assert len(wire.bodies) == 4 and calls == ["remember"] * 3
 
 
 # ── One caller, one fan-out ─────────────────────────────────────────────────

@@ -490,9 +490,20 @@ async def test_the_upload_token_never_reaches_a_log_or_a_traceback(
 
     litellm puts a redaction filter of its own on the ``httpx`` logger when it
     loads, and this process loads it. So the test keeps only the filter of
-    this module on that logger, and the fence proves that filter alone."""
+    this module on that logger, and the fence proves that filter alone.
+
+    ``configure_logging`` puts a URL mask on each root handler, and pytest
+    uses the same capture handlers for the whole worker. A test that runs
+    the gateway startup earlier leaves that mask on them. The mask edits the
+    record in place and changes ``AttachmentSessions(`` to ``***``, so the
+    PUT line is lost (task 5527, shard 6). So each root handler drops that
+    mask here too, and the fence still proves the filter of this module."""
     target = logging.getLogger("httpx")
     monkeypatch.setattr(target, "filters", _marked(target))
+    for handler in {*logging.getLogger().handlers, caplog.handler}:
+        monkeypatch.setattr(handler, "filters", [
+            f for f in handler.filters
+            if not getattr(f, "server_url_root_mask", False)])
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="httpx")
     caplog.set_level(logging.DEBUG, logger="httpcore")

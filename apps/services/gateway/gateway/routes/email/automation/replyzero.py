@@ -3297,12 +3297,18 @@ async def reclassify_reply_zero_status(
     return {k: v for k, v in job.items() if k != "token"}
 
 
+#: CAPS-3 (task 5430): the most rows of one /reply-zero page. It was 200.
+REPLY_ZERO_MAX_LIMIT = 2000
+
+
 @router.get("/reply-zero")
 async def reply_zero(
     background: BackgroundTasks,
     account_id: str = Query(...),
     type: str = Query("needs_reply"),  # needs_reply | awaiting | done
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=REPLY_ZERO_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """Threads in a Reply Zero bucket, read straight from the stored,
@@ -3315,6 +3321,8 @@ async def reply_zero(
     classified yet we kick off a one-off background backfill so the next poll is
     populated; an existing draft for the thread is surfaced (``draft_id``) so the
     UI offers "View draft" instead of drafting a second reply."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -3350,8 +3358,8 @@ async def reply_zero(
                -- The thread id breaks a tie, so a bigger LIMIT begins with
                -- the smaller one and the chat's next page repeats nothing.
                ORDER BY ts.last_message_at DESC NULLS LAST, ts.thread_id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "st": want, "limit": limit})).fetchall()
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "st": want, "limit": limit, "offset": offset})).fetchall()
 
         # Cold start: nothing classified yet → schedule a one-off backfill so the
         # next poll fills in, instead of the old whole-inbox fallback.

@@ -296,6 +296,9 @@ async def test_endless_paging_is_cut_at_the_page_cap(monkeypatch):
     assert srv.pages == _maf_mcp.MAX_TOOL_PAGES, srv.pages
     down = [e for e in logs if e["event"] == "mcp.unreachable"]
     assert down and down[0]["reason"] == "too_many_pages"
+    # CAPS-2: the line says how far the list got before it stopped.
+    assert down[0]["pages"] == _maf_mcp.MAX_TOOL_PAGES + 1
+    assert down[0]["tools_listed"] > 0 and down[0]["budget_s"] == _maf_mcp.CONNECT_BUDGET_S
 
 
 @pytest.mark.usefixtures("fast_budgets")

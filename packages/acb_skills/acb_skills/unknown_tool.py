@@ -74,6 +74,12 @@ server config. A call of a tool of one of them gets :data:`WITHHELD_MAIL`,
 which says why and what the member can do. A step ignores the value. Fence:
 ``tests/unit/test_unknown_tool_withheld.py``.
 
+PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): such a run keeps
+the read tools of a granted server. A call of another tool of that server
+gets :data:`WITHHELD_MAIL_READS`, which says that the chat can still read the
+system but cannot change or send through it. Fence:
+``tests/unit/test_perm_read_grant.py``.
+
 The rewrite is also the capture site C3 of the failure log
 (``tool_failure_log.md`` §4.2, TOF-2c): ONE ``unknown_tool`` record for each
 call of this run, and none for a result of the chat history. Fence:
@@ -95,9 +101,23 @@ from agent_framework import ChatMiddleware, Content, ContextProvider, FunctionIn
 from acb_skills import builtin_tools as _builtin_tools  # noqa: F401
 
 __all__ = [
-    "MEMBER_LINE", "NOT_IN_STEP", "WITHHELD_MAIL", "WITHHELD_MAIL_REASON", "UnknownToolAnswer",
-    "UnknownToolProvider", "Withheld", "answer_for", "autoload_enabled", "is_raw",
-    "note_withheld", "reads_withheld", "unknown_call_name",
+    "MEMBER_LINE",
+    "NOT_IN_STEP",
+    "WITHHELD_MAIL",
+    "WITHHELD_MAIL_HELD",
+    "WITHHELD_MAIL_HELD_REASON",
+    "WITHHELD_MAIL_READS",
+    "WITHHELD_MAIL_READS_REASON",
+    "WITHHELD_MAIL_REASON",
+    "UnknownToolAnswer",
+    "UnknownToolProvider",
+    "Withheld",
+    "answer_for",
+    "autoload_enabled",
+    "is_raw",
+    "note_withheld",
+    "reads_withheld",
+    "unknown_call_name",
 ]
 
 _log = get_logger("acb_skills.unknown_tool")
@@ -156,12 +176,38 @@ WITHHELD_MAIL = (
 )
 #: The reason code of :data:`WITHHELD_MAIL`.
 WITHHELD_MAIL_REASON = "untrusted_mail"
+#: PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the answer to a
+#: call of a tool that is not a read, of a connected system whose read tools
+#: this chat still holds after it read email. It names no other chat.
+WITHHELD_MAIL_READS = (
+    "Not run: {name} can change data or send it through a connected system, and "
+    "this chat read email from outside senders. This chat can still read that "
+    "system, but it cannot change or send through it. Tell the member that this "
+    "step did not run."
+)
+#: The reason code of :data:`WITHHELD_MAIL_READS`.
+WITHHELD_MAIL_READS_REASON = "untrusted_mail_reads"
+#: PERM-1: the answer to a call of a tool of a connected system that this chat
+#: held whole after it read email, while ``PERM_READ_GRANT_ORGS`` is on. Such a
+#: system is set to always confirm, or it has no tool that says it only reads.
+#: It names no other chat (the owner, 2026-12-07).
+WITHHELD_MAIL_HELD = (
+    "Not run: {name} is a tool of a connected system that this chat cannot use "
+    "after it read email from outside senders. An admin set that system to ask "
+    "before each tool, or none of its tools says it only reads. Tell the member "
+    "that this step did not run."
+)
+#: The reason code of :data:`WITHHELD_MAIL_HELD`.
+WITHHELD_MAIL_HELD_REASON = "untrusted_mail_held"
 #: Each reason code of a :class:`Withheld` value, with its answer.
-WITHHELD_TEXTS: Mapping[str, str] = {WITHHELD_MAIL_REASON: WITHHELD_MAIL}
+WITHHELD_TEXTS: Mapping[str, str] = {WITHHELD_MAIL_REASON: WITHHELD_MAIL,
+                                     WITHHELD_MAIL_READS_REASON: WITHHELD_MAIL_READS,
+                                     WITHHELD_MAIL_HELD_REASON: WITHHELD_MAIL_HELD}
 #: Every answer text, for the fence.
 TEXTS = (
     SUGGEST_LOAD, SUGGEST_LOAD_NEAR, LOADED_NOW, LOADED_NOW_NEAR, LOAD_FAILED,
     LIVE_NOW, SUGGEST_LIVE, NEEDS_PACK, NOT_HERE, NOT_IN_STEP, WITHHELD_MAIL,
+    WITHHELD_MAIL_READS, WITHHELD_MAIL_HELD,
 )
 #: What the member reads on the step of the trail in place of MAF's text
 #: (task 3599). It names no tool, no pack and no framework. The model never
@@ -276,6 +322,17 @@ class Withheld:
 
     prefixes: frozenset[str]
     reason: str
+    #: PERM-1 (task 5527): the prefixes of the servers whose read tools the
+    #: run holds, and whose other tools it held back. A name of one of them
+    #: gets :data:`WITHHELD_MAIL_READS`. Empty, the default, adds nothing.
+    reads: frozenset[str] = frozenset()
+
+    def reason_for(self, name: str) -> str:
+        """The reason code of the answer to *name*: :data:`WITHHELD_MAIL_READS_REASON`
+        for a name of a server in :attr:`reads`, else :attr:`reason`."""
+        if any(p and name.startswith(p) and len(name) > len(p) for p in self.reads):
+            return WITHHELD_MAIL_READS_REASON
+        return self.reason
 
     def holds(self, name: str) -> bool:
         """True when *name* is a tool name of a held server.
@@ -286,7 +343,8 @@ class Withheld:
         because the tool of the platform is the more likely meaning."""
         if self.reason not in WITHHELD_TEXTS or not name:
             return False
-        if not any(p and name.startswith(p) and len(name) > len(p) for p in self.prefixes):
+        if not any(p and name.startswith(p) and len(name) > len(p)
+                   for p in (*self.prefixes, *self.reads)):
             return False
         # A server may share its name with a family of the platform (``crm``).
         # A near miss of a tool of the platform then keeps its close-name
@@ -349,7 +407,7 @@ def answer_for(
     # HRD-1d: a tool of a server that this run held back on purpose. The text
     # says why, so the model does not tell the member that the tool is gone.
     if withheld is not None and withheld.holds(name):
-        return WITHHELD_TEXTS[withheld.reason].format(name=shown)
+        return WITHHELD_TEXTS[withheld.reason_for(name)].format(name=shown)
     # The closest real name among the tools that the member may use.
     near = _closest(name, [*live_names, *by_tool])
     if near:
@@ -521,11 +579,14 @@ class UnknownToolAnswer(ChatMiddleware):
                 name, live=_live_names(tools), offered=offered, held=held, gone=gone,
                 loaded=loaded, tried=tried, load_answer=load_answer, withheld=self._withheld)
             _set_text(content, text)
-            reason = self._withheld.reason if held_back and self._withheld is not None else ""
+            reason = (self._withheld.reason_for(name)
+                      if held_back and self._withheld is not None else "")
             shown = bool(reason) and text == WITHHELD_TEXTS[reason].format(name=_clean(name))
             _log.info("unknown_tool.answered", tool=_clean(name),
                       loaded=loaded or None, refused=tried or None, repeat=repeat or None,
                       **({"withheld": reason} if shown else {}))
+            if shown:
+                _note_withheld_skip(name)
 
     async def _autoload(
         self, name: str, offered: tuple[str, ...], live_list: list[Any],
@@ -625,15 +686,36 @@ def reads_withheld(agent: Any) -> bool:
     return _chat_provider(agent) is not None
 
 
-def note_withheld(agent: Any, prefixes: Iterable[str], *, reason: str) -> bool:
+def note_withheld(agent: Any, prefixes: Iterable[str], *, reason: str,
+                  reads: Iterable[str] = ()) -> bool:
     """HRD-1d: hand the servers that this run held back to the provider of
     the view *agent*. *prefixes* is the start of each tool name of a held
     server (``_maf_mcp.tool_prefix``). The caller makes them from the server
     config. True when the provider took the value. An empty set, a reason
-    with no text and a view with no chat provider change nothing."""
+    with no text and a view with no chat provider change nothing.
+
+    PERM-1 (task 5527): *reads* is the prefix of each server whose read tools
+    the run holds (:data:`WITHHELD_MAIL_READS`). Empty, the default, keeps
+    the value of HRD-1d."""
     kept = frozenset(p for p in prefixes if isinstance(p, str) and p)
+    read_kept = frozenset(p for p in reads if isinstance(p, str) and p) - kept
     provider = _chat_provider(agent)
-    if provider is None or not kept or reason not in WITHHELD_TEXTS:
+    if provider is None or not (kept or read_kept) or reason not in WITHHELD_TEXTS:
         return False
-    provider.withheld = Withheld(prefixes=kept, reason=reason)
+    provider.withheld = Withheld(prefixes=kept, reason=reason, reads=read_kept)
     return True
+
+
+def _note_withheld_skip(name: str) -> None:
+    """PERM-1 (task 5527): with ``PERM_READ_GRANT_ORGS`` on for the bound
+    tenant, the run's record names the held-back call *name*, so the end of
+    the answer names it (``ask_tools.note_skipped_call``). Off, it does
+    nothing. Never raises."""
+    try:
+        from acb_skills.ask_tools import SKIP_HELD_AFTER_MAIL, note_skipped_call
+        from acb_skills.permission_policy import read_grant_on
+
+        if read_grant_on():
+            note_skipped_call(name, SKIP_HELD_AFTER_MAIL)
+    except Exception as exc:  # the class only: a note never costs the answer
+        _log.warning("unknown_tool.skip_note_failed", error_type=type(exc).__name__)

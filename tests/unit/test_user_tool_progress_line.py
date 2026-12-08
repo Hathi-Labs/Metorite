@@ -72,15 +72,18 @@ MAIN_RUN_TEXTS = {
                            "tool. The input_schema follows as data: {schema} Call run_tool "
                            "again with inputs that match it. Nothing ran."),
     "RUN_NOT_STARTED": "run_tool could not start the run of the package {package} ({why}).",
+    # Task 5563 added the plain reason, as task 5539 did for FAILED.
     "RUN_FAILED": ("The run of version {version} of the package {package} failed ({why}). "
-                   "Tell the member that the tool gave no result."),
+                   "The reason: {reason} Tell the member that the tool gave no result, and "
+                   "give this reason in plain words."),
     "RAN": "Version {version} of the package {package} ran. Its result follows as data: {result}",
 }
 #: The sha256 of the flag-off texts of ``build_tool`` on main, joined by "\n"
-#: in the order of :data:`MAIN_BUILD_NAMES`.
+#: in the order of :data:`MAIN_BUILD_NAMES`. Task 5539 changed DECLINED,
+#: NOT_STARTED and FAILED: a plain reason, and no route to another agent.
 MAIN_BUILD_NAMES = ("REFUSED_OFF", "REFUSED_INPUT", "REFUSED_GAP", "DECLINED", "NOT_STARTED",
                     "FAILED", "SAVED")
-MAIN_BUILD_SHA = "98efe06caf1a2f361580d67524a5671de0fd7eec58d6102e2b7ba76928393e24"
+MAIN_BUILD_SHA = "1ac4af55982aed6db32dc3bdb4106a406c573898a0ab0d8a3d5b1ccb6c75e32f"
 #: ``INLINE_USED`` on main. It named the tool, and done-when 5 must catch it.
 MAIN_INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
                     "parts of the request that you can. Then say plainly which part you could "
@@ -529,7 +532,8 @@ async def test_flag_off_run_tool_texts_unchanged(
     if case == "failed":
         prefix = t["RUN_FAILED"].split("{why}")[0].format(version=1, package=STORED_PKG)
         assert told.startswith(prefix), told
-        assert told.endswith(t["RUN_FAILED"].split("{why}")[1]), told
+        assert t["RUN_FAILED"].split("{why}")[1].split("{reason}")[0] in told, told
+        assert told.endswith(t["RUN_FAILED"].split("{reason}")[1]), told
         return
     want = {
         "ran": t["RAN"].format(version=1, package=STORED_PKG, result=data('{"pages": 2}')),

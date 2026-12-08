@@ -201,11 +201,13 @@ keeps no counter of its own.
 
 **The round limit inside one call.** One call of the default runner is one
 ``orchestrator.executor.run_agent`` run of the internal agent ``worker``.
-The worker's client sets ``max_iterations`` 3 and ``max_duration_seconds``
-90 (``subagent_contract.MAX_CHILD_ROUNDS`` is 4 model calls: 3 tool rounds,
-then the one final call with the tools off, and ``CHILD_LOOP_BUDGET_S`` is
-90). So one round makes at most 4 model calls. ``run_agent`` itself has no
-round hook. An agent that sets no limit, such as ``orchestrator``, takes the
+The runner binds :data:`ROUND_CALLS` (4) and :data:`ROUND_LOOP_BUDGET_S` (90)
+on its job (``subagent_contract.Job.rounds`` and ``Job.loop_budget_s``), and
+the worker's client reads them: ``max_iterations`` 3 and
+``max_duration_seconds`` 90. So one round makes at most 4 model calls: 3 tool
+rounds, then the one final call with the tools off. A spawn job has larger
+values (CAPS-2), and the turn clock of 120 s would stop such a round before
+its final call. ``run_agent`` itself has no round hook. An agent that sets no limit, such as ``orchestrator``, takes the
 MAF default ``DEFAULT_MAX_ITERATIONS`` of 40 (``agent_framework`` 1.19.0,
 ``_tools.py``) with no time budget.
 
@@ -280,6 +282,13 @@ GOAL_KIND = "headless.turn"
 #: The app and the automation name of the model calls (``job_member_scope``).
 APP = "auto"
 AGENT = "auto.headless"
+
+#: CAPS-2: the most model calls of ONE round, the final call with the tools
+#: off included, and the seconds of its tool loop. The runner binds them on
+#: its job, so the larger values of a spawn job never reach a headless round.
+#: The loop budget stays below :data:`DEFAULT_TIME_CAP_S`.
+ROUND_CALLS = 4
+ROUND_LOOP_BUDGET_S = 90.0
 
 #: The rounds of one turn, and their bound.
 DEFAULT_ROUNDS = 5
@@ -487,7 +496,8 @@ async def run_worker(message: str, *, run_id: str, org: str, member: str,
     from acb_skills.write_artifact import artifact_context_scope, derive_artifact_context
     from orchestrator.executor import run_agent
 
-    job = sc.Job(number=1, job=message, tools=tuple(tools), tier=sc.DEFAULT_TIER)
+    job = sc.Job(number=1, job=message, tools=tuple(tools), tier=sc.DEFAULT_TIER,
+                 rounds=ROUND_CALLS, loop_budget_s=ROUND_LOOP_BUDGET_S)
     with artifact_context_scope():
         derive_artifact_context(**{NO_EGRESS_KEY: True})
         sc.bind_job(job)

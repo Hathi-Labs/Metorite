@@ -102,4 +102,11 @@ regexes = [
     # anchor: it allows ANY finding, in any file, whose secret holds these 20
     # characters as a substring. One entry clears both findings. Never widen it.
     '''q7Zp2LmX9vKc4RtY8wNb''',
+    # PERM-1 (task 5527, PR 3996): commit cbcd646187 holds the line
+    # `_READS_WITHHELD_KEY = "_perm1_withheld"` in _maf_mcp.py. It names a dict
+    # key on a tool object, never a credential, and `generic-api-key` read it.
+    # Commit f2405573b6 renamed the constant, but a PR scan still reads the old
+    # commit, and history is not rewritten (no force-push). The entry matches
+    # this exact value and no other: never widen it.
+    '''_perm1_withheld''',
 ]

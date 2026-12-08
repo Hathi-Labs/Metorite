@@ -523,7 +523,9 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 
 On a phone, the chat and the app are two full-screen views. The chat is the shell sheet (owner shape, 2026-12-05, ONE-1b).
 
-The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes. The Data, Views, Pages and Code tabs go. A data, page or workflow file opens as a form, with a switch to its code (ONE-4).
+The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes.
+
+The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a form tab, with the switch "Visual | Code" (ONE-4). A TSX file opens in code only. A workflow has no form yet, so it shows in the app.
 
 ```text
 ┌ Studio › Metorite Train ──────────────────── Draft · Publish ┐
@@ -545,7 +547,7 @@ The code stays one click away. A click on a file opens it as an editor tab besid
 
 "Build it" and "New app" make a draft package first. They then open the IDE, and open the dock with the brief in the box. A library card and the app page have an "Open in Studio IDE" link.
 
-**Files** is the tree of the folder that the server splits from the draft (ONE-3, §6.5). It replaces the Explorer of `lib/studio/buildOutline.ts`. An empty folder of the layout shows "None yet", so a member sees what an app can hold. A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
+**Files** is the tree of the folder that the server splits from the draft (ONE-3, §6.5). It replaces the Explorer of `lib/studio/buildOutline.ts`. An empty folder of the layout shows "None yet", so a member sees what an app can hold. A member adds, renames and deletes a file in the tree. Only a member that the code right admits (J7) edits a code file, and each other member reads it. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it.
 
 **The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
 
@@ -567,7 +569,13 @@ A rule of the `studio` pack tells Mira to edit the package that the facts name. 
 
 **Direct edits (G3c).** One bar above the editor holds the mark "Unsaved changes", Save and Revert. The open tab draws the edit. The facts of the dock keep the stored draft.
 
-Until ONE-4 lands, the edits below live in the Data, Views and Pages tabs. ONE-4 moves them into the form of each file, and it reuses `DataTab.tsx`, `ViewsTab.tsx` and `PagesTab.tsx` of `app/studio/build/components/`. The rules of each edit stay.
+With the flag of the one IDE off, the edits below live in the Data, Views and Pages tabs. With it on, ONE-4 puts them in a form tab of each part (`FileFormTab.tsx`). The tab reuses `DataTab.tsx`, `ViewsTab.tsx` and `PagesTab.tsx` of `app/studio/build/components/`. The rules of each edit stay.
+
+**The code side of a form (ONE-4).** The Code side shows the JSON of that one part of the draft: the object, the view or the page. It does not show the folder text of ONE-3, because only the server split makes that text, and the IDE holds no copy. A code edit puts the part back with `replaceItem` of `draftEdit.ts`. It goes through the same editor state and the same save as a form edit. `lib/studio/fileForms.ts` holds these rules.
+
+The editor holds three texts as a fault of the part. These are a text that does not parse, a text that is not one object, and a text that changes the name. Other parts use the name, so it stays. The Code side shows the held text and its line each time it opens. The forms lock, and the Code side of each other part is read only. The save refuses the text with its sentence, and Revert drops it.
+
+The form of a page shows that one page. It does not move the page or change the rail.
 
 The Data tab adds, labels and deletes an object. It adds, labels, retypes and deletes a field. It changes the required flag and the options of a select field. It offers only the types that need no more than a label.
 
@@ -617,7 +625,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 - **Named drafts (G18).** A branch. A member tries a change away from the main draft, then merges it with a diff and a conflict view.
 - **GitHub sync (G19).** An optional two-way sync with a folder in the repository of the org. A push makes a draft revision and never publishes. The token stays in `integration_connections`, and no git process runs on a sandbox dir.
 
-**Who writes code.** Every Studio member builds with blocks. Only a member that the code right names (J7) writes files, and each other member sees the files read only. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
+**Who writes code.** Every Studio member builds with blocks. Only a member that the code right admits (J7) writes files, and each other member sees the files read only. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it to named people. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
 
 ### 6.4 The engine under the builder
 
@@ -819,7 +827,7 @@ The engine builds two shapes of package. **An app** has its own pages in the app
 A member with no code skill builds with the engine. The code stays out of the way.
 
 - **Chat and the plan card first.** The member says what the app must do. Mira asks at most five questions (§6.2) and shows the plan card in plain words.
-- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right names (J7) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
+- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right admits (J7, and D258 for an org on `STUDIO_CODE_OPEN_ORGS`) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
 - **A preview, always.** Each change shows in the preview on sample rows (G4), and a screen reloads on save (G9).
 - **Tests run by themselves.** Before the review card shows, the engine runs the tests of G10. These are the smoke test of each module, the render test of each screen and the dry run of each workflow. A failed test goes back to the repair loop, not to the member.
 - **Versions and one-step undo.** Each save is a revision (G17). Each publish is a version (A4). One step undoes the last change (G5).
@@ -888,7 +896,7 @@ The owner chose One Studio on 2026-12-05 (D255). §6.3 holds the IDE, and §6.5 
 | ONE-1 | 5273 | The IDE with three panes (§6.3). It lifts the Workshop parts into shared components, and it folds in task 4795 (STU-IDE-UX) | STANDARD, UI | ONE-0 | `src/app/studio/build/idePanes.test.ts` (new): the fold, the editor tabs, and Problems only with a problem. `src/lib/shell/seams.test.ts`: no `AgentChat` |
 | ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the door refuses each write. `StudioAppFrame.test.ts` |
 | ONE-3 | 5275 | 🔨 BUILT, dark behind `STUDIO_FOLDER_ORGS` (2026-12-05). The draft as a folder: the one join and split on the server (§6.5) | HIGH, it writes a draft | ONE-0 | `tests/unit/test_studio_folder.py` (new): the round trip keeps `manifest_hash`, and a test fails when a second join exists. `tests/unit/test_studio_folder_r8.py` (new, R8): a folder save writes one revision in the org of the member. `tests/unit/test_studio_file_path_cases.py` |
-| ONE-4 | 5276 | Edit visually. A data, page or workflow file opens as a form, with a switch to its code. It reuses `DataTab`, `ViewsTab` and `PagesTab` | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
+| ONE-4 | 5276 | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05). The captures are open. Edit visually. An object, a view or a page opens as a form tab, with the switch "Visual \| Code". It reuses `DataTab`, `ViewsTab` and `PagesTab`. A TSX file opens in code only. A workflow form is not built | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
 | ONE-5 | 5277 | 🔨 BUILT (2026-12-05, dark behind `STUDIO_FOLDER_ORGS` and the scope `studio:write`). The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
 | ONE-6 | 5278 | 🔨 BUILT (2026-12-05). The outside kit: `AGENTS.md`, `CLAUDE.md` and the Antigravity rules, the file schemas, the types of the UI kit and a mock door. `read_playbook` serves it as the topic `studio-app`, and a "Build outside Studio" download gives it (`GET /agent-kit/studio/app.zip`, behind the gate of Studio). The acceptance run of Claude Code waits for `studio_check` (ONE-5, Demo B) | STANDARD | ONE-0 | `tests/unit/test_studio_outside_kit.py`: the kit schemas equal the live schema of `studio_describe`, and `AGENTS.md` names the guardrails of §19.10. `src/lib/studio/outsideKit/kitFiles.test.ts`: the made types equal a fresh build |
 | ONE-7 | 5279 | The local commands `check` and `preview` (§6.5) | STANDARD | ONE-5, ONE-6 | `tests/unit/test_studio_cli_no_copy.py` (new): the CLI holds no copy of the validator or the join, and it calls the server |
@@ -1566,6 +1574,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
 | **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
+| **I9c** | I9c-1 and I9c-2 🔨 BUILT, dark (2026-12-06, tasks 5476 and 5477) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9c.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | 🔨 I10a-1 to I10a-3 BUILT, dark (2026-12-04 to 12-05). Tasks 3300, 5180, 5288, 5181 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | 🔨 I10b-1 BUILT, dark (2026-12-05), task 3301. I10b-2 🔨 BUILT, dark (2026-12-06), task 5360 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
@@ -1573,7 +1582,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |
 | **I11a-f1** | 🔨 BUILT (2026-11-15, task 3351) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a-f1.md) |
-| **I11b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
+| **I11b** | 🔨 BUILT, dark (2026-12-07) | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
 
 ### Group J — Governance
 
@@ -1642,7 +1651,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a, L1b, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a, L1b, L1b-2, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a to L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 5076, 4884). L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
@@ -2205,7 +2214,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 3 | Each org owns its secrets, connectors, credits and caps | D4, `connections/store.py`, D19.3 | `tests/unit/test_tenant_coverage.py` for each table. The rest is advisory |
 | 4 | One admin switch stops all code of the org: each screen within 10 s, and each server run before it starts | J7 | New with J7: `test_the_org_code_switch_stops_each_code_path` |
 | | **Each person** | | |
-| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7 | New with J7: `test_the_code_right_is_off_by_default` |
+| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. **D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts code to named people. The pause switch still stops all code. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7, D258 | `test_studio_code_right.py::test_the_code_right_is_off_by_default` (the flag off) and `test_studio_code_right.py::test_the_open_flag_lets_each_studio_holder_write_code` (the flag on) |
 | 6 | Every Studio member still builds with blocks | D180.1 | `tests/unit/test_studio_route_gate.py`. New with J7: a member without the code right saves a manifest |
 | 7 | A holder of `studio:publish` approves each version with code, and each package list, before it reaches anybody but its author | D180.3, D187.2, B8 | New with SBX-6 and B8: `tests/unit/test_studio_code_approval_r8.py` |
 | 8 | Code reads and writes with the rights of the viewer, never of the author | §9 item 2, D187.2 | `tests/unit/test_studio_action_door_r8.py` for the door. New with L1: `test_a_screen_call_runs_as_the_viewer` |

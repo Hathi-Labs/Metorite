@@ -7,8 +7,9 @@
  * publish. The phone-width toggle sets the frame to 390 px.
  *
  * ONE-2 (task 5274): with `NEXT_PUBLIC_STUDIO_IDE_APP=1` at build time, the tab draws the real app
- * frame of the draft instead (`AppPreview.tsx`). Off, the tab draws as before. The props stay the
- * same for both, so `page.tsx` needs no change.
+ * frame of the draft instead (`AppPreview.tsx`). Off, the tab draws as before.
+ *
+ * STU-I11b: `live` goes to the app frame only. The Table and Board preview never reads live data.
  */
 import { useMemo, useState } from "react";
 
@@ -38,6 +39,8 @@ export interface PreviewTabProps {
   /** The object of the Table and Board preview. The app frame (ONE-2) does not read it. */
   object?: string | null;
   onObject?: (name: string) => void;
+  /** STU-I11b. True while the working copy has no unsaved edit. Only the app frame reads it. */
+  live?: boolean;
 }
 
 function Drawn({ o }: { o: DraftObject }) {
@@ -70,7 +73,7 @@ function Drawn({ o }: { o: DraftObject }) {
 }
 
 export default function PreviewTab(props: PreviewTabProps) {
-  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} />;
+  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} live={props.live === true} />;
   return <ObjectPreview {...props} />;
 }
 

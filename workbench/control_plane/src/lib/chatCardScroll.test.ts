@@ -61,7 +61,7 @@ describe("C1: the composer form draws no card", () => {
   const form = chat.slice(chat.indexOf("<form onSubmit={handleSubmit}"));
 
   it("no waiting card and no draft pins above the box", () => {
-    expect(form).not.toContain("renderHitlCards()");
+    expect(form).not.toContain("renderCardsAt(");
     expect(form).not.toMatch(/<(Pinned\w*|Draft\w*Card|ConfirmationCard|ElicitationCard|ConfirmationQueue)\b/);
   });
 
