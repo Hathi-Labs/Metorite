@@ -380,10 +380,11 @@ def _vouchers(
                 settings.copy_max_age_days,
             )
             listed = _listed(root, snap, first, last)
+            kinds = await _kinds(reader, voucher_type, name, live=root is not None)
             found = [
                 v
                 for v in listed
-                if (voucher_type is None or v.voucher_type.casefold() == voucher_type.casefold())
+                if (kinds is None or v.voucher_type.casefold() in kinds)
                 and (party is None or v.party.casefold() == party.casefold())
             ]
             page = found[start : start + PAGE]
@@ -406,6 +407,8 @@ def _vouchers(
                     for v in page
                 ],
             }
+            if kinds is not None:
+                body["types"] = sorted({v.voucher_type for v in found})
             if more:
                 body["next_cursor"] = str(start + PAGE)
             if snap is not None:
@@ -520,6 +523,20 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) 
             }
 
         return await guarded(settings, "stock_summary", work, company=company)
+
+
+async def _kinds(
+    reader: TallyReader, voucher_type: str | None, company: str, live: bool
+) -> set[str] | None:
+    """CONN-7e. The casefolded voucher types that *voucher_type* covers: the
+    type and every child type, so "Sales" also finds "Sales GST". None with
+    no type. From the local copy (Tally closed), the exact name only."""
+    if voucher_type is None:
+        return None
+    if not live:
+        return {voucher_type.casefold()}
+    masters = await reader.post(envelope.collection("BridgeVoucherTypes", company=company))
+    return records.types_under(records.voucher_types(masters), voucher_type)
 
 
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:

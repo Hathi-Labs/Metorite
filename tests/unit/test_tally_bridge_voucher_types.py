@@ -1,0 +1,107 @@
+"""CONN-7e (task 5693): list_vouchers with a type finds its child types.
+
+On the FINANCE PC (8 Dec), ``list_vouchers`` type Sales over 30 days gave 0
+rows, while Sales Accounts held a balance. The books use custom child voucher
+types (run 5 shows "Journal New" under Journal). The tool kept a voucher only
+when its type name equalled the asked name. Every answer here is SYNTHETIC.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import mcp.types as types
+from defusedxml import ElementTree as SafeET
+
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO / "apps" / "connectors" / "tally_bridge"
+sys.path.insert(0, str(ROOT))
+
+from tally_bridge.reader import records  # noqa: E402
+from tally_bridge.reader.parse import parse_answer  # noqa: E402
+from tally_bridge.settings import Settings  # noqa: E402
+from tally_bridge.tools import build_read_server  # noqa: E402
+
+SYNTHETIC = ROOT / "fixtures" / "synthetic"
+ONE = Settings(allowed_companies=("Alpha Co",))
+TYPES = SYNTHETIC / "SYNTHETIC_voucher_types.xml"
+
+
+def _companies():
+    return parse_answer(
+        b"<ENVELOPE><BODY><DESC><CMPINFO><COMPANY>1</COMPANY></CMPINFO></DESC><DATA><COLLECTION>"
+        b'<COMPANY NAME="Alpha Co"><STARTINGFROM TYPE="Date">20250401</STARTINGFROM>'
+        b'<BOOKSFROM TYPE="Date">20250401</BOOKSFROM><NAME TYPE="String">Alpha Co</NAME>'
+        b"</COMPANY></COLLECTION></DATA></BODY></ENVELOPE>"
+    )
+
+
+class Reader:
+    """The day book, with its Sales voucher under the grandchild type Tax Invoice."""
+
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    async def is_up(self) -> bool:
+        return True
+
+    async def post(self, envelope: bytes):
+        kind = SafeET.fromstring(envelope).find("HEADER/ID").text
+        self.ids.append(kind)
+        if kind == "BridgeCompanies":
+            return _companies()
+        if kind == "BridgeVoucherTypes":
+            return parse_answer(TYPES.read_bytes())
+        text = (SYNTHETIC / "SYNTHETIC_day_book.xml").read_text(encoding="utf-8")
+        return parse_answer(
+            text.replace("<VOUCHERTYPENAME>Sales<", "<VOUCHERTYPENAME>Tax Invoice<").encode()
+        )
+
+
+def _list(reader: Reader, **args):
+    server = build_read_server(reader, ONE)
+    req = types.CallToolRequest(
+        method="tools/call",
+        params=types.CallToolRequestParams(
+            name="list_vouchers",
+            arguments={"from_date": "2026-01-01", "to_date": "2026-01-31", **args},
+        ),
+    )
+    result = asyncio.run(server._mcp_server.request_handlers[types.CallToolRequest](req)).root
+    assert result.isError is not True, result.content[0].text
+    return json.loads(result.content[0].text)
+
+
+def test_sales_finds_a_voucher_of_a_grandchild_type():
+    reader = Reader()
+    body = _list(reader, voucher_type="sales")
+    assert [v["type"] for v in body["vouchers"]] == ["Tax Invoice"]
+    assert body["types"] == ["Tax Invoice"]
+    assert "BridgeVoucherTypes" in reader.ids
+
+
+def test_the_child_type_by_its_own_name_finds_only_itself():
+    body = _list(Reader(), voucher_type="Tax Invoice")
+    assert [v["type"] for v in body["vouchers"]] == ["Tax Invoice"]
+    assert _list(Reader(), voucher_type="Sales GST")["types"] == ["Tax Invoice"]
+    assert _list(Reader(), voucher_type="Payment")["types"] == ["Payment"]
+
+
+def test_no_type_asks_no_masters():
+    reader = Reader()
+    _list(reader)
+    assert "BridgeVoucherTypes" not in reader.ids
+
+
+def test_types_under_walks_every_depth_and_stops_at_a_loop():
+    masters = records.voucher_types(parse_answer(TYPES.read_bytes()))
+    assert masters["Tax Invoice"] == "Sales GST"
+    assert "7" not in masters  # the CMPINFO count is not a type
+    assert records.types_under(masters, "SALES") == {"sales", "sales gst", "tax invoice"}
+    assert records.types_under(masters, "Journal") == {"journal", "journal new"}
+    loop = {"A": "B", "B": "A", "C": "A"}
+    assert records.types_under(loop, "A") == {"a", "b", "c"}
+    assert records.types_under({}, "Sales") == {"sales"}
