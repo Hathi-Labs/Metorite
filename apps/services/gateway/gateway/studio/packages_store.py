@@ -4176,6 +4176,10 @@ class InstallTarget:
     SBX-6c (``agent_sandbox.md`` §12.7 decision 7): ``live_review`` is the
     ``review_status`` of the live version, and ``live_holds_code`` is True
     when the live version holds ``files``. Such a package is a code package.
+    PUB-2a (``app_store.md`` §4 items 5 and 6): a live version whose files
+    are ``listing.json`` alone holds no code (:func:`code_paths`), so
+    ``live_holds_code`` is False for it. A version with an empty file map
+    stays a code package, as before.
     ``live_screen`` is True when those files are the TS files of a screen
     (:func:`holds_screen_files`). ``live_missing`` is True when the package
     names a live version and no version row answers. :attr:`approval_required`
@@ -4233,9 +4237,12 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     if state is None:
         return dataclasses.replace(target, live_missing=True)
     paths = state[1]
+    # PUB-2a: a live version of listing.json alone holds no code. Each other
+    # version with files, an empty map too, stays a code package.
+    holds_code = paths is not None and (not paths or len(code_paths(paths)) > 0)
     return dataclasses.replace(
         target, live_review=None if state[0] is None else str(state[0]),
-        live_holds_code=paths is not None, live_screen=holds_screen_files(paths))
+        live_holds_code=holds_code, live_screen=holds_screen_files(paths))
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

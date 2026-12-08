@@ -223,3 +223,36 @@ def test_r8_the_self_approval_of_listing_json_alone_needs_its_hash(world) -> Non
     unread, moved = _go(world, go)
     assert str(unread) == store.SELF_NOT_READ
     assert moved.moved is True and moved.version.review_status == "approved"
+
+
+# ── 4. The install lock (fix round 1, P1) ──────────────────────────────────
+
+
+def test_r8_the_install_lock_needs_no_approval_for_listing_json_alone(world) -> None:
+    """``lock_for_install`` reads ``code_paths``: a live version of
+    listing.json alone needs no org approval for a group install or a share.
+    A live version of listing.json and a screen still needs it."""
+    a = world.p.org_a
+    both = {**LISTING, **SCREEN}
+
+    async def go() -> Any:
+        only = await _package(a)
+        saved = await _save(a, only, LISTING, None)
+        await _publish(a, only, saved.sha256)
+        async with tenant_session(a) as db:
+            only_target = await store.lock_for_install(db, OLGA, only)
+        await _writers(a, [OLGA])
+        code = await _package(a)
+        saved = await _save(a, code, both, None)
+        await _publish(a, code, saved.sha256)
+        async with tenant_session(a) as db:
+            code_target = await store.lock_for_install(db, OLGA, code)
+        return only_target, code_target
+
+    only_target, code_target = _go(world, go)
+    assert only_target.live_review == "auto"
+    assert only_target.live_holds_code is False and only_target.live_screen is False
+    assert only_target.approval_required is False
+    assert code_target.live_review == "auto"
+    assert code_target.live_holds_code is True and code_target.live_screen is True
+    assert code_target.approval_required is True

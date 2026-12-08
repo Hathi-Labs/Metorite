@@ -369,3 +369,42 @@ def test_the_folder_names_listing_json_and_does_not_call_it_code() -> None:
     assert studio_folder._named_code("listing.json") is False
     assert studio_folder.folder_path("listing.json") == "listing.json"
     assert studio_folder.stored_path("listing.json") == "listing.json"
+
+
+# ── The problem of a check route (fix round 1, P3) ─────────────────────────
+
+
+def test_the_check_problem_names_a_code_file_and_not_listing_json() -> None:
+    from gateway.routes.studio import packages as routes
+
+    stored = {"screens/App.tsx": "old"}
+    files = {"listing.json": "{}", "screens/App.tsx": "new"}
+    got = routes._code_problems(code_right.CODE_OFF, files, stored)
+    assert [p["file"] for p in got] == ["pages/App.tsx"]
+    assert got[0]["code"] == code_right.CODE_OFF
+    assert routes._code_problems(None, files, stored) == []
+    # A look-alike name is code, so the problem may name it.
+    odd = routes._code_problems(code_right.CODE_OFF, {"Listing.json": "{}"}, {})
+    assert [p["file"] for p in odd] == ["Listing.json"]
+
+
+@pytest.mark.parametrize(("paths", "holds"), [
+    (None, False), ([], True), (["listing.json"], False),
+    (["listing.json", "screens/App.tsx"], True), (["screens/App.tsx"], True),
+    (["AGENTS.md"], True), (["Listing.json"], True), (["tool.json", "main.py"], True),
+])
+def test_the_install_lock_reads_the_code_paths(paths: Any, holds: bool) -> None:
+    """Fix round 1, P1. Each version without listing.json keeps today's
+    answer, an empty file map too."""
+
+    class _DB:
+        async def execute(self, stmt: Any, params: Any = None) -> _Result:
+            sql = str(stmt)
+            if sql == store._INSTALL_LOCK_SQL:
+                return _Result([(3, False)])
+            assert sql == store._LIVE_STATE_SQL
+            return _Result([("auto", paths)])
+
+    got = asyncio.run(store.lock_for_install(_DB(), ANA, PID))
+    assert got is not None and got.live_holds_code is holds
+    assert got.approval_required is holds
