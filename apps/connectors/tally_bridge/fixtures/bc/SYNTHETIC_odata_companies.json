@@ -1,0 +1,7 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "value": [
+    {"Name": "SYNTHETIC Trading Ltd", "Display_Name": "SYNTHETIC Trading Ltd", "Id": "1b2c3d4e-0001-4a5b-8c6d-000000000001"},
+    {"Name": "SYNTHETIC Kay's Stores & Co", "Display_Name": "SYNTHETIC Kay's Stores & Co", "Id": "1b2c3d4e-0002-4a5b-8c6d-000000000002"}
+  ]
+}

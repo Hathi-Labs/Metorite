@@ -153,3 +153,48 @@ def test_the_program_is_not_a_workspace_member():
     root = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     members = root["tool"]["uv"]["workspace"]["members"]
     assert not any(m.startswith("apps/connectors") for m in members)
+
+
+# --- BC-OP-2: the rules of BC-D7 (integrations_console.md §3.8.15.1) ----------
+
+
+def test_the_bc_reader_imports_only_the_settings():
+    """BC-D7: ``bc/reader/`` imports only ``settings`` and its own modules."""
+    bad = {
+        m
+        for m in _module_imports("bc/reader")
+        if m != "tally_bridge.settings" and not m.startswith("tally_bridge.bc.reader")
+    }
+    assert not bad, bad
+
+
+def test_the_bc_package_imports_no_tally_reader_tools_setup_or_windows_side():
+    """BC-D7: no BC module imports the Tally reader, the tools, the setup page,
+    the local copy or the Windows side. The BC credential stores reuse the
+    ``Blob`` of the link store, and nothing else of the transport."""
+    bad = {
+        m
+        for m in _module_imports("bc")
+        if m.startswith((
+            "tally_bridge.reader", "tally_bridge.tools", "tally_bridge.setup",
+            "tally_bridge.localcopy", "tally_bridge.windows",
+        ))
+        or (m.startswith("tally_bridge.transport") and m != "tally_bridge.transport.link.store")
+    }
+    assert not bad, bad
+
+
+def test_the_bc_reader_does_not_import_the_bc_credentials():
+    bad = {m for m in _module_imports("bc/reader") if m == "tally_bridge.bc.credentials"}
+    assert not bad, bad
+
+
+def test_each_bc_fixture_that_we_wrote_is_synthetic():
+    """apps/connectors/AGENTS.md rule 5. The recorder of BC-OP-5 writes to
+    ``fixtures/bc/recorded/``, and those files are not hand-written."""
+    folder = ROOT / "fixtures" / "bc"
+    names = [
+        f.name for f in folder.iterdir()
+        if f.is_file() and f.suffix == ".json" and "SYNTHETIC" not in f.name
+    ]
+    assert not names, names
