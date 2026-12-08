@@ -20,3 +20,18 @@ recorder of BC-OP-5 writes the recorded files to `recorded/`.
   - `Sales / Service GmbH` has a `/` in the name.
   - `A; B Ltd` has a `;`.
   - `100% Foods` has a `%` that does not start two hex digits.
+
+BC-OP-3 adds the rows of the read tools. Each `SYNTHETIC_api_<entity>.json`
+holds the rows of the first company (`company_id`):
+
+- `vendors`, `items` and `generalLedgerEntries`.
+- `salesOrders`, `salesInvoices` and `salesCreditMemos`. An invoice has
+  `dueDate` and `remainingAmount`.
+- `purchaseOrders`, `purchaseInvoices` and `purchaseCreditMemos`.
+- `trialBalances`: one list of rows for each date in `by_date`. The amounts
+  are text, such as `72,893.84`, as in the example of Microsoft. The fake
+  serves the newest list on or before the date of `dateFilter`.
+
+`SYNTHETIC_odata_VendorLedgerEntries.json` holds the OData V4 page 29 rows
+of `SYNTHETIC Kay's Stores & Co`. The fake serves it only when a test adds
+`VendorLedgerEntries` to `services`.

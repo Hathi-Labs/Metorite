@@ -4,7 +4,8 @@ No Windows host runs a real BC for CI. This fake plays the parts of BC
 that the reader needs, from the SYNTHETIC fixtures under
 ``apps/connectors/tally_bridge/fixtures/bc/``:
 
-- the API v2.0 paths ``companies`` and ``companies(<id>)/<entity>``,
+- the API v2.0 paths ``companies`` and ``companies(<id>)/<entity>``, for
+  each entity of ``API_ENTITIES`` (BC-OP-3 adds all but ``customers``),
 - the OData V4 paths ``Company`` and ``Company('<name>')/<service name>``,
 - ``$filter`` (``eq``, ``ge``, ``le``, ``contains``, ``startswith``, ``and``,
   ``or``), ``$select``, ``$top`` and ``@odata.nextLink`` paging,
@@ -56,6 +57,26 @@ WIN_PASSWORD = "SYNTHETIC-Passw0rd!"
 
 def fixture(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+#: The API v2.0 entities of the fake. Each one has ``SYNTHETIC_api_<entity>.json``.
+API_ENTITIES = (
+    "customers",
+    "vendors",
+    "items",
+    "generalLedgerEntries",
+    "salesOrders",
+    "salesInvoices",
+    "salesCreditMemos",
+    "purchaseOrders",
+    "purchaseInvoices",
+    "purchaseCreditMemos",
+    "trialBalances",
+)
+#: The OData V4 service names of the fake. Each one has ``SYNTHETIC_odata_<service>.json``.
+ODATA_SERVICES = ("CustomerLedgerEntries", "VendorLedgerEntries")
+
+_DATE_FILTER = re.compile(r"dateFilter (?:eq|le|ge|lt|gt) ([0-9]{4}-[0-9]{2}-[0-9]{2})")
 
 
 # -- a small $filter evaluator ------------------------------------------------
@@ -225,8 +246,14 @@ class FakeBc:
     def __post_init__(self) -> None:
         self._companies = fixture("SYNTHETIC_api_companies.json")["value"]
         self._customers = fixture("SYNTHETIC_api_customers.json")
+        #: The rows of each API entity. A test may change them.
+        self.api_rows = {e: fixture(f"SYNTHETIC_api_{e}.json") for e in API_ENTITIES}
         self._odata_companies = fixture("SYNTHETIC_odata_companies.json")["value"]
         self._ledger = fixture("SYNTHETIC_odata_CustomerLedgerEntries.json")
+        #: The rows of each OData V4 service, by company name.
+        self.odata_rows = {
+            s: fixture(f"SYNTHETIC_odata_{s}.json")["by_company"] for s in ODATA_SERVICES
+        }
         self._contexts: dict[tuple[str, int], Any] = {}
         self._signed_in: set[tuple[str, int]] = set()
         self._server: uvicorn.Server | None = None
@@ -377,7 +404,7 @@ class FakeBc:
         if company not in {c["id"] for c in self._companies}:
             return Response(status_code=404)
         if entity != "customers":
-            return Response(status_code=404)
+            return self._entity(request, company, entity, query)
         rows = self._customers["value"] if company == self._customers["company_id"] else []
         rows = list(rows) + [
             {
@@ -405,7 +432,34 @@ class FakeBc:
         service = m.group(2)
         if service not in self.services:
             return Response(status_code=404)
-        rows = self._ledger["by_company"].get(name) or self.extra_ledger.get(name, [])
+        if service == "CustomerLedgerEntries":
+            rows = self._ledger["by_company"].get(name) or self.extra_ledger.get(name, [])
+        else:
+            rows = self.odata_rows.get(service, {}).get(name, [])
+        return self._list(request, rows, query)
+
+    def _entity(
+        self, request: Request, company: str, entity: str, query: dict[str, str]
+    ) -> Response:
+        """An API entity other than ``customers``, from its SYNTHETIC file."""
+        held = self.api_rows.get(entity)
+        if held is None:
+            return Response(status_code=404)
+        if company != held["company_id"]:
+            return self._list(request, [], query)
+        if entity != "trialBalances":
+            return self._list(request, held["value"], query)
+        # trialBalances: the balance at the asked date is the newest snapshot on
+        # or before it. Each row then carries that date in ``dateFilter``, so
+        # an ``eq`` and an ``le`` on it both match. The operator stays open
+        # until the recorder proves it (§3.8.15.5).
+        asked = max(_DATE_FILTER.findall(query.get("$filter", "")), default=None)
+        dates = sorted(d for d in held["by_date"] if asked is None or d <= asked)
+        if not dates:
+            return self._list(request, [], query)
+        rows = [
+            {**r, "dateFilter": asked or dates[-1]} for r in held["by_date"][dates[-1]]
+        ]
         return self._list(request, rows, query)
 
     def _list(

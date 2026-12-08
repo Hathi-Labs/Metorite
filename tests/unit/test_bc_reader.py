@@ -567,7 +567,7 @@ async def test_a_404_on_an_odata_service_is_bc_page_missing(fake):
 
 async def test_a_404_on_an_api_path_is_bc_not_found(fake):
     with pytest.raises(BcNotFound):
-        await _client(fake.url).api_rows(FIRST, "trialBalances")
+        await _client(fake.url).api_rows(FIRST, "agedAccountsReceivables")
 
 
 async def test_an_answer_that_does_not_parse_is_bc_unreadable(fake):
