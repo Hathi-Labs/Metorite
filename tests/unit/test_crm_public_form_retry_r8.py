@@ -878,8 +878,63 @@ class TestTheMinimalTwin:
         assert _made(rq, a, target) == 1
 
 
+    async def test_the_same_answers_on_a_second_form_are_no_twin(
+            self, rq, deal_ns, monkeypatch, target) -> None:  # noqa: F811
+        a = rq.org_a
+        one, answers = await _target_form(rq, deal_ns, target)
+        two, _ = await _target_form(rq, deal_ns, target)
+        await _failed_post(rq, one, dict(answers))
+        _break_match(monkeypatch, target)
+        await _failed_post(rq, two, dict(answers))
+        assert _outcomes(rq, two) == ["needs_fix"]
+        assert _made(rq, a, target) == 2
+
+
+@_DB_GATE
+class TestTheMinimalTwinOfADeal:
+
+    async def test_a_post_with_no_email_and_no_phone_has_no_twin(
+            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
+        """A publish needs an email or a phone mapping, so the test takes the
+        mappings off the stored form, as a broken form reads."""
+        a = rq.org_a
+        form = await _deal_form(deal_ns, a)
+        _exec(rq, "UPDATE crm_forms SET fields = (SELECT jsonb_agg(CASE WHEN f->>'key' IN "
+                  "('email', 'phone') THEN f - 'maps_to' ELSE f END ORDER BY n) "
+                  "FROM jsonb_array_elements(fields) WITH ORDINALITY AS t(f, n)) "
+                  "WHERE id = CAST(:f AS uuid)", f=form["id"])
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        _break_match(monkeypatch, "deal")
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_deals", a) == 2
+
+    async def test_a_deal_that_no_form_made_is_no_twin(
+            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
+        a = rq.org_a
+        form = await _deal_form(deal_ns, a)
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        _exec(rq, "UPDATE crm_deals SET source = 'manual' "
+                  "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        _break_match(monkeypatch, "deal")
+        await _failed_post(rq, form, dict(DEAL_ASHA))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_deals", a) == 2
+
+
 @_DB_GATE
 class TestTheMinimalTwinOfALead:
+
+    async def test_a_converted_lead_is_no_twin(self, rq, monkeypatch) -> None:
+        a = rq.org_a
+        form = await _form(rq, a)
+        await _failed_post(rq, form, dict(TWIN))
+        _exec(rq, "UPDATE crm_leads SET converted_at = now() "
+                  "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        _break_match(monkeypatch, "lead")
+        await _failed_post(rq, form, dict(TWIN))
+        assert _outcomes(rq, form) == ["created", "needs_fix"]
+        assert _n(rq, "crm_leads", a) == 2
 
     async def test_a_post_with_no_email_and_no_phone_has_no_twin(self, rq, monkeypatch) -> None:
         """The full write never calls such a post a twin: two visitors can
