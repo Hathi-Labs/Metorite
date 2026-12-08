@@ -3,8 +3,10 @@
 # this file only when the key file holds no GEMINI_API_KEY. The image tiers
 # need Gemini, so they do not work with this file.
 #
-# No key is in this file. LiteLLM reads ANTHROPIC_API_KEY from the environment
-# of the router. Fence: tests/unit/test_dev_model.py.
+# No key is in this file. The runner reads ANTHROPIC_API_KEY from
+# ~/.metorite/secrets/llm.env and gives it to each model as its api_key, in a
+# temp copy of this file. The key goes into no environment (D58.2).
+# Fence: tests/unit/test_dev_model.py.
 model_list:
   - model_name: tier-fast
     litellm_params: {model: anthropic/claude-haiku-5-5}

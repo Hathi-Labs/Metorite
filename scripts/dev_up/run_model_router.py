@@ -12,7 +12,8 @@
 * The key never goes into ``os.environ`` (D58.2: a provider key travels per
   call). :func:`keyed_config` puts it into each model of the tier map as its
   ``api_key``, in a temp file that only this user can read (mode 0600).
-  The file is deleted when the router answers, and at exit.
+  The file is deleted when the router answers, at exit, and on SIGTERM. The
+  next start deletes a file that a kill -9 left (:func:`sweep_old_configs`).
 * The argv that this file gives LiteLLM holds the config, the host and the port.
 * :class:`Redacted` wraps stdout and stderr BEFORE LiteLLM loads. Each key value
   that reaches a log line prints as ``***``.
@@ -38,6 +39,7 @@ from __future__ import annotations
 import atexit
 import importlib.util
 import os
+import signal
 import stat
 import sys
 import tempfile
@@ -136,6 +138,22 @@ def keyed_config(config: Path, key: str) -> Path:
     return Path(name)
 
 
+def sweep_old_configs(folder: Path | None = None) -> int:
+    """Delete the keyed configs that an earlier router left, such as after a
+    kill -9 or a Windows taskkill. Only the files of this user. Returns the
+    count."""
+    folder = folder or Path(tempfile.gettempdir())
+    count = 0
+    for old in folder.glob("dev-model-*.yaml"):
+        try:
+            if os.name == "nt" or old.stat().st_uid == os.getuid():
+                old.unlink()
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
 def delete_when_up(path: Path, port: str, limit: float = 600.0) -> None:
     """Delete *path* when the router answers on *port*, or at exit. The router
     reads its config once, at the start, so the key leaves the disk then."""
@@ -188,6 +206,11 @@ def main(argv: list[str]) -> int:
         print("run_model_router: argv " + " ".join(router_argv(config, port)), flush=True)
         return 0
     key = keys["GEMINI_API_KEY" if provider == "gemini" else "ANTHROPIC_API_KEY"]
+    sweep_old_configs()
+    # A stop while LiteLLM loads sends SIGTERM. Python's default ends the
+    # process with no atexit, and the keyed config would stay on disk. This
+    # handler exits through atexit. uvicorn installs its own handler later.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     keyed = keyed_config(config, key)
     delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)

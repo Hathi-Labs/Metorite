@@ -484,8 +484,11 @@ class TestTheDataMode:
         assert "--data takes demo or prod" in res.stderr
 
     def test_a_reset_keeps_the_mode_of_the_stack(self):
-        assert ('--reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"; '
-                'cmd_down; cmd_up ;;') in BODY
+        # Task 5594: the reset also keeps --model and --profile, so the arm
+        # spans several lines. The data mode is read before cmd_down.
+        reset = BODY[BODY.index("--reset|reset)"):]
+        reset = reset[:reset.index("cmd_down; cmd_up ;;")]
+        assert '[ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"' in reset
 
 
 class TestTheProductionCopy:

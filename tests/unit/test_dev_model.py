@@ -3,10 +3,11 @@ fast restart and the proof robot of ``scripts/dev_up.sh``.
 
 R7 fences:
 
-* **The key never goes on argv or into a log.** ``dev_up.sh`` passes only the
-  PATH of the key file. ``run_model_router.py`` reads the key, puts it in its
-  own environment, gives LiteLLM an argv with no key, and masks the key in
-  each line it prints. A mutation that puts the key on argv, in the env of the
+* **The key never goes on argv, into an environment or into a log.**
+  ``dev_up.sh`` passes only the PATH of the key file. ``run_model_router.py``
+  reads the key, gives it to each model of a 0600 temp tier map (D58.2),
+  deletes that file when the router answers, at exit and on SIGTERM, gives
+  LiteLLM an argv with no key, and masks the key in each line it prints. A mutation that puts the key on argv, in the env of the
   launch, or in a log line → red.
 * **A profile turns on only local switches.** A held (outbound) name, a secret
   name and any shape other than ``*_ORGS=*``, ``TOOL_PACKS`` and
@@ -173,6 +174,84 @@ class TestKeyFile:
         # The patch of task 5552 fails open when LiteLLM has no Gemini class.
         assert "the Gemini 4 patch: unavailable" in res.stdout
 
+    def _fake_litellm(self, tmp_path: Path, run_server_body: str, import_sleep: float = 0) -> Path:
+        fake = tmp_path / "fake"
+        (fake / "litellm" / "proxy").mkdir(parents=True)
+        (fake / "litellm" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            f"import time\ntime.sleep({import_sleep})\n" + run_server_body, encoding="utf-8")
+        return fake
+
+    def _env(self, tmp_path: Path, fake: Path, port: str) -> dict[str, str]:
+        tmp = tmp_path / "tmp"
+        tmp.mkdir(exist_ok=True)
+        return {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+                "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": port,
+                "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix()}
+
+    def test_the_keyed_config_goes_when_the_router_answers(self, tmp_path):
+        """Review P3: the watcher deletes the keyed config while the router
+        runs, not only at exit. Mutation: drop the watcher thread → red."""
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        body = (
+            "import http.server, os, sys, threading, time\n"
+            "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
+            "    port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "    class H(http.server.BaseHTTPRequestHandler):\n"
+            "        def do_GET(self):\n"
+            "            self.send_response(200); self.end_headers(); self.wfile.write(b'ok')\n"
+            "        def log_message(self, *a):\n"
+            "            pass\n"
+            "    srv = http.server.HTTPServer(('127.0.0.1', port), H)\n"
+            "    threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+            "    for _ in range(100):\n"
+            "        if not os.path.exists(cfg):\n"
+            "            break\n"
+            "        time.sleep(0.1)\n"
+            "    print('GONE-WHILE-RUNNING', not os.path.exists(cfg))\n"
+            "    srv.shutdown()\n")
+        fake = self._fake_litellm(tmp_path, body)
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=self._env(tmp_path, fake, port))
+        assert res.returncode == 0, res.stderr
+        assert "GONE-WHILE-RUNNING True" in res.stdout, res.stdout + res.stderr
+
+    @pytest.mark.skipif(os.name == "nt", reason="SIGTERM")
+    def test_a_stop_while_litellm_loads_leaves_no_key_on_disk(self, tmp_path):
+        """Review P2: --stop sends SIGTERM while LiteLLM imports. The keyed
+        config goes. Mutation: drop the SIGTERM handler → red."""
+        import signal
+        import time
+        fake = self._fake_litellm(tmp_path, "def run_server():\n    pass\n", import_sleep=30)
+        env = self._env(tmp_path, fake, "8473")
+        proc = subprocess.Popen([sys.executable, RUNNER.as_posix()], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        tmp = Path(env["TMPDIR"])
+        for _ in range(100):
+            if list(tmp.glob("dev-model-*.yaml")):
+                break
+            time.sleep(0.1)
+        assert list(tmp.glob("dev-model-*.yaml")), "the runner wrote no keyed config"
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=30)
+        assert proc.returncode == 143
+        assert not list(tmp.glob("dev-model-*.yaml"))
+
+    def test_a_start_sweeps_a_keyed_config_that_a_kill_left(self, tmp_path):
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        left = tmp / "dev-model-old.yaml"
+        left.write_text("api_key: x", encoding="utf-8")
+        other = tmp / "keep-me.yaml"
+        other.write_text("", encoding="utf-8")
+        assert _runner().sweep_old_configs(tmp) == 1
+        assert not left.exists() and other.exists()
+
     def test_the_runner_writes_no_key_into_its_environment(self):
         """D58.2 (test_llm_call_credentials): a provider key never goes into
         os.environ, also in this dev-only process."""
@@ -215,10 +294,25 @@ class TestDevUpModel:
         assert env["model"]["DEV_MODEL_PORT"] == "8450"
         assert KEY not in res.stdout + res.stderr
 
+    def test_the_web_app_reaches_the_router_at_v1(self, tmp_path):
+        """Review P2: the model routes of the web app call the router direct.
+        Mutation: drop web_model_env → red."""
+        res = _run(tmp_path / "repo", "--print-env", "--model")
+        web = _sections(res.stdout)["web"]
+        gw = _sections(res.stdout)["gateway"]
+        assert web["LITELLM_BASE_URL"] == "http://127.0.0.1:8450/v1"
+        assert web["LITELLM_MASTER_KEY"] == gw["LITELLM_MASTER_KEY"]
+        assert "model=" in _line_function("web_sig")
+
+    def test_a_reset_keeps_model_and_profile(self):
+        reset = BODY[BODY.index("--reset|reset)"):BODY.index("cmd_down; cmd_up ;;")]
+        assert 'MODEL_ARG="$(val MODEL)"' in reset and 'PROFILE_ARG="$(val PROFILE)"' in reset
+
     def test_without_model_the_gateway_gets_no_router_url(self, tmp_path):
         res = _run(tmp_path / "repo", "--print-env")
         assert res.returncode == 0, res.stderr
         assert "LITELLM_BASE_URL" not in _sections(res.stdout)["gateway"]
+        assert "LITELLM_BASE_URL" not in _sections(res.stdout)["web"]
 
     def test_model_with_no_key_file_stops_before_anything_starts(self, tmp_path):
         repo = tmp_path / "repo"

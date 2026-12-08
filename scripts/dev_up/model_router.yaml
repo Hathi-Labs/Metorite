@@ -3,8 +3,9 @@
 # on 127.0.0.1 for one dev stack. The gateway asks for a tier name, and this
 # file names the model behind it.
 #
-# No key is in this file. LiteLLM reads GEMINI_API_KEY from the environment of
-# the router, and the runner reads it from ~/.metorite/secrets/llm.env.
+# No key is in this file. The runner reads GEMINI_API_KEY from
+# ~/.metorite/secrets/llm.env and gives it to each model as its api_key, in a
+# temp copy of this file. The key goes into no environment (D58.2).
 # Fence: tests/unit/test_dev_model.py.
 model_list:
   - model_name: tier-fast

@@ -316,6 +316,7 @@ web_env() {
     "NEXT_TELEMETRY_DISABLED=1"
   studio_key_env
   profile_env workbench
+  web_model_env
 }
 
 # ── Local first: the profiles and the model router (task 5594) ─────────────
@@ -388,6 +389,14 @@ model_url_env() {
   printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT" "LITELLM_MASTER_KEY=$(model_master_key)"
 }
 
+# web_model_env: the model routes of the web app (chat suggestions, compact,
+# the litellm mode of /api/agent/chat) call the router direct, at a base that
+# ends in /v1. Without it they fall back to :8080 and fail with no message.
+web_model_env() {
+  [ "$MODEL" = 1 ] || return 0
+  printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT/v1" "LITELLM_MASTER_KEY=$(model_master_key)"
+}
+
 model_env() {
   local f
   f="$(key_file)"
@@ -452,7 +461,7 @@ save_opts() { set_state MODEL "$MODEL"; set_state PROFILE "${PROFILES:-none}"; }
 # The settings that a running process took when it started. A change of
 # --model or --profile restarts the process that it touches.
 gw_sig()  { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
-web_sig() { printf 'profile=%s' "$PROFILES"; }
+web_sig() { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
 
 # The gateway. On Windows, uvicorn's reload sends CTRL_C_EVENT to the worker
 # and then waits on it with no time limit. A worker that Git Bash started in
@@ -1357,7 +1366,11 @@ case "${CMD:-up}" in
   --stop|stop)      cmd_stop ;;
   --down|down)      cmd_down ;;
   # A reset keeps the data mode of the stack, unless --data names another.
-  --reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"; cmd_down; cmd_up ;;
+  # A reset also keeps --model and --profile, unless the command names others.
+  --reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"
+                    [ -n "$MODEL_ARG" ] || MODEL_ARG="$(val MODEL)"
+                    [ -n "$PROFILE_ARG" ] || PROFILE_ARG="$(val PROFILE)"
+                    cmd_down; cmd_up ;;
   --status|status)  cmd_status ;;
   --check|check)    cmd_check ;;
   --env|env)        cmd_env ;;

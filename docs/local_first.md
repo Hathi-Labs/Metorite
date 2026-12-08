@@ -151,6 +151,7 @@ things do not work here, and you must not claim that they do:
 | CRM sync | No partner credentials | Production |
 | Production data | The stack holds the demo seed | `dev_up.sh --data prod` (engineering_practice.md §1.3.1), on the owner's PC only |
 | Cost and latency of the real tiers | Your key and your network are not production's | Production |
+| Metering, stored customer keys (BYOK) and the credit cap | Production's model path goes through the gateway's `/v1`. Your router replaces it | Production |
 
 ---
 
