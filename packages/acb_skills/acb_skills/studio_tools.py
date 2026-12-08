@@ -4437,11 +4437,12 @@ async def studio_save(
     doc, added, skipped = complete_record_actions(doc)
     based = str(based_on or "").strip().lower()
     try:
-        if not pid:
+        if not pid and _code_first():
             pid = _bound_package()
             if pid:
-                # STU-CF-R3 (M5): one build makes one package. A save with no id goes into the
-                # package that this build made, or that the dock is bound to, and never makes a twin.
+                # STU-CF-R3 (M5), dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS one
+                # build makes one package. A save with no id goes into the package that this build made,
+                # or that the dock is bound to, and never makes a twin. Each other org creates, as before.
                 based = based or await _stored_digest(pid)
         if not pid:
             out = await _create(doc)
@@ -11525,7 +11526,7 @@ async def studio_file_save(package_id: str, based_on: str, changes: list[dict[st
     if _changes_hide_text(raw):
         return _refusal(_FILES_HIDDEN, status=422)
     if _rounds_spent():  # G16c-1 decision C: the repair loop of this run is over
-        return _refusal(_CHECK_NO_ROUNDS, package_id=pid, rounds_left=0)
+        return _refusal(_no_rounds_line(), package_id=pid, rounds_left=0)
     try:
         return await _save_files(pid, want, raw)
     except _Refused as exc:
@@ -11556,10 +11557,14 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     draft = await _read_draft(pid)
     if isinstance(draft, dict):
         return draft
-    # STU-CF-R4. A stale based_on never ends a build. When only the saves of THIS run moved the files, the
-    # read just above is the truth: the changes apply to it, once, with no word to the member. When another
-    # writer moved them, the refusal gives the fresh based_on and the changed paths.
+    # STU-CF-R4, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a stale based_on never
+    # ends a build. When only the saves of THIS run moved the files, the read just above is the truth: the
+    # changes apply to it, once, with no word to the member. When another writer moved them, the refusal
+    # gives the fresh based_on and the changed paths. Each other org gets the 409 of before.
+    first = _code_first()
     rebased = want != draft.based_on
+    if rebased and not first:
+        return _refusal(_FILES_STALE, status=409, code=_DRAFT_CHANGED, package_id=pid)
     if rebased and not _own_saves_only(want, draft.based_on):
         return _moved_by_other(pid, want, draft)
     if not draft.writable:
@@ -11583,7 +11588,6 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     # for each save, in every chat, as ``studio_workflow_module`` does. The session mark misses many
     # reads of text that other people wrote, and a file can go live at a publish. The owner answer is
     # fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task 4901, 2026-12-04 15:43 UTC.
-    first = _code_first()
     extra: dict[str, Any] = {}
     if not first:
         card = [("package", app), *_card_code(draft.files, after, rows)]
@@ -11603,15 +11607,14 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     else:
         reply = await _send("PUT", f"/studio/packages/{pid}/files?based_on={draft.based_on}",
                             after, "save", _FILES_MAYBE)
-    if reply.status == 409 and _code(reply) == _DRAFT_CHANGED:
+    if first and reply.status == 409 and _code(reply) == _DRAFT_CHANGED:
         # A writer landed between the read and the PUT. Read again, and name what moved since our read.
         fresh = await _read_draft(pid)
         if isinstance(fresh, _Draft):
-            # A card covers one write, so a card save never applies twice (STU-LAND).
-            if first and retry and _own_saves_only(draft.based_on, fresh.based_on):
+            if retry and _own_saves_only(draft.based_on, fresh.based_on):
                 # Two saves of this run met at the lock. The other one is ours, so apply once more on its result.
                 return await _save_files(pid, fresh.based_on, changes, retry=False)
-            return {**_moved_by_other(pid, draft.based_on, fresh), **extra}
+            return _moved_by_other(pid, draft.based_on, fresh)
     if not reply.ok:
         return _files_fail(reply, package_id=pid, **extra)
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -11654,12 +11657,16 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
 # ``tests/unit/test_studio_code_tools.py``.
 
 #: The most rounds of the repair loop in one run (owner answer O4, as
-#: ``user_tool_build.MAX_ROUNDS``).
+#: ``user_tool_build.MAX_ROUNDS``). STU-CF-R2 gives 6 to an org on
+#: ``STUDIO_CODE_FIRST_ORGS``, and each other org keeps 3
+#: (:data:`CARD_CHECK_ROUNDS`, STU-LAND, :func:`_max_check_rounds`).
 MAX_CHECK_ROUNDS = 6
+CARD_CHECK_ROUNDS = 3
 #: STU-CF-R2. How long :func:`studio_check_screen` waits for the browser of the
 #: member to check a screen that it has not checked yet. The page of the IDE
 #: reads the draft files every few seconds and compiles each new save. A wait
-#: that ends gives ``unchecked``, never ``ok``.
+#: that ends gives ``unchecked``, never ``ok``. Only an org on
+#: ``STUDIO_CODE_FIRST_ORGS`` waits. Each other org reads once (STU-LAND).
 CHECK_WAIT_SECONDS = 20.0
 _CHECK_POLL_SECONDS = 2.0
 #: The most error lines in one answer, over all screens.
@@ -11686,6 +11693,19 @@ _CHECK_ERRORS = ("A screen does not compile. Fix the lines below with a file sav
 _CHECK_NOTE = "The lines below are compile errors of the screens of the draft."
 _CHECK_NO_ROUNDS = (f"The repair loop of this turn used its {MAX_CHECK_ROUNDS} rounds, so "
                     "nothing was saved. Tell the member the errors, and ask how to go on.")
+_CHECK_NO_ROUNDS_CARD = (f"The repair loop of this turn used its {CARD_CHECK_ROUNDS} rounds, so "
+                         "nothing was saved. Tell the member the errors, and ask how to go on.")
+
+
+def _max_check_rounds() -> int:
+    """The rounds of the repair loop for the org of this run: 6 on
+    ``STUDIO_CODE_FIRST_ORGS``, else 3 (STU-LAND, task 5554)."""
+    return MAX_CHECK_ROUNDS if _code_first() else CARD_CHECK_ROUNDS
+
+
+def _no_rounds_line() -> str:
+    """The refusal of a save after the last round, with the rounds of this org."""
+    return _CHECK_NO_ROUNDS if _code_first() else _CHECK_NO_ROUNDS_CARD
 
 
 def _run_key() -> str:
@@ -11702,17 +11722,18 @@ def _take_check_round() -> int:
     key = _run_key()
     if not key:
         return 0
-    used = min(_CHECK_ROUNDS.pop(key, 0) + 1, MAX_CHECK_ROUNDS)
+    most = _max_check_rounds()
+    used = min(_CHECK_ROUNDS.pop(key, 0) + 1, most)
     _CHECK_ROUNDS[key] = used
     while len(_CHECK_ROUNDS) > _CHECK_ROUNDS_KEPT:
         _CHECK_ROUNDS.pop(next(iter(_CHECK_ROUNDS)))
-    return MAX_CHECK_ROUNDS - used
+    return most - used
 
 
 def _rounds_spent() -> bool:
     """True when this run used each round of the repair loop."""
     key = _run_key()
-    return bool(key) and _CHECK_ROUNDS.get(key, 0) >= MAX_CHECK_ROUNDS
+    return bool(key) and _CHECK_ROUNDS.get(key, 0) >= _max_check_rounds()
 
 
 def _check_lines(screens: list[str], results: dict[str, Any]) -> list[str]:
@@ -11763,6 +11784,9 @@ async def studio_check_screen(package_id: str) -> dict[str, Any]:
     pid = _files_path(package_id)
     if pid is None:
         return _refusal(_FILES_NO_ID)
+    if not _code_first():
+        # STU-LAND (task 5554): an org off STUDIO_CODE_FIRST_ORGS reads once, as before.
+        return await _check_once(pid)
     waited = 0.0
     while True:
         out = await _check_once(pid)

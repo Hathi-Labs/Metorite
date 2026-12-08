@@ -1249,6 +1249,58 @@ async def test_a_held_chat_with_no_card_channel_writes_nothing(card_mode: None, 
     assert gw.puts() == []
 
 
+async def test_three_error_answers_end_the_repair_loop_off_the_flag(card_mode: None, screens: Gateway) -> None:
+    """Acceptance 11, as on origin/main: an org off STUDIO_CODE_FIRST_ORGS has 3 rounds, and the
+    refusal names 3. Mutation: give each org 6 rounds -> red."""
+    screens.results = {"screens/Pay.tsx": _bad("screens/Pay.tsx:3:9 boom")}
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-g16c-off")
+        left = [(await st.studio_check_screen(PID))["rounds_left"] for _ in range(4)]
+        assert left == [2, 1, 0, 0]
+        out = await st.studio_file_save(PID, screens.sha, [_write("screens/Pay.tsx", "x\n")])
+        assert out["ok"] is False and out["rounds_left"] == 0
+        assert out["errors"][0]["message"] == st._CHECK_NO_ROUNDS_CARD
+        assert "used its 3 rounds" in st._CHECK_NO_ROUNDS_CARD
+    assert screens.puts() == []
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-other-off")
+        out = await st.studio_file_save(PID, screens.sha, [_write("screens/Pay.tsx", "x\n")])
+        assert out["ok"] is True, out
+    assert len(screens.puts()) == 1
+
+
+async def test_the_check_reads_once_and_waits_for_no_browser_off_the_flag(
+    card_mode: None, screens: Gateway, monkeypatch,
+) -> None:
+    """STU-LAND (task 5554): the 20 s wait of STU-CF-R2 is for an org on STUDIO_CODE_FIRST_ORGS.
+    Each other org reads the result once, as before. Mutation: wait with the flag off -> red."""
+    from types import SimpleNamespace
+
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(st, "asyncio", SimpleNamespace(sleep=fake_sleep))
+    screens.results = {}
+    out = await st.studio_check_screen(PID)
+    assert out["check"] == "unchecked" and slept == [], (out, slept)
+
+
+async def test_a_stale_based_on_after_own_saves_is_refused_off_the_flag(card_mode: None, gw: Gateway) -> None:
+    """STU-LAND (task 5554): the own-saves rebase of STU-CF-R4 is for an org on
+    STUDIO_CODE_FIRST_ORGS. Each other org gets the 409 of before and writes nothing.
+    Mutation: rebase with the flag off -> a second PUT -> red."""
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-r4-off")
+        first = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/A.tsx", "a\n")])
+        assert first["ok"] is True, first
+        out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/B.tsx", "b\n")])
+    assert out["ok"] is False and out["code"] == "draft_changed" and out["status"] == 409
+    assert out["errors"][0]["message"] == st._FILES_STALE
+    assert set(gw.files) == {"screens/A.tsx"} and len(gw.puts()) == 1
+
+
 def test_the_hidden_sentence_of_the_tool_is_the_sentence_of_the_store() -> None:
     from gateway.studio import packages_store
 
@@ -1493,8 +1545,34 @@ def test_the_cap_keeps_the_code_pack_on_a_studio_build() -> None:
     order = ["studio", "studio-more", "studio-code", "email"]
     layers = {"studio": "surface", "studio-more": "surface", "studio-code": "surface", "email": "words"}
     assert tp._new_pack_victim(order, layers, "email the approver") != "studio-code"
-    assert tp.matched_layer("studio-approvals",
-                            "each request has a stage: draft, pending approval, approved") is None
+    # STU-LAND (task 5554): "pending approval" loads studio-approvals again, as on main, so
+    # "list the pending approvals of studio apps" routes. SURFACE_KEEPS still keeps the code pack.
+    words = "each request has a stage: draft, pending approval, approved"
+    assert tp.matched_layer("studio-approvals", words) == "words"
+    order = ["studio", "studio-more", "studio-code", "studio-approvals"]
+    layers = {"studio": "surface", "studio-more": "surface", "studio-code": "surface",
+              "studio-approvals": "words"}
+    assert tp._new_pack_victim(order, layers, words) != "studio-code"
+
+
+def test_the_core_interview_is_code_first_only_on_the_flag(monkeypatch) -> None:
+    """STU-LAND (task 5554). An org off STUDIO_CODE_FIRST_ORGS reads the core rules of before,
+    and a listed org reads the interview of STU-CF-R2. Mutation: give the core pack the new
+    interview -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    core = tp.PACKS["studio"]
+    assert "Ask at most five questions in the whole request." in core.rules
+    assert "Never ask a second round." in core.rules and "Never repeat that round." not in core.rules
+    assert "Never repeat that round." in tp._STUDIO_FIRST_RULES
+    token = bind_tenant(ORG)
+    try:
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+        assert tp.pack_rules(core) == core.rules
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+        assert tp.pack_rules(core) == tp._STUDIO_FIRST_RULES
+    finally:
+        release_tenant(token)
 
 
 # STU-CF-R3 (tasks 5548, 5554): the render verdict, the publish gate, the limit words and the build rules.
