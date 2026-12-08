@@ -29,7 +29,7 @@ import { useMemo, useState } from "react";
 import Tabs from "@/components/Tabs";
 import { ViewModeScope } from "@/components/ViewModeProvider";
 import { ModalContainerContext } from "@/lib/modalContainer";
-import { draftDetail, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
+import { draftDetail, frameControls, frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { createLivePreviewDoor, type DeclaredAction } from "@/lib/studio/realDoor";
 import { FRAME_SAMPLE_LABEL, liveLine, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
@@ -86,7 +86,9 @@ export default function AppPreview({ manifest, hash, filesKey = null, pkg, live 
   const [liveFrom, setLiveFrom] = useState<{ key: string; server: string } | null>(null);
   const key = `${pkg}:${hash}`;
   const door = useMemo(() => {
-    const base = makeRefusingDoor(key, frameDoorFields(manifest));
+    const base = makeRefusingDoor(key, frameDoorFields(manifest), {
+      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
+    });
     if (!live) return base;
     return createLivePreviewDoor({
       packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),

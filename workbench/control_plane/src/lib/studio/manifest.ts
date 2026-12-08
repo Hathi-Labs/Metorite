@@ -204,6 +204,8 @@ export interface ObjectDef {
   writer?: string | null;
   // D22b-1. The object holds the comments of the object that it names. `draftProblems.ts` checks its shape.
   notes_of?: string | null;
+  // STU-CF-R3. At most 8 sample rows for the preview of the Studio IDE: field keys and values, no `id`. Publish and the live door never read them.
+  samples?: Array<Record<string, unknown>>;
 }
 
 export interface ActionDef {

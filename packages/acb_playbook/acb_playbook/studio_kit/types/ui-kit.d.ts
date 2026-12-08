@@ -824,6 +824,7 @@ export interface StudioDataDoor {
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;
+    vet?(action: string): string | null;
 }
 
 export declare function StudioDetail(props: StudioDetailProps): React.ReactElement | null;

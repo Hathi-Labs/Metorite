@@ -30,6 +30,7 @@ import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 
 interface ScreenSdk {
   door: {
@@ -69,6 +70,16 @@ function refusedWords(err: unknown): string {
   return "The change did not run.";
 }
 
+/**
+ * STU-CF-R3. A refusal of an action that the app does not know (`doorVet.ts`) is a fault of the screen, not of the
+ * member. The frame writes it with `console.error`, so the render check of the draft fails the screen.
+ * Any other refusal stays quiet: a decline, a busy door and a read-only app are not faults of the code.
+ */
+function logUnknownAction(err: unknown): void {
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  if (typeof reason === "string" && reason.startsWith(UNKNOWN_ACTION)) console.error(reason);
+}
+
 /** The answer of a spend, as an `ActionResult`. A screen reads `ok`, `message` and `data` only. */
 function resultOf(answer: unknown): ActionResult {
   const a = answer && typeof answer === "object" ? (answer as Record<string, unknown>) : {};
@@ -90,7 +101,13 @@ export function frameDoor(): StudioDataDoor {
   return {
     scope: "screen:frame",
     async read(source: StudioSource): Promise<Row[]> {
-      const rows = await sdk().door.read(source);
+      let rows: unknown;
+      try {
+        rows = await sdk().door.read(source);
+      } catch (err) {
+        logUnknownAction(err);
+        throw err;
+      }
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
       return rows as Row[];
     },
@@ -98,6 +115,7 @@ export function frameDoor(): StudioDataDoor {
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
+        logUnknownAction(err);
         return { ok: false, message: refusedWords(err) };
       }
     },

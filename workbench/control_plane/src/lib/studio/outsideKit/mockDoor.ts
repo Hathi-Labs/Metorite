@@ -20,9 +20,12 @@
  *
  * A write changes the rows in memory only. The mock checks no field type, and the real door does.
  *
- * This file imports nothing, so the copy in the kit runs alone.
+ * A write takes the shape of a bare row too, as the real door does (`writeBody.ts` beside it, STU-CF-R3).
+ * This file imports only `./writeBody`, which the kit ships beside it.
  * Fence: `mockDoor.test.ts` beside it.
  */
+
+import { writeBody } from "./writeBody";
 
 export type MockRow = Record<string, unknown>;
 
@@ -69,8 +72,9 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
       if (m?.[2] === "get") return rows.filter((r) => r.id === source.args?.id).map(copy);
       return [];
     },
-    async run(action: string, args?: Record<string, unknown>): Promise<MockResult> {
+    async run(action: string, given?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
+      const args = writeBody(String(action), given);
       const store = m ? stores.get(m[1]) : undefined;
       if (!m || !store || !["create", "update", "delete"].includes(m[2])) return { ok: false, message: MOCK_REFUSAL };
       if (m[2] === "delete") {

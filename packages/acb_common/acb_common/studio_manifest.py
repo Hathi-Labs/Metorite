@@ -169,6 +169,12 @@ MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`
 
+#: STU-CF-R3. The sample rows that an object may carry for the preview of the Studio IDE: at most this
+#: many rows for each object, and at most this many bytes of JSON for each object. The live door never
+#: reads them, and publish never writes them to the object store.
+MAX_SAMPLE_ROWS = 8
+MAX_SAMPLE_BYTES = 8 * 1024
+
 #: A key that v1 refuses, and the slice that lifts the refusal.
 # `rules` is an object key since C6 (a list beside `fields`). `state_machine` and `states`
 # stay refused, so a rule has one spelling. A formula is a rule of kind `formula` (C7a),
@@ -431,6 +437,10 @@ class ObjectDef(_Strict):
     #: D22b-1. The object holds the comments of the object that it names.
     #: `_check_notes` holds the rules, with `studio_fields.notes_problem`.
     notes_of: str | None = Field(default=None, pattern=rf"^{_NAME}$")
+    #: STU-CF-R3. The rows that the preview of the Studio IDE shows for this object. A row holds field
+    #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
+    #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
+    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
 
 
 class ActionDef(_Strict):
@@ -1908,6 +1918,27 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
     _check_notes(m, parsed, out)
+    _check_samples(m, out)
+
+
+def _check_samples(m: Manifest, out: list[ManifestError]) -> None:
+    """STU-CF-R3. A sample row names fields of its own object, never `id`, and the rows of one object
+    fit :data:`MAX_SAMPLE_BYTES`. The value rules are the preview's: a row that fails them is dropped there."""
+    for oi, o in enumerate(m.objects):
+        if not o.samples:
+            continue
+        base = f"$.objects[{oi}].samples"
+        keys = {f.key for f in o.fields}
+        for si, row in enumerate(o.samples):
+            for k in row:
+                if k == "id":
+                    out.append(_err(f"{base}[{si}].id", "A sample row has no `id`. The preview gives each row its own id."))
+                elif k not in keys:
+                    out.append(_err(f"{base}[{si}].{_short(k)}",
+                                    "A sample row names only fields of its object." + _got(k)))
+        size = len(json.dumps(o.samples, ensure_ascii=False).encode("utf-8"))
+        if size > MAX_SAMPLE_BYTES:
+            out.append(_err(base, f"The sample rows of one object hold at most {MAX_SAMPLE_BYTES // 1024} KiB. Shorten them."))
 
 
 def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:

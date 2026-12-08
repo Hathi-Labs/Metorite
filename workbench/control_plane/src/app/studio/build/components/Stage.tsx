@@ -18,7 +18,7 @@ import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { EmptyState } from "@/components/EmptyState";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { frameDoorFields } from "@/lib/studio/draftFrame";
+import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
 import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
@@ -88,7 +88,9 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
   screen: IdeScreen; pkg: string; manifest: unknown; hash: string; device: StageDevice; runKey: number;
   screensOn: boolean; onConsole: (e: CcConsoleEvent) => void;
 }) {
-  const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}:${runKey}`, frameDoorFields(manifest)), [pkg, hash, manifest, runKey]);
+  const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}:${runKey}`, frameDoorFields(manifest), {
+    samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
+  }), [pkg, hash, manifest, runKey]);
   const phone = device === "phone";
   return (
     <div className="flex min-h-full flex-col items-center gap-2 p-4">

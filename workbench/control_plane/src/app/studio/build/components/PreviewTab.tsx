@@ -22,6 +22,7 @@ import { StudioDataContext } from "@/lib/studio/dataContext";
 import { draftObjects, type DraftObject } from "@/lib/studio/draftObjects";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { noBoardReason, objectBoardBlock, tableFields } from "@/lib/studio/packagePreview";
+import { frameDoorActions, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { SAMPLE_LABEL, makeDraftDoor } from "@/lib/studio/sampleRows";
 
 import AppPreview from "./AppPreview";
@@ -87,8 +88,10 @@ function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {}
   const [own, setPhone] = useState(false);
   const phone = device ? device === "phone" : own;
   const door = useMemo(
-    () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields]))),
-    [pkg, hash, objects],
+    () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields])), {
+      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
+    }),
+    [pkg, hash, objects, manifest],
   );
   const picked = objects.find((o) => o.name === object) ?? objects[0];
 
