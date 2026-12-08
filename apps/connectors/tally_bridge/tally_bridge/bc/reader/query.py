@@ -18,17 +18,20 @@ from collections.abc import Iterable
 from datetime import date
 from urllib.parse import quote
 
+from tally_bridge.bc.reader.errors import BcUnreadable
+
 _GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
-_INSTANCE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+INSTANCE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FIELDS = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}(,[A-Za-z][A-Za-z0-9_]{0,63})*$")
 
 API_ROOT = "api/v2.0"
 ODATA_ROOT = "ODataV4"
 
 
-class BadQuery(ValueError):
-    """A value that the reader does not put into a URL."""
+class BadQuery(BcUnreadable, ValueError):
+    """A value that the reader does not put into a URL. It is a ``BcError``,
+    so a caller that catches ``BcError`` also catches it."""
 
 
 def _name(value: str, what: str) -> str:
@@ -116,7 +119,7 @@ def odata_path(instance: str, company_name: str, service: str) -> str:
 
 
 def _name_instance(instance: str) -> str:
-    if not isinstance(instance, str) or not _INSTANCE.match(instance):
+    if not isinstance(instance, str) or not INSTANCE.match(instance):
         raise BadQuery("The server instance must be letters, digits, - and _ only.")
     return instance
 

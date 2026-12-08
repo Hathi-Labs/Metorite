@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -189,9 +189,9 @@ class BcClient:
         cap: int | None = None,
     ) -> Page:
         """Rows of an API v2.0 entity of one company."""
-        path = q.api_path(self._settings.bc_instance, company_id, entity)
 
         async def work(deadline: float) -> Page:
+            path = q.api_path(self._settings.bc_instance, company_id, entity)
             return await self._rows(path, filter, select, orderby, cap, deadline, service=None)
 
         return await self._within_deadline(work)
@@ -207,9 +207,9 @@ class BcClient:
         cap: int | None = None,
     ) -> Page:
         """Rows of an OData V4 service of one company. A 404 is ``bc_page_missing``."""
-        path = q.odata_path(self._settings.bc_instance, company_name, service)
 
         async def work(deadline: float) -> Page:
+            path = q.odata_path(self._settings.bc_instance, company_name, service)
             return await self._rows(path, filter, select, orderby, cap, deadline, service=service)
 
         return await self._within_deadline(work)
@@ -217,6 +217,7 @@ class BcClient:
     # -- the deadline -----------------------------------------------------
 
     async def _within_deadline(self, work: Callable[[float], Awaitable[Any]]) -> Any:
+        self._check_place()
         budget = float(self._settings.call_deadline_s)
         deadline = self._clock() + budget
         try:
@@ -224,6 +225,14 @@ class BcClient:
         except TimeoutError:
             log.warning("bc read: bc_timeout, the deadline of %gs passed", budget)
             raise BcTimeout(f"the deadline of {budget:g}s passed") from None
+
+    def _check_place(self) -> None:
+        """No read without a server and an instance. It is ``bc_not_found``, and
+        never a bare ValueError."""
+        s = self._settings
+        if not s.bc_url or not q.INSTANCE.match(s.bc_instance or ""):
+            log.warning("bc read: bc_not_found, no server or no server instance is set")
+            raise BcNotFound("no server or no server instance is set")
 
     def _left(self, deadline: float) -> float:
         return deadline - self._clock()
@@ -310,7 +319,6 @@ class BcClient:
         """The ``nextLink``, only when it stays on this server and instance."""
         target = urljoin(current, next_link)
         here, there = urlsplit(self._settings.bc_url), urlsplit(target)
-        instance = "/" + self._settings.bc_instance.lower() + "/"
         try:
             same = (
                 there.scheme == here.scheme
@@ -318,9 +326,12 @@ class BcClient:
                 and _port(there) == _port(here)
                 and not there.username
                 and not there.password
-                and there.path.lower().startswith(instance)
+                and _clean_path(urlsplit(next_link).path)
+                and _clean_path(there.path)
+                # The first segment is the instance, the whole segment.
+                and there.path.split("/")[1] == self._settings.bc_instance
             )
-        except ValueError:
+        except (ValueError, IndexError):
             same = False
         if not same:
             log.warning("bc read: bc_unreadable, a nextLink to another place on %s", path)
@@ -393,6 +404,18 @@ class BcClient:
             await self._sleep(wait)
         log.warning("bc read: %s on %s", last.code, path)
         raise last
+
+
+def _clean_path(path: str) -> bool:
+    """False for a path with a ``.`` or ``..`` segment. The check decodes
+    each segment first (``%2e%2e``, and twice for ``%252e``), and splits it
+    again on an encoded ``/`` or ``\\``. Such a path can leave the instance
+    after the server decodes it."""
+    for segment in path.split("/"):
+        decoded = unquote(unquote(segment)).replace("\\", "/")
+        if any(part in (".", "..") for part in decoded.split("/")):
+            return False
+    return True
 
 
 def _port(parts: Any) -> int:

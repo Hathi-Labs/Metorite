@@ -28,6 +28,7 @@ from tally_bridge.bc.reader.errors import (  # noqa: E402
     BcAuth,
     BcBusy,
     BcDown,
+    BcError,
     BcForbidden,
     BcNotFound,
     BcPageMissing,
@@ -182,6 +183,14 @@ async def test_paging_stops_after_ten_pages(fake):
         "https://127.0.0.1:{port}/BC230/api/v2.0/companies",  # another scheme
         "http://127.0.0.1:{port}/OTHER/api/v2.0/companies",  # another instance
         "http://user@127.0.0.1:{port}/BC230/api/v2.0/companies",  # a user part
+        "http://127.0.0.1:{port}/BC230/../OTHER/api/v2.0/companies",  # a dot segment
+        "http://127.0.0.1:{port}/BC230/%2e%2e/OTHER/api/v2.0/companies",  # encoded
+        "http://127.0.0.1:{port}/BC230/%2E%2E/OTHER/api/v2.0/companies",  # upper case
+        "http://127.0.0.1:{port}/BC230/%252e%252e/OTHER/api/v2.0/companies",  # twice
+        "http://127.0.0.1:{port}/BC230/x%2F..%2F..%2FOTHER/api/v2.0/companies",
+        "/BC230/../OTHER/api/v2.0/companies",  # a relative link
+        "http://127.0.0.1:{port}/BC2300/api/v2.0/companies",  # a longer instance
+        "http://127.0.0.1:{port}/bc230/api/v2.0/companies",  # not the same segment
     ],
 )
 async def test_a_next_link_to_another_place_is_refused(fake, link):
@@ -190,6 +199,29 @@ async def test_a_next_link_to_another_place_is_refused(fake, link):
     with pytest.raises(BcUnreadable):
         await _client(fake.url).api_rows(FIRST, "customers")
     assert len(fake.seen) == 1  # the reader never followed it
+    assert not any("OTHER" in s.path or "OTHER" in s.raw_path for s in fake.seen)
+    assert not any(s.path.startswith("/BC2300") for s in fake.seen)
+
+
+async def test_a_next_link_on_the_same_instance_is_followed(fake):
+    fake.extra_customers = 300
+    fake.next_link_to = "/BC230/api/v2.0/companies"  # relative, the same place
+    page = await _client(fake.url).api_rows(FIRST, "customers", cap=150)
+    assert len(fake.seen) == 2 and fake.seen[1].path == "/BC230/api/v2.0/companies"
+    assert page.rows
+
+
+async def test_no_read_without_a_server_instance():
+    reader = bc_client.BcClient(Settings(), BcCredential(USER, KEY), sleep=Waits())
+    with pytest.raises(BcNotFound):
+        await reader.api_rows(FIRST, "customers")
+    with pytest.raises(BcNotFound):
+        await reader.detect()
+
+
+async def test_a_bad_value_is_a_bc_error_never_a_bare_value_error(fake):
+    with pytest.raises(BcError):
+        await _client(fake.url).api_rows("not-a-guid", "customers")
 
 
 # -- timeouts and the deadline ---------------------------------------------------
