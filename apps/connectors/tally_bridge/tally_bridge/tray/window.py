@@ -133,6 +133,7 @@ def run_window_tray(
     A second copy exits at once (the mutex of ``tray.app``). *open_url* is the
     address that the installer made, shown at start."""
     import threading
+    import webbrowser
 
     import pystray
     import webview
@@ -147,10 +148,14 @@ def run_window_tray(
         title,
     )
 
+    first = open_url if open_url is not None and _is_local(open_url) else None
     mutex = take_mutex()
     if mutex is None:
+        # Another copy runs in this sign-in session. The installer kills every
+        # copy first, so this is rare. Its address must still open somewhere.
+        if first is not None:
+            webbrowser.open(first)
         return 0
-    first = open_url if open_url is not None and _is_local(open_url) else None
     made: list[str] = []
 
     def make_url() -> tuple[str | None, str | None]:
@@ -168,6 +173,8 @@ def run_window_tray(
         height=HEIGHT,
         min_size=MIN_SIZE,
         hidden=first is None,
+        # The pairing code and the error text may need a copy.
+        text_select=True,
     )
     setup = SetupWindow(window, make_url)
     setup.url = first

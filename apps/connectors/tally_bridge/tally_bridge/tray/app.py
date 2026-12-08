@@ -230,6 +230,8 @@ def run_tray(
 
     mutex = take_mutex()
     if mutex is None:
+        if open_url is not None and _is_local(open_url):
+            webbrowser.open(open_url)
         return 0
     if open_url is not None and _is_local(open_url):
         # CONN-7g: the installer's address, on a PC with no WebView2.
