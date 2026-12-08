@@ -6,6 +6,8 @@
 // page_size is at most 50. Send page_size as a whole number: the door refuses other text.
 // Call a write of cc.data in a click handler of the viewer. In the 5 s after a click it writes
 // at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.
+// Save a record with lines through cc.door.run(<action>, ...), which opens the card. A cc.data
+// write after a click takes no lines.
 // truncated only means that the door cut this answer. For the calendar, ask for a shorter window.
 
 export type ScreenBatchOp = {

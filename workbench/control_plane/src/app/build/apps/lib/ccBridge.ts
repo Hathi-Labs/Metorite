@@ -890,12 +890,12 @@ export const BATCH_OP_REASON = "Each write of a batch is {op: \"create\", values
 /**
  * STU-CF-R3 A2. The activation of the PARENT page: true while the browser holds a transient user
  * activation. A click in a frame of the page activates the page too (HTML, activation notification).
- * With no `navigator.userActivation`, there is no signal of the parent, and the frame mark decides.
+ * It fails closed: with no `navigator.userActivation`, the parent has no signal and answers false.
+ * That browser then gets the card for each write, and the door refuses a batch.
  */
 export function parentActivation(): boolean {
   const nav = (globalThis as { navigator?: { userActivation?: { isActive?: unknown } } }).navigator;
-  const active = nav?.userActivation?.isActive;
-  return typeof active === "boolean" ? active : true;
+  return nav?.userActivation?.isActive === true;
 }
 
 /** STU-CF-R3 A1. The refusal of a cursor that another list made. */

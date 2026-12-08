@@ -38,7 +38,15 @@
  *
  * The mock has no click and no card, so each write runs at once. A batch holds at most 50 writes,
  * all or none, as on Metorite. A refused write rejects with `code`, `reason` and, in a batch, the
- * `index` of the write, and no row changes.
+ * `index` of the write, and no row changes. Each op has the shape of the real bridge: no `id` on a
+ * create, no `values` on a remove, and no other key.
+ *
+ * Give `installMockDoor` the `manifest` option, and the mock also refuses as Metorite does:
+ *   - a write verb that the app does not declare as a plain action (`{"uses": "object:<o>.<verb>"}`
+ *     with no `set`), with the sentence of the real door;
+ *   - a value for a lines field (C13), because a direct write takes no lines. Save a record with
+ *     lines through `cc.door.run`, which opens the card.
+ * With no manifest, the mock does not know the actions and the fields, so it runs each write.
  *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
@@ -86,6 +94,19 @@ const STORES = new WeakMap<MockDoor, MockStores>();
 export const MOCK_BATCH_MAX = 50;
 /** The refusal of a batch of more than {@link MOCK_BATCH_MAX} writes. Nothing is written. */
 export const MOCK_BATCH_REASON = "A batch holds at most 50 writes, so split it into batches of 50 or fewer.";
+/** The refusal of an undeclared write: `NOT_DECLARED_SENTENCE` of the real door. */
+export const MOCK_NOT_DECLARED =
+  "This app does not declare that action yet, so it cannot run here. Ask Mira to add the action to the app.";
+/** The refusal of a lines field in a direct write: `NO_LINES_TEXT` of `screen_writes.py`. */
+export const MOCK_NO_LINES =
+  "A direct screen write takes no lines. Save a record with lines through cc.door.run(<action>, ...), which opens the card.";
+
+/** The parts of a manifest that the mock writes read: the plain write actions and the lines fields. */
+export interface MockManifest {
+  objects?: readonly { name: string; fields?: readonly { key: string; lines?: unknown }[] }[];
+  actions?: readonly { id: string; uses?: string; set?: unknown }[];
+}
+
 /** The refusal of a write of a batch of the wrong shape. */
 export const MOCK_BATCH_OP_REASON = "Each write of a batch is {op: \"create\", values}, {op: \"update\", id, values} or {op: \"remove\", id}.";
 
@@ -157,14 +178,46 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
   return door;
 }
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 64;
+
+/** One op of a batch as the real bridge checks it (`batchOp` of `ccBridge.ts`), or null. */
+function shapeOf(raw: unknown): { verb: string; id?: string; values?: Record<string, unknown> } | null {
+  if (!isPlainObject(raw)) return null;
+  if (Object.keys(raw).some((k) => k !== "op" && k !== "id" && k !== "values")) return null;
+  const { op, id, values } = raw;
+  if (op === "create" && id === undefined && isPlainObject(values)) return { verb: "create", values };
+  if (op === "update" && isId(id) && isPlainObject(values)) return { verb: "update", id, values };
+  if (op === "remove" && isId(id) && values === undefined) return { verb: "delete", id };
+  return null;
+}
+
+/** The refusal of a write that the manifest does not allow, or null. With no manifest, null. */
+function manifestRefusal(manifest: MockManifest | undefined, object: string, verb: string,
+                         values: Record<string, unknown> | undefined): string | null {
+  if (!manifest) return null;
+  const plain = (manifest.actions ?? []).some((a) => a.uses === `object:${object}.${verb}` && a.set === undefined);
+  if (!plain) return MOCK_NOT_DECLARED;
+  const obj = (manifest.objects ?? []).find((o) => o.name === object);
+  const lines = (obj?.fields ?? []).filter((f) => f.lines !== undefined && f.lines !== null).map((f) => f.key);
+  if (values && lines.some((k) => k in values)) return MOCK_NO_LINES;
+  return null;
+}
+
 /** The writes of `cc.data(object)` on the rows of *door*. A batch is all or none. */
-function mockWrites(door: MockDoor, object: string) {
+function mockWrites(door: MockDoor, object: string, manifest?: MockManifest) {
   const stores = (): MockStores => {
     const found = STORES.get(door);
     if (!found) throw refused(MOCK_REFUSAL);
     return found;
   };
   const one = (verb: string, id: unknown, data: unknown) => {
+    const op = verb === "delete" ? { op: "remove", id } : verb === "create" ? { op: "create", values: data } : { op: "update", id, values: data };
+    const shape = shapeOf(op);
+    if (!shape) throw refused(MOCK_BATCH_OP_REASON);
+    const no = manifestRefusal(manifest, object, shape.verb, shape.values);
+    if (no) throw refused(no);
     try {
       return { ok: true, id: applyWrite(stores(), object, verb, id, data), direct: true };
     } catch (err) {
@@ -182,11 +235,16 @@ function mockWrites(door: MockDoor, object: string) {
       // All or none: the batch runs on a copy, and the copy replaces the rows only at the end.
       const draft: MockStores = new Map();
       for (const [name, s] of all) draft.set(name, { rows: s.rows.map(copy), next: s.next });
-      const writes = ops.map((op, i) => {
-        const verb = op?.op === "remove" ? "delete" : op?.op;
-        if (verb !== "create" && verb !== "update" && verb !== "delete") throw refused(MOCK_BATCH_OP_REASON, i);
+      const shapes = ops.map((op, i) => {
+        const shape = shapeOf(op);
+        if (!shape) throw refused(MOCK_BATCH_OP_REASON, i);
+        const no = manifestRefusal(manifest, object, shape.verb, shape.values);
+        if (no) throw refused(no, i);
+        return shape;
+      });
+      const writes = shapes.map(({ verb, id, values }, i) => {
         try {
-          return { object, op: verb, id: applyWrite(draft, object, verb, op.id, op.values) };
+          return { object, op: verb, id: applyWrite(draft, object, verb, id, values) };
         } catch (err) {
           throw refused((err as Error).message, i);
         }
@@ -216,6 +274,8 @@ export interface MockSdkOptions {
   viewer?: MockViewer;
   /** The rows of `cc.records`, by kind, such as `{deals: [...]}`. */
   records?: Record<string, readonly MockRow[]>;
+  /** The manifest of the app. With it, the writes refuse an undeclared verb and a lines field. */
+  manifest?: MockManifest;
 }
 
 /** The refusal of a cursor that the mock did not make. */
@@ -303,7 +363,7 @@ function mockSdk(door: MockDoor, opts: MockSdkOptions) {
       list: async (query?: Record<string, unknown>) =>
         mockPage(await door.read({ action: `object:${object}.list` }), query),
       get: async (id: string) => (await door.read({ action: `object:${object}.get`, args: { id } }))[0] ?? null,
-      ...mockWrites(door, object),
+      ...mockWrites(door, object, opts.manifest),
     }),
     records,
   };

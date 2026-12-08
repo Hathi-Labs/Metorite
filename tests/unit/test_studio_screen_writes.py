@@ -328,3 +328,58 @@ def test_the_identity_is_the_session_only() -> None:
     assert "user.email" in src and "user.organization_id" in src
     for bad in ("body.get(\"org", "body[\"org", "query_params", "headers.get(\"X-User"):
         assert bad not in src
+
+
+class TestTheFixRound:
+    """The fix round of R3-A2 (task 5549, 2026-12-08). Mutations, each one turns a case red:
+
+    * F1. ``NO_LINES_TEXT``: drop ``cc.door.run``. ``test_a_record_with_lines_names_cc_door_run``.
+    * F3. ``_row``: count ``len(batch.held)`` for ``writes``. The three refusal tests here.
+    """
+
+    def test_a_record_with_lines_names_cc_door_run(self, sw, monkeypatch):
+        pid = _setup(sw)
+
+        def _lines(verb, obj, body):
+            return dict(body.get("data") or {}), [{"line": 1}]
+
+        monkeypatch.setattr(invoke, "_split_lines", _lines)
+        r = _post(sw, pid, {"ops": _updates(3)})
+        assert r.status_code == 422
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["index"]) == ("no_lines", 0)
+        assert "cc.door.run(" in detail["message"] and "card" in detail["message"]
+        assert sw.calls == []
+        row = sw.rows_in[0][1]["detail"]
+        assert (row["reason"], row["action"], row["writes"], row["index"]) == (
+            "no_lines", "change", 3, 0)
+
+    def test_a_second_check_refusal_counts_every_op(self, sw):
+        pid = _setup(sw)
+        ops = [*_updates(3), {"action": "nope", "id": "x", "data": {}}, *_updates(1)]
+        assert _post(sw, pid, {"ops": ops}).status_code == 403
+        row = sw.rows_in[0][1]["detail"]
+        assert (row["writes"], row["index"], row["action"]) == (5, 3, "nope")
+
+    def test_a_store_refusal_counts_every_op(self, sw):
+        pid = _setup(sw)
+        sw.write_raises = objects_store.BatchError(3, objects_store.RecordNotFound("gone"))
+        assert _post(sw, pid, {"ops": _updates(5)}).status_code == 404
+        row = sw.rows_in[0][1]["detail"]
+        assert (row["writes"], row["index"], row["action"]) == (5, 3, "change")
+
+    def test_a_refusal_before_any_held_op_counts_the_body(self, sw):
+        pid = _setup(sw)
+        assert _post(sw, pid, {"ops": _updates(51)}).status_code == 422
+        assert _post(sw, pid, {"ops": "x"}).status_code == 422
+        assert [kw["detail"]["writes"] for kw in sw.rows_bound] == [51, 0]
+
+
+def test_the_mock_of_the_kit_says_the_same_lines_text() -> None:
+    """The mock of the outside kit refuses a lines field with the text of the door (fix round)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    mock = (root / "workbench/control_plane/src/lib/studio/outsideKit/mockDoor.ts").read_text(
+        encoding="utf-8")
+    assert f'"{screen_writes.NO_LINES_TEXT}"' in mock

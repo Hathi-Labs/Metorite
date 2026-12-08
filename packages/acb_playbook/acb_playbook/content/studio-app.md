@@ -68,6 +68,7 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - `create(values)`, `update(id, values)` and `remove(id)` each give `{ok, id, direct}`.
    - `batch(ops)` runs at most 50 writes, all or none, and gives `{ok, writes}`. Each op is `{op: "create", values}`, `{op: "update", id, values}` or `{op: "remove", id}`. A refusal names the `index` of the op, and the door writes nothing. Split a longer list into batches of 50.
    - Call each write in a click handler of the viewer, such as the `onClick` of a `Button`. In the 5 s after a click or a key of the viewer, the write runs at once with no card. Else `create`, `update` and `remove` show a card, and the viewer approves the write. The door refuses a `batch` with no click.
+   - Save a record with lines (a C13 lines field) through `cc.door.run(<action>, {data})`, which opens the card. Never save it through `cc.data` after a click: the door refuses a direct write with lines.
    - Never write when the screen loads. A write on load always waits for a card, and a batch on load fails.
    - A viewer of a shared app can read only. The door refuses each write of that viewer, so hide the buttons that write.
    - `cc.door.run` still shows a card for each write.

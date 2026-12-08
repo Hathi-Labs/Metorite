@@ -7,7 +7,8 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { createMockDoor, installMockDoor, MOCK_BATCH_MAX, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { NOT_DECLARED_SENTENCE } from "../realDoor";
+import { createMockDoor, installMockDoor, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -172,5 +173,46 @@ describe("the mock writes of the screen SDK (STU-CF-R3 A2)", () => {
     expect((await visit.get("v1"))?.status).toBe("Planned");
     expect(MOCK_BATCH_MAX).toBe(50);
     expect((await visit.batch(many.slice(1))).ok).toBe(true);
+  });
+});
+
+// STU-CF-R3 A2 fix round. Mutations, each turns a case red:
+//   - drop the shape check of an op -> "an op of the wrong shape is refused as the bridge refuses it".
+//   - drop `manifestRefusal` -> "with a manifest, an undeclared verb and a lines field are refused".
+describe("the mock writes follow the door (STU-CF-R3 A2 fix round)", () => {
+  type Data = Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+  const MANIFEST = {
+    objects: [{ name: "visit", fields: [{ key: "title" }, { key: "items", lines: { object: "item", via: "visit" } }] }],
+    actions: [
+      { id: "change", uses: "object:visit.update" },
+      { id: "close", uses: "object:visit.create", set: { status: "Closed" } },
+    ],
+  };
+  const setup = (manifest?: typeof MANIFEST) => {
+    const target: { cc?: unknown } = {};
+    installMockDoor({ visit: VISITS }, target, manifest ? { manifest } : {});
+    return (target.cc as { data(o: string): Data }).data("visit");
+  };
+
+  it("an op of the wrong shape is refused as the bridge refuses it", async () => {
+    const visit = setup();
+    for (const bad of [{ op: "remove", id: "v1", values: {} }, { op: "create", id: "x", values: {} }, { op: "update", id: "v1", values: {}, org: "x" }, { op: "update", values: {} }]) {
+      await expect(visit.batch([{ op: "update", id: "v1", values: { status: "X" } }, bad])).rejects.toMatchObject({ reason: MOCK_BATCH_OP_REASON, index: 1 });
+    }
+    await expect(visit.update("v1", ["x"] as unknown as Record<string, unknown>)).rejects.toMatchObject({ reason: MOCK_BATCH_OP_REASON });
+    expect((await visit.get("v1"))?.status).toBe("Planned");
+  });
+
+  it("with a manifest, an undeclared verb and a lines field are refused", async () => {
+    const visit = setup(MANIFEST);
+    expect(MOCK_NOT_DECLARED).toBe(NOT_DECLARED_SENTENCE);
+    // `close` is a set-action, so a create has no plain action.
+    await expect(visit.create({ title: "New" })).rejects.toMatchObject({ code: "door_refused", reason: MOCK_NOT_DECLARED });
+    await expect(visit.batch([{ op: "update", id: "v1", values: {} }, { op: "remove", id: "v2" }])).rejects.toMatchObject({ reason: MOCK_NOT_DECLARED, index: 1 });
+    await expect(visit.update("v1", { items: [{ data: {} }] })).rejects.toMatchObject({ reason: MOCK_NO_LINES });
+    expect(MOCK_NO_LINES).toContain("cc.door.run(");
+    expect((await visit.update("v1", { title: "Ok" })).ok).toBe(true);
+    // With no manifest, the mock runs each write.
+    expect((await setup().create({ items: [] })).ok).toBe(true);
   });
 });

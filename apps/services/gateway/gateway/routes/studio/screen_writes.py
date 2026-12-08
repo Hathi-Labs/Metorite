@@ -124,7 +124,9 @@ TOO_MANY_TEXT = (
 BAD_BATCH_TEXT = "Send a JSON object with the key ops: a list of writes."
 BAD_OP_TEXT = "Send each write as an object with action, and id or data as its action takes them."
 NO_LINES = "no_lines"
-NO_LINES_TEXT = "A screen batch takes no lines, so save a record with lines on its own."
+NO_LINES_TEXT = (
+    "A direct screen write takes no lines. Save a record with lines through "
+    "cc.door.run(<action>, ...), which opens the card.")
 NOT_DIRECT_TEXT = "A screen writes only from a click of the member in the app."
 NOT_A_WRITE = (
     "A screen batch runs only the create, the update and the delete of an object of this app.")
@@ -171,6 +173,9 @@ class _Batch:
     viewer: bool = False
     version: int | None = None
     audited: bool = False
+    #: The number of ops of the body, for each audit row. It is 0 when the
+    #: door read no list of ops (a refusal before the body, or a bad body).
+    total: int = 0
 
 
 def _with_index(error: HTTPException, index: int | None) -> HTTPException:
@@ -203,6 +208,13 @@ def _from_outcome(batch: _Batch, out: Any, index: int | None) -> None:
         batch.error = HTTPException(status_code=500, detail="The batch failed.")
     batch.reason, batch.index, batch.outcome = reason, index, outcome
     batch.action, batch.uses, batch.cls = out.action, out.uses, out.cls
+
+
+def _count(raw: bytes) -> int:
+    """The number of ops of the body *raw*, or 0 when it holds no list of ops."""
+    body = _door._json_object(raw)
+    found = body.get("ops") if body is not None else None
+    return len(found) if isinstance(found, list) else 0
 
 
 def _ops(raw: bytes) -> list[_Op] | tuple[int, str, str, int | None]:
@@ -288,6 +300,7 @@ async def _second_check(db: Any, member: str, pid: str, org: str, ops: list[_Op]
         data, lines = split
         if lines:
             _refuse(batch, 422, NO_LINES, NO_LINES_TEXT, i)
+            batch.action, batch.uses, batch.cls = op.action, out.uses, out.cls
             return None
         batch.held.append(_Held(
             op.action, out.uses, out.cls, obj, verb,
@@ -330,7 +343,7 @@ async def _apply(db: Any, member: str, package: packages_store.Package, batch: _
 def _row(batch: _Batch, held: _Held | None, index: int | None) -> dict[str, Any]:
     """One audit row of the batch: no record data, each text capped."""
     row: dict[str, Any] = {
-        "surface": SURFACE, "outcome": batch.outcome, "writes": len(batch.held),
+        "surface": SURFACE, "outcome": batch.outcome, "writes": batch.total,
         "action": _door._cap(held.action if held else batch.action),
         "uses": _door._cap(held.uses if held else batch.uses),
         "class": _door._cap(held.cls if held else batch.cls)}
@@ -427,6 +440,7 @@ async def screen_writes(
     ops: Any = None
     if batch.error is None and raw is not None:
         ops = _ops(raw)
+        batch.total = _count(raw) if isinstance(ops, tuple) else len(ops)
         if isinstance(ops, tuple):
             status, code, message, index = ops
             _refuse(batch, status, code, message, index)

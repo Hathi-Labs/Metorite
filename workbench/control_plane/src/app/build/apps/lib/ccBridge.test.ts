@@ -13,6 +13,7 @@ import {
   BATCH_CLICK_REASON,
   BridgeCallError,
   CLICK_WINDOW_MS,
+  parentActivation,
   CURSOR_REASON,
   SDK_OFF_REASON,
   makeCursor,
@@ -1236,5 +1237,39 @@ describe("the screen writes (STU-CF-R3 A2)", () => {
     const p = cc.data("visit").batch([{ op: "remove", id: "v1" }]);
     reply({ __ccsdk: true, id: posted[0].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Gone.", index: 0 });
     await expect(p).rejects.toMatchObject({ code: "door_refused", reason: "Gone.", index: 0 });
+  });
+});
+
+// STU-CF-R3 A2 fix round. Mutation: `parentActivation` answers true with no userActivation
+// -> "a parent with no userActivation fails closed" turns red.
+describe("the parent click check fails closed (STU-CF-R3 A2 fix round)", () => {
+  it("a parent with no userActivation fails closed: the card opens, and a batch is refused", async () => {
+    const nav = (globalThis as { navigator?: unknown }).navigator;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true, writable: true });
+    try {
+      expect(parentActivation()).toBe(false);
+      const writes: unknown[] = [];
+      const asks: string[] = [];
+      const host: ScreenSdkHost = {
+        me: async () => ({ name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" }),
+        core: async () => ({ result: null, truncated: false }),
+        write: async (ops) => { writes.push(ops); return { writes: [] }; },
+      };
+      const d = screenDispatcher({
+        door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+        ask: async (action) => { asks.push(action); return { ok: true, data: { record: { id: "c1" } } }; },
+      });
+      expect(await d({ method: "data.update", args: ["visit", "v1", {}], act: true })).toEqual({ ok: true, id: "c1", direct: false });
+      expect(asks).toEqual(["object:visit.update"]);
+      await expect(d({ method: "data.batch", args: ["visit", [{ op: "remove", id: "v1" }]], act: true }))
+        .rejects.toMatchObject({ reason: BATCH_CLICK_REASON });
+      expect(writes).toEqual([]);
+      Object.defineProperty(globalThis, "navigator", { value: { userActivation: { isActive: true } }, configurable: true, writable: true });
+      expect(parentActivation()).toBe(true);
+    } finally {
+      if (desc) Object.defineProperty(globalThis, "navigator", desc);
+      else Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+    }
   });
 });
