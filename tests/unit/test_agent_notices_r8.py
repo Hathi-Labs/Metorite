@@ -650,3 +650,382 @@ class TestTheFlagAndTheTenant:
             bypass = c.execute(text("SELECT rolbypassrls FROM pg_roles"
                                     " WHERE rolname = current_user")).scalar()
         assert bypass is not None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EOS-3 (task 5463): one message to many runs
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# The mutations (R7) of EOS-3. Each one turns the named test red.
+#
+# * E1. ``N`` drops ``task_visibility_clause`` from the candidates.
+#   ``test_mine_never_counts_a_run_on_a_task_the_sender_cannot_see``.
+# * E2. ``N`` reads every candidate as steerable.
+#   ``test_a_run_the_sender_may_not_steer_gets_nothing_and_is_counted``.
+# * E3. ``N`` skips the replay read.
+#   ``test_a_retry_with_the_same_key_replays_and_writes_nothing``.
+# * E4. ``N`` drops the cap. ``test_a_capped_run_is_counted_and_the_others_get_notices``.
+# * E5. ``N`` drops the flag. ``test_with_the_flag_off_the_target_route_is_404``.
+# * E6. ``N`` moves the agent test after the reads.
+#   ``test_the_order_is_flag_agent_then_reads``.
+# * E7. ``N`` takes the subprojects into a project target.
+#   ``test_a_project_target_leaves_out_its_subprojects``.
+
+#: A plain member of the org with no role, who leads nothing.
+EOS3_OTHER = "eos3-other@askfor.test"
+
+
+def _targets() -> str:
+    return "/projects/agent-notices"
+
+
+async def _fan(call: Any, who: Any, kind: str, target: str | None = None, *,
+               body: str = "Use Postgres.", key: str | None = None,
+               notice: str = "steer") -> Any:
+    goal: dict[str, Any] = {"kind": kind}
+    if target is not None:
+        goal["id"] = target
+    return await call(who, "POST", _targets(), {
+        "target": goal, "kind": notice, "body": body, "idempotency_key": key or _key()})
+
+
+async def _open_on(n: Any, call: Any, task: str, agent: Any = None) -> str:
+    """A run of *agent* (the member's agent by default) on *task*, moved to
+    in_progress."""
+    agent = agent or n.agent
+    run = await _start(n, call, user=agent, task=task)
+    moved = await _act(call, agent, run["id"], type="thought", body="Start.")
+    assert moved.status_code == 201, moved.text
+    return run["id"]
+
+
+def _of_run(n: Any, run: str) -> int:
+    return _count(n, "SELECT count(*) FROM pm_agent_run_notices"
+                     " WHERE run_id = CAST(:r AS uuid)", r=run)
+
+
+def _cap(n: Any, run: str) -> None:
+    """Fill the cap of *run*: :data:`agent_notices.NOTICE_CAP` notices now."""
+    with n.p.admin_engine.begin() as c:
+        for _ in range(agent_notices.NOTICE_CAP):
+            c.execute(text(
+                "INSERT INTO pm_agent_run_notices (organization_id, run_id, kind, body,"
+                " sender_email, idempotency_key) VALUES (CAST(:o AS uuid),"
+                " CAST(:r AS uuid), 'steer', 'Earlier.', :s, :k)"),
+                {"o": n.org, "r": run, "s": OWNER, "k": _key()})
+
+
+@pytest.fixture
+def t3(n):
+    """Three tasks on the project of the task, a subproject with a task, and a
+    plain member. Made once for the module."""
+    if getattr(n, "eos3", None) is None:
+        n.task2 = b.task(n.p, n.org, MEMBER, n.proj, title="Second task")
+        n.task3 = b.task(n.p, n.org, MEMBER, n.proj, title="Third task")
+        n.sub = b.project(n.p, n.org, MEMBER, parent=n.proj)
+        n.task_sub = b.task(n.p, n.org, MEMBER, n.sub, title="Sub task")
+        b.member(n.p, n.org, EOS3_OTHER)
+        n.other = _person(EOS3_OTHER, n.org)
+        n.eos3 = True
+    return n
+
+
+class TestTargetHermetic:
+
+    def test_the_order_is_flag_agent_then_reads(self) -> None:
+        source = inspect.getsource(agent_notices.post_agent_notices)
+        order = [source.index(s) for s in (
+            "agent_notices_allowed(", "NOTICE_AGENT_REFUSAL", "_target_id(",
+            "notice_body(", "_tenant_session()", "resolve_visibility(",
+            "_candidates_sql(", "_LOCK_MANY_SQL", "_clock(", "_REPLAY_MANY_SQL",
+            "_RECENT_MANY_SQL", "_INSERT_MANY_SQL")]
+        assert order == sorted(order)
+
+    def test_the_rules_are_embedded_and_never_copied(self) -> None:
+        from gateway.routes.projects.core import Visibility
+
+        vis = Visibility(unrestricted=False, email="x@y.test", groups=(),
+                         organization_id=str(uuid.uuid4()))
+        sql = agent_notices._candidates_sql(vis, "TRUE")
+        from gateway.routes.projects.core import task_visibility_clause
+
+        assert task_visibility_clause(vis, "t") in sql
+        assert agent_notices.person_may_steer_sql("r") in sql
+        assert "r.task_id IS NOT NULL" in sql
+        assert agent_notices._TARGET_SQL["project"] == "t.project_id = CAST(:target AS uuid)"
+
+    def test_the_body_names_no_org_and_no_sender(self) -> None:
+        fields = set(agent_notices.TargetNoticeIn.model_fields)
+        assert fields == {"kind", "body", "idempotency_key", "target"}
+        assert set(agent_notices.NoticeTarget.model_fields) == {"kind", "id"}
+        with pytest.raises(ValueError):
+            agent_notices.TargetNoticeIn.model_validate({
+                "target": {"kind": "mine"}, "kind": "steer", "body": "x",
+                "idempotency_key": "k", "organization_id": str(uuid.uuid4())})
+        with pytest.raises(ValueError):
+            agent_notices.TargetNoticeIn.model_validate({
+                "target": {"kind": "lane", "id": "x"}, "kind": "steer", "body": "x",
+                "idempotency_key": "k"})
+
+    def test_the_lock_is_in_the_order_of_the_id(self) -> None:
+        assert "ORDER BY id FOR UPDATE" in agent_notices._LOCK_MANY_SQL
+        assert "status = ANY(:open)" in agent_notices._LOCK_MANY_SQL
+
+
+@_DB_GATE
+class TestTargetDoneWhen:
+
+    async def test_a_project_with_three_open_runs_gets_three_notices(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            got = await _fan(call, n.member, "project", n.proj["id"])
+            posts = [await _thought(call, n.agent, r) for r in runs]
+        assert got.status_code == 201, got.text
+        out = got.json()
+        assert out["written"] == 3 and out["replayed"] == 0
+        assert out["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        by_run = {x["run_id"]: x["id"] for x in out["notices"]}
+        assert set(by_run) == set(runs)
+        assert all(x["created"] is True for x in out["notices"])
+        for run, post in zip(runs, posts, strict=True):
+            assert [x["id"] for x in post["notices"]] == [by_run[run]], run
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 3
+
+    async def test_a_run_the_sender_may_not_steer_gets_nothing_and_is_counted(
+            self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            mine = [await _open_on(n, call, t) for t in (n.task, n.task2)]
+            theirs = b.run(n.p, n.org, n.task3, EOS3_OTHER, "in_progress")
+            got = await _fan(call, n.member, "project", n.proj["id"])
+        assert got.status_code == 201, got.text
+        out = got.json()
+        assert out["written"] == 2
+        assert out["skipped"]["not_steerable"] == 1
+        assert {x["run_id"] for x in out["notices"]} == set(mine)
+        assert _of_run(n, theirs) == 0
+
+    async def test_another_members_private_task_is_never_written_or_counted(
+            self, t3) -> None:
+        """An admin steers each run that they can see (Q22). The run on the
+        member's private project is not in sight, so it is not counted."""
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            hidden = await _open_on(n, call, n.task_hidden)
+            got = await _fan(call, n.named_admin, "project", n.proj["id"])
+            mine = await _fan(call, n.named_admin, "mine")
+        assert got.status_code == 201, got.text
+        assert got.json()["written"] == 1
+        assert got.json()["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        assert [x["run_id"] for x in got.json()["notices"]] == [run]
+        assert _of_run(n, hidden) == 0
+        assert mine.status_code == 200, mine.text
+        assert mine.json()["written"] == 0 and sum(mine.json()["skipped"].values()) == 0
+
+    async def test_mine_never_counts_a_run_on_a_task_the_sender_cannot_see(
+            self, t3) -> None:
+        """A run of the sender on a task that the sender no longer sees is not
+        a target, and no count shows it."""
+        n = t3
+        lost = b.run(n.p, n.org, n.task_hidden, EOS3_OTHER, "in_progress")
+        seen = b.run(n.p, n.org, n.task2, EOS3_OTHER, "in_progress")
+        async with _session(n.p) as call:
+            got = await _fan(call, n.other, "mine")
+        assert got.status_code == 201, got.text
+        assert got.json()["written"] == 1
+        assert sum(got.json()["skipped"].values()) == 0
+        assert _of_run(n, lost) == 0 and _of_run(n, seen) == 1
+
+    async def test_a_second_org_writes_nothing_and_counts_nothing(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2)]
+            mine = await _fan(call, n.b_admin, "mine")
+            project = await _fan(call, n.b_admin, "project", n.proj["id"])
+            run = await _fan(call, n.b_admin, "run", runs[0])
+        assert mine.status_code == 200, mine.text
+        assert mine.json() == {"written": 0, "replayed": 0, "skipped": {
+            "not_steerable": 0, "capped": 0, "key_reused": 0}, "notices": []}
+        assert project.status_code == 404, project.text
+        assert run.status_code == 404, run.text
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
+
+    async def test_a_retry_with_the_same_key_replays_and_writes_nothing(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            again = await _fan(call, n.member, "project", n.proj["id"], key=key)
+        assert first.status_code == 201, first.text
+        assert again.status_code == 200, again.text
+        assert again.json()["written"] == 0 and again.json()["replayed"] == 3
+        assert all(x["created"] is False for x in again.json()["notices"])
+        assert ({x["id"] for x in again.json()["notices"]}
+                == {x["id"] for x in first.json()["notices"]})
+        assert {x["run_id"] for x in again.json()["notices"]} == set(runs)
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 3
+
+    async def test_a_capped_run_is_counted_and_the_others_get_notices(self, t3) -> None:
+        """A partial retry: the capped run is still capped on the retry, and
+        it gets its notice once the cap frees. The other runs replay."""
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            _cap(n, runs[2])
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            retry = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            with n.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_run_notices"
+                               " WHERE run_id = CAST(:r AS uuid)"), {"r": runs[2]})
+            freed = await _fan(call, n.member, "project", n.proj["id"], key=key)
+        assert first.status_code == 201, first.text
+        assert first.json()["written"] == 2 and first.json()["skipped"]["capped"] == 1
+        assert {x["run_id"] for x in first.json()["notices"]} == set(runs[:2])
+        assert retry.status_code == 200, retry.text
+        assert (retry.json()["written"], retry.json()["replayed"]) == (0, 2)
+        assert retry.json()["skipped"]["capped"] == 1
+        assert freed.status_code == 201, freed.text
+        assert (freed.json()["written"], freed.json()["replayed"]) == (1, 2)
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 3
+
+    async def test_a_key_of_another_sender_skips_that_run_only(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2)]
+            key = _key()
+            lead = await _steer(call, n.lead, runs[0], key=key)
+            got = await _fan(call, n.member, "project", n.proj["id"], key=key)
+        assert lead.status_code == 201, lead.text
+        assert got.status_code == 201, got.text
+        assert got.json()["written"] == 1 and got.json()["skipped"]["key_reused"] == 1
+        assert [x["run_id"] for x in got.json()["notices"]] == [runs[1]]
+
+    async def test_a_project_the_sender_cannot_see_is_404(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            await _open_on(n, call, n.task_hidden)
+            hidden = await _fan(call, n.outsider, "project", n.hidden["id"])
+            missing = await _fan(call, n.member, "project", str(uuid.uuid4()))
+            bad = await _fan(call, n.member, "project", "not-a-uuid")
+        assert hidden.status_code == 404, hidden.text
+        assert missing.status_code == 404, missing.text
+        assert bad.status_code == 404, bad.text
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
+
+    async def test_with_the_flag_off_the_target_route_is_404(self, t3, monkeypatch) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            await _open_on(n, call, n.task)
+            monkeypatch.setattr(get_settings(), "agent_notices_orgs", "")
+            got = await _fan(call, n.member, "project", n.proj["id"])
+            mine = await _fan(call, n.member, "mine")
+        assert got.status_code == 404 and mine.status_code == 404, got.text
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
+
+    async def test_a_signed_agent_gets_403(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            await _open_on(n, call, n.task)
+            got = await _fan(call, n.agent, "project", n.proj["id"])
+            mine = await _fan(call, n.agent, "mine")
+        assert got.status_code == 403, got.text
+        assert got.json()["detail"]["message"] == agent_notices.NOTICE_AGENT_REFUSAL
+        assert mine.status_code == 403, mine.text
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
+
+    async def test_a_manager_who_is_neither_member_nor_lead_skips_all(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            for t in (n.task, n.task2, n.task3):
+                await _open_on(n, call, t)
+            got = await _fan(call, n.manager, "project", n.proj["id"])
+        assert got.status_code == 200, got.text
+        assert got.json() == {"written": 0, "replayed": 0, "skipped": {
+            "not_steerable": 3, "capped": 0, "key_reused": 0}, "notices": []}
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
+
+
+@_DB_GATE
+class TestTargetKinds:
+
+    async def test_a_project_target_leaves_out_its_subprojects(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            sub = await _open_on(n, call, n.task_sub)
+            got = await _fan(call, n.member, "project", n.proj["id"])
+        assert got.status_code == 201, got.text
+        assert [x["run_id"] for x in got.json()["notices"]] == [run]
+        assert sum(got.json()["skipped"].values()) == 0
+        assert _of_run(n, sub) == 0
+
+    async def test_a_run_target_is_404_out_of_sight_and_writes_in_sight(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            hidden = await _open_on(n, call, n.task_hidden)
+            run = await _open_on(n, call, n.task)
+            out = await _fan(call, n.outsider, "run", hidden)
+            missing = await _fan(call, n.member, "run", str(uuid.uuid4()))
+            got = await _fan(call, n.member, "run", run)
+            refused = await _fan(call, n.manager, "run", run)
+        assert out.status_code == 404 and missing.status_code == 404, out.text
+        assert got.status_code == 201, got.text
+        assert [x["run_id"] for x in got.json()["notices"]] == [run]
+        assert refused.status_code == 200, refused.text
+        assert refused.json()["skipped"]["not_steerable"] == 1
+        assert _of_run(n, hidden) == 0
+
+    async def test_an_ended_run_is_no_target(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            done = await call(n.agent, "POST", f"/projects/agent-runs/{run}/finish", {})
+            assert done.status_code == 200, done.text
+            got = await _fan(call, n.member, "run", run)
+        assert got.status_code == 200, got.text
+        assert got.json()["written"] == 0 and sum(got.json()["skipped"].values()) == 0
+
+    async def test_mine_reaches_each_open_run_of_the_member(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task_hidden)]
+            b.run(n.p, n.org, n.task3, EOS3_OTHER, "in_progress")
+            got = await _fan(call, n.member, "mine", notice="pause", body="")
+        assert got.status_code == 201, got.text
+        assert {x["run_id"] for x in got.json()["notices"]} == set(runs)
+        assert all(x["body"] == agent_notices.PAUSE_WORDS for x in got.json()["notices"])
+
+    async def test_the_kind_and_the_id_must_agree(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            mine = await _fan(call, n.member, "mine", n.proj["id"])
+            project = await _fan(call, n.member, "project")
+            extra = await call(n.member, "POST", _targets(), {
+                "target": {"kind": "mine"}, "kind": "steer", "body": "x",
+                "idempotency_key": _key(), "sender_email": OWNER})
+        assert mine.status_code == 422, mine.text
+        assert project.status_code == 422, project.text
+        assert extra.status_code == 422, extra.text
+
+    async def test_a_single_steer_and_a_fan_out_at_once_write_once_for_each_run(
+            self, t3) -> None:
+        """The two routes lock the same run row. With one key, each run holds
+        one row, and neither call fails."""
+        import asyncio
+
+        n = t3
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            key = _key()
+            single, fan = await asyncio.gather(
+                _steer(call, n.member, runs[1], key=key),
+                _fan(call, n.member, "project", n.proj["id"], key=key))
+        assert single.status_code in (200, 201), single.text
+        assert fan.status_code in (200, 201), fan.text
+        assert fan.json()["written"] + fan.json()["replayed"] == 3
+        for run in runs:
+            assert _of_run(n, run) == 1, run

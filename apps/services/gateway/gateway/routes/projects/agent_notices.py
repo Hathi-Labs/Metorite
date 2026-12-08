@@ -4,6 +4,7 @@ Spec: ``project-docs/specs/agent_coordination.md`` §3.11.1 "The notice
 channel", §5.11 SW-64, §3.12.7 rule 8 and Q22 of §8.2. Task 5462.
 
     POST /projects/agent-runs/{run_id}/notices   a steer or a pause, by a person
+    POST /projects/agent-notices                 the same to each run of a target (EOS-3)
 
 This module is the ONE writer of ``pm_agent_run_notices`` (migration
 ``655_pm_agent_run_notices.sql``, FORCE RLS). It also holds the delivery:
@@ -57,7 +58,14 @@ from gateway.routes.projects.agent_runs import (
     steer_target,
 )
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
-from gateway.routes.projects.core import _tenant_session, router, wire
+from gateway.routes.projects.core import (
+    _tenant_session,
+    load_visible_project,
+    resolve_visibility,
+    router,
+    task_visibility_clause,
+    wire,
+)
 from gateway.routes.projects.filters import agent_notices_allowed
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -288,6 +296,178 @@ async def post_agent_notice(
     return {"notice": notice_out(row), "created": True}
 
 
+# ── One message to many runs (EOS-3, task 5463) ─────────────────────────────
+
+#: The kinds of a target. A lane (SW-67) is not a target yet.
+TARGET_KINDS: tuple[str, ...] = ("run", "project", "mine")
+#: The keys of ``skipped`` in the answer of the target route.
+SKIP_NOT_STEERABLE = "not_steerable"
+SKIP_CAPPED = "capped"
+SKIP_KEY_REUSED = "key_reused"
+
+
+class NoticeTarget(BaseModel):
+    """The runs that one message goes to. ``run`` and ``project`` name an
+    id. ``mine`` names no id: it is the open runs of the sender's member."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["run", "project", "mine"]
+    id: str | None = Field(None, max_length=64)
+
+
+class TargetNoticeIn(NoticeIn):
+    """The body of the target route: :class:`NoticeIn` and a target. The
+    sender and the tenant come from the session, never from the body (R5)."""
+
+    target: NoticeTarget
+
+
+def _candidates_sql(vis: Any, target: str) -> str:
+    """The candidates of a target: each OPEN task run that the caller can
+    see, with the steer test of a person as a column. The visibility is
+    ``core.task_visibility_clause`` and the steer test is
+    :func:`person_may_steer_sql`, both embedded and never copied. A child
+    run has no task, so ``r.task_id IS NOT NULL`` leaves it out."""
+    return (
+        f"SELECT r.id, {person_may_steer_sql('r')} AS may_steer"
+        "  FROM pm_agent_runs r JOIN pm_tasks t ON t.id = r.task_id"
+        " WHERE r.task_id IS NOT NULL AND r.status = ANY(:open)"
+        f"   AND {task_visibility_clause(vis, 't')}"
+        f"   AND {target}"
+        " ORDER BY r.id"
+    )
+
+
+#: The target clauses. A project target is that project only, with no
+#: subproject.
+_TARGET_SQL: dict[str, str] = {
+    "run": "r.id = CAST(:target AS uuid)",
+    "project": "t.project_id = CAST(:target AS uuid)",
+    "mine": "lower(r.member_email) = :me",
+}
+#: The lock of the steerable runs, in the order of the id, so two calls never
+#: wait on each other in a cycle. Postgres reads the status again after a
+#: wait, so a run that ended in the meantime drops out.
+_LOCK_MANY_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE id = ANY(CAST(:ids AS uuid[])) AND task_id IS NOT NULL"
+    "   AND status = ANY(:open)"
+    " ORDER BY id FOR UPDATE"
+)
+_REPLAY_MANY_SQL = (
+    "SELECT * FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND idempotency_key = :key"
+)
+_RECENT_MANY_SQL = (
+    "SELECT run_id, count(*) AS n FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND created_at > CAST(:now AS timestamptz) - make_interval(secs => :window)"
+    " GROUP BY run_id"
+)
+_INSERT_MANY_SQL = (
+    "INSERT INTO pm_agent_run_notices"
+    " (run_id, kind, body, sender_email, idempotency_key, created_at)"
+    " SELECT x, :kind, :body, :me, :key, CAST(:now AS timestamptz)"
+    "   FROM unnest(CAST(:ids AS uuid[])) AS x"
+    " RETURNING *"
+)
+
+
+def _target_id(target: NoticeTarget) -> str | None:
+    """The id of *target*, or 422 when the kind and the id do not agree. An
+    id that is not a uuid names nothing, so it is 404."""
+    if target.kind == "mine":
+        if target.id is not None:
+            raise HTTPException(status_code=422, detail="The target mine takes no id.")
+        return None
+    if not target.id:
+        raise HTTPException(status_code=422, detail=f"The target {target.kind} needs an id.")
+    return _parse_uuid(target.id, "Agent run" if target.kind == "run" else "Project")
+
+
+@router.post("/agent-notices", dependencies=_ENABLED)
+async def post_agent_notices(
+    payload: TargetNoticeIn, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Send one steer or pause to each open run of a target (EOS-3).
+
+    The target is one run, a project (that project only, no subproject) or
+    ``mine``, the open runs of the sender's member. The server writes one
+    notice to each open task run of the target that the sender may steer. For
+    each run the rules of :func:`post_agent_notice` apply in its order: the
+    replay, then the cap, then the write. A capped run or a reused key skips
+    that run only, never the call.
+
+    201 when at least one row was written, else 200. ``notices`` holds each
+    written and each replayed notice, with ``created``. ``skipped`` counts
+    only open task runs that the sender can see, so a count never shows that
+    a hidden run exists. 404 with the flag off, and for a project or a run
+    that the sender cannot see. 403 for a signed agent, before any read. No
+    limit holds the number of runs of one call.
+    """
+    if not agent_notices_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, NOTICE_REFUSED, NOTICE_AGENT_REFUSAL)
+    target_id = _target_id(payload.target)
+    body = notice_body(payload)
+    me = _member(user)
+    key = payload.idempotency_key
+    open_ = sorted(NOTICE_STATUSES)
+    skipped = {SKIP_NOT_STEERABLE: 0, SKIP_CAPPED: 0, SKIP_KEY_REUSED: 0}
+    written: list[Any] = []
+    replayed: list[Any] = []
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        if payload.target.kind == "project":
+            await load_visible_project(db, vis, str(target_id))
+        elif payload.target.kind == "run":
+            await _load_visible_run(db, user, str(target_id))
+        rows = (await db.execute(
+            text(_candidates_sql(vis, _TARGET_SQL[payload.target.kind])),
+            {**vis.params, "open": open_, "me": me, "lead_runs": lead_runs_param(user),
+             "target": target_id},
+        )).fetchall()
+        role = holds_steer_role(user)
+        steerable = [str(r.id) for r in rows if role or r.may_steer]
+        skipped[SKIP_NOT_STEERABLE] = len(rows) - len(steerable)
+        if steerable:
+            locked = [str(r.id) for r in (await db.execute(
+                text(_LOCK_MANY_SQL), {"ids": steerable, "open": open_})).fetchall()]
+            now = await _clock(db)
+            old = {str(r.run_id): r for r in (await db.execute(
+                text(_REPLAY_MANY_SQL), {"ids": locked, "key": key})).fetchall()}
+            recent = {str(r.run_id): int(r.n) for r in (await db.execute(
+                text(_RECENT_MANY_SQL),
+                {"ids": locked, "now": now, "window": NOTICE_WINDOW_S})).fetchall()}
+            fresh: list[str] = []
+            for rid in locked:
+                hit = old.get(rid)
+                if hit is not None:
+                    if str(hit.sender_email or "") == me:
+                        replayed.append(hit)
+                    else:
+                        skipped[SKIP_KEY_REUSED] += 1
+                elif recent.get(rid, 0) >= NOTICE_CAP:
+                    skipped[SKIP_CAPPED] += 1
+                else:
+                    fresh.append(rid)
+            if fresh:
+                written = list((await db.execute(text(_INSERT_MANY_SQL), {
+                    "ids": fresh, "kind": payload.kind, "body": body, "me": me,
+                    "key": key, "now": now,
+                })).fetchall())
+    response.status_code = 201 if written else 200
+    notices = sorted(
+        [{**notice_out(r), "created": True} for r in written]
+        + [{**notice_out(r), "created": False} for r in replayed],
+        key=lambda x: x["run_id"])
+    return {"written": len(written), "replayed": len(replayed), "skipped": skipped,
+            "notices": notices}
+
+
 # ── Delivery (SW-64, §3.11.1 "Delivery") ────────────────────────────────────
 
 
@@ -437,4 +617,5 @@ __all__ = [
     "own_agent",
     "person_may_steer_sql",
     "post_agent_notice",
+    "post_agent_notices",
 ]
