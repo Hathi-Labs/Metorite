@@ -821,6 +821,13 @@ class TenantPipeline:
         self._pipe.incr(TenantRedis._raw(k), amount)
         return self
 
+    def xadd(self, k: TenantKey, fields: Mapping[str, Any], **kwargs: Any) -> TenantPipeline:
+        """``XADD`` in the pipeline (MT-1e slice 2b-2b). ``stream_relay.push_event``
+        sends the XADD, the stream EXPIRE and the ACTIVE SET of a run in one
+        round trip."""
+        self._pipe.xadd(TenantRedis._raw(k), fields, **kwargs)
+        return self
+
     def expireat(self, k: TenantKey, when: int) -> TenantPipeline:
         """Set the key to end at the Unix time *when*. A counter of a fixed
         period (API-3, the daily budget) sets one end each time, in the

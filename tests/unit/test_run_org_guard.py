@@ -3,11 +3,13 @@
 Owning spec: ``project-docs/specs/saas_multitenancy.md`` MT-1e, the block
 "Slice 2b". Each test names the acceptance row that it fences (R7).
 
-The run keys of ``stream_relay`` still carry no tenant. Slice 2b-2 moves
-them under ``cc:<org>:``. Then org B reads ``idle`` on a live run of org A,
-because B reads its own keys. So the checks of this slice must hold EVEN
-WHEN ``run_liveness.run_control_verdict`` reads ``idle``. Each test here
-forces that answer, to stand for the state after the cutover.
+Slice 2b-2b (task 4923) moved the run keys of ``stream_relay`` under
+``cc:<org>:``. So org B reads ``idle`` on the run keys of a live run of org
+A, because B reads its own keys. The checks of slice 2b-1 must hold EVEN
+WHEN ``run_liveness.run_control_verdict`` reads ``idle``. The tests that use
+the ``relay`` fixture force that answer, as a second layer behind the holder
+of design G. The tests with NO forced verdict are in
+``test_run_org_guard_design_g.py`` and ``test_run_control_tenant.py``.
 
 * Row 1: a start with no org raises ``RunOrgMissing`` as its FIRST
   statement. It writes no key and never runs the generator. The run route
@@ -165,11 +167,13 @@ def test_row1_a_start_with_no_org_refuses_first_and_writes_nothing(relay, monkey
 #: modules that reads or writes a run key that slice 2b-2b moves under
 #: ``cc:<org>:`` (the 2b-2 audit §1a), and each function that reaches one.
 _THREADED_RELAY = (
-    "push_event", "push_sse_event", "_keep_run_alive", "replay_events",
+    "push_event", "push_sse_event", "replay_events",
     "subscribe_events", "mark_active", "get_run_actor", "get_run_source",
     "get_run_floor", "mark_inactive", "keep_parked_stream", "parked_end_of",
     "stream_head_ms", "is_active", "touch_active", "latest_step",
     "stream_head", "stream_exists", "cancel_run",
+    # Slice 2b-2b: the listener hears the channel of the run's org only.
+    "_control_listener", "_start_control_listener",
 )
 _THREADED_LIVENESS = (
     "claim_run", "run_liveness", "claim_recovery", "release_recovery",
@@ -434,7 +438,7 @@ def test_row1_the_run_route_answers_a_refusal_for_a_session_with_no_org(world, m
     assert events, text
     assert {"type": "RUN_ERROR", "code": "run_org_missing"}.items() <= events[-1].items(), events
     assert iterated == [], "the route ran the agent with no org (the direct stream)"
-    assert "cc:active:t-no-org" not in world.redis.kv
+    assert not any(str(k).endswith("active:t-no-org") for k in world.redis.kv)
     assert stream_relay.get_detached_task("t-no-org") is None
 
 
@@ -511,6 +515,7 @@ def test_the_run_route_answers_run_state_unavailable_on_a_holder_fault(world, mo
         yield 'data: {"type": "RUN_STARTED"}\n\n'
 
     async def _fault(thread_id: str, _org: str, actor: str | None) -> object:
+        assert _org == _ORG_A, _org  # B9 (slice 2b-2b): the session's org
         raise stream_relay.RunHolderFault(thread_id, actor or "")
 
     monkeypatch.setattr(executor, "run_agent_stream", lambda *_a, **_k: _agent_lines())
@@ -532,7 +537,7 @@ def test_the_run_route_answers_run_state_unavailable_on_a_holder_fault(world, mo
         "message": "The run state cannot be read now. Try again in a moment.",
     }, events
     assert iterated == [], "the route ran the agent (the direct stream)"
-    assert "cc:active:t-holder-fault" not in world.redis.kv
+    assert not any(str(k).endswith("active:t-holder-fault") for k in world.redis.kv)
     assert stream_relay.get_detached_task("t-holder-fault") is None
 
 
@@ -573,6 +578,8 @@ def test_row3_a_control_command_of_another_org_is_refused(relay, monkeypatch):
     ignores the org."""
 
     async def _publish_nowhere(*_a: Any, **_k: Any) -> int:
+        # B9 (slice 2b-2b): only the dispatch of org B reaches the publisher.
+        assert _k.get("organization_id") == _ORG_B, _k
         return 0
 
     monkeypatch.setattr(stream_relay, "publish_control", _publish_nowhere)
@@ -611,7 +618,7 @@ def test_row3_a_control_command_of_another_org_is_refused(relay, monkeypatch):
     assert out["alive"] is True, "a command of org B cancelled org A's run"
     assert out["buffered"] is False, "a steer of org B reached org A's run"
     assert out["steer_a"] is True and out["buffered_a"] is True, "row 4: same-org steer"
-    assert not any(ch.startswith("cc:control") for ch, _ in relay.published), \
+    assert not any(":control:" in ch for ch, _ in relay.published), \
         "a command with no org was published"
 
 
@@ -623,35 +630,37 @@ def _fast_sleep(real_sleep):
     return _sleep
 
 
-def test_row3_the_relayed_command_carries_the_org_and_the_applier_never_sees_it(relay):
-    """``publish_control`` puts the caller's org beside the command. The
-    owner's listener takes it out, applies by it, and the applier gets the
-    command as the caller sent it."""
+def _channel(org: str, tid: str = _TID) -> str:
+    """The wire name of the control channel of a run of *org* (slice 2b-2b)."""
+    return f"cc:{org}:control:{tid}"
+
+
+def test_row3_the_relayed_command_goes_on_the_channel_of_the_callers_org(relay):
+    """Slice 2b-2b (task 4923), row B5. ``publish_control`` sends on
+    ``cc:<org>:control:<thread>`` of the CALLER's org, and the wire carries
+    the command only (no ``_org`` field). A listener of a run of org A
+    subscribes to A's channel, so a publish of org B reaches no listener of
+    A: the count of B is 0 while A's channel has its listener. With no org,
+    nothing is published. Red when the channel loses the org, or when the
+    wire field comes back."""
 
     async def _go():
-        relay.subscribers[stream_relay._control_channel(_TID)] = 1
-        n = await stream_relay.publish_control(
+        relay.subscribers[_channel(_ORG_A)] = 1
+        n_b = await stream_relay.publish_control(
             _TID, {"cmd": "cancel", "ack_id": "a1"}, organization_id=_ORG_B)
+        n_a = await stream_relay.publish_control(
+            _TID, {"cmd": "cancel", "ack_id": "a2", "_org": _ORG_B},
+            organization_id=_ORG_A)
         none = await stream_relay.publish_control(
             _TID, {"cmd": "cancel"}, organization_id=None)
-        return n, none
+        return n_b, n_a, none
 
-    n, none = asyncio.run(_go())
-    assert (n, none) == (1, 0)
-    assert relay.published == [(
-        stream_relay._control_channel(_TID),
-        {"cmd": "cancel", "ack_id": "a1", stream_relay._CONTROL_ORG_FIELD: _ORG_B},
-    )]
-    seen: list[dict[str, Any]] = []
-    stream_relay.register_control_command(
-        _TID, "respond_input", lambda c: seen.append(c) or True, organization_id=_ORG_A)
-    try:
-        wire = {"cmd": "respond_input", "answer": "yes", stream_relay._CONTROL_ORG_FIELD: _ORG_A}
-        org = wire.pop(stream_relay._CONTROL_ORG_FIELD)
-        assert stream_relay._apply_control_local(_TID, wire, organization_id=org)
-        assert seen == [{"cmd": "respond_input", "answer": "yes"}]
-    finally:
-        stream_relay.unregister_control_handler(_TID)
+    n_b, n_a, none = asyncio.run(_go())
+    assert (n_b, n_a, none) == (0, 1, 0)
+    assert relay.published == [
+        (_channel(_ORG_B), {"cmd": "cancel", "ack_id": "a1"}),
+        (_channel(_ORG_A), {"cmd": "cancel", "ack_id": "a2"}),
+    ], "the channel lost the org, or the wire kept a field of the org"
 
 
 # ---------------------------------------------------------------------------
@@ -741,7 +750,8 @@ def test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end(monkeyp
     """Row 5. ``cc:runowner`` was set once for ``STREAM_TTL_SECONDS`` and
     lapsed on a run of more than an hour, while ``cc:active`` lived on. Now
     each event and each heartbeat of a wait push both out. Red when
-    ``_keep_run_alive`` drops the holder."""
+    ``_keep_holder_alive`` drops the holder. Since slice 2b-2b the flag is
+    ``cc:<org>:active:<thread>``, and the holder stays raw (design G)."""
     r = _TtlRedis()
 
     async def _client():
@@ -753,7 +763,7 @@ def test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end(monkeyp
     monkeypatch.setattr(stream_relay, "_holder_clock", lambda: r.now)
     ttl = stream_relay.STREAM_TTL_SECONDS
     owner = run_liveness.run_owner_key(_TID)
-    active = stream_relay._active_key(_TID)
+    active = f"cc:{_ORG_A}:active:{_TID}"
 
     async def _go():
         await stream_relay.mark_active(_TID, reset=True, actor=_ALICE, organization_id=_ORG_A)
@@ -826,61 +836,82 @@ def test_the_holder_expire_goes_out_at_most_once_a_minute(monkeypatch):
 
 
 class _WirePubSub:
-    """A pub/sub that hands the real listener the messages of a queue."""
+    """A pub/sub that hands the real listener the messages of a queue, and
+    keeps the channels that it subscribed to and left."""
 
     def __init__(self, queue: asyncio.Queue) -> None:
         self.queue = queue
+        self.subscribed: list[str] = []
+        self.left_all = False
+        self.closed = False
 
-    async def subscribe(self, _channel: str) -> None:
-        return None
+    async def subscribe(self, *channels: str) -> None:
+        self.subscribed.extend(channels)
 
-    async def unsubscribe(self, _channel: str) -> None:
-        return None
+    async def unsubscribe(self, *channels: str) -> None:
+        # Slice 2b-2b: the listener leaves with no argument, so no raw
+        # channel name is left in the relay.
+        self.left_all = not channels
 
     async def listen(self):
         while True:
             yield await self.queue.get()
 
     async def aclose(self) -> None:
-        return None
+        self.closed = True
 
 
-def test_row3_the_real_listener_applies_by_the_sender_org_on_the_wire(relay, monkeypatch):
-    """Review F2 of 74cb94243b: the HERMETIC fence of the sender-org check.
-    The REAL ``_control_listener`` gets a cancel whose wire org is B, for a
-    local run of org A: A's applier is not called, and no ack is written.
-    The same command with A's org on the wire is applied and acked. Red
-    when the listener uses the run's org in place of the sender's."""
+def test_row3_the_real_listener_hears_only_its_own_orgs_channel(relay, monkeypatch):
+    """Slice 2b-2b (task 4923), row B5: the HERMETIC fence of the channel.
+
+    The REAL ``_control_listener`` of a run of org A subscribes to
+    ``cc:<A>:control:<thread>`` only, through ``TenantRedis.subscribe``. A
+    message on that channel was published by a caller of org A, so the
+    listener applies it under A. A field ``_org`` of the old wire shape is
+    taken out, so the applier never sees it. The listener ends with
+    ``unsubscribe()`` and ``aclose()``. A second check stays: a listener of
+    org B on a thread whose applier is of org A applies nothing and writes
+    no ack. Red when the listener subscribes to a channel of another org, or
+    when it applies under an org that is not its own."""
     queue: asyncio.Queue = asyncio.Queue()
-    monkeypatch.setattr(relay, "pubsub", lambda: _WirePubSub(queue), raising=False)
+    wire = _WirePubSub(queue)
+    monkeypatch.setattr(relay, "pubsub", lambda: wire, raising=False)
     calls: list[dict[str, Any]] = []
     stream_relay.register_control_command(
         _TID, "cancel", lambda c: calls.append(c) or True, organization_id=_ORG_A)
-    org_field = stream_relay._CONTROL_ORG_FIELD
 
     async def _go():
         listener = asyncio.get_running_loop().create_task(
-            stream_relay._control_listener(_TID))
+            stream_relay._control_listener(_TID, organization_id=_ORG_A))
         await queue.put({"type": "message", "data": json.dumps(
-            {"cmd": "cancel", "ack_id": "ack-b", org_field: _ORG_B})})
-        await queue.put({"type": "message", "data": json.dumps(
-            {"cmd": "cancel", "ack_id": "ack-none"})})
-        for _ in range(20):
-            await asyncio.sleep(0)
-        refused = (list(calls), stream_relay._ack_key("ack-b") in relay.store,
-                   stream_relay._ack_key("ack-none") in relay.store)
-        await queue.put({"type": "message", "data": json.dumps(
-            {"cmd": "cancel", "ack_id": "ack-a", org_field: _ORG_A})})
+            {"cmd": "cancel", "ack_id": "ack-a", "_org": _ORG_B})})
         for _ in range(20):
             await asyncio.sleep(0)
         listener.cancel()
         await asyncio.gather(listener, return_exceptions=True)
-        return refused, list(calls), stream_relay._ack_key("ack-a") in relay.store
+        applied = (list(calls), stream_relay._ack_key("ack-a") in relay.store)
+        # The second check: a listener of org B, for the applier of org A.
+        calls.clear()
+        wire_b = _WirePubSub(queue)
+        monkeypatch.setattr(relay, "pubsub", lambda: wire_b, raising=False)
+        other = asyncio.get_running_loop().create_task(
+            stream_relay._control_listener(_TID, organization_id=_ORG_B))
+        await queue.put({"type": "message", "data": json.dumps(
+            {"cmd": "cancel", "ack_id": "ack-b"})})
+        for _ in range(20):
+            await asyncio.sleep(0)
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+        refused = (list(calls), stream_relay._ack_key("ack-b") in relay.store)
+        return applied, refused, wire_b.subscribed
 
     try:
-        refused, applied, acked = asyncio.run(_go())
+        applied, refused, b_channels = asyncio.run(_go())
     finally:
         stream_relay.unregister_control_handler(_TID)
-    assert refused == ([], False, False), "a command of org B, or of no org, reached org A"
-    assert applied == [{"cmd": "cancel", "ack_id": "ack-a"}], "the org of A did not apply"
-    assert acked is True
+    assert wire.subscribed == [_channel(_ORG_A)], wire.subscribed
+    assert b_channels == [_channel(_ORG_B)], b_channels
+    assert applied == ([{"cmd": "cancel", "ack_id": "ack-a"}], True), (
+        "the listener did not apply its own org's command, or the applier saw _org")
+    assert refused == ([], False), "a listener of org B applied to a run of org A"
+    assert wire.left_all and wire.closed, "the listener did not leave with no argument"

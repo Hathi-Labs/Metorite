@@ -177,7 +177,7 @@ def _run(r, tid: str, fn: Any, kwargs: dict[str, Any], *, org: str = _ORG_A,
     ``card_call``. The member answers the card at once. ``bound`` says whether
     the map still held a stored call for the card when the member answered.
     With ``CHAT_DURABLE_ASKS`` on, the row took it before that."""
-    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     out: dict[str, Any] = {}
     seen = len(_cards(r, tid))
 
@@ -437,7 +437,7 @@ def test_a_card_of_another_kind_takes_no_stored_call(kind_event, durable_on, fak
     from acb_common.db import bind_tenant
 
     tid, rid = f"t-res-kind-{kind_event}", uuid.uuid4().hex
-    fake_redis.store[f"cc:runactor:{tid}"] = _ALICE
+    fake_redis.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def go() -> None:
         bind_tenant(_ORG_A)
@@ -542,7 +542,7 @@ def test_path_a_binds_before_the_queue_and_the_drain_finds_it(
     from acb_common.db import bind_tenant
 
     tid = "t-res-path-a"
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     params = eg.HELD_CARD_WRITE_TOOLS["update_deal_status"]
     fn = _stand_in("update_deal_status", params, module="agent_crm.agents")
     kwargs = {"deal_id": f"d-{_SENTINEL}", "stage": "Won"}
@@ -695,7 +695,7 @@ def _park_one(r, tid: str) -> str:
     """A run on *tid* draws a plain card of ``set_reminder`` that parks."""
     fn = _stand_in("set_reminder", _SET_REMINDER)
     kwargs = {"title": f"x-{_SENTINEL}"}
-    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         _bind_run(tid, _ORG_A)

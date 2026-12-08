@@ -166,6 +166,12 @@ class _FakePipeline:
     def expire(self, name: str, seconds: int) -> None:
         self.parent.calls.append(("expire", (name,)))
 
+    def xadd(self, name: str, fields: Any, **kwargs: Any) -> None:
+        self.parent.calls.append(("xadd", (name,)))
+
+    def set(self, name: str, value: Any, **kwargs: Any) -> None:
+        self.parent.calls.append(("set", (name,)))
+
     async def execute(self) -> list[Any]:
         return []
 
@@ -190,7 +196,7 @@ def test_key_carries_the_tenant_prefix() -> None:
     [
         "activity", "cost", "room", "presence", "stream", "active",
         "runactor", "runsource", "runfloor", "control", "ctrl-ack", "steer",
-        "steer-stopped",
+        "steer-stopped", "recover",
     ],
 )
 def test_every_existing_namespace_round_trips_prefixed(namespace: str) -> None:
@@ -270,6 +276,35 @@ async def test_every_client_command_sends_only_prefixed_keys() -> None:
         assert sent.startswith(prefix) or sent.endswith(f":{ORG_A}"), (
             f"an unprefixed value reached redis-py: {sent!r}"
         )
+
+
+async def test_the_pipeline_xadd_sends_a_prefixed_key_and_refuses_the_rest() -> None:
+    """MT-1e slice 2b-2b (task 4923): ``stream_relay.push_event`` sends the
+    XADD, the stream EXPIRE and the ACTIVE SET in one pipeline. The XADD of
+    the pipeline takes a TenantKey of the bound org and nothing else."""
+    fake = _FakeRedis()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A):
+        pipe = client.pipeline()
+        pipe.xadd(client.key("stream", "t1"), {"event": "{}"}, maxlen=10, approximate=True)
+        pipe.expire(client.key("stream", "t1"), 60)
+        pipe.set(client.key("active", "t1"), "1", ex=60, xx=True)
+        await pipe.execute()
+        with pytest.raises(TypeError, match="TenantKey"):
+            pipe.xadd("cc:stream:t1", {"event": "{}"})  # type: ignore[arg-type]
+    with organization_scope(ORG_B), pytest.raises(TenantMismatch):
+        client.pipeline().xadd(b_key_of(ORG_A), {"event": "{}"})
+    assert [c for c, _ in fake.calls] == ["xadd", "expire", "set"]
+    assert all(
+        args[0] in (f"{KEY_ROOT}:{ORG_A}:stream:t1", f"{KEY_ROOT}:{ORG_A}:active:t1")
+        for _c, args in fake.calls
+    )
+
+
+def b_key_of(org: str) -> TenantKey:
+    """A key of *org*, built while *org* is bound (a captured key)."""
+    with organization_scope(org):
+        return key("stream", "t1")
 
 
 async def test_scan_pattern_cannot_escape_the_tenant() -> None:
@@ -836,9 +871,14 @@ _ALLOWED_DIRECT_REDIS: dict[str, str] = {
         "FOLLOW-UP: the one-shot no-loop clients at :330/:433 (wrapped in "
         "TenantRedis). The pooled client at :103-116 writes only the "
         "deployment-level cc:_unattributed:cost:<day> hash (H-201e)",
+    # MT-1e slice 2b-2b (task 4923) moved every class a run key of this
+    # module under cc:<org>: through TenantRedis over the relay pool. The
+    # import stays for that pool (_get_client) and two class b raw uses.
     "apps/services/orchestrator/orchestrator/stream_relay.py":
-        "FOLLOW-UP: cc:stream, cc:active, cc:runactor, cc:runsource, cc:runfloor, "
-        "cc:control, cc:ctrl-ack — 31 key call sites, the largest conversion",
+        "FOLLOW-UP: the relay pool of 64 (_get_client) opens through redis-py. "
+        "Every class a key goes through TenantRedis over it since slice 2b-2b. "
+        "The raw rest is class b by design G: the holder EXPIRE of "
+        "cc:runowner (it names a process) and cc:ctrl-ack (a random ack id)",
     "apps/services/ingestion/ingestion/queue.py":
         "FOLLOW-UP: ingestion:{clickup,zoho,gmail,dlq} streams (sync client)",
     "apps/services/ingestion/ingestion/consumer.py":
@@ -943,22 +983,28 @@ _ALLOWED_CC_LITERALS: dict[str, str] = {
         "DEPLOYMENT-LEVEL: UNATTRIBUTED_COST_PREFIX (:81), the "
         "cc:_unattributed:cost:<day> hash of priced calls with no tenant. "
         "The '_' lead is not a legal org id, so no tenant key can equal it",
+    # MT-1e slice 2b-2b (task 4923): the six run prefixes became namespaces
+    # of the wrapper (cc:<org>:stream, active, runactor, runsource, runfloor,
+    # control). One literal is left, and it is class b.
     "apps/services/orchestrator/orchestrator/stream_relay.py":
-        "FOLLOW-UP: seven PREFIX constants (:66, :67, :78, :84, :89, :1527, :1528)",
+        "CLASS B: CONTROL_ACK_PREFIX, cc:ctrl-ack:<ack id>. A random id of one "
+        "relayed command that holds '1' for 60 s. It names no org, no member "
+        "and no thread",
     # Incident 2026-10-09. Four keys belong to a PROCESS, not to a tenant: its
     # heartbeat, the set of processes, the sweep's claim, and the runs one
     # process holds. That last hash, cc:instance-runs:{id}, DOES hold the org
     # ids, row ids and run ids of many tenants, because one process holds the
     # runs of many orgs, so no single tenant can prefix it. It holds no member
-    # email: the sweep reads the actor from cc:runactor. RECOVER_PREFIX sits
-    # beside cc:active:{tid}, so it converts with stream_relay's prefixes in
-    # MT-1e slice 2b-2b. RUN_OWNER_PREFIX is the design G holder (task 4348,
-    # answer 70025e60). Its value names a process, so it stays raw (class b).
+    # email: the sweep reads the actor from cc:<org>:runactor. Slice 2b-2b
+    # (task 4923) moved the recovery claim to cc:<org>:recover. RUN_OWNER_PREFIX
+    # is the design G holder (task 4348, answer 70025e60). Its value names a
+    # process, so it stays raw (class b).
     "apps/services/orchestrator/orchestrator/run_liveness.py":
-        "FOLLOW-UP: RECOVER_PREFIX converts with stream_relay's ACTIVE_PREFIX "
-        "(MT-1e slice 2b-2b). RUN_OWNER_PREFIX (the design G holder) and "
-        "INSTANCE_* are process-scoped and stay raw. instance-runs holds the "
-        "org and row ids of many tenants (no emails)",
+        "CLASS B by design G: RUN_OWNER_PREFIX (the holder names a process, "
+        "and it is the one guard across orgs) and INSTANCE_* are "
+        "process-scoped and stay raw. instance-runs holds the org and row ids "
+        "of many tenants (no emails). The recovery claim moved to "
+        "cc:<org>:recover in MT-1e slice 2b-2b",
 }
 
 

@@ -1,16 +1,17 @@
 """Which process holds a chat run, and is that process still alive.
 
 Incident 2026-10-09, 16:18 UTC. A deploy restarted the gateway while a run
-waited on a question card. ``cc:active:{tid}`` lives for an hour, so it
-outlived the process that held the run. Every later message in the thread was
-routed as a STEER into a run that no longer existed. The steers were stored for
-a replay that never came, and nothing answered for up to an hour.
+waited on a question card. The ACTIVE flag (``cc:<org>:active:{tid}`` since
+slice 2b-2b) lives for an hour, so it outlived the process that held the run.
+Every later message in the thread was routed as a STEER into a run that no
+longer existed. The steers were stored for a replay that never came, and
+nothing answered for up to an hour.
 
-``cc:active`` says "a run started and has not said that it ended". It cannot
+The ACTIVE flag says "a run started and has not said that it ended". It cannot
 say "a process still holds the run", because only a live process can say that.
 So this module adds two facts, and one of them only a live process can write:
 
-    cc:runowner:{tid}          = <instance id>     written beside cc:active
+    cc:runowner:{tid}          = <instance id>     written beside the flag
     cc:instance:{instance id}  = "1", TTL 30 s     refreshed every 10 s
 
 A run whose owner has no heartbeat key is dead, whoever asks. Two more keys let
@@ -20,9 +21,10 @@ a process find the runs of a process that died:
     cc:instance-runs:{id}      = hash, thread id -> the run's record
 
 The record holds the org id, the message row id, the agent and the run id. It
-holds NO member email: the sweep reads the actor from ``cc:runactor:{tid}``,
-which sits beside ``cc:active``. The hash is keyed by PROCESS, because one
-process holds the runs of many orgs, so no single tenant can prefix it.
+holds NO member email: the sweep reads the actor from
+``cc:<org>:runactor:{tid}`` with the org of the record. The hash is keyed by
+PROCESS, because one process holds the runs of many orgs, so no single tenant
+can prefix it.
 
 **Why an instance id and a heartbeat, and not the other two options.** A
 heartbeat per RUN would need a writer per run, and a run parked on a question
@@ -41,8 +43,8 @@ ONLY when its owner's heartbeat key is gone (or this process owns it and holds
 no such run). The route re-checks that after an undelivered steer, and never
 decides on the delivery alone.
 
-**One recovery at a time.** ``cc:recover:{tid}`` is a ``SET NX`` claim with a
-short TTL. The sweep and every request take it before they close a dead run. A
+**One recovery at a time.** ``cc:<org>:recover:{tid}`` is a ``SET NX`` claim
+with a short TTL. The sweep and every request take it before they close a dead run. A
 request that loses waits for the winner (:func:`wait_out_recovery`), and then
 routes as usual, so a second run never starts. A new run on the thread
 releases the claim (:func:`claim_run`), because the recovery is then over.
@@ -59,15 +61,25 @@ held. The fold also refuses a stream whose ``RUN_STARTED`` names another run.
 ``cc:instance*`` keys are class ``b``: they name a process, so they stay raw
 for good. Design G (slice 2b-1) reads the org of a live run from the
 ``"org"`` of its process record. ``cc:recover`` and the ``stream_relay`` keys
-are class ``a``, and slice 2b-2b moves them under ``cc:<org>:``. Since slice
-2b-2a, each function here that reads or writes one takes ``organization_id``
-as a required keyword, with no default. No key moves in slice 2b-2a. A call
-with no org logs ``stream_relay.no_org`` and uses the raw key.
+are class ``a``. Slice 2b-2b (task 4923) moved them under ``cc:<org>:``,
+through the tenant-prefix wrapper over the relay pool of 64. Each function
+here that reads or writes one takes ``organization_id`` as a required
+keyword, with no default. A call with no org touches no class ``a`` key: it
+logs ``stream_relay.no_org`` and returns its empty answer. There is no dual
+read of the old raw keys.
 
 **The holder fails closed (slice 2b-2a).** A failed holder SET in
 :func:`claim_run` refuses the start (``stream_relay.RunHolderFault``).
 :func:`run_control_verdict` reads the holder first, and a read fault answers
 ``unknown``.
+
+**The stale holder (C6, slice 2b-2b).** A holder whose process has no
+heartbeat key AND whose record is gone counts as no holder
+(:func:`_dead_run_snapshot`). A deploy can kill a run that the drain did not
+wait for. The sweep of the next process then skips that run, because its
+ACTIVE flag of the old raw shape is not read, and deletes its record. Without
+the rule, its holder refused every start on the thread, the same org too, for
+up to one hour.
 
 Fences (R7): ``tests/unit/test_chat_deploy_recovery.py``,
 ``tests/unit/test_run_org_guard.py``, ``tests/unit/test_run_control_tenant.py``.
@@ -85,6 +97,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.tenant_redis import TenantKey, organization_scope
 
 from orchestrator import stream_relay
 
@@ -95,7 +108,8 @@ INSTANCE_PREFIX = "cc:instance"
 INSTANCES_KEY = "cc:instances"
 INSTANCE_RUNS_PREFIX = "cc:instance-runs"
 INSTANCE_SWEEP_PREFIX = "cc:instance-sweep"
-RECOVER_PREFIX = "cc:recover"
+#: The recovery claim, ``cc:<org>:recover:<thread>`` (slice 2b-2b).
+RECOVER_NAMESPACE = "recover"
 
 #: How long one recovery may hold its claim. It closes a run and saves its
 #: reply, and a winner request then starts the next run, which releases it.
@@ -136,13 +150,19 @@ def instance_runs_key(instance_id: str) -> str:
     return f"{INSTANCE_RUNS_PREFIX}:{instance_id}"
 
 
-def recover_key(thread_id: str) -> str:
-    return f"{RECOVER_PREFIX}:{thread_id}"
+def recover_key(organization_id: str, thread_id: str) -> TenantKey:
+    """``cc:<org>:recover:<thread>``. Build it with the org bound."""
+    return TenantKey(organization_id, RECOVER_NAMESPACE, (thread_id,))
 
 
 async def _client() -> Any:
     # Read through the module so a test's fake client is the one used.
     return await stream_relay._get_client()
+
+
+async def _tenant_client() -> Any:
+    # The relay pool of 64, behind the tenant-prefix wrapper.
+    return await stream_relay._tenant_client()
 
 
 # ---------------------------------------------------------------------------
@@ -171,8 +191,9 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
     executor's ``keep_run_facts`` call, keeps the run live. A run with no
     holder is invisible to the design G check of another process, so a start
     of another org could pass there. The other writes stay best-effort.
-    *organization_id* is the org of the run. The keys do not move in this
-    slice.
+    *organization_id* is the org of the run. The holder stays raw (design G).
+    The recovery claim that a new run releases is ``cc:<org>:recover:<t>``
+    (slice 2b-2b). With no org, no claim is released.
     """
     # Review P2-1: a failed SET discards nothing here. The SET may have
     # applied before the client lost the reply, and the executor ignores a
@@ -194,7 +215,11 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
     try:
         # A run started on this thread, so any recovery of it is over, and
         # the requests that wait on it may route into this run now.
-        await r.delete(recover_key(thread_id))
+        org = stream_relay._key_org(thread_id, organization_id, "claim_run")
+        if org is not None:
+            w = await _tenant_client()
+            with organization_scope(org):
+                await w.delete(recover_key(org, thread_id))
         await beat()
     except Exception:
         _log.warning("run_liveness.claim_failed", thread_id=thread_id[:12])
@@ -244,14 +269,18 @@ async def run_liveness(thread_id: str, *, organization_id: str | None) -> str:
       would start a second run on a live one, so an error answers "live" and
       the caller keeps the old behaviour.
 
-    *organization_id* is the caller's server-side org, a required keyword
-    (task 4348 slice 2b-2a). The keys do not move in this slice.
+    *organization_id* is the caller's server-side org, a required keyword.
+    The flag is the caller's own ``cc:<org>:active:<t>`` (slice 2b-2b), so a
+    run of another org reads ``idle`` here. With no org the answer is
+    ``idle``. The holder and the heartbeat stay raw (design G).
     """
-    stream_relay._no_org(thread_id, organization_id, "run_liveness")
+    org = stream_relay._key_org(thread_id, organization_id, "run_liveness")
+    if org is None:
+        return "idle"
     try:
-        r = await _client()
-        if await r.get(stream_relay._active_key(thread_id)) != "1":
+        if not await stream_relay.is_active(thread_id, organization_id=org):
             return "idle"
+        r = await _client()
         owner = await r.get(run_owner_key(thread_id))
         if owner == INSTANCE_ID:
             return "live" if thread_id in _LOCAL_RUNS else "dead"
@@ -277,69 +306,63 @@ RUN_UNKNOWN = "unknown"
 async def run_control_verdict(thread_id: str, organization_id: str | None) -> str:
     """May a caller of *organization_id* control the run on *thread_id*?
 
-    The run keys (``cc:active``, ``cc:runowner``, the stream) carry no
-    tenant. So the org of a live run comes from its run record, the
-    ``"org"`` that ``stream_relay.start_detached`` writes from the server's
-    tenant. The record sits in ``cc:instance-runs:{owner}``, and the holder
-    ``cc:runowner:{tid}`` names the owner. ``stream_relay._keep_run_alive``
-    pushes the holder out while the run streams or waits (slice 2b-1), at
-    most once a minute (slice 2b-2a).
+    Since slice 2b-2b (task 4923) the run keys carry the org: the caller
+    reads its own ``cc:<org>:active:<t>``, and a run of another org writes
+    keys the caller never reads. The holder ``cc:runowner:{tid}`` stays raw
+    (design G): it names the process, and the ``"org"`` of the record in
+    ``cc:instance-runs:{owner}`` names the org of the live run.
+    ``stream_relay._keep_holder_alive`` pushes the holder out while the run
+    streams or waits (slice 2b-1), at most once a minute (slice 2b-2a).
 
-    The holder decides FIRST (task 4348 slice 2b-2a, the 2b-2 audit §5a). A
-    Stop of org B on a live run of org A must never read ``idle``, because
-    ``cancel_run`` then goes on to ``mark_inactive``, which deletes A's
-    holder. So for a caller with an org, the read order is:
+    The holder decides FIRST (slice 2b-2a). A Stop of org B on a live run of
+    org A must never read ``idle``, because ``cancel_run`` then goes on to
+    ``mark_inactive``, which deletes A's holder. The rows (2b-2 audit §5a):
 
-    1. the holder and its record. A record that names an org answers at
-       once: another org is :data:`RUN_FOREIGN`, the caller's org is
-       :data:`RUN_OWN` while ``cc:active`` holds, else :data:`RUN_IDLE`;
-    2. ``cc:active``. No flag is :data:`RUN_IDLE`;
-    3. a holder of THIS process with no org in its record yet (the gap
-       before ``record_instance_run``) is the caller's run only when the
-       local task or start of this process has the caller's org;
-    4. else the caller's own live-run index (``cc:<org>:liveruns``,
-       refreshed while the run streams) must list the thread. Slice 2b-2b
-       replaces this rule with the caller's own ``cc:<org>:active``.
-
-    * :data:`RUN_IDLE`: no run is marked active. The caller keeps its old rule.
-    * :data:`RUN_OWN`: the record names *organization_id*, or one of rules 3
-      and 4 places the run in the caller's org.
-    * :data:`RUN_FOREIGN`: a record of another org, a run that no rule
-      places in the caller's org, or a caller with no org. Refuse it.
-    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+    1. A caller with no org (or an org that is not legal) is
+       :data:`RUN_FOREIGN`, with no read.
+    2. A read fault is :data:`RUN_UNKNOWN`.
+    3. A holder whose record names the caller's org: :data:`RUN_OWN` while
+       the caller's ACTIVE flag holds, else :data:`RUN_IDLE`.
+    4. A holder whose record names another org: :data:`RUN_FOREIGN`.
+    5. A holder of THIS process with no org in its record yet (the gap
+       before ``record_instance_run``): the caller's run only when the local
+       task or start of this process has the caller's org. Then
+       :data:`RUN_OWN` while the flag holds, else :data:`RUN_IDLE`.
+    6. A holder of a dead process whose record is gone (C6): as row 8.
+       ``_dead_run_snapshot`` reads it as no holder.
+    7. Any other holder with no record org: :data:`RUN_FOREIGN` (fail
+       closed).
+    8. No holder: :data:`RUN_OWN` while the caller's own ACTIVE flag holds,
+       else :data:`RUN_IDLE`. The live-run index fallback of slices 2b-1 and
+       2b-2a is gone (N1): only the caller's org writes its flag.
 
     *organization_id* comes from the session (R5), never from the request.
     Fences: ``tests/unit/test_run_control_tenant.py``,
     ``tests/unit/test_run_control_tenant_r8.py`` (R8).
     """
     # Each read goes through a reader that already holds its Redis site
-    # (`_dead_run_snapshot`, `stream_relay.is_active`,
-    # `stream_relay.live_run_listed`), so this check adds no raw site
-    # (`tests/unit/test_redis_key_sites.py`). Each raises on a Redis fault.
-    org = str(organization_id) if organization_id else None
+    # (`_dead_run_snapshot`, `stream_relay.is_active`), so this check adds no
+    # raw site (`tests/unit/test_redis_key_sites.py`). Each raises on a fault.
+    org = stream_relay._key_org(thread_id, organization_id, "run_control_verdict")
+    if org is None:
+        return RUN_FOREIGN
     try:
-        holder = ""
-        if org:
-            snap = await _dead_run_snapshot(
-                thread_id, field="org", live_too=True, organization_id=org,
-            )
-            holder, record_org = snap if snap else ("", "")
-            if holder and record_org:
-                if record_org != org:
-                    return RUN_FOREIGN
-                active = await stream_relay.is_active(thread_id, organization_id=org)
-                return RUN_OWN if active else RUN_IDLE
-        if not await stream_relay.is_active(thread_id, organization_id=org):
-            return RUN_IDLE
-        if not org:
-            return RUN_FOREIGN
-        if holder == INSTANCE_ID and stream_relay._local_run_org(thread_id) == org:
-            return RUN_OWN
-        listed = await stream_relay.live_run_listed(org, thread_id)
+        snap = await _dead_run_snapshot(
+            thread_id, field="org", live_too=True, organization_id=org,
+        )
+        holder, record_org = snap if snap else ("", "")
+        if holder:
+            if record_org and record_org != org:
+                return RUN_FOREIGN
+            if not record_org and not (
+                holder == INSTANCE_ID and stream_relay._local_run_org(thread_id) == org
+            ):
+                return RUN_FOREIGN
+        active = await stream_relay.is_active(thread_id, organization_id=org)
     except Exception:
         _log.warning("run_liveness.verdict_read_failed", thread_id=thread_id[:12])
-        return RUN_FOREIGN if not org else RUN_UNKNOWN
-    return RUN_OWN if listed else RUN_FOREIGN
+        return RUN_UNKNOWN
+    return RUN_OWN if active else RUN_IDLE
 
 
 async def stream_read_verdict(thread_id: str, organization_id: str | None) -> str:
@@ -356,64 +379,46 @@ async def stream_read_check(
     """The verdict of a READ of the relay stream of *thread_id*, and the head
     (ms) of the stream that the verdict covers.
 
-    The read door's sibling of :func:`run_control_verdict` (task 4838). A
-    live run decides as it decides there. A stream outlives its run by
-    ``stream_relay._stream_ttl``, and then no run record is left. So for a
-    thread with no live run, the org mark of the stream decides
-    (``stream_relay.mark_stream_org``).
+    The read door's sibling of :func:`run_control_verdict` (task 4838).
+    Since slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<t>``, so
+    the caller reads its OWN org's stream only, and only a run of the
+    caller's org can write it. The org mark of task 4838 is not read any
+    more. Slice 2b-3 deletes it. The rows (2b-2 audit §5b):
 
-    * :data:`RUN_IDLE`: no live run and no stream. Nothing can be read, and
-      the reader must read nothing: a run that starts after the check is not
-      covered by it.
-    * :data:`RUN_OWN`: the live run is the caller's org's, or the caller's
-      org marked the stream that the thread holds now. The head is the head
-      that the check saw (None for a live run whose stream has no entry
-      yet). The reader stops when the stream holds another head
-      (``routes/agent.py`` ``_replay_run_events``).
-    * :data:`RUN_FOREIGN`: a live run of another org, a stream with no mark
-      of the caller's org (another org's, or older than the mark), or a
-      caller with no org. Refuse it.
-    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+    1. A caller with no org: :data:`RUN_FOREIGN`.
+    2. A control verdict of :data:`RUN_FOREIGN` or :data:`RUN_UNKNOWN`:
+       that verdict, no head. A live run of another org holds the thread.
+    3. A fault on the head read: :data:`RUN_UNKNOWN`.
+    4. No stream of the caller's org, verdict :data:`RUN_IDLE`:
+       :data:`RUN_IDLE`. The reader must read nothing: a run that starts
+       after the check is not covered by it.
+    5. No stream of the caller's org, verdict :data:`RUN_OWN` (a live run
+       with no entry yet): :data:`RUN_OWN`, head None.
+    6. A stream of the caller's org: :data:`RUN_OWN`, with its head. The
+       reader stops when the stream holds another head, because a run of the
+       SAME org reset it (``routes/agent.py`` ``_replay_run_events``).
 
     *organization_id* comes from the session (R5), never from the request.
     Fences: ``tests/unit/test_run_control_tenant.py``,
     ``tests/unit/test_run_control_tenant_r8.py`` (R8).
     """
-    verdict = await run_control_verdict(thread_id, organization_id)
+    org = stream_relay._key_org(thread_id, organization_id, "stream_read_check")
+    if org is None:
+        return RUN_FOREIGN, None
+    verdict = await run_control_verdict(thread_id, org)
     if verdict not in (RUN_IDLE, RUN_OWN):
         return verdict, None
-    # As in run_control_verdict, each read goes through a reader that already
-    # holds its site (`stream_head_ms`, and `stream_marked_by` on the
-    # tenant-prefix wrapper), so this adds no raw Redis site.
+    # As in run_control_verdict, the read goes through a reader that already
+    # holds its site (`stream_head_ms`, on the wrapper), so this adds no raw
+    # Redis site.
     try:
-        head = await stream_relay.stream_head_ms(
-            thread_id, organization_id=organization_id,
-        )
+        head = await stream_relay.stream_head_ms(thread_id, organization_id=org)
     except Exception:
         _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
         return RUN_UNKNOWN, None
-    if verdict == RUN_OWN:
-        # Review round 2: the head must be the head of the live run that the
-        # verdict placed. So the verdict runs again AFTER the head read. A
-        # run of another org that took the thread in between answers foreign
-        # here. A run that ended in between leaves the mark to decide.
-        verdict = await run_control_verdict(thread_id, organization_id)
-        if verdict == RUN_OWN:
-            return RUN_OWN, head
-        if verdict != RUN_IDLE:
-            return verdict, None
     if head is None:
-        return RUN_IDLE, None
-    if not organization_id:
-        return RUN_FOREIGN, None
-    try:
-        marked = await stream_relay.stream_marked_by(
-            str(organization_id), thread_id, head,
-        )
-    except Exception:
-        _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
-        return RUN_UNKNOWN, None
-    return (RUN_OWN, head) if marked else (RUN_FOREIGN, None)
+        return verdict, None
+    return RUN_OWN, head
 
 
 # ---------------------------------------------------------------------------
@@ -425,13 +430,19 @@ async def claim_recovery(thread_id: str, *, organization_id: str | None) -> str 
 
     An unreadable Redis answers None: the caller then does not recover, and
     keeps the old behaviour (the steer is stored for replay).
-    *organization_id* is a required keyword (task 4348 slice 2b-2a).
+    *organization_id* is a required keyword. The claim is
+    ``cc:<org>:recover:<t>`` (slice 2b-2b). With no org the answer is None.
     """
-    stream_relay._no_org(thread_id, organization_id, "claim_recovery")
+    org = stream_relay._key_org(thread_id, organization_id, "claim_recovery")
+    if org is None:
+        return None
     token = uuid.uuid4().hex
     try:
-        r = await _client()
-        ok = await r.set(recover_key(thread_id), token, ex=RECOVER_TTL_SECONDS, nx=True)
+        r = await _tenant_client()
+        with organization_scope(org):
+            ok = await r.set(
+                recover_key(org, thread_id), token, ex=RECOVER_TTL_SECONDS, nx=True,
+            )
         return token if ok else None
     except Exception:
         _log.warning("run_liveness.claim_recovery_failed", thread_id=thread_id[:12])
@@ -442,13 +453,17 @@ async def release_recovery(
     thread_id: str, token: str, *, organization_id: str | None,
 ) -> None:
     """Drop the claim, only if it is still this token's. Stops its keeper.
-    *organization_id* is a required keyword (task 4348 slice 2b-2a)."""
-    stream_relay._no_org(thread_id, organization_id, "release_recovery")
+    *organization_id* is a required keyword. With no org only the keeper
+    stops (slice 2b-2b)."""
+    org = stream_relay._key_org(thread_id, organization_id, "release_recovery")
     _stop_keeper(thread_id, token)
+    if org is None:
+        return
     with contextlib.suppress(Exception):
-        r = await _client()
-        if await r.get(recover_key(thread_id)) == token:
-            await r.delete(recover_key(thread_id))
+        r = await _tenant_client()
+        with organization_scope(org):
+            if await r.get(recover_key(org, thread_id)) == token:
+                await r.delete(recover_key(org, thread_id))
 
 
 # ── The claim lives as long as its holder works (review of #797, race 2) ────
@@ -472,16 +487,20 @@ _KEEPERS: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
 
 async def _keep_claim(thread_id: str, token: str, *, organization_id: str | None) -> None:
+    org = stream_relay._key_org(thread_id, organization_id, "keep_claim")
+    if org is None:
+        return
     loop = asyncio.get_running_loop()
     until = loop.time() + CLAIM_KEEP_MAX_SECONDS
     every = max(RECOVER_TTL_SECONDS / 3, 0.05)
     while loop.time() < until:
         await asyncio.sleep(every)
         try:
-            r = await _client()
-            if await r.get(recover_key(thread_id)) != token:
-                return  # released, or taken over by a new run
-            await r.expire(recover_key(thread_id), RECOVER_TTL_SECONDS)
+            r = await _tenant_client()
+            with organization_scope(org):
+                if await r.get(recover_key(org, thread_id)) != token:
+                    return  # released, or taken over by a new run
+                await r.expire(recover_key(org, thread_id), RECOVER_TTL_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -515,7 +534,8 @@ async def _dead_run_snapshot(
     """``(owner, runId)`` of the run on *thread_id* while it is dead, else None.
 
     This is the ONE reader of ``cc:runowner`` and ``cc:instance-runs`` for a
-    thread (``tests/unit/test_redis_key_sites.py`` counts its two sites).
+    thread (``tests/unit/test_redis_key_sites.py`` counts its three sites,
+    with the heartbeat read of the stale-holder rule).
     Task 4831 (:func:`run_control_verdict`) reads the org of the record
     through it with two keywords:
 
@@ -527,6 +547,16 @@ async def _dead_run_snapshot(
 
     *organization_id* is the caller's org, a required keyword (task 4348
     slice 2b-2a). The holder and the record stay raw (design G).
+
+    The stale-holder rule (C6, slice 2b-2b), with *live_too* only: a holder
+    of ANOTHER process that has no heartbeat key, and whose record is gone,
+    reads as no holder (owner ``""``). One raw read of
+    ``cc:instance:<owner>`` (class ``b``). A holder of a dead process WITH a
+    record still counts, until the sweep folds its run and deletes the
+    record. A holder of THIS process is never stale here: the local maps of
+    ``stream_relay`` decide for it. Fence:
+    ``tests/unit/test_chat_deploy_recovery.py``
+    (``test_a_dead_run_of_the_old_shape_does_not_block_its_thread``).
     """
     if not live_too and await run_liveness(
         thread_id, organization_id=organization_id,
@@ -536,6 +566,12 @@ async def _dead_run_snapshot(
         r = await _client()
         owner = await r.get(run_owner_key(thread_id)) or ""
         raw = await r.hget(instance_runs_key(owner), thread_id) if owner else None
+        if (
+            live_too and owner and raw is None and owner != INSTANCE_ID
+            and not await r.exists(instance_key(owner))
+        ):
+            _log.info("run_liveness.stale_holder", thread_id=thread_id[:12])
+            owner = ""
     except Exception:
         if live_too:
             raise
@@ -589,11 +625,15 @@ async def claim_dead_run(
 
 async def recovery_in_progress(thread_id: str, *, organization_id: str | None) -> bool:
     """True while a party holds the recovery claim of *thread_id*.
-    *organization_id* is a required keyword (task 4348 slice 2b-2a)."""
-    stream_relay._no_org(thread_id, organization_id, "recovery_in_progress")
+    *organization_id* is a required keyword. With no org the answer is
+    False (slice 2b-2b)."""
+    org = stream_relay._key_org(thread_id, organization_id, "recovery_in_progress")
+    if org is None:
+        return False
     try:
-        r = await _client()
-        return bool(await r.exists(recover_key(thread_id)))
+        r = await _tenant_client()
+        with organization_scope(org):
+            return bool(await r.exists(recover_key(org, thread_id)))
     except Exception:
         return False
 
@@ -646,7 +686,9 @@ async def interrupt_run(
     Review N5: each call below takes ONE org, ``key_org``: the org of the
     dead run's record, and the caller's org when the record has none. So
     the actor read, the marker, ``RUN_FINISHED`` (and its steer give-back)
-    and ``mark_inactive`` agree. The keys do not move in this slice.
+    and ``mark_inactive`` agree. Since slice 2b-2b each of them reads or
+    writes the keys of ``key_org`` only. With no org at all, none of them
+    touches a run key.
     """
     r = await _client()
     owner = None
@@ -744,14 +786,17 @@ async def sweep_dead_instances() -> list[dict[str, Any]]:
             dead_instances += 1
             runs = await r.hgetall(instance_runs_key(iid)) or {}
             for tid in list(runs):
-                owner = await r.get(run_owner_key(tid))
-                active = await r.get(stream_relay._active_key(tid))
-                if owner != iid or active != "1":
-                    continue  # it ended, or a new run took the thread
-                # Slice 2b-2a: the org of each run is the org of its own
-                # record. A record with no org (a build before 2b-1) logs
-                # ``stream_relay.no_org``, and its run still closes here.
+                # The org of each run is the org of its own record. Since
+                # slice 2b-2b the ACTIVE flag is the flag of that org. A
+                # record with no org (a build before 2b-1) reads no flag, so
+                # its run is skipped, and its record goes with the hash
+                # below. So does a run of the old raw keys, across the
+                # cutover (C3). Its holder then reads as stale (C6).
                 run_org = _record_org(runs.get(tid))
+                owner = await r.get(run_owner_key(tid))
+                active = await stream_relay.is_active(tid, organization_id=run_org)
+                if owner != iid or not active:
+                    continue  # it ended, or a new run took the thread
                 # One run at a time, under the thread's claim. A request that
                 # recovers this thread right now holds it, so skip the run.
                 # The claim re-checks that the run is still this dead one.
