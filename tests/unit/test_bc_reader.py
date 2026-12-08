@@ -13,7 +13,6 @@ import sys
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
 
 import httpx
 import pytest
@@ -44,6 +43,8 @@ from tests.unit.bc_fake_server import INSTANCE, KEY, USER, FakeBc  # noqa: E402
 FIRST = "1b2c3d4e-0001-4a5b-8c6d-000000000001"
 QUOTED = "SYNTHETIC Kay's Stores & Co"
 MULLER = "Müller (DE)"
+SALES = "Sales / Service GmbH"
+ALL_COMPANIES = [QUOTED, MULLER, SALES, "A; B Ltd", "100% Foods"]
 NOW = datetime(2026, 12, 8, 6, 0, tzinfo=UTC)
 
 
@@ -177,102 +178,105 @@ async def test_paging_stops_after_ten_pages(fake):
     assert len(page.rows) == 50 and page.more is True
 
 
+#: The resource of page 1 in these cases: the customers of the first company.
+RES = f"api/v2.0/companies({FIRST})/customers"
+HERE = "http://127.0.0.1:{port}"
+
+
 @pytest.mark.parametrize(
     "link",
     [
-        "http://127.0.0.2:{port}/BC230/api/v2.0/companies",  # another host
-        "http://127.0.0.1:1/BC230/api/v2.0/companies",  # another port
-        "https://127.0.0.1:{port}/BC230/api/v2.0/companies",  # another scheme
-        "http://127.0.0.1:{port}/OTHER/api/v2.0/companies",  # another instance
-        "http://user@127.0.0.1:{port}/BC230/api/v2.0/companies",  # a user part
-        "http://127.0.0.1:{port}/BC230/../OTHER/api/v2.0/companies",  # a dot segment
-        "http://127.0.0.1:{port}/BC230/%2e%2e/OTHER/api/v2.0/companies",  # encoded
-        "http://127.0.0.1:{port}/BC230/%2E%2E/OTHER/api/v2.0/companies",  # upper case
-        "http://127.0.0.1:{port}/BC230/%252e%252e/OTHER/api/v2.0/companies",  # twice
-        "http://127.0.0.1:{port}/BC230/x%2F..%2F..%2FOTHER/api/v2.0/companies",
-        "/BC230/../OTHER/api/v2.0/companies",  # a relative link
-        "http://127.0.0.1:{port}/BC2300/api/v2.0/companies",  # a longer instance
-        "http://127.0.0.1:{port}/BC230/..;/OTHER/api/v2.0/companies",  # a path parameter
-        "http://127.0.0.1:{port}/BC230/%25252e%25252e/OTHER/api/v2.0/companies",  # 3 times
-        "http://127.0.0.1:{port}/BC230/%c0%ae%c0%ae/OTHER/api/v2.0/companies",  # overlong
-        "http://127.0.0.1:{port}/BC230/%EF%BC%8E%EF%BC%8E/OTHER/api/v2.0/companies",  # fullwidth
-        "http://127.0.0.1:{port}/BC230/\uff0e\uff0e/OTHER/api/v2.0/companies",  # raw fullwidth
-        "http://127.0.0.1:{port}/BC230/..%3b/OTHER/api/v2.0/companies",  # an encoded ;
-        "http://127.0.0.1:{port}/BC230/%2e%2e%00/OTHER/api/v2.0/companies",  # a NUL
-        "http://127.0.0.1:{port}/BC230/..%20/OTHER/api/v2.0/companies",  # a trailing space
-        "http://127.0.0.1:{port}/BC230/api./v2.0/companies",  # a trailing dot
+        "http://127.0.0.2:{port}/BC230/" + RES,  # another host
+        "http://127.0.0.1:1/BC230/" + RES,  # another port
+        "https://127.0.0.1:{port}/BC230/" + RES,  # another scheme
+        "http://user@127.0.0.1:{port}/BC230/" + RES,  # a user part
+        HERE + "/OTHER/" + RES,  # another instance
+        HERE + "/BC2300/" + RES,  # a longer instance
+        HERE + f"/BC230/api/v2.0/companies({FIRST})/vendors",  # another entity
+        HERE + "/BC230/api/v2.0/companies",  # another resource
+        HERE + "/BC230/../OTHER/" + RES,  # a dot segment
+        HERE + "/BC230/api/../" + RES,  # an absolute dot link back to page 1
+        HERE + "/BC230/%2e%2e/OTHER/" + RES,  # encoded
+        HERE + "/BC230/%2E%2E/OTHER/" + RES,  # encoded, upper case
+        HERE + "/BC230/%252e%252e/OTHER/" + RES,  # encoded twice
+        HERE + "/BC230/%25252e%25252e/OTHER/" + RES,  # encoded three times
+        HERE + "/BC230/%252e%252e%252f%25FF/OTHER/" + RES,  # twice, with a bad byte
+        HERE + "/BC230/x%2F..%2F..%2FOTHER/" + RES,  # an encoded slash
+        HERE + "/BC230/%c0%ae%c0%ae/OTHER/" + RES,  # overlong UTF-8
+        HERE + "/BC230/%EF%BC%8E%EF%BC%8E/OTHER/" + RES,  # fullwidth dots, encoded
+        HERE + "/BC230/\uff0e\uff0e/OTHER/" + RES,  # fullwidth dots, raw
+        HERE + "/BC230/..;/OTHER/" + RES,  # a path parameter
+        HERE + "/BC230/..%3b/OTHER/" + RES,  # an encoded ;
+        HERE + "/BC230/%2e%2e%00/OTHER/" + RES,  # a NUL
+        HERE + "/BC230/..%20/OTHER/" + RES,  # a trailing space
+        "/BC230/../OTHER/" + RES,  # a relative link to another instance
+        HERE + "/BC230/" + RES + "/..",  # a dot segment at the end
+        HERE + "/BC230/" + RES + "%2F",  # an encoded slash at the end
     ],
 )
-async def test_a_next_link_to_another_place_is_refused(fake, link):
+async def test_a_next_link_to_another_resource_is_refused(fake, link):
     fake.extra_customers = 300
     fake.next_link_to = link.format(port=fake.url.rsplit(":", 1)[1])
     with pytest.raises(BcUnreadable):
         await _client(fake.url).api_rows(FIRST, "customers")
     assert len(fake.seen) == 1  # the reader never followed it
-    assert not any("OTHER" in s.path or "OTHER" in s.raw_path for s in fake.seen)
-    assert not any(s.path.startswith("/BC2300") for s in fake.seen)
 
 
-async def test_an_odata_read_pages_on_the_encoded_company_path(fake):
-    """The company path holds %20, %27 and %26. Each later page reaches the
-    same encoded path, and every row comes back. With one decode round only,
-    the check would refuse the encoded segment, and this case fails."""
+def test_the_canonical_path_of_a_raw_and_an_encoded_name_is_equal():
+    for name in ALL_COMPANIES:
+        encoded = q.odata_path(INSTANCE, name, "CustomerLedgerEntries")
+        raw = f"/{INSTANCE}/ODataV4/Company('{name.replace(chr(39), chr(39) * 2)}')/CustomerLedgerEntries"
+        assert bc_client.canonical_path(encoded) == bc_client.canonical_path(raw), name
+    # odata_path encodes a / of the name, so it decodes back to the same text.
+    assert "Sales%20%2F%20Service%20GmbH" in q.odata_path(INSTANCE, SALES, "X")
+
+
+@pytest.mark.parametrize("company", ALL_COMPANIES)
+async def test_an_odata_read_pages_on_the_encoded_company_path(fake, company):
+    """Each later page reaches the same encoded path, and every row comes back."""
     fake.max_page = 1
-    page = await _client(fake.url).odata_rows(QUOTED, "CustomerLedgerEntries")
-    assert [r["Entry_No"] for r in page.rows] == [101, 102, 103] and page.more is False
+    page = await _client(fake.url).odata_rows(company, "CustomerLedgerEntries")
+    assert len(page.rows) == 3 and page.more is False
     assert len(fake.seen) == 3
-    want = (
-        "/BC230/ODataV4/Company('SYNTHETIC%20Kay%27%27s%20Stores%20%26%20Co')/CustomerLedgerEntries"
-    )
+    want = q.odata_path(INSTANCE, company, "CustomerLedgerEntries")
     assert [s.raw_path for s in fake.seen] == [want] * 3
     assert [s.query.get("$skiptoken") for s in fake.seen] == [None, "1", "2"]
 
 
-@pytest.mark.parametrize("company", [QUOTED, MULLER])
-async def test_a_raw_next_link_with_a_space_or_a_non_ascii_character_still_pages(fake, company):
-    """A BC server can send the nextLink with a raw space, a raw quote or a
-    raw character outside ASCII, such as Company('Müller (DE)'). The reader
-    encodes it and pages on."""
+@pytest.mark.parametrize("company", ALL_COMPANIES)
+async def test_a_raw_next_link_still_pages(fake, company):
+    """A BC server can send the nextLink with the name raw: a space, a quote,
+    a /, a ;, a % or a character outside ASCII. Its canonical path is the
+    path of page 1, so the reader pages on."""
     fake.max_page = 1
     fake.raw_next_link = True
     page = await _client(fake.url).odata_rows(company, "CustomerLedgerEntries")
     assert len(page.rows) == 3 and page.more is False
-    want = (
-        f"/BC230/ODataV4/Company('{company.replace(chr(39), chr(39) * 2)}')/CustomerLedgerEntries"
-    )
-    assert [s.path for s in fake.seen] == [want] * 3
+    assert len(fake.seen) == 3
 
 
-async def test_the_raw_link_guard_alone_refuses_a_resolved_dot_link(fake):
-    """urljoin resolves the dots of a relative link, so the joined target is
-    clean and on the instance. Only the guard on the raw link refuses it: a BC
-    server never sends a dot segment, so such a link is not a BC answer."""
-    link = "/BC230/api/../api/v2.0/companies"
-    target = urljoin(fake.url + "/BC230/api/v2.0/companies", link)
-    assert bc_client._clean_path(urlsplit(target).path)
-    assert urlsplit(target).path.split("/")[1] == INSTANCE
+async def test_the_instance_in_another_case_is_followed(fake):
     fake.extra_customers = 300
-    fake.next_link_to = link
-    with pytest.raises(BcUnreadable):
-        await _client(fake.url).api_rows(FIRST, "customers")
-    assert len(fake.seen) == 1
-
-
-async def test_the_instance_segment_ignores_case(fake):
-    fake.extra_customers = 300
-    fake.next_link_to = fake.url + "/bc230/api/v2.0/companies"
+    fake.next_link_to = fake.url + f"/bc230/{RES}?$top=151&$skiptoken=100"
     page = await _client(fake.url).api_rows(FIRST, "customers", cap=150)
-    # The reader followed it, and the fake (as BC) ignores the case too.
-    assert [s.path for s in fake.seen][1] == "/bc230/api/v2.0/companies"
-    assert len(page.rows) == 102
+    # The fake (as BC) ignores the case of the instance too.
+    assert fake.seen[1].path == f"/bc230/{RES}"
+    assert len(page.rows) == 150 and page.more is True
 
 
-async def test_a_next_link_on_the_same_instance_is_followed(fake):
+async def test_a_relative_next_link_to_the_same_resource_is_followed(fake):
     fake.extra_customers = 300
-    fake.next_link_to = "/BC230/api/v2.0/companies"  # relative, the same place
+    fake.next_link_to = "customers?$top=151&$skiptoken=100"
     page = await _client(fake.url).api_rows(FIRST, "customers", cap=150)
-    assert len(fake.seen) == 2 and fake.seen[1].path == "/BC230/api/v2.0/companies"
-    assert page.rows
+    assert len(fake.seen) == 2 and fake.seen[1].path == f"/BC230/{RES}"
+    assert len(page.rows) == 150
+
+
+async def test_an_api_read_pages_across_pages_on_the_same_path(fake):
+    fake.extra_customers = 300
+    page = await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 3 and len(page.rows) == 200
+    assert {s.raw_path for s in fake.seen} == {f"/BC230/{RES}"}
 
 
 async def test_no_read_without_a_server_instance():
@@ -472,7 +476,7 @@ async def test_detect_falls_back_to_odata_on_404_or_405(fake, knob):
     reader = _client(fake.url)
     found = await reader.detect()
     assert found.mode == "odata" and found.version is None
-    assert {c["name"] for c in found.companies} == {"SYNTHETIC Trading Ltd", QUOTED, MULLER}
+    assert {c["name"] for c in found.companies} == {"SYNTHETIC Trading Ltd", *ALL_COMPANIES}
     assert [s.path for s in fake.seen] == [
         f"/{INSTANCE}/api/v2.0/companies",
         f"/{INSTANCE}/ODataV4/Company",

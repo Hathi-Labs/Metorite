@@ -12,8 +12,10 @@ connection, and no call waits on the pool of another call.
   The reader tries again only when more than the wait and 6 s stay in the
   deadline.
 - **Paging.** ``$top=<cap + 1>`` and ``Prefer: odata.maxpagesize=100``. The
-  reader follows ``@odata.nextLink`` to the same scheme, host, port and
-  instance only, for 10 pages at most.
+  reader follows ``@odata.nextLink`` for 10 pages at most. A link must keep
+  the scheme, the host and the port, and point to the resource of page 1:
+  its path, decoded once and case-folded, equals that of the first request.
+  Only the query may change.
 - **The mode detect.** ``api/v2.0/companies`` first. A 404 or a 405 makes the
   reader read ``ODataV4/Company``.
 
@@ -27,15 +29,13 @@ import asyncio
 import json
 import logging
 import random
-import re
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -301,6 +301,7 @@ class BcClient:
         )
         rows: list[dict[str, Any]] = []
         more = False
+        first = url
         async with self._client() as client:
             for page_no in range(1, MAX_PAGES + 1):
                 answer = await self._get(client, url, deadline, service)
@@ -314,13 +315,22 @@ class BcClient:
                 if page_no == MAX_PAGES:
                     more = True
                     break
-                url = self._same_place(url, next_link, path)
+                url = self._same_place(first, url, next_link)
         return Page(rows[:cap], more)
 
-    def _same_place(self, current: str, next_link: str, path: str) -> str:
-        """The ``nextLink``, only when it stays on this server and instance."""
+    def _same_place(self, first: str, current: str, next_link: str) -> str:
+        """The ``nextLink``, only when it points to the resource of page 1.
+
+        An OData or API ``nextLink`` points to the same resource as the
+        request that it answers. Only the query changes, such as
+        ``$skiptoken``. So the link must keep the scheme, the host and the
+        port, have no user part, and have the canonical path of the first
+        request of this read. The reader built that path itself, so it is the
+        trusted reference. The path comes only from the joined link, never
+        from its query.
+        """
         target = urljoin(current, next_link)
-        here, there = urlsplit(self._settings.bc_url), urlsplit(target)
+        here, there, start = urlsplit(self._settings.bc_url), urlsplit(target), urlsplit(first)
         try:
             same = (
                 there.scheme == here.scheme
@@ -328,19 +338,13 @@ class BcClient:
                 and _port(there) == _port(here)
                 and not there.username
                 and not there.password
-                # The raw link too: urljoin resolves the dots of a relative
-                # link, and a BC server never sends a dot segment.
-                and _clean_path(urlsplit(next_link).path)
-                and _clean_path(there.path)
-                # The first segment is the instance, the whole segment. A BC
-                # instance path ignores case.
-                and there.path.split("/")[1].casefold() == self._settings.bc_instance.casefold()
+                and canonical_path(there.path) == canonical_path(start.path)
             )
-        except (ValueError, IndexError):
+        except ValueError:
             same = False
         if not same:
-            log.warning("bc read: bc_unreadable, a nextLink to another place on %s", path)
-            raise BcUnreadable(f"a nextLink to another place on {path}")
+            log.warning("bc read: bc_unreadable, a nextLink to another place on %s", start.path)
+            raise BcUnreadable(f"a nextLink to another place on {start.path}")
         return target
 
     # -- one GET, with the retries ----------------------------------------
@@ -411,69 +415,12 @@ class BcClient:
         raise last
 
 
-#: The characters of one path segment of OData, after the reader encodes a
-#: raw character: RFC 3986 ``pchar`` without ``;``, so a path parameter such
-#: as ``..;`` cannot hide a dot segment.
-_SEGMENT = re.compile(r"^(?:[A-Za-z0-9\-._~!$&'()*+,=:@]|%[0-9A-Fa-f]{2})*$")
-#: What ``quote`` leaves as it is. A raw space or a raw character outside
-#: ASCII is encoded, so a BC server that sends one in a nextLink still pages.
-_SAFE = "-._~!$&'()*+,=:@%"
-#: Dots that a server can fold to ``.`` after NFKC, such as the fullwidth dot.
-_DOTS = str.maketrans({"\uff0e": ".", "\u3002": ".", "\uff61": ".", "\u2024": "."})
-_DECODE_ROUNDS = 4
-
-
-def _decoded(segment: str) -> str | None:
-    """The segment, decoded until it does not change.
-
-    None when the first round is not UTF-8 (an overlong form such as
-    ``%c0%ae`` is not), or when the segment does not settle in a few rounds.
-    A UTF-8 error in a later round means that the text is settled: the
-    ``%`` there is a character of the name."""
-    for n in range(_DECODE_ROUNDS):
-        try:
-            once = unquote(segment, errors="strict")
-        except UnicodeDecodeError:
-            return None if n == 0 else segment
-        if once == segment:
-            return segment
-        segment = once
-    return None
-
-
-def _bad_text(text: str) -> bool:
-    """A ``;``, a control character (NUL too), or a trailing space or dot."""
-    return (
-        ";" in text
-        or any(unicodedata.category(ch) == "Cc" for ch in text)
-        or text.endswith((" ", "."))
-    )
-
-
-def _clean_path(path: str) -> bool:
-    """True only for a path whose segments are OData path characters, and
-    whose decoded segments hold no ``.`` or ``..`` part.
-
-    A raw ``;`` is refused. Any other raw character is encoded first. The
-    check then decodes each segment, folds the dot forms of NFKC and the
-    fullwidth dots, and splits it again on ``/`` and ``\\``. Such a path
-    can leave the instance after the server decodes it."""
-    for raw in path.split("/"):
-        if ";" in raw:
-            return False
-        segment = quote(raw, safe=_SAFE)
-        if not _SEGMENT.match(segment):
-            return False
-        decoded = _decoded(segment)
-        if decoded is None:
-            return False
-        folded = unicodedata.normalize("NFKC", decoded).translate(_DOTS)
-        for part in folded.replace("\\", "/").split("/"):
-            if part in (".", "..") or _bad_text(part):
-                return False
-        if _bad_text(decoded):
-            return False
-    return True
+def canonical_path(path: str) -> str:
+    """The path decoded once, as UTF-8, and case-folded. A raw form and an
+    encoded form of the same name give the same text. A ``%`` that does not
+    start two hex digits stays as it is. Bytes that are not UTF-8 stay as
+    surrogates, so they never equal a clean path."""
+    return unquote(path, encoding="utf-8", errors="surrogateescape").casefold()
 
 
 def _port(parts: Any) -> int:

@@ -76,6 +76,120 @@
         "Due_Date": "2026-07-03",
         "Open": true
       }
+    ],
+    "Sales / Service GmbH": [
+      {
+        "Entry_No": 301,
+        "Customer_No": "C00110",
+        "Posting_Date": "2026-08-01",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0004-1",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 50.0,
+        "Remaining_Amount": 50.0,
+        "Due_Date": "2026-09-01",
+        "Open": true
+      },
+      {
+        "Entry_No": 302,
+        "Customer_No": "C00110",
+        "Posting_Date": "2026-08-02",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0004-2",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 100.0,
+        "Remaining_Amount": 100.0,
+        "Due_Date": "2026-09-02",
+        "Open": true
+      },
+      {
+        "Entry_No": 303,
+        "Customer_No": "C00110",
+        "Posting_Date": "2026-08-03",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0004-3",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 150.0,
+        "Remaining_Amount": 150.0,
+        "Due_Date": "2026-09-03",
+        "Open": true
+      }
+    ],
+    "A; B Ltd": [
+      {
+        "Entry_No": 311,
+        "Customer_No": "C00120",
+        "Posting_Date": "2026-08-01",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0005-1",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 50.0,
+        "Remaining_Amount": 50.0,
+        "Due_Date": "2026-09-01",
+        "Open": true
+      },
+      {
+        "Entry_No": 312,
+        "Customer_No": "C00120",
+        "Posting_Date": "2026-08-02",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0005-2",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 100.0,
+        "Remaining_Amount": 100.0,
+        "Due_Date": "2026-09-02",
+        "Open": true
+      },
+      {
+        "Entry_No": 313,
+        "Customer_No": "C00120",
+        "Posting_Date": "2026-08-03",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0005-3",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 150.0,
+        "Remaining_Amount": 150.0,
+        "Due_Date": "2026-09-03",
+        "Open": true
+      }
+    ],
+    "100% Foods": [
+      {
+        "Entry_No": 321,
+        "Customer_No": "C00130",
+        "Posting_Date": "2026-08-01",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0006-1",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 50.0,
+        "Remaining_Amount": 50.0,
+        "Due_Date": "2026-09-01",
+        "Open": true
+      },
+      {
+        "Entry_No": 322,
+        "Customer_No": "C00130",
+        "Posting_Date": "2026-08-02",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0006-2",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 100.0,
+        "Remaining_Amount": 100.0,
+        "Due_Date": "2026-09-02",
+        "Open": true
+      },
+      {
+        "Entry_No": 323,
+        "Customer_No": "C00130",
+        "Posting_Date": "2026-08-03",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0006-3",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 150.0,
+        "Remaining_Amount": 150.0,
+        "Due_Date": "2026-09-03",
+        "Open": true
+      }
     ]
   }
 }

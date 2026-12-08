@@ -12,5 +12,11 @@ recorder of BC-OP-5 writes the recorded files to `recorded/`.
   company. It holds `O'Brien & Co` and four rows that a bad filter can match.
 - `SYNTHETIC_odata_companies.json`: the OData V4 `Company` list.
 - `SYNTHETIC_odata_CustomerLedgerEntries.json`: the OData V4 page 25 rows,
-  for each company. One company name has a `'` and an `&`. One name has a
-  space, brackets and a character outside ASCII.
+  with 3 rows for each company. The company names test the paging rule of
+  the reader. A `nextLink` must point to the resource of page 1, so each name
+  must page in its raw form and in its encoded form:
+  - `SYNTHETIC Kay's Stores & Co` has a `'` and an `&`.
+  - `Müller (DE)` has a character outside ASCII and brackets.
+  - `Sales / Service GmbH` has a `/` in the name.
+  - `A; B Ltd` has a `;`.
+  - `100% Foods` has a `%` that does not start two hex digits.
