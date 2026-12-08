@@ -28,6 +28,13 @@ the name, the email, the phone, and every answer in ``description``, with
 its task. The outcome is ``needs_fix``. If that fails too, the error goes up,
 and the pipeline stores the submission as ``failed``.
 
+**The twin of a minimal write** (:func:`minimal_twin`, task 5569). Before the
+minimal lead, ``ctx.twins`` names the records that the same answers reached
+from this form in the window. A lead that is not converted, or a contact, that
+still exists gives ``duplicate``, and nothing is written. The check runs in its
+own savepoint. When it fails, the minimal lead goes in. A post with no email
+and no phone has no check, because the full write never calls it a twin.
+
 **The lead.** ``core.insert_row`` (the one write path, with the Mirror guard
 of the bound org), ``core.compute_lead_name`` and
 ``field_studio.custom_for_create(system=True)``. A post with a phone and no
@@ -77,6 +84,13 @@ LEAD_COLUMN_KEYS: frozenset[str] = frozenset({
 DESCRIPTION_MAX = 8000
 
 _DIGITS = re.compile(r"\D")
+
+#: The record of a twin that still counts, by kind: the records that
+#: :func:`find_match` reads.
+_TWIN_SQL: dict[str, str] = {
+    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL",
+    "contact": "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)",
+}
 
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 
@@ -278,10 +292,38 @@ async def _full(ctx: SubmitContext) -> Made:
     return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
 
 
+async def minimal_twin(ctx: SubmitContext, live: dict[str, str],
+                       **params: Any) -> Made | None:
+    """``duplicate`` for the newest twin of the post whose record still
+    exists, else None (task 5569). *live* maps each record kind of the target
+    to the SQL that finds the record ``:r``.
+
+    It never raises. A minimal write exists so that no lead is lost, so a
+    failed check gives None, and its savepoint keeps the transaction usable."""
+    if ctx.twins is None:
+        return None
+    try:
+        async with ctx.db.begin_nested():
+            for kind, record_id in await ctx.twins():
+                sql = live.get(kind)
+                if sql and (await ctx.db.execute(
+                        text(sql), {"r": record_id, **params})).first() is not None:
+                    return Made("duplicate", kind, record_id)
+    except Exception as exc:  # the record matters more than the check
+        _log.warning("crm.form.twin_check_failed", form_id=ctx.form_id,
+                     error_class=type(exc).__name__)
+    return None
+
+
 async def _minimal(ctx: SubmitContext) -> Made:
     """A lead with the name, the email, the phone and every answer in
-    ``description``, and its task. The outcome is ``needs_fix``."""
+    ``description``, and its task. The outcome is ``needs_fix``. A twin of the
+    post gives ``duplicate`` instead (:func:`minimal_twin`)."""
     columns, _ = _split(dict(ctx.values))
+    if columns.get("email") or phone_key(columns.get("phone") or columns.get("mobile")):
+        twin = await minimal_twin(ctx, _TWIN_SQL)
+        if twin is not None:
+            return twin
     keep = {k: columns.get(k) for k in ("first_name", "last_name", "email", "phone", "mobile")
             if isinstance(columns.get(k), str) and columns.get(k)}
     keep["description"] = ctx.summary[:DESCRIPTION_MAX]
@@ -311,6 +353,7 @@ __all__ = [
     "lead_name",
     "lead_status",
     "lock_key",
+    "minimal_twin",
     "phone_key",
     "task_subject",
     "today_utc",
