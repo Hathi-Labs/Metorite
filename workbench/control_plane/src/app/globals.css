@@ -4078,9 +4078,11 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-tools] input {
 }
 
 /* The tree of a chat's files: 14 px rows with more air. A file name is the
-   body ink, a folder name is bold ink, and the size is 12 px quiet ink. */
-html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-file],
-html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-folder] {
+   body ink, a folder name is bold ink, and the size is 12 px quiet ink.
+   The doubled mark makes the row (0,4,1). The folder button carries text-xs,
+   so the THEME-1f floor matches it. The tie goes to this later rule. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-file][data-rf-art-file],
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-folder][data-rf-art-folder] {
   padding-block: 0.375rem;
   border-radius: var(--radius);
   font-size: 0.875rem;

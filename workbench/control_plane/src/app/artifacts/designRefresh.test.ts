@@ -154,4 +154,12 @@ describe("the Artifacts page refresh (AROH-8 stage 8c)", () => {
       expect(Number(rem![1]) * 16 * 0.92, v).toBeGreaterThanOrEqual(12);
     }
   });
+
+  it("doubles the file and folder row marks, so the 14 px row ties the floor and wins by order", () => {
+    // The folder button carries text-xs, so the THEME-1f floor (0,4,1) matches it.
+    // A single mark is (0,3,1) and loses; the doubled mark is (0,4,1) and comes later.
+    const body = artifactsBlock();
+    expect(body).toContain("[data-rf-art-file][data-rf-art-file],");
+    expect(body).toContain("[data-rf-art-folder][data-rf-art-folder] {");
+  });
 });
