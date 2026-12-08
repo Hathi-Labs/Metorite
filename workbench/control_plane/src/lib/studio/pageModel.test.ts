@@ -220,3 +220,16 @@ describe("a calendar cell", () => {
     expect(mk([{ view: "t" }])[0].span).toBe(1);
   });
 });
+
+describe("a code screen cell (task 5554, round 2)", () => {
+  const code = { id: "main", block: "code", screen: "main" } as ViewDef;
+  it("takes the full row of a page with the default columns", () => {
+    // Field-visits: one page, one cell, no cols and no span. The screen drew in half the pane.
+    const b = buildPage({ views: [code], pages: [{ id: "main", cells: [{ view: "main" }] }] });
+    expect(b.cells[0].span).toBe(2);
+  });
+  it("keeps an explicit span", () => {
+    const b = buildPage({ views: [code, view("t")], pages: [{ id: "main", cols: 2, cells: [{ view: "main", span: 1 }, { view: "t" }] }] });
+    expect(b.cells[0].span).toBe(1);
+  });
+});
