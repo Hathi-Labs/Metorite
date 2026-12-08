@@ -28,7 +28,7 @@
 7. The installer is `ArohConnectorSetup-<version>.exe`. Its sum file ends in `.sha256`.
 8. Get the SHA-256 of the file in PowerShell: `Get-FileHash -Algorithm SHA256 .\ArohConnectorSetup-<version>.exe`.
 9. Compare the hash with the `.sha256` file and with the line in `SHA256SUMS.txt`. They must be the same.
-10. If a hash differs, stop. Do not install. Report it (section 8).
+10. If a hash differs, stop. Do not install. Report it (section 9).
 
 A run artifact lives for 7 days. After that, start a new run.
 
@@ -58,7 +58,7 @@ The Business Central steps are not in the setup page of `main` yet. The words ab
 ## 6. Pair
 
 1. The setup page shows a short code, such as `ABCD-1234`. The code works once. It ends in 10 minutes.
-2. The Metorite admin opens Metorite. The admin goes to **Admin › Integrations**. The admin opens the **Add** menu and clicks **Pair a local connector**.
+2. The Metorite admin opens Metorite. The admin goes to **Admin › Integrations**. The admin opens the **Add** menu and clicks **Pair a local connector**. The admin needs the `integrations:manage` permission. The item shows only when the link flag is on for the organization. If it does not show, report it on task 5626.
 3. The admin types the code in **Code from the program**. Case and the dash do not matter. The admin clicks **Look up**.
 4. The admin checks the machine name, the kind and the version. The admin gives the connector a name. The admin picks who can use it.
 5. The admin ticks the data notice. The admin clicks **Approve**.
@@ -85,7 +85,7 @@ How you ask the connector for a Business Central number is UNVERIFIED. The tool 
 
 1. Open **Settings › Apps**. Find **Tally Bridge**. Click **Uninstall**.
 2. The uninstall removes the service, the firewall rule, the stored hashes and the local copy.
-3. In Metorite, the admin can remove the connector row in **Admin › Integrations**.
+3. In Metorite, the admin opens **Admin › Integrations** and clicks **Disconnect** on the row of the connector.
 
 ## 9. What to report on task 5626
 
