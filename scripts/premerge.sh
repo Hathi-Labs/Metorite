@@ -202,9 +202,101 @@ if [ -n "$added_nums" ]; then
     || say "WARNING: the ledger lists a number of this branch for another pull request. It does NOT block the merge: a closed predecessor PR of the same task shows up here too. Check the lines above."
 fi
 
+# ── 0c. The process fences that the Lint job saw fail (task 5619) ──────────
+# The shards skip each PROCESS fence (tests/fences.json). The Lint job runs them,
+# and while a feature is in build a failure there is only a ::warning:: (two-speed
+# CI, engineering_practice.md §7a). On 2026-12-08 two merges went past that
+# warning and turned main red (PR 3885 and PR 3953). So this step reads the Lint
+# log of HEAD, names each failed process-fence test, and runs those files on
+# $BASE. NEW: the test passes on $BASE, so this merge turns it red. OLD: it fails
+# on $BASE too. Lint tested the merge ref when the PR was pushed, so on a stale
+# branch a NEW line can come from its old base. Merge main in and wait for Lint first.
+# The policy stays advisory: this step never changes the exit code.
+# `gh api .../logs` refuses a log with terminal escape sequences, so the log comes
+# from `gh run view --job` (a check-run id is the job id).
+# It prints a block that starts with "READ BEFORE gh pr merge", and the last line
+# of a passing run prints it again. Inputs for a test or an offline run:
+# PREMERGE_LINT_LOG (a log file. Empty or /dev/null means no failure) and
+# PREMERGE_PF_BASE_CMD (gets the test ids on stdin, prints the ids that fail on $BASE).
+# Fence: tests/unit/test_premerge.py (the process-fence cases).
+pf_block=""
+pf_note() { pf_block="${pf_block}premerge:   $*"$'\n'; }
+pf_src="the Lint job of $(git rev-parse --short HEAD)"
+if [ -n "${PREMERGE_LINT_LOG+set}" ]; then
+  pf_log="${PREMERGE_LINT_LOG:-/dev/null}"
+  pf_src="the log $pf_log"
+else
+  pf_log="$(mktemp)"
+  pf_job=""
+  if command -v gh >/dev/null 2>&1; then
+    pf_job="$(timeout 20 gh api "repos/{owner}/{repo}/commits/$(git rev-parse HEAD)/check-runs?check_name=Lint" \
+      --jq '.check_runs[0] | select(.status == "completed") | .id' 2>/dev/null || true)"
+  fi
+  if [ -z "$pf_job" ] || ! timeout 60 gh run view --job "$pf_job" --log > "$pf_log" 2>/dev/null; then
+    pf_note "UNPROVEN. No finished Lint job of $(git rev-parse --short HEAD) could be read."
+    pf_note "Open the Lint job of the PR, and read its process-fence step by hand."
+    : > "$pf_log"
+  fi
+fi
+# The ids of the failed tests, only from the files that tests/fences.json lists as process.
+pf_ids="$( { grep -oE 'FAILED tests/[^ :]+\.py::[^ ]+' "$pf_log" 2>/dev/null || true; } \
+  | sed 's/^FAILED //' | sort -u \
+  | python3 -c '
+import json, sys
+try:
+    with open("tests/fences.json", encoding="utf-8") as f:
+        proc = set(json.load(f)["python"]["process"])
+except Exception:
+    proc = None
+for line in sys.stdin:
+    t = line.strip()
+    if t and (proc is None or t.split("::")[0] in proc):
+        print(t)
+')"
+if [ -n "$pf_ids" ]; then
+  pf_old="?"
+  if [ -n "${PREMERGE_PF_BASE_CMD:-}" ]; then
+    pf_old="$(printf '%s\n' "$pf_ids" | bash -c "$PREMERGE_PF_BASE_CMD" 2>/dev/null)" || pf_old="?"
+  else
+    # Run only the failed files, on $BASE, in a throwaway worktree, with the Python of this checkout.
+    pf_wt="$(mktemp -d)"
+    pf_py="$( [ -x .venv/bin/python ] && .venv/bin/python -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+    if git worktree add -q --detach "$pf_wt/b" "$BASE" >/dev/null 2>&1; then
+      pf_rc=0
+      # shellcheck disable=SC2046
+      pf_out="$(cd "$pf_wt/b" && timeout -k 10 "${PREMERGE_PF_BASE_TIMEOUT:-300}" env -u VIRTUAL_ENV ${pf_py:+UV_PYTHON=$pf_py} \
+        uv run pytest -q -p no:cacheprovider $(printf '%s\n' "$pf_ids" | cut -d: -f1 | sort -u) 2>&1)" || pf_rc=$?
+      if [ "$pf_rc" = 0 ] || [ "$pf_rc" = 1 ]; then
+        pf_old="$(printf '%s\n' "$pf_out" | { grep -oE '^FAILED tests/[^ ]+::[^ ]+' || true; } | sed 's/^FAILED //')"
+      fi
+      git worktree remove --force "$pf_wt/b" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$pf_wt"
+  fi
+  pf_note "These process-fence tests FAIL in $pf_src:"
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    if [ "$pf_old" = "?" ]; then pf_note "  ?    $t  (the run on $BASE gave no verdict)"
+    elif printf '%s\n' "$pf_old" | grep -qxF -- "$t"; then pf_note "  OLD  $t  (fails on $BASE too)"
+    else pf_note "  NEW  $t  (passes on $BASE: this merge turns it red)"
+    fi
+  done <<< "$pf_ids"
+  pf_note "A NEW line turns main red at the merge. Fix it on the branch first."
+fi
+[ -n "${PREMERGE_LINT_LOG+set}" ] || rm -f "$pf_log"
+pf_show() {
+  if [ -n "$pf_block" ]; then
+    printf 'premerge: ===== READ BEFORE gh pr merge: the process fences (advisory) =====\n%spremerge: ====================================================================\n' "$pf_block" >&2
+  else
+    say "process fences: $pf_src reports no failed process-fence test."
+  fi
+}
+pf_show
+
 behind="$(git rev-list --count "HEAD..$BASE")"
 if [ "$behind" = 0 ]; then
   say "the branch contains $BASE. pr-check tested what will land. Merge now."
+  pf_show
   exit 0
 fi
 say "the branch is $behind commit(s) behind $BASE"
@@ -642,4 +734,5 @@ else
   stage "tests"
 fi
 
+pf_show
 say "PASS. The merge with $BASE is clean and the fences hold. Merge now: gh pr merge --squash"
