@@ -28,6 +28,7 @@ import {
   NO_FEATURE_TITLE,
 } from "../lib/access";
 import type { FirstOpen as FirstOpenPhase } from "../lib/connect";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { productName } from "@/lib/brand";
 
 /** The line under the Connect card. Only Zoho is live, so the others get one muted line. */
@@ -108,7 +109,7 @@ export default function FirstOpen({
   const withMirror = phase === "choose";
   return (
     <CrmFrame>
-      <div className="mx-auto w-full max-w-3xl p-4 sm:p-8">
+      <div className="mx-auto w-full max-w-3xl p-4 sm:p-8" {...(DESIGN_REFRESH ? { "data-design-refresh": "crm" } : {})} {...(DESIGN_REFRESH ? { "data-rf-crm-setup": "" } : {})}>
         <h2 className="text-lg font-semibold text-foreground">Set up your CRM</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Choose where your leads, deals and contacts live. {CHOICE_LINE}

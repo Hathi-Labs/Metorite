@@ -38,6 +38,7 @@ const SITES: Record<string, Record<string, number>> = {
   "./components/KanbanBoard.tsx": { "data-rf-crm-board": 2, "data-rf-crm-lane": 2 },
   "./components/RecordList.tsx": { "data-rf-crm-list": 1, "data-rf-crm-row": 2 },
   "./components/RecordShell.tsx": { "data-rf-crm-record-head": 1 },
+  "./components/FirstOpen.tsx": { "data-design-refresh": 1, "data-rf-crm-setup": 1 },
 };
 
 /** The shared parts that the CRM board and list draw. No CRM mark goes in them. */
@@ -162,5 +163,11 @@ describe("the CRM page refresh (AROH-8 stage 8c)", () => {
       expect(rem, `${v} is neither max(12px, …) nor a rem size`).not.toBeNull();
       expect(Number(rem![1]) * 16 * COMPACT, v).toBeGreaterThanOrEqual(12);
     }
+  });
+
+  it("floors the small texts that task 5618 measured", () => {
+    // A dropped rule goes red. Each one drew under 12 px at compact density.
+    const css = crmBlock();
+    expect(css).toContain(`[data-rf-crm-setup] button {\n  font-size: max(12px, 0.8125rem);`);
   });
 });

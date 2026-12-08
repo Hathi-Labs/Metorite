@@ -3594,6 +3594,12 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
   color: var(--rf-ink);
 }
 
+/* The setup screen (task 5618): its buttons draw 11.96 px at compact
+   density. `FirstOpen.tsx` marks the column of the two choices. */
+html[data-refresh] [data-design-refresh="crm"][data-rf-crm-setup] button {
+  font-size: max(12px, 0.8125rem);
+}
+
 /* ── GL-6, app group B: Projects, Tasks, People, Knowledge, Approvals,
    Organisation, Integrations, Settings ──────────────────────────────────
    Two floors that glass sets for the whole look. They live here because the
@@ -4400,6 +4406,15 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-x
   color: var(--rf-ink-3);
 }
 
+/* Task 5618: the date heads of the chat list (11 px at compact density) and
+   the "Files" head of the file pane (11.96 px). */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane] h3.text-\[11px\] {
+  font-size: max(12px, 0.75rem);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane="files"] aside .text-xs.font-semibold {
+  font-size: max(12px, 0.8125rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the My Email page (AROH-8, task 4947) ──────
    `email/page.tsx` sets `data-design-refresh="email"` on its page root, and
    marks the panes. `EmailList.tsx` marks the list and each row.
@@ -4533,6 +4548,12 @@ html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf
   color: var(--rf-ink-3);
 }
 
+/* Task 5618: the "Email Automation" head of the rail (11 px at compact
+   density). The THEME-1f floor skips it for its `glass:text-caption`. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-rail] .tracking-widest.text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Calendar page (AROH-8, task 4947) ──────
    `calendar/page.tsx` sets `data-design-refresh="calendar"` on its page root.
    `CalendarView.tsx` marks the date in the bar and the view switch.
@@ -4658,6 +4679,12 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [
   font-size: 0.9375rem;
   line-height: 1.4;
   color: var(--rf-ink);
+}
+
+/* Task 5618: the chips of a rail card (due day, estimate, energy, priority).
+   They were 11 px at compact density, where "2mo ago" read as one word. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"] .text-\[10px\] {
+  font-size: max(12px, 0.75rem);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
