@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
  * A redraft through the chat keeps the member's edits (`email_app_master_plan.md`
@@ -22,6 +22,19 @@ import { expect, test, type Page } from "@playwright/test";
  * other people leaves the slot its end line, the view goes to a live card, the
  * chat claims nothing at rest, and a change of tab keeps the member's edits.
  */
+
+
+/**
+ * The text box of the card (task 5536). The card opens on the formatted
+ * mail, so the box shows after "Edit text".
+ */
+async function cardText(scope: Page | Locator, name: string): Promise<Locator> {
+  const body = scope.locator("[data-mail-body]").first();
+  await body.waitFor();
+  const edit = body.getByRole("button", { name: "Edit text" });
+  if (await edit.isVisible()) await edit.click();
+  return scope.getByRole("textbox", { name });
+}
 
 const OLD = "a".repeat(32);
 const NEW = "b".repeat(32);
@@ -244,6 +257,9 @@ async function install(page: Page, firstCards: StubCard[], newCards: StubCard[],
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
+  // Task 5536: the card asks the gateway for its formatted view. An empty
+  // answer draws the text as written, with no work on the dev server.
+  await page.route("**/api/email/markdown/preview", (r) => r.fulfill({ json: {} }));
 }
 
 async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[], options: StubOptions = {}) {
@@ -274,7 +290,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(page.locator("[data-redraft-changing]")).toHaveText("Changing: Email to Kim");
 
     // The member edits the text, then asks for a change in the chat.
-    await page.getByRole("textbox", { name: "Email text" }).fill(EDITED);
+    await (await cardText(page, "Email text")).fill(EDITED);
     // P1: the member takes the always-copy colleague out.
     await page.getByRole("checkbox", { name: `Send to ${GEO}` }).uncheck();
     await box.fill(STEER);
@@ -305,7 +321,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(changed).toContainText("Changed:");
     await expect(changed.locator("del").first()).toBeVisible();
     await expect(changed.locator("mark").first()).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(SHORTER);
+    await expect((await cardText(page, "Email text"))).toHaveValue(SHORTER);
     // P1: the new card offers the colleague again, and the colleague stays
     // unticked. One click would otherwise send to a person the member removed.
     await expect(page.getByRole("checkbox", { name: `Send to ${GEO}` })).not.toBeChecked();
@@ -338,7 +354,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(page.locator("[data-card-tabs-count]")).toHaveText("2 to approve");
     await expect(page.locator("[data-redraft-slot]")).toHaveCount(0);
     await page.getByRole("tab", { name: /Kim/ }).click();
-    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(SHORTER);
+    await expect((await cardText(page, "Email text"))).toHaveValue(SHORTER);
     await expect(page.getByRole("checkbox", { name: `Send to ${GEO}` })).not.toBeChecked();
     await expect(page.getByRole("checkbox", { name: `Send to ${KIM}` })).toBeChecked();
     await expect(page.locator("[data-redraft-kept-out]")).toHaveText(NOTE);
@@ -356,7 +372,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
       [stubCard(CAROL_ID, `Email to ${CAROL}`, { ...form(LATE, carolKept, carolPeople), subject: "Running late" }),
        stubCard(NEW, `Email to ${KIM}`, form(SHORTER, { revises: OLD, draft: 2, ...KEPT }))],
       { steer: MIXED });
-    await page.getByRole("textbox", { name: "Email text" }).fill(EDITED);
+    await (await cardText(page, "Email text")).fill(EDITED);
     await page.getByRole("checkbox", { name: `Send to ${GEO}` }).uncheck();
     await box.fill(MIXED);
     await page.locator('[data-chat-primary="send"]').click();
@@ -370,12 +386,12 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await page.getByRole("tab", { name: /Kim/ }).click();
     await expect(page.locator("[data-redraft-label]")).toHaveText("Draft 2");
     await expect(page.locator("[data-redraft-changed]")).toContainText("Changed:");
-    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(SHORTER);
+    await expect((await cardText(page, "Email text"))).toHaveValue(SHORTER);
     await expect(page.getByRole("checkbox", { name: `Send to ${GEO}` })).not.toBeChecked();
     await expect(page.getByRole("checkbox", { name: `Send to ${KIM}` })).toBeChecked();
     // Carol's tab: its own card, with no label and no Changed: line.
     await page.getByRole("tab", { name: /Carol/ }).click();
-    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(LATE);
+    await expect((await cardText(page, "Email text"))).toHaveValue(LATE);
     await expect(page.locator("[data-redraft-label]")).toHaveCount(0);
     await expect(page.locator("[data-redraft-changed]")).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: `Send to ${CAROL}` })).toBeChecked();
@@ -399,7 +415,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await steered(page);
     // Fix round 5: the shown card turned into a slot, so the view goes to the
     // card that waits on the member, Bob's.
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await expect(text).toHaveValue(BOB_TEXT);
     await expect(page.locator("[data-card-tabs-count]")).toHaveText("1 to approve");
     await expect(page.locator("[data-redraft-changing]")).toHaveText("Changing: Email to Bob");
@@ -450,7 +466,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(page.locator("[data-redraft-slot]")).toHaveText("Updating the draft…");
     await page.evaluate(() => (window as unknown as { __release: () => void }).__release());
     // The run waits on the member at Carol's card, so the view shows it.
-    await expect(page.getByRole("textbox", { name: "Email text" })).toHaveValue(LATE);
+    await expect((await cardText(page, "Email text"))).toHaveValue(LATE);
     await expect(page.locator("[data-card-tabs-count]")).toHaveText("1 to approve");
     await expect(page.locator("[data-redraft-changing]")).toHaveText("Changing: Email to Carol");
     // The member can go back to the slot, and it stays in view.
@@ -466,7 +482,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     // P2 of the review of fix round 3, and a path to mail.
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await page.getByRole("checkbox", { name: `Send to ${GEO}` }).uncheck();
     await page.getByRole("tab", { name: /Bob/ }).click();
@@ -490,7 +506,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     // and one click sent to that person.
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await page.getByRole("checkbox", { name: `Send to ${GEO}` }).uncheck();
     // Another chat, then back to this one.
@@ -517,7 +533,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     // kept version. So the next steer carried Geo as ticked.
     const box = await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST)), bobCard()], []);
     await page.getByRole("tab", { name: /Kim/ }).click();
-    await page.getByRole("textbox", { name: "Email text" }).fill(EDITED);
+    await (await cardText(page, "Email text")).fill(EDITED);
     await page.getByRole("checkbox", { name: `Send to ${GEO}` }).uncheck();
     await page.getByRole("tab", { name: /Bob/ }).click();
     await page.getByRole("tab", { name: /Kim/ }).click();
@@ -541,7 +557,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     // the revise: the tool asks the SAME card again, with `reopened`.
     const box = await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST))],
       [stubCard(OLD, `Email to ${KIM}`, form(FIRST, { reopened: true }))]);
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await geoOf(page).uncheck();
     await box.fill(STEER);
@@ -573,7 +589,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     const box = await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST)), bobWithGeo()], [],
       { steer: ONLY_KIM, closes: [OLD] });
     await page.getByRole("tab", { name: /Bob/ }).click();
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(BOB_EDITED);
     await geoOf(page).uncheck();
     await box.fill(ONLY_KIM);
@@ -594,7 +610,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
   test("a failed Send brings the card back with the edits, and the next Send does not name Geo", async ({ page }) => {
     // Path 2: the answer gets a 503, and the card comes back (`restore`).
     await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST))], [], { answerFailsOnce: true });
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await geoOf(page).uncheck();
     await page.waitForTimeout(600);
@@ -613,7 +629,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
   test("a refused steer keeps the edits on the card", async ({ page }) => {
     // Path 3: the bubble comes and goes, and the queue mounts again.
     const box = await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST))], [], { refuseSteer: true });
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await geoOf(page).uncheck();
     await box.fill(STEER);
@@ -636,7 +652,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     await expect(line).not.toContainText("Your edits are still on this card");
     await expect(geoOf(page)).toBeChecked();
     // The member edits, flips to Bob and back. The edits stay, and so does the line.
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(EDITED);
     await geoOf(page).uncheck();
     await page.getByRole("tab", { name: /Bob/ }).click();
@@ -653,7 +669,7 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     const box = await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST)), bobWithGeo()], [],
       { steer: ONLY_KIM, closes: [OLD], restMessage: "thanks" });
     await page.getByRole("tab", { name: /Bob/ }).click();
-    const text = page.getByRole("textbox", { name: "Email text" });
+    const text = (await cardText(page, "Email text"));
     await text.fill(BOB_EDITED);
     await geoOf(page).uncheck();
     await page.locator('[data-chat-primary="stop"]').click();

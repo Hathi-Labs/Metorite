@@ -368,8 +368,11 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
     blob = repr(rows["tally-office"].model_dump())
     assert "deadbeef" not in blob and "mlc_" not in blob and "credential" not in blob
     assert "machine" not in rows["fresh"].detail
-    # The domain and the kind stay in the row, and the console never gets them.
+    # The domain stays in the row, and the console never gets it.
     assert "domain" not in detail and "kind" not in detail and "notice_version" not in detail
+    # BC-OP-4a (BC-D3): the kind goes as ``connector_kind``, never as ``kind``.
+    assert detail["connector_kind"] == "tally"
+    assert "connector_kind" not in rows["fresh"].detail
 
 
 async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
@@ -464,6 +467,94 @@ async def test_a_needs_reconnect_link_row_reads_no_health(monkeypatch) -> None:
                                   status="needs_reconnect")
     assert reads == []
     assert row.status == "needs_reconnect"
+
+
+async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
+                     fault: bool = False) -> tuple[Any, list[str]]:
+    """LNK-4b part (d): the answer of the Test of one link row, and the Redis reads.
+    ``handshake`` and ``get_one`` are the only other doors, and a call to the
+    handshake fails the test."""
+    import time
+
+    from acb_auth import connector_link, connector_pairing
+    from gateway.connections import link_transport, mcp_tools
+    from gateway.connections import mcp as mcp_registry
+
+    link = _stored("tally-office", transport="link", url="", status=status,
+                   connection_id="conn-1")
+    reads: list[str] = []
+
+    async def _get(_org: str, _name: str) -> Any:
+        return link
+
+    async def _read(_org: str, cid: str) -> Any:
+        reads.append(cid)
+        if fault:
+            raise ConnectionError("redis down")
+        return health
+
+    async def _no_call(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the Test of a link row must make no call")
+
+    class _Slots:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    async def _rec(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_registry, "get_one", _get)
+    monkeypatch.setattr(mcp_tools, "handshake", _no_call)
+    monkeypatch.setattr(mod, "_record_test", _rec)
+    monkeypatch.setattr(connector_link, "read_health", _read)
+    monkeypatch.setattr(link_transport, "redis_slots", lambda: _Slots())
+    monkeypatch.setattr(connector_pairing, "link_connector_allowed", lambda _o: allowed)
+    monkeypatch.setattr(time, "time", lambda: 1_000.0)
+    user = UserContext(email="admin@example.test", role=UserRole.EMPLOYEE,
+                       access=build_access(["integrations:manage"]),
+                       organization_id="org")
+    out = await mod.run_stored_mcp_test("tally-office", user)
+    return out, reads
+
+
+async def test_the_test_of_a_link_row_answers_ok_for_a_fresh_poll_with_tally_up(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"))
+    assert (out.ok, out.tools, out.error) == (True, None, None)
+    assert reads == ["conn-1"]
+
+
+async def test_the_test_of_a_link_row_answers_source_down_and_no_poll(monkeypatch) -> None:
+    out, _ = await _link_test(monkeypatch, allowed=True, health=_health(990.0, "down"))
+    assert (out.ok, out.error) == (False, "link_source_down")
+    out, _ = await _link_test(monkeypatch, allowed=True, health=_health(100.0, "up"))
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    out, _ = await _link_test(monkeypatch, allowed=True, health=None)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+
+
+async def test_the_test_of_a_link_row_answers_no_poll_for_a_redis_fault(monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=None, fault=True)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert reads == ["conn-1"]
+
+
+async def test_the_test_of_a_needs_reconnect_link_row_is_revoked_with_no_read(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"),
+                                  status="needs_reconnect")
+    assert (out.ok, out.error) == (False, "link_revoked")
+    assert reads == []
+
+
+async def test_the_test_of_a_link_row_of_an_org_off_the_flag_reads_no_redis(
+        monkeypatch) -> None:
+    out, reads = await _link_test(monkeypatch, allowed=False, health=_health(995.0, "up"))
+    assert (out.ok, out.error) == (False, "link_off")
+    assert reads == []
 
 
 def test_the_server_row_keeps_only_the_named_connector_keys() -> None:

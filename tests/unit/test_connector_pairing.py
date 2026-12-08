@@ -601,3 +601,130 @@ async def test_the_gate_reads_the_count_and_the_end_of_a_pause_in_one_statement(
     gate = await cp.gate(_Gate(), ORG)
     assert gate == cp.Gate(cp.PAUSED, 600)
     assert len(sql) == 1 and "pause_retry" in sql[0] and "all_misses" in sql[0]
+
+
+# ── The Business Central kind (BC-OP-4a, §3.8.15) ───────────────────────────
+
+
+def test_the_bc_kind_is_a_known_kind() -> None:
+    assert cp.BC_KIND == "business-central"
+    assert cp.CONNECTOR_KINDS == ("tally", "business-central")
+    assert cp.check_start({**START_BODY, "kind": "business-central"}) is not None
+    assert cp.check_start({**START_BODY, "kind": "Business-Central"}) is None
+
+
+def test_the_bc_flag_is_empty_by_default_owner_only_and_reloads() -> None:
+    from acb_common import env_guard
+    from acb_common.flag_registry import OWNER_ONLY_FLAGS
+    from acb_common.settings import Settings
+    from gateway import flag_reload
+
+    assert Settings.model_fields["bc_connector_orgs"].default == ""
+    assert "bc_connector_orgs" in OWNER_ONLY_FLAGS
+    assert "BC_CONNECTOR_ORGS" in env_guard.PLATFORM_ENV_NAMES
+    assert flag_reload.reloadable("BC_CONNECTOR_ORGS")
+
+
+def test_the_bc_flag_reader(monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "bc_connector_orgs", "", raising=False)
+    assert not cp.bc_connector_allowed(ORG)
+    monkeypatch.setattr(settings, "bc_connector_orgs", f" {ORG.upper()} , other", raising=False)
+    assert cp.bc_connector_allowed(ORG)
+    assert not cp.bc_connector_allowed(str(uuid.uuid4())) and not cp.bc_connector_allowed(None)
+    monkeypatch.setattr(settings, "bc_connector_orgs", "*", raising=False)
+    assert cp.bc_connector_allowed(str(uuid.uuid4()))
+
+
+@pytest.mark.parametrize(("kind", "flag", "allowed"), [
+    ("tally", "", True),
+    ("tally", "*", True),
+    ("", "", True),
+    (None, "", True),
+    ("business-central", "", False),
+    (" Business-Central ", "", False),
+    ("business-central", "other-org", False),
+    ("business-central", "ORG", True),
+    ("business-central", "*", True),
+])
+def test_the_kind_gate_closes_only_the_bc_kind_off_the_flag(
+        kind: Any, flag: str, allowed: bool, monkeypatch) -> None:
+    flag = ORG if flag == "ORG" else flag
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", flag, raising=False)
+    assert cp.connector_kind_allowed(kind, ORG) is allowed
+
+
+@pytest.fixture
+def fake_pairing(monkeypatch) -> dict[str, Any]:
+    """The tenant session and the pairing calls of the two console routes,
+    with no database. ``state["kind"]`` is the kind of the found record."""
+    import contextlib
+    from datetime import UTC, datetime
+
+    from gateway.routes import integrations_connectors as routes
+
+    state: dict[str, Any] = {"kind": "business-central", "misses": 0, "approved": 0}
+
+    @contextlib.asynccontextmanager
+    async def _session(org: str):
+        assert org == ORG
+        yield object()
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _find(_db: Any, _code: str) -> cp.Pending:
+        now = datetime.now(UTC)
+        return cp.Pending(id="p1", kind=state["kind"], machine="OFFICE-PC", version="0.1.0",
+                          domain="example.com", source_addr="203.0.113.7",
+                          started_at=now, expires_at=now)
+
+    async def _miss(*_a: Any) -> None:
+        state["misses"] += 1
+
+    async def _approve(*_a: Any) -> bool:
+        state["approved"] += 1
+        return False
+
+    async def _domain(*_a: Any) -> str:
+        return "example.com"
+
+    monkeypatch.setattr(routes, "tenant_session", _session)
+    monkeypatch.setattr(cp, "lock_org", _none)
+    monkeypatch.setattr(cp, "gate", _none)
+    monkeypatch.setattr(cp, "find_pending", _find)
+    monkeypatch.setattr(cp, "record_miss", _miss)
+    monkeypatch.setattr(cp, "approve", _approve)
+    monkeypatch.setattr(cp, "org_domain", _domain)
+    return state
+
+
+@pytest.mark.parametrize("path", ["/integrations/connectors/pair/lookup",
+                                  "/integrations/connectors/pair/approve"])
+async def test_a_bc_record_off_the_bc_flag_is_404_with_no_miss(
+        path: str, flag_on, fake_pairing, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    res = await _console(path, _user(), body=APPROVE)
+    assert res.status_code == 404 and res.json() == {"detail": "Not Found"}
+    assert fake_pairing["misses"] == 0 and fake_pairing["approved"] == 0
+
+
+async def test_a_bc_record_on_the_bc_flag_passes_the_lookup(flag_on, fake_pairing,
+                                                            monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", ORG, raising=False)
+    res = await _console("/integrations/connectors/pair/lookup", _user(), body=APPROVE)
+    assert res.status_code == 200 and res.json()["kind"] == "business-central"
+    assert fake_pairing["misses"] == 0
+
+
+async def test_a_tally_record_off_the_bc_flag_still_passes(flag_on, fake_pairing,
+                                                           monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    fake_pairing["kind"] = "tally"
+    res = await _console("/integrations/connectors/pair/lookup", _user(), body=APPROVE)
+    assert res.status_code == 200 and res.json()["kind"] == "tally"
+    # The approve passes the kind gate and reaches the conditional update,
+    # which the fake refuses as taken. That is the wrong-code miss.
+    res = await _console("/integrations/connectors/pair/approve", _user(), body=APPROVE)
+    assert res.status_code == 422 and res.json()["detail"] == {"code": "wrong_code"}
+    assert fake_pairing["approved"] == 1 and fake_pairing["misses"] == 1
