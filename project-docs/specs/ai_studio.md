@@ -1736,12 +1736,13 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 
 ### Group LOGO — The logo of an app (task 5588)
 
-**STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` (task 5588). An app gets a logo from the Console tier `tier-image`, which bills one picture.
+**STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
 
 - **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 659 at build). The table is tenant-scoped with FORCE RLS.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save that names no logo keeps the stamp.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **Tool.** `studio_logo` is the one tool of the dark pack `studio-logo`. The pack follows no other pack, because a Studio turn is at its tool budget. The owner adds `studio-logo` to `TOOL_PACKS` to turn it on.
+- **Flag.** `STUDIO_LOGO_ORGS` is empty by default. Off, each logo route answers 404, and the run drops the pack and its tool (`_tool_injection._without_closed_logo`). The reader is `gateway.routes.studio.flags.logo_allowed`.
 - **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key.

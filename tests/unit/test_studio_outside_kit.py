@@ -219,7 +219,7 @@ def test_agents_md_points_to_the_table_and_holds_the_folder_and_the_rules():
 
 
 def test_agents_md_teaches_code_first_and_no_stale_rule():
-    """STU-STORE-3: the kit teaches the runtime of Mira's code rules (``_STUDIO_CODE_RULES``)."""
+    """STU-STORE-3: the kit teaches the runtime of Mira's code-first rules (``_STUDIO_CODE_FIRST_RULES``)."""
     agents = build_studio_files()["AGENTS.md"].decode("utf-8")
     for heading in ("## Code first", "## No ceiling", "## The folder", "## The libraries", "## The UI kit",
                     "## The house pattern", "## The design bar", "## The door", "## The examples",
@@ -250,9 +250,9 @@ def test_each_kit_part_that_agents_md_names_is_an_export_of_the_kit():
 
 def test_the_kit_parts_of_agents_md_name_each_part_of_mira():
     """Mira's rules and the kit name the same parts, so the two never teach two kits."""
-    from acb_skills.tool_packs import _STUDIO_CODE_RULES
+    from acb_skills.tool_packs import _STUDIO_CODE_FIRST_RULES
 
-    rules = _STUDIO_CODE_RULES[_STUDIO_CODE_RULES.index("- THE KIT"):_STUDIO_CODE_RULES.index("- HOUSE PATTERN")]
+    rules = _STUDIO_CODE_FIRST_RULES[_STUDIO_CODE_FIRST_RULES.index("- THE KIT"):_STUDIO_CODE_FIRST_RULES.index("- HOUSE PATTERN")]
     agents = build_studio_files()["AGENTS.md"].decode("utf-8")
     roots = {n for n in re.findall(r"\b([A-Z][A-Za-z]+|useToast|chartTheme)\b", rules) if n in _kit_exports()}
     # A part such as CardHeader belongs to Card, so AGENTS.md names its root.

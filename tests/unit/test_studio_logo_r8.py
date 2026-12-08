@@ -108,6 +108,7 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 def world(promoted, monkeypatch):  # noqa: F811
     p = promoted
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", "*")  # STU-LAND (task 5554)
     with p.admin_engine.begin() as c:
         for email, org in ((OWEN, p.org_a), (ANA, p.org_a), (ZED, p.org_b)):
             c.execute(text(

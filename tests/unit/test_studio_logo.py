@@ -210,6 +210,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     w = SimpleNamespace(trace=[], owner=True, saved=None, put=None, picture=_image(),
                         error=None, stored=None, reach=True)
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", ORG)  # STU-LAND (task 5554)
     route._last.clear()
 
     @contextlib.asynccontextmanager
@@ -296,6 +297,26 @@ def test_the_switch_off_is_404_with_no_session(world: SimpleNamespace,
     assert _generate({}) == (404, "Not found")
     assert _run(route.get_logo(PID, _Req(), user=_user())) == (404, "Not found")
     assert world.trace == []
+
+
+@pytest.mark.parametrize("listed", ["", "22222222-2222-2222-2222-222222222222"])
+def test_the_logo_flag_off_is_404_and_costs_no_picture(world: SimpleNamespace,
+                                                       monkeypatch: pytest.MonkeyPatch,
+                                                       listed: str) -> None:
+    """STU-LAND (task 5554). STUDIO_LOGO_ORGS is empty by default, and each route of an org off
+    it answers the one 404 body, with no session and no picture. Mutation: gate the routes on
+    ``studio_allowed`` alone -> a picture -> red."""
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", listed)
+    assert _generate({"hint": "a basket"}) == (404, "Not found")
+    assert _run(route.get_logo(PID, _Req(), user=_user())) == (404, "Not found")
+    assert world.trace == []
+    from gateway.routes.studio import flags
+
+    assert flags.logo_allowed(ORG) is False
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", "*")
+    assert flags.logo_allowed(ORG) is True and flags.logo_allowed(None) is False
+    monkeypatch.setattr(get_settings(), "studio_orgs", "")
+    assert flags.logo_allowed(ORG) is False, "the logo flag needs STUDIO_ORGS too"
 
 
 def test_a_bad_id_is_404(world: SimpleNamespace) -> None:

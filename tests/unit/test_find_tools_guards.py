@@ -92,12 +92,13 @@ STUDIO_DIR = "apps/agents/agent-studio-builder"
 #: The Studio packs that a ``TOOL_PACKS`` line with ``studio`` turns on: the
 #: core and each pack that follows it (``studio-more``), in the order of
 #: ``PACKS``. ``studio-workflows`` is not one: it follows nothing.
-#: STU-CF-R2: ``studio-code`` follows the core too, but it holds tools only for a member with the code
-#: right (``_drop_studio_code_unless_writable``, which fails closed here). So the candidates of this
-#: file are the core and ``studio-more``. ``SEARCHED`` adds the code pack that ``search_packs`` names.
+STUDIO_ON = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
+#: STU-CF-R2: for an org on STUDIO_CODE_FIRST_ORGS (dark by STU-LAND, task 5554), ``studio-code``
+#: follows the core too, but it holds tools only for a member with the code right
+#: (``_drop_studio_code_unless_writable``, which fails closed here). ``SEARCHED`` is the allow
+#: list of such an org.
 CODE = "studio-code"
-SEARCHED = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
-STUDIO_ON = tuple(slug for slug in SEARCHED if slug != CODE)
+SEARCHED = tuple(slug for slug in tp.PACKS if slug in {*STUDIO_ON, CODE})
 #: The follow pack of the core.
 MORE = next(slug for slug in STUDIO_ON if slug != "studio")  # ``studio-more``
 CORE_TOOLS = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
@@ -776,14 +777,14 @@ def test_studio_workflows_is_no_candidate_under_the_production_list(flag) -> Non
     owner and on ``packs_on``, and needs no change for it. Mutation:
     ``search_packs`` always adds ``studio-workflows`` → red."""
     on = flag(PRODUCTION)
-    assert set(SEARCHED) <= on and WORKFLOWS not in on
-    assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == SEARCHED
-    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE, CODE)
-    assert tp.search_packs(on, SEARCHED, owners=tp.PACK_ONLY_OWNERS) == ()
+    assert set(STUDIO_ON) <= on and WORKFLOWS not in on and CODE not in on
+    assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == STUDIO_ON
+    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE,)
+    assert tp.search_packs(on, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == ()
     named = flag(PRODUCTION + "," + WORKFLOWS)
     assert WORKFLOWS in named
-    assert tp.search_packs(named, (), owners=tp.PACK_ONLY_OWNERS) == tuple(slug for slug in tp.PACKS if slug in {*SEARCHED, WORKFLOWS})
-    assert tp.search_packs(named, SEARCHED, owners=tp.PACK_ONLY_OWNERS) == (WORKFLOWS,)
+    assert tp.search_packs(named, (), owners=tp.PACK_ONLY_OWNERS) == (*STUDIO_ON, WORKFLOWS)
+    assert tp.search_packs(named, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == (WORKFLOWS,)
 
 
 async def test_studio_workflows_tools_are_candidates_only_where_the_list_names_it(

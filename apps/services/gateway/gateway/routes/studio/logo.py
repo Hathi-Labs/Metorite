@@ -83,7 +83,9 @@ def _cooldown(org: str, pid: str) -> None:
 
 
 def _gate(user: UserContext) -> str:
-    if not flags.studio_allowed(user.organization_id):
+    # STU-LAND (task 5554): STUDIO_LOGO_ORGS, which needs STUDIO_ORGS too. Off, each route
+    # answers the one 404 body, so no picture is bought.
+    if not flags.logo_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return str(user.organization_id or "")
 

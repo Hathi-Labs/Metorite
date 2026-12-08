@@ -1388,6 +1388,19 @@ modules keeps the 409 of today. Its one reader is
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_FIRST_ORGS` makes Mira build a Studio app code first
+(`ai_studio.md` §6.3, STU-CF-R2, task 5548). For each listed org, the
+`studio-code` pack follows `studio` and has the Studio surface. So each Studio
+turn of a code writer holds the code tools. A file save of a draft shows no
+card there. The code right still decides who may save. `*` lists every org.
+
+The default is empty. Empty means that the pack has no surface and follows no
+pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
+
+Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
+each save ask it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin
@@ -1482,6 +1495,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1510,6 +1533,16 @@ default is empty. Its one reader is `gateway.routes.studio.flags.logic_allowed`,
 and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_LOGO_ORGS` opens the logo of a Studio app (`ai_studio.md` §14,
+STU-LOGO, task 5588). For each listed org, the owner makes a logo or uploads
+one. Each new logo costs one picture. `*` lists every org, and the default is
+empty. Empty means that each logo route answers 404, and the run drops the
+`studio-logo` pack and its tool.
+
+Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
+`STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,

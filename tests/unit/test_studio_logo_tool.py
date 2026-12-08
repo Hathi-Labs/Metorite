@@ -101,3 +101,40 @@ def test_the_settings_logo_words_do_not_load_the_pack(words: str) -> None:
     from acb_skills import tool_packs as tp
 
     assert tp.matched_layer("studio-logo", words) is None, words
+
+
+# STU-LAND (task 5554). Each logo buys a picture, and a box with TOOL_PACKS=* turns each pack on,
+# so the run drops the logo pack and its tool for an org off STUDIO_LOGO_ORGS (empty by default).
+# Mutation: return *allow* unchanged from ``_without_closed_logo``, or the tools unchanged from
+# ``_drop_studio_logo_unless_on`` -> red.
+
+LOGO_ORG = "33333333-3333-3333-3333-333333333333"
+
+
+@pytest.mark.parametrize("listed,on", [("", False), ("44444444-4444-4444-4444-444444444444", False),
+                                       (LOGO_ORG, True), ("*", True)])
+def test_the_run_drops_the_logo_pack_and_tool_off_the_flag(
+        monkeypatch: pytest.MonkeyPatch, listed: str, on: bool) -> None:
+    import orchestrator._tool_injection as ti
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", listed)
+    monkeypatch.setattr(ti, "_run_org_or_none", lambda: LOGO_ORG)
+    assert st.STUDIO_LOGO_NAMES == frozenset(fn.__name__ for fn in st.STUDIO_LOGO_TOOLS)
+    allow = frozenset({"studio", "studio-more", "studio-logo"})
+    assert ("studio-logo" in ti._without_closed_logo(allow)) is on
+    assert ti._without_closed_logo(frozenset({"studio"})) == frozenset({"studio"})
+    tools, dropped = ti._drop_studio_logo_unless_on([st.studio_logo, st.studio_plan], [])
+    assert (st.studio_logo in tools) is on and st.studio_plan in tools
+    assert dropped == ([] if on else ["studio_logo"])
+
+
+def test_a_run_with_no_org_drops_the_logo(monkeypatch: pytest.MonkeyPatch) -> None:
+    import orchestrator._tool_injection as ti
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", "*")
+    monkeypatch.setattr(ti, "_run_org_or_none", lambda: None)
+    assert "studio-logo" not in ti._without_closed_logo(frozenset({"studio-logo"}))

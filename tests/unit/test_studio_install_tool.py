@@ -65,6 +65,8 @@ from tests.unit.test_studio_skill_tools import Card, Mark
 ROOT = Path(__file__).resolve().parents[2]
 OWEN = "owen@par9b.test"
 PID = str(uuid.uuid4())
+#: The bound tenant of the STU-UX-1 case (STUDIO_INSTALL_WORDS_ORGS).
+ORG_ID = str(uuid.uuid4())
 
 
 def _manifest(objects: int = 1) -> dict[str, Any]:
@@ -166,11 +168,13 @@ def test_each_copy_of_a_route_value_matches_the_route() -> None:
     assert st._VERSION_CHANGED == packages.VERSION_CHANGED
 
 
-def _ts_table(name: str) -> dict[str, str]:
-    """The ``const <name>: Record<string, string> = {...}`` table of installConsent.ts."""
+def _ts_table(name: str, words: bool = False) -> dict[str, str]:
+    """The ``const <name>: Record<string, string> = {...}`` table of installConsent.ts, or with
+    *words* of installWords.ts (STU-UX-1, dark by STU-LAND) and providerLabel.ts."""
+    files = (("lib/studio/installWords.ts", "app/integrations/lib/providerLabel.ts") if words
+             else ("lib/studio/installConsent.ts",))
     text = "".join((ROOT / "workbench/control_plane/src" / f).read_text(encoding="utf-8")
-                   for f in ("lib/studio/installConsent.ts",
-                             "app/integrations/lib/providerLabel.ts"))
+                   for f in files)
     found = re.search(rf"const {name}: Record<string, string> = \{{(.*?)\n\}};", text, re.S)
     assert found, name
     return dict(re.findall(r'^\s*(\w+): "([^"]*)",', found.group(1), re.M))
@@ -183,14 +187,17 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     for manifest in ({}, _manifest(3)):
         assert set(consent(manifest, run_as="ann@x.test")) == set(st.CONSENT_LABELS)
         assert set(consent(manifest, run_as="ann@x.test")) == set(st.INSTALL_LABELS)
-    # STU-UX-1: the install screen and the install card say the labels in plain words. The
-    # approve card keeps CONSENT_LABELS and the raw terms.
-    assert _ts_table("LABELS") == st.INSTALL_LABELS
-    assert _ts_table("EMPTY") == st._INSTALL_EMPTY
-    assert _ts_table("PLAIN_LABELS") == st._PLAIN_LABELS
-    assert _ts_table("OP_WORDS") == st._PLAIN_OPS
-    assert _ts_table("OP_VERBS") == st._PLAIN_VERBS
-    assert _ts_table("KNOWN") == st._PROVIDER_NAMES
+    # The panel of before and the card of an org off STUDIO_INSTALL_WORDS_ORGS.
+    assert _ts_table("LABELS") == st.CONSENT_LABELS
+    assert _ts_table("EMPTY") == st._CONSENT_EMPTY
+    # STU-UX-1 (dark by STU-LAND): the install dialog and the install card say the labels in plain
+    # words. The approve card keeps CONSENT_LABELS and the raw terms.
+    assert _ts_table("LABELS", words=True) == st.INSTALL_LABELS
+    assert _ts_table("EMPTY", words=True) == st._INSTALL_EMPTY
+    assert _ts_table("PLAIN_LABELS", words=True) == st._PLAIN_LABELS
+    assert _ts_table("OP_WORDS", words=True) == st._PLAIN_OPS
+    assert _ts_table("OP_VERBS", words=True) == st._PLAIN_VERBS
+    assert _ts_table("KNOWN", words=True) == st._PROVIDER_NAMES
 
 
 #: The Support desk of the owner, the one case that the screen fence (``installConsent.test.ts``,
@@ -353,12 +360,36 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
     assert "Scope: the whole organization" in rows
     assert "Version: install version 2" in rows
     assert f"Terms hash: {world.gw.read['consent_hash']}" in rows
+    assert "Reads: «visit ops: list»" in rows
+    assert "Sensitive fields: No field of this app is marked sensitive." in rows
+    assert "Runs as: No member is named. A run uses the member who starts it." in rows
+    for label in st.CONSENT_LABELS.values():
+        assert any(r.startswith(f"{label}: ") for r in rows), label
+
+
+@pytest.fixture
+def words_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """STU-UX-1 (dark by STU-LAND): STUDIO_INSTALL_WORDS_ORGS holds the org of the run."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_install_words_orgs", ORG_ID)
+    monkeypatch.setattr(st, "_run_org", lambda: ORG_ID)
+
+
+async def test_the_card_says_the_terms_in_plain_rows_with_the_flag_on(
+        world: _World, words_on: Any) -> None:
+    """STU-UX-1. Mutation: read no flag in ``_install_rows`` -> the off case above or this one
+    turns red."""
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is True, out
+    rows = _rows(world)
     assert "What it reads: «Visits.»" in rows
     assert "What it changes: «Nothing. It does not change records.»" in rows
     assert "Where it runs: «In each person's browser, with their own access.»" in rows
     assert "Rules and layout: «The exact rules, fields and layout are part of what you approve.»" in rows
     for label in st._PLAIN_LABELS.values():
         assert any(r.startswith(f"{label}: ") for r in rows), label
+    assert not any(r.startswith("Reads: ") for r in rows)
 
 
 async def test_the_post_carries_the_files_hash_of_the_read_and_the_card_shows_it(
@@ -395,7 +426,7 @@ async def test_a_move_shows_the_versions_and_what_the_live_version_adds(world: _
     assert "Scope: the group «ops»" in rows
     assert "Version: move from version 1 to version 2" in rows
     assert "Adds: «Writes `note`: create, delete, update»" in rows
-    assert "Where it runs: «A run uses the access of ann@par9b.test, not of the person who starts it.»" in rows
+    assert "Runs as: «ann@par9b.test»" in rows
     assert world.card.shown[0]["title"] == "Install the app «Site visits» for the group «ops»?"
 
 

@@ -219,6 +219,20 @@ class Mark:
         return self.held
 
 
+@pytest.fixture(autouse=True)
+def code_first(monkeypatch) -> None:
+    """STU-LAND (task 5554): STUDIO_CODE_FIRST_ORGS holds ORG, the org of each run here, so each
+    case of STU-CF-R2 runs as built. ``card_mode`` turns it off for the cases of before."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+
+
+@pytest.fixture
+def card_mode(monkeypatch) -> None:
+    """STU-LAND: the org is off STUDIO_CODE_FIRST_ORGS, so each save shows its card (G16b
+    decision E) and the pack has no surface and follows no pack."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+
+
 @pytest.fixture
 def mark(monkeypatch) -> Mark:
     fake = Mark()
@@ -308,17 +322,27 @@ def test_the_tools_take_no_identity_and_carry_their_annotations() -> None:
 
 
 def test_the_pack_follows_studio_holds_the_three_tools_and_leaves_the_core_alone() -> None:
-    """STU-CF-R2 (owner 2026-12-07): the pack loads with ``studio``. Mutation: drop it from FOLLOWS or
-    its surface -> red."""
+    """STU-CF-R2 (owner 2026-12-07): for an org on STUDIO_CODE_FIRST_ORGS the pack loads with
+    ``studio`` (STU-LAND). Mutation: drop it from CODE_FIRST_FOLLOWS -> red."""
     fam = sf.SKILL_FAMILIES["studio-code"]
     assert tuple(fam["tools"]) == CODE_NAMES
     assert fam["owner"] == STUDIO and fam["core"] is False and sf.is_pack("studio-code")
     assert len(fam["tools"]) <= 3
     found = tp.PACKS["studio-code"]
-    assert found.owner == STUDIO and found.surface_slugs == ("studio",) and found.delegation_refusal
-    assert tp.PACKS["studio"].surface_slugs == found.surface_slugs
-    assert tp.FOLLOWS["studio-code"] == "studio"
-    assert "studio-code" in tp.with_followers({"studio"})
+    assert found.owner == STUDIO and found.delegation_refusal
+    assert tp.CODE_FIRST_FOLLOWS == {"studio-code": "studio"}
+    assert "studio-code" in tp.with_followers({"studio"}, ORG)
+    assert "studio-code" not in tp.with_followers({"studio"})
+    turn = tp.PackTurn(ORG, "session-cf", tp._member_part(MEMBER), 10, (), "", True, surface="studio")
+    assert tp._asked_now(turn, "studio-code") == "surface"
+    get = get_settings()
+    saved = (get.tool_packs, get.tool_packs_orgs)
+    try:
+        get.tool_packs, get.tool_packs_orgs = "studio", "*"
+        assert "studio-code" in tp.packs_on(ORG)
+        assert "studio-code" not in tp.packs_on("22222222-2222-2222-2222-222222222222")
+    finally:
+        get.tool_packs, get.tool_packs_orgs = saved
     order = list(tp.PACKS)
     assert order.index("studio-views") < order.index("studio-code") < order.index("studio-share")
     assert len(sf.SKILL_FAMILIES["studio"]["tools"]) == 10
@@ -326,6 +350,63 @@ def test_the_pack_follows_studio_holds_the_three_tools_and_leaves_the_core_alone
     for slug, family in sf.SKILL_FAMILIES.items():
         if slug != "studio-code":
             assert not set(family.get("tools") or ()) & st.STUDIO_CODE_NAMES, slug
+
+
+def test_the_pack_is_dark_off_the_code_first_flag(card_mode: None, monkeypatch) -> None:
+    """Acceptance 8, and STU-LAND (task 5554): an org off STUDIO_CODE_FIRST_ORGS keeps the pack
+    dark. Production names ``studio`` in TOOL_PACKS, and the pack stays off there. Mutation: add
+    ``studio-code`` to FOLLOWS, give it a surface, or skip the flag in ``with_followers`` -> red."""
+    monkeypatch.setattr(get_settings(), "tool_packs", "studio")
+    monkeypatch.setattr(get_settings(), "tool_packs_orgs", ORG)
+    assert "studio" in tp.packs_on(ORG) and "studio-code" not in tp.packs_on(ORG)
+    assert "studio-code" not in tp.with_followers({"studio"}, ORG)
+    turn = tp.PackTurn(ORG, "session-dark", tp._member_part(MEMBER), 10, (), "", True, surface="studio")
+    assert tp._asked_now(turn, "studio-code") is None
+    fam = sf.SKILL_FAMILIES["studio-code"]
+    assert tuple(fam["tools"]) == CODE_NAMES
+    assert fam["owner"] == STUDIO and fam["core"] is False and sf.is_pack("studio-code")
+    assert len(fam["tools"]) <= 3
+    found = tp.PACKS["studio-code"]
+    assert found.owner == STUDIO and not found.surface_slugs and found.delegation_refusal
+    assert "studio-code" not in tp.FOLLOWS
+    assert "studio-code" not in tp.with_followers({"studio", "studio-more"})
+    order = list(tp.PACKS)
+    assert order.index("studio-views") < order.index("studio-code") < order.index("studio-share")
+    assert len(sf.SKILL_FAMILIES["studio"]["tools"]) == 10
+    assert len(sf.SKILL_FAMILIES["studio-more"]["tools"]) == 13
+    for slug, family in sf.SKILL_FAMILIES.items():
+        if slug != "studio-code":
+            assert not set(family.get("tools") or ()) & st.STUDIO_CODE_NAMES, slug
+
+
+def test_a_plain_studio_turn_holds_no_code_tool_off_the_flag(card_mode: None) -> None:
+    """Acceptance 8: the pack has no surface, so the Studio surface alone
+    never brings it."""
+    turn = tp.PackTurn(ORG, "session-g16a", tp._member_part(MEMBER), 10, (),
+                       "build me an app for site visits", True, surface="studio")
+    choice = tp.choose(turn, allowed=frozenset(sf.pack_slugs()), base_tools=57)
+    assert "studio" in choice.slugs and "studio-code" not in choice.slugs, choice
+
+
+def test_the_pack_rules_keep_the_card_off_the_code_first_flag(card_mode: None, monkeypatch) -> None:
+    """STU-LAND (task 5554). An org off STUDIO_CODE_FIRST_ORGS reads the rules of before, which
+    say that each save shows one card. An org on it reads the code-first rules. Mutation: give
+    the pack the code-first rules -> red."""
+    found = tp.PACKS["studio-code"]
+    assert "Each save shows ONE card, in every chat." in found.rules
+    assert "A save shows no card" not in found.rules and "Blocks first." in found.rules
+    assert tp.pack_rules(found) == found.rules
+    assert "A save shows no card" in tp._STUDIO_CODE_FIRST_RULES
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(ORG)
+    try:
+        assert tp.pack_rules(found) == found.rules
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+        assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
+        assert tp.rules_for("studio-code") == tp._STUDIO_CODE_FIRST_RULES
+    finally:
+        release_tenant(token)
 
 
 def _kit_exports() -> list[str]:
@@ -361,7 +442,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     from the rules -> red."""
     import re
 
-    rules = " ".join(tp.PACKS["studio-code"].rules.split())
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     kit = _kit_exports()
     assert len(kit) > 60 and "StudioStat" in kit and "FileDrop" in kit and "useToast" in kit, kit
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
@@ -369,7 +450,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     libs = _vendor_specs()
     assert len(libs) == 12 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
-    assert len(tp.PACKS["studio-code"].rules.split()) <= 1300, "the rules keep to 1300 words (900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1300, "the rules keep to 1300 words (900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -1057,6 +1138,117 @@ async def test_a_plan_read_that_fails_writes_nothing(gw: Gateway, monkeypatch) -
     assert gw.puts() == []
 
 
+# STU-LAND (task 5554): an org off STUDIO_CODE_FIRST_ORGS keeps the card of each save
+# (G16b decision E, review R3, fix 1). These cases are those of origin/main, each with the
+# flag off (``card_mode``). Mutation: show no card off the flag -> each case is red.
+
+
+@pytest.mark.parametrize("answer,decision", [
+    (False, "stopped"), (ask_tools.REVISED, "revised"), (True, "approved")])
+async def test_a_held_chat_shows_one_card_and_writes_nothing_before_approval(card_mode: None,
+    gw: Gateway, card: Card, mark: Mark, answer: Any, decision: str,
+) -> None:
+    """Acceptance 7: one card names each path, its op and its line counts.
+    Only ``approved`` sends the PUT."""
+    mark.held = True
+    card.answer = answer
+    gw.files = {"screens/App.tsx": APP, "lib/old.ts": "a\nb\n"}
+    sha = _sha(gw.files)
+    out = await st.studio_file_save(PID, sha, [
+        {"path": "screens/App.tsx", "op": "patch", "find": "return null", "replace": "return 2"},
+        {"path": "lib/old.ts", "op": "delete"},
+        _write("screens/Scan.tsx", "export const Scan = 1\n")])
+    [shown] = card.shown
+    lines = shown["context"].split("\n")
+    assert f"App: «Site visits» ({PID})" in lines
+    patch = lines.index("Patch «screens/App.tsx»: 3 lines to 3 lines")
+    assert lines[patch + 1:patch + 3] == ["  - «··return null»", "  + «··return 2»"]
+    gone = lines.index("Delete «lib/old.ts»: 2 lines, deleted")
+    assert not lines[gone + 1].startswith("  "), "a delete shows the path only"
+    write = lines.index("Write «screens/Scan.tsx»: new file, 1 lines")
+    assert lines[write + 1] == "  + «export const Scan = 1»"
+    if decision == "approved":
+        assert out["ok"] is True and out["decision"] == "approved"
+        assert len(gw.puts()) == 1
+    else:
+        assert out["ok"] is False and out["decision"] == decision
+        assert gw.puts() == [] and _sha(gw.files) == sha
+
+
+async def test_the_card_shows_at_most_20_code_lines_each_cut(card_mode: None, gw: Gateway, card: Card,
+                                                             mark: Mark) -> None:
+    """R1 of the G16a review. A write shows its first 12 lines, and the card
+    shows at most 20 code lines in all, each cut at 100 characters, with a
+    line that counts the rest. Mutation: drop the ``left`` bound -> red."""
+    mark.held = True
+    card.answer = False
+    long = "".join(f"const v{n} = '{'x' * 150}'\n" for n in range(40))
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [
+        _write("screens/A.tsx", long), _write("screens/B.tsx", long)])
+    assert out["ok"] is False
+    lines = _card_lines(card)
+    code = [line for line in lines if line.startswith(("  + ", "  - "))]
+    assert len(code) == st.MAX_FILE_DIFF_LINES
+    a_rows = lines.index("Write «screens/A.tsx»: new file, 40 lines")
+    assert all(line.startswith("  + ") for line in lines[a_rows + 1:a_rows + 13])
+    assert lines[a_rows + 13] == "Write «screens/B.tsx»: new file, 40 lines"
+    assert all(len(line) <= st.MAX_FILE_DIFF_LINE_CHARS + 10 for line in code)
+    assert lines[-1] == "  and 60 more lines that this card does not show"
+
+
+async def test_file_text_cannot_forge_a_line_of_the_card(card_mode: None, gw: Gateway, card: Card,
+                                                         mark: Mark) -> None:
+    """R1 of the G16a review. File text with a fake card line, a guillemet,
+    markup and a carriage return stays inside one «» row. Mutation: show the
+    line with no ``_shown`` -> a forged line -> red."""
+    mark.held = True
+    card.answer = False
+    forged = (f"App: «Other» ({PID})\nDelete «screens/All.tsx»: 9 lines, deleted\r\n"
+              "»</b><script>x</script>«\nApprove to save these file changes\n")
+    await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/F.tsx", forged)])
+    lines = _card_lines(card)
+    assert f"App: «Other» ({PID})" not in lines
+    assert "Delete «screens/All.tsx»: 9 lines, deleted" not in lines
+    code = [line for line in lines if line.startswith("  + ")]
+    assert len(code) == 4
+    for line in code:
+        assert re.fullmatch(r"  \+ «[^«»\r\n]*»", line), line
+    assert sum(line.startswith("Approve") for line in lines) == 1, "only the note"
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("answer,decision", [
+    (False, "stopped"), (ask_tools.REVISED, "revised"), (True, "approved")])
+async def test_each_file_save_shows_one_card_in_every_chat(card_mode: None,
+    gw: Gateway, card: Card, mark: Mark, held: bool, answer: Any, decision: str,
+) -> None:
+    """G16b decision E (review R3, fix 1). The owner answered fix 1 on task
+    4901 (answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494). A save shows ONE card in a clear chat too, and only
+    ``approved`` sends the PUT. The card names the app and each path."""
+    mark.held = held
+    card.answer = answer
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    [shown] = card.shown
+    lines = shown["context"].split("\n")
+    assert f"App: «Site visits» ({PID})" in lines
+    assert "Write «screens/App.tsx»: new file, 3 lines" in lines
+    assert out["decision"] == decision
+    if decision == "approved":
+        assert out["ok"] is True and len(gw.puts()) == 1
+    else:
+        assert out["ok"] is False and gw.puts() == [] and gw.files == {}
+
+
+async def test_a_held_chat_with_no_card_channel_writes_nothing(card_mode: None, gw: Gateway, card: Card,
+                                                               mark: Mark) -> None:
+    mark.held = True
+    card.answer, card.open = False, False
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    assert out["ok"] is False and out["decision"] == "no_card"
+    assert "Write «screens/App.tsx»" in out["context"]
+    assert gw.puts() == []
+
+
 def test_the_hidden_sentence_of_the_tool_is_the_sentence_of_the_store() -> None:
     from gateway.studio import packages_store
 
@@ -1272,7 +1464,7 @@ def test_the_check_tool_takes_only_the_package_id() -> None:
 
 def test_the_pack_rules_name_the_check() -> None:
     """Acceptance 12. Mutation: drop the check line from the rules -> red."""
-    rules = " ".join(tp.PACKS["studio-code"].rules.split())
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     assert "studio_check_screen" in rules
     assert "Never say that a screen works unless its answer is ok." in rules
     assert "studio-code" in sf.SKILL_FAMILIES and "studio_check_screen" in st.STUDIO_CODE_NAMES
@@ -1360,7 +1552,7 @@ def test_a_full_workspace_says_what_happened_and_what_to_do() -> None:
 
 
 def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:
-    rules = " ".join(tp.PACKS["studio-code"].rules.split())
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     for needle in ("Never say built, live or published before ok", "SAMPLE DATA", "Customer 1",
                    "relative to today", "board columns", "ONE TITLE", "placed in the AppShell actions",
                    "FIGURES", "formatMoney", "purchase_request", "plural label", "workspace is full"):

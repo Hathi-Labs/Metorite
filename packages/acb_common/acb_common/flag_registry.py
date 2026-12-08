@@ -2106,6 +2106,19 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
 
+    # STU-CF-R2 (task 5548), dark by STU-LAND (task 5554):
+    # STUDIO_CODE_FIRST_ORGS lists the org ids where Mira builds code first.
+    # There the `studio-code` pack follows `studio` and has the Studio
+    # surface, so each Studio turn of a code writer holds the code tools, and
+    # a file save of a draft shows no card (owner Q5, 2026-12-07). `*` opens
+    # every org. Empty opens none: the pack is on only by a line of the pack list,
+    # and each file save shows its card, as before. The code right still
+    # gates each save. Reader: `acb_common.studio_flags.code_first_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 6.3.
+    studio_code_first_orgs: str = ""
+
     # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
     # member who holds feature:studio writes code in Studio, until an admin
     # restricts code to named people in Studio settings. The pause switch
@@ -2180,6 +2193,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
 
+    # STU-UX-1 (task 5592), dark by STU-LAND (task 5554):
+    # STUDIO_INSTALL_WORDS_ORGS lists the org ids where the install card of
+    # Mira says the terms of an app in six plain rows, as the install dialog
+    # of NEXT_PUBLIC_STUDIO_INSTALL_WORDS does. `*` opens every org. Empty
+    # opens none: the card lists the raw terms, as before. The approve card
+    # does not change. Reader: `acb_common.studio_flags.install_words_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 14 J6.
+    studio_install_words_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and
@@ -2198,6 +2222,16 @@ class FlagRegistry(BaseSettings):
     # A flip in production is the gate `enforcement-flip`. Spec: ai_studio.md
     # section 14 B4a.
     studio_logic_orgs: str = ""
+
+    # STU-LOGO (task 5588), dark by STU-LAND (task 5554): STUDIO_LOGO_ORGS
+    # lists the org ids where the logo of a Studio app is made or uploaded.
+    # Each make buys one picture. `*` opens every org. Empty opens none: the
+    # logo routes answer 404, and the run drops the `studio-logo` pack and its
+    # tool. Reader: `gateway.routes.studio.flags.logo_allowed`, which also
+    # needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.
+    studio_logo_orgs: str = ""
 
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
