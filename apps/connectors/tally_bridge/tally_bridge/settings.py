@@ -16,7 +16,8 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from importlib import resources
 from pathlib import Path, PureWindowsPath
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -334,9 +335,32 @@ def _on_off(raw: str) -> bool:
     raise ValueError(raw)
 
 
+#: CONN-7c (task 5689). ``installer/build.ps1 -LinkUrl`` packs the LINK_URL
+#: default of an installer build into this file, next to this module. The
+#: repo never holds it (.gitignore), so the program names no domain of ours.
+LINK_DEFAULT_FILE = "link_url_default.txt"
+
+
+def build_link_url() -> str:
+    """The LINK_URL default of this build, or "" when the build packed none."""
+    try:
+        packed = resources.files("tally_bridge").joinpath(LINK_DEFAULT_FILE)
+        text = packed.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    return text.strip()
+
+
 def _with_brand(settings: Settings) -> Settings:
-    """*settings*, after the brand module keeps their ``BRAND`` value."""
+    """*settings*, after the brand module keeps their ``BRAND`` value. An
+    empty LINK_URL takes the default of the build (CONN-7c), so a fresh
+    install pairs with no edit of the settings file. A LINK_URL of the
+    settings always wins."""
     brand.use_setting(settings.brand)
+    if not settings.link_url:
+        default = build_link_url()
+        if default:
+            settings = replace(settings, link_url=default).validate()
     return settings
 
 
