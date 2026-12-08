@@ -598,9 +598,11 @@ function MobileBottomNavInner({
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
   // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
-  useEffect(() => listenForAppStore(() => {
+  const [launcherAt, setLauncherAt] = useState<string | undefined>(undefined);
+  useEffect(() => listenForAppStore((section) => {
     close();
     setLauncherHint(undefined);
+    setLauncherAt(section);
     setLauncherOpen(true);
   }), [close]);
   // The member's stars (owner, 2026-10-11), the same model as the desktop
@@ -1022,10 +1024,14 @@ function MobileBottomNavInner({
     {shellNav && (
       <AppLauncher
         open={launcherOpen}
-        onClose={() => setLauncherOpen(false)}
+        onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
         sections={navSections}
         pathname={pathname}
         hint={launcherHint}
+          startAt={launcherAt}
       />
     )}
     </>

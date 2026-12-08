@@ -34,17 +34,26 @@ const TEMPLATES = {
 
 const MINE = {
   packages: [
-    { id: "11111111-2222-3333-4444-555555555555", name: "Tool for print quotes", status: "live", live_version: 3, updated_at: "2026-12-06T10:00:00Z" },
-    { id: "22222222-3333-4444-5555-666666666666", name: "Machine service history for every printer model", status: "draft", live_version: null, updated_at: "2026-12-07T10:00:00Z" },
+    { id: "11111111-2222-3333-4444-555555555555", name: "Tool for print quotes", status: "live", live_version: 3, updated_at: "2026-12-06T10:00:00Z", description: "Price a print job from its weight and material" },
+    { id: "22222222-3333-4444-5555-666666666666", name: "Machine service history for every printer model", status: "draft", live_version: null, updated_at: "2026-12-07T10:00:00Z", description: "" },
   ],
 };
 
 const ORG = {
   admin: true, truncated: false,
   packages: [
-    { id: "33333333-4444-5555-6666-777777777777", name: "Demo unit loans", status: "live", live_version: 2, updated_at: "2026-12-04T10:00:00Z",
+    { id: "33333333-4444-5555-6666-777777777777", name: "Demo unit loans", status: "live", live_version: 2, updated_at: "2026-12-04T10:00:00Z", description: "Lend a demo unit, and see when it comes back",
       owner_email: "ravi@example.com", mine: false, action_calls: 4, action_calls_capped: false, last_error: null },
   ],
+};
+
+/** One org install of another member's app: the share that "From your team" lists (STORE-1 review, P1-2). */
+const SHELL_MANIFEST = {
+  version: "v1",
+  contributions: {
+    nav: [{ key: "/apps/33333333-4444-5555-6666-777777777777", source: "org", install_id: "inst-1",
+      href: "/apps/33333333-4444-5555-6666-777777777777", label: "Demo unit loans", icon: "Boxes", feature: "studio" }],
+  },
 };
 
 const APPS = [
@@ -58,6 +67,7 @@ async function stub(page: Page, seen: Set<string>) {
     "auth/me/shell": { pins: null, known: null },
     health: { gateway: "up" },
     "studio/templates": TEMPLATES,
+    "shell/manifest": SHELL_MANIFEST,
     "studio/packages": MINE,
     apps: APPS,
   }, { seen, arrayPaths: /^(notes|chat|agent|agents)\b/ });

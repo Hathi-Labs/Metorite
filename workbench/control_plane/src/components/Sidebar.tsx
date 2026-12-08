@@ -146,8 +146,10 @@ export default function Sidebar() {
   };
   // STORE-1: a page (the Studio library) asks the one launcher to open as
   // the store. It opens only while the store flag is on (`appStoreFlag.ts`).
-  useEffect(() => listenForAppStore(() => {
+  const [launcherAt, setLauncherAt] = useState<string | undefined>(undefined);
+  useEffect(() => listenForAppStore((section) => {
     setLauncherHint(undefined);
+    setLauncherAt(section);
     setLauncherOpen(true);
   }), []);
   // The member's stars (owner, 2026-10-11): each category lists only the
@@ -638,10 +640,14 @@ export default function Sidebar() {
       {shellNav && (
         <AppLauncher
           open={launcherOpen}
-          onClose={() => setLauncherOpen(false)}
+          onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
           sections={sections}
           pathname={pathname}
           hint={launcherHint}
+          startAt={launcherAt}
         />
       )}
 

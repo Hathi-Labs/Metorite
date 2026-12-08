@@ -15,6 +15,8 @@ import { openAppStore } from "@/lib/shell/appStoreFlag";
 
 export const STORE_LINK_LINE = `Ready apps from ${productName()}, and the apps that your team shares, are in the app store.`;
 export const STORE_LINK_LABEL = "Browse the app store";
+/** The store opens on the ready apps, the section this row stands in for. */
+export const STORE_LINK_SECTION = "aroh";
 
 export default function StoreLink() {
   return (
@@ -26,8 +28,9 @@ export default function StoreLink() {
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
         <Icon name="LayoutGrid" size={16} />
       </span>
-      <p className="min-w-0 flex-1 text-sm text-muted-foreground">{STORE_LINK_LINE}</p>
-      <Button variant="secondary" size="md" onClick={() => openAppStore()}>
+      {/* A basis keeps the sentence wide: on a phone the button goes under it, not beside it (P2). */}
+      <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">{STORE_LINK_LINE}</p>
+      <Button variant="secondary" size="md" onClick={() => openAppStore(undefined, STORE_LINK_SECTION)}>
         {STORE_LINK_LABEL}
       </Button>
     </section>

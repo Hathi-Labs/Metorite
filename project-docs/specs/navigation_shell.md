@@ -670,21 +670,31 @@ listen, and the shell mounts only one of them.
    §3.2b. It reads the `launcherGroups` of §3.2 and the install panes.
 2. **From Aroh.** The templates of `GET /studio/templates`. Task 5554
    replaces them with apps that Mira built.
-3. **From your team.** The live App Workshop apps of other members that
-   `GET /apps` gives this member. An admin also sees the live Studio packages
-   of other members, from `GET /studio/packages?scope=org`.
+3. **From your team.** What is really shared with this member. The first
+   part is each install of the organization or of a group in the installed
+   claims (the package manifest). The second part is the live App Workshop
+   apps of other members that `GET /apps` gives. The rule is the same for an admin and a member,
+   and each card opens. The admin list `?scope=org` has no sign of a share,
+   so it lists no card (review of STORE-1, 2026-12-08).
 4. **Built by you.** The Studio packages of the member (`GET
    /studio/packages`) and their own App Workshop apps.
 5. **Community.** "Coming soon", with no card and no data.
 
 **The card.** A card has a logo, a name that wraps to two lines and the
-purpose of the app in two lines. It also has a publisher badge (Aroh, Team,
-Community or You) and one main action. `StoreCardLogo` in `AppStoreCard.tsx`
-is the one logo slot. It draws the icon until task 5588 gives `PackageLogo`.
+purpose of the app in two lines. The purpose is the `description` that the
+gateway sends. It also has a publisher badge (Aroh, Team, Community or You)
+and one main action. The state of an app of the member, such as "Draft",
+sits beside the badge, never in place of the purpose. An installed package
+with no note takes the purpose from the package lists that the store reads.
+
+`StoreCardLogo` in `AppStoreCard.tsx` is the one logo slot. It draws the
+icon until task 5588 gives `PackageLogo`.
 
 The actions are Open, Continue
 building for a draft, and "Use as a starting point". The last one is the
-`from-template` route that `/studio` used. A team app of the App Workshop
+`from-template` route that `/studio` used. In the store it opens the Studio
+IDE of the copy, and on `/studio` it opens the app page as before. After a
+close of the store, a late answer opens no page. A team app of the App Workshop
 also has "Customize", which copies it through `POST /apps/{slug}/fork`.
 `AppStoreCard.tsx` is the one card frame.
 
@@ -693,6 +703,10 @@ the Studio routes only for a member who holds `studio`, and `GET /apps` only
 for a member who holds `build.apps`. "Use as a starting point" shows only to
 a member who holds both. A member without a right reads one line that says
 why. The store adds no route and widens no read.
+
+**Open and land.** The store opens at its top, on the first app. "Browse
+the app store" on `/studio` opens it on the ready apps. With the shell nav
+off, no store opens, so `/studio` keeps its ready apps.
 
 **Gaps in STORE-1.** No route lists the Studio packages that another member
 shared with a group, unless that member installed them. Those apps show in

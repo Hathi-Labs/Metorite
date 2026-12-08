@@ -24,6 +24,6 @@ describe("ReadyApps", () => {
   });
   it("sits in the Studio library page, in the Apps view", () => {
     // STORE-1: with NEXT_PUBLIC_STUDIO_STORE on, the store link takes its place.
-    expect(page).toContain("view.showApps && (store ? <StoreLink /> : <ReadyApps");
+    expect(page).toContain("view.showApps && (storeLink ? <StoreLink /> : <ReadyApps");
   });
 });
