@@ -255,6 +255,72 @@ async def _background_slot() -> AsyncIterator[None]:
             pass
 
 
+# ── Background work of the lowest rank (task 5595) ──────────────────────────
+#
+# Some background work can wait for hours with no loss: the mail history run
+# is the first. It must never take a connection that a chat or a request
+# needs. So before each session it asks :func:`pool_pressure`, with NO
+# session open, and waits while the answer is not None. This is not a second
+# gate. It reads the ONE background gate above, the ONE pool, and the ONE
+# record of a refused connect (``db_busy``).
+
+
+def pool_pressure() -> str | None:
+    """Why work of the lowest rank must not open a session now, or None.
+
+    * ``"refused"``: the pooler refused a connect in the last
+      ``db_busy.BUSY_WINDOW_S`` seconds (EMAXCONNSESSION).
+    * ``"gate"``: every background slot is held.
+    * ``"pool"``: the pool has ``background_slots()`` or more connections
+      out. One more would cut into the share that members keep.
+
+    It opens no connection and never raises.
+    """
+    import asyncio
+
+    from acb_common import db_busy
+
+    if db_busy.recently_busy():
+        return "refused"
+    try:
+        gate = _GATES.get(asyncio.get_running_loop())
+    except RuntimeError:
+        gate = None
+    if gate is not None and gate.locked():
+        return "gate"
+    pool = getattr(_ENGINE, "pool", None) if _ENGINE is not None else None
+    checkedout = getattr(pool, "checkedout", None)
+    if callable(checkedout):
+        try:
+            if int(checkedout()) >= background_slots():
+                return "pool"
+        except Exception:  # a pool with no count: no answer, never a failure
+            return None
+    return None
+
+
+async def wait_for_quiet_pool(max_wait: float, *, poll: float = 0.5) -> str | None:
+    """Wait until :func:`pool_pressure` is None, for *max_wait* seconds at most.
+
+    Call it with NO session open. A wait that holds a connection takes the
+    very thing it waits for. It returns None when the pool is quiet, else
+    the last reason when the wait ran out. The caller then stops its share
+    and tries again later. It never raises.
+    """
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + max(0.0, max_wait)
+    while True:
+        reason = pool_pressure()
+        if reason is None:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return reason
+        await asyncio.sleep(min(poll, left))
+
+
 def get_engine() -> Any:
     """The shared pooled async engine, created on first use."""
     global _ENGINE
