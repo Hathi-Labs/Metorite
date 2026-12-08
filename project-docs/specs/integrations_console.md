@@ -65,6 +65,8 @@
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
 > screen reads it in this change. Fence: `tests/unit/test_auth_me_shell.py`.
+> 📝 **BC-OP is a PLAN** (2026-12-08, task 5603). §3.8.15 plans Business
+> Central on-premises as one more kind of the local connector.
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client
@@ -1091,6 +1093,8 @@ The owner asked on 2026-11-14 (task 3164) that AI Studio builds on connections. 
 
 > **Verified against code** on 2026-11-17 at `origin/main` `1128df4ed`. The owner's approval is D232 (`work_plan.md` §3).
 
+> 📝 **§3.8.15 is a PLAN** (BC-OP-1, 2026-12-08, task 5603). It adds Business Central on-premises as one more kind of this connector.
+
 #### 3.8.1 The ask and the rule
 
 | Who | Words |
@@ -1577,6 +1581,284 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 - The program reads its stored state before each poll. An `unlink` or a new pairing ends a running loop at once.
 - An answer that comes back at once with no requests makes the program wait 1 s before the next poll.
 - Each poll carries `copy_at` (TLY-2b). The console can then say "Reads use the copy of 14:05" (§3.8.13 point 7). It is `null` when the copy is off or empty.
+
+#### 3.8.15 Business Central on-premises (BC-OP, task 5603)
+
+> **Status: 📝 PLAN (BC-OP-1, task 5604, 2026-12-08).** Ishaan's fleet builds it under D243. The epic is task 5603. Nothing in this section is built.
+
+> **Verified against code** on 2026-12-08 at `origin/main` `07359b0a6`. Each code anchor below was read at that commit. Each Microsoft fact names its page on learn.microsoft.com, read on 2026-12-08. A fact that this section could not read says "to confirm", and §10 holds its question.
+
+**The ask.** The first customer runs Microsoft Dynamics 365 Business Central on-premises, with no Microsoft Entra ID and no cloud. Ishaan chose option 1 on 2026-12-08: the local connector of this section. The Entra path of task 5534 (`mcp.businesscentral.dynamics.com`) does not apply here.
+
+**Scope.** Read only. One more connector kind of the program of §3.8.13, over the link and the pairing of §3.8.4 to §3.8.6.
+
+**Non-goals.**
+
+- No write tool. Writes stay rung 3 (task 3664).
+- No Business Central online, no OAuth and no Entra ID.
+- No NAV 2018 or older.
+- No local copy. TLY-4 copies Tally only, so the BC kind sends `copy_at: null`.
+- No sync of BC data into Metorite. LNK-Q8 holds for BC too.
+- No second program, no second link, no second installer and no second registry row shape.
+
+##### 3.8.15.1 The shape: one more connector kind
+
+| # | Decision | Why |
+|---|---|---|
+| BC-D1 | **One program.** The program of §3.8.13 serves BC as one more connector kind, `business-central`. It keeps the installer, the Windows service, the setup page, the tray icon, the DPAPI stores, the link, the pairing and the signed update | §3.8.9 "Later" row: other local systems reuse the link and the setup screen. A second program doubles the signing and update path (LNK-5) |
+| BC-D2 | **The kind flows through the existing fields.** A new setting `kind` (`tally` or `business-central`) replaces the constant `KIND` (`transport/link/protocol.py:27`). `pair_start` sends it (`transport/link/api.py:59`). The door checks it against `CONNECTOR_KINDS` (`acb_auth/connector_pairing.py:63`, `:316`). The pending record keeps it in `connector_kind`. The approval writes it to `provider_meta.connector.kind` (`connections/mcp.py:158`) | Each hop exists for Tally today. The value is new, the path is not |
+| BC-D3 | **The console label.** The console shows the kind `business-central` as "Business Central (on-premises)". The row detail carries it as `connector_kind` | `_LINK_DETAIL_KEYS` (`routes/integrations_connections.py:526`) holds `machine`, `version` and `notice_accepted_at` only. The name `connector_kind` does not clash with the row field `kind` |
+| BC-D4 | **One kind for each pairing, and one pairing for each install.** The setup page asks for the kind first. A change of kind unlinks first. The program keeps one link file (`windows/stores.py:126`, `LINK_FILE`) | The link runner serves one MCP app (`transport/link/runner.py:81`). One kind for each row keeps the grant, the label and the health plain |
+| BC-D5 | **A machine with both Tally and BC.** The Tally kind stays on the TallyPrime machine, because Tally answers on loopback only (`settings.py:77-80`). The BC reader reaches the BC server over the office network. So the office installs the BC kind on a second Windows machine that reaches the BC port | One install with two profiles changes the controller, the runner and the stores. BC-Q9 asks for it only if a customer needs it |
+| BC-D6 | **The poll body does not change.** The program of the BC kind sends the BC state in the field `tally` (`up` or `down`). The console picks the words from `connector_kind` | `check_poll` (`acb_auth/connector_link.py:348`) and `TALLY_STATES` (`:203`) accept `up` and `down` only. A new field is a change of both sides (§3.8.14). The field name is wrong for BC, but the meaning holds: the state of the local source |
+| BC-D7 | **The code lives in a new package of the program.** `tally_bridge/bc/reader/` reads BC. `tally_bridge/bc/tools/` holds the MCP tools. `tally_bridge/bc/credentials.py` holds the credential store interface. `tally_bridge/setup/bc_routes.py` holds the BC routes of the setup page | Rule 3 of `apps/connectors/AGENTS.md` holds. `bc/reader/` imports only `settings`. `bc/tools/` imports `bc/reader/`, `settings` and the kind-neutral helpers. Neither imports the transport, the setup page or the Tally reader |
+| BC-D8 | **Kind-neutral tool helpers move once.** BC-OP-3 moves `answer`, `refuse`, `READ_ONLY`, `MAX_ANSWER_BYTES`, `CALL_CODE` (`tools/common.py:37-111`), `_BridgeMCP` (`tools/server.py:262`) and `_compact_schemas` (`:333`) into a new `tools/base.py`. `tools/base.py` imports no reader. The Tally modules import from it, and their behaviour does not change | `tools/common.py` imports the Tally reader errors. A copy of these helpers in `bc/tools/` is a second seam |
+
+**Shared files that the later slices touch.** The Tally lane owns these files. Each BC slice names the file in its pull request and tells the Tally lane before the merge.
+
+| File | Slice | The change |
+|---|---|---|
+| `apps/connectors/tally_bridge/tally_bridge/settings.py` | BC-OP-2 | New fields `kind`, `bc_enabled`, `bc_url`, `bc_instance`, `bc_auth`, `bc_tls`, `bc_cert_sha256` and `bc_mode`, with their checks. The loopback check of `tally_url` (`:77-80`) stays for Tally |
+| `apps/connectors/tally_bridge/tally_bridge/windows/stores.py` | BC-OP-2 | A new name `BC_FILE = "bc.bin"` beside `LINK_FILE` (`:126`). It reuses `DpapiBlobFile` (`:129`) |
+| `apps/connectors/tally_bridge/pyproject.toml`, `uv.lock` | BC-OP-2 | New dependencies `pyspnego` and `truststore` |
+| `pyproject.toml` (root), `uv.lock` (root) | BC-OP-2 | `pyspnego` in the dev group, so that CI runs the NTLM tests with no skip |
+| `apps/connectors/tally_bridge/installer/tally_bridge.spec` | BC-OP-2 | Hidden imports of the two new packages, if PyInstaller needs them |
+| `tests/unit/test_tally_bridge_fences.py` | BC-OP-2 | The rules of BC-D7 for `bc/reader/` and `bc/tools/` |
+| `apps/connectors/tally_bridge/tally_bridge/tools/common.py`, `tools/server.py` | BC-OP-3 | The move of BC-D8 |
+| `apps/connectors/tally_bridge/tally_bridge/transport/link/protocol.py`, `transport/link/api.py` | BC-OP-4 | The kind comes from the settings (BC-D2) |
+| `apps/connectors/tally_bridge/tally_bridge/linkcli.py` | BC-OP-4 | `link_controller` (`:158`) takes the state check of the kind, not `reader.is_up` |
+| `apps/connectors/tally_bridge/tally_bridge/__main__.py` | BC-OP-4 | `_serve` (`:525`) builds the reader and the MCP app of the kind. Today it builds `TallyClient` only (`:555`) |
+| `apps/connectors/tally_bridge/tally_bridge/transport/address.py` | BC-OP-4 | `build_address_app` (`:44`) takes the MCP app of the kind |
+| `apps/connectors/tally_bridge/tally_bridge/setup/routes.py`, `setup/static/setup.html`, `setup.js`, `setup.css` | BC-OP-4 | The kind step, and the mount of `setup/bc_routes.py` beside the routes at `:97-107` |
+| `apps/connectors/tally_bridge/tally_bridge/tray/status.py` | BC-OP-4 | The words of `TALLY_CLOSED` (`:36`) follow the kind |
+| `apps/connectors/AGENTS.md`, `apps/connectors/tally_bridge/README.md` | BC-OP-2 | The folders of `bc/` |
+| `packages/acb_auth/acb_auth/connector_pairing.py` | BC-OP-4 | `business-central` in `CONNECTOR_KINDS` (`:63`), and the one reader of `BC_CONNECTOR_ORGS` beside `link_connector_allowed` (`:223`) |
+| A new migration, next free number at build time (R1) | BC-OP-4 | It widens `connector_pairing_connector_kind_known` (`infra/postgres/582_connector_pairing.sql:104-105`) to `('tally', 'business-central')`. Expand only (R6) |
+| `apps/services/gateway/gateway/routes/integrations_connectors.py` | BC-OP-4 | The lookup and the approve refuse a `business-central` record for an org off `BC_CONNECTOR_ORGS` |
+| `apps/services/gateway/gateway/routes/integrations_connections.py` | BC-OP-4 | `connector_kind` in `_LINK_DETAIL_KEYS` (`:526`) |
+| `apps/services/gateway/gateway/connections/mcp.py` | BC-OP-4 | The run read drops a `business-central` row of an org off `BC_CONNECTOR_ORGS`. `LINK_SOURCE_DOWN` (`:1253`) stays the one code |
+| `packages/acb_common/acb_common/flag_registry.py`, `env_guard.py` | BC-OP-4 | The flag `BC_CONNECTOR_ORGS`, beside `LINK_CONNECTOR_ORGS` (`flag_registry.py:1461`, `env_guard.py:291`) |
+| `workbench/control_plane/src/app/integrations/lib/connectorPairing.ts` | BC-OP-4 | `suggestName` (`:240`) gives `bc-<machine>` for the BC kind |
+| `workbench/control_plane/src/app/integrations/components/ConnectorPairModal.tsx` | BC-OP-4 | The label of the kind (`:270`). No "Tally release" fact (`:272`) and the placeholder "Office Business Central" (`:310`) for the BC kind |
+| `workbench/control_plane/src/app/integrations/lib/connectorLink.ts` | BC-OP-4 | The source-down line (`:46`) follows the kind |
+
+##### 3.8.15.2 The reader contract (BC-OP-2)
+
+**The two URL forms.** The reader sends GET only. It reads API v2.0 first, and OData V4 only where API v2.0 has no entity, or on a server with no API v2.0.
+
+| Form | URL | Microsoft page |
+|---|---|---|
+| API v2.0 | `<scheme>://<server>:<port>/<instance>/api/v2.0/companies(<id>)/<entity>` | "Endpoints for the APIs for Dynamics 365 Business Central On-Premises and Online" |
+| OData V4 | `<scheme>://<server>:<port>/<instance>/ODataV4/Company('<name>')/<service name>` | "Publish a Web Service in Business Central" (the on-premises root `https://<Host>:<ODataPort>/<ServerInstance>/ODataV4`) |
+
+- The company name in an OData V4 URL doubles each single quote, and the reader encodes the URL path. No tool input reaches a URL as raw text.
+- The default port is 7048 ("Enabling APIs for Microsoft Dynamics 365 Business Central"). The setup page offers it, and the admin can change it.
+
+**The settings of the reader.**
+
+| Setting | Value | The check |
+|---|---|---|
+| `bc_url` | A scheme, a host and a port only, such as `https://bc01.office.lan:7048` | No path, no query and no user part. `http` only to a loopback or private address, and only with `bc_tls = plain`. A global address needs `https` |
+| `bc_instance` | The server instance, such as `BC230` | Letters, digits, `-` and `_` only, 1 to 64 characters |
+| `bc_auth` | `basic` or `windows` | §3.8.15.3 |
+| `bc_tls` | `verify`, `pin` or `plain` | §3.8.15.3. `pin` needs `bc_cert_sha256` |
+| `bc_mode` | `api` or `odata` | The first connect sets it (§3.8.15.4) |
+
+**Paging.** The reader asks for `$top=<cap + 1>` and sends `Prefer: odata.maxpagesize=100`. It follows `@odata.nextLink` until it has `cap + 1` rows, or after 10 pages. It answers `cap` rows at most, with `"more": true` when it saw one row past the cap. The cap is `max_rows` (200, `settings.py:46`). The reader refuses a `nextLink` to another scheme, host, port or instance, and the call fails with `bc_unreadable`.
+
+- Microsoft: "Server-Driven Paging in OData Web Services". The default page size is 20,000 entities, and the `odata.maxpagesize` preference cannot be larger than `ODataServicesMaxPageSize`.
+
+**Timeouts.** Each request gets 5 s to connect, 15 s to read, 5 s to write and 5 s to get a pooled connection. One tool call has a total deadline of `call_deadline_s` (25 s, `settings.py:44`). That fits the `deadline_s` of 30 s or less of a link request (§3.8.14).
+
+**Retries.**
+
+| Case | Try again? |
+|---|---|
+| A connect error or a connect timeout | Yes |
+| 429 | Yes. The reader obeys `Retry-After` in seconds or as an HTTP date |
+| 502, 503 and 504 | Yes. A 503 with `Retry-After` obeys it |
+| 400, 401, 403, 404 and 405 | Never |
+| A read timeout, a TLS error, a refused certificate pin, any other status | Never |
+
+- At most 2 tries again, so 3 requests in all.
+- The waits are 0.5 s and then 1 s, each times a random factor from 0.8 to 1.2.
+- A wait from `Retry-After` replaces the computed wait.
+- The reader tries again only when more than the wait and 6 seconds stay in the deadline. Else the call fails at once with the last error.
+
+**The errors.** Each error becomes one plain sentence for the member, as the Tally tools do (`tools/common.py:136`, `guarded`). The log keeps the detail. Each code is the result code of the call log.
+
+| Code | Cause | The member sees |
+|---|---|---|
+| `bc_down` | No connect, after the tries | "Business Central does not answer at <server>. Check that the Business Central server runs." |
+| `bc_timeout` | The deadline passed | "Business Central did not answer in 25 seconds. Try again in a minute." |
+| `bc_busy` | 429, 502, 503 or 504, after the tries | "Business Central is busy. Try again in a minute." |
+| `bc_auth` | 401 | "Business Central refused the sign-in. An admin checks the user and the key in the program setup." |
+| `bc_forbidden` | 403 | "The Business Central user of the program has no permission to read this." |
+| `bc_service_off` | 405 | "The API or the OData services are off on the Business Central server. Its admin turns them on." |
+| `bc_not_found` | 404 on a path that the reader knows. In `api` mode, a 404 on `companies` | "Business Central has no such page. Check the server instance name in the program setup." |
+| `bc_page_missing` | 404 on an OData V4 service name | "The page <number> is not published as a web service in Business Central. Its admin publishes it." |
+| `bc_tls` | A certificate that the machine does not trust, or a pin that does not match | "The certificate of the Business Central server is not trusted. An admin checks it in the program setup." |
+| `refused` | A company that is not on the allow-list | The sentence of `pick_company` (`tools/common.py:119`) |
+| `bc_unreadable` | An answer that does not parse, or a `nextLink` to another place | "Business Central sent an answer that the program cannot read." |
+
+- Microsoft ("Enabling APIs for Microsoft Dynamics 365 Business Central"): an on-premises server with SOAP, OData or the API turned off answers 405.
+
+##### 3.8.15.3 Sign-in, the credential and TLS (BC-OP-2)
+
+**The sign-in modes.**
+
+| Mode | BC credential type | The wire | Decision |
+|---|---|---|---|
+| `basic` | `NavUserPassword` or `AccessControlService` | HTTP Basic: the BC user name, and the web service access key as the password. A BC password is the same wire | Built first |
+| `windows` | `Windows` | Negotiate (Kerberos or NTLM) with a domain user and its password, through `pyspnego` | Built in the same slice |
+
+- **Microsoft facts (read 2026-12-08).** "Web services authentication" says that Microsoft deprecated access keys (Basic auth) in October 2022, and that BC online does not take them. The endpoint page for on-premises still names "Basic authentication. Username and web service access key as password" as the sign-in of the on-premises API. "Deprecated features in the application" names no removal of the key on-premises. So the build takes the key as supported on-premises. BC-Q2 asks which type Bjain uses.
+- **Microsoft fact.** The `UserName` credential type serves OData only up to version 20. The program does not offer it.
+- **Microsoft fact.** Basic auth fails with a user name or a password that holds a Unicode character. The setup page refuses such a value with a sentence.
+- **The library for `windows`.** `pyspnego`. The bridge `pyproject.toml` pins no NTLM library today. A small `httpx.Auth` flow in `bc/reader/auth.py` runs the handshake on one kept connection. `httpx-ntlm` is not chosen, because it adds a second wrapper for one handshake.
+- **No sign-in as the service's own account in this plan.** The service runs as LocalSystem (`installer/tally_bridge.iss:63`). On a domain, that is the computer account, which a BC user list rarely holds. BC-Q8 keeps it open.
+
+**The credential.**
+
+- The admin types it on the local setup page only (§3.8.13).
+- The program stores it in `bc.bin`, a `DpapiBlobFile` at machine scope beside `link.bin`, in `%ProgramData%\TallyBridge`.
+- A dev box uses a dev file with mode 600. The program logs "DEV ONLY" for it, as for `DevFileSecretStore`.
+- The program never sends it to Metorite. It is not in `pair/start`, the poll, a reply, `provider_meta`, a log line, `status.json` or a tool answer.
+- The setup page never shows it again. It shows "Saved" and the user name.
+- Unlink keeps it, because it belongs to the BC server and not to the link. Uninstall deletes it.
+
+**TLS.**
+
+| Choice | What the reader does | Decision |
+|---|---|---|
+| `verify` | It checks the certificate against the Windows certificate store, through `truststore`. So a certificate of the office's own CA passes | The default |
+| `pin` | The Test shows the SHA-256 fingerprint of the server certificate. The admin confirms it, and the program stores it. The reader then accepts only that leaf certificate. It checks the pin after the handshake and before the first byte of the request, so no credential reaches a wrong server | For a self-signed certificate |
+| `plain` | It sends HTTP with no TLS | Only by an explicit choice, only to a loopback or private address. The page warns that the key crosses the office network in clear |
+
+##### 3.8.15.4 Versions (BC-OP-2)
+
+| Server | Mode | What works |
+|---|---|---|
+| BC 17 (2020 release wave 2) and later | `api` | Every tool of §3.8.15.5 |
+| BC 14 to 16 | `odata` | Only the tools whose OData V4 page the admin published. Each other tool answers "This tool needs Business Central 17 or later." |
+| NAV 2018 and older | None | The setup Test says "This server is not supported." |
+
+- **Microsoft facts.** "Deprecated features in the application" says that 2020 release wave 2 brought API v2.0. "Version numbers in Business Central" says that 17 is the 2020 release wave 2 update.
+- **The first connect.** The Test of the setup page, and the start of the service, read `api/v2.0/companies` with `$select=id,name,displayName,systemVersion`. A 200 sets `bc_mode = api` and gives the version from `systemVersion`. A 404 or a 405 makes the reader read `ODataV4/Company`. A 200 there sets `bc_mode = odata`. Anything else is an error of §3.8.15.2.
+- In `api` mode, a 404 on `companies` makes the reader detect the mode once more. A changed instance then shows at once.
+- The reader cannot tell BC 14 from NAV 2018 by the API. So `odata` mode is best effort, and only a recorded fixture proves it.
+
+##### 3.8.15.5 The read tools (BC-OP-3)
+
+Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `bc_companies` takes `company`, a name from the allow-list. With one allowed company, the input is optional, as in `pick_company`.
+
+- A date is `YYYY-MM-DD`, and a range is 92 days at most (`max_range_days`, `settings.py:45`).
+- A `query` is 100 characters at most and matches a name or a number.
+- Each answer is compact JSON with `company`, `rows`, `count` and `more`.
+- An amount is a decimal as text with its currency code, never a float.
+- One answer is 20,000 bytes at most (`MAX_ANSWER_BYTES`). `tools/list` for all tools is 5,000 bytes at most.
+
+| Tool | Inputs | Reads | Filter | Rows | Output of each row |
+|---|---|---|---|---|---|
+| `bc_companies` | none | API `companies` | The allow-list | All allowed | `name`, `display_name`, and `open: true`. The answer also has `mode`, `bc_version` and `program_version` |
+| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | `contains(displayName,'<q>') or startswith(number,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
+| `bc_vendors` | `company`, `query`, `limit` | API `vendors` | As `bc_customers` | `limit` | `number`, `name`, `balance`, `currency`, `blocked` |
+| `bc_items` | `company`, `query`, `limit` | API `items` | As `bc_customers` | `limit` | `number`, `name`, `inventory`, `unit_price`, `unit_cost`, `base_unit` |
+| `bc_gl_entries` | `company`, `from`, `to`, `account` (optional) | API `generalLedgerEntries` | `postingDate` in the range, and `accountNumber eq '<a>'` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
+| `bc_customer_ledger` | `company`, `customer`, `from`, `to`, `open_only` | OData V4 page 25 "Customer Ledger Entries" | `Customer_No`, `Posting_Date` in the range, and `Open eq true` | 200 | `entry`, `date`, `document_type`, `document_no`, `description`, `amount`, `remaining`, `due_date`, `open` |
+| `bc_vendor_ledger` | `company`, `vendor`, `from`, `to`, `open_only` | OData V4 page 29 "Vendor Ledger Entries" | As `bc_customer_ledger`, with `Vendor_No` | 200 | As `bc_customer_ledger` |
+| `bc_sales_documents` | `company`, `type` (`order`, `invoice` or `credit_memo`), `from`, `to`, `customer` (optional) | API `salesOrders`, `salesInvoices` or `salesCreditMemos` | The document date in the range, and `customerNumber` | 200 | `number`, `date`, `customer_number`, `customer_name`, `status`, `amount_excl_tax`, `amount_incl_tax`, `currency`. An invoice adds `due_date` and `remaining` |
+| `bc_vendor_documents` | `company`, `type` (`order`, `invoice` or `credit_memo`), `from`, `to`, `vendor` (optional) | API `purchaseOrders`, `purchaseInvoices` or `purchaseCreditMemos` | The document date in the range, and `vendorNumber` | 200 | `number`, `date`, `vendor_number`, `vendor_name`, `status`, `amount_excl_tax`, `amount_incl_tax`, `currency` |
+| `bc_balance_at_date` | `company`, `date`, `account` (optional) | API `trialBalances` | `dateFilter le <date>`, and `number eq '<a>'` | 200 | `account`, `name`, `account_type`, `balance_debit`, `balance_credit`. With no `account`, the rows are the trial balance at that date |
+
+- **Verified against the API v2.0 list (read 2026-12-08).** The list holds `companies`, `customers`, `vendors`, `items`, `generalLedgerEntries`, `trialBalances`, the sales and the vendor documents, and `agedAccountsReceivable`. It has no entity for customer or vendor ledger entries. So those two tools read OData V4 pages.
+- **`company.systemVersion`** is a field of the API v2.0 `company` entity. The version in `bc_companies` comes from it.
+- **The two OData pages.** The admin publishes page 25 and page 29 in the BC "Web Services" page. The defaults of the service names are `CustomerLedgerEntries` and `VendorLedgerEntries`, and the setup page can change them. The Test lists a missing one. A tool then answers `bc_page_missing`. The page numbers and the field names (`Customer_No`, `Posting_Date`, `Open`, `Remaining_Amount`) are to confirm with a recorded `$metadata` (BC-Q5).
+- **The balance at a date.** `trialBalances` gives `balanceAtDateDebit` and `balanceAtDateCredit` for the end of its `dateFilter`. Microsoft's example shows these as formatted text, such as `"72,893.84"`. The reader parses them with the separators of a recorded answer. A value that does not parse gives `bc_unreadable`, never a wrong number. The format for each region of the BC user is to confirm (BC-Q1).
+- **The document date.** A sales or vendor order filters on `orderDate`, an invoice on `invoiceDate`, and a credit memo on `creditMemoDate`.
+- **Drafts and posted documents.** Each API document row names its `status`, so the chat can tell a draft from a posted document. Which states each list holds is to confirm with a recorded answer.
+- **No tool takes a URL, a path or an OData filter as input.** The reader builds each filter from checked values.
+
+##### 3.8.15.6 The Connectors type (BC-OP-4)
+
+**The interaction.** The BC admin at the customer installs the program and opens its setup page. The admin picks "Business Central (on-premises)", types the server details, and presses **Test connection**. The page then shows the BC version and the companies. The admin picks the companies and pairs. The Metorite admin then approves the code in Admin, Integrations, and sees "Business Central (on-premises)" as the kind.
+
+**The steps of the setup page for BC.** The page keeps the guard of §3.8.13: `127.0.0.1` only, the setup key, and the `Origin` check (`setup/guard.py`).
+
+1. **The kind.** TallyPrime or Business Central (on-premises). The page shows this step only when `bc_enabled` is on.
+2. **The server.** The server name, the port (default 7048), the server instance, and the TLS choice.
+3. **The sign-in.** `basic`: the BC user name and the web service access key. `windows`: the domain user (`DOMAIN\user`) and its password.
+4. **Test connection.** The page shows the mode, the BC version, the companies, and each missing OData page. With an untrusted certificate, it shows the fingerprint and offers `pin`.
+5. **The companies.** The admin picks the companies that the tools may read. The page picks none by default.
+6. **Pair.** The steps of §3.8.4, with the kind `business-central`.
+7. **Confirm the company name** of the Metorite org (rule j), then **Done**.
+
+**The admin page in Metorite.**
+
+- The approval screen shows the kind as "Business Central (on-premises)". It shows no "Tally release" fact.
+- The name suggestion is `bc-<machine>`, and the label placeholder is "Office Business Central".
+- The row line for `link_source_down` says "Business Central does not answer from OFFICE-PC." The other lines of §3.8.6 stay.
+- **The health.** The program checks BC with a read of `companies` and `$top=1`, with the 5 s limit of `_tally_state` (`transport/link/runner.py:202-204`). It keeps the result for 30 s, so each poll does not load the BC server. A wrong key reads as `down`, and the setup page and the local log say why.
+
+##### 3.8.15.7 Flags
+
+| Side | Gate | Default | What it stops | Fence (R7) |
+|---|---|---|---|---|
+| Metorite | `LINK_CONNECTOR_ORGS` (existing) | Empty | The door, the approve and the run read, for every kind (rule i) | `test_connector_pairing.py`, `test_connector_link_door.py` (existing) |
+| Metorite | `BC_CONNECTOR_ORGS` (new, a comma list of org ids or `*`) | Empty | The lookup and the approve of a `business-central` record answer 404 for an org off it. The run read drops a `business-central` row of such an org. So no BC row can exist or serve before the flip | `test_connector_pairing.py` (BC cases), `test_connector_link_transport.py` (BC case), `test_flag_registry.py` (existing) |
+| The program | `bc_enabled` (setting, env `TALLY_BRIDGE_BC_ENABLED`) | Off | The setup page offers no BC kind, and `Settings.validate` refuses `kind = business-central` | `test_bc_setup.py` |
+
+- The pairing start still accepts the kind for every caller. The start comes before the tenant is known, and its record holds no tenant data (rule h). The org gate acts at the approve.
+- The program gate is a guard against a wrong click, not a security gate. The Metorite gate is the security gate.
+- **OWNER-GATE.** A flip of `BC_CONNECTOR_ORGS` or `LINK_CONNECTOR_ORGS` on production is an `enforcement-flip` (D218, D243.4). A merge does not flip it.
+
+##### 3.8.15.8 The test plan
+
+**The gap.** No Windows host is free for BcContainerHelper, which needs Windows containers. aroh-dev-1 is Linux. So CI never talks to a real BC.
+
+**What a person must do.** On a Windows machine with a BC container, or on Bjain's test server, a person runs the recorder of BC-OP-5. It sends a fixed list of GET requests and writes each scrubbed answer to `fixtures/bc/recorded/RECORDED_SCRUBBED_<id>.json`. The person runs it once for `basic` and once for `windows`, and also against a server with the API off. Sahil or the BC admin of Bjain runs it, with Ishaan on the call. This needs a person and is not AGENT-SAFE.
+
+**CI.**
+
+- A fake BC server on `127.0.0.1` in the tests (BC-OP-5). It serves the API v2.0 and OData V4 paths and `@odata.nextLink` paging. It answers 401 for a wrong key, 405 with the API off, and 429 with `Retry-After`. It also runs an NTLM handshake. The NTLM acceptor of `pyspnego` on Linux is to confirm (BC-Q10). If it cannot accept, the fake replays a recorded handshake.
+- A replay mode serves the recorded fixtures.
+- A fixture that we wrote by hand has SYNTHETIC in its file name (`apps/connectors/AGENTS.md` rule 5). A SYNTHETIC match never counts as a pass of a recorded case.
+
+**Verification commands.** Each slice runs its named files, at `-n 2` at most, and pr-check runs the rest.
+
+```bash
+timeout 900 uv run pytest -n 2 tests/unit/test_bc_fake_server.py tests/unit/test_bc_fixtures.py
+timeout 900 uv run pytest -n 2 tests/unit/test_bc_reader.py tests/unit/test_bc_reader_auth.py tests/unit/test_bc_credentials.py tests/unit/test_tally_bridge_fences.py
+timeout 900 uv run pytest -n 2 tests/unit/test_bc_tools.py tests/unit/test_bc_recorded.py tests/unit/test_tally_bridge_tools.py
+timeout 900 uv run pytest -n 2 tests/unit/test_bc_setup.py tests/unit/test_tally_bridge_link.py tests/unit/test_connector_pairing.py tests/unit/test_connector_link_transport.py tests/unit/test_connector_list.py
+timeout 900 uv run pytest -n 2 tests/unit/test_connector_pairing_r8.py   # R8: needs dev_db.sh first
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations/lib/connectorPairing.test.ts src/app/integrations/lib/connectorLink.test.ts src/app/integrations/components/ConnectorPairModal.test.tsx
+```
+
+##### 3.8.15.9 The slices
+
+Each slice is AGENT-SAFE to build. The flag flip is OWNER-GATE (§3.8.15.7). The order is BC-OP-5, then BC-OP-2, BC-OP-3 and BC-OP-4, because the reader tests need the fake server.
+
+| Slice | Task | Tier | Scope | Files | Done when | Fences | Flag |
+|---|---|---|---|---|---|---|---|
+| BC-OP-1 | 5604 | LOW | This section | `integrations_console.md`, `INDEX.md` | The spec audit passes the seven points of `work_plan.md` §1 | `ste-lint.mjs` | None |
+| BC-OP-5 | 5608 | STANDARD | The fake BC server, the recorder and its replay, and the SYNTHETIC fixtures | `tests/unit/bc_fake_server.py`, `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/` | The fake answers each case of §3.8.15.8. The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file | `test_bc_fake_server.py`, `test_bc_fixtures.py` | None |
+| BC-OP-2 | 5605 | HIGH | The reader: URLs, paging, timeouts, retries, errors, the mode detect, the sign-in modes, TLS and the credential store | `tally_bridge/bc/reader/`, `tally_bridge/bc/credentials.py`, the BC-OP-2 rows of the shared files | Each rule of §3.8.15.2 to §3.8.15.4 has a passing case against the fake. A pin that does not match sends no `Authorization` header. No log line, body or file outside `bc.bin` holds the key | `test_bc_reader.py`, `test_bc_reader_auth.py`, `test_bc_credentials.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
+| BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake and against each recorded fixture. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less. Each Tally tool test still passes | `test_bc_tools.py`, `test_bc_recorded.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
+| BC-OP-4 | 5607 | HIGH | The kind on both sides, the setup steps, the console words, the flag and the migration | The BC-OP-4 rows of the shared files, `tally_bridge/setup/bc_routes.py` | A program with `kind = business-central` pairs against the fake link and sends that kind. The approve refuses it off `BC_CONNECTOR_ORGS` and writes it on the flag. The console shows "Business Central (on-premises)". The R8 suite proves the widened CHECK. Captures in light and dark mode | `test_bc_setup.py`, `test_tally_bridge_link.py`, `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_list.py`, the three vitest files | `BC_CONNECTOR_ORGS`, `bc_enabled` |
+
+**The ladder (D211).** Rung BC-1: at Bjain, a member asks the chat for the balance of a customer, and the answer equals the customer card in BC. It needs BC-OP-2 to BC-OP-5, a recorded fixture, and the owner's flip of both org flags. Its demo task is to open.
+
+##### 3.8.15.10 Rules that bind BC too
+
+Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as well. This section does not copy them.
+
+- The data notice (LNK-Q2) and the row of §3.8.2 on accounting data and model vendors (the D126 note). The books of Bjain leave the machine only as tool answers.
+- The frame and the session mark of rule d, and the refusal for a run with no member (rule c, LNK-Q7).
+- "Only these people" (rule g, §3.8.8 and §3.9).
+- The setup page guard, and DPAPI at machine scope (§3.8.13).
+- The wire format, the 401 rule and the backoff of the poll (§3.8.14).
+- The open rows of §3.8.12, chiefly row (k) and row (l), which gate rung 2 for every kind.
 
 ### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 and ACC-3b BUILT)
 
@@ -2589,6 +2871,23 @@ The owner answers these on task 3653. LNK-Q1 gated LNK-2, and the owner answered
 | **LNK-Q7** | May a run with no member use a link tool? | No. Refuse it (rule c of §3.8.7). **The safe default is built (LNK-3 audit, 2026-12-01):** the refusal, until the owner answers. A batch, scheduled or webhook run gets no MCP server today. Rule c closes the rest: a run that reaches the injection with no member, such as a `system:` principal. A later slice can give such a run a named member |
 | **LNK-Q8** | Does a copy of the books also live in Metorite, so that reads work while the customer's machine is off? | No, not now. The copy stays on the customer's machine (§3.8.13). A copy in Metorite moves the books into our database, and the data notice of LNK-Q2 must then say so. Ask again if customers' machines are off too often |
 | **LNK-Q9** | The default interval of the local copy, and its default maximum age | Every 30 minutes while TallyPrime is open, and a maximum age of 7 days. The admin can change both. Each answer from the copy names its age, so the member judges it |
+
+### Business Central on-premises questions (BC-OP, §3.8.15, 2026-12-08)
+
+Ishaan asks BC-Q1 to BC-Q7 of Bjain through Sahil. The build does not wait. Each row names the default that the build takes until the answer comes. BC-Q8 to BC-Q10 are for Ishaan's fleet.
+
+| Id | Question | Default until the answer |
+|---|---|---|
+| **BC-Q1** | Which BC version and update runs on the server? Which region and language does the BC user of the program have? | BC 17 or later, so `api` mode. The reader also builds `odata` mode. The parse of the `trialBalances` amounts takes the format of the first recorded answer |
+| **BC-Q2** | Which credential type does the BC server instance use: `Windows` or `NavUserPassword`? | Both modes get built. `basic` with a web service access key comes first |
+| **BC-Q3** | Are `ODataServicesEnabled` and `ApiServicesEnabled` on? Which OData port, and is it HTTPS with a trusted certificate? | Port 7048, HTTPS, and `verify`. The Test of the setup page names each missing setting |
+| **BC-Q4** | Which companies may the chat read? | None. The admin of Bjain picks them on the setup page |
+| **BC-Q5** | Are page 25 and page 29 published as web services, and under which service names? | `CustomerLedgerEntries` and `VendorLedgerEntries`. The two tools refuse with the page number until the admin publishes them |
+| **BC-Q6** | Which Windows machine runs the program? Can it reach the BC OData port? | A machine in the office that is on all day. The Test proves the reach |
+| **BC-Q7** | Is there a BC test server, or a copy, where a person can run the recorder of BC-OP-5? | The SYNTHETIC fixtures and the fake server. A recorded case stays open until the person runs it |
+| **BC-Q8** | Does the program also offer the sign-in as the service's own Windows account, with no stored password? | No. The service runs as LocalSystem, and a BC user list rarely holds a computer account |
+| **BC-Q9** | Does one install serve both Tally and BC? | No. One install serves one kind (BC-D4, BC-D5) |
+| **BC-Q10** | Can `pyspnego` accept an NTLM handshake on Linux for the fake server? | BC-OP-5 checks it. If it cannot, the fake replays a recorded handshake |
 
 ### Access rule questions (§3.9, task 3985)
 
