@@ -18,7 +18,7 @@ import logging
 import platform
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tally_bridge import __version__
 from tally_bridge.brand import product_name
@@ -32,6 +32,9 @@ from tally_bridge.transport.link.store import (
     LinkState,
     LinkStore,
 )
+
+if TYPE_CHECKING:
+    from tally_bridge.bc.credentials import BcStore
 
 log = logging.getLogger("tally_bridge.link")
 
@@ -47,6 +50,25 @@ def link_store(args: argparse.Namespace) -> LinkStore | None:
         )
     path = getattr(args, "dev_link_file", None)
     return DevFileLinkStore(path) if path else None
+
+
+def bc_store(args: argparse.Namespace) -> BcStore | None:
+    """BC-OP-2: the store of the BC credential. The DPAPI blob ``bc.bin`` on
+    Windows, the DEV ONLY file on a dev box, or None."""
+    from tally_bridge.bc.credentials import BlobBcStore, DevFileBcStore
+
+    if getattr(args, "windows", False):
+        from tally_bridge.windows import stores
+        from tally_bridge.windows.dpapi import DpapiProtector
+
+        return BlobBcStore(
+            stores.DpapiBlobFile(stores.data_dir() / stores.BC_FILE, DpapiProtector())
+        )
+    path = getattr(args, "dev_bc_file", None)
+    if not path:
+        return None
+    log.warning("DEV ONLY: the BC credential is in a plain file, not in DPAPI. Never ship this.")
+    return DevFileBcStore(path)
 
 
 def do_pair(
