@@ -63,7 +63,10 @@ from tests.unit.test_crm_forms_r8 import (
 from tests.unit.test_crm_public_form_r8 import (  # noqa: F401 — fixtures
     _app,
     _door,
+    _grant,
+    _member,
     _post_body,
+    _set_status,
     _submit,
     events,
     ns,
@@ -566,3 +569,33 @@ class TestTheLead:
         assert deal.lead_id is None and _subs(p, form)[0].outcome == "created"
         body = _task(p, deal.id).body
         assert "Asha lead" in body and str(lead) in body
+
+
+# ── The fallback owner (UX-1c, task 5558) ───────────────────────────────────
+
+
+@_DB_GATE
+class TestTheDealFallbackOwner:
+
+    async def test_the_admin_gets_the_deal_the_contact_the_company_and_the_task(
+        self, deal_ns,
+    ) -> None:
+        a = deal_ns.org_a
+        gone, boss = f"gone.{a[:8]}@s3-r8.test", f"boss.{a[:8]}@s3-r8.test"
+        _member(deal_ns, a, gone)
+        _member(deal_ns, a, boss)
+        _grant(deal_ns, a, boss)
+        form = await _form(deal_ns, a, owner_rule={"kind": "member", "email": gone})
+        _set_status(deal_ns, a, gone, "removed")
+        _set_status(deal_ns, a, _rep_email(a), "removed")
+        res = await _submit(deal_ns, form, {"first_name": "Dee", "email": "dee@shop.test",
+                                            "company": "Dee Works"})
+        assert res.status_code == 200, res.text
+        for table in ("crm_deals", "crm_contacts", "crm_companies"):
+            owners = [r.owner_email for r in _q(
+                deal_ns, f"SELECT owner_email FROM {table} "
+                         "WHERE organization_id = CAST(:o AS uuid)", o=a)]
+            assert owners == [boss], table
+        assert [r.created_by for r in _q(
+            deal_ns, "SELECT created_by FROM crm_activities "
+                     "WHERE organization_id = CAST(:o AS uuid) AND type = 'task'", o=a)] == [boss]

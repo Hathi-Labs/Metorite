@@ -106,7 +106,11 @@ lead pipeline, and the deal pipeline and stage, of the form row.
 member is active. A round robin skips members who are not active, and moves
 ``rr_cursor`` under the form lock for a new record only. With no active member
 of the rule, the owner is the member who made the form. If that member left
-too, no owner and no task (S3 rule for FX-10 and FX-11).
+too, the owner is the fallback owner (UX-1c, task 5558, FX-10 and FX-11): the
+earliest active member of the org who holds ``admin:access:manage``
+(:func:`_first_admin`). The post derives it and no column stores it. The
+fallback never moves ``rr_cursor``. With no active admin, no owner and no task.
+A failed read of the fallback gives no owner and never fails the post.
 
 **The fill-time token.** ``ft`` is ``<issued>.<mac>``. The mac is an
 HMAC-SHA256 of the door id and the issue time, keyed with
@@ -141,15 +145,18 @@ from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from acb_auth import build_access
 from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
 from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
+from gateway.routes.projects.core import _EFFECTIVE_PERMISSIONS_SQL
 from sqlalchemy import text
 from starlette.background import BackgroundTask
 from starlette.responses import Response
@@ -597,6 +604,23 @@ _ACTIVE_SQL = (
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
     "AND lower(email) = ANY(CAST(:emails AS text[]))"
 )
+#: The only grants that can match ``admin:access:manage``
+#: (``acb_auth.permissions.permission_matches``).
+_ADMIN_GRANTS_SQL = "('*', 'admin:*', 'admin:access:*', 'admin:access:manage')"
+#: The candidates of the fallback owner (UX-1c), the earliest member first:
+#: each active member with such a grant. So an org with no admin runs no grant
+#: read for its other members. The matcher of ``acb_auth`` still decides,
+#: because a deny can take the grant away (:func:`_first_admin`).
+_ADMIN_CANDIDATES_SQL = (
+    "SELECT lower(email) AS email FROM app_user u "
+    f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
+    "AND (EXISTS (SELECT 1 FROM user_role ur "
+    "  JOIN org_role_permission rp ON rp.role_id = ur.role_id "
+    f"  WHERE ur.user_id = u.id AND lower(rp.permission) IN {_ADMIN_GRANTS_SQL}) "
+    " OR EXISTS (SELECT 1 FROM user_permission_override o WHERE o.user_id = u.id "
+    f"  AND o.effect = 'allow' AND lower(o.permission) IN {_ADMIN_GRANTS_SQL})) "
+    "ORDER BY COALESCE(joined_at, created_at), lower(email)"
+)
 _CURSOR_SQL = "SELECT rr_cursor FROM crm_forms WHERE id = CAST(:f AS uuid)"
 _MOVE_CURSOR_SQL = "UPDATE crm_forms SET rr_cursor = :c WHERE id = CAST(:f AS uuid)"
 
@@ -640,6 +664,23 @@ def _past(form: Any, now: datetime | None = None) -> bool:
 # ── The owner ───────────────────────────────────────────────────────────────
 
 
+async def _first_admin(db: Any, org: str) -> str | None:
+    """The earliest active member of *org* who holds ``admin:access:manage``,
+    or None (UX-1c). It reads on *db*, the session of the door, so a post never
+    takes a second pool connection under the form lock. The grants and the
+    matcher are those of ``projects.core.resolve_visibility_for``."""
+    rows = (await db.execute(text(_ADMIN_CANDIDATES_SQL), {"org": org})).fetchall()
+    for row in rows:
+        grants = (await db.execute(
+            text(_EFFECTIVE_PERMISSIONS_SQL), {"email": row.email})).fetchall()
+        access = build_access(
+            [g.permission for g in grants if g.from_role],
+            [(g.permission, g.effect) for g in grants if not g.from_role])
+        if access.has(ADMIN_PERMISSION):
+            return str(row.email)
+    return None
+
+
 class _Owner:
     """The owner callbacks of one post (see the module docstring)."""
 
@@ -679,7 +720,20 @@ class _Owner:
                     return self.emails[index]
         elif self.emails and self.emails[0] in live:
             return self.emails[0]
-        return fallback if fallback in live else None
+        if fallback in live:
+            return fallback
+        return await self._fallback_admin()
+
+    async def _fallback_admin(self) -> str | None:
+        """:func:`_first_admin` in its own savepoint (UX-1c). A fault gives no
+        owner, so the record still goes in."""
+        try:
+            async with self.db.begin_nested():
+                return await _first_admin(self.db, self.org)
+        except Exception as exc:  # the record matters more than its owner
+            _log.warning("crm.public_form.fallback_owner_failed", form_id=str(self.form.id),
+                         error_class=type(exc).__name__)
+            return None
 
 
 # ── The surface ─────────────────────────────────────────────────────────────

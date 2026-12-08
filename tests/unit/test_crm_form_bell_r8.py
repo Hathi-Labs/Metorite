@@ -16,7 +16,9 @@ the real ``/crm`` router and the real ``GET /shell/needs`` function:
    route keeps the row. Completing the last one removes it at the next read.
 3. A member of company B sees nothing of company A. A form task in company B
    under the address of the member of company A never reaches company A.
-4. A failed submission makes no record and no task, so it gives no row.
+4. A failed submission makes no record and no task. The task owner gets no
+   row, and a CRM admin of the org gets one row for the form (UX-1c, task
+   5558). A form that is full today gives an admin one row for that day.
 5. More open form records than the cap: the count is a floor, and
    ``crm_forms`` is in ``capped``.
 6. With the forms flag off, the source reads ``absent`` and gives no row.
@@ -41,6 +43,7 @@ from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_forms_r8 import (
     _admin,
+    _admin_email,
     _app_dsn,
     _call,
     _exec,
@@ -48,7 +51,13 @@ from tests.unit.test_crm_forms_r8 import (
     _rep,
     _rep_email,
 )
-from tests.unit.test_crm_public_form_r8 import _form, _submit, ns  # noqa: F401
+from tests.unit.test_crm_public_form_r8 import (  # noqa: F401 — fixtures
+    _form,
+    _grant,
+    _set_status,
+    _submit,
+    ns,
+)
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -192,8 +201,8 @@ class TestTheFormBell:
 
     # ── 4. A failed submission ──────────────────────────────────────────────
 
-    async def test_a_failed_submission_gives_no_row(self, ns) -> None:  # noqa: F811
-        a = ns.org_a
+    async def test_a_failed_submission_gives_the_admin_of_its_org_one_row(self, ns) -> None:  # noqa: F811
+        a, b = ns.org_a, ns.org_b
         form = await _form(ns, a)
         _exec(ns, "DELETE FROM crm_lead_statuses WHERE organization_id = CAST(:o AS uuid)", o=a)
         res = await _submit(ns, form, {"first_name": "Lu", "email": "lu@shop.test"})
@@ -204,7 +213,103 @@ class TestTheFormBell:
         assert outcomes == ["failed"]
         answer = await _needs(ns, _rep(a))
         assert answer["sources"]["crm_forms"] == "ok"
-        assert _rows(answer) == []
+        assert _rows(answer) == [], "a member who cannot change the form gets no row"
+
+        (row,) = _rows(await _needs(ns, _admin(a)))
+        assert row["id"] == f"crm_forms:failed:{form['id']}"
+        assert (row["title"], row["detail"]) == ("A form answer did not reach the CRM",
+                                                 "Contact us")
+        assert row["href"] == f"/crm?tab=forms&form={form['id']}"
+        assert "lu@shop.test" not in str(row) and "Lu" not in str(row), "no visitor text"
+        assert _rows(await _needs(ns, _admin(b))) == [], "company B sees nothing of A"
+
+        await _submit(ns, form, {"first_name": "Mo", "email": "mo@shop.test"})
+        (row,) = _rows(await _needs(ns, _admin(a)))
+        assert row["title"] == "2 form answers did not reach the CRM"
+
+        _exec(ns, "UPDATE crm_form_submissions SET created_at = now() - interval '8 days' "
+                  "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert _rows(await _needs(ns, _admin(a))) == [], "the row ages out"
+
+    async def test_a_full_form_gives_the_admin_one_row_for_the_day(self, ns) -> None:  # noqa: F811
+        a, b = ns.org_a, ns.org_b
+        form = await _form(ns, a, daily_cap=2, name="Stall")
+        for n in (1, 2):
+            res = await _submit(ns, form, {"first_name": f"P{n}", "email": f"p{n}@shop.test"})
+            assert res.status_code == 200, res.text
+        res = await _submit(ns, form, {"first_name": "P3", "email": "p3@shop.test"})
+        assert (res.status_code, res.json()["error"]) == (429, "form_full")
+
+        day = _q(ns, "SELECT (date_trunc('day', now() AT TIME ZONE 'UTC'))::date AS d")[0].d
+
+        def full(answer: dict[str, Any]) -> list[dict[str, Any]]:
+            return [r for r in _rows(answer) if r["id"].startswith("crm_forms:full:")]
+
+        (row,) = full(await _needs(ns, _admin(a)))
+        assert row["id"] == f"crm_forms:full:{form['id']}:{day}"
+        assert (row["title"], row["detail"]) == ("A form is full for today", "Stall")
+        assert full(await _needs(ns, _rep(a))) == []
+        assert _rows(await _needs(ns, _admin(b))) == []
+
+        # Yesterday's posts do not count for today.
+        _exec(ns, "UPDATE crm_form_submissions SET created_at = now() - interval '1 day' "
+                  "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert full(await _needs(ns, _admin(a))) == []
+
+    async def test_a_cap_reached_only_yesterday_is_not_full_today(self, ns) -> None:  # noqa: F811
+        a = ns.org_a
+        form = await _form(ns, a, daily_cap=2)
+        for n in (1, 2):
+            res = await _submit(ns, form, {"first_name": f"Y{n}", "email": f"y{n}@shop.test"})
+            assert res.status_code == 200, res.text
+        _exec(ns, "UPDATE crm_form_submissions SET created_at = now() - interval '1 day' "
+                  "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        _exec(ns, "UPDATE crm_form_submissions SET outcome = 'failed', record_kind = NULL, "
+                  "record_id = NULL WHERE id = (SELECT id FROM crm_form_submissions "
+                  "WHERE form_id = CAST(:f AS uuid) ORDER BY created_at, id LIMIT 1)", f=form["id"])
+        res = await _submit(ns, form, {"first_name": "T1", "email": "t1@shop.test"})
+        assert res.status_code == 200, res.text
+        ids = [r["id"] for r in _rows(await _needs(ns, _admin(a)))
+               if r["id"].startswith(("crm_forms:failed:", "crm_forms:full:"))]
+        assert ids == [f"crm_forms:failed:{form['id']}"]
+
+    async def test_a_form_past_its_close_time_is_never_full(self, ns) -> None:  # noqa: F811
+        a = ns.org_a
+        form = await _form(ns, a, daily_cap=1)
+        res = await _submit(ns, form, {"first_name": "C1", "email": "c1@shop.test"})
+        assert res.status_code == 200, res.text
+
+        async def full() -> list[str]:
+            return [r["id"] for r in _rows(await _needs(ns, _admin(a)))
+                    if r["id"].startswith("crm_forms:full:")]
+
+        assert len(await full()) == 1, "non-vacuity: the form is full while it is open"
+        _exec(ns, "UPDATE crm_forms SET closes_at = now() - interval '1 minute' "
+                  "WHERE id = CAST(:f AS uuid)", f=form["id"])
+        assert await full() == []
+
+    async def test_a_failed_notice_read_keeps_the_record_rows(self, ns, monkeypatch) -> None:  # noqa: F811
+        from gateway.routes.crm import forms as crm_forms
+
+        a = ns.org_a
+        lead = _seed_form_task(ns, a, owner=_admin_email(a), name="Kept")
+        monkeypatch.setattr(crm_forms, "_NOTICES_SQL",
+                            "SELECT no_such_column FROM crm_forms WHERE organization_id = "
+                            "CAST(:org AS uuid) AND :days > 0 LIMIT :limit")
+        answer = await _needs(ns, _admin(a))
+        assert answer["sources"]["crm_forms"] == "ok"
+        assert [r["id"] for r in _rows(answer)] == [f"crm_forms:lead:{lead}"]
+
+    async def test_a_task_of_the_fallback_owner_reaches_the_fallback_owner(self, ns) -> None:  # noqa: F811
+        a = ns.org_a
+        form = await _form(ns, a)
+        _grant(ns, a, _admin_email(a))
+        _set_status(ns, a, _rep_email(a), "suspended")
+        res = await _submit(ns, form, {"first_name": "Fay", "email": "fay@shop.test"})
+        assert res.status_code == 200, res.text
+        lead = _lead(ns, a, "fay@shop.test")
+        assert [r["id"] for r in _rows(await _needs(ns, _admin(a)))] == [
+            f"crm_forms:lead:{lead.id}"]
 
     # ── 5. The cap ──────────────────────────────────────────────────────────
 
