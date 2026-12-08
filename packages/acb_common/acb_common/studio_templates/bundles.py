@@ -62,7 +62,11 @@ _TEXT_KEYS = ("publisher", "category", "description", "support", "data_statement
 STAGE_1_PUBLISHER = "metorite"
 
 #: ASCII digits only: ``\d`` also takes other scripts, and ``$`` takes an end of line.
-_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+#: Each number has at most 9 digits. A longer number is no version, so
+#: ``int()`` never meets a text past its digit limit (PUB-2a-3).
+_VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
+#: The longest text of a version: three numbers of 9 digits and two dots.
+MAX_VERSION_CHARS = 29
 
 #: The top-level keys that have their own component keys (section 9.2). Each
 #: other top-level key of a manifest is one component, ``top:<key>``.
@@ -95,7 +99,7 @@ _read = read_json
 
 def parse_version(version: object) -> tuple[int, int, int] | None:
     """The three numbers of a semantic version such as ``1.0.0``, or None."""
-    if not isinstance(version, str):
+    if not isinstance(version, str) or len(version) > MAX_VERSION_CHARS:
         return None
     m = _VERSION_RE.fullmatch(version)
     return (int(m[1]), int(m[2]), int(m[3])) if m else None

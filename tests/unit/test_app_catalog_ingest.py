@@ -247,7 +247,7 @@ def test_a_header_that_says_the_file_is_larger_than_its_bytes_is_refused() -> No
                        local=True, central=True)
     with pytest.raises(ReleaseRefused) as info:
         ar.read_zip(data)
-    assert info.value.code in ("zip_header_mismatch", "zip_invalid")
+    assert info.value.code in ("zip_header_mismatch", "zip_invalid", "zip_layout")
 
 
 def test_zip_unpacked_too_large_stops_a_zip_bomb() -> None:
@@ -264,10 +264,162 @@ def test_zip_unpacked_too_large_counts_across_files() -> None:
 
 def test_a_header_that_lies_small_cannot_unpack_more() -> None:
     """A header that says 10 bytes over a deflate stream of 2 MiB: the read
-    stops at 10 bytes, and the CRC refuses it."""
+    stops at 11 bytes, and refuses the header."""
     data = _zip([("lib/a.ts", b" " * (2 * ar.MAX_UNPACKED_BYTES))])
     data = _patch_size(data, 10, local=True, central=True)
-    _refused("zip_invalid", ar.read_zip, data)
+    _refused("zip_header_mismatch", ar.read_zip, data)
+
+
+# ── 1b. one reading for each tool (fix round 1, P2-1) ─────────────────────
+
+
+def _end_record(data: bytes) -> int:
+    return data.rindex(b"PK\x05\x06")
+
+
+def test_bytes_after_the_end_record_are_a_layout_refusal() -> None:
+    _refused("zip_layout", ar.read_zip, _zip([("lib/a.ts", _OK)]) + b"tail")
+
+
+def test_a_zip_comment_is_a_layout_refusal() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(_mode("lib/a.ts", 0o100644), _OK)
+        zf.comment = b"note"
+    _refused("zip_layout", ar.read_zip, buf.getvalue())
+
+
+def test_an_entry_comment_is_a_layout_refusal() -> None:
+    info = _mode("lib/a.ts", 0o100644)
+    info.comment = b"note"
+    _refused("zip_layout", ar.read_zip, _zip([(info, _OK)]))
+
+
+def test_a_gap_before_the_central_directory_is_a_layout_refusal() -> None:
+    """Bytes between the last entry and the central directory, with the
+    offset in the end record moved over them. Python reads the zip, and
+    the gap can hold a second local header that another tool reads."""
+    data = _zip([("lib/a.ts", _OK)])
+    cd = data.index(b"PK\x01\x02")
+    gap = b"PK\x03\x04" + b"\x00" * 26
+    out = bytearray(data[:cd] + gap + data[cd:])
+    end = _end_record(bytes(out))
+    (offset,) = struct.unpack_from("<I", out, end + 16)
+    struct.pack_into("<I", out, end + 16, offset + len(gap))
+    assert zipfile.ZipFile(io.BytesIO(bytes(out))).read("lib/a.ts") == _OK
+    _refused("zip_layout", ar.read_zip, bytes(out))
+
+
+def test_a_gap_between_two_entries_is_a_layout_refusal() -> None:
+    data = _zip([("lib/a.ts", _OK), ("lib/b.ts", _OK)])
+    second = data.index(b"PK\x03\x04", 4)
+    out = bytearray(data[:second] + b"\x00" * 8 + data[second:])
+    # Move the local offset of the second entry and the central directory.
+    cd = bytes(out).index(b"PK\x01\x02")
+    cd2 = bytes(out).index(b"PK\x01\x02", cd + 4)
+    (off,) = struct.unpack_from("<I", out, cd2 + 42)
+    struct.pack_into("<I", out, cd2 + 42, off + 8)
+    end = _end_record(bytes(out))
+    (offset,) = struct.unpack_from("<I", out, end + 16)
+    struct.pack_into("<I", out, end + 16, offset + 8)
+    assert zipfile.ZipFile(io.BytesIO(bytes(out))).read("lib/b.ts") == _OK
+    _refused("zip_layout", ar.read_zip, bytes(out))
+
+
+def test_a_deflate_stream_that_ends_before_its_size_is_a_layout_refusal() -> None:
+    """The stream ends early, and bytes follow it inside ``compress_size``.
+    Python ignores them, and another tool can read them."""
+    import zlib
+
+    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+    payload = co.compress(_OK) + co.flush() + b"hidden"
+    data = bytearray(_zip([("lib/a.ts", payload)], zipfile.ZIP_STORED))
+    lpos, cpos = data.index(b"PK\x03\x04"), data.index(b"PK\x01\x02")
+    for pos, method_at, crc_at, usize_at in ((lpos, 8, 14, 22), (cpos, 10, 16, 24)):
+        struct.pack_into("<H", data, pos + method_at, zipfile.ZIP_DEFLATED)
+        struct.pack_into("<I", data, pos + crc_at, zlib.crc32(_OK))
+        struct.pack_into("<I", data, pos + usize_at, len(_OK))
+    assert zipfile.ZipFile(io.BytesIO(bytes(data))).read("lib/a.ts") == _OK
+    _refused("zip_layout", ar.read_zip, bytes(data))
+
+
+def test_a_stored_entry_has_equal_sizes() -> None:
+    data = _patch_size(_zip([("lib/a.ts", _OK)], zipfile.ZIP_STORED), len(_OK) - 1,
+                       local=True, central=True)
+    _refused("zip_header_mismatch", ar.read_zip, data)
+
+
+@pytest.mark.parametrize("header_id", [0x7075, 0x6375])
+def test_a_unicode_name_extra_field_is_ambiguous(header_id: int) -> None:
+    """Info-ZIP tools read the path of a 0x7075 field over the header name."""
+    info = _mode("lib/a.ts", 0o100644)
+    name = b"lib/b.ts"
+    info.extra = struct.pack("<HHB", header_id, 5 + len(name), 1) + struct.pack(
+        "<I", zlib_crc(b"lib/a.ts")) + name
+    _refused("zip_name_ambiguous", ar.read_zip, _zip([(info, _OK)]))
+
+
+def zlib_crc(data: bytes) -> int:
+    import zlib
+
+    return zlib.crc32(data)
+
+
+def test_a_name_that_the_reader_changed_is_ambiguous() -> None:
+    """Python cuts a name at a NUL, and on Windows it turns ``\\`` into ``/``.
+    The path check refuses both on Linux first, so this pins the helper."""
+    info = zipfile.ZipInfo("lib/a.ts")
+    info.orig_filename = "lib\\a.ts"
+    _refused("zip_name_ambiguous", ar._check_names, info)
+    ar._check_names(zipfile.ZipInfo("lib/a.ts"))
+
+
+def test_an_extra_field_that_runs_past_its_end_is_a_layout_refusal() -> None:
+    info = zipfile.ZipInfo("lib/a.ts")
+    info.extra = struct.pack("<HH", 0x5455, 9) + b"\x00"
+    _refused("zip_layout", ar._check_names, info)
+
+
+class _Stream(io.RawIOBase):
+    """A file with no seek. ``zipfile`` then writes a data descriptor."""
+
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Any) -> int:
+        self.data += b
+        return len(b)
+
+
+def _streamed(entries: list[tuple[str, bytes]]) -> bytes:
+    out = _Stream()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, body in entries:
+            zf.writestr(_mode(name, 0o100644), body)
+    return bytes(out.data)
+
+
+def test_a_zip_with_data_descriptors_reads() -> None:
+    """A writer to a stream (``zip -``, Node ``archiver``) puts the CRC and
+    the sizes after the data. The reader allows it."""
+    data = _streamed([("lib/a.ts", _OK), ("app.json", b"{}")])
+    assert all(i.flag_bits & 0x8 for i in zipfile.ZipFile(io.BytesIO(data)).infolist())
+    assert ar.read_zip(data) == {"lib/a.ts": _OK, "app.json": b"{}"}
+
+
+def test_a_data_descriptor_that_disagrees_is_refused() -> None:
+    data = bytearray(_streamed([("lib/a.ts", _OK)]))
+    desc = data.index(b"PK\x07\x08")
+    data[desc + 4] ^= 1  # the CRC of the descriptor
+    _refused("zip_header_mismatch", ar.read_zip, bytes(data))
+
+
+def test_the_golden_zip_covers_each_byte() -> None:
+    data = (_GOLDEN / "assets" / _ZIP).read_bytes()
+    assert set(ar.read_zip(data)) == set(_golden_files())
 
 
 @pytest.mark.parametrize("body", [b"\xff\xfe\x00", b"a\x00b", b"\xc3\x28"])
@@ -453,6 +605,34 @@ def test_a_folder_json_file_with_nan_is_refused() -> None:
     _refused("json_bad_number", ar.check_folder, _release(), files, _TODAY)
 
 
+def test_json_bad_text_in_a_folder_json_file() -> None:
+    """P2-3: ``data/*.json`` and ``app.json`` hold text that a later slice
+    stores. A NUL or a lone half of a UTF-16 pair is refused there too."""
+    files = _golden_files()
+    files["data/visit.json"] = files["data/visit.json"].replace(b'"label": "Visit"',
+                                                                b'"label": "Vis\\ud800it"')
+    _refused("json_bad_text", ar.check_folder, _release(), files, _TODAY)
+    files = _golden_files()
+    files["app.json"] = files["app.json"].replace(b'"name": "Hello visits"',
+                                                  b'"name": "Hello\\u0000visits"')
+    _refused("json_bad_text", ar.check_folder, _release(), files, _TODAY)
+
+
+def test_an_escaped_key_in_a_folder_json_file_is_a_key_shape() -> None:
+    """P2-2: the raw text holds ``\\u0073k-``, and the decoded text holds a key."""
+    files = _golden_files()
+    files["data/visit.json"] = files["data/visit.json"].replace(
+        b'"label": "Visit"', b'"label": "\\u0073k-' + b"a" * 40 + b'"')
+    _refused("key_shape", ar.check_folder, _release(), files, _TODAY)
+
+
+def test_an_escaped_key_in_listing_json_is_a_key_shape() -> None:
+    files = _golden_files()
+    files["listing.json"] = files["listing.json"].replace(
+        b'"First release."', b'"\\u0073k-' + b"a" * 40 + b'"')
+    _refused("key_shape", ar.check_folder, _release(), files, _TODAY)
+
+
 def test_listing_missing() -> None:
     files = _golden_files()
     del files["listing.json"]
@@ -597,6 +777,14 @@ def test_a_higher_version_rises_above_each_stored_version() -> None:
     prior = [_prior("1.2.0"), _prior("1.10.0", "c" * 64)]
     _refused("version_not_higher", ar.check_version, "1.9.0", "b" * 64, _COMPONENTS, prior)
     assert ar.check_version("1.10.1", "b" * 64, _COMPONENTS, prior) is True
+
+
+def test_a_stored_version_with_a_huge_number_is_never_a_value_error() -> None:
+    """P1-1: a stored version that is no version is not a refusal and no crash."""
+    prior = [_prior("1." + "9" * 5000 + ".0")]
+    assert ar.check_version("1.1.0", "b" * 64, _COMPONENTS, prior) is True
+    _refused("version_not_higher", ar.check_version, "1.0." + "1" * 5000, "b" * 64,
+             _COMPONENTS, [_prior("1.0.0")])
 
 
 def test_component_removed() -> None:

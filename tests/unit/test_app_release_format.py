@@ -204,7 +204,7 @@ def test_release_field_type(key: str, value: Any) -> None:
     ("repository", "owner"), ("repository", "-owner/name"), ("repository", "owner/.."),
     ("repository", "owner/na me"), ("kit", {"min": "2", "max": "1"}),
     ("kit", {"min": "a", "max": "1"}), ("changelog", ""), ("changelog", "x" * 4001),
-    ("changelog", "a\x00b"), ("licence", "MIT OR Apache-2.0"), ("licence", ""),
+    ("licence", "MIT OR Apache-2.0"), ("licence", ""),
     ("publisher", "Aroh"), ("publisher", "a"), ("zip", "x" * 201),
     ("proof", {"type": "publisher_key", "key_id": "C8523A29CBCD641F"}),
     ("proof", {"type": "publisher_key", "key_id": "c8523a29"}),
@@ -214,6 +214,95 @@ def test_release_field_value(key: str, value: Any) -> None:
     doc = _release_doc()
     doc[key] = value
     _refused("field_value", ar.parse_release_json, _bytes(doc))
+
+
+@pytest.mark.parametrize("version", ["1.0." + "1" * 5000, "1" * 5000 + ".0.0", "1.0.1234567890"],
+                         ids=["long-patch", "long-major", "ten-digits"])
+def test_a_huge_version_number_is_a_refusal_and_never_a_value_error(version: str) -> None:
+    """P1-1: ``int()`` of more than 4300 digits raises ``ValueError``. Each
+    path that reads a version gives a reason code instead."""
+    _refused("tag_invalid", ar.parse_tag, f"hello@{version}")
+    doc = _release_doc()
+    doc["version"] = version
+    _refused("field_value", ar.parse_release_json, _bytes(doc))
+    listing = _listing_doc()
+    listing["version"] = version
+    _refused("field_value", ar.parse_listing_json, _bytes(listing))
+
+
+def test_a_version_keeps_nine_digits_in_each_number() -> None:
+    from acb_common.studio_templates.bundles import parse_version
+
+    assert parse_version("123456789.0.10") == (123456789, 0, 10)
+    assert parse_version("1.10.0") > parse_version("1.9.0")  # type: ignore[operator]
+    assert parse_version("1.0.0" + "0" * 30) is None
+
+
+@pytest.mark.parametrize("text", [b'{"a": "x\\u0000y"}', b'{"a": "\\ud800"}',
+                                  b'{"a": ["\\udfff"]}', b'{"\\ud800": 1}',
+                                  b'{"a": {"b": "\\u0000"}}'])
+def test_json_bad_text(text: bytes) -> None:
+    """P2-3: a NUL or a lone half of a UTF-16 pair fails a later database
+    write, so the parse refuses it in each key and each text value."""
+    _refused("json_bad_text", ar.loads_strict, text)
+
+
+def test_json_bad_text_in_release_and_listing_fields() -> None:
+    doc = _release_doc()
+    doc["changelog"] = "a\x00b"
+    _refused("json_bad_text", ar.parse_release_json, _bytes(doc))
+    doc["changelog"] = "a\ud800b"
+    _refused("json_bad_text", ar.parse_release_json, json.dumps(doc).encode())
+    listing = _listing_doc()
+    listing["description"] = "visits \udc00"
+    _refused("json_bad_text", ar.parse_listing_json, json.dumps(listing).encode())
+    # A full pair is one character, and it passes.
+    listing["description"] = "visits \U0001f600"
+    assert ar.parse_listing_json(json.dumps(listing).encode()).description.endswith("\U0001f600")
+
+
+_ESCAPED_KEY = "sk-" + "a" * 40
+
+
+def test_an_escaped_key_in_listing_or_release_is_a_key_shape() -> None:
+    """P2-2: ``json.dumps`` writes each character as ``\\uXXXX``, so the raw
+    text holds no key. The scan of the decoded text finds it."""
+    listing = _listing_doc()
+    listing["description"] = f"Use {_ESCAPED_KEY} to sign in."
+    raw = json.dumps(listing).replace("sk-", "\\u0073k-").encode()
+    assert b"sk-" not in raw
+    _refused("key_shape", ar.parse_listing_json, raw)
+    doc = _release_doc()
+    doc["changelog"] = f"Key {_ESCAPED_KEY}."
+    raw = json.dumps(doc).replace("sk-", "\\u0073k-").encode()
+    _refused("key_shape", ar.parse_release_json, raw)
+
+
+@pytest.mark.parametrize("support", ["help me", "http://aroh.example", "javascript:alert(1)",
+                                     "https://", "https://a b", "ftp://aroh.example"])
+def test_support_is_an_https_or_mailto_link(support: str) -> None:
+    """P3-2: ``app_store.md`` §4 item 12."""
+    listing = _listing_doc()
+    listing["support"] = support
+    _refused("field_value", ar.parse_listing_json, _bytes(listing))
+    listing["support"] = "mailto:help@aroh.example"
+    assert ar.parse_listing_json(_bytes(listing)).support == "mailto:help@aroh.example"
+
+
+def test_the_depth_scan_is_linear_on_a_string_with_no_end() -> None:
+    """P1-2: a string that never ends, at the cap of the unpacked bytes.
+    The old scan took about an hour on this text."""
+    import time
+
+    text = b'"' + b'\\"' * (ar.MAX_UNPACKED_BYTES // 2 - 1)
+    assert len(text) < ar.MAX_UNPACKED_BYTES
+    started = time.perf_counter()
+    _refused("json_syntax", ar.loads_strict, text)
+    _refused("json_syntax", ar.loads_strict, text, floats=True)
+    assert time.perf_counter() - started < 5.0
+    # A bracket after an escaped quote is still in the string.
+    assert ar.loads_strict(b'{"a": "\\"[[[["}') == {"a": '"[[[['}
+    _refused("json_too_deep", ar.loads_strict, b'{"a": "\\\\"' + b"[" * 40 + b"]" * 40 + b"}")
 
 
 def test_format_unsupported() -> None:

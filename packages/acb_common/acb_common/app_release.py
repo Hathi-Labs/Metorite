@@ -39,7 +39,7 @@ import stat
 import struct
 import zipfile
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -173,8 +173,16 @@ _REPOSITORY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100
 _SPDX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]{0,63}", re.ASCII)
 _KIT_RE = re.compile(r"[0-9]{1,6}", re.ASCII)
 _SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
-_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
-_BRACKETS_RE = re.compile(r"[\[\]{}]")
+#: The characters that the depth scan reads. The regex engine skips each
+#: other character, so the scan is linear in the length of the text.
+_DEPTH_TOKENS_RE = re.compile(r'[\[\]{}"\\]')
+#: A lone half of a UTF-16 pair, or a NUL. No JSON string of a release holds one.
+_BAD_TEXT_RE = re.compile("[\x00\ud800-\udfff]")
+#: ``support`` is a link: an https address or a mailto address, with no space.
+_SUPPORT_RE = re.compile(r"(?:https://|mailto:)[^\s]{3,}", re.ASCII)
+#: The extra fields that give an entry a second name: the Info-ZIP Unicode
+#: Path (0x7075) and Unicode Comment (0x6375). Another tool reads that name.
+_NAME_EXTRAS = frozenset({0x7075, 0x6375})
 
 #: The extensions and the first bytes of an archive. A release holds none (§6.2 step 4).
 _ARCHIVE_SUFFIXES = (".zip", ".jar", ".gz", ".tgz", ".tar", ".7z", ".rar", ".xz", ".bz2",
@@ -188,7 +196,8 @@ _DESCRIPTOR_BIT = 0x0008
 #: The zip flag bit of a UTF-8 name.
 _UTF8_BIT = 0x0800
 _LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
-_ZIP64_MARK = 0xFFFFFFFF
+_CENTRAL_HEADER = struct.Struct("<4sHHHHHHIIIHHHHHII")
+_END_RECORD = struct.Struct("<4sHHHHIIH")
 _READ_CHUNK = 64 * 1024
 
 # --- the reasons ------------------------------------------------------------
@@ -207,6 +216,7 @@ REASONS: Mapping[str, str] = {
     "json_bad_number": "A JSON file holds a number that a release cannot hold, such as NaN, "
                        "a fraction or a number of more than 15 digits.",
     "json_not_object": "A JSON file does not hold one JSON object.",
+    "json_bad_text": "A JSON text holds a NUL character or half of a UTF-16 pair.",
     "field_missing": "A required field is missing.",
     "field_unknown": "A field is not part of the format. Remove it.",
     "field_type": "A field has the wrong type. True and false are not numbers.",
@@ -239,6 +249,10 @@ REASONS: Mapping[str, str] = {
     "zip_header_mismatch": "The local header of an entry does not agree with the central "
                            "directory of the zip.",
     "zip_not_text": "A file of the zip is not UTF-8 text, or it holds a NUL character.",
+    "zip_layout": "The zip has bytes outside its entries: a gap, bytes before or after, "
+                  "a comment, or a compressed stream that ends before its size.",
+    "zip_name_ambiguous": "An entry gives its path in two ways, so another tool can read "
+                          "another path.",
     "commit_mismatch": "A file of the zip is not the file of the app folder at the commit.",
     "path_not_allowed": "The zip holds a path that section 5.1 does not allow.",
     "path_refused": "A path breaks a path rule of the draft store.",
@@ -418,13 +432,59 @@ def _no_constant(_text: str) -> Any:
 
 
 def _depth(text: str) -> int:
-    """The deepest nesting of *text*. The scan drops each JSON string first,
-    so a bracket in a string does not count."""
+    """The deepest nesting of *text*. A bracket in a JSON string does not
+    count. One pass reads only the brackets, the quotes and the backslashes,
+    so the time is linear, also for a string with no end."""
     depth = deepest = 0
-    for ch in _BRACKETS_RE.findall(_STRING_RE.sub("", text)):
-        depth += 1 if ch in "[{" else -1
-        deepest = max(deepest, depth)
+    in_string = False
+    skip_to = -1
+    for m in _DEPTH_TOKENS_RE.finditer(text):
+        pos = m.start()
+        if pos < skip_to:
+            continue
+        ch = m.group()
+        if in_string:
+            if ch == "\\":
+                skip_to = pos + 2
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in "]}":
+            depth -= 1
     return deepest
+
+
+def _strings(doc: Any) -> Iterator[str]:
+    """Each key and each text value of the parsed JSON *doc*."""
+    stack = [doc]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _check_bad_text(doc: Any) -> None:
+    """Refuse a NUL or a lone half of a UTF-16 pair in a key or a text value
+    of *doc*. A JSON escape such as ``\\ud800`` makes one, and a database
+    write of it fails later."""
+    if any(_BAD_TEXT_RE.search(t) for t in _strings(doc)):
+        raise ReleaseRefused("json_bad_text")
+
+
+def _check_key_shapes(doc: Any) -> None:
+    """Refuse a key shape (G9) in the decoded text of *doc*. A JSON escape
+    such as ``\\u0041`` hides a key from a scan of the raw file."""
+    if any(holds_code_key_shape(t) for t in _strings(doc)):
+        raise ReleaseRefused("key_shape")
 
 
 def loads_strict(data: bytes | str, *, floats: bool = False,
@@ -434,8 +494,10 @@ def loads_strict(data: bytes | str, *, floats: bool = False,
     UTF-8 only, with no byte order mark. A duplicate key, ``NaN`` and
     ``Infinity``, a whole number of more than :data:`MAX_INT_DIGITS` digits
     and a nesting deeper than *max_depth* raise :class:`ReleaseRefused`.
-    With *floats* False, a fraction or an exponent is refused too. The parse
-    never raises a ``RecursionError``: the depth check runs first."""
+    With *floats* False, a fraction or an exponent is refused too. A NUL or
+    a lone half of a UTF-16 pair in a key or a text value raises
+    ``json_bad_text``. The parse never raises a ``RecursionError``: the
+    depth check runs first."""
     if isinstance(data, bytes):
         try:
             text = data.decode("utf-8")
@@ -446,9 +508,9 @@ def loads_strict(data: bytes | str, *, floats: bool = False,
     if _depth(text) > max_depth:
         raise ReleaseRefused("json_too_deep")
     try:
-        return json.loads(text, object_pairs_hook=_pairs, parse_int=_int,
-                          parse_float=_float if floats else _no_float,
-                          parse_constant=_no_constant)
+        doc = json.loads(text, object_pairs_hook=_pairs, parse_int=_int,
+                         parse_float=_float if floats else _no_float,
+                         parse_constant=_no_constant)
     except _Duplicate as exc:
         raise ReleaseRefused("json_duplicate_key") from exc
     except _BadNumber as exc:
@@ -457,6 +519,8 @@ def loads_strict(data: bytes | str, *, floats: bool = False,
         raise ReleaseRefused("json_too_deep") from exc
     except ValueError as exc:
         raise ReleaseRefused("json_syntax") from exc
+    _check_bad_text(doc)
+    return doc
 
 
 # --- the field rules --------------------------------------------------------
@@ -635,12 +699,14 @@ def parse_release_json(data: bytes) -> Release:
           and not doc["repository"].endswith(("/.", "/..")), "$.repository")
     _need(len(doc["zip"]) <= 200, "$.zip")
     proof_type, kid = _proof(doc)
-    return Release(
+    release = Release(
         format=FORMAT, slug=doc["slug"], version=version, zip=doc["zip"], size=doc["size"],
         sha256=doc["sha256"], kit=_kit(doc),
         changelog=_text(doc, "changelog", limit=MAX_CHANGELOG_CHARS),
         licence=_licence(doc), publisher=_publisher(doc), repository=doc["repository"],
         commit=doc["commit"], proof_type=proof_type, key_id=kid)
+    _check_key_shapes(doc)
+    return release
 
 
 def parse_listing_json(data: bytes) -> Listing:
@@ -654,13 +720,17 @@ def parse_listing_json(data: bytes) -> Listing:
     if not _is_text(icon):
         raise ReleaseRefused("field_type", where="$.icon")
     _need(icon in NAV_ICONS, "$.icon")
-    return Listing(
+    support = _text(doc, "support")
+    _need(_SUPPORT_RE.fullmatch(support) is not None, "$.support")
+    listing = Listing(
         version=_version(doc), publisher=_publisher(doc), icon=icon,
         category=_text(doc, "category"), description=_text(doc, "description"),
-        support=_text(doc, "support"), data_statement=_text(doc, "data_statement"),
+        support=support, data_statement=_text(doc, "data_statement"),
         licence=_licence(doc), kit=_kit(doc),
         changelog=_text(doc, "changelog", limit=MAX_CHANGELOG_CHARS),
         deprecated=_key_list(doc, "deprecated"), locked=_key_list(doc, "locked"))
+    _check_key_shapes(doc)
+    return listing
 
 
 def _check_tag(release: Release, slug: str, version: str) -> None:
@@ -809,17 +879,44 @@ def _check_entry_kind(info: zipfile.ZipInfo) -> None:
         raise ReleaseRefused("zip_special_file")
 
 
-def _check_local_header(data: bytes, info: zipfile.ZipInfo) -> None:
+def _extra_ids(extra: bytes) -> list[int]:
+    """The header ids of the extra field *extra*. A block that runs past the
+    end of the field is a zip that two tools read in two ways."""
+    ids: list[int] = []
+    pos = 0
+    while pos + 4 <= len(extra):
+        hid, size = struct.unpack_from("<HH", extra, pos)
+        ids.append(hid)
+        pos += 4 + size
+    if pos != len(extra):
+        raise ReleaseRefused("zip_layout")
+    return ids
+
+
+def _check_names(info: zipfile.ZipInfo, local_extra: bytes = b"") -> None:
+    """Refuse an entry that gives its path in two ways: a name that the
+    reader changed (``filename`` is not ``orig_filename``), or a Unicode
+    Path or Unicode Comment extra field in the central or the local header."""
+    if info.filename != info.orig_filename:
+        raise ReleaseRefused("zip_name_ambiguous")
+    if _NAME_EXTRAS & {*_extra_ids(info.extra), *_extra_ids(local_extra)}:
+        raise ReleaseRefused("zip_name_ambiguous")
+
+
+def _check_local_header(data: bytes, info: zipfile.ZipInfo) -> tuple[int, int]:
     """Refuse an entry whose local header does not agree with the central
-    directory: the name, the flags of encryption and name, the method, and
-    the CRC and sizes when the header holds them."""
+    directory: the name, the flags of encryption, name and data descriptor,
+    the method, and the CRC and sizes. With a data descriptor, the local
+    header holds zero for the CRC and sizes, and the descriptor after the
+    data holds them. Answers the offset of the data and the end of the entry."""
     offset = info.header_offset
     if offset < 0 or offset + _LOCAL_HEADER.size > len(data):
         raise ReleaseRefused("zip_header_mismatch")
     (sig, _ver, flags, method, _time, _date, crc, csize, usize, name_len,
-     _extra_len) = _LOCAL_HEADER.unpack_from(data, offset)
+     extra_len) = _LOCAL_HEADER.unpack_from(data, offset)
     start = offset + _LOCAL_HEADER.size
     name = data[start:start + name_len]
+    local_extra = data[start + name_len:start + name_len + extra_len]
     encoding = "utf-8" if info.flag_bits & _UTF8_BIT else "cp437"
     try:
         central = info.orig_filename.encode(encoding)
@@ -828,36 +925,109 @@ def _check_local_header(data: bytes, info: zipfile.ZipInfo) -> None:
     if (sig != b"PK\x03\x04" or name != central or method != info.compress_type
             or (flags ^ info.flag_bits) & (_ENCRYPTED_BITS | _UTF8_BIT | _DESCRIPTOR_BIT)):
         raise ReleaseRefused("zip_header_mismatch")
+    _check_names(info, local_extra)
+    data_start = start + name_len + extra_len
+    end = data_start + info.compress_size
     if flags & _DESCRIPTOR_BIT:
-        return
-    if crc != info.CRC or (csize != _ZIP64_MARK and csize != info.compress_size) or (
-            usize != _ZIP64_MARK and usize != info.file_size):
+        if (crc, csize, usize) != (0, 0, 0):
+            raise ReleaseRefused("zip_header_mismatch")
+        return data_start, end + _descriptor_size(data, end, info)
+    if (crc, csize, usize) != (info.CRC, info.compress_size, info.file_size):
         raise ReleaseRefused("zip_header_mismatch")
+    return data_start, end
 
 
-def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, room: int) -> bytes:
-    """The bytes of one entry. The read counts the bytes, and stops one byte
-    past *room*, so a header that lies or a zip bomb ends at the cap."""
+def _descriptor_size(data: bytes, pos: int, info: zipfile.ZipInfo) -> int:
+    """The size of the data descriptor at *pos*: 16 bytes with its
+    signature, or 12 bytes with none. It must repeat the CRC and the sizes
+    of the central directory. A ZIP64 descriptor is refused."""
+    want = (info.CRC, info.compress_size, info.file_size)
+    if data[pos:pos + 4] == b"PK\x07\x08" and pos + 16 <= len(data) and struct.unpack_from(
+            "<III", data, pos + 4) == want:
+        return 16
+    if pos + 12 <= len(data) and struct.unpack_from("<III", data, pos) == want:
+        return 12
+    raise ReleaseRefused("zip_header_mismatch")
+
+
+def _check_end(data: bytes, count: int) -> int:
+    """Refuse a zip whose end is not one plain end record: no comment, no
+    byte after it, one disk, and a central directory of *count* entries
+    that ends where the end record starts. Answers the offset of the
+    central directory. So no byte hides after the entries."""
+    end_at = len(data) - _END_RECORD.size
+    if end_at < 0:
+        raise ReleaseRefused("zip_layout")
+    (sig, disk, disk_cd, on_disk, total, size_cd, offset_cd,
+     comment_len) = _END_RECORD.unpack_from(data, end_at)
+    if (sig != b"PK\x05\x06" or disk or disk_cd or comment_len or on_disk != count
+            or total != count or offset_cd + size_cd != end_at):
+        raise ReleaseRefused("zip_layout")
+    pos = offset_cd
+    for _ in range(count):
+        if pos + _CENTRAL_HEADER.size > end_at:
+            raise ReleaseRefused("zip_layout")
+        fields = _CENTRAL_HEADER.unpack_from(data, pos)
+        name_len, extra_len, comment = fields[10], fields[11], fields[12]
+        if fields[0] != b"PK\x01\x02" or comment:
+            raise ReleaseRefused("zip_layout")
+        pos += _CENTRAL_HEADER.size + name_len + extra_len
+    if pos != end_at:
+        raise ReleaseRefused("zip_layout")
+    return offset_cd
+
+
+def _inflate(raw: bytes, room: int, code: str) -> bytes:
+    """Inflate the raw deflate stream *raw*. The read counts the bytes and
+    stops one byte past *room* with *code*, so a header that lies or a zip
+    bomb ends at the cap. The stream must end at the last byte of *raw*:
+    another tool could read the bytes after an early end."""
+    d = zlib.decompressobj(-zlib.MAX_WBITS)
     chunks: list[bytes] = []
     got = 0
+    buf = raw
     try:
-        with zf.open(info) as fh:
-            while True:
-                chunk = fh.read(min(_READ_CHUNK, room - got + 1))
-                if not chunk:
-                    break
-                got += len(chunk)
+        while not d.eof:
+            out = d.decompress(buf, min(_READ_CHUNK, room - got + 1))
+            buf = d.unconsumed_tail
+            if out:
+                got += len(out)
                 if got > room:
-                    raise ReleaseRefused("zip_unpacked_too_large")
-                chunks.append(chunk)
-    except ReleaseRefused:
-        raise
-    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, ValueError,
-            NotImplementedError, RuntimeError) as exc:
+                    raise ReleaseRefused(code)
+                chunks.append(out)
+            elif not buf:
+                break
+    except zlib.error as exc:
         raise ReleaseRefused("zip_invalid") from exc
-    body = b"".join(chunks)
+    if not d.eof:
+        raise ReleaseRefused("zip_invalid")
+    if d.unused_data or buf:
+        raise ReleaseRefused("zip_layout")
+    return b"".join(chunks)
+
+
+def _read_entry(data: bytes, info: zipfile.ZipInfo, start: int, room: int) -> bytes:
+    """The bytes of one entry, read from *data* at *start*. A stored entry
+    has equal sizes. The CRC of the bytes must be the CRC of the header."""
+    raw = data[start:start + info.compress_size]
+    if len(raw) != info.compress_size:
+        raise ReleaseRefused("zip_invalid")
+    if info.compress_type == zipfile.ZIP_STORED:
+        if info.compress_size != info.file_size:
+            raise ReleaseRefused("zip_header_mismatch")
+        if len(raw) > room:
+            raise ReleaseRefused("zip_unpacked_too_large")
+        body = raw
+    elif info.file_size < room:
+        # The header names fewer bytes than the cap: more bytes is a header
+        # that lies, and the read stops one byte past its size.
+        body = _inflate(raw, info.file_size, "zip_header_mismatch")
+    else:
+        body = _inflate(raw, room, "zip_unpacked_too_large")
     if len(body) != info.file_size:
         raise ReleaseRefused("zip_header_mismatch")
+    if zlib.crc32(body) != info.CRC:
+        raise ReleaseRefused("zip_invalid")
     return body
 
 
@@ -877,12 +1047,17 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     """The files of the zip *data*, as a map of path to bytes, read in
     memory only. Nothing touches a disk.
 
-    The checks, in order: the cap of the zip, the entry count, then for
-    each entry the path, the kind (no link, no directory entry, no special
-    file), the encryption, the method (stored or deflate), a duplicate or
-    case-colliding name, and the local header. Then the read counts the
+    The checks, in order: the cap of the zip, the entry count, the end
+    record and the central directory, then for each entry the path, the
+    kind (no link, no directory entry, no special file), the encryption,
+    the method (stored or deflate), a duplicate or case-colliding name, the
+    local header and a second name. The entries and the central directory
+    must cover each byte of the zip, with no gap. Then the read counts the
     unpacked bytes against :data:`MAX_UNPACKED_BYTES`. Each file is UTF-8
-    text with no NUL, and no file is an archive."""
+    text with no NUL, and no file is an archive.
+
+    A data descriptor is allowed: a writer to a stream (``zip -``, Node
+    ``archiver``) makes one. A ZIP64 record is refused: no release needs one."""
     if not isinstance(data, bytes) or len(data) > MAX_ZIP_BYTES:
         raise ReleaseRefused("zip_too_large")
     if not data.startswith(b"PK\x03\x04"):
@@ -895,7 +1070,9 @@ def read_zip(data: bytes) -> dict[str, bytes]:
         raise ReleaseRefused("zip_invalid") from exc
     if len(infos) > MAX_ENTRIES:
         raise ReleaseRefused("zip_too_many_entries")
+    offset_cd = _check_end(data, len(infos))
     seen: set[str] = set()
+    spans: list[tuple[int, int, int]] = []
     for info in infos:
         _check_entry_kind(info)
         _check_entry_name(info.orig_filename)
@@ -907,11 +1084,19 @@ def read_zip(data: bytes) -> dict[str, bytes]:
         if folded in seen:
             raise ReleaseRefused("zip_duplicate_name")
         seen.add(folded)
-        _check_local_header(data, info)
+        data_start, end = _check_local_header(data, info)
+        spans.append((info.header_offset, end, data_start))
+    pos = 0
+    for begin, end, _start in sorted(spans):
+        if begin != pos:
+            raise ReleaseRefused("zip_layout")
+        pos = end
+    if pos != offset_cd:
+        raise ReleaseRefused("zip_layout")
     out: dict[str, bytes] = {}
     total = 0
-    for info in infos:
-        body = _read_entry(zf, info, MAX_UNPACKED_BYTES - total)
+    for info, (_begin, _end, start) in zip(infos, spans, strict=True):
+        body = _read_entry(data, info, start, MAX_UNPACKED_BYTES - total)
         total += len(body)
         _check_body(info.orig_filename, body)
         out[info.orig_filename] = body
@@ -1015,10 +1200,11 @@ def check_folder(release: Release, files: Mapping[str, bytes], today: date) -> C
     """Check the app folder *files* of the zip (§6.2 steps 4 and 6 to 8).
 
     The order: the paths of §5.1, the key shapes on each file and path (G9),
-    the strict JSON of each ``.json`` file, ``listing.json`` and its copy in
-    ``release.json``, the one join and the one validator with
-    ``catalog=None`` (with the manifest cap first), the ``id`` of ``app.json``, the path and size rules of
-    the draft store, the keys of ``deprecated`` and
+    the strict JSON of each ``.json`` file with the key shapes of its decoded
+    text, ``listing.json`` and its copy in ``release.json``, the one join and
+    the one validator with ``catalog=None`` (with the manifest cap first),
+    the text rules on the decoded manifest, the ``id`` of ``app.json``, the
+    path and size rules of the draft store, the keys of ``deprecated`` and
     ``locked``, and the kit range."""
     if not all(_path_allowed(p) for p in files):
         raise ReleaseRefused("path_not_allowed")
@@ -1028,7 +1214,7 @@ def check_folder(release: Release, files: Mapping[str, bytes], today: date) -> C
         raise ReleaseRefused("key_shape")
     for path, text in texts.items():
         if path.endswith(".json") and path != LISTING_FILE:
-            loads_strict(text, floats=True)
+            _check_key_shapes(loads_strict(text, floats=True))
     if LISTING_FILE not in files:
         raise ReleaseRefused("listing_missing")
     listing = parse_listing_json(files[LISTING_FILE])
@@ -1043,6 +1229,10 @@ def check_folder(release: Release, files: Mapping[str, bytes], today: date) -> C
         _manifest_size(manifest)
     if manifest is None or problems:
         raise ReleaseRefused("folder_invalid", problems=problems)
+    # The join decodes skill/SKILL.md too. So the decoded manifest gets the
+    # text rules of a JSON file before a later slice stores it.
+    _check_bad_text(manifest)
+    _check_key_shapes(manifest)
     if manifest.get("id") != release.slug:
         raise ReleaseRefused("app_id_mismatch")
     _check_stored_files(stored)
