@@ -1,5 +1,5 @@
 -- ============================================================================
--- 645_answer_stand_ins.sql — the stand-in record of SW-121a: an admin whom a
+-- 653_answer_stand_ins.sql — the stand-in record of SW-121a: an admin whom a
 -- member lets answer the agent questions that name that member in `for`.
 --
 -- What: one new table, `pm_answer_stand_ins`, its indexes, and one trigger

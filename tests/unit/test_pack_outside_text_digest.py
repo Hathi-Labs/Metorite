@@ -102,6 +102,9 @@ OWNER_FILES: dict[str, str] = {
 #: Task 5225 (2026-12-05) added ``import_months`` to ``update_account``. The
 #: new answers hold fixed words, the count of months and the mailbox name of
 #: the member, as the other answers do. So it stays ``False``.
+#: CAPS-3 (task 5430, 2026-12-06) raised ``_LOAD_PAGES_MAX`` from 3 to 50, so
+#: ``sync_account`` may load up to 50 pages of 100 mails. Its answer still holds
+#: fixed words, counts and the member's own mailbox name. So it stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -131,7 +134,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "763eca799f7e6076550f362d17797dbbc4631999ba2c9f96d7a87dd00aa4f452",
         (EA, "sync_account"):
-            "f8c3179a725337dc275660b929f9628a58b5909cc53b808d74e869faa43b1dcc",
+            "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
         (EA, "update_account"):
             "28374f956958a089adf48f6b9eb038fa4b9e09229fcabde4005974f38ba09255",
         (EA, "update_assistant_settings"):
@@ -165,7 +168,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6787515849b6a8a7b9a5882717331dea1e5e210d2a20cb8bd06f468c87217e2c",
         (EA, "sync_account"):
-            "d869dc34c80f4486eceb68b009c5d19f373dcbe8519867570ce04f8d2bf5a972",
+            "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
         (EA, "update_account"):
             "f0fa318608fd101372bbf0b6d1b9f8ec74a9b60a55a1c1a9b39f258d6e8e90a1",
         (EA, "update_assistant_settings"):

@@ -26,6 +26,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from acb_common.pg_text import storable
 from sqlalchemy import text
 
 from email_ingestion import html_tier
@@ -242,22 +243,17 @@ def _bodies(msg: Any) -> tuple[str | None, str | None, bool]:
 
 
 def strip_nul(value: Any) -> Any:
-    """*value* with every NUL character (``\\x00``) removed. Task 5395.
+    """*value* with each character that Postgres refuses removed.
 
-    Postgres refuses NUL in ``text`` and in ``jsonb``, and one old mail that
-    holds it failed a whole download. This is the ONE helper for every
-    provider. It walks strings, lists, tuples and dicts (keys too), and
-    returns every other value as it is. The persist seam applies it to each
-    bound field of a mail, so no provider cleans its own text."""
-    if isinstance(value, str):
-        return value.replace("\x00", "") if "\x00" in value else value
-    if isinstance(value, dict):
-        return {strip_nul(k): strip_nul(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [strip_nul(v) for v in value]
-    if isinstance(value, tuple):
-        return tuple(strip_nul(v) for v in value)
-    return value
+    Task 5395 removed NUL (``\\x00``). Task 5528 removes each lone surrogate
+    too, because asyncpg cannot encode one and ``jsonb`` refuses its escape.
+    One old mail that held such a character failed a whole download. The
+    rule is ``acb_common.pg_text.storable``, with the empty replacement, so
+    this module keeps no second copy of it. It walks strings, lists, tuples
+    and dicts (keys too), and returns every other value as it is. The persist
+    seam applies it to each bound field of a mail, so no provider cleans its
+    own text, and a batch writes with no savepoint for each mail."""
+    return storable(value, replacement="")
 
 
 def _message_params(

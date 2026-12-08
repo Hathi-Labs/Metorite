@@ -48,6 +48,7 @@ Fences: ``tests/unit/test_wa_handover_setting_r8.py`` (R8, the setting),
 ``tests/unit/test_wa_handover_r8.py`` (R8, the consumer) and
 ``tests/unit/test_wa_handover.py`` (the pure cases of the consumer and the
 acts) and ``tests/unit/test_wa_handover_acts_r8.py`` (R8, the acts).
+``tests/unit/test_channel_events_r8.py`` (R8) fences rule 5a of WB-46a.
 """
 
 from __future__ import annotations
@@ -294,7 +295,14 @@ async def put_org_handover(
 #   ``core.record_activity``, never ``activities.add_comment``, which reads
 #   each mention and notifies the members.
 # * No event goes on the bus at Rung 2, also no ``pm.intake.captured``. An
-#   outside contact must not start an org workflow.
+#   outside contact must not start an org workflow through the bus.
+# * WB-46a, rule 5a (behind ``WHATSAPP_CHANNEL_EVENTS_ORGS``): the one
+#   exception. The row transaction claims the row ``running`` with
+#   ``flow_due`` and commits. Then :func:`_rule_5a_start` makes ONE direct
+#   ``dispatch_event`` call with four ids, outside every session. It is the
+#   trigger door, not the bus. A start ends the row ``done`` with
+#   ``to_flow``. No start runs the fallback: a task, and no reply. The stale
+#   rule ends a row that stays ``flow_due`` as ``flow_stale`` after 10 minutes.
 # * A row whose transaction raises gets a try (``note_consumer_error``), in a
 #   new short transaction. On the third try it ends ``failed`` with
 #   ``consumer_error``, so a poison row never blocks the newer rows.
@@ -322,6 +330,9 @@ PASS_LIMIT = 20
 COMMENT_CAP = 50
 #: The most captures of one org number in 24 hours (rule 8).
 DAILY_CAP = 200
+#: The most flow starts of one org number in 24 hours (WB-46a, the cap of
+#: rule 5a). Past it, the message goes to rule 6 and on.
+FLOW_CAP = 200
 #: The longest text of the contact in a description or a comment.
 TEXT_CAP = 2000
 #: A ledger row older than this is too old (rule 1).
@@ -448,11 +459,19 @@ def send_end(result: Any) -> tuple[str, str | None]:
 
 # ── The reads and writes of one row ─────────────────────────────────────────
 
-_MESSAGE_SQL = """SELECT m.chat_id, m.sent_at, m.kind, m.body_text,
+_MESSAGE_SQL = """SELECT m.id, m.chat_id, m.sent_at, m.kind, m.body_text,
        COALESCE(m.sender->>'wa_id', '') AS sender_wa_id
   FROM wa_messages m
  WHERE m.account_id = CAST(:account AS uuid) AND m.wa_message_id = :wamid
    AND m.direction = 'in'"""
+
+#: The message of a flow row, by its ``wa_messages.id`` (the fallback of
+#: rule 5a). The bound org names itself, and RLS checks it.
+_MESSAGE_BY_ID_SQL = f"""SELECT m.id, m.chat_id, m.sent_at, m.kind, m.body_text,
+       COALESCE(m.sender->>'wa_id', '') AS sender_wa_id
+  FROM wa_messages m
+ WHERE m.id = CAST(:m AS uuid) AND m.direction = 'in'
+   AND m.organization_id = {_BOUND_ORG}"""
 
 _CHAT_LOCK_SQL = """SELECT id, account_id, wa_chat_id, kind, conversation_state,
        handover_task_id, conversation_state_at
@@ -515,6 +534,29 @@ class Reply:
     account_id: str
     chat_id: str
     text: str
+
+
+@dataclasses.dataclass(frozen=True)
+class FlowStart:
+    """One row that rule 5a claimed, for the one ``dispatch_event`` call after
+    the commit (WB-46a). Ids and a time only, never a text, a name or a phone.
+    The org comes from the pass, never from the message."""
+    organization_id: str
+    event_pk: str
+    account_id: str
+    chat_id: str
+    message_id: str
+    received_at: datetime | None = None
+
+    def payload(self) -> dict[str, str]:
+        """The payload of the event: exactly the four ids of §14.3 WB-46
+        decision 6. Pure."""
+        return {"wa_event_id": self.event_pk, "account_id": self.account_id,
+                "chat_id": self.chat_id, "message_id": self.message_id}
+
+    def delivery_key(self) -> str:
+        """The delivery key of the start, so a replay starts no second run."""
+        return f"wa_event:{self.event_pk}"
 
 
 async def _task_row(db: Any, task_id: Any, *, nowait: bool = False) -> Any:
@@ -651,12 +693,105 @@ async def _on_a_known_thread(
     return True
 
 
-async def _apply_rules(db: Any, org: str, row: Any) -> Reply | None:
-    """The table of §14.3 for one ledger row, in the caller's ONE transaction.
-    Returns the claimed :class:`Reply` of rule 10, else None."""
+async def _rule_5a_claim(
+    db: Any, org: str, row: Any, msg: Any, chat: Any,
+) -> tuple[bool, FlowStart | None]:
+    """Rule 5a (WB-46a, §14.3 WB-46): claim the row for a workflow start.
+
+    The first item is True when the rule took the row. The second is the
+    claimed :class:`FlowStart`, or None when another sweep took the row
+    first. ``(False, None)``: the rule does not match, and rule 6 goes on.
+
+    The rule matches when the four facts of decision 5 hold, the org is on
+    ``WHATSAPP_BOTS_ORGS`` (decision 8), and the number is under
+    :data:`FLOW_CAP`. With ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off it reads
+    nothing. The cap counts under the capture lock of the number, after the
+    chat row lock, so two passes cannot both pass it."""
+    if not org_events.channel_events_enabled(org):
+        return False, None
+    from gateway.routes.workflows import unattended
+    from gateway.routes.workflows.catalog import CHANNEL_EVENT_TYPE, CHANNEL_SOURCE
+    from gateway.routes.workflows.triggers import has_event_workflow
+
+    if not (org_events.bots_enabled(org) and unattended.org_allowed(org)):
+        return False, None
+    # Rules 3 and 4 took each held thread with a live task. A held thread that
+    # reaches here is lost, and it reads as NULL. A resolved thread goes on.
+    state = chat.conversation_state
+    if state in HELD_STATES:
+        state = held_state(state, (await task_view(db, chat.handover_task_id)).live)
+    if state is not None:
+        return False, None
+    flow = FlowStart(organization_id=org, event_pk=str(row.id),
+                     account_id=str(row.account_id), chat_id=str(chat.id),
+                     message_id=str(msg.id), received_at=row.received_at)
+    if not await has_event_workflow(db, CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload()):
+        return False, None
+    await org_events.lock_capture(db, row.account_id)
+    if await org_events.flow_starts(db, row.account_id) >= FLOW_CAP:
+        _log_c.info("whatsapp.handover.flow_cap", **_ids(org, row, chat_id=flow.chat_id))
+        return False, None
+    if not await org_events.move_message_event(db, str(row.id), "running",
+                                               org_events.FLOW_DUE):
+        return True, None
+    _log_c.info("whatsapp.handover.flow_due", **_ids(org, row, chat_id=flow.chat_id))
+    return True, flow
+
+
+async def _capture_target(
+    db: Any, account_id: Any, end: Any,
+) -> tuple[dict[str, str | None], Any] | None:
+    """Rules 6, 7 and 8: ``(setting, project)`` of a new hand-over, or None
+    when a rule ended the row through ``await end(state, code)``.
+
+    Rules 7 and 8 run under the capture lock of the number, so two
+    processes cannot both pass the daily cap. The lock order is the chat
+    row, then this lock, then the project row (§14.3, "The daily cap")."""
     from gateway.github_issues import intake_refusal
+
+    # Rule 6. The setting, from this bound session.
+    setting = await load_setting(db)
+    if setting is None:
+        await end("ignored", "no_setting")
+        return None
+    await org_events.lock_capture(db, account_id)
+    # Rule 7. The project again, now, by a plain bound SELECT.
+    canonical = canonical_id(str(setting["project_id"]))
+    project = None if canonical is None else (await db.execute(
+        text(_INTAKE_PROJECT_SQL), {"p": canonical})).fetchone()
+    word = intake_refusal(project)
+    if word is not None:
+        await end("ignored", f"project_{word}")
+        return None
+    # Rule 8.
+    made = int((await db.execute(text(_DAILY_CAP_SQL), {
+        "account": str(account_id)})).scalar() or 0)
+    if made >= DAILY_CAP:
+        await end("ignored", "daily_cap")
+        return None
+    return setting, project
+
+
+async def _open_handover(db: Any, org: str, project: Any, chat_id: str, msg: Any,
+                         meta_time: Any) -> str:
+    """The task of a new hand-over and the chat state ``pending``, in the
+    caller's transaction. Returns the task id."""
     from gateway.routes.projects.intake import capture_task_in
 
+    task, _wrapper = await capture_task_in(
+        db, target=project, org=org, title=task_title(chat_id),
+        description=task_description(chat_id, msg.kind, msg.body_text),
+        created_by=ACTOR, source=SOURCE, source_ref=chat_id,
+    )
+    await db.execute(text(_CLAIM_CHAT_SQL), {
+        "t": str(task.id), "at": meta_time, "chat": chat_id})
+    return str(task.id)
+
+
+async def _apply_rules(db: Any, org: str, row: Any) -> Reply | FlowStart | None:
+    """The table of §14.3 for one ledger row, in the caller's ONE transaction.
+    Returns the claimed :class:`Reply` of rule 10, or the claimed
+    :class:`FlowStart` of rule 5a, else None."""
     found = await _locate(db, org, row)
     if found is None:
         return None
@@ -669,30 +804,19 @@ async def _apply_rules(db: Any, org: str, row: Any) -> Reply | None:
     meta_time = msg.sent_at or row.received_at
     if await _on_a_known_thread(db, org, row, msg, chat, meta_time):
         return None
+    # Rule 5a (WB-46a). Off, it reads nothing and the table goes on.
+    took, flow = await _rule_5a_claim(db, org, row, msg, chat)
+    if took:
+        return flow
 
-    # Rule 6. The setting, from this bound session.
-    setting = await load_setting(db)
-    if setting is None:
-        await _end(db, org, row, "ignored", "no_setting", chat_id=chat_id)
+    async def end(state: str, code: str) -> None:
+        await _end(db, org, row, state, code, chat_id=chat_id)
+
+    # Rules 6, 7 and 8.
+    target = await _capture_target(db, row.account_id, end)
+    if target is None:
         return None
-    # Rules 7 and 8 run under the capture lock of the number, so two
-    # processes cannot both pass the daily cap. The lock order is the chat
-    # row, then this lock, then the project row (§14.3, "The daily cap").
-    await org_events.lock_capture(db, row.account_id)
-    # Rule 7. The project again, now, by a plain bound SELECT.
-    canonical = canonical_id(str(setting["project_id"]))
-    project = None if canonical is None else (await db.execute(
-        text(_INTAKE_PROJECT_SQL), {"p": canonical})).fetchone()
-    word = intake_refusal(project)
-    if word is not None:
-        await _end(db, org, row, "ignored", f"project_{word}", chat_id=chat_id)
-        return None
-    # Rule 8.
-    made = int((await db.execute(text(_DAILY_CAP_SQL), {
-        "account": str(row.account_id)})).scalar() or 0)
-    if made >= DAILY_CAP:
-        await _end(db, org, row, "ignored", "daily_cap", chat_id=chat_id)
-        return None
+    setting, project = target
 
     # Rules 9 and 10: the claim, the task and the chat state, in this
     # transaction. It commits before the send.
@@ -700,22 +824,16 @@ async def _apply_rules(db: Any, org: str, row: Any) -> Reply | None:
     state, code = ("running", org_events.REPLY_DUE) if phone else ("done", "no_phone")
     if not await org_events.move_message_event(db, str(row.id), state, code):
         return None
-    task, _wrapper = await capture_task_in(
-        db, target=project, org=org, title=task_title(chat_id),
-        description=task_description(chat_id, msg.kind, msg.body_text),
-        created_by=ACTOR, source=SOURCE, source_ref=chat_id,
-    )
-    await db.execute(text(_CLAIM_CHAT_SQL), {
-        "t": str(task.id), "at": meta_time, "chat": chat_id})
+    task_id = await _open_handover(db, org, project, chat_id, msg, meta_time)
     _log_c.info("whatsapp.handover.claimed", state=state, code=code,
-                **_ids(org, row, chat_id=chat_id, task_id=str(task.id)))
+                **_ids(org, row, chat_id=chat_id, task_id=task_id))
     if not phone:
         return None
     return Reply(organization_id=org, event_pk=str(row.id), account_id=str(row.account_id),
                  chat_id=chat_id, text=reply_text_of(setting))
 
 
-async def handle_row(org: str, row: Any) -> Reply | None:
+async def handle_row(org: str, row: Any) -> Reply | FlowStart | None:
     """One ledger row in ONE short transaction of the bound org."""
     from gateway.routes.projects.core import ACTOR_VIA
 
@@ -774,6 +892,115 @@ async def _send_reply(reply: Reply) -> str | None:
     return code
 
 
+def _flow_ids(flow: FlowStart, **more: Any) -> dict[str, Any]:
+    return {"organization_id": flow.organization_id, "account_id": flow.account_id,
+            "ledger_row": flow.event_pk, "chat_id": flow.chat_id, **more}
+
+
+async def _end_flow(db: Any, flow: FlowStart, state: str, code: str, **more: Any) -> bool:
+    moved = await org_events.end_flow(db, flow.event_pk, state, code)
+    if moved:
+        _log_c.info("whatsapp.handover.row", state=state, code=code, **_flow_ids(flow, **more))
+    return moved
+
+
+async def _apply_fallback(db: Any, flow: FlowStart) -> str | None:
+    """The fallback of rule 5a, in the caller's ONE transaction (§14.3 WB-46,
+    "The path of rule 5a" step 5). Returns the end code, or None when the
+    first UPDATE matched no row.
+
+    The order: the conditional UPDATE from ``running`` with ``flow_due``,
+    then the chat row ``FOR UPDATE``, the capture lock and the project
+    ``FOR SHARE`` (the lock order of rule 10). Rules 6 to 9 apply again.
+    Else the row ends ``done`` with ``flow_fallback``, and the task of rule
+    10 opens with no reply. The chat then holds ``pending``."""
+    if not await org_events.claim_flow_fallback(db, flow.event_pk):
+        return None
+    chat = (await db.execute(text(_CHAT_LOCK_SQL), {"chat": flow.chat_id})).fetchone()
+    msg = (await db.execute(text(_MESSAGE_BY_ID_SQL), {"m": flow.message_id})).fetchone()
+    if chat is None or msg is None:
+        await _end_flow(db, flow, "ignored", "no_message_ref")
+        return "no_message_ref"
+    ended: list[str] = []
+
+    async def end(state: str, code: str) -> None:
+        if await _end_flow(db, flow, state, code):
+            ended.append(code)
+
+    target = await _capture_target(db, flow.account_id, end)
+    if target is None:
+        return ended[0] if ended else None
+    _setting, project = target
+    # Rule 9 again: a chat with no phone ends no_phone. A person still holds
+    # the thread, and no reply goes out in either case.
+    phone = has_phone(chat.wa_chat_id, msg.sender_wa_id)
+    code = org_events.FLOW_FALLBACK if phone else "no_phone"
+    if not await org_events.end_flow(db, flow.event_pk, "done", code):
+        return None
+    task_id = await _open_handover(db, flow.organization_id, project, flow.chat_id, msg,
+                                   msg.sent_at or flow.received_at)
+    _log_c.info("whatsapp.handover.claimed", state="done", code=code,
+                **_flow_ids(flow, task_id=task_id))
+    return code
+
+
+async def _fallback(flow: FlowStart) -> str | None:
+    """The fallback of rule 5a in ONE new short transaction of the org."""
+    from gateway.routes.projects.core import ACTOR_VIA
+
+    async with tenant_session(flow.organization_id) as db:
+        token = ACTOR_VIA.set(VIA)
+        try:
+            return await _apply_fallback(db, flow)
+        finally:
+            ACTOR_VIA.reset(token)
+
+
+async def _rule_5a_start(flow: FlowStart) -> str | None:
+    """The one ``dispatch_event`` call of the consumer (WB-46a, rule 5a), and
+    then the end of the row. Returns the end code, or None.
+
+    It takes no session, and it calls the door outside every
+    ``tenant_session``: the run sessions then take the background gate
+    themselves (``acb_common.db``). The pass bound the org with
+    ``bind_tenant`` from its org list, and the door reads that binding. The
+    payload holds the four ids only. The delivery key makes a replay start
+    no second run, and the door counts such a duplicate as a start.
+
+    A start ends the row ``done`` with ``to_flow``. No start (the run cap, a
+    refused node, a paused workflow, the flag that went off) runs the
+    fallback. A fault after the claim leaves the row ``running``, and the
+    stale rule ends it ``flow_stale``. Nothing sends."""
+    from gateway.routes.workflows.catalog import CHANNEL_EVENT_TYPE, CHANNEL_SOURCE
+    from gateway.routes.workflows.triggers import dispatch_event
+
+    ids = _flow_ids(flow)
+    started: list[dict[str, str]] = []
+    if org_events.channel_events_enabled(flow.organization_id):
+        try:
+            started = await dispatch_event(CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload(),
+                                           delivery_key=flow.delivery_key())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the door never raises; fail toward a person
+            _log_c.error("whatsapp.handover.flow_raised", error_class=type(exc).__name__,
+                         **ids)
+    try:
+        if started:
+            async with tenant_session(flow.organization_id) as db:
+                ended = await _end_flow(db, flow, "done", org_events.TO_FLOW,
+                                        runs=len(started))
+            return org_events.TO_FLOW if ended else None
+        return await _fallback(flow)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # The row stays running with flow_due. The stale rule ends it.
+        _log_c.error("whatsapp.handover.flow_end_failed", error_class=type(exc).__name__,
+                     **ids)
+        return None
+
+
 async def consume_org(org: str) -> dict[str, int]:
     """One pass over ONE org, bound for the whole pass. Returns the counts.
 
@@ -799,7 +1026,9 @@ async def consume_org(org: str) -> dict[str, int]:
                 counts["failed"] += 1
                 await _note_failure(org, row, exc)
                 continue
-            if reply is not None:
+            if isinstance(reply, FlowStart):
+                await _rule_5a_start(reply)
+            elif reply is not None:
                 await _send_reply(reply)
                 counts["replies"] += 1
     finally:

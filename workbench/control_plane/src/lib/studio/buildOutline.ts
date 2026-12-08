@@ -7,6 +7,7 @@
  * pure and never throws: a manifest that is not an object gives an empty tree and a hint.
  */
 import type { Reveal } from "./codeReveal";
+import type { FormPart } from "./fileForms";
 import type { StudioManifest } from "./manifest";
 import { pagesView, railView } from "./pagesTabModel";
 
@@ -43,6 +44,8 @@ export interface OutlineNode {
   page?: string;
   /** The draft file that a click opens in the Files tab: its path. */
   file?: string;
+  /** ONE-4: the part that a click opens as a form, with a switch to its code. */
+  part?: FormPart;
   /** Where the Code tab scrolls to, for a part that has no tab of its own. */
   reveal?: Reveal;
   children?: OutlineNode[];
@@ -80,6 +83,7 @@ function fieldNode(object: string, f: Record<string, unknown>, i: number): Outli
   return {
     id: `field:${object}:${key}:${i}`, kind: "field", label: text(f.label) || key,
     hint: f.required === true ? `${type} · required` : type || undefined, object, tab: "data",
+    part: { kind: "object", name: object },
   };
 }
 
@@ -91,7 +95,7 @@ function ruleNodes(manifest: Record<string, unknown>): OutlineNode[] {
     rules.forEach((r, i) => {
       out.push({
         id: `rule:${object}:${i}`, kind: "rule", label: `${object || "object"} · ${text(r.name) || text(r.kind) || `rule ${i + 1}`}`,
-        hint: text(r.kind) || undefined, object, tab: "data",
+        hint: text(r.kind) || undefined, object, tab: "data", part: object ? { kind: "object", name: object } : undefined,
       });
     });
   }
@@ -119,10 +123,12 @@ function filesBranch(paths: readonly string[]): OutlineNode {
 /** The Pages branch and the Rail branch. Every label is read-only text, and a click opens the Pages tab. */
 function frameBranches(manifest: unknown): OutlineNode[] {
   const pages = pagesView(manifest);
+  // ONE-4: a declared page opens as its form. A built-in page is in no list of the draft, so it has no form.
+  const pagePart = (id: string): FormPart | undefined => (pages.declared ? { kind: "page", name: id } : undefined);
   const pageNodes = pages.pages.map((p): OutlineNode => ({
-    id: `page:${p.id}`, kind: "page", label: p.title || p.id, hint: p.title ? p.id : undefined, tab: "pages", page: p.id,
+    id: `page:${p.id}`, kind: "page", label: p.title || p.id, hint: p.title ? p.id : undefined, tab: "pages", page: p.id, part: pagePart(p.id),
     children: p.parts.length
-      ? p.parts.map((t, i): OutlineNode => ({ id: `page:${p.id}:part:${i}`, kind: "view", label: t, tab: "pages", page: p.id }))
+      ? p.parts.map((t, i): OutlineNode => ({ id: `page:${p.id}:part:${i}`, kind: "view", label: t, tab: "pages", page: p.id, part: pagePart(p.id) }))
       : undefined,
   }));
   const rail = railView(manifest);
@@ -148,9 +154,11 @@ export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outl
 
   const objects = list(m.objects).map((o, i): OutlineNode => {
     const key = text(o.name) || `object ${i + 1}`;
-    const fields = list(o.fields).map((f, j) => fieldNode(key, f, j));
+    // ONE-4: an object with no name is in no form, so its fields open no form either.
+    const fields = list(o.fields).map((f, j) => fieldNode(key, f, j)).map((n) => (text(o.name) ? n : { ...n, part: undefined }));
     return {
       id: `object:${key}`, kind: "object", label: text(o.label) || key, object: key, tab: "preview",
+      part: text(o.name) ? { kind: "object", name: key } : undefined,
       hint: fields.length ? `${fields.length} field${fields.length === 1 ? "" : "s"}` : undefined,
       children: fields.length ? fields : undefined,
     };
@@ -158,6 +166,7 @@ export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outl
   const views = list(m.views).map((v, i): OutlineNode => ({
     id: `view:${text(v.id) || i}`, kind: "view", label: text(v.title) || text(v.id) || `view ${i + 1}`,
     hint: text(v.block) || undefined, object: text(v.object) || undefined, tab: "views",
+    part: text(v.id) ? { kind: "view", name: text(v.id) } : undefined,
   }));
   const actions = list(m.actions).map((a, i): OutlineNode => ({
     id: `action:${text(a.id) || i}`, kind: "action", label: text(a.title) || text(a.id) || `action ${i + 1}`,

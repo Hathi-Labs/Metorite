@@ -20,6 +20,8 @@
  * live data of the package: no owner verbs, no end-date bar, no consent, no saved views and no file
  * address of a record. The phone drawer stays inside the frame (`contained`). A view that throws shows
  * its error in its own cell (`LayoutBoundary`). Fence: `app/studio/build/previewFrame.test.ts`.
+ * STU-I11b names the one exception. The caller may wrap the refusing door in `createLivePreviewDoor`,
+ * which sends only a declared `mcp:` read, with `?preview=1`. This frame does not know the difference.
  *
  * LOOK-4b-3. In the hidden frame of the layout probe, `?layout_probe=empty` gives the one empty pass:
  * the frame reads through `emptyDoor`, so each view draws its own empty state with no rows, and each

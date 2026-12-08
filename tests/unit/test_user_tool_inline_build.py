@@ -69,9 +69,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE = REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_build.py"
 #: A second gap of the same run (done-when 15).
 GAP2 = "00000000-0000-4000-8000-00000000020b"
-#: The text of ``SAY_NO_MATCH`` before SBX-20b, byte for byte.
-OLD_SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member that "
-                    "no tool does this yet. The gap id of this need is {gap_id}.")
+#: The text of ``SAY_NO_MATCH``, byte for byte. Task 5530 changed it: the
+#: member reads plain words, and never an id (§12.4 decision 12).
+OLD_SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member in plain "
+                    "words that no tool does this yet. The gap_id of this need is {gap_id}. "
+                    "Never show the gap_id or any other id to the member, and do not send the "
+                    "member to another agent for this.")
 
 
 def _image_package(**over: Any) -> dict[str, bytes]:
@@ -134,14 +137,16 @@ def _no_sandbox_word(*texts: str) -> None:
         assert "sandbox" not in text.lower(), text
 
 
-# ── done-when 6: flag off, nothing changes ──────────────────────────────────
+# ── done-when 6: flag off, the card build ──────────────────────────────────
 
 
 async def test_flag_off_changes_nothing(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """Done-when 6 (decision 1). With the flag off, ``SAY_NO_MATCH`` is the
-    old text byte for byte, ``build_tool`` shows its card, the build is not
-    ``image_only`` and takes its lock, and the answer is ``SAVED``. Nothing
-    writes a failure row.
+    """Done-when 6 (decision 1, task 5530). With the flag off, ``SAY_NO_MATCH``
+    holds the text of task 5530 byte for byte. With ``build_tool`` in the
+    request, the no-match answer is ``SAY_BUILD_CARD`` (the cases of
+    ``test_the_no_match_sentence_names_build_tool_only_inline``).
+    ``build_tool`` shows its card, the build is not ``image_only`` and takes
+    its lock, and the answer is ``SAVED``. Nothing writes a failure row.
 
     Mutation: build image_only with the flag off, or skip the card -> red."""
     from acb_common import failure_log
@@ -217,7 +222,9 @@ async def test_the_no_match_sentence_names_build_tool_only_inline(
     with fk.in_run():
         told = await tgp.gap_hook(fk.NEED, live)
     gap = str(world.record_result)
-    say = tgp.SAY_BUILD if case == "on" else tgp.SAY_NO_MATCH
+    # Task 5530: build_tool in the request with no inline build names the card.
+    say = (tgp.SAY_BUILD if case == "on" else tgp.SAY_BUILD_CARD
+           if case in ("off", "other_org") else tgp.SAY_NO_MATCH)
     assert told == say.format(gap_id=gap), (case, told)
     assert world.records[0]["outcome"] == "no_match"
     assert fk.NEED not in told
@@ -280,6 +287,65 @@ async def test_a_marked_session_shows_the_build_card(inline: Any) -> None:
     assert told.startswith("The tool of the gap"), told
     assert w.builds[0].image_only is False
     assert ("grant", w.ute.INSTALL_HOSTS) in w.broker.calls
+
+
+async def test_a_pypi_build_shows_the_card_with_the_flag_on(inline: Any) -> None:
+    """Task 5530 (§12.4 decision 12). An inline build uses the image packages
+    only, so a call with ``pypi`` true shows the card and takes its lock and
+    the install hosts, with the flag on and no mark.
+
+    Mutation: drop ``not pypi`` from the inline rule -> red."""
+    w = inline
+    w.files = package_files()
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, pypi=True)
+    [card] = w.cards
+    assert w.ute.CARD_PYPI in card["context"]
+    assert told.startswith("The tool of the gap"), told
+    assert w.builds[0].image_only is False
+    assert ("grant", w.ute.INSTALL_HOSTS) in w.broker.calls
+
+
+async def test_a_gap_of_a_build_ask_shows_the_card(inline: Any,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5530 fix round 3. Flag on, no mark, no pypi: a gap that the
+    member's build ask made still shows the card.
+
+    Mutation: drop ``not asked_gap(...)`` from the inline rule -> red."""
+    w = inline
+    monkeypatch.setattr(w.ute, "_ASKED_GAPS", {})
+    w.ute.mark_asked_gap(ENGINE_ORG, CHAT_RUN, GAP)
+    w.files = package_files()
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    [card] = w.cards
+    assert w.ute.CARD_PYPI in card["context"]
+    assert told.startswith("The tool of the gap"), told
+    assert w.builds[0].image_only is False
+
+
+@pytest.mark.parametrize("other", ["run", "org", "gap"])
+async def test_an_asked_gap_of_another_run_or_org_does_not_count(
+        inline: Any, monkeypatch: pytest.MonkeyPatch, other: str) -> None:
+    """Task 5530 fix round 3. The record of another run, org or gap leaves
+    the inline build of today."""
+    w = inline
+    monkeypatch.setattr(w.ute, "_ASKED_GAPS", {})
+    org, run, gap = ENGINE_ORG, CHAT_RUN, GAP
+    if other == "run":
+        run = "run-other"
+    elif other == "org":
+        org = "0b0b0b0b-0000-4000-8000-0000000000dd"
+    else:
+        gap = GAP2
+    w.ute.mark_asked_gap(org, run, gap)
+    assert w.ute.asked_gap(ENGINE_ORG, CHAT_RUN, GAP) is False
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert w.cards == [] and w.builds[0].image_only is True, told
+
+
+def test_a_fault_of_the_asked_read_means_the_card() -> None:
+    from acb_skills import user_tool_build as ute
+
+    assert ute.asked_gap("org", "run", "not-a-uuid") is True
 
 
 # ── SBX-20c: the run that read outside text (owner call O4) ─────────────────
@@ -765,14 +831,24 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
                for t in n.targets if isinstance(t, ast.Name)}
     rule = assigns.get("inline")
     ok = (isinstance(rule, ast.BoolOp) and isinstance(rule.op, ast.And)
-          and len(rule.values) == 2
+          and len(rule.values) == 4
           and isinstance(rule.values[0], ast.Call)
           and getattr(rule.values[0].func, "id", "") == "inline_on"
           and isinstance(rule.values[1], ast.UnaryOp)
           and isinstance(rule.values[1].op, ast.Not)
-          and getattr(rule.values[1].operand, "id", "") == "marked")
+          and getattr(rule.values[1].operand, "id", "") == "marked"
+          # Task 5530: a PyPI need always shows the card.
+          and isinstance(rule.values[2], ast.UnaryOp)
+          and isinstance(rule.values[2].op, ast.Not)
+          and getattr(rule.values[2].operand, "id", "") == "pypi"
+          # Task 5530 fix round 3: a gap of a build ask always shows the card.
+          and isinstance(rule.values[3], ast.UnaryOp)
+          and isinstance(rule.values[3].op, ast.Not)
+          and isinstance(rule.values[3].operand, ast.Call)
+          and getattr(rule.values[3].operand.func, "id", "") == "asked_gap")
     if not ok:
-        found.append("inline is not `inline_on(...) and not marked`")
+        found.append("inline is not `inline_on(...) and not marked and not pypi "
+                     "and not asked_gap(...)`")
     if _mark_reads(assigns.get("marked")) != {"session_is_marked", "run_read_outside_text"}:
         found.append("marked is not `egress.run_read_outside_text() or "
                      "await egress.session_is_marked()`")
@@ -887,11 +963,14 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     assert not any("pip install" in c[1] for c in w.broker.execs())
     assert "leave it empty" in w.ute._session_instructions(image_only=True)
     # The default text is the text of main, byte for byte. A literal hash pins it,
-    # so a change of the wording fails here and not silently (review P3).
+    # so a change of the wording fails here and not silently (review P3). Task
+    # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
+    # Its fix round 2 added the allowed licences, the age rule and the advice to
+    # prefer a pure-Python package.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "d5b7336476f3ed5abd4ce20434aaa2f50653d63c44bb55b2710774274c1926b0")
+        "7cdc0d1639b58eaf018e728091d9cc90be2beaa77c1d5bb6964504d54e203dbf")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 

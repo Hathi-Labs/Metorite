@@ -1335,3 +1335,222 @@ def test_the_if_match_compare_is_of_instants_not_strings():
     assert not code_right._same_time((at + timedelta(microseconds=1)).isoformat(), at)
     assert not code_right._same_time(None, at)
     assert not code_right._same_time("not a time", at)
+
+
+# ── Task 5540, D258: code opens to each holder of Studio (dark) ────────────
+
+
+@pytest.fixture
+def open_flag(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``STUDIO_ORGS`` and ``STUDIO_CODE_OPEN_ORGS`` for the org of the test.
+    The test sets the second one again to turn the flag off."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", ORG)
+
+    def _set(value: str) -> None:
+        monkeypatch.setattr(get_settings(), "studio_code_open_orgs", value)
+
+    return _set
+
+
+def test_the_open_flag_off_keeps_the_gate_as_before(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """Flag off: no row and an empty list are nobody, and a stored
+    ``restricted: false`` opens nothing. Mutation: drop the flag check in
+    ``code_open`` -> red."""
+    open_flag("")
+    assert _gate(FakeDB(), ANA) == "code_off"
+    assert _gate(FakeDB(_doc([])), ANA) == "code_off"
+    assert _gate(FakeDB({**_doc([]), "restricted": False}), ANA) == "code_off"
+    db = FakeDB({**_doc([ANA]), "restricted": False})
+    assert (_gate(db, ANA), _gate(db, OUT)) == (None, "code_off")
+
+
+def test_the_open_flag_lets_each_studio_holder_write_code(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """Flag on, not restricted: each holder of the feature passes, with no
+    read of the groups. Mutation: return None before the feature check -> red
+    (the member without the feature)."""
+    for value in (None, _doc([]), {**_doc([]), "restricted": False},
+                  {**_doc([ANA]), "restricted": False}):
+        db = FakeDB(value)
+        for member in (ANA, GUS, OUT, ADMIN):
+            assert _gate(db, member) is None, (value, member)
+        assert not any("org_group_member" in q for q in db.sql), value
+    studio[OUT] = False
+    assert _gate(FakeDB(), OUT) == "code_off"
+    studio[OUT] = None
+    assert _gate(FakeDB(), OUT) == "code_off"
+    for member in ("", None, "no-at-sign"):
+        assert _gate(FakeDB(), member) == "code_off", member
+    # The open default is the bound org only: another org reads as before.
+    assert _gate(FakeDB(org=str(uuid.uuid4())), ANA) == "code_off"
+    assert _gate(FakeDB(org=None), ANA) == "code_off"
+
+
+def test_the_open_flag_keeps_the_switch_first(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """A paused org answers ``code_paused``, also when it is open."""
+    for value in (_doc([], paused=True), {**_doc([], paused=True), "restricted": False}):
+        for member in (ANA, OUT, "no-at-sign"):
+            assert _gate(FakeDB(value), member) == "code_paused", (value, member)
+
+
+def test_a_stored_list_with_names_and_no_key_is_restricted(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """The read rule. An org that named a writer before the flag keeps its
+    restriction. Mutation: read an absent key as False -> red."""
+    db = FakeDB(_doc([ANA, "group:coders"]), groups={GUS: ["group:coders"]})
+    assert (_gate(db, ANA), _gate(db, GUS), _gate(db, OUT)) == (None, None, "code_off")
+    assert code_right._parse(db.row).is_restricted is True
+    assert code_right.CodeSetting().is_restricted is False
+
+
+def test_a_restricted_org_reads_the_list_and_an_empty_list_is_nobody(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    db = FakeDB({**_doc([]), "restricted": True})
+    for member in (ANA, OUT, ADMIN):
+        assert _gate(db, member) == "code_off", member
+    db = FakeDB({**_doc(["group:coders"]), "restricted": True}, groups={GUS: ["group:coders"]})
+    assert (_gate(db, GUS), _gate(db, OUT)) == (None, "code_off")
+
+
+def test_a_fault_of_the_open_flag_never_answers_none(
+        studio: dict[str, bool | None], open_flag: Any,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.routes.studio import flags
+
+    def _boom(_org: Any) -> bool:
+        raise RuntimeError("flag read failed")
+
+    monkeypatch.setattr(flags, "code_open_allowed", _boom)
+    assert _gate(FakeDB(), ANA) == "code_off"
+    assert _gate(FakeDB(fail={"read"}), ANA) == "code_off"
+
+
+@pytest.mark.parametrize("value", [
+    {"writers": [], "restricted": "yes"},
+    {"writers": [], "restricted": 1},
+])
+def test_a_stored_restricted_of_another_type_never_answers_none(
+        studio: dict[str, bool | None], open_flag: Any, value: Any) -> None:
+    with pytest.raises(code_right.CodeSettingCorrupt):
+        code_right._parse(SimpleNamespace(value=value, updated_by=None, updated_at=None))
+    assert _gate(FakeDB(value), ANA) == "code_off"
+
+
+def test_a_stored_admins_removed_key_is_ignored(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """The key of the withdrawn admins default reads with no fault, and the
+    next write drops it."""
+    db = FakeDB({**_doc([ANA]), "admins_removed": True})
+    assert _gate(db, ANA) is None
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN))
+    assert "admins_removed" not in db.row.value
+
+
+def test_a_save_without_restricted_keeps_the_effective_value() -> None:
+    """For an open org, a save that does not send ``restricted`` stores the
+    effective value. A remove of the last name never opens the org. Off the
+    flag, the stored bytes stay as today. Mutation: keep ``old.restricted``
+    for an open org -> red."""
+    db = FakeDB(_doc([ANA]))
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN, open_org=True))
+    assert db.row.value == {"writers": [], "paused_at": None, "paused_by": None,
+                            "restricted": True}
+    db = FakeDB()
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is True, "a first name on an empty open list restricts"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is True
+    db = FakeDB({**_doc([ANA]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an add to a kept list of an open org stays open"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an empty save of an open org stays open"
+    db = FakeDB(_doc([ANA]))
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN))
+    assert db.row.value == {"writers": [], "paused_at": None, "paused_by": None}
+    with pytest.raises(code_right.CodeSettingError):
+        asyncio.run(code_right.save_writers(FakeDB(), writers=[], by=ADMIN, restricted=True))
+
+
+def test_restricted_survives_each_write() -> None:
+    """A pause, a resume and a save off the flag keep the stored key. A
+    value without the key keeps its bytes."""
+    db = FakeDB()
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, restricted=True,
+                                        open_org=True))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.pause_code(db, by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.resume_code(db, by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, restricted=False,
+                                        open_org=True))
+    assert db.row.value["restricted"] is False
+    assert code_right.CodeSetting(writers=(ANA,)).doc() == {
+        "writers": [ANA], "paused_at": None, "paused_by": None}
+
+
+def test_the_routes_send_restricted_only_with_the_flag(
+        api: SimpleNamespace, open_flag: Any) -> None:
+    """Flag off: no key in the answer, and a body with the key is 422 at any
+    value. Flag on: the answer holds it, and a PUT sets it."""
+    open_flag("")
+    r = api.client.get("/studio/settings/code")
+    assert r.status_code == 200 and "restricted" not in r.json()
+    for value in (False, True, None):
+        r = _put(api, {"writers": [], "restricted": value})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_body", value
+    assert api.db.row is None, "a refused body writes nothing"
+    r = _put(api, {"writers": [ANA]})
+    assert r.status_code == 200 and "restricted" not in r.json()
+    assert api.db.row.value == {"writers": [ANA], "paused_at": None, "paused_by": None}
+    open_flag(ORG)
+    r = api.client.get("/studio/settings/code")
+    assert r.json()["restricted"] is True, "a named writer keeps the restriction"
+    r = _put(api, {"writers": [ANA], "restricted": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["restricted"] is False and r.json()["writers"] == [ANA]
+    assert api.audits and api.audits[-1].payload["new"]["restricted"] is False
+    r = _put(api, {"writers": [], "restricted": None})
+    assert r.status_code == 422, "a null is no answer"
+    # A PUT with no key keeps the open org open.
+    r = _put(api, {"writers": [ANA, GUS]})
+    assert r.json()["restricted"] is False
+    r = _put(api, {"writers": [], "restricted": True})
+    assert r.json()["restricted"] is True and r.json()["writers"] == []
+    # A pause and a resume keep it, and their answers carry it.
+    assert api.client.post("/studio/settings/code/pause").json()["restricted"] is True
+    assert api.client.post("/studio/settings/code/resume").json()["restricted"] is True
+
+
+def test_mine_answers_writable_for_a_studio_holder_of_an_open_org(
+        api: SimpleNamespace, open_flag: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``GET /settings/code/mine``, the route that the chat reads. Flag on:
+    a holder of the feature with no name on a list gets writable. Without the
+    feature, or with the org paused, it does not."""
+    held: dict[str, bool | None] = {"v": True}
+
+    async def _held(_user: Any) -> bool | None:
+        return held["v"]
+
+    monkeypatch.setattr(code_settings, "_studio_held", _held)
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": True, "code": None}
+    held["v"] = False
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_off"}
+    held["v"] = True
+    api.client.post("/studio/settings/code/pause")
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_paused"}
+    api.client.post("/studio/settings/code/resume")
+    open_flag("")
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_off"}

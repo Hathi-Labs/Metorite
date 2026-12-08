@@ -29,7 +29,7 @@ const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
     sensitive_fields: [],
     run_as: null,
   },
-  consent_hash: "a".repeat(64), widens: null, ...over,
+  consent_hash: "a".repeat(64), widens: null, files_sha256: null, ...over,
 });
 const view = (over: Partial<InstallView> = {}): InstallView => ({ ...INITIAL_VIEW, phase: "ready", answer: answer(), ...over });
 const draw = (v: InstallView, scope = "org") =>

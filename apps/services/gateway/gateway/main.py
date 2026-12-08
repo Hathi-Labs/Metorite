@@ -650,6 +650,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
     try:
+        # The kind `crm.form_retry` registers at import (CRM-FORMS UX-1b,
+        # gateway/routes/crm/form_retry.py). Dark: the door queues a job only
+        # while JOB_QUEUE is on. Its own try, for the reason above.
+        from gateway.routes.crm import form_retry as _crm_form_retry  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.crm_form_retry_jobs_skipped", error=type(exc).__name__)
+    try:
         # The task vector kind and its prune hook register at import (WS-SF
         # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
         # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
@@ -762,6 +769,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.agent_run_sweep", started=agent_run_sweep_started)
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
+
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
@@ -989,6 +1006,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.agent_run_sweep import stop_agent_run_sweep
         await stop_agent_run_sweep()
+    except Exception:
+        pass
+
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
     except Exception:
         pass
 
@@ -1865,9 +1889,30 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5516 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. Mail can enter the run
+            # through a delegated agent, and a forward can sit in the thread.
+            # So no tool of this run writes a memory store or a note, with no
+            # condition. The generator below binds the hold, so a delegated
+            # run is refused too. No surface of the product calls this route.
+            from orchestrator._tool_injection import (
+                bind_store_write_hold,
+                withhold_store_writes,
+            )
+
+            withhold_store_writes(agent)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
+                # Task 5516: each run that this one starts copies the hold.
+                # It binds before the runner starts the agent.
+                bind_store_write_hold()
                 encoder = _EventEncoder()
                 # Expose the run's tier so delegated specialists inherit it. Set
                 # HERE (inside the streaming generator) so the tools' ContextVar
@@ -1901,9 +1946,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
@@ -1913,16 +1956,6 @@ if _HAS_MAF:
             _persist_cb = None
             if _thread_id and assistant_message_id:
                 from gateway.chat_fold import persist_final_assistant_message
-
-                # Snapshot the input conversation for run-boundary memory
-                # extraction (P1-9) — captured here so the callback below has it
-                # even if the HTTP request scope is gone by run end.
-                _mem_conv_in = [
-                    {"role": m.get("role", "user"),
-                     "content": m.get("content", "")}
-                    for m in (messages or []) if m.get("content")
-                ]
-                _mem_last_user = last_user_msg
 
                 async def _persist_cb() -> None:  # type: ignore[misc]
                     # WS-17 EM-G11f3 (W3): ONE answer of the mail predicate,
@@ -1936,7 +1969,7 @@ if _HAS_MAF:
                         )
                     except Exception:  # fail closed: the run holds mail
                         _holds_mail = True
-                    folded = await persist_final_assistant_message(
+                    await persist_final_assistant_message(
                         _thread_id, assistant_message_id,
                         user_id=user_id, agent_name="orchestrator",
                         run_id=assistant_message_id,  # run-unique per turn
@@ -1945,54 +1978,18 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                         holds_mail=_holds_mail,
                     )
-                    # Memory extraction at the SAME run boundary (P1-9): fires on
-                    # finish/error/cancel/reconnect via run_detached's finally,
-                    # so a turn completed after a browser-gone still contributes
-                    # to Mem0 — and it now includes the FOLDED ANSWER (the old
-                    # background_tasks path saw only the input messages and never
-                    # the assistant turn). route.ts no longer extracts for this
-                    # orchestrator path. Best-effort. A run that holds mail
-                    # writes to neither store (section 12.3.13.9.1, item 3).
-                    if _holds_mail:
-                        _log.info(
-                            "copilot_chat.run_end_memory_extraction_skipped_mail",
-                            thread_id=_thread_id[:12],
-                        )
-                        return
-                    if not (user_id and _mem_conv_in):
-                        return
-                    try:
-                        from acb_memory import (
-                            add_episode,
-                            add_memories_background,
-                        )
-
-                        from gateway.chat_fold import (
-                            build_extraction_conversation,
-                        )
-                        # _mem_conv_in already includes the current user turn
-                        # (it's the full messages array), so pass message="".
-                        conv = build_extraction_conversation(
-                            _mem_conv_in, "", folded,
-                        )
-                        if not conv:
-                            return
-                        await add_memories_background(user_id, conv)
-                        if _mem_last_user:
-                            await add_episode(
-                                name=f"chat:{user_id[:20]}",
-                                content=_mem_last_user[:500],
-                                source_description="copilot_chat",
-                                # KG-9: the episode's group is its org.
-                                organization_id=_organization_id,
-                            )
-                    except ImportError:
-                        pass
-                    except Exception:
-                        _log.warning(
-                            "copilot_chat.run_end_memory_extraction_failed",
-                            thread_id=_thread_id[:12],
-                        )
+                    # Task 5519 (WB-45): the run end writes no Mem0 memory and
+                    # no Graphiti episode, with no condition. A delegated mail
+                    # agent marks its own session, not this thread, so the mail
+                    # check above can read clear while the answer quotes mail.
+                    # The store-write hold of 5516 covers the tools only. No
+                    # surface of the product calls this route. Fence:
+                    # tests/unit/test_forward_store_write_guard.py.
+                    _log.info(
+                        "copilot_chat.run_end_memory_skipped_store_hold",
+                        thread_id=(_thread_id or "")[:12],
+                        holds_mail=_holds_mail,
+                    )
 
             # ── Observability (E2): orchestrator lifecycle ───────────────────
             # The default chat runs the MAF agent directly (protocol_runner.run),

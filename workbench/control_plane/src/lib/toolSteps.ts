@@ -22,6 +22,7 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -56,6 +57,12 @@ export interface ToolStep {
   /** The argument keys that the label and the description already show. The
    *  detail does not show them again. */
   shownKeys?: string[];
+  /**
+   * The step opens into a mini terminal (SBX-UX1). `python` shows the script
+   * with Python marks, and `shell` shows a command. The row stays closed
+   * until the member opens it, also while it runs ({@link startsOpen}).
+   */
+  terminal?: "python" | "shell";
 }
 
 /** The longest target drawn on the one-line row. The detail shows the rest. */
@@ -340,6 +347,47 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+/** The script or command in the arguments, or null. Never a guess. */
+export function scriptOf(args: Record<string, unknown> | undefined): string | null {
+  const a = args ?? {};
+  return str(a.code) ?? str(a.script) ?? str(a.command) ?? str(a.cmd);
+}
+
+/**
+ * The terminal view of a build, run or code tool (SBX-UX1): `python` when the
+ * call holds `code`, `shell` for another script, and `shell` for a result with
+ * no script. Null when the call holds neither, so it draws as before.
+ */
+function terminalOf(
+  args: Record<string, unknown> | undefined,
+  result: string | undefined,
+): "python" | "shell" | null {
+  if (str((args ?? {}).code)) return "python";
+  if (scriptOf(args)) return "shell";
+  return result && result.trim() ? "shell" : null;
+}
+
+/**
+ * Does the step's row open by itself? A terminal step never does, also while
+ * it runs: the member opens it with a click (owner, SBX-UX1). Any other step
+ * opens while it runs, and closes when it is done.
+ */
+export function startsOpen(event: Pick<ToolEvent, "name" | "args" | "status" | "subAgentName" | "result" | "mcp">): boolean {
+  if (event.status !== "running") return false;
+  return !describeToolStep(event).terminal;
+}
+
+/**
+ * Did the call fail, for the header of the trail? An error on the wire does.
+ * So does a code run that the step row reads as failed: a refusal, a
+ * non-zero exit, a time-out or a memory stop. The header and the row agree.
+ */
+export function eventFailed(event: Pick<ToolEvent, "name" | "args" | "status" | "subAgentName" | "result" | "mcp">): boolean {
+  if (event.status === "error") return true;
+  return event.status === "done" && isComputeRunTool(bareToolName(event.name))
+    && describeToolStep(event).status === "failed";
+}
+
 /** The command a shell step ran, as one string. */
 export function commandOf(args: Record<string, unknown> | undefined, name: string): string {
   const a = args ?? {};
@@ -578,6 +626,21 @@ export function describeToolStep(
     return { kind: "other", status: neutral ? "done" : "failed", label: PROFILE_REFUSED_LABEL };
   }
 
+  // ── A Python script of the chat (`compute_run`, SBX-UX1) ──────────────────
+  if (isComputeRunTool(bare)) {
+    const view = parseRunResult(event.result);
+    const failed = status === "failed" || (status === "done" && runFailed(view));
+    const code = scriptOf(args);
+    return {
+      kind: "run",
+      status: failed ? "failed" : status,
+      label: phrase(V.ran, status, "a Python script"),
+      ...(code ? { target: oneLine(code) } : {}),
+      terminal: "python",
+      shownKeys: ["code", "script"],
+    };
+  }
+
   // ── A script or a command in the sandbox ──────────────────────────────────
   if (isRunStep(event.name)) {
     const skill = /skill_script/.test(bare);
@@ -637,11 +700,13 @@ export function describeToolStep(
   const named = NAMED[bare] ?? fromVerbFirstName(bare);
   if (named) {
     const q = str(args.query) ?? str(args.q) ?? str(args.search);
+    const terminal = isTerminalCodeTool(bare) ? terminalOf(args, event.result) : null;
     return {
       kind: named.kind,
       status,
       label: phrase(named.verb, status, named.object),
       ...(q ? { target: oneLine(q) } : {}),
+      ...(terminal ? { terminal } : {}),
     };
   }
 
