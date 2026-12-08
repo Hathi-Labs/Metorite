@@ -343,3 +343,111 @@ def test_a_slow_probe_counts_as_closed_and_the_file_stays_fresh(tmp_path, monkey
 def test_the_ten_second_line():
     assert st.FRESH_S + tray_app.POLL_S <= 10
     assert st.WRITE_EVERY_S + st.PROBE_S + tray_app.POLL_S <= 10
+
+
+# --- CONN-3c: the macOS menu-bar icon ------------------------------------------------
+
+
+class FakeIcon:
+    def __init__(self):
+        self.icon = None
+        self.title = None
+        self.notices = []
+
+    def notify(self, message, title=None):
+        self.notices.append(message)
+
+
+def _tray_on(tmp_path, status, opener=None):
+    path = tmp_path / st.STATUS_FILE
+    path.write_text(json.dumps(status), encoding="utf-8")
+    return tray_app.Tray(path, opener or (lambda: None), now=lambda: NOW)
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (snap(True, "linked"), st.CONNECTED),
+        (snap(False, "linked"), st.TALLY_CLOSED),
+        (snap(True, "not_linked"), st.NOT_CONNECTED),
+    ],
+)
+def test_each_of_the_three_states_shows_on_the_icon(tmp_path, status, state):
+    tray = _tray_on(tmp_path, status)
+    icon = FakeIcon()
+    assert tray_app.refresh_icon(tray, icon, lambda s: ("image", s)) is True
+    assert icon.icon == ("image", state)
+    assert icon.title == tray_app.title(state, tray.closed)
+    assert tray_app.refresh_icon(tray, icon, lambda s: None) is False  # no change
+
+
+def test_a_macos_click_runs_setup_link_with_no_elevation_and_opens_the_url(tmp_path):
+    calls = []
+
+    def runner(argv, wait):
+        calls.append((list(argv), wait))
+        Path(argv[-1]).write_text("http://127.0.0.1:8765/setup?k=abc\n", encoding="utf-8")
+        return 0
+
+    launch = tray_app.macos_launch("/Apps/c", True, runner)
+    opened = []
+    tray = _tray_on(
+        tmp_path,
+        snap(),
+        lambda: tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)),
+    )
+    assert tray_app.click_icon(tray, FakeIcon()) is None
+    [(argv, wait)] = calls
+    assert argv[:4] == ["/Apps/c", "setup-link", "--macos", "--url-file"]
+    assert wait == tray_app.SETUP_TIMEOUT_S
+    text = " ".join(argv).lower()
+    for word in ("runas", "sudo", "osascript", "administrator"):
+        assert word not in text
+    assert opened == ["http://127.0.0.1:8765/setup?k=abc"]
+
+
+def test_a_dev_macos_launch_starts_the_package_through_python():
+    seen = []
+    launch = tray_app.macos_launch("/py", False, lambda argv, wait: seen.append(argv) or 0)
+    launch(Path("/t/u.txt"))
+    assert seen == [
+        ["/py", "-m", "tally_bridge", "setup-link", "--macos", "--url-file", "/t/u.txt"]
+    ]
+
+
+@pytest.mark.parametrize("fail", [3, TimeoutError("slow"), OSError("gone")])
+def test_a_failed_macos_launch_shows_a_sentence_and_opens_nothing(tmp_path, fail):
+    def runner(argv, wait):
+        if isinstance(fail, BaseException):
+            raise fail
+        return fail
+
+    launch = tray_app.macos_launch("/c", True, runner)
+    opened = []
+    tray = _tray_on(
+        tmp_path,
+        snap(),
+        lambda: tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)),
+    )
+    icon = FakeIcon()
+    note = tray_app.click_icon(tray, icon)
+    assert note in (tray_app.SETUP_FAILED, tray_app.SETUP_RETRY)
+    assert icon.notices == [note]
+    assert opened == []
+
+
+def test_the_macos_launch_passes_the_allowlist_env_only(monkeypatch):
+    import subprocess
+
+    seen = {}
+
+    def fake(argv, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setenv("SECRET_TOKEN", "x")
+    monkeypatch.setenv("HOME", "/Users/a")
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert tray_app.macos_launch("/c", True)(Path("/t/u.txt")) == 0
+    assert "SECRET_TOKEN" not in seen["env"] and seen["env"]["HOME"] == "/Users/a"
+    assert seen.get("shell") in (None, False)
