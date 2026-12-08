@@ -26,7 +26,7 @@ call_agent_background(agent_name, message) -> str
 
 spawn_subagents(jobs) -> str
     The main assistant only (WS-67 OA-9b, dark behind SPAWN_SUBAGENTS_ORGS).
-    Runs up to 5 read-only children at once and returns their parsed items.
+    Runs up to 10 read-only children at once and returns their parsed items.
     Not injected: ``orchestrator.agents`` lists it as an own tool.
 """
 from __future__ import annotations
@@ -59,7 +59,7 @@ _delegation_chain: contextvars.ContextVar[tuple[str, ...]] = (
 _MAX_DELEGATION_DEPTH = int(_os.environ.get("SUB_AGENT_MAX_DEPTH", "2"))
 
 #: The most tasks one call_agents_parallel runs. The rest are named in the join.
-_PARALLEL_MAX = 5
+_PARALLEL_MAX = 10
 
 # Wall-clock budget for one awaited delegation (review P1-4): a sub-agent
 # that streams slowly-but-not-idle otherwise holds the parent open forever.
@@ -516,7 +516,7 @@ async def call_agents_parallel(tasks: str) -> str:
     Notes:
         - Each agent runs in its own async task; they don't share state.
         - If one agent fails, its error is included in the output and the others continue.
-        - Maximum 5 agents per call to avoid overloading the system.
+        - Maximum 10 agents per call to avoid overloading the system.
     """
     try:
         task_list = _json.loads(tasks) if isinstance(tasks, str) else tasks
@@ -585,9 +585,10 @@ async def call_agents_parallel(tasks: str) -> str:
 #: is dropped from such a run, so the text is a second layer.
 _SPAWN_OFF = "spawn_subagents is not available here. Do the work yourself with your own tools."
 
-#: The answer when the run used its two spawn calls (§6.2).
+#: The answer when the run used its four spawn calls (§6.2). The number is
+#: ``subagent_contract.MAX_SPAWNS_PER_TURN``, and a fence pins the two.
 _SPAWN_LIMIT = (
-    "This turn already used its 2 spawn_subagents calls. Do the rest yourself, "
+    "This turn already used its 4 spawn_subagents calls. Do the rest yourself, "
     "with the items you have."
 )
 
@@ -826,7 +827,7 @@ async def _mark_before_children(jobs: Any, ctx: Any) -> None:
 
 
 async def spawn_subagents(jobs: str) -> str:
-    """Run up to 5 sub-agents at once. Each one reads and gives back items.
+    """Run up to 10 sub-agents at once. Each one reads and gives back items.
 
     Use this only when each job reads long material (documents, contracts,
     reports) that would fill this chat, or when each job needs its own chain of
@@ -839,7 +840,7 @@ async def spawn_subagents(jobs: str) -> str:
     its job text. Name the tools the job needs.
 
     Args:
-        jobs: A JSON array of 1 to 5 jobs. Each job is an object with the keys
+        jobs: A JSON array of 1 to 10 jobs. Each job is an object with the keys
               "job" (the job, self-contained), "tools" (optional, names of your
               own read-only tools, for example ["web_search", "fetch_page"]),
               "packs" (optional, tool packs that you hold now, for example
@@ -871,7 +872,7 @@ async def spawn_subagents(jobs: str) -> str:
     if not plan.jobs:
         return plan.notes() or "No job ran."
     # Two spawn calls of one model step run one after the other, so at most
-    # five children of a run run at once (§6.2).
+    # ten children of a run run at once (§6.2).
     async with sc.spawn_lock(ctx.get("run_id")):
         # OA-9c: the pack tools of each child, built on THIS frame before any
         # child starts. A job that the build stops does not run, and a call

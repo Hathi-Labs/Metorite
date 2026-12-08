@@ -937,6 +937,10 @@ _READERS = frozenset({
     # when a person watches. A marked run counts as a run with no member, so
     # the gate refuses a write there (`_maf_mcp._person_present`).
     "apps/services/orchestrator/orchestrator/_maf_mcp.py",
+    # PERM-1b (task 5527): `egress.member_watches_run` opens a held read only
+    # when a person watches. A marked run keeps the hold and the card, so the
+    # read fails closed there.
+    "packages/acb_skills/acb_skills/egress.py",
 })
 
 

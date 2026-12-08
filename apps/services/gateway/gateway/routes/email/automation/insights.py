@@ -59,8 +59,8 @@ __all__ = ["MAX_LIMIT", "STATES", "WINDOWS", "list_insights"]
 WINDOWS: tuple[str, ...] = ("overdue", "next_7_days", "next_30_days", "open", "all")
 #: The values of ``state``. ``all`` lists each mark of the member.
 STATES: tuple[str, ...] = ("open", "done", "dismissed", "all")
-#: The most rows of one page (§13.8).
-MAX_LIMIT = 50
+#: The most rows of one page (§13.8). CAPS-3 (task 5430) raised it from 50.
+MAX_LIMIT = 500
 #: The cap of the ``counterpart`` filter, the cap of the column.
 _COUNTERPART_CAP = 120
 

@@ -18,7 +18,8 @@ pipeline:
    open lead that matches the person is named in the task body.
 3. A duplicate (B7). For a matched contact, each deal linked to it that a
    form made within the duplicate window goes to ``recent("deal", id)``. A
-   hit is ``duplicate``, and nothing is written.
+   hit is ``duplicate``, and nothing is written. The window counts from
+   ``ctx.window_since`` when a retry sets it (UX-1b), else from now.
 4. The company (B6). The text of ``company.name`` finds the company with the
    same ``lower(btrim(name))``, oldest first, under an advisory lock on the
    org plus that name. With none, a new company. With no company text, the
@@ -121,7 +122,8 @@ _LEAD_BY_PHONE_SQL = (
 _LINKED_DEALS_SQL = (
     "SELECT d.id FROM crm_deals d JOIN crm_deal_contacts dc ON dc.deal_id = d.id "
     "WHERE dc.contact_id = CAST(:c AS uuid) AND d.source = 'form' "
-    f"AND d.created_at > now() - interval '{DUPLICATE_MINUTES} minutes' "
+    "AND d.created_at > COALESCE(CAST(:since AS timestamptz), now()) "
+    f"- interval '{DUPLICATE_MINUTES} minutes' "
     "ORDER BY d.created_at DESC, d.id DESC LIMIT 50"
 )
 _COMPANY_SQL = (
@@ -335,7 +337,8 @@ async def _lock_person(ctx: SubmitContext, contact: dict[str, Any]) -> tuple[str
 async def _duplicate(ctx: SubmitContext, contact_id: str) -> str | None:
     """The id of a deal of the contact that the same answers reached from
     this form within the window, or None (B7)."""
-    rows = (await ctx.db.execute(text(_LINKED_DEALS_SQL), {"c": contact_id})).fetchall()
+    rows = (await ctx.db.execute(text(_LINKED_DEALS_SQL), {
+        "c": contact_id, "since": ctx.window_since})).fetchall()
     for row in rows:
         if await ctx.recent("deal", str(row.id)):
             return str(row.id)

@@ -373,6 +373,9 @@ def _names_of(count: int) -> list[str]:
 async def test_a_server_past_the_cap_is_never_contacted(monkeypatch):
     """Nine healthy servers: the first eight attach, and the ninth gets no
     URL check and no ``initialize``."""
+    # A cap of 8 (CAPS-2 raised the real one to 20). The case is the connect
+    # order at the cap, not the value of the cap.
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 8)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     _retry_on(monkeypatch)
     names = _names_of(9)
@@ -394,6 +397,9 @@ async def test_a_server_past_the_cap_is_never_contacted(monkeypatch):
 async def test_a_hanging_server_past_the_cap_holds_nothing(monkeypatch):
     """Eight healthy servers come first in name order, and ``s9`` would hang.
     The attach never contacts it, so it never waits on it."""
+    # A cap of 8 (CAPS-2 raised the real one to 20). The case is the connect
+    # order at the cap, not the value of the cap.
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 8)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     _retry_on(monkeypatch)
     names = _names_of(9)
@@ -412,6 +418,9 @@ async def test_a_hanging_server_past_the_cap_holds_nothing(monkeypatch):
 @pytest.mark.usefixtures("long_closes")
 @pytest.mark.parametrize("fault", ["refused", "401"])
 async def test_one_of_the_first_eight_fails_and_the_ninth_attaches(monkeypatch, fault):
+    # A cap of 8 (CAPS-2 raised the real one to 20). The case is the connect
+    # order at the cap, not the value of the cap.
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 8)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     _retry_on(monkeypatch)
     names = _names_of(9)
@@ -438,6 +447,9 @@ async def test_a_server_that_the_step_never_contacts_is_not_blamed(monkeypatch):
     finds no time left. Then ``s8`` and ``s9`` get their turn with 0.5 s left,
     so nothing contacts them. They get no failure reason and no failure
     record: only ``s0`` failed."""
+    # A cap of 8 (CAPS-2 raised the real one to 20). The case is the connect
+    # order at the cap, not the value of the cap.
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 8)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     now = {"t": 0.0}
     monkeypatch.setattr(_maf_mcp, "_now", lambda: now["t"])

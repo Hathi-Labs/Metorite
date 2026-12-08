@@ -22,6 +22,10 @@ of words (``choices``): the builder puts in the reviewed value of each word,
 so a value with a dot, such as ``Status.OverDue``, never comes from a caller.
 Each one is opt-in, and an op with none of them works as before.
 
+**The mail class (DATA-2b, ``datasets.md`` §4.4 point 2).** An op with the
+mark ``mail``, and each template of a mail provider (:func:`mail_source`),
+never fills a dataset. The fetch refuses it before any request.
+
 **Pure.** This module does no I/O and reads no setting, no environment and no
 credential. :func:`validate` is a pure function. It raises
 :class:`TemplateError`, and the error names the rule that failed.
@@ -69,7 +73,10 @@ credential. :func:`validate` is a pure function. It raises
   argument.
 * ``projection``: a projection is not on a class A read, names a bad key, or
   a field twice, keeps a secret field, has a raw cap out of its range, or
-  does not hold the fields of the total mark (API-10c-P).
+  does not hold the fields of the total mark (API-10c-P). DATA-3a adds three
+  refusals of ``Projection.types``: an entry that is not a pair of names, a
+  type of a field that the projection does not keep or that comes twice,
+  and a type that is not of :data:`COLUMN_TYPES`.
 * ``summary``: a summary is not on a paged read with a projection, or names
   a field that the projection does not keep, or a bound out of its range
   (API-10c-P).
@@ -229,6 +236,15 @@ MAX_PAGE_SIZE = 200
 #: The most fields that a projection keeps.
 MAX_PROJECTION_FIELDS = 40
 
+#: The closed list of the column types that :attr:`Projection.types` may give
+#: a kept field (DATA-3a, ``datasets.md`` §6.1). It equals the keys of
+#: ``gateway.datasets.query.GRAMMAR_TYPES``. This module is pure and imports
+#: no dataset module, so it holds its own copy, and
+#: ``test_api_projection.py`` checks that the two lists agree.
+COLUMN_TYPES: tuple[str, ...] = (
+    "text", "email", "select", "number", "money", "date", "datetime", "checkbox", "boolean",
+)
+
 #: The largest raw answer that a projected op reads, before the projection.
 #: It is below ``outbound_guard.MAX_ANSWER_CEILING`` (8 MiB).
 #: ``test_api_projection.py`` checks that the two agree. Only an op with a
@@ -374,6 +390,12 @@ class Projection:
     projection keeps each field, as before (fail closed). An op opts in with
     one line, such as ``projection=Projection(items="invoices",
     fields=(...), raw_cap=2 * 1024 * 1024)``.
+
+    ``types`` gives a column type to a kept field, for the columns of a
+    dataset (DATA-3a, ``datasets.md`` §6.1). It is optional. A field with no
+    type falls back to the summary rule of ``datasets.fetch.columns_of``,
+    then to ``text``. A type changes no request and no answer of the API, so
+    it is not part of ``connect.ops_hash``.
     """
 
     #: The key of the answer that holds the list of rows.
@@ -389,6 +411,11 @@ class Projection:
     #: list, such as ``page_context``. Each other key of the answer goes, so
     #: a key that a later version of the API adds never reaches the chat.
     keep: tuple[str, ...] = ()
+    #: The column type of a kept field, as pairs ``(field, type)``, such as
+    #: ``(("date", "date"), ("total", "money"))``. Each field is a kept field,
+    #: named once, and each type is of :data:`COLUMN_TYPES`. Pairs, as in
+    #: ``choices``, keep the frozen row hashable.
+    types: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -474,6 +501,10 @@ class Operation:
     #: template, such as ``Status.OverDue``. Each word fits the shape of its
     #: key, so the closed grammar still holds each value that a caller sends.
     choices: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: True when the answer of the op holds mail (DATA-2b, ``datasets.md``
+    #: §4.4 point 2). Such an op never fills a dataset. The mark only
+    #: refuses, so it is not part of ``connect.ops_hash``.
+    mail: bool = False
 
     @functools.cached_property
     def route(self) -> Route:
@@ -523,6 +554,62 @@ class Template:
         if self.sign_in.query_key:
             keys.add(self.sign_in.query_key)
         return frozenset(keys)
+
+
+# ── The mail class (DATA-2b, ``datasets.md`` §4.4 point 2) ──────────────────
+
+#: The hosts of a mail provider. A template whose host is one of them is a
+#: mail-provider connection, and it never fills a dataset. Microsoft Graph
+#: also serves files and calendars, but a Graph connection can read Outlook
+#: mail, so the whole host counts as mail (fail closed).
+MAIL_PROVIDER_HOSTS: frozenset[str] = frozenset({
+    "gmail.googleapis.com", "mail.google.com", "graph.microsoft.com",
+    "outlook.office.com", "outlook.office365.com", "outlook.live.com",
+    "api.fastmail.com", "api.nylas.com",
+})
+
+#: A DNS label or a word of a template id that names a mail provider or a mail
+#: protocol, such as ``imap.example.com``, ``mail.zoho.com`` or the template
+#: id ``gmail_inbox``.
+MAIL_WORDS: frozenset[str] = frozenset({
+    "mail", "email", "gmail", "outlook", "imap", "pop", "pop3", "smtp", "jmap",
+    "webmail", "exchange", "inbox", "mailbox",
+})
+
+_MAIL_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def _host_of(origin: str) -> str:
+    """The host of an origin such as ``https://mail.zoho.com``, in lower case."""
+    text = str(origin or "").strip().lower()
+    text = text.split("://", 1)[-1]
+    return text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
+
+
+def mail_host(origin: str) -> bool:
+    """True when the host of *origin* belongs to a mail provider: a host of
+    :data:`MAIL_PROVIDER_HOSTS`, or a DNS label of :data:`MAIL_WORDS`."""
+    host = _host_of(origin)
+    if not host:
+        return False
+    return host in MAIL_PROVIDER_HOSTS or any(
+        label in MAIL_WORDS for label in host.split("."))
+
+
+def mail_source(template: Template, op: Operation | None = None) -> bool:
+    """True when *template*, or its op *op*, is of the mail class (§4.4).
+
+    The class holds each op with the mark ``mail``, and each template of a
+    mail provider: a host of the provider, or a word of :data:`MAIL_WORDS` in
+    its id. A source of this class never fills a dataset. It reads the
+    reviewed template only, never a value of the caller."""
+    if op is not None and op.mail:
+        return True
+    words = set(_MAIL_SPLIT.split(template.id.lower()))
+    if words & MAIL_WORDS:
+        return True
+    return any(mail_host(origin) for _region, origin in template.hosts) or (
+        bool(template.host_suffix) and mail_host(template.host_suffix.lstrip(".")))
 
 
 # ── The validator ───────────────────────────────────────────────────────────
@@ -813,6 +900,23 @@ def _check_projection(where: str, op: Operation) -> None:
         named = {op.total.field, *([op.total.currency] if op.total.currency else [])}
         if op.total.items != proj.items or not named <= set(proj.fields):
             raise TemplateError("projection", where, "the projection keeps the fields of the total")
+    _check_projection_types(where, proj)
+
+
+def _check_projection_types(where: str, proj: Projection) -> None:
+    """The column types of a projection (DATA-3a): each pair names a kept
+    field once, with a type of :data:`COLUMN_TYPES`."""
+    types = proj.types
+    if not isinstance(types, tuple) or not all(
+            isinstance(pair, tuple) and len(pair) == 2
+            and isinstance(pair[0], str) and isinstance(pair[1], str) for pair in types):
+        raise TemplateError("projection", where, "the types of a projection are pairs")
+    names = [name for name, _ in types]
+    if len(names) != len(set(names)) or not set(names) <= set(proj.fields):
+        raise TemplateError("projection", where,
+                            "a type names a field that the projection keeps, once")
+    if any(kind not in COLUMN_TYPES for _, kind in types):
+        raise TemplateError("projection", where, "a column type is of the closed list")
 
 
 def _check_summary(where: str, op: Operation) -> None:
@@ -1141,8 +1245,11 @@ def _check_size(op: Operation, args: Mapping[str, Any]) -> None:
 
 __all__ = [
     "CHOICE_VALUE",
+    "COLUMN_TYPES",
     "HOST_PARTITIONS",
     "HOST_SUFFIXES",
+    "MAIL_PROVIDER_HOSTS",
+    "MAIL_WORDS",
     "MAX_ANSWER_CAP",
     "MAX_CHOICES",
     "MAX_ORG_OPS",
@@ -1177,6 +1284,8 @@ __all__ = [
     "TemplateError",
     "Total",
     "build",
+    "mail_host",
+    "mail_source",
     "path_shape_is_closed",
     "preset_operation",
     "suffix_host",

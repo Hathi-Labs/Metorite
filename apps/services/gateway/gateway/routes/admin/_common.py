@@ -970,6 +970,10 @@ async def assert_group_rule_gate(
     write on the same session. So a PUT that names the group waits for that
     commit, and it then reads the new members. Call this before any other row
     lock of the transaction (:data:`ORG_RULE_LOCKS` says why).
+
+    FO-43b (``whatsapp_assistant_channel.md`` §19.3, A5): after the
+    integration case, :func:`_assert_group_channel_gate` applies the same two
+    rules to a group that the policy of an active team channel binds.
     """
     from acb_auth.integration_access import rules_name_group
 
@@ -981,21 +985,74 @@ async def assert_group_rule_gate(
             status_code=503,
             detail="Could not read who can use each integration. Try again.",
         ) from exc
-    if not rules_name_group(raw, slug):
+    if rules_name_group(raw, slug):
+        if deleting:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"A rule of who can use an integration names the team '{slug}'. "
+                    "Change that rule first."
+                ),
+            )
+        if not admin.has_permission("admin:access:manage"):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"A rule of who can use an integration names the team '{slug}', "
+                    "so a change of its members needs 'admin:access:manage'."
+                ),
+            )
+    await _assert_group_channel_gate(db, slug, admin, deleting=deleting)
+
+
+async def _assert_group_channel_gate(
+    db: Any, slug: str, admin: UserContext, *, deleting: bool,
+) -> None:
+    """The channel case of :func:`assert_group_rule_gate` (FO-43b, A5).
+
+    1. Lock the ``org_group`` row: ``FOR UPDATE`` for a delete, ``FOR SHARE``
+       for a member write. A policy save holds ``FOR NO KEY UPDATE`` on the
+       same row, so the gate waits for it.
+    2. After the lock, read the active channels whose policy binds
+       ``group:<slug>``. A save that committed while the gate waited is then
+       visible.
+    3. A delete gets 409 with the title of each channel. A member write gets
+       403 without ``admin:access:manage``.
+    4. A failed read is 503.
+
+    The org row lock of the integration case comes first. The save locks no
+    org row, so the two orders make no cycle. The package reads the org from
+    the bound session (R5).
+    """
+    from gateway.team_channels.policy import bound_channel_titles, lock_group
+
+    try:
+        found = await lock_group(db, slug, lock="delete" if deleting else "member")
+        titles = await bound_channel_titles(db, f"group:{slug}") if found else []
+    except Exception as exc:
+        _log.warning("group_channel_gate_read_failed", error=type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not read which team channels bind this team. Try again.",
+        ) from exc
+    if not found:
+        raise HTTPException(status_code=404, detail=f"No group '{slug}'.")
+    if not titles:
         return
+    named = ", ".join(f"'{t}'" for t in titles)
     if deleting:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"A rule of who can use an integration names the team '{slug}'. "
-                "Change that rule first."
+                f"The team channel {named} binds the team '{slug}'. "
+                "Remove the policy of that channel first."
             ),
         )
     if not admin.has_permission("admin:access:manage"):
         raise HTTPException(
             status_code=403,
             detail=(
-                f"A rule of who can use an integration names the team '{slug}', "
+                f"The team channel {named} binds the team '{slug}', "
                 "so a change of its members needs 'admin:access:manage'."
             ),
         )
