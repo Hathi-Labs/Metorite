@@ -21935,6 +21935,25 @@ browser sent the answer as a chat message, and the next run drew a new card. The
 press sent nothing, and the old card read "Approved". The RESUME path of
 `chat_run_continuity.md` §4.12 takes a bare `APPROVE` only, so it never took a form answer.
 
+**The decisions it rests on.**
+
+- **D-RES-1** (`chat_run_continuity.md` §4.12.8, owner 2026-11-14). A tap on a parked card
+  is the member's consent at the time of the tap, for the life of the row.
+- **D-RES-2** (same table). It kept a reply form on the resend path. The owner's design
+  call on task 5642 (2026-12-08) amends it for the reply card and the new-mail card only.
+  A Send of either acts on the old card with no model. A held card, a rows card, a
+  forward and a draft card keep D-RES-2.
+- **D-RES-6** (same table). A parked card looks the same as a live wait, so its Send
+  must act the same way.
+- **HRD-16** (owner decision 2026-11-23). A repeat of an answer that a card already took
+  acts on nothing, and the browser sends nothing again.
+- **HRD-22b** (`chat_run_continuity.md` S2 item 8). An approved twin of a parked card
+  stops a late act (`late_approve.twin_ran`).
+- **D15** (`work_plan.md` §3). The tenant is a row under FORCE RLS. Each read and the
+  claim run in the session's org, and R5 binds the new Redis marks.
+- **D211** (`work_plan.md` §3). This is a Rung 0 fix: a live feature that sent nothing on
+  the first press.
+
 **The rules.**
 
 1. **The late act.** `POST /agent/respond-input` calls `late_card.act_parked_card` for a
@@ -21951,7 +21970,22 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    session's member, in the request's thread, with kind `confirmation`. An `open` row
    needs a dead or an idle run, as for a late answer. A held new-mail card (§21) keeps
    the old path, because `held_card_act` is its act: a `held-card` record of the id
-   returns None. Each miss takes the old path.
+   returns None. Each miss takes the old path. With no waiting row, the press reads the
+   mark once more for up to 2 seconds, because another press can sit between its claim
+   and its mark (review P2-a). The other press writes its mark at once after the claim,
+   before the My Day bump.
+3a. **A newer card already sent it** (review P1-a). The mark of a card names that card
+   only, so it cannot see a newer card. Two witnesses run before the claim, and each
+   fails closed. `late_approve.twin_ran` (HRD-22b) finds an approved twin of the card,
+   with the same title, detail and context, in any chat. `pending_ask.answered_since`
+   finds an approved card of the same chat that sent a mail to one of the same To
+   people after this card was asked. Either one answers "A newer card already sent this
+   mail at 14:05", and nothing is sent. A stored answer that does not parse counts as a
+   possible twin.
+3b. **A word that mixes scripts** (review P1-b, H-393). A live card of a held chat refuses
+   such a word in the text or the subject. A late act has no run that can say whether
+   the chat is held, so it refuses the word for each card, before the claim. Its words
+   are the words of the live card.
 4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Ask the
    assistant to draft it again." The reply act takes its record in a strict mode here, so a gone record never
    sends with no check. A refusal of the act sends nothing and gives the act's own words.
@@ -21972,12 +22006,16 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    `sent`, before it takes the answer. `POST /email/drafts/send` takes
    `pg_try_advisory_xact_lock` on the draft id before it reads the row. A second send of
    the same draft gets 409 and calls no provider. The lock is of the transaction, because
-   `_commit_draft_move` writes the row from a second session.
+   `_commit_draft_move` writes the row from a second session. The tool `send_draft`
+   reads that 409 as "This draft is being sent now. Nothing else was sent.", and never
+   as a draft that changed (review P2-c).
 9. **The words.** A 200 carries `card: {action, at}`. Each refusal is a 409 with
    `detail.error` `card_act` and an `outcome`. The browser reads it as answered, so it
    never sends the answer again as a message. The line reads "Sent 14:05" in the member's
    own clock. A live card reads "You pressed Send" with the neutral look, because its reply
-   says if the mail went. No email card line reads "Approved", in this tab or in another.
+   says if the mail went. A press that another press already sends reads "Sending ·
+   Another press is already sending it" with the neutral look and no spinner, because
+   this tab gets no end of that send (review P2-b). No email card line reads "Approved", in this tab or in another.
    Each refusal names one next step, such as "Ask the assistant to draft it again".
 10. **The sent record.** A late send writes the sent record of the chat (task 3594,
     `card_record`) with the session's org and member and the row's thread. The next turn

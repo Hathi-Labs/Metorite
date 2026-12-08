@@ -19,13 +19,19 @@ statement, never a read and then a write:
    an earlier press exists (``card_sent.read``). The ask row of the card
    still waits, in the session's tenant, for the session's member, in the
    request's thread. An ``open`` row needs a dead or idle run, as for a late
-   answer (``chat_recovery.card_answer_from_ask``).
+   answer (``chat_recovery.card_answer_from_ask``). A held card keeps its own
+   act. With no waiting row, the press asks for the mark once more, because
+   another press can sit between its claim and its mark (review P2-a).
+   A word that mixes scripts refuses, as a held live card does (H-393, review
+   P1-b). A newer card that sent a mail to the same people, or an approved
+   twin of the card (HRD-22b ``twin_ran``), stops it (review P1-a).
 2. THE claim: ``pending_ask.move_ask`` moves the row from waiting to
    ``answered`` in ONE Postgres statement. Two presses at the same moment
    race on that row lock, and exactly one gets the row back. The loser never
    touches the card record. It reads the mark and says what happened.
-3. The ``sending`` mark (``card_sent.claim``). A fault fails closed: nothing
-   is sent, and the member reads one sentence.
+3. The ``sending`` mark (``card_sent.claim``), at once after the claim and
+   before any other wait. A fault fails closed: nothing is sent, and the
+   member reads one sentence.
 4. The act takes the card record with ``GETDEL``, the second guard, and only
    then calls the provider. A record that is gone answers "This card
    expired", and nothing is sent.
@@ -63,6 +69,10 @@ NOT_SENT = "not_sent"
 EXPIRED = "expired"
 UNKNOWN = "unknown"
 ANSWERED = "answered"
+#: Review P1-a: a newer card of the same chat already sent a mail to the same
+#: people, or a twin of the card was answered. The old card sends nothing.
+NEWER_SENT = "newer_sent"
+NEWER_ANSWERED = "newer_answered"
 
 #: The words of each refusal. Each claims only what is true, and names one
 #: next step. The browser shows its own words with the member's own clock.
@@ -74,6 +84,9 @@ WORDS = {
     EXPIRED: "This card expired, so nothing was sent. Ask the assistant to draft it again.",
     UNKNOWN: "The mail server did not confirm the send. Check Sent before you draft it again.",
     ANSWERED: "Someone already answered this card. Check Sent before you ask again.",
+    NEWER_SENT: "A newer card already sent this mail at {at}. It was not sent again.",
+    NEWER_ANSWERED: ("A newer card of this mail was already answered, so nothing was sent. "
+                     "Check Sent before you ask again."),
 }
 #: The words when the sending mark cannot be written. Nothing was sent.
 NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
@@ -210,6 +223,89 @@ async def _waiting_row(org: str, me: str, card_id: str, thread_id: str
     return row
 
 
+def _to_of(kind: str, answer: str) -> set[str]:
+    """The ticked To of a reply or new-mail answer, in lower case."""
+    from acb_skills.reply_card import parse_new_mail_answer, parse_reply_answer
+
+    choice = parse_new_mail_answer(answer) if kind == "new" else parse_reply_answer(answer)
+    return {a.strip().lower() for a in (choice.to if choice else ())}
+
+
+def _sent_to_of(answer: str) -> set[str] | None:
+    """The To of an answer that SENT a mail: a reply or a new mail with action
+    ``send``. An empty set for any other answer. None for a form answer that
+    does not parse (it was cut when stored), so the caller fails closed."""
+    from acb_skills.reply_card import parse_new_mail_answer, parse_reply_answer
+
+    choice = parse_new_mail_answer(answer) or parse_reply_answer(answer)
+    if choice is not None:
+        return ({a.strip().lower() for a in choice.to} if choice.action == "send"
+                else set())
+    return None if '"reply"' in str(answer or "")[:40] else set()
+
+
+async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
+                        answer: str) -> None:
+    """Review P1-a: a stale parked card never sends a mail that a newer card
+    already sent. Two witnesses, before any claim, and each fails closed:
+
+    1. ``late_approve.twin_ran`` (HRD-22b), as ``_resume_from_row`` asks: a twin
+       of the card (the same title, detail and context, so the same people and
+       subject) was approved after the card was asked, in any chat.
+    2. ``pending_ask.answered_since``: an approved card of the same chat, after
+       this card was asked, sent a mail to one of the same To people.
+
+    The mark of a card is keyed by its own id, so it cannot see a newer card."""
+    from acb_skills.late_approve import twin_ran
+    from orchestrator import pending_ask
+
+    if await twin_ran(org, me, row):
+        _log.info("email.card_late_refused", reason="twin_ran")
+        raise refusal(NEWER_ANSWERED)
+    to = _to_of(kind, answer)
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(
+            pending_ask.answered_since, org, thread_id=str(row.get("thread_id") or ""),
+            member=me, since=str(row.get("asked_at") or ""),
+            request_id=str(row.get("request_id") or "")), 3.0)
+    except Exception as exc:  # the class only: the rows hold the members' answers
+        _log.warning("email.card_late_refused", reason="newer_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=UNCHECKED) from None
+    for other in rows:
+        sent_to = _sent_to_of(str(other.get("answer") or ""))
+        if sent_to is None:
+            _log.info("email.card_late_refused", reason="newer_unparsed")
+            raise refusal(NEWER_ANSWERED)
+        if sent_to & to:
+            _log.info("email.card_late_refused", reason="newer_sent")
+            raise refusal(NEWER_SENT, at=str(other.get("answered_at") or ""))
+
+
+def _refuse_lookalike(kind: str, answer: str) -> None:
+    """Review P1-b: the H-393 check of the member's edited text. A live card
+    of a held chat refuses a word that mixes scripts (``agents._lookalike_check``).
+    A late act has no run that can say whether the chat read outside mail, so
+    it refuses such a word for each card: it fails closed. The words are the
+    words of the live card."""
+    from acb_skills.reply_card import (
+        lookalike_refusal,
+        parse_new_mail_answer,
+        parse_reply_answer,
+    )
+
+    if kind == "new":
+        mail = parse_new_mail_answer(answer)
+        texts = {"subject": mail.subject, "text": mail.body} if mail else {}
+    else:
+        reply = parse_reply_answer(answer)
+        texts = {"text": reply.body} if reply else {}
+    said = lookalike_refusal({k: v for k, v in texts.items() if v})
+    if said:
+        _log.info("email.card_late_refused", reason="lookalike")
+        raise refusal(NOT_SENT, said.replace("Not sent.", "Nothing was sent or saved.", 1))
+
+
 def _words_of(exc: HTTPException) -> str:
     """The words of an act's refusal, for the member."""
     detail = exc.detail
@@ -248,6 +344,32 @@ async def _act(kind: str, card_id: str, answer: str, thread_id: str,
     return await act_reply_card(req, background, user, strict=True, progress=progress)
 
 
+async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind: str,
+                       answer: str, user: UserContext) -> dict[str, Any] | None:
+    """The waiting row of the card when a late act may claim it, or None for
+    the old path. Each check reads, and none claims. A refusal raises."""
+    # A mark says that an earlier press acted on this card.
+    mark = await _read_mark(user, request_id)
+    if mark is not None:
+        _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
+        raise _from_mark(mark)
+    # A held card keeps its own act (``held_card_act``), on the old path.
+    if kind == "new" and await _is_held_card(user, request_id):
+        return None
+    row = await _waiting_row(org, me, request_id, thread_id)
+    if row is None:
+        # Review P2-a: press A can sit between its claim and its mark. Ask
+        # for the mark once, so this press never takes the old path then.
+        mark = await _wait_mark(user, request_id)
+        if mark is not None:
+            raise _from_mark(mark)
+        return None
+    # The checks of the answer (review P1-b and P1-a).
+    _refuse_lookalike(kind, answer)
+    await _refuse_newer(org, me, row, kind, answer)
+    return row
+
+
 async def act_parked_card(
     *, request_id: str, answer: str, thread_id: str | None, user: UserContext,
     background: BackgroundTasks,
@@ -269,15 +391,8 @@ async def act_parked_card(
     kind = card_kind(answer, org)
     if kind is None:
         return None
-    # 1. A mark says that an earlier press acted on this card.
-    mark = await _read_mark(user, request_id)
-    if mark is not None:
-        _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
-        raise _from_mark(mark)
-    # A held card keeps its own act (``held_card_act``), on the old path.
-    if kind == "new" and await _is_held_card(user, request_id):
-        return None
-    if await _waiting_row(org, me, request_id, thread_id) is None:
+    # 1. The read-only checks. None takes the old path.
+    if await _checked_row(org, me, request_id, thread_id, kind, answer, user) is None:
         return None
     # 2. THE claim: one statement moves the row once.
     try:
@@ -295,17 +410,18 @@ async def act_parked_card(
         _log.info("email.card_late_refused", reason="claim_lost",
                   state=(mark or {}).get("state", ""))
         raise _from_mark(mark) if mark else refusal(ANSWERED)
-    from gateway.routes.shell import cache as feed_cache
-
-    # The card no longer waits, so its My Day card leaves (WS-58 MD-3f).
-    await feed_cache.bump_member_safe(org, me)
-    # 3. The sending mark. With no mark, no act: it fails closed.
+    # 3. The sending mark, at once after the claim (review P2-a): a press that
+    # reads no waiting row then finds it. With no mark, no act: it fails closed.
     try:
         claimed = await card_sent.claim(user, request_id)
     except Exception as exc:  # the class only
         _log.warning("email.card_late_refused", reason="mark_failed",
                      error=type(exc).__name__)
         claimed = False
+    from gateway.routes.shell import cache as feed_cache
+
+    # The card no longer waits, so its My Day card leaves (WS-58 MD-3f).
+    await feed_cache.bump_member_safe(org, me)
     if not claimed:
         raise refusal(NOT_SENT, NOT_RECORDED)
     # 4. The one act of the card, which takes the record once.

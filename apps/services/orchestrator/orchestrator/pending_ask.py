@@ -451,6 +451,45 @@ def twin_approved_since(organization_id: str, member: str, row: dict[str, Any]) 
         return s.execute(text(_TWIN_APPROVED_SQL), params).first() is not None
 
 
+#: Task 5642 (review P1-a): the answers of the other cards of one thread and
+#: member, answered after a parked card was asked. The org predicate stands
+#: beside RLS, as in ``move_ask``.
+_ANSWERED_SINCE_SQL = (
+    "SELECT request_id, answer, answered_at FROM chat_pending_ask "
+    "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+    "  AND actor_email = :actor AND kind = 'confirmation' AND state = 'answered' "
+    "  AND request_id <> :rid AND answered_at > CAST(:since AS timestamptz) "
+    "  AND answer LIKE 'APPROVE %' "
+    "ORDER BY answered_at LIMIT 50"
+)
+
+
+def answered_since(organization_id: str, *, thread_id: str, member: str,
+                   since: str, request_id: str) -> list[dict[str, Any]]:
+    """The other cards of *thread_id* that *member* approved after *since*,
+    oldest first: ``request_id``, ``answer`` and ``answered_at``.
+
+    The late Send of a parked email card (task 5642) reads it before its
+    claim. A newer card of the same chat that already sent a mail to the same
+    people stops the old card, so one mail never goes twice. Sync: callers run
+    it in a thread. R8 fence: ``tests/unit/test_late_card_send_r8.py``."""
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(_ANSWERED_SINCE_SQL), {
+            "org": organization_id, "tid": thread_id,
+            "actor": (member or "").strip().lower(), "rid": request_id, "since": since,
+        }).fetchall()
+    out = []
+    for r in rows:
+        m = dict(r._mapping)
+        if m.get("answered_at") is not None:
+            m["answered_at"] = m["answered_at"].isoformat()
+        out.append(m)
+    return out
+
+
 def waiting_asks(
     organization_id: str,
     *,

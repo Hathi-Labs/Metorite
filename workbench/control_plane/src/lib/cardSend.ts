@@ -122,7 +122,7 @@ export function cardActText(r: CardActResult, label: string): string {
     case "already_saved":
       return hhmm ? `Already saved at ${hhmm} · ${label}` : `Already saved · ${label}`;
     case "sending":
-      return `Sending · ${label}. Check Sent in a moment.`;
+      return `Sending · ${label}. Another press is already sending it. Check Sent in a moment.`;
     case "expired":
       return `Not sent · ${label}. This card expired. Ask the assistant to draft it again.`;
     case "unknown":

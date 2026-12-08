@@ -143,6 +143,11 @@ describe("the line of an email card", () => {
     expect(sent.receipts[0].kind).toBe("approved");
     const unknown = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", { outcome: "unknown" }));
     expect(unknown.receipts[0].kind).toBe("notDone");
+    // Review P2-b. Mutation: give "sending" the spinner of "applying", which
+    // never ends, because this tab gets no end of the other press.
+    const other = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", { outcome: "sending" }));
+    expect(other.receipts[0].kind).toBe("closed");
+    expect(line(other)).toBe(`Sending · ${LABEL}. Another press is already sending it. Check Sent in a moment.`);
   });
 
   // Mutation: drop `!shown.reply` from `approvedElsewhere`.

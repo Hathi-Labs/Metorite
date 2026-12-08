@@ -232,3 +232,82 @@ def test_the_draft_send_lock_admits_one_transaction(as_app, app_engine) -> None:
     finally:
         one.close()
         two.close()
+
+
+async def test_a_stale_card_never_resends_what_a_newer_card_sent(email) -> None:
+    """Review P1-a on the real table: X parks, a newer card Y of the same chat
+    sends to Kim (its row moves to ``answered`` with the send answer), then
+    the member presses X. ``pending_ask.answered_since`` runs as the app role,
+    and X sends nothing. Mutation: drop the thread or the time predicate."""
+    from gateway.routes.email.automation import late_card
+
+    w = email["w"]
+    x = await _parked_card(email)
+    y = uuid.uuid4().hex
+    assert pending_ask.insert_ask(w.org_a, {
+        "request_id": y, "thread_id": w.t_alice, "actor_email": _ALICE,
+        "kind": "confirmation", "question": "Email to kim, version 2",
+        "payload": {"request_id": y, "title": "Email to kim, version 2"},
+    })
+    sent = _answer().replace('"subject": "Rates"', '"subject": "Rates v2"')
+    assert pending_ask.move_ask(w.org_a, y, to="answered", from_states=pending_ask.WAITING,
+                                answer=sent)
+    with pytest.raises(HTTPException) as exc:
+        await late_card.act_parked_card(
+            request_id=x, answer=_answer(), thread_id=w.t_alice,
+            user=F.user(_ALICE, w.org_a), background=BackgroundTasks())
+    assert exc.value.status_code == 409
+    assert exc.value.detail["outcome"] == late_card.NEWER_SENT
+    assert email["sends"].mails == []
+    assert tuple(_row(email, x)) == ("parked", None)
+    # Another chat's newer send does not reach X: the read is of THIS thread.
+    rows = pending_ask.answered_since(w.org_a, thread_id="another-thread", member=_ALICE,
+                                      since="2000-01-01T00:00:00+00:00", request_id=x)
+    assert rows == []
+    # And org B reads none of org A's answers under RLS.
+    assert pending_ask.answered_since(w.org_b, thread_id=w.t_alice, member=_ALICE,
+                                      since="2000-01-01T00:00:00+00:00", request_id=x) == []
+
+
+async def test_a_press_between_the_claim_and_the_mark_reads_the_mark(
+    email, monkeypatch,
+) -> None:
+    """Review P2-a, in this order on the real row: press A moves the row and
+    stops before its mark. Press B reads no mark and no waiting row, and asks
+    for the mark. A then writes it. B answers from the mark and sends nothing.
+    Mutation: let B return None (the old path) when it finds no waiting row."""
+    from gateway.routes.email.automation import card_sent, late_card
+
+    w = email["w"]
+    rid = await _parked_card(email)
+    a_claimed, go, b_waits = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real_claim, real_wait = card_sent.claim, late_card._wait_mark
+
+    async def claim(*a: Any, **k: Any) -> bool:
+        a_claimed.set()  # the row moved: A sits between its claim and its mark
+        await go.wait()
+        return await real_claim(*a, **k)
+
+    async def wait_mark(*a: Any, **k: Any) -> Any:
+        b_waits.set()
+        return await real_wait(*a, **k)
+
+    monkeypatch.setattr(card_sent, "claim", claim)
+    monkeypatch.setattr(late_card, "_wait_mark", wait_mark)
+    user = F.user(_ALICE, w.org_a)
+
+    def press() -> Any:
+        return late_card.act_parked_card(request_id=rid, answer=_answer(), thread_id=w.t_alice,
+                                          user=user, background=BackgroundTasks())
+
+    a = asyncio.create_task(press())
+    await asyncio.wait_for(a_claimed.wait(), 30)
+    assert _row(email, rid)[0] == "answered"
+    b = asyncio.create_task(press())
+    await asyncio.wait_for(b_waits.wait(), 30)
+    go.set()
+    got = await asyncio.gather(a, b, return_exceptions=True)
+    assert isinstance(got[0], dict) and got[0]["card"]["action"] == "send", got
+    assert isinstance(got[1], HTTPException), got
+    assert got[1].detail["outcome"] in (late_card.SENDING, late_card.ALREADY_SENT)
+    assert len(email["sends"].mails) == 1

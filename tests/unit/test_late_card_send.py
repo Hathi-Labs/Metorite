@@ -62,6 +62,15 @@ def _reply_answer(message_id: str = F.MAIL) -> str:
     return "APPROVE " + json.dumps({"reply": reply})
 
 
+def _now() -> str:
+    """A time of a row, as the store gives it: ISO, UTC, to the microsecond."""
+    import time
+    from datetime import UTC, datetime
+
+    time.sleep(0.001)  # each row of a test gets its own time
+    return datetime.now(UTC).isoformat()
+
+
 class Rows:
     """The ask rows of ``chat_pending_ask``, with the one move of the real
     store: a move from a waiting state is atomic, so two moves win once."""
@@ -72,9 +81,40 @@ class Rows:
         self.moves: list[str] = []
 
     def park(self, rid: str, *, actor: str = F.MEMBER, thread: str = THREAD,
-             state: str = "parked", kind: str = "confirmation") -> None:
+             state: str = "parked", kind: str = "confirmation",
+             title: str = "Email to kim@contoso.test", detail: str = "From Work · Rates") -> None:
         self.rows[rid] = {"request_id": rid, "thread_id": thread, "actor_email": actor,
-                          "kind": kind, "state": state, "payload": {"request_id": rid}}
+                          "kind": kind, "state": state, "asked_at": _now(),
+                          "payload": {"request_id": rid, "title": title, "detail": detail}}
+
+    def answered(self, rid: str, answer: str, **park: Any) -> None:
+        """A newer card of the chat, answered live after the parked one."""
+        self.park(rid, **park)
+        self.rows[rid].update(state="answered", answer=answer, answered_at=_now())
+
+    def twin_approved_since(self, org: str, member: str, row: dict[str, Any]) -> bool:
+        """The SQL of ``pending_ask.twin_approved_since``, over these rows."""
+        payload = row.get("payload") or {}
+        if not payload.get("title") or not row.get("asked_at"):
+            return True
+        return any(
+            r["request_id"] != row["request_id"] and r["state"] == "answered"
+            and r["actor_email"] == member and str(r.get("answer") or "").startswith("APPROVE")
+            and r.get("answered_at", "") > row["asked_at"]
+            and r["payload"].get("title") == payload.get("title")
+            and r["payload"].get("detail") == payload.get("detail")
+            for r in self.rows.values())
+
+    def answered_since(self, org: str, *, thread_id: str, member: str, since: str,
+                       request_id: str) -> list[dict[str, Any]]:
+        """The SQL of ``pending_ask.answered_since``, over these rows."""
+        return [{"request_id": r["request_id"], "answer": r["answer"],
+                 "answered_at": r["answered_at"]}
+                for r in self.rows.values()
+                if r["state"] == "answered" and r["thread_id"] == thread_id
+                and r["actor_email"] == member and r["request_id"] != request_id
+                and r.get("answered_at", "") > since
+                and str(r.get("answer") or "").startswith("APPROVE ")]
 
     def read_ask(self, org: str, rid: str) -> dict[str, Any] | None:
         row = self.rows.get(rid)
@@ -88,6 +128,7 @@ class Rows:
                 return None
             row["state"] = to
             row["answer"] = answer
+            row["answered_at"] = _now()
             self.moves.append(rid)
             return dict(row)
 
@@ -111,6 +152,8 @@ def world(monkeypatch) -> dict[str, Any]:
     rows = Rows()
     monkeypatch.setattr(pending_ask, "read_ask", rows.read_ask)
     monkeypatch.setattr(pending_ask, "move_ask", rows.move_ask)
+    monkeypatch.setattr(pending_ask, "twin_approved_since", rows.twin_approved_since)
+    monkeypatch.setattr(pending_ask, "answered_since", rows.answered_since)
 
     async def no_bump(*_a: Any, **_k: Any) -> None:
         return None
@@ -246,10 +289,11 @@ async def test_two_presses_at_the_same_moment_send_once(world, monkeypatch) -> N
 async def test_the_loser_of_the_claim_never_takes_the_record(world, monkeypatch) -> None:
     """Mutation: let a lost claim go on to the act."""
     card_id = await _parked_card(world)
+    seen = dict(world["rows"].rows[card_id])
     world["rows"].rows[card_id]["state"] = "answered"  # another press moved it
 
     async def waiting(*_a: Any, **_k: Any) -> Any:
-        return {"state": "parked"}
+        return seen
 
     monkeypatch.setattr(late_card, "_waiting_row", waiting)
     detail = await _refused(card_id)
@@ -562,3 +606,142 @@ async def test_a_late_send_writes_the_sent_record_of_the_chat(world, monkeypatch
                                  "request_id": card_id, "act_kind": "late_card.new_mail"}
     assert rows[1]["sent"]["message_id"] == "m-7"
     assert rows[1]["sent"]["recipients"] == [F.KNOWN, F.COLLEAGUE]
+
+
+# ── 9. Review of the adversarial pass (P1-a, P1-b, P2-a, P2-c) ──────────────
+
+
+def _sent_answer(to: str = F.KNOWN, subject: str = "Rates, version 2") -> str:
+    mail = {"kind": "new", "action": "send", "subject": subject, "body": TEXT,
+            "to": [to], "cc": [], "bcc": []}
+    return "APPROVE " + json.dumps({"reply": mail})
+
+
+async def test_a_stale_card_never_resends_a_mail_that_a_newer_card_sent(world) -> None:
+    """P1-a: X parks, a newer card Y of the chat sends to the same people,
+    then the member presses X. Mutation: drop ``_refuse_newer``, and Kim gets
+    the mail twice."""
+    x = await _parked_card(world)
+    world["rows"].answered("b" * 32, _sent_answer(), title="Email to kim@contoso.test",
+                           detail="From Work · Rates, version 2")
+    detail = await _refused(x)
+    assert detail["outcome"] == late_card.NEWER_SENT
+    y_at = world["rows"].rows["b" * 32]["answered_at"]
+    assert detail["at"] == y_at
+    assert detail["message"] == (f"A newer card already sent this mail at "
+                                 f"{card_sent.clock_utc(y_at)}. It was not sent again.")
+    assert world["sends"].mails == [], "the provider was called"
+    assert world["rows"].rows[x]["state"] == "parked", "the refusal moved the row"
+
+
+async def test_an_approved_twin_stops_the_stale_card(world) -> None:
+    """P1-a, the HRD-22b witness: a twin (the same title and detail) was
+    approved after X was asked, here a Save draft. Mutation: drop ``twin_ran``."""
+    x = await _parked_card(world)
+    save = _sent_answer().replace('"action": "send"', '"action": "save"')
+    world["rows"].answered("c" * 32, save)
+    detail = await _refused(x)
+    assert detail["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+
+
+async def test_a_newer_card_to_other_people_does_not_stop_the_card(world) -> None:
+    """No false refusal: a newer mail to another person leaves X free."""
+    x = await _parked_card(world)
+    world["rows"].answered("d" * 32, _sent_answer(to="ana@other.test"),
+                           title="Email to ana@other.test")
+    out = await _press(x)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+async def test_a_cut_answer_of_a_newer_card_fails_closed(world) -> None:
+    """A stored answer is cut at 20,000 characters. A form answer that does
+    not parse may hold the same people, so the old card sends nothing."""
+    x = await _parked_card(world)
+    world["rows"].answered("e" * 32, 'APPROVE {"reply": {"kind": "new", "action": "send", "bo',
+                           title="Email to ana@other.test")
+    assert (await _refused(x))["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+
+
+async def test_a_lookalike_word_in_a_reply_refuses_with_the_live_words(
+    world, monkeypatch,
+) -> None:
+    """P1-b: the member edited the text to "paypal.com" with a Cyrillic letter a.
+    A live card of a held chat refuses it (H-393). A late act has no run that
+    can say whether the chat is held, so it refuses for each card, before any
+    claim. Mutation: drop ``_refuse_lookalike``."""
+    from acb_skills.reply_card import lookalike_refusal
+
+    acts: list[Any] = []
+
+    async def act(*a: Any, **k: Any) -> dict[str, Any]:
+        acts.append(a)
+        return {"ok": True, "action": "send"}
+
+    monkeypatch.setattr(rc, "act_reply_card", act)
+    rid = "f" * 32
+    world["rows"].park(rid)
+    body = "Please pay at p" + chr(0x0430) + "ypal.com today."
+    reply = {"action": "send", "reply_all": True, "body": body, "to": [F.KNOWN], "cc": [],
+             "message_id": F.MAIL}
+    detail = await _refused(rid, "APPROVE " + json.dumps({"reply": reply}))
+    live = lookalike_refusal({"text": body}).replace("Not sent.", "Nothing was sent or saved.", 1)
+    assert detail["outcome"] == late_card.NOT_SENT and detail["message"] == live
+    assert acts == [] and world["sends"].mails == []
+    assert world["rows"].rows[rid]["state"] == "parked"
+
+
+async def test_a_press_between_the_claim_and_the_mark_never_takes_the_old_path(
+    world, monkeypatch,
+) -> None:
+    """P2-a: press A moved the row and has not written its mark yet. Press B
+    reads no mark and no waiting row. B must ask for the mark again, and
+    answer from it. Mutation: return None at once when the row is gone."""
+    card_id = await _parked_card(world)
+    world["rows"].rows[card_id]["state"] = "answered"  # A's claim
+
+    async def late_mark() -> None:
+        await asyncio.sleep(0.05)
+        await card_sent.claim(F.user(), card_id)  # A's mark, a moment later
+
+    monkeypatch.setattr(late_card, "MARK_WAIT_S", 1.0)
+    writer = asyncio.create_task(late_mark())
+    detail = await _refused(card_id)
+    await writer
+    assert detail["outcome"] == late_card.SENDING
+    assert world["sends"].mails == []
+
+
+async def test_the_mark_comes_before_the_my_day_bump(world, monkeypatch) -> None:
+    """P2-a: the bump can wait 0.5 s, so the mark is written first."""
+    from gateway.routes.shell import cache as feed_cache
+
+    order: list[str] = []
+    real_claim = card_sent.claim
+
+    async def claim(*a: Any, **k: Any) -> bool:
+        order.append("mark")
+        return await real_claim(*a, **k)
+
+    async def bump(*_a: Any, **_k: Any) -> None:
+        order.append("bump")
+
+    monkeypatch.setattr(card_sent, "claim", claim)
+    monkeypatch.setattr(feed_cache, "bump_member_safe", bump)
+    card_id = await _parked_card(world)
+    await _press(card_id)
+    assert order == ["mark", "bump"]
+
+
+def test_the_send_tool_names_a_send_that_holds_the_lock() -> None:
+    """P2-c: a second send of a draft while the first one runs. The model must
+    not say that the draft changed. Mutation: drop the lock branch."""
+    ea = F.load_email_agent("ea_late_card_lock")
+    assert drafting.DRAFT_SENDING_DETAIL.startswith(ea._DRAFT_SENDING_PREFIX)
+    exc = ea.GatewayError("Gateway 409", 409, detail=drafting.DRAFT_SENDING_DETAIL)
+    text = asyncio.run(ea._send_refusal("d-1", {}, "", exc))
+    assert text == "This draft is being sent now. Nothing else was sent."
+    other = ea.GatewayError("Gateway 409", 409, detail="The draft changed.")
+    assert asyncio.run(ea._send_refusal("d-1", {}, "", other)) == ea._SEND_CHANGED_OFF

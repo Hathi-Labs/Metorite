@@ -588,8 +588,9 @@ function receiptHead(r: ConfirmationReceipt): string {
 }
 
 /** Task 5642: the look of the line of a card act. A mail that went keeps the
- *  check, a send in flight spins, a refusal is an alert, and a send that the
- *  mail server did not confirm is a warning. */
+ *  check, a refusal is an alert, and a send that the mail server did not
+ *  confirm is a warning. Another press that sends now takes the neutral look
+ *  with no spinner (review P2-b): this tab gets no end of that send. */
 function cardActKind(card: CardActResult): ConfirmationReceipt["kind"] {
   switch (card.outcome) {
     case "sent":
@@ -598,7 +599,7 @@ function cardActKind(card: CardActResult): ConfirmationReceipt["kind"] {
     case "already_saved":
       return "approved";
     case "sending":
-      return "applying";
+      return "closed";
     case "unknown":
       return "notDone";
     default:
