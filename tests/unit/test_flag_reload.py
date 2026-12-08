@@ -140,6 +140,22 @@ def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not answer_stand_ins_on("globex")
 
 
+def test_agent_notices_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-64, agent_coordination.md §3.11.1. The reload list holds the
+    key, and the one reader sees a change with no restart."""
+    from gateway.routes.projects.filters import agent_notices_allowed
+
+    assert fr.reloadable("AGENT_NOTICES_ORGS")
+    # `setenv` records the key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_NOTICES_ORGS", "")
+    get_settings.cache_clear()
+    assert not agent_notices_allowed("acme")
+    env(**{**_START, "AGENT_NOTICES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_NOTICES_ORGS",)
+    assert agent_notices_allowed("acme")
+    assert not agent_notices_allowed("globex")
+
+
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-67 TS-2a, one_assistant_context.md §4.2.9. The reload list holds the
     key, and the one reader sees a change with no restart."""
