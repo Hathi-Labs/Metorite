@@ -103,7 +103,7 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 9. `publisher` matches `[a-z][a-z0-9-]{1,39}`. Each text field holds at most 2,000 characters.
 10. `icon` is a name of `NAV_ICONS` in `acb_common/studio_manifest.py`. `licence` is one SPDX id, such as `MIT`, and not an expression.
 11. `deprecated` and `locked` name only the component keys of the manifest of this release.
-12. `support` is a link that starts with `https://` or `mailto:`, with no space. The card shows it as a link, so plain text and other schemes are refused.
+12. `support` is a link that starts with `https://` or `mailto:`. After the scheme it holds printable ASCII with no space, so no bidi mark hides in it. The card shows it as a link, so plain text and other schemes are refused.
 13. No JSON text of a release holds a NUL character or half of a UTF-16 pair (`json_bad_text`). A later database write fails on each one.
 
 ## 5. The release
@@ -130,7 +130,10 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 7. **Each tool reads one content.** The entries and the central directory cover each byte of the zip, with no gap. No byte comes before the first entry or after the end record. The zip and its entries have no comment.
 8. A deflate stream ends at the last byte of its entry. A stored entry has equal sizes. A Unicode Path or Unicode Comment extra field (`0x7075`, `0x6375`) refuses the release.
 9. A data descriptor is allowed, because a writer to a stream (`zip -`, Node `archiver`) makes one. A ZIP64 record is refused, because no release needs one.
+   That covers the ZIP64 end record, its locator and the `0x0001` extra field (`zip_zip64`).
 10. Python `zipfile` and `zip -r -X` with a list of files make a zip that passes. `zip -r` of a directory also writes directory entries, so the producer adds `-D`.
+11. **One parser reads the central directory:** the classic end record and its central records. `zipfile.ZipFile` builds no second view.
+12. An entry sets only the flag bits `0x2`, `0x4`, `0x8` and `0x800`. The local header has the same flags as the central record.
 
 ### 5.1a The caps (G7)
 
@@ -457,5 +460,6 @@ timeout 900 uv run pytest tests/unit/test_studio_listing_file_r8.py -q -n 2
 
 - **2026-12-08, PUB-0 (task 5576).** First version.
 - **2026-12-08, PUB-2a-3 (task 5600).** The audit answers G1 to G12 go into §4, §5, §6 and §14. §10 gets the rung column.
+- **2026-12-08, PUB-2a-3 (task 5600), fix round 2.** §5.1 items 9, 11 and 12 hold no ZIP64 record, one parser and the flag bits. §4 item 12 holds printable ASCII in `support`.
 - **2026-12-08, PUB-2a-3 (task 5600), fix round 1.** §4 items 12 and 13 hold the `support` link and `json_bad_text`. §5.1 items 7 to 10 hold one content for each tool. §7.7 item 4 holds the publisher ids that look like Aroh.
 - **2026-12-08, PUB-2a-3 (task 5600), build.** `acb_common/app_release.py` holds the pure release checks of §5 and §6.2, with their reason codes in `REASONS`. The fences are `test_app_release_format.py` and `test_app_catalog_ingest.py`.

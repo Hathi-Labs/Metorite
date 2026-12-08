@@ -32,7 +32,6 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import io
 import json
 import re
 import stat
@@ -178,11 +177,14 @@ _SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
 _DEPTH_TOKENS_RE = re.compile(r'[\[\]{}"\\]')
 #: A lone half of a UTF-16 pair, or a NUL. No JSON string of a release holds one.
 _BAD_TEXT_RE = re.compile("[\x00\ud800-\udfff]")
-#: ``support`` is a link: an https address or a mailto address, with no space.
-_SUPPORT_RE = re.compile(r"(?:https://|mailto:)[^\s]{3,}", re.ASCII)
+#: ``support`` is a link: an https address or a mailto address, in printable
+#: ASCII with no space. So no bidi mark and no look-alike letter hides in it.
+_SUPPORT_RE = re.compile(r"(?:https://|mailto:)[\x21-\x7e]{3,}", re.ASCII)
 #: The extra fields that give an entry a second name: the Info-ZIP Unicode
 #: Path (0x7075) and Unicode Comment (0x6375). Another tool reads that name.
 _NAME_EXTRAS = frozenset({0x7075, 0x6375})
+#: The ZIP64 extra field. A release of at most 1 MiB needs no ZIP64 record.
+_ZIP64_EXTRA = 0x0001
 
 #: The extensions and the first bytes of an archive. A release holds none (§6.2 step 4).
 _ARCHIVE_SUFFIXES = (".zip", ".jar", ".gz", ".tgz", ".tar", ".7z", ".rar", ".xz", ".bz2",
@@ -191,6 +193,9 @@ _ARCHIVE_MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b", b"BZ
                   b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"\x28\xb5\x2f\xfd")
 #: The zip flag bits of an encrypted entry: bit 0, and bit 6 (strong encryption).
 _ENCRYPTED_BITS = 0x0041
+#: The general-purpose flag bits that a release may set: the two bits of the
+#: deflate level (0x2, 0x4), a data descriptor (0x8) and a UTF-8 name (0x800).
+_ALLOWED_FLAGS = 0x0002 | 0x0004 | 0x0008 | 0x0800
 #: The zip flag bit of a data descriptor. Then the local header has no sizes.
 _DESCRIPTOR_BIT = 0x0008
 #: The zip flag bit of a UTF-8 name.
@@ -198,6 +203,8 @@ _UTF8_BIT = 0x0800
 _LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
 _CENTRAL_HEADER = struct.Struct("<4sHHHHHHIIIHHHHHII")
 _END_RECORD = struct.Struct("<4sHHHHIIH")
+_ZIP64_LOCATOR_SIZE = 20
+_ZIP64_END_SIZE = 56
 _READ_CHUNK = 64 * 1024
 
 # --- the reasons ------------------------------------------------------------
@@ -251,6 +258,8 @@ REASONS: Mapping[str, str] = {
     "zip_not_text": "A file of the zip is not UTF-8 text, or it holds a NUL character.",
     "zip_layout": "The zip has bytes outside its entries: a gap, bytes before or after, "
                   "a comment, or a compressed stream that ends before its size.",
+    "zip_zip64": "The zip holds a ZIP64 record. A release of at most 1 MiB needs none.",
+    "zip_flag_unknown": "An entry sets a flag bit that a release does not use.",
     "zip_name_ambiguous": "An entry gives its path in two ways, so another tool can read "
                           "another path.",
     "commit_mismatch": "A file of the zip is not the file of the app folder at the commit.",
@@ -896,17 +905,20 @@ def _extra_ids(extra: bytes) -> list[int]:
 def _check_names(info: zipfile.ZipInfo, local_extra: bytes = b"") -> None:
     """Refuse an entry that gives its path in two ways: a name that the
     reader changed (``filename`` is not ``orig_filename``), or a Unicode
-    Path or Unicode Comment extra field in the central or the local header."""
+    Path or Unicode Comment extra field in the central or the local header.
+    A ZIP64 extra field gives ``zip_zip64``."""
     if info.filename != info.orig_filename:
         raise ReleaseRefused("zip_name_ambiguous")
-    if _NAME_EXTRAS & {*_extra_ids(info.extra), *_extra_ids(local_extra)}:
+    ids = {*_extra_ids(info.extra), *_extra_ids(local_extra)}
+    if _NAME_EXTRAS & ids:
         raise ReleaseRefused("zip_name_ambiguous")
+    if _ZIP64_EXTRA in ids:
+        raise ReleaseRefused("zip_zip64")
 
 
 def _check_local_header(data: bytes, info: zipfile.ZipInfo) -> tuple[int, int]:
     """Refuse an entry whose local header does not agree with the central
-    directory: the name, the flags of encryption, name and data descriptor,
-    the method, and the CRC and sizes. With a data descriptor, the local
+    directory: the name, each flag bit, the method, and the CRC and sizes. With a data descriptor, the local
     header holds zero for the CRC and sizes, and the descriptor after the
     data holds them. Answers the offset of the data and the end of the entry."""
     offset = info.header_offset
@@ -923,7 +935,7 @@ def _check_local_header(data: bytes, info: zipfile.ZipInfo) -> tuple[int, int]:
     except UnicodeEncodeError as exc:  # pragma: no cover - the name was decoded so
         raise ReleaseRefused("zip_header_mismatch") from exc
     if (sig != b"PK\x03\x04" or name != central or method != info.compress_type
-            or (flags ^ info.flag_bits) & (_ENCRYPTED_BITS | _UTF8_BIT | _DESCRIPTOR_BIT)):
+            or flags != info.flag_bits):
         raise ReleaseRefused("zip_header_mismatch")
     _check_names(info, local_extra)
     data_start = start + name_len + extra_len
@@ -950,31 +962,69 @@ def _descriptor_size(data: bytes, pos: int, info: zipfile.ZipInfo) -> int:
     raise ReleaseRefused("zip_header_mismatch")
 
 
-def _check_end(data: bytes, count: int) -> int:
-    """Refuse a zip whose end is not one plain end record: no comment, no
-    byte after it, one disk, and a central directory of *count* entries
-    that ends where the end record starts. Answers the offset of the
-    central directory. So no byte hides after the entries."""
+def _central_entries(data: bytes) -> tuple[list[zipfile.ZipInfo], int]:
+    """The entries of the zip *data*, read by THIS parser only: the classic
+    end record at the last 22 bytes, then its central records.
+
+    ``zipfile.ZipFile`` is not used. It follows a ZIP64 end record, and so
+    it can read a second central directory that a classic reader does not
+    see. Here a ZIP64 locator or end record is refused, the end record has
+    no comment, one disk and equal counts, and the central records end
+    where the end record starts. Answers the entries and the offset of the
+    central directory."""
     end_at = len(data) - _END_RECORD.size
-    if end_at < 0:
-        raise ReleaseRefused("zip_layout")
-    (sig, disk, disk_cd, on_disk, total, size_cd, offset_cd,
+    if end_at < 0 or data[end_at:end_at + 4] != b"PK\x05\x06":
+        # An end record that is not at the end is a layout that hides bytes.
+        raise ReleaseRefused("zip_layout" if b"PK\x05\x06" in data else "zip_invalid")
+    (_sig, disk, disk_cd, on_disk, total, size_cd, offset_cd,
      comment_len) = _END_RECORD.unpack_from(data, end_at)
-    if (sig != b"PK\x05\x06" or disk or disk_cd or comment_len or on_disk != count
-            or total != count or offset_cd + size_cd != end_at):
+    locator_at = end_at - _ZIP64_LOCATOR_SIZE
+    record_at = locator_at - _ZIP64_END_SIZE
+    if (locator_at >= 0 and data[locator_at:locator_at + 4] == b"PK\x06\x07") or (
+            record_at >= 0 and data[record_at:record_at + 4] == b"PK\x06\x06"):
+        raise ReleaseRefused("zip_zip64")
+    # 0xFFFF and 0xFFFFFFFF tell a reader to take the value from a ZIP64 record.
+    if 0xFFFF in (on_disk, total) or 0xFFFFFFFF in (size_cd, offset_cd):
+        raise ReleaseRefused("zip_zip64")
+    if disk or disk_cd or comment_len or on_disk != total or offset_cd + size_cd != end_at:
         raise ReleaseRefused("zip_layout")
+    if total > MAX_ENTRIES:
+        raise ReleaseRefused("zip_too_many_entries")
+    infos: list[zipfile.ZipInfo] = []
     pos = offset_cd
-    for _ in range(count):
+    for _ in range(total):
         if pos + _CENTRAL_HEADER.size > end_at:
             raise ReleaseRefused("zip_layout")
-        fields = _CENTRAL_HEADER.unpack_from(data, pos)
-        name_len, extra_len, comment = fields[10], fields[11], fields[12]
-        if fields[0] != b"PK\x01\x02" or comment:
+        (sig, made_by, _need, flags, method, _time, _date, crc, csize, usize, name_len,
+         extra_len, comment, disk_start, internal, external,
+         offset) = _CENTRAL_HEADER.unpack_from(data, pos)
+        if sig != b"PK\x01\x02" or comment or disk_start:
             raise ReleaseRefused("zip_layout")
-        pos += _CENTRAL_HEADER.size + name_len + extra_len
+        start = pos + _CENTRAL_HEADER.size
+        pos = start + name_len + extra_len
+        if pos > end_at:
+            raise ReleaseRefused("zip_layout")
+        try:
+            name = data[start:start + name_len].decode(
+                "utf-8" if flags & _UTF8_BIT else "cp437")
+        except UnicodeDecodeError as exc:
+            raise ReleaseRefused("zip_path_unsafe") from exc
+        info = zipfile.ZipInfo(name)
+        info.orig_filename = name
+        info.flag_bits = flags
+        info.compress_type = method
+        info.CRC = crc
+        info.compress_size = csize
+        info.file_size = usize
+        info.extra = data[start + name_len:pos]
+        info.create_system = made_by >> 8
+        info.internal_attr = internal
+        info.external_attr = external
+        info.header_offset = offset
+        infos.append(info)
     if pos != end_at:
         raise ReleaseRefused("zip_layout")
-    return offset_cd
+    return infos, offset_cd
 
 
 def _inflate(raw: bytes, room: int, code: str) -> bytes:
@@ -1047,10 +1097,14 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     """The files of the zip *data*, as a map of path to bytes, read in
     memory only. Nothing touches a disk.
 
-    The checks, in order: the cap of the zip, the entry count, the end
-    record and the central directory, then for each entry the path, the
+    One parser of this module reads the end record and the central
+    directory (:func:`_central_entries`). ``zipfile.ZipFile`` builds no
+    second view of the entries.
+
+    The checks, in order: the cap of the zip, the end record, the entry
+    count and the central directory, then for each entry the path, the
     kind (no link, no directory entry, no special file), the encryption,
-    the method (stored or deflate), a duplicate or case-colliding name, the
+    the flag bits, the method (stored or deflate), a duplicate or case-colliding name, the
     local header and a second name. The entries and the central directory
     must cover each byte of the zip, with no gap. Then the read counts the
     unpacked bytes against :data:`MAX_UNPACKED_BYTES`. Each file is UTF-8
@@ -1062,15 +1116,7 @@ def read_zip(data: bytes) -> dict[str, bytes]:
         raise ReleaseRefused("zip_too_large")
     if not data.startswith(b"PK\x03\x04"):
         raise ReleaseRefused("zip_invalid")
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-        infos = zf.infolist()
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError, ValueError,
-            NotImplementedError, struct.error) as exc:
-        raise ReleaseRefused("zip_invalid") from exc
-    if len(infos) > MAX_ENTRIES:
-        raise ReleaseRefused("zip_too_many_entries")
-    offset_cd = _check_end(data, len(infos))
+    infos, offset_cd = _central_entries(data)
     seen: set[str] = set()
     spans: list[tuple[int, int, int]] = []
     for info in infos:
@@ -1078,6 +1124,8 @@ def read_zip(data: bytes) -> dict[str, bytes]:
         _check_entry_name(info.orig_filename)
         if info.flag_bits & _ENCRYPTED_BITS:
             raise ReleaseRefused("zip_encrypted")
+        if info.flag_bits & ~_ALLOWED_FLAGS:
+            raise ReleaseRefused("zip_flag_unknown")
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ReleaseRefused("zip_method")
         folded = info.orig_filename.lower()

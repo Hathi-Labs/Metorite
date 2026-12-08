@@ -289,6 +289,16 @@ def test_support_is_an_https_or_mailto_link(support: str) -> None:
     assert ar.parse_listing_json(_bytes(listing)).support == "mailto:help@aroh.example"
 
 
+@pytest.mark.parametrize("support", ["https://aroh.example/\u202esupport",
+                                     "https://\u0430roh.example", "mailto:h\u00e9lp@aroh.example"],
+                         ids=["bidi", "cyrillic", "latin-accent"])
+def test_support_is_printable_ascii_after_the_scheme(support: str) -> None:
+    """Fix round 2, P3-c: a bidi mark or a look-alike letter refuses the link."""
+    listing = _listing_doc()
+    listing["support"] = support
+    _refused("field_value", ar.parse_listing_json, json.dumps(listing).encode())
+
+
 def test_the_depth_scan_is_linear_on_a_string_with_no_end() -> None:
     """P1-2: a string that never ends, at the cap of the unpacked bytes.
     The old scan took about an hour on this text."""

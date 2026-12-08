@@ -417,6 +417,118 @@ def test_a_data_descriptor_that_disagrees_is_refused() -> None:
     _refused("zip_header_mismatch", ar.read_zip, bytes(data))
 
 
+# ── 1c. one parser of the central directory (fix round 2) ──────────────────
+
+
+def _local(name: bytes, body: bytes) -> bytes:
+    import zlib
+
+    return struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, 0, 0, 0, 0x21, zlib.crc32(body),
+                       len(body), len(body), len(name), 0) + name + body
+
+
+def _central(name: bytes, body: bytes, offset: int, extra: bytes = b"") -> bytes:
+    import zlib
+
+    return struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 0x314, 20, 0, 0, 0, 0x21,
+                       zlib.crc32(body), len(body), len(body), len(name), len(extra), 0, 0, 0,
+                       0o100644 << 16, offset) + name + extra
+
+
+_VISIBLE = b"export const a = 1;\n"
+_HIDDEN = b"export const a = 2;\n"
+
+
+def _zip64_shadow() -> bytes:
+    """The verifier's case. The classic central record A of ``lib/a.ts``
+    points inside its own extra field, at a hidden local header. That extra
+    field also holds a central record B (offset 0), a ZIP64 end record that
+    names B, and a ZIP64 locator. The classic end record names A. Python
+    ``zipfile`` follows the ZIP64 records and reads B, so it sees the
+    visible bytes. A classic reader follows A and sees the hidden bytes."""
+    name = b"lib/a.ts"
+    out = _local(name, _VISIBLE)
+    a_start = len(out)
+    hidden_at = a_start + 46 + len(name)
+    hidden_local = _local(name, _HIDDEN)
+    b_at = hidden_at + len(hidden_local)
+    record_b = _central(name, _VISIBLE, 0)
+    z64_at = b_at + len(record_b)
+    z64 = struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, len(record_b), b_at)
+    locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_at, 1)
+    record_a = _central(name, _HIDDEN, hidden_at, hidden_local + record_b + z64 + locator)
+    out += record_a
+    return out + struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(record_a), a_start, 0)
+
+
+def test_a_zip64_shadow_directory_is_refused() -> None:
+    data = _zip64_shadow()
+    assert zipfile.ZipFile(io.BytesIO(data)).read("lib/a.ts") == _VISIBLE
+    _refused("zip_zip64", ar.read_zip, data)
+
+
+def test_a_zip64_end_record_with_no_locator_is_refused() -> None:
+    data = _zip64_shadow().replace(b"PK\x06\x07", b"XX\x06\x07")
+    _refused("zip_zip64", ar.read_zip, data)
+
+
+def test_the_shadow_with_no_zip64_record_is_a_layout_refusal() -> None:
+    """With no ZIP64 record, the one parser reads A. Its offset points into
+    its own extra field, so the entries do not cover the zip."""
+    data = _zip64_shadow().replace(b"PK\x06\x07", b"XX\x06\x07").replace(
+        b"PK\x06\x06", b"XX\x06\x06")
+    with pytest.raises(ReleaseRefused) as info:
+        ar.read_zip(data)
+    assert info.value.code in ("zip_layout", "zip_header_mismatch")
+
+
+def test_read_zip_builds_no_zipfile_view(monkeypatch: Any) -> None:
+    """The class, not the case: no second parser reads the central directory."""
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("read_zip opened zipfile.ZipFile")
+
+    monkeypatch.setattr(ar.zipfile, "ZipFile", refuse)
+    data = (_GOLDEN / "assets" / _ZIP).read_bytes()
+    assert set(ar.read_zip(data)) == set(_golden_files())
+
+
+@pytest.mark.parametrize("where", ["central", "local"])
+def test_a_zip64_extra_field_is_refused(where: str) -> None:
+    """P3-a: the 0x0001 extra field changes the sizes for a ZIP64 reader."""
+    extra = struct.pack("<HHQ", 0x0001, 8, len(_OK))
+    data = bytearray(_zip([("lib/a.ts", _OK)], zipfile.ZIP_STORED))
+    if where == "central":
+        info = _mode("lib/a.ts", 0o100644)
+        info.extra = extra
+        data = bytearray(_zip([(info, _OK)], zipfile.ZIP_STORED))
+    else:
+        # Grow the local header only, and move the central directory.
+        lpos = data.index(b"PK\x03\x04")
+        (name_len,) = struct.unpack_from("<H", data, lpos + 26)
+        struct.pack_into("<H", data, lpos + 28, len(extra))
+        at = lpos + 30 + name_len
+        data[at:at] = extra
+        end = _end_record(bytes(data))
+        (offset,) = struct.unpack_from("<I", data, end + 16)
+        struct.pack_into("<I", data, end + 16, offset + len(extra))
+    _refused("zip_zip64", ar.read_zip, bytes(data))
+
+
+@pytest.mark.parametrize("bit", [0x0010, 0x0020, 0x2000, 0x0100])
+def test_zip_flag_unknown(bit: int) -> None:
+    """P3-b: only 0x2, 0x4, 0x8 and 0x800 may be set."""
+    _refused("zip_flag_unknown", ar.read_zip, _patch_flags(_zip([("lib/a.ts", _OK)]), bit))
+
+
+def test_the_local_flags_equal_the_central_flags() -> None:
+    data = bytearray(_zip([("lib/a.ts", _OK)]))
+    pos = data.index(b"PK\x03\x04")
+    (flags,) = struct.unpack_from("<H", data, pos + 6)
+    struct.pack_into("<H", data, pos + 6, flags ^ 0x0002)
+    _refused("zip_header_mismatch", ar.read_zip, bytes(data))
+
+
 def test_the_golden_zip_covers_each_byte() -> None:
     data = (_GOLDEN / "assets" / _ZIP).read_bytes()
     assert set(ar.read_zip(data)) == set(_golden_files())
