@@ -8,6 +8,8 @@
 
 **AMR-25 (one origin for the lines of a dispatcher, task 5125, §3.12.17 rule 9) is built, 2026-12-04, not merged.**
 
+**AMR-26 (one origin for the tree lines of a card, task 5703, §3.12.17 rule 10) is built, 2026-12-08, not merged.**
+
 **CIV-14g (the watcher hand-off of the answer rule, §5.8) is built, not merged, 2026-11-07.**
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
@@ -1381,6 +1383,17 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch, a lone line or an agent lights its pair. On a run that two branches share, both light. A pointer on a tree line lights no line. The rest dims. A pick of an agent does the same.
    - **Pan.** No line takes pointer events, so a drag that starts on a line pans the map. The page finds the line under the pointer from the points of the route (`linesAt`).
    - **The SW-106 map.** The same rule holds. With "Group by machine" on, the lanes stand left of the sessions, so the group leaves the left side of the card.
+
+10. **One origin for the tree lines of a card (AMR-26, task 5703, owner).** This rule amends rules 5 and 8. A person card with 10 sessions had 10 exit points.
+    - **One point.** The tree lines that leave one side of a card start at ONE point. On the right side, it is the middle of the card.
+    - **The trunk.** Two or more tree lines that leave the right side share one stub and one upright lane. One branch goes to each child, with a dot where it leaves the lane. The head is at the child only.
+    - **The branch.** Where the way is clear, the branch is one level run into the left side of the child. Else it turns on right angles and goes round the card.
+    - **Lanes.** Two trunks that stand beside each other never share a lane. A tree trunk shares an x only with a trunk wholly above it or below it.
+    - **With dispatch lines.** A dispatch line of the same card leaves below the middle. When a dispatch trunk holds that part, each other line leaves above the middle.
+    - **The crossings.** The router tries two orders of the trunks and keeps the one with fewer crossings. It does this on a map with at most 240 trunk lines.
+    - **The draw.** The tree colour is partly transparent. So only the highest branch and the lowest branch draw the stub and the trunk. A lit line draws its whole route.
+    - **Light.** A tree trunk lights nothing under the pointer, and a pick on it dims nothing.
+    - **The SW-106 map.** No change. Its tree lines are curves of React Flow from one handle at the middle of the card.
 
 **Not in this slice.** The old map of SW-106 keeps its lines.
 
@@ -3908,6 +3921,16 @@ They keep their own gates.
 - **Built, 2026-12-04.** Built, client only, with the team rows, the rings and the loops. The owner review is open.
 - **Round 3, 2026-12-05.** A test reads the probe fixtures of the verifier, with "Group by machine" on and off. It fails on a run that two groups share for more than 2px, and on a line through a node. On these fixtures at the default density, no cell of the line crossings is above `origin/main`. At compact density, two small cells are above it: fleetOf 12 with the grouping off (dispatch lines only) and kinds with the grouping on. The rules about shared runs and nodes hold on the fixtures. A rare random swarm can still break one of them. The test runs at the default density and at compact density (unit 0.92).
 
+#### AMR-26 · One origin for the tree lines of a card
+
+- **Metorite task.** 5703. Decision: the owner capture of the All lens, with 10 exit points on one person card.
+- **Scope.** §3.12.17 rule 10. Client only (`lib/agentGraph.ts`, `lib/agentLines.ts` and `components/AgentGraphLens.tsx`).
+- **Non-goals.** No read change, no flag, no migration. No change to the SW-106 map (`lib/agentMapRoutes.ts`).
+- **Done when.** A person card with 10 sessions draws one exit point and one trunk, with "Group by machine" on and off. A layout test asserts one start point for the tree lines of one card and side, and no line through a card. The line crossings of the AMR-24 fixtures do not go up. Captures show before and after.
+- **Fence.** `lib/agentGraphLines.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-25.
+- **Built, 2026-12-08.** Built, client only. On the fixtures of 25 to 52 agents, no cell of the line crossings is above the old code. One cell outside that range is above it. It is rigFleet 24 with the grouping off, which goes from 78 to 80 crossings. The golden geometry of `lib/agentGraphGolden.json` has new points for the tree lines only.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -4823,6 +4846,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-21 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib` and eslint on the changed files in `workbench/control_plane`, then captures of the toolbar at 1440 and 1024, the map under List and under Map, and the phone outline |
 | AMR-20d | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/sessions.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map and the List with the machine level by default, a "Machine not named" node with its tip, and the phone outline |
 | AMR-25 | `npx tsc --noEmit` and the whole `npx vitest run` in `workbench/control_plane`, then captures of both maps with a dispatcher of 10 agents |
+| AMR-26 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib/theme` in `workbench/control_plane`, then captures of the map with a person card of 10 sessions |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -5048,6 +5072,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
 - **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
 - **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-08, one origin for the tree lines of a card.** Task 5703, an owner capture. It adds §3.12.17 rule 10, the row AMR-26 and its verify row, and it amends rules 5 and 8. Built, client only.
 - **2026-12-04, one origin for a dispatcher.** Task 5125, an owner ask. It adds §3.12.17 rule 9, the row AMR-25 and its verify row, and it amends AMR-24. Built, client only.
 - **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
 - **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.

@@ -1004,7 +1004,8 @@ export function litForLines(
   const on = graph.edges.filter((e) => edgeIds.includes(e.id));
   if (on.length > 0) return new Set(on.flatMap((e) => [e.from, e.to]));
   if (lit !== null) return lit;
-  const picked = graph.edges.some((e) => e.route?.fan && (e.from === selectedId || e.to === selectedId));
+  // AMR-26: a tree trunk is no dispatch, so a pick on it lights nothing.
+  const picked = graph.edges.some((e) => e.kind === "dispatch" && e.route?.fan && (e.from === selectedId || e.to === selectedId));
   return picked ? relatedNodes(graph, selectedId!) : null;
 }
 
@@ -1023,12 +1024,36 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
 /**
  * AMR-25: every routed line the pointer can stand on. A trunk line and a lone
  * dispatch line light their pair. A tree line is inert: it lights nothing, and
- * a line beside it does not light through it.
+ * a line beside it does not light through it. AMR-26: so a tree trunk gives no
+ * dot here, and it never wins a tie with a dispatch line that crosses it.
  */
 export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
   return graph.edges.flatMap((e) =>
-    e.route ? { id: e.id, fan: e.route.fan ?? e.id, points: e.route.points, dot: e.route.dot ?? null, inert: e.kind !== "dispatch" } : [],
+    e.route ? { id: e.id, fan: e.route.fan ?? e.id, points: e.route.points, dot: e.kind === "dispatch" ? (e.route.dot ?? null) : null, inert: e.kind !== "dispatch" } : [],
   );
+}
+
+/**
+ * AMR-26: the tree lines that draw the stub and the trunk of their card: the one
+ * whose branch leaves highest and the one whose branch leaves lowest. The colour
+ * of a tree line is partly transparent, so ten strokes on one run would draw it
+ * near black. Each other line of the trunk draws its branch only.
+ */
+function trunkCarriers(edges: readonly GraphEdge[]): ReadonlySet<string> {
+  const ends = new Map<string, [GraphEdge, GraphEdge]>();
+  for (const e of edges) {
+    if (e.kind !== "tree" || !e.route?.fan || !e.route.dot) continue;
+    const [top, low] = ends.get(e.route.fan) ?? [e, e];
+    ends.set(e.route.fan, [e.route.dot.y < top.route!.dot!.y ? e : top, e.route.dot.y > low.route!.dot!.y ? e : low]);
+  }
+  return new Set([...ends.values()].flat().map((e) => e.id));
+}
+
+/** AMR-26: the part of a route from the dot where its branch leaves the trunk. */
+function fromDot(points: readonly Pt[], dot: Pt): Pt[] {
+  const on = (v: number, a: number, b: number) => v >= Math.min(a, b) - 0.01 && v <= Math.max(a, b) + 0.01;
+  const at = points.findIndex((b, i) => i > 0 && on(dot.x, points[i - 1].x, b.x) && on(dot.y, points[i - 1].y, b.y));
+  return at < 0 ? [...points] : [dot, ...points.slice(at)];
 }
 
 /**
@@ -1043,6 +1068,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     under.size > 0 ? under.has(e.id) : lit !== null && lit.has(e.from) && lit.has(e.to);
   // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
   const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
+  const carriers = trunkCarriers(graph.edges);
   return ordered.map((edge) => {
     const on = isLit(edge);
     // A dispatch line into a card that waits on that dispatcher takes the baton style.
@@ -1055,6 +1081,9 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
     const route = edge.route;
     const custom = Boolean(edge.label || edge.loop || route);
+    // AMR-26: a tree trunk draws one time. A lit line still draws its whole route, from the card.
+    const branchOnly = edge.kind === "tree" && route?.fan && route.dot && !on && !carriers.has(edge.id);
+    const points = branchOnly ? fromDot(route.points, route.dot!) : (route?.points ?? null);
     const handles = route
       ? routeHandles(edge, route)
       : {
@@ -1067,7 +1096,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null, fan: route?.fan ?? null, dot: route?.dot ?? null } }
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points, fan: route?.fan ?? null, dot: route?.dot ?? null } }
         : {}),
       focusable: false,
       selectable: false,
