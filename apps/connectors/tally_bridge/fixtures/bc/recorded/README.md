@@ -65,7 +65,10 @@ uv run pytest tests/unit/test_bc_fixtures.py tests/unit/test_bc_recorded.py
 
 3. Commit only the `RECORDED_SCRUBBED_*.json` files, on a branch.
 
-A failed case in `test_bc_recorded.py` shows a bug of the reader or of a
+The suite also fails on a recording with no rows. Then record again with
+inputs that give rows.
+
+A failed case in `test_bc_recorded.py` for another reason shows a bug of the reader or of a
 tool. Keep the files, and put the failure on task 5608.
 
 ## What the scrub keeps

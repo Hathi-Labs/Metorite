@@ -40,11 +40,12 @@ OTHER_HOST = "http://public.example.invalid"
 _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _FAKE_GUID = re.compile(r"00000000-0000-4000-9000-[0-9]{12}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?")
-_VERSION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,8}){0,4}")
+VERSION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,8}){0,4}( W1| [A-Z]{2})?")
 _ENUM = re.compile(r"[A-Za-z_][A-Za-z0-9_ ]{0,39}")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _AMOUNT_TEXT = re.compile(
-    r"[\s\-+(]*[₹$€£]?\s*\d[\d.,' \u00a0\u202f]*\)?-?(\s*(Dr|Cr))?\s*[₹€]?"
+    r"[\s\-+(\u2212]*(?:[A-Z]{3}\s?|[\u20b9$\u20ac\u00a3]\s*)?\d[\d.,' \u00a0\u202f]*\)?[-\u2212]?"
+    r"(\s*(?:Dr|Cr|[A-Z]{3}))?\s*[\u20b9\u20ac]?"
 )
 _TOKEN = re.compile(r"SCRUBBED(-[A-Za-z0-9_@.]+-[0-9]+)?")
 _KEY = re.compile(r"[@A-Za-z_][A-Za-z0-9_.@]{0,79}")
@@ -76,6 +77,18 @@ def _is_hex(units: list[tuple[str, bool]], at: int) -> bool:
     return at < len(units) and units[at][0] in "0123456789abcdefABCDEF"
 
 
+def _plain_hex(pair: str) -> str:
+    """The two hex digits of a ``%XX`` that is part of a name. A link that is
+    encoded twice can spell a name this way, so a byte of a letter changes. A
+    byte that UTF-8 never holds, such as ``FF``, stays."""
+    byte = int(pair, 16)
+    if byte < 128:
+        return "41" if chr(byte).isalnum() else pair
+    if byte <= 0xBF:
+        return "BC"
+    return "C3" if 0xC2 <= byte <= 0xF4 else pair
+
+
 def _skeleton(units: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     """The form of a name. A unit is a character, and whether it was encoded."""
     out: list[tuple[str, bool]] = []
@@ -84,7 +97,9 @@ def _skeleton(units: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     while i < len(units):
         ch, encoded = units[i]
         if ch == "%" and _is_hex(units, i + 1) and _is_hex(units, i + 2):
-            out.extend(units[i : i + 3])
+            out.append(units[i])
+            pair = _plain_hex(units[i + 1][0] + units[i + 2][0])
+            out += [(pair[0], units[i + 1][1]), (pair[1], units[i + 2][1])]
             i, run = i + 3, ""
             continue
         if _is_letter(ch):
@@ -209,13 +224,17 @@ class Scrubber:
             return self.guid(value)
         if _DATE.fullmatch(value):
             return value
-        if key in _VERSION_KEYS and _VERSION.fullmatch(value):
+        if key in _VERSION_KEYS and VERSION.fullmatch(value):
             return value
         if key in _ENUM_KEYS and _ENUM.fullmatch(value):
             return value
         if key in _CURRENCY_KEYS and _CURRENCY.fullmatch(value):
             return value
-        if _AMOUNT_KEY.search(key) and _AMOUNT_TEXT.fullmatch(value):
+        if _AMOUNT_KEY.search(key) and len(value) <= 40 and any(c.isdigit() for c in value):
+            # An amount in a form that is not known keeps its marks and its
+            # digit layout, because that form is what the recorder must learn.
+            if not _AMOUNT_TEXT.fullmatch(value):
+                value = "".join("a" if c.isalpha() else c for c in value)
             return self.amount_text(value)
         return self.token(key, value)
 
@@ -256,7 +275,7 @@ class Scrubber:
             elif name == "$skiptoken":
                 held = self._skips.setdefault(unquote(value), f"T{len(self._skips) + 1}")
                 out.append(f"{key}{eq}{held}")
-            elif re.fullmatch(r"\$?[A-Za-z_]{1,30}", name):
+            elif name in ("$filter", "aid", "$format", "company"):
                 out.append(f"{key}{eq}SCRUBBED")
             else:
                 out.append("SCRUBBED")
@@ -314,7 +333,9 @@ class Scrubber:
                 + self._rest(place[root.end() :], company)
             )
         else:
-            path = self._rest(place, company)
+            # A public base URL can rewrite the path. Keep the slash and the form.
+            lead = "/" if place.startswith("/") or host else ""
+            path = lead + self._rest(place.lstrip("/"), company)
         return host + path + (mark + self._query(query) if mark else "")
 
     # -- a whole answer -----------------------------------------------------
@@ -335,8 +356,8 @@ class Scrubber:
                 out[key] = [
                     self.row(r, company_row=company_row) for r in value if isinstance(r, dict)
                 ]
-            elif key == "error" and isinstance(value, dict):
-                code = value.get("code")
+            elif key == "error":
+                code = value.get("code") if isinstance(value, dict) else None
                 out[key] = {
                     "code": code
                     if isinstance(code, str) and _ERROR_CODE.fullmatch(code)
@@ -368,12 +389,14 @@ def _allowed(key: str, value: Any, company_row: bool) -> bool:
     if company_row and key in _COMPANY_NAME_KEYS:
         return is_skeleton(value)
     if key in _VERSION_KEYS:
-        return bool(_VERSION.fullmatch(value))
+        return bool(VERSION.fullmatch(value))
     if key in _ENUM_KEYS:
         return bool(_ENUM.fullmatch(value))
     if key in _CURRENCY_KEYS:
         return bool(_CURRENCY.fullmatch(value))
-    return bool(_AMOUNT_KEY.search(key) and _AMOUNT_TEXT.fullmatch(value))
+    if not _AMOUNT_KEY.search(key) or len(value) > 40:
+        return False
+    return bool(_AMOUNT_TEXT.fullmatch(value)) or all(c == "a" for c in value if c.isalpha())
 
 
 def _walk(value: Any, key: str, where: str, company_row: bool, out: list[str]) -> None:
@@ -404,12 +427,12 @@ def _link_ok(link: str) -> bool:
     for host in (HOST, OTHER_HOST):
         place = place.removeprefix(host)
     root = re.search(r"(api/v2\.0|ODataV4)/", place, re.I)
-    if not root:
-        return False
-    head = place[: root.start()]
-    if not re.fullmatch(r"/?(?:(?:extra|OTHER|BC230|bc230)/)*", head):
-        return False
-    rest = place[root.end() :]
+    if root:
+        if not re.fullmatch(r"/?(?:(?:extra|OTHER|BC230|bc230)/)*", place[: root.start()]):
+            return False
+        rest = place[root.end() :]
+    else:
+        rest = place.removeprefix("/")
     named = re.fullmatch(
         r"Company(?:\(|%28)(?:'|%27)(.*)(?:'|%27)(?:\)|%29)(?:/([A-Za-z_]{1,64}))?", rest, re.I | re.S
     )
@@ -468,11 +491,36 @@ def _check_body(body: dict[str, Any], company_row: bool) -> list[str]:
     return out
 
 
-def check(document: dict[str, Any], forbidden: tuple[str, ...] = ()) -> list[str]:
+#: The recorder writes the values of these keys itself, from a fixed list.
+_OWN_KEYS = ("auth", "tls", "mode")
+
+
+def _bc_text(document: dict[str, Any]) -> list[str]:
+    """Each string of a document, less the words that the recorder writes
+    itself. So a server named ``bc`` or ``bc230`` does not match a placeholder."""
+    out = []
+    for value in _strings({k: v for k, v in document.items() if k not in _OWN_KEYS}):
+        value = value.replace(HOST, " ").replace(OTHER_HOST, " ")
+        value = re.sub(r"SCRUBBED(-[A-Za-z0-9_@.]+-[0-9]+)?", " ", value)
+        value = re.sub(r"/(BC230|bc230)/", "/ /", value)
+        out.append(value)
+    return out
+
+
+def _holds(texts: list[str], word: str) -> bool:
+    whole = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])", re.I)
+    return any(whole.search(t) for t in texts)
+
+
+def check(
+    document: dict[str, Any],
+    forbidden: tuple[str, ...] = (),
+    secrets_: tuple[str, ...] = (),
+) -> list[str]:
     """Why this document must not be written. An empty list means it may.
 
-    A message names the place and never the value. *forbidden* holds the texts
-    that must not show anywhere, such as the key, the user and the host."""
+    A message names the place and never the value. *secrets_* holds the key.
+    *forbidden* holds the user, the host and the company names."""
     out: list[str] = []
     text = json.dumps(document, ensure_ascii=False)
     if _EMAIL.search(text):
@@ -480,9 +528,19 @@ def check(document: dict[str, Any], forbidden: tuple[str, ...] = ()) -> list[str
     for host in _URL.findall(text):
         if not host.endswith(".example.invalid"):
             out.append("a link to a host that is not a placeholder")
-    for n, secret in enumerate(forbidden):
-        if secret and any(secret.casefold() in s.casefold() for s in _strings(document)):
-            out.append(f"forbidden text number {n} (the key, the user, the host or a name)")
+    for secret in secrets_:
+        # A key matches anywhere. A short one matches as a whole word only.
+        found = (
+            any(secret.casefold() in s.casefold() for s in _strings(document))
+            if len(secret) >= 8
+            else _holds(_bc_text(document), secret)
+        )
+        if secret and found:
+            out.append("the key or the password")
+    texts = _bc_text(document)
+    for n, word in enumerate(forbidden):
+        if word and _holds(texts, word):
+            out.append(f"forbidden text number {n} (the user, the host or a company name)")
     out += _check_links(document)
     if not all(is_skeleton(n) for n in _names(document) if isinstance(n, str)):
         out.append("companies: a name that is not scrubbed")

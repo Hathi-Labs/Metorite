@@ -51,8 +51,21 @@ async def assert_each_tool_answers_its_shape(folder: Path, label: str) -> list:
     return results
 
 
+def assert_the_recording_holds_rows(results: list) -> None:
+    """A recording with no data proves nothing (§3.8.15.7, condition 3)."""
+    rows: dict[str, int] = {}
+    for call, code, answer in results:
+        if code == "ok":
+            rows[call["tool"]] = rows.get(call["tool"], 0) + answer["count"]
+    wanted = {"bc_customer_ledger"}
+    if any(c["tool"] == "bc_customers" and code == "ok" for c, code, _ in results):
+        wanted |= {"bc_customers", "bc_balance_at_date"}
+    empty = sorted(t for t in wanted if not rows.get(t))
+    assert not empty, f"no rows from {empty}. Record again with other inputs or dates."
+
+
 @pytest.mark.parametrize("label", labels(RECORDED) or [None])
 async def test_each_bc_tool_answers_its_shape_against_the_recording(label):
     if label is None:
         pytest.skip(NO_RECORDING)
-    await assert_each_tool_answers_its_shape(RECORDED, label)
+    assert_the_recording_holds_rows(await assert_each_tool_answers_its_shape(RECORDED, label))

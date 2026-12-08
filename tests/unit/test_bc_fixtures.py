@@ -36,7 +36,10 @@ from tests.unit.bc_fake_server import (  # noqa: E402
 )
 from tests.unit.bc_replay_server import RECORDED, labels, load, replay  # noqa: E402
 from tests.unit.test_bc_reader_auth import LINUX_ACCEPTOR  # noqa: E402
-from tests.unit.test_bc_recorded import assert_each_tool_answers_its_shape  # noqa: E402
+from tests.unit.test_bc_recorded import (  # noqa: E402
+    assert_each_tool_answers_its_shape,
+    assert_the_recording_holds_rows,
+)
 
 TRADING = "SYNTHETIC Trading Ltd"
 ODD = (
@@ -481,6 +484,111 @@ def test_a_link_of_a_form_that_the_scrub_does_not_know_keeps_no_text():
     out = _scrubber().link(link)
     assert "Acme" not in out and out.endswith("/ODataV4/SCRUBBED")
     assert bc_scrub.check({"request": out}) == []
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://erp.acme.example/odata/Company('Acme Pharma')/CustomerLedgerEntries?$skiptoken='1'",
+        "https://erp.acme.example",
+        "Company('Acme Pharma')/CustomerLedgerEntries?$skiptoken=1&Acme_Pharma=2",
+        "/gateway/acme?$skiptoken=1",
+    ],
+)
+def test_a_link_that_a_public_base_url_rewrote_still_writes(link):
+    out = _scrubber().link(link, company="Acme Pharma")
+    assert "acme" not in out.lower()
+    assert bc_scrub.check({"request": "/BC230/api/v2.0/companies", "body": {"@odata.nextLink": out}}) == []
+
+
+@pytest.mark.parametrize(
+    "url,user,company",
+    [
+        ("http://bc:7048", USER, TRADING),
+        ("http://bc230:7048", USER, TRADING),
+        ("http://basic:7048", "sales", "Sales"),
+    ],
+)
+def test_a_short_host_user_or_company_name_does_not_stop_the_write(url, user, company):
+    o = record_bc.Options(
+        url=url, instance=INSTANCE, user=user, secret=KEY, companies=(company,),
+        from_date="2026-04-01", to_date="2026-06-30", tls="plain",
+    )
+    document = {
+        "auth": "basic",
+        "request": "/BC230/api/v2.0/companies(00000000-0000-4000-9000-000000000001)/salesOrders",
+        "body": {"@odata.nextLink": f"{bc_scrub.HOST}/BC230/api/v2.0/companies", "value": []},
+    }
+    assert record_bc.problems(o, {"x.json": document}, {"calls": [{"tool": "bc_sales_documents"}]}) == []
+    leaked = {"x.json": {"note": f"at {url.split('//')[1].split(':')[0]} as {user}"}}
+    assert record_bc.problems(o, leaked, {})
+
+
+@pytest.mark.parametrize(
+    "first,last",
+    [("01-04-2026", "2026-06-30"), ("2026-01-01", "2026-06-30"), ("2026-06-30", "2026-04-01")],
+)
+async def test_a_wrong_date_stops_the_run_before_any_read(fake, first, last):
+    o = record_bc.Options(
+        url=fake.url, instance=INSTANCE, user=USER, secret=KEY, companies=(TRADING,),
+        from_date=first, to_date=last, tls="plain",
+    )
+    with pytest.raises(record_bc.RecordError):
+        await record_bc.record(o, say=lambda line: None)
+    assert not fake.seen
+
+
+async def test_an_empty_recording_fails_the_recorded_suite(fake, tmp_path):
+    o = record_bc.Options(
+        url=fake.url, instance=INSTANCE, user=USER, secret=KEY, companies=(TRADING,),
+        from_date="2026-04-01", to_date="2026-06-30", tls="plain", customer="NO-SUCH",
+    )
+    documents, facts, _ = await record_bc.record(o, say=lambda line: None)
+    record_bc.write(tmp_path, o.label, documents, facts)
+    results = await assert_each_tool_answers_its_shape(tmp_path, o.label)
+    with pytest.raises(AssertionError, match="bc_customer_ledger"):
+        assert_the_recording_holds_rows(results)
+
+
+async def test_a_busy_answer_that_a_retry_replaced_is_not_recorded(fake, tmp_path):
+    fake.forced.append((503, {"Retry-After": "0"}))
+    o = record_bc.Options(
+        url=fake.url, instance=INSTANCE, user=USER, secret=KEY, companies=(TRADING,),
+        from_date="2026-04-01", to_date="2026-06-30", tls="plain",
+    )
+    documents, facts, _ = await record_bc.record(o, say=lambda line: None)
+    assert 503 not in {d["status"] for d in documents.values()}
+    record_bc.write(tmp_path, o.label, documents, facts)
+    await assert_each_tool_answers_its_shape(tmp_path, o.label)
+
+
+@pytest.mark.parametrize(
+    "value", ["\u221272 893,84", "CHF 1,234.00", "1,234.00 Kr.", "12 345,00-"]
+)
+def test_an_amount_form_stays(value):
+    out = _scrubber().row({"balanceAtDateDebit": value})["balanceAtDateDebit"]
+    assert re.sub(r"\d", "0", out) == re.sub(r"\d", "0", value).replace("Kr.", "aa.")
+    assert out != value
+    assert bc_scrub.check({"body": {"value": [{"balanceAtDateDebit": out}]}}) == []
+
+
+def test_a_link_that_is_encoded_twice_keeps_no_letter():
+    link = "/BC230/ODataV4/Company('Acme%2527s%2541%2563%256D%2565%25D0%259F')/CustomerLedgerEntries"
+    out = _scrubber().link(link, company="x")
+    for hex_of_a_letter in ("2563", "256D", "2565", "25D0", "259F"):
+        assert hex_of_a_letter not in out
+    assert "%2527" in out
+
+
+def test_an_error_that_is_text_keeps_no_text():
+    body = _scrubber().body({"error": "Acme is closed"}, company_row=False, company=None)
+    assert body == {"error": {"code": "SCRUBBED"}}
+
+
+def test_a_field_that_the_read_did_not_ask_for_is_dropped():
+    body = {"value": [{"number": "1", "Acme_Pharma_Rate": 2, "@odata.etag": "x"}]}
+    record_bc._only_asked(body, "/x?$select=number", False)
+    assert body["value"] == [{"number": "1", "@odata.etag": "x"}]
 
 
 def test_each_committed_recording_passes_the_scrub_check():

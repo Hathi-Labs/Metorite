@@ -29,10 +29,11 @@ import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
@@ -45,6 +46,7 @@ import bc_scrub  # noqa: E402
 from mcp import types  # noqa: E402
 from tally_bridge.bc.credentials import BcCredential  # noqa: E402
 from tally_bridge.bc.reader import BcClient  # noqa: E402
+from tally_bridge.bc.reader.client import RETRY_STATUSES  # noqa: E402
 from tally_bridge.bc.reader.tls import context_for  # noqa: E402
 from tally_bridge.bc.tools import build_bc_server  # noqa: E402
 from tally_bridge.bc.tools import server as bc_server  # noqa: E402
@@ -354,6 +356,7 @@ def link_facts(link: str, settings: Settings) -> dict[str, Any]:
         bad_utf8 = True
     return {
         "absolute": bool(there.netloc),
+        "has_api_or_odata_root": bool(root),
         "scheme_same": not there.scheme or there.scheme == here.scheme,
         "host_same": not there.netloc or there.hostname == here.hostname,
         "port_same": not there.netloc or bc_scrub.port_of(there) == bc_scrub.port_of(here),
@@ -394,6 +397,28 @@ def _scrubbed_calls(run: Run, scrub: bc_scrub.Scrubber) -> list[dict[str, Any]]:
     return calls
 
 
+#: The fields of a company row, in API v2.0 and in OData V4.
+_COMPANY_FIELDS = frozenset(
+    {"id", "name", "displayName", "systemVersion", "Id", "Name", "Display_Name"}
+)
+
+
+def _only_asked(body: Any, target: str, companies: bool) -> None:
+    """Drop each field that the read did not ask for. A custom field of the
+    customer can hold their name in its key."""
+    if not isinstance(body, dict) or not isinstance(body.get("value"), list):
+        return
+    select = parse_qs(target.partition("?")[2]).get("$select")
+    wanted = _COMPANY_FIELDS if companies else set(select[0].split(",")) if select else None
+    if wanted is None:
+        return
+    body["value"] = [
+        {k: v for k, v in row.items() if k in wanted or k.startswith("@")}
+        for row in body["value"]
+        if isinstance(row, dict)
+    ]
+
+
 def build(
     o: Options, settings: Settings, run: Run, kept: list[Exchange], metadata: dict[str, Any]
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
@@ -414,7 +439,10 @@ def build(
     links: list[dict[str, Any]] = []
     currency: dict[str, Any] = {}
     seen: set[str] = set()
+    answered = {(x.target, x.variant) for x in kept if x.status not in RETRY_STATUSES}
     for x in kept:
+        if x.status in RETRY_STATUSES and (x.target, x.variant) in answered:
+            continue  # the reader tried again, and got an answer
         path = x.target.split("?", 1)[0]
         companies = bool(_COMPANIES_PATH.search(path))
         by_name = _ODATA_NAME.search(path)
@@ -430,6 +458,7 @@ def build(
             body["value"] = [
                 r for r in body["value"] if (r.get("name") or r.get("Name")) in o.companies
             ]
+        _only_asked(body, x.target, companies)
         if path.lower().endswith("/companyinformation") and isinstance(body, dict):
             rows = body.get("value") or []
             if rows:
@@ -461,7 +490,10 @@ def build(
         name = f"{PREFIX}{o.label}_{len(documents) + 1:03d}_{slug}.json"
         documents[name] = document
 
-    version = run.version if re.fullmatch(r"[0-9.]{1,40}", run.version) else ""
+    version = run.version
+    if not bc_scrub.VERSION.fullmatch(version):
+        # Its form only: a for a letter, 0 for a digit.
+        version = re.sub(r"[^\W\d_]", "a", re.sub(r"\d", "0", version))[:60]
     facts = {
         "recorder": 1,
         "label": o.label,
@@ -480,11 +512,14 @@ def build(
     return documents, facts
 
 
+def secret_texts(o: Options) -> tuple[str, ...]:
+    return (o.secret, base64.b64encode(f"{o.user}:{o.secret}".encode()).decode())
+
+
 def forbidden_texts(o: Options) -> tuple[str, ...]:
+    """The user, the host and the company names."""
     host = urlsplit(o.url).hostname or ""
-    basic = base64.b64encode(f"{o.user}:{o.secret}".encode()).decode()
-    texts = [o.secret, basic]
-    texts += [t for t in (o.user, o.user.rsplit("\\", 1)[-1], *o.companies) if len(t) >= 4]
+    texts = [t for t in (o.user, o.user.rsplit("\\", 1)[-1], *o.companies) if len(t) >= 4]
     if host not in ("127.0.0.1", "localhost", "::1"):
         texts.append(host)
     return tuple(t for t in texts if t)
@@ -493,10 +528,10 @@ def forbidden_texts(o: Options) -> tuple[str, ...]:
 def problems(
     o: Options, documents: dict[str, dict[str, Any]], facts: dict[str, Any]
 ) -> list[str]:
-    forbidden = forbidden_texts(o)
+    forbidden, keys = forbidden_texts(o), secret_texts(o)
     out = []
     for name, document in [*documents.items(), (f"{PREFIX}{o.label}_facts.json", facts)]:
-        out += [f"{name}: {p}" for p in bc_scrub.check(document, forbidden)]
+        out += [f"{name}: {p}" for p in bc_scrub.check(document, forbidden, keys)]
     return out
 
 
@@ -514,6 +549,16 @@ def write(out: Path, label: str, documents: dict[str, Any], facts: dict[str, Any
         (out / name).write_text(text, encoding="utf-8", newline="\n")
 
 
+def _check_dates(o: Options, days: int) -> None:
+    """A wrong date gives a refusal of each ledger tool, and an empty recording."""
+    try:
+        first, last = date.fromisoformat(o.from_date), date.fromisoformat(o.to_date)
+    except ValueError:
+        raise RecordError("Write --from and --to as YYYY-MM-DD.") from None
+    if not 0 <= (last - first).days < days:
+        raise RecordError(f"--from to --to is {days} days at most, and --from comes first.")
+
+
 async def record(
     o: Options, *, say: Callable[[str], None] = print
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], Run]:
@@ -524,9 +569,12 @@ async def record(
     if not o.companies:
         raise RecordError("Name one company or more with --company.")
     settings = settings_of(o)
+    _check_dates(o, settings.max_range_days)
     capture = Capture(_transport(settings), o.page_size or None)
     client = BcClient(settings, BcCredential(o.user, o.secret), transport=capture)
     run = await _tools(o, build_bc_server(client, settings), capture, say)
+    if run.mode == "api" and any(c["code"] == "refused" for c in run.calls):
+        raise RecordError("A tool refused an input (see above). Correct it and run again.")
     kept = list(capture.kept)
     say("  reading $metadata")
     metadata = await metadata_facts(client, settings.bc_instance)
@@ -553,6 +601,12 @@ def _summary(facts: dict[str, Any], say: Callable[[str], None]) -> None:
     if not any(link["company_segment"] for link in links):
         say("NOT YET SEEN: a nextLink with a company name in its path.")
         say("  Give --customer a customer with 3 or more ledger entries in the date range.")
+    rows: dict[str, int] = {}
+    for call in facts["calls"]:
+        if call["code"] == "ok":
+            rows[call["tool"]] = rows.get(call["tool"], 0) + (call["count"] or 0)
+    for tool in sorted(t for t, n in rows.items() if not n):
+        say(f"NO ROWS from {tool}. Choose other inputs or dates, and run again.")
     refused = [c for c in facts["calls"] if c["code"] == "bc_unreadable"]
     if refused:
         say(f"THE READER REFUSED {len(refused)} answers. Keep the files. They show a bug.")
