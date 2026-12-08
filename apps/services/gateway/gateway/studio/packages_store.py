@@ -302,7 +302,8 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -325,6 +326,34 @@ from acb_common.studio_manifest import (
     manifest_hash,
     validate_manifest,
 )
+
+# PUB-2a. The path and size rules live in ``acb_common.studio_paths``. The
+# store keeps each name as an attribute, because the routes, the build and
+# the tests read them as ``packages_store.<name>``. A ``noqa`` line is a
+# name that only those callers read.
+from acb_common.studio_paths import (
+    AGENTS_FILE,  # noqa: F401
+    FILE_EXTENSIONS,  # noqa: F401
+    MAX_FILE_PATH_CHARS,  # noqa: F401
+    MAX_FILE_PATH_DEPTH,  # noqa: F401
+    MAX_FILES_BYTES,  # noqa: F401
+    MAX_MANIFEST_BYTES,
+    MODULE_FILES,
+    MODULE_NAME,  # noqa: F401
+    MODULE_PATH_TEXT,
+    MODULES_DIR,
+    SCREENS_DIR,  # noqa: F401
+    WINDOWS_RESERVED,  # noqa: F401
+    StudioPathError,
+    _good_module_name,
+    check_file_paths,
+    check_files_text,
+    is_module_path,
+    is_screen_source,
+    is_source_file,  # noqa: F401
+    only_code_files,
+    only_module_files,  # noqa: F401
+)
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -335,49 +364,9 @@ _log = get_logger("gateway.studio.packages_store")
 
 #: The value of ``apps.format`` for a Studio package.
 FORMAT = "manifest"
-#: The bound of the CHECK ``apps_manifest_package``: the JSON text of a
-#: manifest, in bytes (256 KiB). A2's ``MAX_DOC_BYTES`` is the same number.
-MAX_MANIFEST_BYTES = 262144
-#: The bound of the CHECK ``app_versions_files`` (SBX-5a): the jsonb text of
-#: the files of a version, in bytes (256 KiB).
-MAX_FILES_BYTES = 262144
-#: G8a. The longest path of one draft file, in characters.
-MAX_FILE_PATH_CHARS = 200
-#: G8a. The most segments in the path of one draft file.
-MAX_FILE_PATH_DEPTH = 8
-#: G8a. The extensions of a draft file. A module file of CE-3a has no
-#: extension rule: :func:`is_module_path` names its shape.
-FILE_EXTENSIONS = (".ts", ".tsx")
-#: CE-3a. The first folder of a module path: ``modules/<name>/<file>``.
-MODULES_DIR = "modules"
-#: CE-3a. The five files of one module. They are a copy of ``PACKAGE_FILES``
-#: in ``acb_skills/user_tool_build.py``, because the gateway store does not
-#: import that module. Fence:
-#: ``test_studio_module_merge.py::test_the_module_files_are_the_package_files``.
-MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json")
-#: CE-3a. The name of one module: the second part of a module path.
-MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
-#: L1b D3. The first folder of a screen: ``screens/<Name>.tsx`` (L1b-2 D9),
-#: or the old shape ``screens/<name>/index.tsx``. ``studio_folder`` shows it
-#: as ``pages/``.
-SCREENS_DIR = "screens"
-#: ONE-3 (``ai_studio.md`` §6.5). The one file of the draft that is not code: the
-#: rules for a coding agent, at the top level of the folder, in this exact case.
-AGENTS_FILE = "AGENTS.md"
 #: L1b D1. The ``screen`` of a ``code`` view. ``acb_common.studio_manifest``
 #: owns the grammar. The client finds its file (L1b-2 D9).
 SCREEN_NAME_RE = re.compile(SCREEN_NAME, re.ASCII)
-#: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
-#: and of a bad module name. ``filePaths.ts`` gives the same sentence.
-MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
-                    "starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
-                    "characters. The name is not a Windows name, such as con. The file is "
-                    "SKILL.md, tool.json, main.py, requirements.lock or smoke.json.")
-#: G8a. The reserved names of a Windows disk. A path segment whose stem (the
-#: text before its first ``.``) is one of these, in any case, is refused.
-WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",
-                              *(f"COM{n}" for n in range(1, 10)),
-                              *(f"LPT{n}" for n in range(1, 10))})
 #: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
 FILES_LIMIT_KIND = "browser"
 #: A float of this size or more is refused. See :func:`first_bad_value`.
@@ -1656,38 +1645,29 @@ def check_files(files: object) -> tuple[str, str]:
     """Validate the files of a tool version (SBX-5a). Answers the JSON text
     for the database and its SHA-256 (of :func:`files_text`).
 
-    *files* is a map of path to text. A path is text that is not empty. No
-    path or text holds a NUL character or a lone surrogate, because jsonb
-    refuses the first and UTF-8 has no form for the second. The jsonb text
-    holds at most :data:`MAX_FILES_BYTES` bytes. With text values only, the
-    byte count of ``json.dumps`` with its default separators is the count of
-    ``octet_length(files::text)`` that the CHECK makes. Each refusal has the
-    path ``$.files``. It names no file path and no file text.
+    ``acb_common.studio_paths.check_files_text`` holds the rules: a map of
+    path to text, no NUL character, no lone surrogate, and at most
+    :data:`MAX_FILES_BYTES` bytes of jsonb text. Each refusal has the path
+    ``$.files``. It names no file path and no file text.
     """
-    if not isinstance(files, Mapping):
+    with _path_refusal():
+        encoded = check_files_text(files)
+    if not isinstance(files, Mapping):  # pragma: no cover - check_files_text refused it
         raise _bad_files("$.files", "The files are a JSON object of path to text.")
-    for path, body in files.items():
-        if not isinstance(path, str) or not path:
-            raise _bad_files("$.files", "Each path must be text that is not empty.")
-        if not isinstance(body, str):
-            raise _bad_files("$.files", "The content of each file must be text.")
-        if "\x00" in path or "\x00" in body:
-            raise _bad_files("$.files", "A path or a file holds a NUL character. Remove it.")
-    plain = dict(files)
+    return encoded, _sha256(files_text(files))
+
+
+@contextmanager
+def _path_refusal() -> Iterator[None]:
+    """Put a refusal of ``acb_common.studio_paths`` in a
+    :class:`PackageStoreError` at ``$.files``, with the same sentence (PUB-2a)."""
     try:
-        encoded = json.dumps(plain, ensure_ascii=False)
-        size = len(encoded.encode("utf-8"))
-    except UnicodeEncodeError as exc:
-        raise _bad_files("$.files", "A path or a file holds a lone surrogate. Remove it.") from exc
-    if size > MAX_FILES_BYTES:
-        raise _bad_files(
-            "$.files", f"The files are larger than {MAX_FILES_BYTES // 1024} KiB. Shorten them.")
-    return encoded, _sha256(files_text(plain))
+        yield
+    except StudioPathError as exc:
+        raise _bad_files("$.files", exc.message) from exc
 
 
 # --- the draft files of a package (WS-STU G8a) ------------------------------
-
-_FILE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
 
 #: G8a. The shapes of a key in code: the vendor keys, a JWT and a PEM private
 #: key block, from the one list (``acb_common.secret_shapes``). The bearer
@@ -1776,188 +1756,9 @@ def _bad_path(message: str) -> PackageStoreError:
     return _bad_files("$.files", message)
 
 
-def _check_path_segment(segment: str) -> None:
-    """Refuse one segment of a draft file path (G8a). See :func:`check_file_paths`."""
-    if segment in ("", ".", ".."):
-        raise _bad_path("A path holds an empty, a . or a .. part.")
-    if not _FILE_SEGMENT.fullmatch(segment):
-        raise _bad_path("Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -.")
-    if segment.startswith("-") or segment.endswith((".", " ")):
-        raise _bad_path("A part of a path starts with - or ends with a . or a space.")
-    if segment.split(".", 1)[0].upper() in WINDOWS_RESERVED:
-        raise _bad_path("A part of a path is a reserved Windows name, such as CON or "
-                        "COM1. Rename it.")
-
-
-def is_module_path(path: object) -> bool:
-    """True when *path* is ``modules/<name>/<file>`` at depth 3 exactly (CE-3a).
-    ``<name>`` matches :data:`MODULE_NAME`, and ``<file>`` is one of
-    :data:`MODULE_FILES`. ``<name>`` is no Windows name either. The ONE
-    predicate of a module file: the path rule,
-    the member save and the merge all read it."""
-    if not isinstance(path, str):
-        return False
-    parts = path.split("/")
-    return (len(parts) == 3 and parts[0] == MODULES_DIR and _good_module_name(parts[1])
-            and parts[2] in MODULE_FILES)
-
-
-def _good_module_name(name: object) -> bool:
-    """True when *name* matches :data:`MODULE_NAME` and is not a reserved
-    Windows name (:data:`WINDOWS_RESERVED`). The name holds no ``.``, so the
-    whole name is its stem."""
-    return (isinstance(name, str) and MODULE_NAME.fullmatch(name) is not None
-            and name.upper() not in WINDOWS_RESERVED)
-
-
 def module_entries(files: Mapping[Any, Any]) -> dict[Any, Any]:
     """The entries of *files* whose path is a module file (CE-3a)."""
     return {k: v for k, v in files.items() if is_module_path(k)}
-
-
-def only_module_files(paths: object) -> bool:
-    """True when *paths* hold one file or more, and each path is a module file
-    (:func:`is_module_path`, CE-4a decision 1). A screen file, a tool file
-    at the top level or an empty set gives False. :func:`holds_screen_files`
-    keeps its meaning for its other callers."""
-    if paths is None or isinstance(paths, str | bytes):
-        return False
-    try:
-        listed = list(paths)  # type: ignore[call-overload]
-    except TypeError:
-        return False
-    return len(listed) > 0 and all(is_module_path(p) for p in listed)
-
-
-def is_source_file(path: object) -> bool:
-    """True when *path* alone passes each path rule of :func:`check_file_paths`
-    (:func:`_check_one_path`), and it is a ``.ts`` or ``.tsx`` file outside
-    ``modules/`` in any case (L1b-2 D9). A module file and :data:`AGENTS_FILE`
-    are not. The approve takes such a file (:func:`only_code_files`), so the
-    approver reads it and the hash covers it. ``isSourceFile`` of
-    ``workbench/.../studio/filePaths.ts`` is its client twin, and
-    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
-    if not isinstance(path, str):
-        return False
-    try:
-        _check_one_path(path)
-    except PackageStoreError:
-        return False
-    return path.split("/")[0].lower() != MODULES_DIR and path != AGENTS_FILE
-
-
-def is_screen_source(path: object) -> bool:
-    """True when *path* is a file that a screen compiles (L1b-2 D9): an
-    :func:`is_source_file` with no segment that starts with ``.``. The
-    compiler of the browser refuses such a segment (``PATH_RE`` of
-    ``screenCompile.ts``), and one such file would fail the whole map. So a
-    file such as ``lib/.helpers.ts`` is approved and hashed, and it never
-    runs: no viewer read and no compile map holds it. ``screens/<Name>.tsx``
-    is a screen, and each other such file is part of its compile map, as in
-    G16 decision B. The old shape ``screens/<name>/index.tsx`` is such a file
-    too. The viewer read reads it. ``isScreenSource`` of
-    ``workbench/.../studio/draftScreens.ts`` is its client twin, and
-    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
-    return is_source_file(path) and not any(
-        part.startswith(".") for part in str(path).split("/"))
-
-
-def only_code_files(paths: object, *, screens: bool) -> bool:
-    """True when *paths* hold one file or more, and each path is a module
-    file, or, when *screens* is exactly True, :data:`AGENTS_FILE` or a
-    source file (:func:`is_source_file`, L1b-2 D9). With *screens* False
-    it is :func:`only_module_files`, which takes no :data:`AGENTS_FILE`
-    (CE-4a decision 1)."""
-    if screens is not True:
-        return only_module_files(paths)
-    if paths is None or isinstance(paths, str | bytes):
-        return False
-    try:
-        listed = list(paths)  # type: ignore[call-overload]
-    except TypeError:
-        return False
-    return len(listed) > 0 and all(
-        is_module_path(p) or p == AGENTS_FILE or is_source_file(p) for p in listed)
-
-
-def check_file_paths(files: object) -> None:
-    """Refuse a draft file path that is not safe (G8a). Raises
-    :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
-    never the path and never the text.
-
-    A path is relative and POSIX. Each segment matches ``[A-Za-z0-9._-]+``,
-    and no segment is empty, ``.`` or ``..``. No leading ``/``, no ``\\``, no
-    ``:`` and no control character. At most :data:`MAX_FILE_PATH_CHARS`
-    characters and :data:`MAX_FILE_PATH_DEPTH` segments. The last segment
-    ends in one of :data:`FILE_EXTENSIONS`, with a name before it.
-
-    A disk that folds case, or a Windows disk, must hold the files too. So no
-    segment starts with ``-`` or ends with ``.`` or a space, and no segment
-    has the stem of a reserved Windows name (:data:`WINDOWS_RESERVED`, in any
-    case, with any extension). Two paths that differ only in case are
-    refused. A file and a folder of one name are refused, and so are two
-    folders whose names differ only in case.
-
-    CE-3a adds one shape: a module file (:func:`is_module_path`) needs no
-    extension. Each other path under ``modules/``, a TS file too, gets
-    :data:`MODULE_PATH_TEXT`, after the depth rule and before the segment
-    rules. So only module files live under ``modules/``. A ``tool.json`` at
-    the top level stays refused, with the G8a sentence.
-
-    CE-3c: the first segment matches ``modules`` in any case. The check does
-    not normalise the path, and :func:`is_module_path` keeps
-    :data:`MODULES_DIR` exact. So ``Modules/x.ts`` and ``Modules/x/main.py``
-    get :data:`MODULE_PATH_TEXT`.
-
-    ONE-3 adds one more shape: :data:`AGENTS_FILE` at the top level needs no
-    ``.ts`` or ``.tsx`` extension. ``agents.md`` and ``docs/AGENTS.md`` stay
-    refused, with the G8a sentence."""
-    if not isinstance(files, Mapping):
-        raise _bad_path("The files are a JSON object of path to text.")
-    folded_files: set[str] = set()
-    folders: dict[str, str] = {}  # the case-folded folder prefix -> the prefix as sent
-    for path in files:
-        _check_one_path(path)
-        segments = path.split("/")
-        key = path.lower()  # ASCII only after the segment rule
-        if key in folded_files:
-            raise _bad_path("Two paths differ only in case. Rename one of them.")
-        folded_files.add(key)
-        for depth in range(1, len(segments)):
-            prefix = "/".join(segments[:depth])
-            seen = folders.setdefault(prefix.lower(), prefix)
-            if seen != prefix:
-                raise _bad_path("Two folders differ only in case. Rename one of them.")
-    if folded_files & folders.keys():
-        raise _bad_path("A file and a folder have the same name. Rename one of them.")
-
-
-def _check_one_path(path: object) -> None:
-    """The rules of :func:`check_file_paths` that read one path alone, in
-    their order. Raises :class:`PackageStoreError` with the first refusal.
-    The rules that compare two paths stay in :func:`check_file_paths`.
-    :func:`is_source_file` reads it too, so the approve and the draft save
-    keep one rule (L1b-2 D9)."""
-    if not isinstance(path, str) or not path:
-        raise _bad_path("Each path must be text that is not empty.")
-    if len(path) > MAX_FILE_PATH_CHARS:
-        raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
-    if path.startswith("/"):
-        raise _bad_path("A path is relative. Remove the first /.")
-    if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-        raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
-    segments = path.split("/")
-    if len(segments) > MAX_FILE_PATH_DEPTH:
-        raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
-    if segments[0].lower() == MODULES_DIR and not is_module_path(path):
-        raise _bad_path(MODULE_PATH_TEXT)
-    for segment in segments:
-        _check_path_segment(segment)
-    name = segments[-1]
-    ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
-    if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
-            and path != AGENTS_FILE):
-        raise _bad_path("Each file is a .ts or a .tsx file with a name.")
 
 
 def _files_size(files: Mapping[Any, Any]) -> int | None:
@@ -1986,7 +1787,8 @@ def check_draft_files(files: object) -> tuple[str, str]:
     file body and each path. Answers the JSON text and its SHA-256, as
     :func:`check_files` does. It reads no gate: the caller calls the gate
     first."""
-    check_file_paths(files)
+    with _path_refusal():
+        check_file_paths(files)
     if not isinstance(files, Mapping):  # pragma: no cover - check_file_paths refused it
         raise _bad_path("The files are a JSON object of path to text.")
     size = _files_size(files)
@@ -2210,7 +2012,8 @@ async def _check_restored_files(db: Any, m: str, pid: str, live_version: int | N
     nothing."""
     if not restored:
         return
-    check_file_paths(restored)
+    with _path_refusal():
+        check_file_paths(restored)
     if module_entries(restored) and await _live_is_tool(db, m, pid, live_version):
         raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
 

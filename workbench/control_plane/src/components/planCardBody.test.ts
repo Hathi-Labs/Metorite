@@ -234,7 +234,10 @@ describe("a form that is not a plan", () => {
   for (const [name, data] of NON_PLAN_SAMPLES) {
     it(`${name} renders unchanged`, () => {
       const html = renderToStaticMarkup(createElement(() => TEMPLATE_REGISTRY[name](data, { onAction: () => {} })));
-      expect(createHash("sha256").update(classicMarkup(html)).digest("hex")).toBe(HASHES[name]);
+      // Task 5593 added `data-variant` to the shared Button for the UX lint.
+      // It is a mark and no look, so the golden drops it.
+      const bare = html.replace(/ data-variant="[^"]*"/g, "");
+      expect(createHash("sha256").update(classicMarkup(bare)).digest("hex")).toBe(HASHES[name]);
       expect(html).not.toContain("data-plan");
     });
   }

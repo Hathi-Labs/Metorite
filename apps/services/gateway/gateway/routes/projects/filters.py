@@ -1408,6 +1408,101 @@ def open_recovery_sql(strand: str, run: str) -> str:
     """
     return f"({strand}.recovered_at IS NOT NULL AND {strand_fits_sql(strand, run)})"
 
+
+# ── EOS-5 (task 5465): an early nudge for a quiet run that blocks open work ─
+# Spec: ``agent_coordination.md`` §3.3, "An early nudge".
+
+#: The seconds of quiet before the early nudge. The life clock decides
+#: (:func:`run_life_at_sql`), as it does for the lease.
+BLOCKER_NUDGE_QUIET_S = 1800
+
+#: The ``reason`` of an early quiet blocking run on a stalled row of Needs
+#: attention. It is NOT a strand reason: the CHECK of ``pm_agent_run_strands``
+#: does not hold it, and no code writes it there.
+QUIET_BLOCKING_REASON = "quiet_blocking"
+
+
+def blocker_nudge_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org, or holds ``*``.
+    Default OFF (EOS-5, task 5465).
+
+    The one reader of the flag. The sweep (``agent_run_sweep``) and Needs
+    attention (``needs_attention``) each ask here, so a flip moves the bell
+    and the list together. The org comes from the session, never from
+    request input (R5). It reads ``get_settings()`` on each call, so a flag
+    reload applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_blocker_nudge_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def blocked_open_from_sql(task: str, task_status: str) -> str:
+    """The ``FROM`` and ``WHERE`` of the open tasks that the task *task*
+    blocks (EOS-5). *task_status* is the status alias of *task*.
+
+    The link is an open ``blocks`` link (:func:`open_block_sql`, the one
+    text). The blocked task ``bt`` is not archived, and its status ``bts`` is
+    not in a closed category, the rule of :func:`task_closed_sql`. A caller
+    adds ``AND`` clauses over ``bt``, for example the visibility of the
+    reader. Binds ``:closed``, a list of :data:`CLOSED_CATEGORIES`.
+    """
+    return (
+        " FROM pm_task_links bl"
+        " JOIN pm_tasks bt ON bt.id = bl.target_task_id"
+        " JOIN pm_task_statuses bts ON bts.id = bt.status_id"
+        f" WHERE bl.source_task_id = {task}.id"
+        f"   AND {open_block_sql('bl', task_status)}"
+        "   AND bt.archived_at IS NULL"
+        "   AND NOT (bts.category = ANY(:closed))"
+    )
+
+
+def quiet_blocking_clause(
+    *, skip_paused: bool, blocked_where: str = "TRUE", task_status: str = "ts",
+    only_in_lease: bool = True,
+) -> str:
+    """The ONE SQL text of an early quiet blocking run (EOS-5), over the run
+    ``r``, its task ``t`` and the task status *task_status*.
+
+    The run is ``in_progress`` and reads ``stale``, so a ``waiting`` run and
+    an ``awaiting`` run never match. Its life clock is older than
+    :data:`BLOCKER_NUDGE_QUIET_S`. With *only_in_lease* (the sweep), its lease
+    still holds and its connection is live (NOT :func:`holder_free_sql`):
+    after the lease, the first miss of SW-10a takes over. Needs attention
+    passes False, so a run does not leave the list at the lease end or at a
+    revoke. The list drops it when a recovery record opens. Its task is not
+    closed, and it blocks at least one
+    open task (:func:`blocked_open_from_sql`) that passes *blocked_where*.
+
+    With *skip_paused* (LIMIT-1b on for the org), a run that reads paused
+    (``limit_pause.paused_limit_sql``, the display rule) never matches.
+
+    The sweep sends its bell by this text, and Needs attention lists its
+    stalled row by it, so the two differ in *only_in_lease* only. Built when a caller runs,
+    because :func:`holder_free_sql` reads the lease then.
+    """
+    paused = ""
+    if skip_paused:
+        from gateway.routes.projects.limit_pause import paused_limit_sql
+
+        paused = f" AND {paused_limit_sql('r')} IS NULL"
+    in_lease = f" AND NOT {holder_free_sql('r')}" if only_in_lease else ""
+    return (
+        "(r.status = 'in_progress'"
+        f" AND ({AGENT_RUN_STATE_SQL}) = 'stale'"
+        f" AND {run_life_at_sql('r')} < now() - make_interval(secs => {BLOCKER_NUDGE_QUIET_S})"
+        f"{in_lease}"
+        f" AND NOT {task_closed_sql('r')}"
+        f" AND EXISTS (SELECT 1{blocked_open_from_sql('t', task_status)}"
+        f" AND ({blocked_where}))"
+        f"{paused})"
+    )
+
+
 _OPEN_LIST = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
 
 #: The newest line of the open run, for the hover of the pill (EA-13d, EA3-41):

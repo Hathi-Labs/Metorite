@@ -545,6 +545,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
+    # org and changes its Needs attention list, so only the owner writes it.
+    "AGENT_BLOCKER_NUDGE_ORGS",
     # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
@@ -699,6 +702,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5593: the UX lint of the visual rig (warn, fail or off).
+    "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
     # Do not name that key in this file: only the proof module and the
     # settings may name it (test_studio_direct_proof.py).
@@ -726,6 +731,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
+    # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
+    # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
+    # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
+    # tool may point it elsewhere.
+    "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
