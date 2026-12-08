@@ -28,3 +28,7 @@ project-docs/INDEX.md merge=union
 # (no H-id and no env key repeats, and every union path is on its allow-list).
 project-docs/HANDOFF.md merge=union
 .env.example merge=union
+# PUB-2a-3: the golden release is bytes. A CRLF checkout would change the
+# blob SHA-1 and the SHA-256 that the fence compares.
+tests/fixtures/app_release/** binary
+tests/fixtures/app_release/make_golden.py -binary text eol=lf

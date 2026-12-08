@@ -23,6 +23,8 @@
       "tests/unit/test_api_org_read.py",
       "tests/unit/test_api_routes_mounted.py",
       "tests/unit/test_api_templates.py",
+      "tests/unit/test_app_catalog_ingest.py",
+      "tests/unit/test_app_release_format.py",
       "tests/unit/test_aroh_sql_test_script.py",
       "tests/unit/test_assistant_profile_concern_r8.py",
       "tests/unit/test_brand_backend.py",

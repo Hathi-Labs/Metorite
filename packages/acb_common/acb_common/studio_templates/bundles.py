@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,7 @@ __all__ = [
     "parse_version",
     "read_json",
     "registry_errors",
+    "undeclared_removals",
 ]
 
 _DIR = Path(__file__).resolve().parent
@@ -98,6 +99,15 @@ def parse_version(version: object) -> tuple[int, int, int] | None:
         return None
     m = _VERSION_RE.fullmatch(version)
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def undeclared_removals(before: Iterable[str], deprecated: Iterable[str],
+                        after: Iterable[str]) -> list[str]:
+    """The sorted component keys that the version after removes, and that the
+    version before does not list in ``deprecated`` (rule 3 of section 5.3).
+    The bundle lock and the release ingest (``acb_common.app_release``) read
+    this one rule."""
+    return sorted(set(before) - set(after) - set(deprecated))
 
 
 def component_keys(manifest: Mapping[str, Any]) -> list[str]:
@@ -266,8 +276,9 @@ def _version_errors(
     # Rule 3: deprecate before removal.
     for (_, old), (_, new) in pairwise(order):
         before, after = released[old], released[new]
-        removed = set(before.get("components") or []) - set(after.get("components") or [])
-        undeclared = sorted(removed - set(before.get("deprecated") or []))
+        undeclared = undeclared_removals(before.get("components") or [],
+                                         before.get("deprecated") or [],
+                                         after.get("components") or [])
         if undeclared:
             errors.append(
                 f"{lid}: version {new} removes {undeclared}, "

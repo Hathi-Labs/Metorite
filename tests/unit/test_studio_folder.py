@@ -9,7 +9,8 @@ routes are ``test_studio_folder_r8.py`` (R8, a real database).
    so a seeded generator makes the cases, and a failure names its seed.
 2. A JSON syntax error and a validator error name their file and their line.
 3. A path that no round trip keeps raises ``FolderRefused`` (409 ``path_collision``).
-4. No second join exists in the tree.
+4. No second join exists in the tree. The release checks of
+   ``acb_common.app_release`` read this join (PUB-2a-3).
 """
 
 from __future__ import annotations
@@ -452,6 +453,16 @@ def test_the_fence_finds_a_second_join() -> None:
     assert _DEF.search("export function splitFolder(m) {")
     assert _LAYOUT.search('open(root / "skill/SKILL.md")')
     assert _LAYOUT.search("p = f'pages/{name}.page.json'")
+
+
+def test_the_release_ingest_reads_the_one_join() -> None:
+    """PUB-2a-3 (``app_store.md`` §9): the release checks of
+    ``acb_common.app_release`` call this join, and not a copy of it.
+    Mutation: give ``app_release`` its own join -> red."""
+    from acb_common import app_release
+
+    assert app_release.join_folder is join_folder
+    assert app_release.stored_path is stored_path
 
 
 # ── member input never gives a 500 (ONE-3 review round 1) ─────────────────
