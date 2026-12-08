@@ -784,6 +784,17 @@ async def test_the_currency_is_read_once_for_the_company_list(fake):
     assert sum(s.path.endswith("/companyInformation") for s in fake.seen) == 1
 
 
+async def test_the_currency_cache_keeps_each_company_apart(fake):
+    # Only TRADING has a company information row (INR). KAYS has none.
+    server = _server(fake.url)
+    args = dict(CALLS["bc_gl_entries"][0])
+    trading = _ok(await _call(server, "bc_gl_entries", {**args, "company": TRADING}))
+    kays = _ok(await _call(server, "bc_gl_entries", {**args, "company": KAYS}))
+    again = _ok(await _call(server, "bc_gl_entries", {**args, "company": TRADING}))
+    assert (trading["currency"], kays["currency"], again["currency"]) == ("INR", None, "INR")
+    assert sum(s.path.endswith("/companyInformation") for s in fake.seen) == 2
+
+
 async def test_a_403_on_the_company_list_gives_no_currency_and_the_ledger_still_reads(fake):
     fake.forced.append((403, {}))
     body = _ok(await _call(_server(fake.url), "bc_customer_ledger", CALLS["bc_customer_ledger"][0]))
@@ -793,7 +804,8 @@ async def test_a_403_on_the_company_list_gives_no_currency_and_the_ledger_still_
 
 async def test_a_hung_company_information_costs_at_most_3_seconds_once(fake, caplog):
     caplog.set_level("INFO", logger="tally_bridge.bc.tools")
-    fake.delay_paths = {"/companyInformation": 30.0}
+    # 4.5 s is past the 3 s budget, and short enough that the fake stops at once.
+    fake.delay_paths = {"/companyInformation": 4.5}
     server = _server(fake.url)
     start = time.monotonic()
     body = _ok(await _call(server, "bc_gl_entries", CALLS["bc_gl_entries"][0]))
