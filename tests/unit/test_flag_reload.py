@@ -434,6 +434,23 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert not compute_enabled(None)
 
 
+def test_sandbox_idle_evict_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-MULTI, agent_sandbox.md §0e. The reload list holds the key, and the
+    one reader of the eviction flag sees a change with no restart. Mutation:
+    idle_evict_enabled caches the list -> the second assert fails."""
+    from orchestrator.sandbox_broker import idle_evict_enabled
+
+    assert fr.reloadable("SANDBOX_IDLE_EVICT_ORGS")
+    monkeypatch.setenv("SANDBOX_IDLE_EVICT_ORGS", "")
+    get_settings.cache_clear()
+    assert not idle_evict_enabled("acme")
+    env(**{**_START, "SANDBOX_IDLE_EVICT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_IDLE_EVICT_ORGS",)
+    assert idle_evict_enabled("acme")
+    assert not idle_evict_enabled("globex")
+    assert not idle_evict_enabled(None)
+
+
 def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
     deny list, and the one reader of the tools gate sees a change with no

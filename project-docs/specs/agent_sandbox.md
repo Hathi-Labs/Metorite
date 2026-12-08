@@ -2,7 +2,10 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. Task 5546 (2026-12-08) adds seven packages
+- **Status:** ACTIVE, 2026-10-27. Task 5555 (2026-12-08, §0e): SBX-MULTI-1
+  is built dark on branch `sbx-multi-1`, and it is not merged. Behind
+  `SANDBOX_IDLE_EVICT_ORGS`, a start removes the idle containers of another
+  org on the remote box. Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
   Task 5530 (2026-12-07) adds §12.4 decision
@@ -749,6 +752,84 @@ minutes (SBX-F8), and the sub-run keeps that rule.
 `SANDBOX_ROUTES` starts from `MCP_ROUTES` and adds the CRM and email read
 routes (§5.2). The audit lists each other connector route that the door needs. A connector with no
 route stays out of reach.
+
+---
+
+## 0e. SBX-MULTI: free the idle containers of another org (2026-12-08)
+
+**Owner decision, 2026-12-08 (task 5555):** "Free idle containers now, add
+boxes later." It keeps D227 item 6 and control (b) of §0c. Two orgs never
+have containers, secrets or data on one box host at the same time. When
+only IDLE containers of org A hold the remote box, a start of org B removes
+them, proves the box clean, and then starts. A flag gates it.
+
+No slice adds concurrency. Owner of the section: the sandbox broker
+(`apps/services/orchestrator/orchestrator/sandbox_broker.py`).
+
+### The flag
+
+`SANDBOX_IDLE_EVICT_ORGS` (`sandbox_idle_evict_orgs`), default empty. Its one
+reader is `idle_evict_enabled`. The flag must name BOTH orgs: the org that
+starts and the org whose containers go. So an org that the flag does not name
+sees the behaviour of before on both sides. Its warm container never goes for
+another org, and it never removes the container of another org.
+
+With the flag empty, a claim raises `ONE_ORG_BUSY` at the same point as before, and
+sends no docker call. `docs/flag_reload.md` holds the entry.
+
+### What "idle" means
+
+`_evictable` holds a handle idle only when all of these are true:
+
+- It has no lease, it is not starting, and its start did not fail.
+- Its dir lock is free, so no exec, copy, abort sweep or host file call runs.
+- It holds no egress grant. A grant lives until its run ends, so the run may
+  still need it.
+- No tool build holds it (`_tool_builds`).
+- It is in the `_live` registry. A `compute` container is never idle,
+  because one run holds it from its start to its removal.
+
+Every remote handle of the other org must be idle, or nothing goes.
+
+### What a removal loses
+
+Each exec copies the host dir into `/workspace` first. It copies it back
+before it frees the dir lock (§4.6, SBX-15a). So the host dir is the one copy
+of record. An idle container holds no member file that the host lacks.
+
+A removal loses `/tmp`, the `HOME` of the container. It also loses the
+rest of the writable layer, such as a package installed outside
+`/workspace`. A cap eviction of §7.1 rule 8 and a restart lose the same
+state today.
+
+The next step of org A then acquires again. While org B holds the box, that
+acquire refuses with `ONE_ORG_BUSY`. An exec on the removed handle refuses
+with "This sandbox was stopped". When the box is free again, org A gets a
+fresh container, and the copy in gives it the files of the host.
+
+### The order of a start that evicts
+
+1. The claim decides under the registry lock, with no await. It drops the
+   idle handles of the other org. It registers the new handle as remote, so
+   every later claim sees a start in flight.
+2. Before the start gate, `_confirm_eviction` removes the containers. It
+   flushes the egress networks and the grants file of the proxy. It refuses
+   on a remote orphan, a late start or a network orphan. It also refuses on
+   a spent network, a stale grants file or a grant of another org. It then
+   reads the egress networks on the daemon. It refuses on a network of
+   another org, or on a failed read.
+3. Under the start gate, `_remote_org_admit` reads the org label of each
+   container on the daemon. It stays the last gate before `docker run`. The
+   start then checks the broker state once more, with no await before the run.
+
+### Slices
+
+| Slice | Rung and demo | Done when | Fence | Label |
+|---|---|---|---|---|
+| **SBX-MULTI-1** (task 5555) | Rung 6a′. On the dev stack, org B starts a `code_task`, `tools` or `compute` run after the idle container of org A goes. A busy box still refuses | The six points of task 5555 hold. Each fence fails under its named mutation. 🔨 **BUILT dark** (2026-12-08, branch `sbx-multi-1`), not merged | SBX-F21: the SBX-MULTI tests of `tests/unit/test_sandbox_remote_backend.py`, and `test_sandbox_idle_evict_orgs_reloads_and_its_reader_follows` in `tests/unit/test_flag_reload.py` | AGENT-SAFE. The flip of the flag on production is **OWNER-GATE** (`enforcement-flip`) |
+| **SBX-MULTI-2** (task 5672) | The box pool. The broker holds a host list, and assigns each org to one box. Two test daemons run two orgs at once, each on its own box | One org per box still holds on each box. An org never moves to a second box while it has a container on the first | SBX-F21, two fake daemons | AGENT-SAFE to build. A second box is **OWNER-GATE** (SBX-G9) |
+| **SBX-MULTI-3** (task 5673) | The owner proof. Two beta orgs take turns on `aroh-sandbox-1`, and the daemon never lists both | The box log shows the removal of org A before the run of org B, for each turn | The box proof script | **OWNER-GATE** (`deploy`, `enforcement-flip`) |
+| **SBX-MULTI-4** (task 5674) | The bounded wait. A start of org B waits up to a set time for org A to go idle, then refuses | A wait never holds the start gate, and a cancel leaves no claim | SBX-F21 | AGENT-SAFE |
 
 ---
 

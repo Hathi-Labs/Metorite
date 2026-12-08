@@ -1260,6 +1260,18 @@ lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`SANDBOX_IDLE_EVICT_ORGS` frees the remote sandbox box for a second org
+(`agent_sandbox.md` §0e). When only IDLE containers of org A hold
+the box, a start of org B removes them, proves the box clean, and then
+starts. The flag must name A and B both.
+
+`*` lists every org, and the
+default is empty. Empty means a start of B refuses as before. Its one reader
+is `orchestrator.sandbox_broker.idle_evict_enabled`, and it reads the value
+on each start. A reload applies a change to the gateway. Where the broker
+runs as its own unit (BH-3), restart that unit, because its reload is not
+proven. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
 no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
 gives a pack. `*` lists every org, and the default is empty. Its one reader is
