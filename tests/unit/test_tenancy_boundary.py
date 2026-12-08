@@ -215,14 +215,14 @@ EXPECTED_SCOPED = {
     # WS-STU C23c (2026-12-04, task 3349): migration 619, the favourite codes
     # of each member for a code list, keyed at CREATE time, FORCE RLS.
     "studio_code_favourites",
-    # WS-MCP SW-121a (2026-12-06, task 5037): migration 645, the stand-in
-    # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
-    "pm_answer_stand_ins",
     # WS-DATA DATA-2a (2026-12-06, task 5408): migration 646, the dataset
     # store, keyed at CREATE time, FORCE RLS. A row of a set keys its set by
     # `(organization_id, data_set_id)`.
     "data_sets",
     "data_set_rows",
+    # WS-MCP SW-121a (2026-12-06, task 5037): migration 652, the stand-in
+    # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
+    "pm_answer_stand_ins",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`
