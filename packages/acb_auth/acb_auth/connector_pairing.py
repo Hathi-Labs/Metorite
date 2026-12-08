@@ -58,9 +58,13 @@ _log = get_logger("acb_auth.connector_pairing")
 #: wait for the owner's answer to LNK-Q2, so the value says "draft".
 DATA_NOTICE_VERSION = "lnk-q2-draft"
 
-#: The kinds of program that may pair (§3.8.3). The migration's CHECK names
-#: the same list.
-CONNECTOR_KINDS: tuple[str, ...] = ("tally",)
+#: The kind of the Business Central on-premises program (§3.8.15, BC-OP-4a).
+#: ``BC_CONNECTOR_ORGS`` gates it at four sites (:func:`connector_kind_allowed`).
+BC_KIND = "business-central"
+
+#: The kinds of program that may pair (§3.8.3, §3.8.15 BC-D2). The CHECK of
+#: migration 654 names the same list. Fence: ``test_connector_pairing_r8.py``.
+CONNECTOR_KINDS: tuple[str, ...] = ("tally", BC_KIND)
 
 #: The life of a pending record, and the poll interval (§3.8.4 step 2).
 EXPIRES_IN_S = 600
@@ -240,6 +244,40 @@ def link_connector_allowed(organization_id: object) -> bool:
         return False
     orgs = _flag_orgs()
     return "*" in orgs or org in orgs
+
+
+def _bc_flag_orgs() -> set[str]:
+    try:
+        raw = str(getattr(get_settings(), "bc_connector_orgs", "") or "")
+    except Exception:  # a settings fault reads as off
+        return set()
+    return {p.strip().lower() for p in raw.split(",") if p.strip()}
+
+
+def bc_connector_allowed(organization_id: object) -> bool:
+    """True when ``BC_CONNECTOR_ORGS`` holds the org, or holds ``*``.
+
+    The ONE reader of the flag (§3.8.15.7, BC-OP-4a). The caller passes the
+    org of the session or of a stored row, never a request input. Empty is
+    off. It is a product gate. ``LINK_CONNECTOR_ORGS`` stays the gate of
+    each kind (rule i)."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = _bc_flag_orgs()
+    return "*" in orgs or org in orgs
+
+
+def connector_kind_allowed(kind: object, organization_id: object) -> bool:
+    """False only for the kind :data:`BC_KIND` of an org off
+    ``BC_CONNECTOR_ORGS``. Each other kind passes, also an empty one, so the
+    Tally behaviour does not change. The four gate sites of §3.8.15.1 call it:
+    ``outbound_guard.client_for``, the run read and the meta read of
+    ``connections/mcp.py``, and the lookup and the approve of
+    ``routes/integrations_connectors.py``."""
+    if str(kind or "").strip().lower() != BC_KIND:
+        return True
+    return bc_connector_allowed(organization_id)
 
 
 def link_connector_any() -> bool:
@@ -930,6 +968,7 @@ def domain_matches(typed: str, stored: str) -> bool:
 
 
 __all__ = [
+    "BC_KIND",
     "CONNECTOR_KINDS",
     "DATA_NOTICE_VERSION",
     "EXPIRED",
@@ -951,7 +990,9 @@ __all__ = [
     "Started",
     "approve",
     "attach_connection",
+    "bc_connector_allowed",
     "check_start",
+    "connector_kind_allowed",
     "domain_matches",
     "find_pending",
     "gate",
