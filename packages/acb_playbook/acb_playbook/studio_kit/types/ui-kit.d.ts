@@ -738,6 +738,11 @@ export interface RunOptions {
     view?: string;
 }
 
+export interface ScreenMe {
+    email: string;
+    name: string;
+}
+
 export declare function Select(props: SelectProps): ReactElement;
 
 export declare function SelectContent(props: SelectContentProps): ReactElement;
@@ -863,6 +868,7 @@ export interface StudioDataDoor {
     scope: string;
     read(source: StudioSource): Promise<Row[]>;
     sample?: boolean;
+    me?: ScreenMe;
     fileAddress?: FileAddress;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;

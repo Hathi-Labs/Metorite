@@ -64,7 +64,9 @@ import {
   screenDispatcher,
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
+import { useAccess } from "@/components/AccessProvider";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
@@ -112,6 +114,8 @@ interface ScreenJob {
   entry: string;
   screenId: string;
   nonce: string;
+  /** STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member. */
+  me: ScreenMe;
   attempt: number;
 }
 
@@ -183,7 +187,15 @@ function createDispatcherSlot() {
 export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, attempt }), [files, entry, screenId, nonce, attempt]);
+  // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
+  const { access } = useAccess();
+  const sessionEmail = door.me ? door.me.email : access.email;
+  const sessionName = door.me ? door.me.name : "";
+  const me = useMemo<ScreenMe>(
+    () => (door.me ? { email: sessionEmail, name: sessionName } : meOf(sessionEmail)),
+    [door.me, sessionEmail, sessionName],
+  );
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, attempt }), [files, entry, screenId, nonce, me, attempt]);
   // The callback of the render that started a job. A layout effect sets it before the compile effect runs.
   const resultRef = useRef(onResult);
   useLayoutEffect(() => {
@@ -337,7 +349,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         return;
       }
       const css = result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files) });
     })();
     return () => {

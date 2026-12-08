@@ -208,7 +208,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 }
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
-function runScreenSdk(nonce = "n-screen") {
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -247,7 +247,7 @@ function runScreenSdk(nonce = "n-screen") {
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -262,13 +262,33 @@ describe("the screen SDK (L1a D4, D5)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
     // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
-    expect(Object.keys(cc)).toEqual(["door", "rendered"]);
+    // STU-CF-R4: `me` is a value, the viewer of the screen.
+    expect(Object.keys(cc)).toEqual(["door", "me", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
     expect(sdk).not.toMatch(/storage|ai\.complete|tools\.call|user\.me|__ccTest/);
+  });
+
+  // STU-CF-R4 (task 5554). `cc.me` is the viewer: two strings that the parent filled, frozen, and nothing else.
+  // Mutation: drop `me: VIEWER` from the SDK -> "holds the viewer" turns red. Put `id` or `role` in `cleanMe` -> "keeps only" turns red.
+  it("holds the viewer in cc.me, frozen, with email and name only (STU-CF-R4)", () => {
+    const { win } = runScreenSdk("n1", { email: "asha.rao@acme.in", name: "Asha Rao" });
+    const cc = win.cc as { me: { email: string; name: string } };
+    expect(cc.me).toEqual({ email: "asha.rao@acme.in", name: "Asha Rao" });
+    expect(Object.isFrozen(cc.me)).toBe(true);
+    const { win: none } = runScreenSdk("n2");
+    expect((none.cc as { me: unknown }).me).toEqual({ email: "", name: "" });
+  });
+
+  it("keeps only email and name of the viewer, and a marker or a tag in a name is plain text", () => {
+    const hostile = { email: "a@b.in", name: "</script><b>__SLUG__", role: "admin", id: "u1" } as unknown as { email: string; name: string };
+    const { win, sdk } = runScreenSdk("n3", hostile);
+    const cc = win.cc as { me: Record<string, string> };
+    expect(cc.me).toEqual({ email: "a@b.in", name: "</script><b>__SLUG__" });
+    expect(sdk.match(/<\/script>/g)).toHaveLength(1);
   });
 
   it("sends the nonce, and takes a reply only from its parent", async () => {

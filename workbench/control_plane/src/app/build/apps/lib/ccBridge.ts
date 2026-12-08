@@ -58,6 +58,7 @@ import { useEffect, useRef } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
+import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
@@ -403,6 +404,8 @@ const SCREEN_SDK = `
     var SLUG = __SLUG__;
     var MODE = "screen";
     var NONCE = __NONCE__;
+    // STU-CF-R4: the viewer, as the parent read it from its session. Two strings, and no other identity data.
+    var VIEWER = Object.freeze(__ME__);
     var TIMEOUT_MS = __TIMEOUT__;
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var seq = 0;
@@ -506,6 +509,8 @@ const SCREEN_SDK = `
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
       }),
+      // STU-CF-R4: the member who views the screen. A value, not a call: the parent puts it in at build time.
+      me: VIEWER,
       // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.
       rendered: function (painted, note) { postConsole("render", (painted ? "painted" : "blank") + (note ? ": " + String(note) : ""), null); }
     });
@@ -517,21 +522,31 @@ export interface BuildScreenSdkOpts {
   slug: string;
   /** The page's bridge nonce ({@link newBridgeNonce}), the same value as for {@link useCcBridge}. */
   nonce: string;
+  /**
+   * STU-CF-R4. The viewer, for `cc.me`: the parent's own session, or the sample member of a preview door.
+   * Only `email` and `name` go into the frame. With none, `cc.me` holds two empty strings.
+   */
+  me?: ScreenMe;
 }
 
 /**
  * The `<script>` of the screen SDK, for the body of a screen frame before the
  * runtime (`CustomScreen.tsx`). The values go in as JSON with each `<` escaped.
+ * One pass fills each marker, so a value that holds a marker (a slug, a name) is never filled again.
  */
 export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
-  return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
-    .replace("__NONCE__", () => safeScriptJson(opts.nonce))
-    .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
-    .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
-    .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
-    .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout))
-    .replace("__MEMBER_WORDS__", () => safeScriptJson(memberWordsByCode()))
-    .replace("__DEV_REASON__", () => safeScriptJson(DEV_REASON_SOURCE));
+  const values: Record<string, string> = {
+    SLUG: safeScriptJson(opts.slug),
+    NONCE: safeScriptJson(opts.nonce),
+    TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
+    APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
+    BEAT_MS: String(BEAT_EVERY_MS),
+    TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
+    MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
+    DEV_REASON: safeScriptJson(DEV_REASON_SOURCE),
+    ME: safeScriptJson(cleanMe(opts.me)),
+  };
+  return SCREEN_SDK.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG

@@ -40,6 +40,8 @@ interface ScreenSdk {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
   };
+  /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
+  me?: { email: string; name: string };
   /** STU-CF-R3: tell the page what the first paint held. Old pages have none. */
   rendered?: (painted: boolean, note?: string) => void;
 }
