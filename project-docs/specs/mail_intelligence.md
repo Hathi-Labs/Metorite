@@ -251,7 +251,9 @@ The counterpart of a thread is the outside party: the sender of the first mail, 
 3. A connection entity of KG-20 (`kb_entities/graph_connections.py`), for example a Zoho Books customer with the same email address or domain.
 4. A WS-CT contact (`email_contacts`, `contacts.md`).
 
-MIQ-9 writes the match to its own table, `email_thread_counterparts`. It writes no `kb_links` row. One row for each thread of a mailbox holds `organization_id`, `account_id`, `thread_key`, `counterpart_entity_id` (nullable), `counterpart_key` (the domain) and `resolved_at`. A thread with no match keeps only the domain. The table follows R-MIQ-2 and R-MIQ-3. MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8 and MIQ-10 read this table.
+MIQ-9 writes the match to its own table, `email_thread_counterparts`. It writes no `kb_links` row. One row for each thread of a mailbox holds `organization_id`, `account_id`, `thread_key`, `counterpart_entity_id` (nullable), `counterpart_key` (the domain) and `resolved_at`. A thread with no match keeps only the domain. The table follows R-MIQ-2 and R-MIQ-3.
+
+MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8 and MIQ-10 read this table.
 
 KG-23a decides each ambiguous match, and AMBIGUOUS never counts as a fact (D128.5). MIQ-9 measures the share of threads that link, on the MIQ-1 fixture and on production.
 
