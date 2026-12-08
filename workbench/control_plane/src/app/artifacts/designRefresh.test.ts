@@ -12,6 +12,8 @@
  * 3. The rules spell no colour and set no accent token. They read the
  *    `--rf-*` palette and the accent only.
  * 4. No rule reaches the viewer, a thumbnail or a rendered file.
+ * 5. The block sits after the THEME-1f floor, so a size rule of equal
+ *    specificity wins. Each size is 12 px or more at compact density (0.92).
  *
  * Mutation: drop a `DESIGN_REFRESH ?` gate, or the page mark from a selector -> red.
  */
@@ -131,6 +133,25 @@ describe("the Artifacts page refresh (AROH-8 stage 8c)", () => {
   it("reaches neither the viewer nor a thumbnail nor a rendered file", () => {
     for (const s of selectors(artifactsBlock())) {
       expect(s, s).not.toMatch(/iframe|img|video|canvas|pre\b|code\b|h-28|dialog|data-artifact-viewer/);
+    }
+  });
+
+  it("sits after the THEME-1f floor, so its sizes win over the floor", () => {
+    const css = read("../globals.css");
+    const floor = css.indexOf("font-size: max(12px, var(--text-caption))");
+    expect(floor).toBeGreaterThan(-1);
+    expect(css.indexOf(HEAD)).toBeGreaterThan(floor);
+  });
+
+  it("keeps each size at 12 px or more at compact density", () => {
+    const body = artifactsBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const sizes = [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(sizes.length).toBeGreaterThan(5);
+    for (const v of sizes) {
+      if (v.startsWith("max(12px,")) continue;
+      const rem = v.match(/^([\d.]+)rem$/);
+      expect(rem, v).not.toBeNull();
+      expect(Number(rem![1]) * 16 * 0.92, v).toBeGreaterThanOrEqual(12);
     }
   });
 });
