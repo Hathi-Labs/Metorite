@@ -42,6 +42,10 @@ export const APP_FILE = "app.json";
 
 /** The words of the upload path. One place, so a test can read them. */
 export const UPLOAD_WORDS = {
+  step:
+    "Zip the files of one app: app.json, and the folders data/, pages/, workflows/ and skill/ that you have. " +
+    "AGENTS.md and other .ts and .tsx files may go too. Remove every other file, such as README.md, package.json " +
+    "and the files of the kit. The zip may be 1 MB at most. Studio reads it here, checks it, and saves it as a new private draft.",
   tooBig: "The zip is over 1 MB. The limit for one upload is 1 MB. Nothing was sent.",
   tooMany: `The zip has more than ${MAX_UPLOAD_ENTRIES} entries. The limit is ${MAX_UPLOAD_ENTRIES}. Nothing was sent.`,
   notZip: "This file is not a zip that can be read. Nothing was sent.",
@@ -116,6 +120,10 @@ export async function readAppFolder(data: Uint8Array, fileName = ""): Promise<Ap
       );
     }
     const path = safe.path;
+    // A plain object cannot hold this name, so the file would go with no word.
+    if (path.split("/").includes("__proto__")) {
+      throw new FolderRefusal(`The zip has an entry with a path that is not allowed (${quoted(path)}). Nothing was sent.`);
+    }
     if (seen.has(path)) {
       throw new FolderRefusal(`The zip holds ${quoted(path)} two times. Remove one, then upload again. Nothing was sent.`);
     }
@@ -148,6 +156,15 @@ export async function readAppFolder(data: Uint8Array, fileName = ""): Promise<Ap
     const l = read.lied[0];
     throw new FolderRefusal(
       `${quoted(pathOf.get(l.name) ?? l.name)} declares ${l.declared} bytes and holds ${l.real}. The zip may be damaged. Nothing was sent.`,
+    );
+  }
+
+  // The list of the zip and its entries must agree, or the member would save a folder that differs
+  // from the one their zip tool shows.
+  if (read.unmatched.length > 0) {
+    const name = read.unmatched[0];
+    throw new FolderRefusal(
+      `The zip does not agree with its own list at ${quoted(pathOf.get(name) ?? name)}. Make the zip again. Nothing was sent.`,
     );
   }
 
@@ -248,7 +265,8 @@ export const ANSWER_WORDS = {
   packageLimit: "You hold the most apps that one member can hold. Delete an app that you do not use, then try again.",
   codeOff: "This folder holds code, and you have no code right. Ask an admin to turn code on for your group.",
   codePaused: "An admin stopped code for your organization. Ask an admin to turn it on again.",
-  network: "Studio did not answer. Check your connection, then try again. Nothing was saved.",
+  // No claim about the save: the server can have made the draft before the answer was lost.
+  network: "Studio did not answer. Check your connection, then try again.",
   failed: "Studio could not take the folder. Nothing was saved. Try again.",
 } as const;
 
@@ -353,10 +371,91 @@ export async function createFromFolder(
   return { ok: false, refusal: uploadRefusal(answer.status, answer.json) };
 }
 
+/**
+ * The sentence of the store for a path that is not a .ts or a .tsx file
+ * (G8a, `packages_store.check_draft_files`). It names no file.
+ */
+export const STORE_FILE_RULE = "Each file is a .ts or a .tsx file with a name.";
+
+/** A path that the store keeps as an other path: a .ts or a .tsx file with a name. */
+const CODE_FILE = /[^/]\.tsx?$/;
+
+/** Two files of the Studio kit. A zip that holds them is the whole kit folder, not one app. */
+const KIT_MARKS = ["SHA256SUMS", "schemas/app.schema.json"];
+
+/** What the check panel says. Each list comes from the answer of the check, and nothing is dropped. */
+export interface CheckView {
+  /** The problems as lines. The G8a sentence goes when `notApp` names the files. */
+  problems: string[];
+  /** The other paths that the store refuses: an app folder cannot hold them. Empty when the check passed. */
+  notApp: string[];
+  /** The other paths that Studio keeps. Only a passed check names them. */
+  kept: string[];
+  /** True when the zip holds the files of the kit, so the member zipped the whole kit folder. */
+  wholeKit: boolean;
+}
+
+export const CHECK_WORDS = {
+  notApp: "An app folder cannot hold these files. Remove them from the zip, then choose it again:",
+  wholeKit:
+    "This zip holds the files of the kit. Zip only app.json and the folders data/, pages/, workflows/ and skill/ that you have.",
+  kept: "Studio keeps these files, and the app does not read them:",
+} as const;
+
+/**
+ * The words of a check (STORE-2 review F1). The server keeps an other path
+ * (`studio_folder.other_paths`) in the draft, and the store then refuses each
+ * one that is not a .ts or a .tsx file, with one sentence and no file. So a
+ * failed check names those files here, and it never says that Studio keeps a
+ * file. It reads nothing.
+ */
+export function checkView(check: FolderCheck): CheckView {
+  if (check.ok) return { problems: [], notApp: [], kept: [...check.otherPaths], wholeKit: false };
+  const notApp = check.otherPaths.filter((p) => !CODE_FILE.test(p));
+  const named = notApp.length > 0;
+  const problems = check.problems
+    .filter((p) => !(named && p.file === null && p.message === STORE_FILE_RULE))
+    .map(problemLine);
+  return { problems, notApp, kept: [], wholeKit: KIT_MARKS.some((m) => notApp.includes(m)) };
+}
+
 /** One problem as one line: "pages/Home/index.tsx, line 4: the message". */
 export function problemLine(p: FolderProblem): string {
   const where = p.file ? (p.line ? `${p.file}, line ${p.line}` : p.file) : null;
   return where ? `${where}: ${p.message}` : p.message;
+}
+
+/** The state of the upload path, one value at a time. */
+export type UploadState =
+  | { at: "idle" }
+  | { at: "reading"; file: string }
+  | { at: "refused"; file: string; message: string }
+  | { at: "checking"; file: string; folder: AppFolder }
+  | { at: "checked"; file: string; folder: AppFolder; check: FolderCheck }
+  | { at: "answer"; file: string; folder: AppFolder | null; refusal: UploadRefusal };
+
+/** The answer of one save. */
+export type SaveAnswer = Awaited<ReturnType<typeof createFromFolder>>;
+
+/**
+ * What the answer of a save does (STORE-2 review F4 and F5). `here` is false
+ * when the panel is gone (Escape or Back) or a newer zip was chosen: then the
+ * answer opens no page and shows nothing. A made draft opens. A refusal is an
+ * error beside the checked folder: the state stays `checked`, so the name
+ * field stays and Save may run again. A retry after the server made the
+ * draft answers 409 `package_exists` with the id of that draft, and the
+ * panel offers to open it. The route takes no lock for the folder create, so
+ * a retry that overlaps a first request that is still in the server is not
+ * covered.
+ */
+export function afterSave(made: SaveAnswer, here: boolean): { open: string | null; error: UploadRefusal | null } {
+  if (!here) return { open: null, error: null };
+  return made.ok ? { open: made.packageId, error: null } : { open: null, error: made.refusal };
+}
+
+/** Save is on for a checked folder that passed, with a name, while no save runs. */
+export function canSaveFolder(state: UploadState, name: string, saving: boolean): boolean {
+  return state.at === "checked" && state.check.ok && name.trim().length > 0 && !saving;
 }
 
 /**

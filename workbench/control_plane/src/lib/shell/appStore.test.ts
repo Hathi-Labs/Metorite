@@ -150,7 +150,8 @@ describe("From your team", () => {
       name: "Demo unit loans", publisher: "team", line: "Lend a demo unit, and see when it comes back",
       action: { kind: "link", label: OPEN, href: "/apps/p-org" },
     });
-    expect(cards[1].line).toBe("");
+    // No purpose in the claim and none in a list: a true line, never two empty lines (review F3).
+    expect(cards[1].line).toBe(STORE_WORDS.sharedNoPurpose);
     // Each card has the one action Open, and no card tells the member that an owner must install it.
     expect(cards.every((c) => c.action.kind === "link")).toBe(true);
   });
@@ -160,6 +161,12 @@ describe("From your team", () => {
     expect(src).toBeGreaterThanOrEqual(3);
     // The function takes no admin list, so no private install of another member can show.
     expect(teamCards(null, EMPTY_MANIFEST, ME)).toEqual([]);
+  });
+
+  // Review F7: a member who shares an app sees it under "Built by you", not as the team's.
+  it("leaves out an install of a package that the member owns", () => {
+    const cards = teamCards(null, shares, ME, new Map(), ["studio"], new Set(["p-org"]));
+    expect(cards.map((c) => c.key)).toEqual(["install:/apps/p-group"]);
   });
 
   it("leaves out an install whose feature the member does not hold", () => {
@@ -226,6 +233,23 @@ describe("the purpose of an installed package (P1-1)", () => {
     const purposes = purposeById([pkg({ id: "p-9", description: "Track loans" })], [orgPkg({ id: "p-8", description: "" })]);
     expect(installLine("/apps/p-9", "", purposes)).toBe("Track loans");
     expect(installLine("/apps/p-9", "Its own note", purposes)).toBe("Its own note");
-    expect(installLine("/apps/p-8", "", purposes)).toBe("");
+    expect(installLine("/apps/p-8", "", purposes, "aroh")).toBe("");
+  });
+
+  // Review F3: a plain member reads no package list, so a shared app had two empty lines.
+  it("falls back to who the app is installed for, and never to an empty line for an install", () => {
+    const none = new Map<string, string>();
+    expect(installLine("/apps/p-8", "", none)).toBe(STORE_WORDS.sharedNoPurpose);
+    expect(installLine("/apps/p-8", "", none, "team")).toBe(STORE_WORDS.sharedNoPurpose);
+    expect(installLine("/apps/p-8", "", none, "you")).toBe(STORE_WORDS.privateNoPurpose);
+    expect(installLine("/apps/p-8", "  ", none, "team")).toBe(STORE_WORDS.sharedNoPurpose);
+  });
+
+  it("shows the purpose that the nav claim carries as description, with no package list", () => {
+    const m = parseManifest({ version: "v", contributions: { nav: [
+      { key: "/apps/p-s", source: "org", install_id: "i1", href: "/apps/p-s", label: "Spares", feature: "studio",
+        description: "Track the spare parts of each site." },
+    ] } });
+    expect(teamCards(null, m, ME, new Map(), ["studio"])[0].line).toBe("Track the spare parts of each site.");
   });
 });

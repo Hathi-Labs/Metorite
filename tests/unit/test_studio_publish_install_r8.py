@@ -258,7 +258,9 @@ def _view(world: Any, who: str, org: str,
 
 def _expected_payload(pid: str, label: str = "Field visits") -> dict[str, Any]:
     href = f"/apps/{pid}"
-    return {"href": href, "label": label, "icon": "Boxes", "feature": "studio"}
+    # STORE-1 (task 5573): the purpose of the manifest goes in the claim as ``description``.
+    return {"href": href, "label": label, "icon": "Boxes", "feature": "studio",
+            "description": "Track install visits."}
 
 
 # ── 1. One private install, and nothing with the switch off ───────────────

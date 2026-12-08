@@ -965,8 +965,11 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
    - It drops `__MACOSX/`, `.DS_Store`, `Thumbs.db` and `desktop.ini`, and lists each one. It drops nothing else. It takes away one common top folder only when that folder holds `app.json`.
+   - The step text says what goes in the zip: `app.json`, and the folders `data/`, `pages/`, `workflows/` and `skill/`. `AGENTS.md` and other `.ts` and `.tsx` files can go too. Every other file must stay out.
    - It sends the whole folder to `POST /studio/folder/check` and shows each problem with its file and line, the other paths and the record actions. Save stays off until `ok` is true.
+   - The store refuses an other path that is not a `.ts` or `.tsx` file, and its sentence names no file. So a failed check lists each of those files by name. When the zip holds the kit files, the panel tells the member to zip only the app. The panel says "Studio keeps these files" only after a check that passed.
    - Save sends `POST /studio/packages/tree` once, and opens the new private draft. Each answer of the server has its own words. A 404 hides the path.
+   - A refused or failed save keeps the checked folder and the name field, so the member can save again. A retry after the server made the draft gets 409 `package_exists`, and the panel offers to open that draft. An answer that comes after Escape or Back opens no page.
 
 ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge import (KB-2m). Knowledge and the upload each pass their own limits and words.
 

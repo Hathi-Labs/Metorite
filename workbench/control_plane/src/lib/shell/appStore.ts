@@ -95,6 +95,10 @@ export const STORE_WORDS = {
   communitySoon: "Coming soon. Apps that other companies share will show here.",
   readFailed: "This list did not load. Check your connection, then try again.",
   draft: "Draft",
+  /** The line of a shared install whose claim carries no purpose (an install made before the purpose went in the claim). */
+  sharedNoPurpose: "Installed for your team.",
+  /** The line of a private install whose claim carries no purpose. */
+  privateNoPurpose: "Installed for you.",
 };
 
 /** The state of a live app: its version. */
@@ -152,12 +156,25 @@ export function purposeById(...lists: ReadonlyArray<readonly PackageSummary[] | 
   return out;
 }
 
-/** The line of an install pane: its own note, else the purpose of its package. */
-export function installLine(href: string, note: string | undefined, purposes: ReadonlyMap<string, string>): string {
+/**
+ * The line of an install pane: its own note, else the purpose of its package.
+ * The nav claim of a Studio app carries the purpose as `description` (STORE-1
+ * review F3). An install made before that carries none, and a member who
+ * cannot read the package lists has no other source. Then the line says who
+ * the app is installed for, so it is never empty and never false.
+ */
+export function installLine(
+  href: string,
+  note: string | undefined,
+  purposes: ReadonlyMap<string, string>,
+  publisher: Publisher = "team",
+): string {
   const own = purpose(note);
   if (own) return own;
   const id = packageIdOfHref(href);
-  return (id && purposes.get(id)) || "";
+  const found = (id && purposes.get(id)) || "";
+  if (found) return found;
+  return publisher === "you" ? STORE_WORDS.privateNoPurpose : publisher === "team" ? STORE_WORDS.sharedNoPurpose : "";
 }
 
 /**
@@ -165,7 +182,9 @@ export function installLine(href: string, note: string | undefined, purposes: Re
  * install of the organization or of a group in the member's installed claims,
  * in the order of the manifest. Then the live App Workshop apps of other
  * members, newest first. Each one opens. The rule is the same for an admin
- * and a member, and an app shows once.
+ * and a member, and an app shows once. An install of a package that the
+ * member owns (`own`, the ids of `GET /studio/packages`) is not from the
+ * team: "Built by you" shows it (STORE-1 review F7).
  */
 export function teamCards(
   apps: readonly AppMeta[] | null,
@@ -173,6 +192,7 @@ export function teamCards(
   me: string,
   purposes: ReadonlyMap<string, string> = new Map(),
   features: readonly string[] = [],
+  own: ReadonlySet<string> = new Set(),
 ): StoreCard[] {
   const cards: StoreCard[] = [];
   const seen = new Set<string>();
@@ -183,12 +203,14 @@ export function teamCards(
     const feature = e.payload.feature;
     if (!href || !label || seen.has(href)) continue;
     if (typeof feature === "string" && !features.includes(feature)) continue;
+    const pkg = packageIdOfHref(href);
+    if (pkg !== null && own.has(pkg)) continue;
     seen.add(href);
     const note = typeof e.payload.note === "string" ? e.payload.note : typeof e.payload.description === "string" ? e.payload.description : "";
     cards.push({
       key: `install:${href}`,
       name: label,
-      line: installLine(href, note, purposes),
+      line: installLine(href, note, purposes, "team"),
       icon: typeof e.payload.icon === "string" && e.payload.icon ? e.payload.icon : "Box",
       publisher: "team",
       action: { kind: "link", label: OPEN, href },
