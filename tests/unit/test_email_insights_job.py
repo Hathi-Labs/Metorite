@@ -498,9 +498,19 @@ class TestTheScreen:
         finally:
             _purge(p.admin_engine, tag)
 
-    @pytest.mark.parametrize("reason", ["cooldown", "timeout", "unavailable"])
-    async def test_a_screen_with_no_call_counts_no_try(
-        self, promoted, app_engine, ready, monkeypatch, reason,  # noqa: F811
+    @pytest.mark.parametrize(("reason", "outcome"), [
+        (None, "try"), ("request_invalid", "try"),
+        ("unreadable:ValueError", "try"), ("unreadable answer: x", "try"),
+        ("budget", "budget"), ("cooldown", "no_call"), ("mode_off", "no_call"),
+        ("no_question", "no_call"), ("build_failed:KeyError", "no_call"),
+        ("timeout", "wait"), ("unavailable", "wait"), ("HTTP 503", "wait"),
+    ])
+    def test_each_no_answer_reason_has_one_outcome(self, reason, outcome):
+        assert job._screen_outcome(reason) == outcome
+
+    @pytest.mark.parametrize(("reason", "counted"), [("cooldown", 0), ("timeout", 1)])
+    async def test_a_router_that_gave_no_answer_counts_no_try(
+        self, promoted, app_engine, ready, monkeypatch, reason, counted,  # noqa: F811
     ):
         p, tag = promoted, uuid.uuid4().hex[:8]
         box = _box(p, p.org_a, tag)
@@ -513,7 +523,24 @@ class TestTheScreen:
                     stats = await job.extract_insights(box.aid)
             row = _row(p.admin_engine, mid)
             assert (row.insights_at, row.insights_tries) == (None, 0)
-            assert stats.busy == 1 and stats.calls == 0 and model.calls == []
+            assert stats.busy == 1 and stats.calls == counted and model.calls == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_an_unreadable_screen_answer_adds_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer",
+                            lambda: "unreadable:ValueError")
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert _row(p.admin_engine, mid).insights_tries == 1
+            assert stats.calls == 1 and stats.busy == 0
         finally:
             _purge(p.admin_engine, tag)
 
