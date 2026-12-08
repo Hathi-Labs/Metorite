@@ -1282,3 +1282,233 @@ def limit_pause_sql() -> str:
     from gateway.routes.projects import limit_pause
 
     return limit_pause.paused_limit_sql("r")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EOS-5 (task 5465, agent_coordination.md §3.3): an early nudge for a quiet
+# run that blocks open work
+# ═══════════════════════════════════════════════════════════════════════════
+
+QUIET_35 = 35 * 60
+
+
+class TestTheEarlyNudgeRules:
+    """Hermetic. The sweep reads the one text of the rule, and the rule
+    reads the texts that exist."""
+
+    def test_the_sweep_reads_the_one_rule(self) -> None:
+        assert filters.quiet_blocking_clause(skip_paused=False) in sweep._early_sql(False)
+        assert filters.quiet_blocking_clause(skip_paused=True) in sweep._early_sql(True)
+        assert "agent_box_health" not in sweep._early_sql(False)
+
+    def test_the_rule_joins_the_rules_that_exist(self) -> None:
+        rule = filters.quiet_blocking_clause(skip_paused=False)
+        assert filters.open_block_sql("bl", "ts") in rule
+        assert filters.holder_free_sql("r") in rule
+        assert filters.task_closed_sql("r") in rule
+        assert filters.AGENT_RUN_STATE_SQL in rule
+
+    def test_the_flag_defaults_off_and_reads_the_org(self, monkeypatch) -> None:
+        assert get_settings().agent_blocker_nudge_orgs == ""
+        org = str(uuid.uuid4())
+        assert not filters.blocker_nudge_allowed(org)
+        monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", f"x, {org.upper()}")
+        assert filters.blocker_nudge_allowed(org)
+        assert not filters.blocker_nudge_allowed(str(uuid.uuid4()))
+        monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", "*")
+        assert filters.blocker_nudge_allowed(org)
+        assert not filters.blocker_nudge_allowed(None)
+
+    def test_quiet_blocking_is_no_strand_reason(self) -> None:
+        """No migration: the CHECK of the strands keeps its two reasons."""
+        assert filters.QUIET_BLOCKING_REASON not in filters.STRAND_REASONS
+
+
+def _block(w: Any, blocker: str, blocked: str, kind: str = "blocks") -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_links (organization_id, source_task_id, target_task_id,"
+            " link_type, created_by) VALUES (CAST(:o AS uuid), CAST(:s AS uuid),"
+            " CAST(:t AS uuid), :k, :e)"),
+            {"o": w.a, "s": blocker, "t": blocked, "k": kind, "e": ALICE})
+
+
+def _markers(w: Any, task: str) -> list[Any]:
+    return [r for r in _system_rows(w, task)
+            if (r.meta or {}).get(sweep.EARLY_NUDGE_META_KEY) is True]
+
+
+def _blocking_run(w: Any, *, idle_s: int = QUIET_35, **kw: Any) -> tuple[str, str, str]:
+    """A run quiet for *idle_s* seconds on a task that blocks one open task."""
+    task, blocked = _fresh(w), _fresh(w)
+    _block(w, task, blocked)
+    return task, blocked, _insert_run(w, task, idle_s=idle_s, **kw)
+
+
+async def _early_rows(w: Any, org: str | None = None) -> list[Any]:
+    async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                sweep.tenant_session(org or w.a) as db):
+        return list((await db.execute(text(sweep._early_sql()), {
+            "n": 50, "closed": list(filters.CLOSED_CATEGORIES)})).fetchall())
+
+
+@pytest.fixture
+def nudge_on(w, monkeypatch):
+    monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", w.a)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_task_links"))
+    return w
+
+
+@_DB_GATE
+class TestTheEarlyNudge:
+    """R8 with a moved clock. The mutations: E1 no ``EXISTS`` of an open
+    block, E2 no test of the closed blocked task, E3 no 30-minute bar, E4 no
+    ``stale`` state, E5 no ``NOT holder_free_sql``, E6 no paused skip, E7 no
+    advisory lock, E8 no marker check under the lock, E9 no flag check, E10
+    the marker on a new life clock is still found (equality dropped)."""
+
+    async def test_e1_a_quiet_run_that_blocks_an_open_task_gets_one_nudge(self, nudge_on):
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        before = _run_row(w, rid)
+        state = _task_state(w, task)
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged, result.recovered) == (1, 0, 0)
+        [bell] = _nudges(w, task)
+        assert (bell.recipient, bell.kind, bell.actor) == (ALICE, "nudge", VIA)
+        assert "Claude Code sent nothing on this task for 35 minutes" in bell.excerpt
+        assert "blocks open work" in bell.excerpt
+        [marker] = _markers(w, task)
+        assert marker.meta["agent_run_id"] == rid
+        assert datetime.fromisoformat(marker.meta["seen_activity_at"]) == before.last_activity_at
+        # The marker renews nothing: both clocks of the run stay, so the
+        # lease and the life clock do not move (task 1045b).
+        after = _run_row(w, rid)
+        assert after.last_activity_at == before.last_activity_at
+        assert after.last_signal_at == before.last_signal_at
+        assert after.last_agent_activity_at == before.last_agent_activity_at
+        assert (after.status, after.ended_at) == ("in_progress", None)
+        # No strand, no run line, and the task as it was.
+        assert _strands(w, rid) == [] and _run_lines(w, rid) == []
+        assert _task_state(w, task) == state
+        # A second tick writes no second nudge.
+        again = await _sweep_org(w)
+        assert again.early == 0
+        assert len(_nudges(w, task)) == 1 and len(_markers(w, task)) == 1
+        assert await _early_rows(w) == []
+
+    async def test_e2_a_run_that_blocks_nothing_open_gets_none(self, nudge_on):
+        w = nudge_on
+        alone = _insert_run(w, _fresh(w), idle_s=QUIET_35)
+        done_task, done_blocked = _fresh(w), _fresh(w)
+        _block(w, done_task, done_blocked)
+        _close_task(w, done_blocked, "done")
+        done_run = _insert_run(w, done_task, idle_s=QUIET_35)
+        gone_task, gone_blocked = _fresh(w), _fresh(w)
+        _block(w, gone_task, gone_blocked)
+        _close_task(w, gone_blocked, "archived")
+        gone_run = _insert_run(w, gone_task, idle_s=QUIET_35)
+        rel_task = _fresh(w)
+        _block(w, rel_task, _fresh(w), kind="relates_to")
+        rel_run = _insert_run(w, rel_task, idle_s=QUIET_35)
+        _t, _b, young = _blocking_run(w, idle_s=20 * 60)
+        assert await _early_rows(w) == []
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged) == (0, 0)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        for rid in (alone, done_run, gone_run, rel_run, young):
+            assert _strands(w, rid) == []
+
+    async def test_e3_a_run_that_blocks_nothing_gets_no_bell_before_its_lease_ends(
+            self, nudge_on):
+        w = nudge_on
+        task = _fresh(w)
+        rid = _insert_run(w, task, idle_s=LEASE - 300)
+        assert (await _sweep_org(w)).early == 0
+        assert _nudges(w, task) == []
+        _age_run(w, rid, LEASE + 300)
+        assert (await _sweep_org(w)).nudged == 1  # the first miss, at the lease end
+
+    async def test_e4_a_waiting_an_awaiting_and_a_paused_run_get_none(
+            self, nudge_on, monkeypatch):
+        w = nudge_on
+        _t1, _b1, waiting = _blocking_run(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET waiting_on = 'ci',"
+                           " waiting_until = now() + interval '1 hour'"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": waiting})
+        _t2, _b2, _awaiting = _blocking_run(w, status="awaiting")
+        _t3, _b3, paused = _blocking_run(w)
+        TestTheLimitSkip()._paused_box(w, paused)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.early == 0
+            assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+            # The positive control: the limit flag off, the paused run nudges.
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+            assert (await _sweep_org(w)).early == 1
+            assert len(_nudges(w, _t3)) == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_e5_new_activity_then_35_quiet_minutes_may_nudge_again(self, nudge_on):
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        assert (await _sweep_org(w)).early == 1
+        # An activity came 35 minutes ago, after the first nudge: a new life.
+        _age_run(w, rid, QUIET_35 - 60)
+        assert (await _sweep_org(w)).early == 1
+        assert len(_nudges(w, task)) == 2 and len(_markers(w, task)) == 2
+        assert (await _sweep_org(w)).early == 0
+
+    async def test_e6_the_first_miss_still_comes_at_the_lease_end(self, nudge_on):
+        """The early nudge writes no strand, so the first miss of SW-10a
+        comes at the end of the lease with its own bell. No early nudge
+        comes after the lease."""
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        assert (await _sweep_org(w)).early == 1
+        _age_run(w, rid, LEASE + 300)
+        late = await _sweep_org(w)
+        assert (late.nudged, late.early) == (1, 0)
+        [strand] = _strands(w, rid)
+        assert strand.reason == "agent_quiet" and strand.cleared_at is None
+        assert len(_nudges(w, task)) == 2
+        # A stranded run past the lease never gets an early nudge.
+        other_task, _ob, other = _blocking_run(w, idle_s=LEASE + 300)
+        result = await _sweep_org(w)
+        assert result.early == 0 and len(_markers(w, other_task)) == 0
+        assert _strands(w, other)[0].reason == "agent_quiet"
+
+    async def test_e7_two_processes_send_one_bell(self, nudge_on):
+        w = nudge_on
+        task, _blocked, _rid = _blocking_run(w)
+        [row] = await _early_rows(w)
+        sent = [await _in_session(w, sweep._early_nudge, row) for _ in range(2)]
+        assert sent == [True, False]
+        assert len(_nudges(w, task)) == 1 and len(_markers(w, task)) == 1
+
+    async def test_e7_a_held_lock_sends_nothing(self, nudge_on):
+        """A second process holds the lock of the run: this one sends no
+        bell and writes no marker."""
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        [row] = await _early_rows(w)
+        with w.p.admin_engine.connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"agent_blocker_nudge:{rid}"})
+            assert await _in_session(w, sweep._early_nudge, row) is False
+            c.execute(text("ROLLBACK"))
+        assert _nudges(w, task) == [] and _markers(w, task) == []
+        assert await _in_session(w, sweep._early_nudge, row) is True
+
+    async def test_e8_the_flag_off_changes_nothing(self, w):
+        task, _blocked, rid = _blocking_run(w)
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged) == (0, 0)
+        assert _nudges(w, task) == [] and _markers(w, task) == []
+        assert _strands(w, rid) == []

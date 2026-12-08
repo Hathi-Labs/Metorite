@@ -2440,6 +2440,14 @@ def _attention_lines(row: dict[str, Any]) -> list[str]:
         why = "did not read the answer" if row.get("reason") == "answer_unread" else "sent nothing"
         facts.append(f"{data(row.get('client_name') or 'the agent')} {why} "
                      f"{_hours_ago(row.get('age_hours'))}")
+        if row.get("reason") == "quiet_blocking":
+            # EOS-5. An early quiet run that blocks open work. It has no
+            # recovery record yet, so the server offers Close the run only.
+            n = row.get("blocks_open")
+            what = ("1 open task" if n == 1
+                    else f"{n if isinstance(n, int) else 'some'} open tasks")
+            facts.append(f"it blocks {what},"
+                         " and no recovery record exists yet")
     elif kind == "dangling":
         facts.append(f"the task is {row.get('reason') or 'closed'}, and the run is "
                      f"{row.get('run_status')}, quiet {_hours_ago(row.get('age_hours'))}")
