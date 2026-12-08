@@ -4,7 +4,7 @@
 
 **Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, branch `mt-f4ce39a1-run-plan`, task 1049. It is not merged yet. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, branch `mt-bedc23fc-affects-notes`, task 859. It is not merged yet. SW-16b (the write fence) is open.**
 
-**SW-64 (a steer reaches a running agent, task 5462) is BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. Migration 655 adds `pm_agent_run_notices`. SW-64b (task 5620) holds the card line "Steer not read" and the bell of the sender.**
+**SW-64 (a steer reaches a running agent, task 5462) is BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. Migration 655 adds `pm_agent_run_notices`. SW-64b (task 5620) is BUILT and dark behind the same flag, 2026-12-08, not merged: the card line "Steer not read" and one bell to the sender.**
 
 **AMR-25 (one origin for the lines of a dispatcher, task 5125, §3.12.17 rule 9) is built, 2026-12-04, not merged.**
 
@@ -3147,6 +3147,7 @@ They keep their own gates.
 
 #### SW-64b · "Steer not read" and one bell to the sender
 - **Metorite task.** 5620. **Depends on.** SW-64 (PR 4047), SW-10a.
+- **Status.** BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. The rule and the reads are in `routes/projects/agent_notices.py`. The bell is step 6 of `gateway/agent_run_sweep.py`. The R8 tests are in `test_agent_notices_r8.py`.
 - **Scope.** A derived field and a line on the run panel and on the map session card. One bell from the SW-10a sweep tick. No new loop, no new table, no new column.
 - **Which notices count.** `kind` `steer` or `pause`, with `sender_email` not NULL. `watch`, `request` and `task_changed` never count.
 - **The line.** The read of a run gives `steer_unread`: the count and the oldest `created_at` of the counted notices where `read_at IS NULL` and `created_at` is at least 10 minutes before the database clock. The run status is in `NOTICE_STATUSES`. The run panel and the map card show "Steer not read" when the count is above 0. The line holds no body and no sender name.

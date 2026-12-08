@@ -45,6 +45,7 @@ not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import uuid
 from typing import Any
@@ -56,11 +57,13 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_auth import AgentScope, UserContext, UserRole, build_access
 from acb_common import get_settings
+from gateway import agent_run_sweep as sweep
 from gateway.routes.projects import agent_notices, agent_runs
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from sqlalchemy import create_engine, text
 
 from tests.unit import _agent_board_r8 as b
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     B_ADMIN,
     MEMBER,
@@ -650,3 +653,309 @@ class TestTheFlagAndTheTenant:
             bypass = c.execute(text("SELECT rolbypassrls FROM pg_roles"
                                     " WHERE rolname = current_user")).scalar()
         assert bypass is not None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-64b (task 5620): "Steer not read" and one bell to the sender
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Spec: ``agent_coordination.md`` §5.11 SW-64b. The mutations (R7). ``N`` is
+# ``agent_notices.py``, ``S`` is ``gateway/agent_run_sweep.py``.
+#
+# * B1. ``N`` :func:`steer_unread_sql` drops the 10 minute bar.
+#   ``test_b1_an_11_minute_steer_counts_and_a_9_minute_one_does_not``.
+# * B2. ``N`` :func:`steer_unread_sql` drops the status test.
+#   ``test_b2_a_read_a_stopping_and_a_done_run_count_0``.
+# * B3. ``N`` :func:`steer_unread_sql` drops the kind test.
+#   ``test_b3_the_other_three_kinds_never_count_and_never_bell``.
+# * B4. ``S`` :func:`_unread_bell` drops the marker test under the lock.
+#   ``test_b4_one_bell_for_the_sender``.
+# * B5. ``S`` :func:`_unread_bell` sends to the run's member.
+#   ``test_b5_the_bell_goes_to_the_sender_only``.
+# * B6. ``S`` ``run_org`` drops the flag test of step 6.
+#   ``test_b6_with_the_flag_off_no_key_no_bell_no_marker``.
+
+_MAP = "/projects/agents/overview?shape=map"
+
+
+class TestTheSteerUnreadRule:
+    """Hermetic. The one rule, and the sweep reads it."""
+
+    def test_the_rule_names_the_kinds_the_sender_the_age_and_the_status(self) -> None:
+        sql = agent_notices.steer_unread_sql("n", "r")
+        assert "n.kind IN ('steer', 'pause')" in sql
+        for kind in ("watch", "request", "task_changed"):
+            assert kind not in sql
+        assert "n.sender_email IS NOT NULL" in sql and "n.read_at IS NULL" in sql
+        assert "make_interval(secs => 600)" in sql
+        assert "r.status IN ('awaiting', 'created', 'in_progress')" in sql
+        assert "r.task_id IS NOT NULL" in sql
+
+    def test_the_sweep_and_the_read_share_the_rule(self) -> None:
+        rule = agent_notices.steer_unread_sql("n", "r")
+        assert rule in agent_notices.unread_bell_sql(sweep.SWEEP_ACTOR)
+        assert rule in agent_notices.unread_bell_still_sql(sweep.SWEEP_ACTOR)
+        assert rule in agent_notices._STEER_UNREAD_SQL
+
+    def test_the_bell_texts_hold_no_body_and_no_sender(self) -> None:
+        assert "steer" in sweep._unread_text("Claude Code", 11)
+        assert "sender" in sweep._unread_line("Claude Code", 11)
+
+
+def _age(n: Any, notice: str, minutes: int) -> None:
+    with n.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_agent_run_notices SET created_at ="
+                       " now() - make_interval(mins => :m) WHERE id = CAST(:i AS uuid)"),
+                  {"m": minutes, "i": notice})
+
+
+def _bells(n: Any) -> list[Any]:
+    with n.p.admin_engine.connect() as c:
+        return list(c.execute(text(
+            "SELECT recipient, kind, activity_id, excerpt, organization_id FROM pm_notifications"
+            " WHERE actor = :a AND kind = 'nudge' ORDER BY created_at"),
+            {"a": sweep.SWEEP_ACTOR}).fetchall())
+
+
+def _bell_markers(n: Any) -> list[Any]:
+    with n.p.admin_engine.connect() as c:
+        return list(c.execute(text(
+            "SELECT id, meta, body FROM pm_activities WHERE created_by = :a AND type = 'system'"
+            "   AND meta ->> 'agent_notice_unread' = 'true' ORDER BY created_at"),
+            {"a": sweep.SWEEP_ACTOR}).fetchall())
+
+
+def _run_clocks(n: Any, run: str) -> tuple[Any, ...]:
+    with n.p.admin_engine.connect() as c:
+        return tuple(c.execute(text(
+            "SELECT last_activity_at, last_agent_activity_at, last_signal_at"
+            "  FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"), {"r": run}).one())
+
+
+def _set_status(n: Any, run: str, status: str) -> None:
+    with n.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_agent_runs SET status = :s, ended_at = CASE WHEN :s = 'completed'"
+                       " THEN now() ELSE ended_at END WHERE id = CAST(:r AS uuid)"),
+                  {"s": status, "r": run})
+
+
+async def _sweep_org(n: Any, org: str | None = None) -> Any:
+    result = sweep.TickResult()
+    async with tenant_engine_scope(n.p.app_url.render_as_string(hide_password=False)):
+        await sweep.run_org(org or n.org, result)
+    return result
+
+
+async def _run_read(call: Any, who: Any, run: str) -> dict[str, Any]:
+    got = await call(who, "GET", f"/projects/agent-runs/{run}")
+    assert got.status_code == 200, got.text
+    return got.json()["run"]
+
+
+async def _node_read(call: Any, who: Any, run: str, path: str = _MAP) -> dict[str, Any]:
+    got = await call(who, "GET", path)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    [listed] = [r for r in body["runs"] if r["run_id"] == run]
+    [node] = [s for s in body["sessions"] if s["id"] == listed["session_id"]]
+    return node
+
+
+@pytest.fixture
+def unread(n, monkeypatch):
+    """The world of SW-64, with the sweep and the map on, and no bell or
+    marker of the sweep from the last test."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_runs_enabled", True)
+    monkeypatch.setattr(settings, "agent_run_sweep_enabled", True)
+    monkeypatch.setattr(settings, "agents_view_orgs", "*")
+    monkeypatch.setattr(settings, "agent_map_orgs", "*")
+    sweep._stopping.clear()
+    with n.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_notifications WHERE actor = :a"),
+                  {"a": sweep.SWEEP_ACTOR})
+        c.execute(text("DELETE FROM pm_activities WHERE created_by = :a"),
+                  {"a": sweep.SWEEP_ACTOR})
+    return n
+
+
+@_DB_GATE
+class TestSteerNotRead:
+
+    async def test_b1_an_11_minute_steer_counts_and_a_9_minute_one_does_not(
+            self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 9)
+            young = await _run_read(call, n.member, run)
+            young_node = await _node_read(call, n.member, run)
+            _age(n, notice, 11)
+            old = await _run_read(call, n.member, run)
+            old_node = await _node_read(call, n.member, run)
+            summary = await _node_read(call, n.member, run, _MAP + "&detail=summary")
+            owner = await _run_read(call, n.owner, run)
+        assert young["steer_unread"] == {"count": 0, "oldest_at": None}
+        assert young_node["steer_unread"]["count"] == 0
+        assert old["steer_unread"]["count"] == 1 and old["steer_unread"]["oldest_at"]
+        assert old_node["steer_unread"]["count"] == 1
+        assert summary["steer_unread"]["count"] == 1
+        # Each person who already sees the run sees the line, with no body.
+        assert owner["steer_unread"]["count"] == 1
+        assert set(old["steer_unread"]) == {"count", "oldest_at"}
+
+    async def test_b2_a_read_a_stopping_and_a_done_run_count_0(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+            await _thought(call, n.agent, run, f"Read {notice}.")
+            read = await _run_read(call, n.member, run)
+            second = await _sent(call, n.member, run, "Use SQLite.")
+            _age(n, second, 11)
+            assert (await _run_read(call, n.member, run))["steer_unread"]["count"] == 1
+            _set_status(n, run, "stopping")
+            stopping = await _run_read(call, n.member, run)
+            _set_status(n, run, "completed")
+            done = await _run_read(call, n.member, run)
+        assert read["steer_unread"]["count"] == 0
+        assert stopping["steer_unread"]["count"] == 0
+        assert done["steer_unread"]["count"] == 0
+        assert (await _sweep_org(n)).steer_unread == 0
+        assert _bells(n) == [] and _bell_markers(n) == []
+
+    async def test_b3_the_other_three_kinds_never_count_and_never_bell(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            with n.p.admin_engine.begin() as c:
+                for kind in ("watch", "request", "task_changed"):
+                    c.execute(text(
+                        "INSERT INTO pm_agent_run_notices (organization_id, run_id, kind,"
+                        " body, sender_email, idempotency_key, created_at)"
+                        " VALUES (CAST(:o AS uuid), CAST(:r AS uuid), :k, 'Look.', :s, :key,"
+                        " now() - interval '20 minutes')"),
+                        {"o": n.org, "r": run, "k": kind, "s": MEMBER, "key": _key()})
+                # A steer with no person as sender (a run sender) never counts.
+                c.execute(text(
+                    "INSERT INTO pm_agent_run_notices (organization_id, run_id, kind, body,"
+                    " sender_run_id, idempotency_key, created_at)"
+                    " VALUES (CAST(:o AS uuid), CAST(:r AS uuid), 'steer', 'Go.',"
+                    " CAST(:r AS uuid), :key, now() - interval '20 minutes')"),
+                    {"o": n.org, "r": run, "key": _key()})
+            got = await _run_read(call, n.member, run)
+        assert got["steer_unread"]["count"] == 0
+        assert (await _sweep_org(n)).steer_unread == 0
+        assert _bells(n) == [] and _bell_markers(n) == []
+
+    async def test_b4_one_bell_for_the_sender(self, unread) -> None:
+        """A second call, two concurrent calls and a new session add none.
+        The marker is a timeline row, so no clock of the run moves."""
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+            clocks = _run_clocks(n, run)
+            first = await _sweep_org(n)
+            again = await _sweep_org(n)
+            async with tenant_engine_scope(n.p.app_url.render_as_string(hide_password=False)):
+                both = [sweep.TickResult(), sweep.TickResult()]
+                await asyncio.gather(*(sweep.run_org(n.org, r) for r in both))
+            # The line stays until the agent reads it.
+            line = await _run_read(call, n.member, run)
+        assert (first.steer_unread, again.steer_unread) == (1, 0)
+        assert [r.steer_unread for r in both] == [0, 0]
+        [bell] = _bells(n)
+        [marker] = _bell_markers(n)
+        assert (bell.recipient, bell.kind) == (MEMBER, "nudge")
+        assert str(bell.activity_id) == str(marker.id)
+        assert "did not read your steer for 11 minutes" in bell.excerpt
+        assert "Use Postgres" not in bell.excerpt and "Use Postgres" not in marker.body
+        assert marker.meta["agent_notice_id"] == notice
+        assert marker.meta["agent_run_id"] == run
+        assert _run_clocks(n, run) == clocks
+        assert _count(n, "SELECT count(*) FROM pm_agent_run_activities"
+                         " WHERE run_id = CAST(:r AS uuid) AND content->>'system' = 'true'",
+                      r=run) == 0
+        assert line["steer_unread"]["count"] == 1
+
+    async def test_b4_two_concurrent_ticks_send_one_bell(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+        async with tenant_engine_scope(n.p.app_url.render_as_string(hide_password=False)):
+            both = [sweep.TickResult(), sweep.TickResult()]
+            await asyncio.gather(*(sweep.run_org(n.org, r) for r in both))
+        assert sorted(r.steer_unread for r in both) == [0, 1]
+        assert len(_bells(n)) == 1 and len(_bell_markers(n)) == 1
+
+    async def test_b4_a_held_lock_sends_nothing(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+        with n.p.admin_engine.connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": agent_notices.unread_bell_lock_key(notice)})
+            assert (await _sweep_org(n)).steer_unread == 0
+            c.execute(text("ROLLBACK"))
+        assert _bells(n) == [] and _bell_markers(n) == []
+        assert (await _sweep_org(n)).steer_unread == 1
+
+    async def test_b5_the_bell_goes_to_the_sender_only(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.owner, run)
+            _age(n, notice, 11)
+        assert (await _sweep_org(n)).steer_unread == 1
+        assert [b.recipient for b in _bells(n)] == [OWNER]
+
+    async def test_b6_with_the_flag_off_no_key_no_bell_no_marker(
+            self, unread, monkeypatch) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+            monkeypatch.setattr(get_settings(), "agent_notices_orgs", "")
+            got = await _run_read(call, n.member, run)
+            node = await _node_read(call, n.member, run)
+        assert "steer_unread" not in got and "steer_unread" not in node
+        assert (await _sweep_org(n)).steer_unread == 0
+        assert _bells(n) == [] and _bell_markers(n) == []
+
+    async def test_b7_the_sweep_of_org_a_never_reads_a_notice_of_org_b(self, unread) -> None:
+        """Under the app role. The pass of org B finds the notice of org A
+        under FORCE RLS as no row, and the pass of org A bells in org A."""
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+        assert (await _sweep_org(n, n.org_b)).steer_unread == 0
+        assert _bells(n) == [] and _bell_markers(n) == []
+        assert (await _sweep_org(n, n.org)).steer_unread == 1
+        [bell] = _bells(n)
+        assert str(bell.organization_id) == n.org
+
+    async def test_b8_a_read_notice_and_an_ended_run_get_no_bell_later(self, unread) -> None:
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            await _thought(call, n.agent, run, f"Read {notice}.")
+            _age(n, notice, 11)
+            assert (await _sweep_org(n)).steer_unread == 0
+            other = await _sent(call, n.member, run, "Use SQLite.")
+            _set_status(n, run, "completed")
+            _age(n, other, 11)
+        assert (await _sweep_org(n)).steer_unread == 0
+        assert _bells(n) == [] and _bell_markers(n) == []

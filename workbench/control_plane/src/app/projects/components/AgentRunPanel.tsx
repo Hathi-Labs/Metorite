@@ -73,6 +73,9 @@ import {
   archiveRequestOf,
   canReleaseRun,
   strandedLine,
+  STEER_NOT_READ_TEXT,
+  steerNotRead,
+  steerNotReadTitle,
   clientName,
   heldByLine,
   RELEASE_ADMIN_PERMISSION,
@@ -141,6 +144,20 @@ interface Props {
   onTaskChanged?: (task: TaskRow) => void;
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
+}
+
+
+/**
+ * SW-64b (task 5620). "Steer not read" on the run panel: the agent did not
+ * read a steer or a pause of a person in 10 minutes. A count of 0, a bad
+ * value or no key draws nothing. The line holds no body and no sender.
+ */
+export function SteerNotReadLine({ value }: { value: unknown }) {
+  return steerNotRead(value) ? (
+    <p className="min-w-0 break-words text-xs text-warning" data-agent-steer-unread="" title={steerNotReadTitle(value)}>
+      {STEER_NOT_READ_TEXT}
+    </p>
+  ) : null;
 }
 
 export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }: Props) {
@@ -652,6 +669,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} onTask resetsAt={run.paused_resets_at} />
         </div>
       ) : null}
+
+      {/* SW-64b: the agent did not read a steer in 10 minutes. */}
+      <SteerNotReadLine value={run.steer_unread} />
 
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
