@@ -37,7 +37,7 @@ const ANSWERS: Record<string, Answer> = {
   sent: { status: 200, body: { ok: true, card: { action: "send", at: AT } } },
   refused: { status: 409, body: { detail: {
     error: "card_act", outcome: "expired",
-    message: "This card expired, so nothing was sent. Draft it again." } } },
+    message: "This card expired, so nothing was sent. Ask the assistant to draft it again." } } },
   already: { status: 409, body: { detail: {
     error: "card_act", outcome: "already_sent", at: AT,
     message: "This email already went at 09:41 UTC. It was not sent again." } } },
@@ -133,7 +133,7 @@ test.describe("the line of an email card after Send", () => {
     ["live", /You pressed Send · .*The reply below says if it went\./],
     ["sending", /Sending… /],
     ["sent", /Sent \d\d:\d\d · /],
-    ["refused", /Not sent · .*This card expired\. Draft it again\./],
+    ["refused", /Not sent · .*This card expired\. Ask the assistant to draft it again\./],
     ["already", /Already sent at \d\d:\d\d · /],
   ] as const) {
     test(`after Send: ${state}`, async ({ page }) => {

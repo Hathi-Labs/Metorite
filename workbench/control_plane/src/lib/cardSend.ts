@@ -124,12 +124,12 @@ export function cardActText(r: CardActResult, label: string): string {
     case "sending":
       return `Sending · ${label}. Check Sent in a moment.`;
     case "expired":
-      return `Not sent · ${label}. This card expired. Draft it again.`;
+      return `Not sent · ${label}. This card expired. Ask the assistant to draft it again.`;
     case "unknown":
       return `Not confirmed · ${label}. The mail server did not confirm the send. Check Sent before you draft it again.`;
     case "answered":
-      return `Not sent · ${label}. Someone already answered this card.`;
+      return `Not sent · ${label}. Someone already answered this card. Check Sent before you ask again.`;
     case "not_sent":
-      return `Not sent · ${label}. ${r.message ?? "Nothing was sent. Draft it again."}`;
+      return `Not sent · ${label}. ${r.message ?? "Nothing was sent. Ask the assistant to draft it again."}`;
   }
 }

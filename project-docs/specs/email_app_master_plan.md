@@ -21950,8 +21950,8 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    mark of an earlier press exists. The ask row waits in the session's tenant, for the
    session's member, in the request's thread, with kind `confirmation`. An `open` row
    needs a dead or an idle run, as for a late answer. Each miss takes the old path.
-4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Draft it
-   again." The reply act takes its record in a strict mode here, so a gone record never
+4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Ask the
+   assistant to draft it again." The reply act takes its record in a strict mode here, so a gone record never
    sends with no check. A refusal of the act sends nothing and gives the act's own words.
    When `card_sent` cannot write the mark, the act stops. A fault before the claim is a
    503, and the card stays.

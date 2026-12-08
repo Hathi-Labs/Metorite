@@ -220,7 +220,7 @@ export function respondFailureText(status: number | undefined, body = ""): strin
   if (status === undefined) return `${productName()} could not be reached. Check the connection, then try again.`;
   if (status >= 500) return "The server could not take the answer. Try again.";
   const cardAct = status === 409 ? cardActOf(body) : null;
-  if (cardAct) return cardAct.message ?? "Nothing was sent. Draft it again.";
+  if (cardAct) return cardAct.message ?? "Nothing was sent. Ask the assistant to draft it again.";
   if (status === 409 && answeredOnceOf(body)) {
     return answeredByOf(body) === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT;
   }

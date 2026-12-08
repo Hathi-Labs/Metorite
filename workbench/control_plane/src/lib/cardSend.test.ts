@@ -36,7 +36,7 @@ const SEND = 'APPROVE {"reply":{"kind":"new","action":"send","subject":"Rates","
 const SAVE = SEND.replace('"action":"send"', '"action":"save"');
 const LABEL = "New email to kim@contoso.test";
 const REFUSED = (outcome: string, extra: Record<string, string> = {}) =>
-  JSON.stringify({ detail: { error: "card_act", outcome, message: "This card expired, so nothing was sent. Draft it again.", ...extra } });
+  JSON.stringify({ detail: { error: "card_act", outcome, message: "This card expired, so nothing was sent. Ask the assistant to draft it again.", ...extra } });
 
 function hhmm(iso: string): string {
   const d = new Date(iso);
@@ -63,7 +63,7 @@ describe("the answers of the gateway", () => {
 
   // Mutation: accept an outcome that the gateway never sends.
   it("reads the 409 card_act, and no other 409", () => {
-    expect(cardActOf(REFUSED("expired"))).toEqual({ outcome: "expired", message: "This card expired, so nothing was sent. Draft it again." });
+    expect(cardActOf(REFUSED("expired"))).toEqual({ outcome: "expired", message: "This card expired, so nothing was sent. Ask the assistant to draft it again." });
     expect(cardActOf(REFUSED("already_sent", { at: AT }))?.at).toBe(AT);
     expect(cardActOf(REFUSED("made_up"))).toBeNull();
     expect(cardActOf(JSON.stringify({ detail: { error: "answered_once" } }))).toBeNull();
@@ -97,7 +97,7 @@ describe("the line of an email card", () => {
   it("says one plain sentence for each end", () => {
     expect(cardActText({ outcome: "sent", at: AT }, LABEL)).toBe(`Sent ${hhmm(AT)} · ${LABEL}`);
     expect(cardActText({ outcome: "already_sent", at: AT }, LABEL)).toBe(`Already sent at ${hhmm(AT)} · ${LABEL}`);
-    expect(cardActText({ outcome: "expired" }, LABEL)).toBe(`Not sent · ${LABEL}. This card expired. Draft it again.`);
+    expect(cardActText({ outcome: "expired" }, LABEL)).toBe(`Not sent · ${LABEL}. This card expired. Ask the assistant to draft it again.`);
     expect(cardActText({ outcome: "unknown" }, LABEL)).toContain("Check Sent before you draft it again.");
     expect(pressedText("send", LABEL)).toBe(`You pressed Send · ${LABEL}. The reply below says if it went.`);
   });
@@ -136,7 +136,7 @@ describe("the line of an email card", () => {
 
   it("reads Not sent with one step when the card expired, as an alert", () => {
     const gone = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", { outcome: "expired" }));
-    expect(line(gone)).toBe(`Not sent · ${LABEL}. This card expired. Draft it again.`);
+    expect(line(gone)).toBe(`Not sent · ${LABEL}. This card expired. Ask the assistant to draft it again.`);
     // Mutation: keep the kind of the press, and the refusal draws a green check.
     expect(gone.receipts[0].kind).toBe("refused");
     const sent = confirmationReducer(pressed(), settleAnswer(card, "ok", undefined, { outcome: "sent", at: AT }));

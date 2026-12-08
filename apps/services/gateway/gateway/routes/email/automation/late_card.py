@@ -70,13 +70,14 @@ WORDS = {
     ALREADY_SENT: "This email already went at {at}. It was not sent again.",
     ALREADY_SAVED: "This draft was already saved at {at}. Nothing was sent.",
     SENDING: "This card is sending now. Check Sent in a moment.",
-    NOT_SENT: "This card was used, and nothing was sent. Draft it again.",
-    EXPIRED: "This card expired, so nothing was sent. Draft it again.",
+    NOT_SENT: "This card was used, and nothing was sent. Ask the assistant to draft it again.",
+    EXPIRED: "This card expired, so nothing was sent. Ask the assistant to draft it again.",
     UNKNOWN: "The mail server did not confirm the send. Check Sent before you draft it again.",
-    ANSWERED: "Someone already answered this card. Nothing was sent again.",
+    ANSWERED: "Someone already answered this card. Check Sent before you ask again.",
 }
 #: The words when the sending mark cannot be written. Nothing was sent.
-NOT_RECORDED = "This card could not be recorded, so nothing was sent. Draft it again."
+NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
+                "Ask the assistant to draft it again.")
 #: The 503 when the card cannot be checked before any claim. The card stays.
 UNCHECKED = "The card could not be checked, so nothing was sent. Try again."
 

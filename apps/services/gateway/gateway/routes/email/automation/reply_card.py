@@ -136,7 +136,7 @@ RECORD_UNREAD = ("The record of this card could not be read, so nothing was sent
                  "saved. Ask for the reply again.")
 #: Task 5642: the 409 of a late Send whose card record is gone. It claims no
 #: send, and it names one next step.
-CARD_EXPIRED = "This card expired, so nothing was sent. Draft it again."
+CARD_EXPIRED = "This card expired, so nothing was sent. Ask the assistant to draft it again."
 #: The classes that a Bcc of a held chat may have (§21.15, the rule of 21.10
 #: open question 5): a person that the member knows. A held chat refuses a
 #: Bcc to any other address, and no tick can allow it.

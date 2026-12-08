@@ -269,7 +269,7 @@ async def test_a_gone_record_says_expired_and_fails_closed(world) -> None:
         del world["redis"].keys[k]
     detail = await _refused(card_id)
     assert detail["outcome"] == late_card.EXPIRED
-    assert detail["message"] == "This card expired, so nothing was sent. Draft it again."
+    assert detail["message"] == "This card expired, so nothing was sent. Ask the assistant to draft it again."
     assert world["sends"].mails == []
     again = await _refused(card_id)
     assert again["outcome"] == late_card.NOT_SENT, "a second press acted on a spent card"
