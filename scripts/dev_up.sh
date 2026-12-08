@@ -7,6 +7,7 @@
 #   bash scripts/dev_up.sh --check          health, then the tenant-isolation check
 #   bash scripts/dev_up.sh --logs [gateway|web|migrate|seed|restore]
 #   bash scripts/dev_up.sh --env            the URLs and DSNs, as export lines
+#   bash scripts/dev_up.sh --psql [args]    open psql on the local database (owner role)
 #   bash scripts/dev_up.sh --stop           stop the gateway and the web app
 #   bash scripts/dev_up.sh --down           stop, then remove the containers and the data
 #   bash scripts/dev_up.sh --reset          --down, then a fresh start (the same data)
@@ -73,6 +74,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${DEV_UP_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+# In the dev container (docs/local_first.md section 6), Postgres and Redis run as
+# SIBLING containers on the host Docker. The app reaches them at DEV_UP_DB_HOST
+# (host.docker.internal there), and not at 127.0.0.1. DEV_UP_BIND is the host
+# address that the two ports bind to. Both keep their old value on a plain host.
+DB_HOST="${DEV_UP_DB_HOST:-127.0.0.1}"
+DB_BIND="${DEV_UP_BIND:-127.0.0.1}"
+IN_CONTAINER="${DEV_UP_IN_CONTAINER:-0}"
 STATE_DIR="$REPO/.dev_up"
 STATE="$STATE_DIR/state"
 FLAGS_FILE="${DEV_UP_FLAGS_FILE:-$SCRIPT_DIR/dev_up/prod_flags.env}"
@@ -287,8 +295,8 @@ gateway_env() {
   orgs_on
   printf '%s\n' \
     "ACB_ENV=dev" \
-    "DATABASE_URL=postgresql+psycopg://acb_app:acb_app@127.0.0.1:$DB_PORT/acb_dev" \
-    "REDIS_URL=redis://127.0.0.1:$REDIS_PORT/0" \
+    "DATABASE_URL=postgresql+psycopg://acb_app:acb_app@$DB_HOST:$DB_PORT/acb_dev" \
+    "REDIS_URL=redis://$DB_HOST:$REDIS_PORT/0" \
     "GATEWAY_INTERNAL_TOKEN=$TOKEN" \
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
@@ -370,9 +378,8 @@ key_file() { printf '%s' "${DEV_MODEL_KEY_FILE:-${HOME:-}/.metorite/secrets/llm.
 check_model_key() {
   local f
   f="$(key_file)"
-  [ -f "$f" ] || fail "--model needs your key file $f, with one line:
-           GEMINI_API_KEY=<your key>     (or ANTHROPIC_API_KEY=<your key>)
-         Make it with an editor, then: chmod 600 $f. Never paste the key on a command line."
+  [ -f "$f" ] || fail "--model needs your key file $f. Copy the example there, with: cp $SCRIPT_DIR/dev_up/llm.env.example $f
+         Then put your own key in the file with an editor, and run: chmod 600 $f. Never paste the key on a command line."
   grep -qE "^[[:space:]]*(export[[:space:]]+)?(GEMINI|ANTHROPIC)_API_KEY=[\"']?[^[:space:]\"']" "$f" \
     || fail "$f holds no GEMINI_API_KEY= line and no ANTHROPIC_API_KEY= line"
 }
@@ -534,8 +541,8 @@ cmd_restart() {
 seed_env() {
   base_env
   printf '%s\n' \
-    "DEMO_DATABASE_URL=postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev" \
-    "DEMO_APP_DATABASE_URL=postgresql://acb_app:acb_app@127.0.0.1:$DB_PORT/acb_dev" \
+    "DEMO_DATABASE_URL=postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev" \
+    "DEMO_APP_DATABASE_URL=postgresql://acb_app:acb_app@$DB_HOST:$DB_PORT/acb_dev" \
     "DEMO_GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
     "DEMO_GATEWAY_TOKEN=$TOKEN" \
     "DEMO_SIGNED_IN_EMAIL=$ME"
@@ -578,6 +585,8 @@ load_state() {
 new_state() {
   local slot tries=0
   slot=$(( $(printf '%s' "$REPO" | cksum | cut -d' ' -f1) % 50 ))
+  # The dev container pins the first slot, so its forwarded ports are known.
+  case "${DEV_UP_SLOT:-}" in ""|*[!0-9]*) ;; *) slot=$(( DEV_UP_SLOT % 50 )) ;; esac
   while :; do
     ports_for "$slot"
     if ! port_busy "$DB_PORT" && ! port_busy "$REDIS_PORT" \
@@ -920,9 +929,21 @@ $(printf '%s\n' "$others" | sed 's/^/           /')
   fi
 }
 
+# copy_into_pg: the dev container has no host path to mount, so the schema files
+# and the migration scripts go into the database container with docker cp.
+copy_into_pg() {
+  [ "$IN_CONTAINER" = 1 ] || return 0
+  dk exec "$NAME-pg" mkdir -p /app >/dev/null
+  dk cp "$REPO/infra" "$NAME-pg:/app/" >/dev/null
+  dk cp "$REPO/scripts" "$NAME-pg:/app/" >/dev/null
+}
+
 start_containers() {
   local mount_root="$REPO" image
-  local -a pg_args=()
+  local -a pg_args=() mounts=()
+  # In the dev container the host path of the repo is not a path here, so the
+  # files go in with docker cp (copy_into_pg) and not with a bind mount.
+  [ "$IN_CONTAINER" = 1 ] || mounts=(-v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro")
   [ "$WIN" = 1 ] && mount_root="$(cd "$REPO" && pwd -W)"
   # --data prod: an IVFFlat index (lists = 100) on about 9,500 vector(1536)
   # rows needs 65 MB, and the default is 64 MB. Production's nightly verify
@@ -954,8 +975,8 @@ start_containers() {
       box_stack_cap
       dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" "${ram[@]}" \
         -e POSTGRES_USER=acb -e POSTGRES_PASSWORD=acb -e POSTGRES_DB=acb_dev \
-        -v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro" \
-        -p "127.0.0.1:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
+        "${mounts[@]}" \
+        -p "$DB_BIND:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
     fi
   fi
   if [ "$(dk inspect -f '{{.State.Running}}' "$NAME-redis" 2>/dev/null || true)" != true ]; then
@@ -963,14 +984,17 @@ start_containers() {
       dk start "$NAME-redis" >/dev/null
     else
       dk run -d --name "$NAME-redis" --label "metorite.dev_up=$REPO" \
-        -p "127.0.0.1:$REDIS_PORT:6379" "$REDIS_IMAGE" >/dev/null
+        -p "$DB_BIND:$REDIS_PORT:6379" "$REDIS_IMAGE" >/dev/null
     fi
   fi
   local i
   # Over TCP: the image's first-start server listens on the socket only, and
   # it stops again before the real server starts.
   for i in $(seq 1 60); do
-    dk exec "$NAME-pg" pg_isready -h 127.0.0.1 -U acb -d acb_dev >/dev/null 2>&1 && return 0
+    if dk exec "$NAME-pg" pg_isready -h 127.0.0.1 -U acb -d acb_dev >/dev/null 2>&1; then
+      copy_into_pg
+      return 0
+    fi
     sleep 1
   done
   fail "Postgres in $NAME-pg did not become ready"
@@ -1108,7 +1132,7 @@ cmd_up() {
   if [ "$DB_ONLY" = 1 ]; then
     say ""
     say "Database only. No gateway and no web app started."
-    say "  Database  postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev   (owner. The app role is acb_app.)"
+    say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The app role is acb_app.)"
     return 0
   fi
 
@@ -1178,7 +1202,7 @@ cmd_up() {
     say "  Model     http://127.0.0.1:$MODEL_PORT    your key, from $(key_file)"
   fi
   [ -n "$PROFILES" ] && say "  Profile   $PROFILES"
-  say "  Database  postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
+  say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
   say "  Logs      bash scripts/dev_up.sh --logs gateway|web"
   say "  Stop      bash scripts/dev_up.sh --stop    (--down also removes the data)"
   say ""
@@ -1258,6 +1282,20 @@ cmd_check() {
   ( cd "$REPO" && env -i "${envs[@]}" uv run python scripts/demo_seed/seed_demo.py --check )
 }
 
+# cmd_psql: open psql on the local database, as the owner (acb). Extra words
+# after --psql go to psql, for example -c "select 1". It reads the local seeded
+# database only. No production data and no production credential is here.
+cmd_psql() {
+  load_state || fail "no stack yet. Start one: bash scripts/dev_up.sh"
+  need_tools
+  [ "$(dk inspect -f '{{.State.Running}}' "$NAME-pg" 2>/dev/null || true)" = true ]     || fail "the database container $NAME-pg is not running. Start it: bash scripts/dev_up.sh"
+  if [ -t 0 ] && [ -t 1 ]; then
+    dk exec -it "$NAME-pg" psql -U acb -d acb_dev "$@"
+  else
+    dk exec -i "$NAME-pg" psql -U acb -d acb_dev "$@"
+  fi
+}
+
 cmd_env() {
   load_state || fail "no dev stack in this worktree"
   # Not DATABASE_URL: tests/conftest.py reads that name, and a suite that
@@ -1265,8 +1303,8 @@ cmd_env() {
   printf 'export DEV_UP_APP_URL=http://127.0.0.1:%s\n' "$WEB_PORT"
   printf 'export DEV_UP_GATEWAY_URL=http://127.0.0.1:%s\n' "$GW_PORT"
   printf 'export DEV_UP_GATEWAY_TOKEN=%s\n' "$TOKEN"
-  printf 'export DEV_UP_DB_URL=postgresql://acb:acb@127.0.0.1:%s/acb_dev\n' "$DB_PORT"
-  printf 'export DEV_UP_APP_DB_URL=postgresql://acb_app:acb_app@127.0.0.1:%s/acb_dev\n' "$DB_PORT"
+  printf 'export DEV_UP_DB_URL=postgresql://acb:acb@%s:%s/acb_dev\n' "$DB_HOST" "$DB_PORT"
+  printf 'export DEV_UP_APP_DB_URL=postgresql://acb_app:acb_app@%s:%s/acb_dev\n' "$DB_HOST" "$DB_PORT"
   printf 'export DEV_UP_MODEL_URL=http://127.0.0.1:%s\n' "$MODEL_PORT"
 }
 
@@ -1336,7 +1374,7 @@ cmd_refresh_flags() {
 # One command, and the options of the data mode in any position.
 
 CMD=""; LOGS_WHICH=""; DATA_ARG=""; COPY_ARG=""; AS=""; DB_ONLY=0; DATA=demo; COPY=""; COPY_CHECKED=0
-MODEL_ARG=""; PROFILE_ARG=""; MODEL=0; PROFILES=""; RESTART_WHICH=""
+PSQL_ARGS=(); MODEL_ARG=""; PROFILE_ARG=""; MODEL=0; PROFILES=""; RESTART_WHICH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --data)    [ $# -ge 2 ] || fail "--data needs demo or prod"; DATA_ARG="$2"; shift 2 ;;
@@ -1352,6 +1390,7 @@ while [ $# -gt 0 ]; do
       if { [ "$CMD" = --logs ] || [ "$CMD" = logs ]; } && [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
         LOGS_WHICH="$1"; shift
       fi
+      if [ "$CMD" = --psql ] || [ "$CMD" = psql ]; then PSQL_ARGS=("$@"); shift $#; fi
       if { [ "$CMD" = --restart ] || [ "$CMD" = restart ]; }; then
         [ $# -gt 0 ] || fail "--restart needs gateway, web or model"
         RESTART_WHICH="$1"; shift
@@ -1374,6 +1413,7 @@ case "${CMD:-up}" in
   --status|status)  cmd_status ;;
   --check|check)    cmd_check ;;
   --env|env)        cmd_env ;;
+  --psql|psql)      cmd_psql "${PSQL_ARGS[@]}" ;;
   --logs|logs)      cmd_logs "${LOGS_WHICH:-gateway}" ;;
   --restart|restart) cmd_restart "$RESTART_WHICH" ;;
   --print-env)      cmd_print_env ;;
