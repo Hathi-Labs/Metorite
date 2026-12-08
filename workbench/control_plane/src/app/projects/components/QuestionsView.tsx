@@ -209,18 +209,6 @@ export function QuestionsView({
     return () => watch.disconnect();
   }, [root]);
   const dockStandIns = roomy && !embedded;
-  // Over the page, the panel ends at the right edge of the page column, so a
-  // docked assistant beside the page stays in view.
-  const [columnInset, setColumnInset] = useState(0);
-  useEffect(() => {
-    const column = root?.closest("main");
-    if (!column || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(() =>
-      setColumnInset(Math.max(0, window.innerWidth - column.getBoundingClientRect().right)),
-    );
-    watch.observe(column);
-    return () => watch.disconnect();
-  }, [root]);
   /** Grows with each ask to open the panel, so an open panel takes the keyboard again. */
   const [panelAsks, setPanelAsks] = useState(0);
   const openStandIns = (via: StandInVia) => {
@@ -670,7 +658,6 @@ export function QuestionsView({
           {panelOpen ? (
             <StandInsPanel
               docked={dockStandIns}
-              rightInset={columnInset}
               asks={panelAsks}
               page={standIns.page}
               error={standIns.error}

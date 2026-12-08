@@ -375,28 +375,6 @@ test("one Escape closes one surface: the dialog, then the panel, and no host abo
   await expect(page.locator("body[data-escaped]")).toHaveCount(0);
 });
 
-test("over the page, the panel ends at the page column and sits under the assistant", async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await stub(page, { url: "/projects?app=questions&panel=stand-ins", mine: [record()] });
-  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
-  // The column gives room away, as it does for a docked assistant. The shell
-  // and Projects each draw a <main>, and the view reads the nearest one.
-  const main = page.locator("main", { has: page.locator("[data-questions]") }).last();
-  await main.evaluate((el) => {
-    (el as HTMLElement).style.maxWidth = "700px";
-  });
-  await expect(panel(page)).toHaveCSS("position", "fixed");
-  await expect(panel(page)).toHaveCSS("z-index", "15");
-  await expect
-    .poll(async () => {
-      const column = (await main.boundingBox())!;
-      const box = (await panel(page).boundingBox())!;
-      return Math.round(column.x + column.width - (box.x + box.width));
-    })
-    .toBe(0);
-});
-
 test("the card action gives an open panel the keyboard", async ({ page }) => {
   test.setTimeout(120_000);
   await stub(page, { why: "asked_you" });

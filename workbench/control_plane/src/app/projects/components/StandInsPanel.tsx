@@ -21,7 +21,8 @@ import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { LAYER_CLASS } from "@/lib/layers";
-import { useViewportWidth } from "@/lib/shell/assistant";
+import { useViewMode } from "@/components/ViewModeProvider";
+import { assistantRoom, useAssistant, useViewportWidth } from "@/lib/shell/assistant";
 
 import {
   STAND_INS_COPY as C,
@@ -45,8 +46,6 @@ export interface StandInsPanelProps {
   via: StandInVia;
   /** True: a column beside the list. False: it stands over the page. */
   docked: boolean;
-  /** The room at the right of the page column. A panel over the page leaves it free. */
-  rightInset: number;
   /** The count of asks to open. 0 means a link opened the panel, with no press. */
   asks: number;
   onReload: () => void;
@@ -100,12 +99,13 @@ export function StandInsPanel({
   error,
   via,
   docked,
-  rightInset,
   asks,
   onReload,
   onClose,
 }: StandInsPanelProps) {
-  const phone = useViewportWidth() < 640;
+  // Over the page, the panel stops where a dock beside the page starts.
+  const { isMobile } = useViewMode();
+  const room = assistantRoom(useAssistant(), useViewportWidth(), isMobile);
   const toast = useToast();
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [day, setDay] = useState("");
@@ -212,13 +212,9 @@ export function StandInsPanel({
       className={`flex min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         docked
           ? "h-full w-full max-w-sm min-w-0 shrink-0 overflow-hidden"
-          : phone
-            ? `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)]`
-            : // The layer of a task card: the assistant and the Ask bar stay
-              // above it, and the foot keeps the Ask bar's row clear.
-              `fixed inset-y-0 w-96 max-w-full ${LAYER_CLASS.taskCard} pb-20 shadow-lg`
+          : `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)] sm:left-auto sm:w-96 sm:pb-0 sm:shadow-lg`
       }`}
-      style={docked || phone ? undefined : { right: rightInset }}
+      style={docked || !room ? undefined : { right: room, maxWidth: `calc(100vw - ${room}px)` }}
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>
