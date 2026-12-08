@@ -1515,10 +1515,11 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
   bg-primary/10. Write no colour literal. Read tokens for a canvas with getComputedStyle.
   Icons go through <Icon name="Save" />. Give each view one main action, a Button with variant "primary". Show an empty state for no rows. Give each control a real label.
-- SAMPLE DATA. Seed real-looking names, companies, items and amounts, with dates
-  relative to today: some overdue, some upcoming. Never "Customer 1", "Title 1"
-  or "Subject 3". Seed enough rows that each view shows something: board columns
-  filled, totals above zero, the wizard with content.
+- SAMPLE DATA. Put 5 to 8 real-looking rows in "samples" on each manifest
+  object, never in screen code. Keys are field keys. Row n is s<n>: a link is
+  {"id": "s2"}. Money is {"minor": 125000, "currency": "INR"}. Dates are
+  YYYY-MM-DD relative to today, some overdue. Never "Customer 1". Only the
+  preview reads them, through door.read. Fill all board columns.
 - ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
   the same words and no repeated section title. Each view has one primary action,
   placed in the AppShell actions.
