@@ -22,7 +22,7 @@ ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 sys.path.insert(0, str(ROOT))
 
 from tally_bridge.localcopy.store import Snapshot  # noqa: E402
-from tally_bridge.reader import records  # noqa: E402
+from tally_bridge.reader import TallyDown, records  # noqa: E402
 from tally_bridge.reader.parse import TallyRefused, parse_answer  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
 from tally_bridge.tools import build_read_server, reports  # noqa: E402
@@ -150,12 +150,13 @@ class RefusedTypes(Reader):
         return await super().post(envelope)
 
 
-def test_a_slow_type_list_counts_as_tally_down_and_sends_no_heavy_read(monkeypatch):
+def test_a_slow_type_list_with_no_copy_is_a_timeout_and_sends_no_heavy_read(monkeypatch):
     monkeypatch.setattr(reports, "TYPES_TIMEOUT_S", 0.2)
     reader = SlowTypes()
     result = _call(reader, None, voucher_type="Sales")
     assert result.isError is True
-    assert "not running" in result.content[0].text
+    # A slow Tally is not a closed one: the member gets the timeout sentence.
+    assert "did not answer" in result.content[0].text
     # Opus review: a second wait on a closed port would pass the call deadline
     # before the local copy could answer.
     assert "BridgeVouchersInRange" not in reader.ids
@@ -191,3 +192,18 @@ def test_an_answer_from_the_local_copy_says_that_only_the_exact_name_matched():
     untyped: dict = {}
     reports._type_fields(untyped, None, [], "", from_copy=True)
     assert untyped == {}
+
+
+class ClosedTally(Reader):
+    async def post(self, envelope: bytes):
+        if SafeET.fromstring(envelope).find("HEADER/ID").text == "BridgeVoucherTypes":
+            self.ids.append("BridgeVoucherTypes")
+            raise TallyDown
+        return await super().post(envelope)
+
+
+def test_a_closed_tally_on_the_type_read_says_not_running_with_no_copy():
+    reader = ClosedTally()
+    result = _call(reader, None, voucher_type="Sales")
+    assert result.isError is True and "not running" in result.content[0].text
+    assert "BridgeVouchersInRange" not in reader.ids

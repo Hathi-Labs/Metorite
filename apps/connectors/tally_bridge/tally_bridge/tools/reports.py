@@ -381,8 +381,11 @@ def _vouchers(
             kinds, type_note, lost = await _kinds(reader, voucher_type, name, live=not down)
             # A type read that found Tally closed or stuck means the heavy read
             # would wait again and pass the call deadline before the local
-            # copy answers (books.py, TLR-7). So it counts as down at once.
-            down = down or lost
+            # copy answers (books.py, TLR-7). So the copy answers at once. With
+            # no copy, a stuck or busy Tally is a timeout, never "not running".
+            if lost == "timeout" and fresh_copy(copy, name, settings.copy_max_age_days) is None:
+                raise TallyTimeout
+            down = down or bool(lost)
             root, snap = await tally_or_copy(
                 _read_unless_down(
                     down,
@@ -569,29 +572,34 @@ def _type_fields(
 
 async def _kinds(
     reader: TallyReader, voucher_type: str | None, company: str, live: bool
-) -> tuple[set[str] | None, str, bool]:
+) -> tuple[set[str] | None, str, str]:
     """CONN-7e. The casefolded voucher types that *voucher_type* covers: the
     type and every child type, so "Sales" also finds "Sales GST". None with
-    no type. Returns (types, note, down).
+    no type. Returns (types, note, lost).
 
-    Tally closed or stuck (no answer in TYPES_TIMEOUT_S): the exact name, and
-    down is True, so the caller goes to the local copy at once. A refusal or
-    an unreadable list: the exact name, with a note, and Tally stays live."""
+    lost is "down" when Tally is closed, and "timeout" when it sent nothing
+    in TYPES_TIMEOUT_S (stuck, or busy with another call). Then the types are
+    the exact name, and the caller goes to the local copy at once. A refusal
+    or an unreadable list: the exact name, with a note, and Tally stays live
+    (lost is "")."""
     if voucher_type is None:
-        return None, "", False
+        return None, "", ""
     exact = {voucher_type.casefold()}
     if not live:
-        return exact, "", False
+        return exact, "", ""
     request = envelope.collection("BridgeVoucherTypes", company=company)
     try:
         masters = await asyncio.wait_for(reader.post(request), TYPES_TIMEOUT_S)
-    except (TimeoutError, TallyTimeout, TallyDown) as exc:
+    except TallyDown:
+        log.warning("the voucher types did not read: TallyDown")
+        return exact, "", "down"
+    except (TimeoutError, TallyTimeout) as exc:
         log.warning("the voucher types did not read: %s", type(exc).__name__)
-        return exact, "", True
+        return exact, "", "timeout"
     except TallyAnswerError as exc:
         log.warning("the voucher types did not read: %s", type(exc).__name__)
-        return exact, TYPES_NOTE, False
-    return records.types_under(records.voucher_types(masters), voucher_type), "", False
+        return exact, TYPES_NOTE, ""
+    return records.types_under(records.voucher_types(masters), voucher_type), "", ""
 
 
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
