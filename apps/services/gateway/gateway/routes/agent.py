@@ -1101,7 +1101,7 @@ _PACK_OWNER_AGENTS: list[dict] = [
 # ---------------------------------------------------------------------------
 # Dynamic (user-registered) agent persistence — Postgres-backed.
 # Survives git reset --hard, deploys, and reboots.
-# Falls back to agents.json on first read for backward-compatible migration.
+# The deployment agents.json serves a caller with no tenant bound (task 2956).
 # ---------------------------------------------------------------------------
 
 def _normalize_runtime(val: object) -> str | None:
@@ -1156,81 +1156,138 @@ def _declared_runtime(agent_name: str, local_path: str | None = None) -> str | N
     return None
 
 
-def _load_dynamic_agents() -> list[dict]:
-    """Return user-registered agents from the dynamic_agents Postgres table.
+_DYNAMIC_AGENT_COLUMNS = (
+    "name, description, tags, status, agent_runtime, repo_url, repo_name, "
+    "local_path, integrations, optional_integrations"
+)
 
-    On every call, also imports any agents found in agents.json that are
-    missing from the database — this ensures agents registered while Postgres
-    was temporarily unavailable eventually sync into the DB.
 
-    On first call after migration, imports any existing agents.json data
-    into the DB so nothing is lost.
+def _registry_tenant() -> str | None:
+    """The tenant of the registry read or write, or ``None``.
+
+    Task 2956. It is the tenant that the auth dependency or the run binds
+    (``gateway.db.current_tenant``), as ``_load_agent_aliases`` reads it. It
+    never comes from request input.
     """
+    org = str(current_tenant() or "").strip()
+    return org or None
+
+
+def _agents_file_owner(organization_id: str | None) -> bool:
+    """True when *organization_id* owns the deployment ``agents.json``.
+
+    Task 2956. Only a registry operator org could write the file
+    (``_require_registry_operator``), so its entries are data of that org.
+    The file has one owner only when ``AGENT_REGISTRY_ORGS`` names exactly
+    one org. With ``*``, with several orgs or with none, no org owns it, and
+    no tenant reads or imports it (fail closed).
+    """
+    if not organization_id:
+        return False
+    allowed = _registry_orgs()
+    return len(allowed) == 1 and "*" not in allowed and (
+        organization_id.strip().lower() in allowed
+    )
+
+
+_FILE_NOT_SERVED_LOGGED = False
+_REGISTRY_GENERATION = 0
+
+
+def registry_generation() -> int:
+    """A counter that each registry write in this process moves (task 2956).
+
+    The orchestrator keys its registry-block caches on it, so a save or a
+    delete reaches the next prompt of that tenant at once.
+    """
+    return _REGISTRY_GENERATION
+
+
+def _bump_registry_generation() -> None:
+    global _REGISTRY_GENERATION
+    _REGISTRY_GENERATION += 1
+
+
+def _note_file_not_served() -> None:
+    """Log once per process that a tenant read skips a non-empty file.
+
+    Task 2956. A tenant that does not own ``agents.json`` no longer lists its
+    entries. The log line makes that change visible, never silent.
+    """
+    global _FILE_NOT_SERVED_LOGGED
+    if _FILE_NOT_SERVED_LOGGED:
+        return
+    entries = _read_agents_file()
+    if entries:
+        _FILE_NOT_SERVED_LOGGED = True
+        _log.warning(
+            "agent.file_not_served_to_tenant",
+            entries=len(entries),
+            registry_orgs=len(_registry_orgs()),
+        )
+
+
+def _load_dynamic_agents() -> list[dict]:
+    """Return the user-registered agents that the caller may see.
+
+    Task 2956. With no tenant bound (gateway startup, a job with no org), it
+    returns the deployment ``agents.json`` and touches no table. With a
+    tenant bound, it returns the ``dynamic_agents`` rows of that tenant only,
+    read through ``tenant_session``. Only the org that owns the file
+    (``_agents_file_owner``) imports file entries into its own rows. No other
+    org ever reads the file.
+    """
+    org = _registry_tenant()
+    if not org:
+        return _read_agents_file()
+    owner = _agents_file_owner(org)
+    if not owner:
+        _note_file_not_served()
     try:
-        from acb_graph import get_session  # noqa: PLC0415
+        from acb_graph import tenant_session  # noqa: PLC0415
         from sqlalchemy import text  # noqa: PLC0415
 
-        # A session with no tenant bound sees no rows (RLS) and cannot insert
-        # (the organization_id default casts '' to uuid and fails). Read the
-        # file and stop: the DB path only ever errored here, once per call.
-        if not _tenant_is_bound():
-            return _read_agents_file()
+        if owner:
+            _sync_file_into_db(org)
 
-        # ── Always sync agents.json → DB for missing agents ─────────────
-        _sync_file_into_db()
-
-        with get_session() as s:
+        with tenant_session(org) as s:
             rows = s.execute(
                 text(
-                    "SELECT name, description, tags, status, agent_runtime, "
-                    "repo_url, repo_name, local_path, integrations, "
-                    "optional_integrations FROM dynamic_agents ORDER BY name"
-                )
+                    f"SELECT {_DYNAMIC_AGENT_COLUMNS} FROM dynamic_agents "
+                    "WHERE organization_id = CAST(:org AS uuid) ORDER BY name"
+                ),
+                {"org": org},
             ).fetchall()
-        if rows:
-            out = [
-                {
-                    "name": (r[0] or "").strip(),
-                    "description": (r[1] or "").strip(),
-                    "tags": r[2] if isinstance(r[2], list) else [],
-                    "status": (r[3] or "live").strip(),
-                    "agent_runtime": (r[4] or "maf").strip(),
-                    "repo_url": (r[5] or "").strip() or None,
-                    "repo_name": (r[6] or "").strip() or None,
-                    "local_path": (r[7] or "").strip() or None,
-                    "integrations": r[8] if isinstance(r[8], list) else [],
-                    "optional_integrations": (
-                        r[9] if isinstance(r[9], list) else []
-                    ),
-                    "dynamic": True,
-                }
-                for r in rows
-            ]
-            # Honor each agent's declared config.json runtime over the stored
-            # value, so the executor and the UI route/label by what the agent
-            # actually is rather than the registration heuristic.
-            for a in out:
-                rt = _declared_runtime(a["name"], a.get("local_path"))
-                if rt:
-                    a["agent_runtime"] = rt
-            return out
-        # DB empty — import everything from file
-        return _migrate_from_file()
-    except Exception:  # noqa: BLE001
-        return _migrate_from_file()
-
-
-def _tenant_is_bound() -> bool:
-    """True when the session binds ``app.tenant_id`` to a non-empty value."""
-    from acb_graph import get_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
-
-    with get_session() as s:
-        return bool(
-            s.execute(
-                text("SELECT NULLIF(current_setting('app.tenant_id', true), '')")
-            ).scalar()
-        )
+    except Exception as exc:
+        # Fail closed: the file is data of its owner only.
+        _log.warning("agent.dynamic_load_failed", error=str(exc)[:200])
+        return _read_agents_file() if owner else []
+    out = [
+        {
+            "name": (r[0] or "").strip(),
+            "description": (r[1] or "").strip(),
+            "tags": r[2] if isinstance(r[2], list) else [],
+            "status": (r[3] or "live").strip(),
+            "agent_runtime": (r[4] or "maf").strip(),
+            "repo_url": (r[5] or "").strip() or None,
+            "repo_name": (r[6] or "").strip() or None,
+            "local_path": (r[7] or "").strip() or None,
+            "integrations": r[8] if isinstance(r[8], list) else [],
+            "optional_integrations": (
+                r[9] if isinstance(r[9], list) else []
+            ),
+            "dynamic": True,
+        }
+        for r in rows
+    ]
+    # Honor each agent's declared config.json runtime over the stored
+    # value, so the executor and the UI route/label by what the agent
+    # actually is rather than the registration heuristic.
+    for a in out:
+        rt = _declared_runtime(a["name"], a.get("local_path"))
+        if rt:
+            a["agent_runtime"] = rt
+    return out
 
 
 def _read_agents_file() -> list[dict]:
@@ -1245,71 +1302,70 @@ def _read_agents_file() -> list[dict]:
         return []
 
 
-def _sync_file_into_db() -> None:
-    """Read agents.json and upsert any entries not yet in the DB.
+def _agent_params(a: dict, organization_id: str) -> dict:
+    """The bound parameters of one ``dynamic_agents`` row of *organization_id*."""
+    return {
+        "n": a["name"],
+        "d": a.get("description", ""),
+        "t": json.dumps(a.get("tags", [])),
+        "s": a.get("status", "live"),
+        "r": a.get("agent_runtime", "maf"),
+        "ru": a.get("repo_url"),
+        "rn": a.get("repo_name"),
+        "lp": a.get("local_path"),
+        "i": json.dumps(a.get("integrations", [])),
+        "oi": json.dumps(a.get("optional_integrations", [])),
+        "org": organization_id,
+    }
 
-    Does NOT delete DB entries that are absent from the file — the DB is
-    the authority.  This only fills in missing agents so a file-only write
-    (e.g. Postgres temporarily unavailable during registration) eventually
-    makes it into the database.
+
+_INSERT_DYNAMIC_AGENT = (
+    "INSERT INTO dynamic_agents "
+    f"({_DYNAMIC_AGENT_COLUMNS}, organization_id, updated_at) "
+    "VALUES (:n,:d,CAST(:t AS jsonb),:s,:r,:ru,:rn,:lp,"
+    "CAST(:i AS jsonb),CAST(:oi AS jsonb),CAST(:org AS uuid),now()) "
+)
+
+
+def _sync_file_into_db(organization_id: str) -> None:
+    """Import each agents.json entry that the rows of *organization_id* lack.
+
+    Task 2956. Only ``_load_dynamic_agents`` calls it, and only for the org
+    that owns the file. It never deletes a row: the DB is the authority. A
+    name that another org holds is skipped (``ON CONFLICT DO NOTHING``).
     """
     try:
-        path = _get_agents_file()
-        if not path.exists():
-            return
-        file_agents: list[dict] = json.loads(path.read_text(encoding="utf-8"))
+        file_agents = _read_agents_file()
         if not file_agents:
             return
 
-        import json as _json  # noqa: PLC0415
-
-        from acb_graph import get_session  # noqa: PLC0415
+        from acb_graph import tenant_session  # noqa: PLC0415
         from sqlalchemy import text  # noqa: PLC0415
 
-        with get_session() as s:
-            # Get names already in DB
+        with tenant_session(organization_id) as s:
             existing = {
                 r[0] for r in s.execute(
-                    text("SELECT name FROM dynamic_agents")
+                    text(
+                        "SELECT name FROM dynamic_agents "
+                        "WHERE organization_id = CAST(:org AS uuid)"
+                    ),
+                    {"org": organization_id},
                 ).fetchall()
             }
-            # Upsert any file agents missing from DB
             for a in file_agents:
-                if a.get("name") in existing:
+                aname = a.get("name") or ""
+                if aname in existing:
                     continue
                 # Validate name before inserting — only accept well-formed slugs
-                aname = a.get("name", "")
-                if not aname or not re.match(r"^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$", aname):
+                if not re.match(r"^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$", aname):
                     _log.warning("agent.sync_skipped_invalid_name", name=aname)
                     continue
                 s.execute(
-                    text(
-                        "INSERT INTO dynamic_agents "
-                        "(name, description, tags, status, agent_runtime, "
-                        "repo_url, repo_name, local_path, integrations, "
-                        "optional_integrations, updated_at) "
-                        "VALUES (:n,:d,CAST(:t AS jsonb),:s,:r,:ru,:rn,:lp,"
-                        "CAST(:i AS jsonb),CAST(:oi AS jsonb),now()) "
-                        "ON CONFLICT (name) DO NOTHING"
-                    ),
-                    {
-                        "n": a["name"],
-                        "d": a.get("description", ""),
-                        "t": _json.dumps(a.get("tags", [])),
-                        "s": a.get("status", "live"),
-                        "r": a.get("agent_runtime", "maf"),
-                        "ru": a.get("repo_url"),
-                        "rn": a.get("repo_name"),
-                        "lp": a.get("local_path"),
-                        "i": _json.dumps(a.get("integrations", [])),
-                        "oi": _json.dumps(
-                            a.get("optional_integrations", [])
-                        ),
-                    },
+                    text(_INSERT_DYNAMIC_AGENT + "ON CONFLICT (name) DO NOTHING"),
+                    _agent_params(a, organization_id),
                 )
-            s.commit()
-    except Exception:
-        pass  # Best-effort; DB is the authority
+    except Exception as exc:
+        _log.warning("agent.sync_failed", error=str(exc)[:200])
 
 
 def _strip_agent_strings(a: dict) -> dict:
@@ -1318,21 +1374,6 @@ def _strip_agent_strings(a: dict) -> dict:
         k: (v.strip() if isinstance(v, str) else v)
         for k, v in a.items()
     }
-
-
-def _migrate_from_file() -> list[dict]:
-    """One-time import from agents.json.  Writes to DB on success."""
-    try:
-        path = _get_agents_file()
-        if not path.exists():
-            return []
-        agents: list[dict] = json.loads(path.read_text(encoding="utf-8"))
-        agents = [_strip_agent_strings(a) for a in agents]
-        if agents:
-            _save_dynamic_agents(agents)  # persist to DB
-        return agents
-    except Exception:  # noqa: BLE001
-        return []
 
 
 def _get_agents_file() -> Path:
@@ -1345,58 +1386,88 @@ def _get_agents_file() -> Path:
     return Path.cwd() / "agents.json"
 
 
-def _save_dynamic_agents(agents: list[dict]) -> None:
-    """Write the dynamic agent list to the dynamic_agents Postgres table."""
-    try:
-        import json as _json
+class _NameHeldElsewhere(Exception):
+    """A ``dynamic_agents`` name that a row of another org holds."""
 
-        from acb_graph import get_session  # noqa: PLC0415
-        from sqlalchemy import text  # noqa: PLC0415
-        with get_session() as s:
-            for a in agents:
-                s.execute(
-                    text(
-                        "INSERT INTO dynamic_agents "
-                        "(name, description, tags, status, agent_runtime, "
-                        "repo_url, repo_name, local_path, integrations, "
-                        "optional_integrations, updated_at) "
-                        "VALUES (:n,:d,CAST(:t AS jsonb),:s,:r,:ru,:rn,:lp,"
-                        "CAST(:i AS jsonb),CAST(:oi AS jsonb),now()) "
-                        "ON CONFLICT (name) DO UPDATE SET "
-                        "description=EXCLUDED.description, "
-                        "tags=EXCLUDED.tags, "
-                        "status=EXCLUDED.status, "
-                        "agent_runtime=EXCLUDED.agent_runtime, "
-                        "repo_url=EXCLUDED.repo_url, "
-                        "repo_name=EXCLUDED.repo_name, "
-                        "local_path=EXCLUDED.local_path, "
-                        "integrations=EXCLUDED.integrations, "
-                        "optional_integrations=EXCLUDED.optional_integrations, "
-                        "updated_at=now()"
-                    ),
-                    {
-                        "n": a["name"], "d": a.get("description", ""),
-                        "t": _json.dumps(a.get("tags", [])),
-                        "s": a.get("status", "live"),
-                        "r": a.get("agent_runtime", "maf"),
-                        "ru": a.get("repo_url"),
-                        "rn": a.get("repo_name"),
-                        "lp": a.get("local_path"),
-                        "i": _json.dumps(a.get("integrations", [])),
-                        "oi": _json.dumps(a.get("optional_integrations", [])),
-                    },
-                )
-            s.commit()
-    except Exception:
-        # Fallback: write to agents.json so data is not lost if DB is down
+
+def _save_dynamic_agents(agents: list[dict]) -> None:
+    """Upsert *agents* into the ``dynamic_agents`` rows of the bound tenant.
+
+    Task 2956. With a tenant bound, it writes through ``tenant_session``
+    only, and it never writes ``agents.json``, so the data of one org never
+    reaches the shared file. The name is the primary key of the whole table.
+    A name that a row of another org holds answers 409, and the answer does
+    not say which org. Any other DB error answers 503. With no tenant bound,
+    it writes the deployment file, as before.
+    """
+    org = _registry_tenant()
+    if not org:
         try:
-            path = _get_agents_file()
-            path.write_text(
+            _get_agents_file().write_text(
                 json.dumps(agents, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:
+            _log.warning("agent.file_save_failed", error=str(exc)[:200])
+        _bump_registry_generation()
+        return
+    try:
+        from acb_graph import tenant_session  # noqa: PLC0415
+        from sqlalchemy import text  # noqa: PLC0415
+
+        with tenant_session(org) as s:
+            for a in agents:
+                params = _agent_params(a, org)
+                # Insert, else update the row of THIS org. Neither touches
+                # a row of another org, and neither raises under row security.
+                done = s.execute(
+                    text(_INSERT_DYNAMIC_AGENT
+                         + "ON CONFLICT (name) DO NOTHING RETURNING name"),
+                    params,
+                ).first() or s.execute(
+                    text(
+                        "UPDATE dynamic_agents SET description=:d, "
+                        "tags=CAST(:t AS jsonb), status=:s, agent_runtime=:r, "
+                        "repo_url=:ru, repo_name=:rn, local_path=:lp, "
+                        "integrations=CAST(:i AS jsonb), "
+                        "optional_integrations=CAST(:oi AS jsonb), "
+                        "updated_at=now() WHERE name = :n "
+                        "AND organization_id = CAST(:org AS uuid) RETURNING name"
+                    ),
+                    params,
+                ).first()
+                if not done:
+                    raise _NameHeldElsewhere(a["name"])
+    except _NameHeldElsewhere as exc:
+        _log.info("agent.save_name_taken", name=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"The agent name {str(exc)!r} is not available. Choose another name.",
+        ) from exc
+    except Exception as exc:
+        _log.warning("agent.save_failed", error=str(exc)[:200])
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The agent registry could not save. Try again later.",
+        ) from exc
+    _bump_registry_generation()
+
+
+def _drop_from_agents_file(name: str) -> None:
+    """Remove *name* from ``agents.json``. It adds nothing to the file.
+
+    Task 2956. ``remove_agent`` calls it for the org that owns the file, so
+    the import of ``_load_dynamic_agents`` does not bring a removed agent back.
+    """
+    try:
+        entries = _read_agents_file()
+        kept = [a for a in entries if a.get("name") != name]
+        if len(kept) != len(entries):
+            _get_agents_file().write_text(
+                json.dumps(kept, indent=2, ensure_ascii=False), encoding="utf-8",
+            )
+    except Exception as exc:
+        _log.warning("agent.file_drop_failed", name=name, error=str(exc)[:200])
 
 
 def _validate_agent_name(name: str) -> str:
@@ -2675,22 +2746,29 @@ async def remove_agent(
             detail=f"Agent {name!r} not found.",
         )
 
-    # ── Delete the DB row (not just stop upserting) ──────────────────
-    try:
-        from acb_graph import get_session  # noqa: PLC0415
-        from sqlalchemy import text  # noqa: PLC0415
-        with get_session() as s:
-            s.execute(
-                text("DELETE FROM dynamic_agents WHERE name = :n"),
-                {"n": name},
+    # ── Delete the DB row of this org only (task 2956) ───────────────
+    org = _registry_tenant()
+    if org:
+        try:
+            from acb_graph import tenant_session  # noqa: PLC0415
+            from sqlalchemy import text  # noqa: PLC0415
+            with tenant_session(org) as s:
+                s.execute(
+                    text(
+                        "DELETE FROM dynamic_agents WHERE name = :n "
+                        "AND organization_id = CAST(:org AS uuid)"
+                    ),
+                    {"n": name, "org": org},
+                )
+        except Exception as exc:
+            _log.warning(
+                "agent.db_delete_failed",
+                name=name,
+                error=str(exc),
             )
-            s.commit()
-    except Exception as exc:
-        _log.warning(
-            "agent.db_delete_failed",
-            name=name,
-            error=str(exc),
-        )
+        if _agents_file_owner(org):
+            _drop_from_agents_file(name)
+        _bump_registry_generation()
 
     _save_dynamic_agents(new_dynamic)
 
@@ -3139,6 +3217,7 @@ async def _extract_run_memory(
     thread_id: str,
     member: str = "",
     holds_mail: bool | None = None,
+    organization_id: str | None = None,
 ) -> bool:
     """Extract one finished turn into Mem0, and record its Graphiti episode.
     Returns True when it extracted into Mem0.
@@ -3160,9 +3239,21 @@ async def _extract_run_memory(
     Nothing in the request reaches that answer, and an error skips the
     extraction too. Fences: ``tests/unit/test_delegation_no_egress.py`` and
     ``tests/unit/test_mail_copies_in_chat_stores.py``.
+
+    Task 4732 (WB-45 follow-up): a thread that holds a forwarded WhatsApp
+    turn is never extracted into Mem0. The web chat sends the forward as a
+    plain member turn, so Mem0 would store a third party's words as the
+    member's own. This holds with ``WHATSAPP_FORWARD_GUARD_ORGS`` off too.
+    *organization_id* is the session's org (R5). With no org, or a fault of
+    the read, nothing is extracted (fail closed). The Graphiti episode holds
+    only the member's own *message*, so it still goes. Fence:
+    ``tests/unit/test_memory_forward_guard.py``.
     """
     if not (extract_user and folded):
         return False
+    from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+    forward_skip = await forward_blocks_memory(organization_id, thread_id)
     if holds_mail is None:
         try:
             from acb_skills.egress import run_holds_mail
@@ -3188,7 +3279,10 @@ async def _extract_run_memory(
         from acb_memory import add_memories_background
         from gateway.chat_fold import build_extraction_conversation
 
-        conv = build_extraction_conversation(history, message, folded)
+        conv = None if forward_skip else build_extraction_conversation(history, message, folded)
+        if forward_skip:
+            _log.info("agent.run_end_memory_extraction_skipped_forward",
+                      thread_id=thread_id[:12])
         if conv:
             await add_memories_background(extract_user, conv, agent_id=agent_name)
             extracted = True
@@ -3937,6 +4031,7 @@ async def run_agent_stream_endpoint(
             run_id, _extract_user, _mem_history, _mem_message, folded,
             agent_name=agent_name, thread_id=thread_id,
             member=_mem_user, holds_mail=_holds_mail,
+            organization_id=_room_org,
         )
 
     _actor = (getattr(user, "email", "") or "").strip()

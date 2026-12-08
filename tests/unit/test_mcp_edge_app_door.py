@@ -1353,6 +1353,18 @@ class TestTheSpendInBranchZero:
         assert _decisions(spends) == [("make_item", code)]
         assert spends.audit[-1].payload["request_id"] == RID
 
+    async def test_a_spend_of_a_dead_connection_is_the_401(self, spends):
+        """Task 5267. The store reads ``signed_out``: the connection died after
+        step 4 read it. The call answers the 401 of a dead connection, runs
+        nothing, and its audit row names ``signed_out``. Mutation: drop
+        ``signed_out`` from ``deps._SPEND_REFUSALS``, and this answers 403."""
+        spends.why = "signed_out"
+        r = await _send(spends, "POST", "/testdoor/items", ITEM_BODY, approval=RID)
+        assert (r.status_code, r.json()) == (401, {"detail": "Authentication required"}), r.text
+        assert spends.calls == []
+        assert _decisions(spends) == [("make_item", "signed_out")]
+        assert spends.audit[-1].payload["request_id"] == RID
+
     async def test_a_refused_call_spends_nothing(self, spends, monkeypatch):
         """The spend runs last in the gate. A call that the scope, the writes
         flag or the cap refuses never reaches the store. Mutation: move the

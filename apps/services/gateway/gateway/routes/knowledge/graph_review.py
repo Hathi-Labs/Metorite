@@ -31,7 +31,7 @@ the manager. A set with one hidden end gives no row and adds nothing to
 ``count``, the number of sets in the answer. Each act first reads its row and the rows that it touches
 (``graph.edge_set``), and opens each end. A hidden end answers 404, the same
 as no row. A confirm then removes only the rows that it opened. The answers
-hold ids and relation codes only. The screen of KG-23b reads each name live,
+hold ids, relation codes and scores only. The screen of KG-23b reads each name live,
 as the manager.
 
 **Two acts at once.** Each act locks its rows in id order. A deadlock or a
@@ -100,14 +100,23 @@ def decode_cursor(value: str | None, org: str) -> tuple[str, str] | None:
     return got[1], got[2]
 
 
-def set_dict(s: graph.ReviewSet) -> dict[str, Any]:
-    """One set as the route answers it: ids and codes, never a name."""
+def set_dict(s: graph.ReviewSet, *, scored: bool = False) -> dict[str, Any]:
+    """One set as the route answers it: ids, codes and scores, never a name.
+
+    ``suggestion`` is the edge id of the pick of KG-22a (``graph.suggestion_of``),
+    or null for "no clear match". ``score`` is the confidence of each row.
+    *scored* is ``graph.name_match_allowed`` of the org. With the scorer
+    off, ``suggestion`` is null: an unconfirm can leave a row at 1.0 that
+    no scorer wrote (KG-22a-2)."""
     return {
         "source": {"kind": s.source_kind, "id": s.source_id},
         "relation": s.relation,
         "confidence": s.confidence,
+        "suggestion": graph.suggestion_of(s) if scored else None,
         "candidates": [{"edge_id": c.id, "kind": c.target_kind, "id": c.target_id,
-                        "kept": c.kept} for c in s.candidates],
+                        "kept": c.kept,
+                        "score": round(float(c.confidence), graph.probable.SCORE_PLACES)}
+                       for c in s.candidates],
     }
 
 
@@ -156,7 +165,8 @@ async def review(
         if scanned >= graph.MAX_REVIEW_SCAN:
             break
     nxt = encode_cursor(cursor, org) if cursor is not None else None
-    return {"sets": [set_dict(s) for s in shown], "count": len(shown),
+    scored = graph.name_match_allowed(org)
+    return {"sets": [set_dict(s, scored=scored) for s in shown], "count": len(shown),
             "more": nxt is not None, "next": nxt}
 
 

@@ -647,6 +647,22 @@ def _run_ceiling(request: Request) -> str | None:
     return request.headers.get("x-cc-run-ceiling")
 
 
+def _build_id(request: Request) -> str | None:
+    """``X-CC-Build`` EXACTLY as the caller sent it, or None with none.
+
+    STU-J3b-2a (``ai_studio_rows/J3b.md`` decision 4). Both Router hops call
+    it. The gateway does not parse it, for the reason :func:`_run_ceiling`
+    gives: the Console is the one place that does, and it answers 400
+    ``build_id_invalid`` to a bad value. An ``or None`` here would serve a
+    bad value with no build cap.
+
+    ⚠️ The browser cannot reach ``/v1``, because it takes the LLM key of the
+    box. The Console sums the build for the org that ITS credential
+    resolves, so a forged value stays inside the forger's own org.
+    """
+    return request.headers.get("x-cc-build")
+
+
 def _router_outbound(body: dict[str, Any]) -> dict[str, Any]:
     """The body both Router hops send. ONE builder, so they cannot drift.
 
@@ -706,6 +722,8 @@ async def _serve_via_router_stream(
         run_id=request.headers.get("x-cc-run") or None,
         # AUTO-8b-2b: raw, with no `or None`. `_run_ceiling` says why.
         run_ceiling=_run_ceiling(request),
+        # STU-J3b-2a: raw too. `_build_id` says why.
+        build_id=_build_id(request),
     )
 
     first: bytes | None = None
@@ -806,6 +824,8 @@ async def _serve_via_router(
             run_id=request.headers.get("x-cc-run") or None,
             # AUTO-8b-2b: raw, with no `or None`. `_run_ceiling` says why.
             run_ceiling=_run_ceiling(request),
+            # STU-J3b-2a: raw too. `_build_id` says why.
+            build_id=_build_id(request),
         )
     except ConsoleRouterUnavailable as exc:
         _router_failed()

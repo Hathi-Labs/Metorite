@@ -1,0 +1,292 @@
+"""TLY-3: the tray icon. The state rule, the status file, the click, and the
+service loop that writes the file. The icon window itself is Windows only."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "apps" / "connectors" / "tally_bridge")
+)
+
+from tally_bridge.tray import app as tray_app
+from tally_bridge.tray import status as st
+
+NOW = datetime(2026, 12, 4, 21, 30, tzinfo=UTC)
+
+
+def snap(up=True, link="linked", age=0):
+    return st.snapshot(up, link, NOW - timedelta(seconds=age))
+
+
+@pytest.mark.parametrize(
+    ("status", "want"),
+    [
+        (snap(True, "linked"), st.CONNECTED),
+        (snap(True, "off"), st.CONNECTED),
+        (snap(False, "linked"), st.TALLY_CLOSED),
+        (snap(False, "off"), st.TALLY_CLOSED),
+        (snap(True, "not_linked"), st.NOT_CONNECTED),
+        (snap(True, "waiting_approval"), st.NOT_CONNECTED),
+        (snap(True, "waiting_confirm"), st.NOT_CONNECTED),
+        (snap(True, "disconnected"), st.NOT_CONNECTED),
+        (snap(False, "not_linked"), st.NOT_CONNECTED),
+        (snap(True, "linked", age=60), st.NOT_CONNECTED),
+        (snap(True, "linked", age=-60), st.NOT_CONNECTED),
+        (None, st.NOT_CONNECTED),
+        ({}, st.NOT_CONNECTED),
+        ({"v": 2}, st.NOT_CONNECTED),
+        ({"v": 1, "at": "no", "tally_up": True, "link": "linked"}, st.NOT_CONNECTED),
+        (
+            {"v": 1, "at": "2026-12-04T21:30:00", "tally_up": True, "link": "linked"},
+            st.NOT_CONNECTED,
+        ),
+        ({**snap(), "tally_up": "yes"}, st.TALLY_CLOSED),
+    ],
+)
+def test_state_of(status, want):
+    assert st.state_of(status, NOW) == want
+
+
+def test_snapshot_holds_no_secret_or_name():
+    assert set(snap()) == {"v", "at", "tally_up", "link"}
+
+
+def test_write_and_read_roundtrip(tmp_path):
+    path = tmp_path / "d" / st.STATUS_FILE
+    st.write_status(path, snap())
+    assert st.read_status(path) == snap()
+    assert not list(path.parent.glob("*.tmp"))
+    path.write_text("{broken", encoding="utf-8")
+    assert st.read_status(path) is None
+    path.write_text("[1]", encoding="utf-8")
+    assert st.read_status(path) is None
+    assert st.read_status(tmp_path / "none.json") is None
+
+
+def test_status_loop_writes_and_deletes_at_stop(tmp_path):
+    path = tmp_path / st.STATUS_FILE
+    seen = []
+
+    async def up():
+        return True
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(st.status_loop(path, up, lambda: "linked", stop, every_s=0.01))
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if path.exists():
+                seen.append(json.loads(path.read_text(encoding="utf-8")))
+                break
+        stop.set()
+        await task
+
+    asyncio.run(go())
+    assert seen and seen[0]["tally_up"] is True and seen[0]["link"] == "linked"
+    assert not path.exists()  # a stopped service reads as Not connected
+
+
+def test_status_loop_survives_a_failing_probe_and_write(tmp_path, monkeypatch):
+    path = tmp_path / st.STATUS_FILE
+    calls = {"n": 0}
+
+    async def up():
+        calls["n"] += 1
+        raise RuntimeError("tally")
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(st.status_loop(path, up, lambda: "off", stop, every_s=0.01))
+        await asyncio.sleep(0.1)
+        stop.set()
+        await task
+
+    asyncio.run(go())
+    assert calls["n"] >= 2  # it kept going
+
+    def boom(*_a):
+        raise OSError("disk")
+
+    monkeypatch.setattr(st, "write_status", boom)
+
+    async def go2():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            st.status_loop(path, lambda: asyncio.sleep(0, True), lambda: "off", stop, every_s=0.01)
+        )
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+
+    asyncio.run(go2())
+
+
+def test_tray_tick_reports_changes_only(tmp_path):
+    path = tmp_path / st.STATUS_FILE
+    clock = {"t": NOW}
+    tray = tray_app.Tray(path, lambda: None, now=lambda: clock["t"])
+    assert tray.tick() == st.NOT_CONNECTED  # the first tick always reports
+    assert tray.tick() is None
+    st.write_status(path, st.snapshot(True, "linked", NOW))
+    assert tray.tick() == st.CONNECTED
+    assert tray.tick() is None
+    st.write_status(path, st.snapshot(False, "linked", NOW))
+    assert tray.tick() == st.TALLY_CLOSED
+    clock["t"] = NOW + timedelta(seconds=40)  # the service went quiet
+    assert tray.tick() == st.NOT_CONNECTED
+
+
+def test_titles_name_the_state():
+    assert {tray_app.title(s).split(": ")[1] for s in st.STATES} == {
+        "Connected",
+        "TallyPrime is closed",
+        "Not connected",
+    }
+
+
+def _launch_writing(url, code=0):
+    def launch(url_file):
+        Path(url_file).write_text(url, encoding="utf-8")
+        return code
+
+    return launch
+
+
+def test_click_opens_the_new_setup_address(tmp_path):
+    opened = []
+    note = tray_app.open_setup_page(
+        _launch_writing("http://127.0.0.1:8765/setup?k=abc\n"),
+        open_url=opened.append,
+        folder=str(tmp_path),
+    )
+    assert note is None and opened == ["http://127.0.0.1:8765/setup?k=abc"]
+    assert not list(tmp_path.iterdir())  # the address file is gone
+
+
+def test_click_refuses_a_foreign_address(tmp_path):
+    opened = []
+    note = tray_app.open_setup_page(
+        _launch_writing("http://evil.example/setup?k=abc"),
+        open_url=opened.append,
+        folder=str(tmp_path),
+    )
+    assert note == tray_app.SETUP_FAILED and not opened
+
+
+def test_click_failure_gives_a_plain_sentence(tmp_path):
+    opened = []
+    got = tray_app.open_setup_page(
+        _launch_writing("x", code=1), open_url=opened.append, folder=str(tmp_path)
+    )
+    assert got == tray_app.SETUP_FAILED
+
+    def refused(_f):
+        raise OSError("the person said no")
+
+    def slow(_f):
+        raise TimeoutError
+
+    for launch in (refused, slow):
+        assert tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)) == (
+            tray_app.SETUP_RETRY
+        )
+    assert not opened
+
+
+def test_a_launch_that_writes_no_file_is_a_failure(tmp_path):
+    opened = []
+    got = tray_app.open_setup_page(lambda _f: 0, open_url=opened.append, folder=str(tmp_path))
+    assert got == tray_app.SETUP_RETRY and not opened
+
+
+def test_setup_link_params_quote_the_path():
+    params = tray_app.setup_link_params(Path("C:/Users/A B/AppData/Local/Temp/x/setup-url.txt"))
+    assert params.startswith("setup-link --windows --url-file ")
+    assert params.count('"') == 2 and params.endswith('setup-url.txt"')
+
+
+def test_tray_click_keeps_the_note(tmp_path):
+    tray = tray_app.Tray(tmp_path / "s.json", lambda: "It failed.")
+    assert tray.click() == "It failed." and tray.note == "It failed."
+
+
+def test_service_does_not_import_the_icon_libraries():
+    import tally_bridge.tray.app as a
+    import tally_bridge.tray.status as s
+
+    for mod in (a, s):
+        for line in Path(mod.__file__).read_text(encoding="utf-8").splitlines():
+            if line.startswith(("import ", "from ")):  # top level only
+                assert "pystray" not in line and "PIL" not in line
+
+
+def test_serve_loop_runs_the_status_task(tmp_path):
+    from tally_bridge import __main__ as m
+
+    ran = []
+
+    class Server:
+        async def serve(self):
+            await asyncio.sleep(0.05)
+
+    async def status(stop):
+        ran.append("start")
+        await stop.wait()
+        ran.append("stop")
+
+    asyncio.run(m._serve_with_copy(Server(), None, None, None, None, None, None, status))
+    assert ran == ["start", "stop"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:80@evil.com/",
+        "http://127.0.0.1:8765.evil.com/setup",
+        "https://127.0.0.1:8765/setup",
+        "http://127.0.0.1/setup",
+        "http://user:pw@127.0.0.1:8765/setup",
+    ],
+)
+def test_click_refuses_tricky_addresses(tmp_path, url):
+    opened = []
+    note = tray_app.open_setup_page(
+        _launch_writing(url), open_url=opened.append, folder=str(tmp_path)
+    )
+    assert note and not opened
+
+
+def test_a_slow_probe_counts_as_closed_and_the_file_stays_fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "PROBE_S", 0.02)
+    path = tmp_path / st.STATUS_FILE
+
+    async def slow():
+        await asyncio.sleep(5)
+        return True
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(st.status_loop(path, slow, lambda: "linked", stop, every_s=0.01))
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if path.exists():
+                break
+        got = st.read_status(path)
+        stop.set()
+        await task
+        return got
+
+    got = asyncio.run(go())
+    assert got["tally_up"] is False
+
+
+def test_the_ten_second_line():
+    assert st.FRESH_S + tray_app.POLL_S <= 10
+    assert st.WRITE_EVERY_S + st.PROBE_S + tray_app.POLL_S <= 10

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { previewModel, SUBMIT_WORD } from "./previewModel";
-import type { FormField, FormFieldKind } from "./types";
+import type { FormField, FormFieldType } from "./types";
 
-const field = (kind: FormFieldKind, extra: Partial<FormField> = {}): FormField => ({
-  id: kind,
-  label: `L ${kind}`,
-  kind,
+const field = (type: FormFieldType, extra: Partial<FormField> = {}): FormField => ({
+  key: type,
+  label: `L ${type}`,
+  type,
   required: false,
   maps_to: null,
   ...extra,
@@ -21,9 +21,9 @@ const form = (fields: FormField[], extra = {}) => ({
 });
 
 describe("the preview model", () => {
-  it("maps each kind to an input", () => {
-    const kinds: FormFieldKind[] = ["text", "email", "phone", "textarea", "select", "checkbox", "number", "date"];
-    const m = previewModel(form(kinds.map((k) => field(k))));
+  it("maps each type to an input", () => {
+    const types: FormFieldType[] = ["text", "email", "phone", "textarea", "select", "checkbox", "number", "date"];
+    const m = previewModel(form(types.map((t) => field(t))));
     expect(m.fields.map((f) => f.input)).toEqual(["text", "email", "tel", "textarea", "select", "checkbox", "number", "date"]);
   });
   it("carries the label, the star, the placeholder and the options", () => {
@@ -45,7 +45,9 @@ describe("the preview model", () => {
   });
   it("shows the marketing box only when it is on, and says Send", () => {
     expect(previewModel(form([])).marketing).toBeNull();
-    expect(previewModel(form([], { show_marketing_box: true })).marketing).not.toBeNull();
+    expect(previewModel(form([], { show_marketing_box: true })).marketing).toBeNull();
+    expect(previewModel(form([field("email")], { show_marketing_box: true })).marketing).not.toBeNull();
+    expect(previewModel(form([field("email")], { show_marketing_box: false })).marketing).toBeNull();
     expect(previewModel(form([])).submit).toBe(SUBMIT_WORD);
     expect(previewModel(form([])).notice).toContain("privacy notice");
   });

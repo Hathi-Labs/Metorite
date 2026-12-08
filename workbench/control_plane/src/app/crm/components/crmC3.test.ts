@@ -195,8 +195,6 @@ describe("the Mirror editor", () => {
         statuses,
         saving: false,
         onSave: noop,
-        onOrder: noop,
-        onResetOrder: noop,
       })
     );
   /** The Edit dialog of one Mirror stage. `Modal` portals, so the form renders alone. */
@@ -292,7 +290,6 @@ describe("the Mirror editor", () => {
       createElement(MirrorReasonGrid, {
         reasons: [{ id: "r1", label: "Price", position: 0, hidden: true }],
         saving: false,
-        onSave: noop,
       })
     );
     expect(html).toContain("Price");
@@ -313,7 +310,6 @@ describe("the Mirror editor", () => {
           onRemoveStatus: noop,
           onSaveLostReason: noop,
           onRemoveLostReason: noop,
-          onReorderLostReasons: async () => undefined,
         })
       );
     const admin = draw(true);
@@ -341,7 +337,6 @@ describe("the Native grid", () => {
         onRemoveStatus: noop,
         onSaveLostReason: noop,
         onRemoveLostReason: noop,
-        onReorderLostReasons: async () => undefined,
       })
     );
     expect(html.match(/>Hidden</g)?.length).toBe(1);
@@ -368,7 +363,6 @@ describe("the Native grid", () => {
         statuses: [status("Open"), status("Parked", { hidden: true, position: 10 })],
         saving: false,
         onSave: noop,
-        onOrder: noop,
       })
     );
     expect(list).toContain(">Hidden<");

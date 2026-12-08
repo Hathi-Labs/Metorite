@@ -24,8 +24,8 @@ import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode from "@/app/workflows/components/WorkflowNode";
 import { ApiError, getRun, getWorkflow, listRuns } from "@/app/workflows/lib/api";
 import { EmptyState } from "@/components/EmptyState";
-import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import FlowChip from "@/components/studio/FlowChip";
 import StudioFlowLoading from "@/components/studio/StudioFlowLoading";
 import {
   type FlowEdgeView, type FlowNodeView, type FlowRunFacts, type FlowSource, type NodeStates,
@@ -33,7 +33,6 @@ import {
   runWhen, stateCounts, statesFromRun,
 } from "@/lib/studio/flowModel";
 import { followRun, type StreamLike } from "@/lib/studio/flowFollow";
-import { FLOW_STATES, type FlowState, flowStateChip } from "@/lib/statusAccent";
 
 const nodeTypes = { ccNode: WorkflowNode };
 const edgeTypes = { ccEdge: WorkflowEdge };
@@ -41,20 +40,8 @@ const edgeTypes = { ccEdge: WorkflowEdge };
 /** How long the block waits between two reads of a live run that has no stream. */
 export const POLL_MS = 3000;
 
-/** One pill: the glyph, the word and, for a count, the number. */
-export function FlowChip({ state, count }: { state: FlowState; count?: number }) {
-  const v = FLOW_STATES[state];
-  return (
-    <span
-      data-flow-chip={state}
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${flowStateChip(state)}`}
-    >
-      <Icon name={v.icon} className={`h-3 w-3 ${state === "running" ? "animate-spin" : ""}`} />
-      {v.word}
-      {count !== undefined && <span className="tabular-nums">{count}</span>}
-    </span>
-  );
-}
+/** The pill of a flow state lives in `FlowChip.tsx`, so the Activity tab draws it with no graph code. */
+export { FlowChip };
 
 /** The wire of the editor, as the editor draws it, but a status never reads the accent (`--info`, not `--primary`): lit where the run flows, dashed for the no branch. */
 function edgeLook(e: FlowEdgeView): Edge {

@@ -159,7 +159,29 @@ def test_the_migration_adds_three_nullable_columns_and_one_guarded_check() -> No
     assert sql.count(") NOT VALID;") == 1
     assert "VALIDATE CONSTRAINT agent_box_health_limits;" in sql
     assert "SET LOCAL lock_timeout" in sql
+    # 580 keeps its first bound. FLEET-3 raises it in its own file (below).
+    assert "jsonb_array_length(limits) <= 2" in sql
+
+
+def test_the_fleet3_migration_only_raises_the_bound() -> None:
+    """FLEET-3 (task 5083). Expand only (R6): the file drops the CHECK by
+    name, adds it with the bound of ``BOX_LIMITS_MAX`` NOT VALID, then
+    validates it. No column, table, row or policy changes."""
+    sql = bh._sql_only(bh._limits_three_migration_path().read_text(encoding="utf-8"))
+    assert agent_oauth.BOX_LIMITS_MAX == 3
+    upper = sql.upper()
+    for word in ("RENAME", "TRUNCATE", "DELETE FROM", "UPDATE ", "ADD COLUMN",
+                 "ALTER COLUMN", "DROP COLUMN", "CREATE TABLE", "INSERT ", "POLICY",
+                 "GRANT", "ROW LEVEL SECURITY"):
+        assert word not in upper, word
+    assert re.findall(r"ALTER TABLE\s+(\w+)", sql) == ["agent_box_health"] * 3
+    assert "DROP CONSTRAINT IF EXISTS agent_box_health_limits;" in sql
+    assert upper.count("DROP ") == 1
+    assert sql.count(") NOT VALID;") == 1
+    assert "VALIDATE CONSTRAINT agent_box_health_limits;" in sql
+    assert "SET LOCAL lock_timeout" in sql
     assert f"jsonb_array_length(limits) <= {agent_oauth.BOX_LIMITS_MAX}" in sql
+    assert "jsonb_typeof(limits_notified) = 'object'" in sql
 
 
 # ── Hermetic: the bounds (rule 3) ───────────────────────────────────────────
@@ -204,6 +226,22 @@ BAD_LIMITS: list[Any] = [
 ]
 #: Review P2 c. The two times that the calendar takes and UTC does not.
 EDGE_TIMES: list[Any] = BAD_LIMITS[-2:]
+#: FLEET-3 (task 5083). The bad values of the third kind and its ``sign_in``.
+SIGNED_OUT = {**_limit("signed_out", resets_at=None), "sign_in": ["claude"]}
+BAD_LIMITS += [
+    # A fourth item, and the third kind twice.
+    [_limit(), _limit("api_credits"), SIGNED_OUT, {**_limit(), "kind": "weekly"}],
+    [SIGNED_OUT, {**SIGNED_OUT, "since": "2026-12-01T06:00:00Z"}],
+    # sign_in only on signed_out, from the closed list, each word once.
+    [{**_limit(), "sign_in": ["claude"]}],
+    [{**_limit("api_credits"), "sign_in": ["metorite"]}],
+    [{**SIGNED_OUT, "sign_in": ["github"]}],
+    [{**SIGNED_OUT, "sign_in": ["Claude"]}],
+    [{**SIGNED_OUT, "sign_in": ["claude", "claude"]}],
+    [{**SIGNED_OUT, "sign_in": []}],
+    [{**SIGNED_OUT, "sign_in": "claude"}],
+    [{**SIGNED_OUT, "sign_in": [1]}],
+]
 
 
 @pytest.mark.parametrize("bad", BAD_LIMITS)
@@ -229,6 +267,10 @@ def test_the_edge_refuses_each_bad_limit_first(bad: Any) -> None:
         [_limit(resets_at=None, account_masked=None)],
         [_limit(since="2026-12-01T05:55:00.123+05:30")],
         [_limit(lanes=[f"lane-{i}" for i in range(agent_oauth.BOX_LIMIT_LANES_MAX)])],
+        # FLEET-3: three kinds, a signed_out with no sign_in, and both sign-ins.
+        [_limit(), _limit("api_credits"), SIGNED_OUT],
+        [_limit("signed_out", resets_at=None)],
+        [{**SIGNED_OUT, "sign_in": ["metorite", "claude"]}],
     ],
 )
 def test_a_good_limit_passes_the_edge_and_the_route(good: list[dict[str, Any]]) -> None:
@@ -236,6 +278,29 @@ def test_a_good_limit_passes_the_edge_and_the_route(good: list[dict[str, Any]]) 
     assert tools.box_limits_ok(args.get("limits"))
     body = box_health.BoxHealthIn.model_validate({"limits": good})
     assert body.limits is not None and len(body.limits) == len(good)
+
+
+def test_the_route_stores_sign_in_sorted_and_only_on_signed_out() -> None:
+    """FLEET-3 (D1). ``sign_in`` goes in sorted, and only a signed_out item
+    holds the key in the store."""
+    body = box_health.BoxHealthIn.model_validate(
+        {"limits": [_limit(), {**SIGNED_OUT, "sign_in": ["metorite", "claude"]}]})
+    stored = box_health._limits_of(body)
+    assert stored is not None
+    by_kind = {item["kind"]: item for item in stored}
+    assert by_kind["signed_out"]["sign_in"] == ["claude", "metorite"]
+    assert "sign_in" not in by_kind["subscription"]
+
+
+def test_the_signed_out_bells_name_the_sign_in_and_no_reset() -> None:
+    """FLEET-3 (D5). Its own bell and "back" texts. No reset time."""
+    text = box_health._bell_text({**SIGNED_OUT, "sign_in": ["claude", "metorite"]}, HOST)
+    assert "Claude login of a***@example.com expired on VJ PC" in text
+    assert "Metorite sign-in" in text and "sign in again" in text
+    assert "resets" not in text
+    assert box_health._back_text("signed_out", HOST) == (
+        "VJ PC is signed in again. The agents of its lanes can go on.")
+    assert "Claude capacity" in box_health._back_text("subscription", HOST)
 
 
 def test_the_route_stores_each_time_in_utc() -> None:
@@ -272,6 +337,9 @@ def test_the_edge_keeps_each_limit_value_in_its_shape() -> None:
                             "error": "raw text",
                         },
                         {"kind": "weekly", "since": "2026-12-01T05:55:00+00:00", "lanes": []},
+                        # FLEET-3: sign_in keeps the closed words, sorted.
+                        {"kind": "signed_out", "since": "2026-12-01T05:55:00+00:00",
+                         "lanes": ["lane-1"], "sign_in": ["metorite", "x", "claude"]},
                     ]
                 }
             ]
@@ -284,7 +352,16 @@ def test_the_edge_keeps_each_limit_value_in_its_shape() -> None:
             "resets_at": None,
             "account_masked": {"untrusted_text": "a***@example.com"},
             "lanes": [{"untrusted_text": "lane-1"}, {"untrusted_text": "ignore <b>"}],
-        }
+            "sign_in": None,
+        },
+        {
+            "kind": "signed_out",
+            "since": "2026-12-01T05:55:00+00:00",
+            "resets_at": None,
+            "account_masked": None,
+            "lanes": [{"untrusted_text": "lane-1"}],
+            "sign_in": ["claude", "metorite"],
+        },
     ]
     (none,) = tools.agent_machines({"machines": [{"limits": None}]})["machines"]
     assert none["limits"] is None
@@ -304,11 +381,18 @@ def test_the_wire_words_are_one_list() -> None:
     assert dict(agent_oauth.BOX_LIMIT_PAUSE_WORDS) == {
         "subscription": "usage_limit",
         "api_credits": "credits_out",
+        "signed_out": "signed_out",
     }
     assert set(agent_oauth.BOX_LIMIT_PAUSE_WORDS) == set(agent_oauth.BOX_LIMIT_KINDS)
+    # FLEET-3 (D5): the order of the words, each kind with its own WHEN, and
+    # no ELSE, so an unknown kind never reads as usage_limit.
+    assert agent_oauth.BOX_LIMIT_PAUSE_ORDER == ("credits_out", "signed_out", "usage_limit")
+    assert set(agent_oauth.BOX_LIMIT_PAUSE_ORDER) == set(
+        agent_oauth.BOX_LIMIT_PAUSE_WORDS.values())
     sql = limit_pause.paused_limit_sql("r")
+    assert "ELSE" not in sql.upper()
     for kind, word in agent_oauth.BOX_LIMIT_PAUSE_WORDS.items():
-        assert f"'{word}'" in sql, word
+        assert f"WHEN '{kind}' THEN '{word}'" in sql, word
         assert kind in agent_oauth.BOX_LIMIT_KINDS
 
 
@@ -589,8 +673,9 @@ class TestTheWrite:
         assert row.limits[1] == read and seen == row.limits[0][box_health.LIMIT_SEEN_KEY]
         assert row.limits_at is not None
         boxes = bh._boxes(await _person(live, OWNER_A, MACHINES))
-        # The read never shows the server key `seen_at`.
-        assert boxes[live.c["box_a"]]["limits"][1] == read
+        # The read never shows the server key `seen_at`. FLEET-3: it sends
+        # `sign_in`, null for a kind that is not signed_out.
+        assert boxes[live.c["box_a"]]["limits"][1] == {**read, "sign_in": None}
         # MCP read: the same limits, each text of the box as untrusted text.
         out = bh._ok(await bh._call(live, "read_owner_a", "list_agent_machines"))
         (mine,) = [m for m in out["machines"] if m["connection_id"] == live.c["box_a"]]
@@ -722,6 +807,47 @@ class TestThePausedField:
         assert r.status_code == 200, r.text
         (run,) = r.json()["runs"] if "runs" in r.json() else r.json()["rows"]
         assert run["id"] == mine and run["paused_limit"] == "usage_limit"
+
+    async def test_the_task_rows_carry_the_chip_facts(self, live, monkeypatch):
+        """FLEET-4: the single read and the list give the word and the future
+        reset to a viewer who sees the task, and they clear on recovery."""
+        _, task = _run(live, OWNER_A)
+        _, idle = _run(live, OWNER_A, label="lane-2")
+        ahead = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
+        stamp = ahead.isoformat().replace("+00:00", "Z")
+        path = f"/projects/tasks/{task}"
+        listing = f"/projects/tasks?project_id={live.project[OWNER_A]}"
+
+        async def facts() -> tuple[Any, Any]:
+            one = await _person(live, OWNER_A, path)
+            assert one.status_code == 200, one.text
+            page = await _person(live, OWNER_A, listing)
+            assert page.status_code == 200, page.text
+            rows = {r["id"]: r for r in page.json()["rows"]}
+            got = (one.json().get("paused_limit"), one.json().get("paused_resets_at"))
+            assert (rows[task].get("paused_limit"), rows[task].get("paused_resets_at")) == got
+            assert rows[idle].get("paused_limit") is None
+            return got
+
+        await _report(live, "box_a", [_limit(resets_at=stamp)])
+        word, resets = await facts()
+        assert word == "usage_limit"
+        assert datetime.fromisoformat(resets.replace("Z", "+00:00")) == ahead
+        runs = await _person(live, OWNER_A, f"{path}/agent-runs")
+        (run,) = runs.json()["runs"] if "runs" in runs.json() else runs.json()["rows"]
+        assert (run["paused_limit"], run["paused_resets_at"]) == (word, resets)
+        # A reset that passed is no promise. Credits have no reset.
+        await _report(live, "box_a", [_limit(resets_at="2026-01-01T00:00:00Z")])
+        assert await facts() == ("usage_limit", None)
+        await _report(live, "box_a", [_limit("api_credits", resets_at=stamp)])
+        assert await facts() == ("credits_out", None)
+        # The run resumes: the next report holds no limit.
+        await _report(live, "box_a", [])
+        assert await facts() == (None, None)
+        await _report(live, "box_a", [_limit()])
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        off = (await _person(live, OWNER_A, path)).json()
+        assert "paused_limit" not in off and "paused_resets_at" not in off
 
     async def test_credits_win_when_both_kinds_match(self, live):
         rid, _ = _run(live, OWNER_A)
@@ -984,3 +1110,105 @@ class TestOneBell:
         await _report(live, "box_a", [_limit("api_credits", account_masked=None)])
         (one, _) = _bells(live)
         assert "an unknown account" in one.excerpt and "@" not in one.excerpt
+
+
+# ── R8: the kind signed_out (FLEET-3, task 5083, D252) ──────────────────────
+
+
+class TestSignedOut:
+    async def test_a_signed_out_run_reads_signed_out_and_the_read_names_the_sign_in(self, live):
+        """Acceptance 3. The run reads ``signed_out``, and the machine read
+        and the MCP read carry ``sign_in``."""
+        rid, task = _run(live, OWNER_A)
+        r = await _report(live, "box_a", [SIGNED_OUT])
+        assert r.status_code == 200, r.text
+        assert await _paused(live, [rid], live.org_a) == {rid: "signed_out"}
+        r = await _person(live, OWNER_A, f"/projects/tasks/{task}/agent-runs")
+        body = r.json()
+        (run,) = body["runs"] if "runs" in body else body["rows"]
+        assert run["paused_limit"] == "signed_out"
+        r = await _person(live, OWNER_A, "/projects/agents/overview?shape=map")
+        (node,) = r.json()["sessions"]
+        assert node["paused_limit"] == "signed_out"
+        boxes = bh._boxes(await _person(live, OWNER_A, MACHINES))
+        (item,) = boxes[live.c["box_a"]]["limits"]
+        assert item["kind"] == "signed_out" and item["sign_in"] == ["claude"]
+        assert item["resets_at"] is None
+        out = bh._ok(await bh._call(live, "read_owner_a", "list_agent_machines"))
+        (mine,) = [m for m in out["machines"] if m["connection_id"] == live.c["box_a"]]
+        assert mine["limits"][0]["sign_in"] == ["claude"]
+
+    async def test_the_order_of_the_three_words(self, live):
+        """D5. credits_out, then signed_out, then usage_limit."""
+        rid, _ = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit(), SIGNED_OUT])
+        assert await _paused(live, [rid], live.org_a) == {rid: "signed_out"}
+        await _report(live, "box_a", [_limit(), SIGNED_OUT, _limit("api_credits")])
+        assert await _paused(live, [rid], live.org_a) == {rid: "credits_out"}
+        assert len(_box(live, "box_a").limits) == 3
+
+    async def test_an_unknown_stored_kind_never_reads_as_usage_limit(self, live):
+        """D5. No ELSE: a kind outside the closed list matches nothing."""
+        rid, _ = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        with live.admin.begin() as c:
+            c.execute(
+                text("UPDATE agent_box_health SET limits = CAST(:l AS jsonb)"),
+                {"l": json.dumps([{**_limit(), "kind": "weekly"}])},
+            )
+        assert await _paused(live, [rid], live.org_a) == {}
+
+    async def test_one_bell_for_each_incident_and_a_sub_kind_change_sends_none(self, live):
+        """Acceptance 4 and D8. One bell for the member (and each admin who
+        can see the task). A repeat report sends none. A change of
+        ``sign_in`` with the same ``since`` sends none. The recovery sends one
+        "back" bell."""
+        _, task = _run(live, OWNER_A)
+        await _report(live, "box_a", [SIGNED_OUT])
+        bells = _bells(live)
+        assert sorted(b.recipient for b in bells) == [ADMIN_A, OWNER_A]
+        assert [b.recipient for b in bells].count(OWNER_A) == 1
+        assert {b.task_id for b in bells} == {task}
+        assert all("Claude login of a***@example.com expired" in b.excerpt for b in bells)
+        await _report(live, "box_a", [SIGNED_OUT])
+        await _report(live, "box_a", [{**SIGNED_OUT, "sign_in": ["claude", "metorite"]}])
+        assert len(_bells(live)) == 2
+        await _report(live, "box_a", [])
+        backs = [b for b in _bells(live) if "signed in again" in b.excerpt]
+        assert sorted(b.recipient for b in backs) == [ADMIN_A, OWNER_A]
+        await _report(live, "box_a", [])
+        assert len(_bells(live)) == 4
+
+    async def test_a_report_of_org_a_reaches_no_row_and_no_bell_of_org_b(self, live):
+        """Acceptance 5. The same host and lane in org B: no run of org B
+        reads signed_out, and no bell goes to org B."""
+        a_run, _ = _run(live, OWNER_A)
+        b_run, _ = _run(live, MEMBER_B)
+        await _report(live, "box_a", [SIGNED_OUT])
+        await _report(live, "box_b", [])
+        assert await _paused(live, [a_run], live.org_a) == {a_run: "signed_out"}
+        assert await _paused(live, [b_run], live.org_b) == {}
+        assert await _paused(live, [a_run], live.org_b) == {}
+        assert MEMBER_B not in {b.recipient for b in _bells(live)}
+        with live.admin.connect() as c:
+            orgs = c.execute(text(
+                "SELECT DISTINCT CAST(organization_id AS text) FROM pm_notifications")).all()
+        assert [o[0] for o in orgs] == [live.org_a]
+
+    async def test_the_flag_off_clears_a_signed_out_limit_and_sends_no_word(
+        self, live, monkeypatch
+    ):
+        """Acceptance 6, pinned for the new kind."""
+        _, task = _run(live, OWNER_A)
+        await _report(live, "box_a", [SIGNED_OUT])
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        await _report(live, "box_a", [SIGNED_OUT])
+        row = _box(live, "box_a")
+        assert (row.limits, row.limits_at, row.limits_notified) == (None, None, None)
+        r = await _person(live, OWNER_A, f"/projects/tasks/{task}/agent-runs")
+        body = r.json()
+        (run,) = body["runs"] if "runs" in body else body["rows"]
+        assert "paused_limit" not in run
+        r = await _person(live, OWNER_A, "/projects/agents/overview?shape=map")
+        (node,) = r.json()["sessions"]
+        assert "paused_limit" not in node

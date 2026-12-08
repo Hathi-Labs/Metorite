@@ -40,7 +40,6 @@ function render(readOnly: boolean, section: "stages" | "lead-statuses" = "stages
       onRemoveStatus: async () => true,
       onSaveLostReason: async () => true,
       onRemoveLostReason: async () => true,
-      onReorderLostReasons: async () => undefined,
     })
   );
 }

@@ -40,7 +40,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -62,7 +61,10 @@ from gateway.routes.projects import report_scope as scope
 from gateway.routes.projects import reports as rep
 from sqlalchemy import text
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone
+
+_TENANT_URL = clone_url("rep_scope_r5")
+_rep_scope_r5_clone = module_clone("rep_scope_r5")
 _needs_db = pytest.mark.skipif(
     not _TENANT_URL,
     reason=(
@@ -343,14 +345,7 @@ def _async_url() -> str:
 def _ladder():
     if not _TENANT_URL:
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
-    from sqlalchemy import create_engine
-
-    from tests.unit._tenant_ladder import apply_ladder
-
-    eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    eng.dispose()
+    # The tenant schema comes from the H3 template clone (``module_clone``).
 
 
 @pytest.fixture
@@ -419,8 +414,9 @@ def seeded(_ladder):
         def member(g: str, key: str, role: str = "member") -> None:
             c.execute(
                 text(
-                    "INSERT INTO org_group_member (group_id, user_id, role)"
-                    " VALUES (CAST(:g AS uuid), CAST(:u AS uuid), :r)"
+                    "INSERT INTO org_group_member (group_id, user_id, role,"
+                    " organization_id) SELECT CAST(:g AS uuid), CAST(:u AS uuid),"
+                    " :r, organization_id FROM org_group WHERE id = CAST(:g AS uuid)"
                 ),
                 {"g": made["groups"][g], "u": users[key], "r": role},
             )
@@ -448,8 +444,10 @@ def seeded(_ladder):
                 st[cat] = str(c.execute(
                     text(
                         "INSERT INTO pm_task_statuses (project_id, name, color,"
-                        " position, category) VALUES (CAST(:p AS uuid), :n,"
-                        " 'gray', :pos, :cat) RETURNING id"
+                        " position, category, organization_id)"
+                        " SELECT CAST(:p AS uuid), :n, 'gray', :pos, :cat,"
+                        " organization_id FROM pm_projects"
+                        " WHERE id = CAST(:p AS uuid) RETURNING id"
                     ),
                     {"p": pid, "n": label, "pos": pos, "cat": cat},
                 ).scalar_one())
@@ -484,7 +482,9 @@ def seeded(_ladder):
                 c.execute(
                     text(
                         "INSERT INTO pm_task_assignees (task_id, assignee,"
-                        " assigned_by) VALUES (CAST(:t AS uuid), :a, :me)"
+                        " assigned_by, organization_id) SELECT CAST(:t AS uuid),"
+                        " :a, :me, organization_id FROM pm_tasks"
+                        " WHERE id = CAST(:t AS uuid)"
                     ),
                     {"t": tid, "a": who.get(h, h), "me": who["boss"]},
                 )
@@ -500,8 +500,9 @@ def seeded(_ladder):
         c.execute(
             text(
                 "INSERT INTO pm_task_links (source_task_id, target_task_id,"
-                " link_type, created_by) VALUES (CAST(:s AS uuid),"
-                " CAST(:t AS uuid), 'blocks', :me)"
+                " link_type, created_by, organization_id) SELECT CAST(:s AS uuid),"
+                " CAST(:t AS uuid), 'blocks', :me, organization_id FROM pm_tasks"
+                " WHERE id = CAST(:s AS uuid)"
             ),
             {"s": blocker, "t": made["m1"], "me": who["boss"]},
         )
@@ -796,8 +797,9 @@ def test_i_a_saved_report_leaves_when_the_lead_leaves_the_team(seeded, wired) ->
     report after they leave the team, and test (t) holds that half."""
     who = seeded["who"]
     lead = _user(who["lead"])
-    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role)"
-                 " VALUES (CAST(:g AS uuid), CAST(:u AS uuid), 'lead')",
+    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role, organization_id)"
+                 " SELECT CAST(:g AS uuid), CAST(:u AS uuid), 'lead', organization_id"
+                 " FROM org_group WHERE id = CAST(:g AS uuid)",
          g=seeded["groups"]["b"], u=seeded["users"]["lead"])
     saved = asyncio.run(rep.create_report(
         {"name": "on n", "config": {"sections": ["load"],
@@ -1022,8 +1024,9 @@ def _add_task(seeded: dict[str, Any], holder: str) -> None:
         ).scalar_one())
         c.execute(
             text(
-                "INSERT INTO pm_task_assignees (task_id, assignee, assigned_by)"
-                " VALUES (CAST(:t AS uuid), :a, :me)"
+                "INSERT INTO pm_task_assignees (task_id, assignee, assigned_by,"
+                " organization_id) SELECT CAST(:t AS uuid), :a, :me,"
+                " organization_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"
             ),
             {"t": tid, "a": holder, "me": seeded["who"]["boss"]},
         )
@@ -1180,8 +1183,9 @@ def test_t_a_lead_who_left_the_team_still_deletes_their_report(seeded, wired) ->
     """(t)"""
     who = seeded["who"]
     lead = _user(who["lead"])
-    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role)"
-                 " VALUES (CAST(:g AS uuid), CAST(:u AS uuid), 'lead')",
+    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role, organization_id)"
+                 " SELECT CAST(:g AS uuid), CAST(:u AS uuid), 'lead', organization_id"
+                 " FROM org_group WHERE id = CAST(:g AS uuid)",
          g=seeded["groups"]["b"], u=seeded["users"]["lead"])
     rid = _save(seeded, "lead", subject=_person(seeded, "n"))
     _sql(seeded, "DELETE FROM org_group_member WHERE group_id = CAST(:g AS uuid)"
@@ -1334,8 +1338,9 @@ def test_z_a_lead_who_left_the_team_still_changes_their_report(seeded, wired) ->
     read stays refused."""
     who = seeded["who"]
     lead = _user(who["lead"])
-    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role)"
-                 " VALUES (CAST(:g AS uuid), CAST(:u AS uuid), 'lead')",
+    _sql(seeded, "INSERT INTO org_group_member (group_id, user_id, role, organization_id)"
+                 " SELECT CAST(:g AS uuid), CAST(:u AS uuid), 'lead', organization_id"
+                 " FROM org_group WHERE id = CAST(:g AS uuid)",
          g=seeded["groups"]["b"], u=seeded["users"]["lead"])
     rid = _save(seeded, "lead", subject=_person(seeded, "n"))
     _sql(seeded, "DELETE FROM org_group_member WHERE group_id = CAST(:g AS uuid)"

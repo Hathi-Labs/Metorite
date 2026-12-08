@@ -775,7 +775,7 @@ PAID = {
 }
 
 
-def test_the_parity_rows_name_the_six_tools_and_the_ceiling_is_two() -> None:
+def test_the_parity_rows_name_the_six_tools_and_the_ceiling_is_three() -> None:
     from acb_skills import chat_parity as cp
 
     assert len(PAID) == 26
@@ -784,7 +784,9 @@ def test_the_parity_rows_name_the_six_tools_and_the_ceiling_is_two() -> None:
     left = sorted(k for k in cp.DEBT if k.startswith(("GET /api/apps", "POST /api/apps",
                                                       "PUT /api/apps", "PATCH /api/apps",
                                                       "DELETE /api/apps")))
-    assert left == ["POST /api/apps/{}/ai/complete", "POST /api/apps/{}/tools/{}"]
-    assert cp.DEBT_CEILING["apps"] == 2
+    # Task 5280: the library card deletes an app. Task 5291 builds the chat tool.
+    assert left == ["DELETE /api/apps/{}", "POST /api/apps/{}/ai/complete",
+                    "POST /api/apps/{}/tools/{}"]
+    assert cp.DEBT_CEILING["apps"] == 3
     assert 3950 in cp.WAVES["P-6"][2]
     assert "packages/acb_skills/acb_skills/custom_app_tools.py" in cp.TOOL_SOURCES

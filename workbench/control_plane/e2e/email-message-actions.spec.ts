@@ -586,6 +586,22 @@ test.describe("Fix round 1", () => {
     expect(Math.max(r, g, b), bg).toBeLessThan(60);
   });
 
+  // HIST-3. With the gate probe answering 422 the mailbox menu draws the
+  // history line. The default mock answers 404, and then no line shows.
+  test("the mailbox menu draws the history line when the probe answers 422", async ({ page }) => {
+    await installEmailMocks(page, [IDS.threadNew]);
+    await page.route(/.*\/api\/email\/accounts\/[^/]+\/import\/extend$/, (r) =>
+      r.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Send months or since, and not both." }),
+      }),
+    );
+    await open(page, IDS.threadNew);
+    await page.getByRole("button", { name: `Account menu for ${ACCOUNT.email_address}` }).click();
+    await expect(page.getByRole("menu").getByText(/^Mail history: since /)).toBeVisible();
+  });
+
   // Verifier F1. Mutation caught: with the handlers pointed at the open email
   // (`email ?? m`), Archive, Move, Delete, Label and Add to My work of an
   // older card all acted on the open email, and only Flag was checked.
@@ -601,6 +617,9 @@ test.describe("Fix round 1", () => {
       } catch {
         /* not JSON */
       }
+      // The HIST-3 gate probe is a POST with an empty body. It reads the gate
+      // and writes nothing, so it is not a request that a menu item sent.
+      if (path.endsWith("/import/extend") && Object.keys(body).length === 0) return;
       sent.push({ method: r.method(), path, body });
     });
     await open(page, IDS.threadNew);

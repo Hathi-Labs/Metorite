@@ -3,7 +3,8 @@
     python -m tally_bridge new-token   # print a new read token and its hash, once
     python -m tally_bridge serve       # address mode on BIND_HOST:BIND_PORT
     python -m tally_bridge setup-link  # a new setup key, and the address that opens the page
-    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>"
+    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>" \
+        --year-from YYYY-MM-DD --as-of YYYY-MM-DD --month-from YYYY-MM-DD --month-to YYYY-MM-DD
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
@@ -68,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
             "pair",
             "confirm-link",
             "unlink",
+            "tray",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -81,6 +83,13 @@ def main(argv: list[str] | None = None) -> int:
         "--dev-link-file", help="pair, serve: DEV ONLY, a file that holds the link credential"
     )
     parser.add_argument("--ledger", help="record-requests: a busy ledger with a known Dr balance")
+    for flag, what in (
+        ("--year-from", "the first day of the books"),
+        ("--as-of", "the as-of date"),
+        ("--month-from", "the first day of a month with vouchers"),
+        ("--month-to", "the last day of that month"),
+    ):
+        parser.add_argument(flag, help=f"record-requests: {what}, YYYY-MM-DD")
     parser.add_argument("--settings-file", help="serve, setup-link: the settings file (JSON)")
     parser.add_argument(
         "--dev-secret-file", help="serve, setup-link: DEV ONLY, a file that holds the hashes"
@@ -96,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--url-file",
         help="setup-link: write the address to this file and print nothing (the installer)",
+    )
+    parser.add_argument(
+        "--status-file",
+        help="serve: write the tray status file here every few seconds (TLY-3). Off by default",
     )
     parser.add_argument(
         "--windows",
@@ -117,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         return _uninstall_windows(args)
     if args.command in ("pair", "confirm-link", "unlink"):
         return _link_command(args)
+    if args.command == "tray":
+        return _tray(args)
 
     if args.command == "version":
         print(__version__)
@@ -132,14 +147,40 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _record(args: argparse.Namespace) -> int:
+    from datetime import date
     from pathlib import Path
 
-    from tally_bridge.reader.recording import write_requests
+    from tally_bridge.reader.recording import Dates, write_requests
 
-    if not (args.folder and args.company and args.ledger):
-        print("record-requests needs a folder, --company and --ledger.", file=sys.stderr)
+    need = (args.year_from, args.as_of, args.month_from, args.month_to)
+    if not (args.folder and args.company and args.ledger and all(need)):
+        print(
+            "record-requests needs a folder, --company, --ledger, --year-from, --as-of,"
+            " --month-from and --month-to.",
+            file=sys.stderr,
+        )
         return 2
-    for path in write_requests(Path(args.folder), args.company, args.ledger):
+    parsed = []
+    for flag, text in zip(
+        ("--year-from", "--as-of", "--month-from", "--month-to"), need, strict=True
+    ):
+        try:
+            if len(text) != 10:
+                raise ValueError(text)
+            parsed.append(date.fromisoformat(text))
+        except ValueError:
+            print(
+                f"record-requests: write {flag} as YYYY-MM-DD, for example 2026-04-01.",
+                file=sys.stderr,
+            )
+            return 2
+    try:
+        dates = Dates(*parsed)
+        written = write_requests(Path(args.folder), args.company, args.ledger, dates)
+    except ValueError as exc:
+        print(f"record-requests: {exc}", file=sys.stderr)
+        return 2
+    for path in written:
         print(path)
     return 0
 
@@ -389,6 +430,16 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
     linkcli.do_unlink(settings, store)
 
 
+def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
+    """TLY-3: the tray icon of the signed-in person. It reads the status file
+    and starts ``setup-link`` beside it, with a consent prompt."""
+    from tally_bridge.tray.app import elevated_launch, run_tray
+    from tally_bridge.windows import stores
+
+    exe = Path(sys.executable).parent / "tally_bridge.exe"
+    return run_tray(stores.status_path(), elevated_launch(exe))
+
+
 def _setup_link(args: argparse.Namespace) -> int:
     settings_store, secrets = _stores(args)
     key = new_token()
@@ -452,8 +503,19 @@ def serve_until(stop: Any) -> None:
     with no token and no setup key yet: the installer starts the service
     before the customer opens the setup page, and both guards refuse every
     request until a key exists."""
+    from tally_bridge.windows import stores
+
+    try:
+        status_file: str | None = str(stores.status_path())
+    except RuntimeError:  # no PROGRAMDATA: serve with no icon
+        status_file = None
     args = argparse.Namespace(
-        windows=True, settings_file=None, dev_secret_file=None, dev_copy_key_file=None
+        windows=True,
+        settings_file=None,
+        dev_secret_file=None,
+        dev_copy_key_file=None,
+        # TLY-3: the icon of the signed-in person reads this file.
+        status_file=status_file,
     )
     code = _serve(args, stop=stop, need_secret=False)
     if code != 0:
@@ -517,6 +579,16 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
         controller.dispatch = McpDispatcher(app.inner, settings.bind_port)
         link = controller.run
     server = uvicorn.Server(uvicorn.Config(app, **_server_options(settings)))
+    status = None
+    if getattr(args, "status_file", None):
+        from tally_bridge.tray.status import status_loop
+
+        def link_mode() -> str:
+            return str(controller.state().get("mode", "off")) if controller is not None else "off"
+
+        def status(stop_event: Any) -> Any:
+            return status_loop(Path(args.status_file), reader.is_up, link_mode, stop_event)
+
     _awake_while(
         settings.keep_awake,
         lambda: asyncio.run(
@@ -528,6 +600,7 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
                 stop,
                 link,
                 controller.copy_allowed if controller is not None else None,
+                status,
             )
         ),
         awake=awake,
@@ -578,6 +651,7 @@ async def _serve_with_copy(
     stop: Any = None,
     link: Any = None,
     copy_allowed: Any = None,
+    status: Any = None,
 ) -> None:
     """Run the server, and the copy loop beside it when the copy is on. With
     *stop* (a ``threading.Event``), the server ends when it is set: the
@@ -591,10 +665,21 @@ async def _serve_with_copy(
         asyncio.create_task(_stop_when(stop, server, link_stop.set)) if stop is not None else None
     )
     link_task = asyncio.create_task(link(link_stop)) if link else None
+    status_task = asyncio.create_task(status(link_stop)) if status else None
     try:
         await server.serve()
     finally:
         link_stop.set()
+        if status_task is not None:
+            try:
+                await asyncio.wait_for(status_task, 5)
+            except TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                if not status_task.cancelled():
+                    raise
+            except Exception:
+                logging.getLogger("tally_bridge.tray").exception("the status loop failed")
         for task in (loop_task, stop_task):
             if task is not None:
                 task.cancel()

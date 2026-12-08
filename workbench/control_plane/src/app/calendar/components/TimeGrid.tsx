@@ -55,7 +55,7 @@ import {
   type CalReminder,
   type ZonedTime,
 } from "../lib/reminders";
-import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
+import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, entryLabel, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
 import { ExternalAllDayRow } from "./ExternalAllDayRow";
 import { externalLook } from "./externalLook";
 
@@ -712,7 +712,7 @@ export function TimeGrid({
                           onOpenExternal?.(x.id);
                         }}
                         title={x.title}
-                        aria-label={`${x.source === "google" ? "Google" : "Outlook"} event: ${x.title}`}
+                        aria-label={entryLabel(x)}
                         className={`absolute overflow-hidden rounded-md px-1.5 py-0.5 text-left text-[11px] leading-tight focus-visible:ring-2 focus-visible:ring-ring ${strip ? "z-10" : ""} ${externalLook(x)}`}
                         style={{
                           top: Math.max(0, top) + 1,

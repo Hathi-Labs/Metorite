@@ -850,7 +850,8 @@ async def test_the_sweep_holds_no_session_across_set_labels(monkeypatch):
                             from_address={"email": "news@site.com"})
             for i in (1, 2)]
 
-    async def _page(db, aid, limit, offset=0, internal=frozenset()):
+    async def _page(db, aid, limit, offset=0, internal=frozenset(), *,
+                    skip_history=False):
         return rows if offset == 0 else []
 
     provider = _Provider()

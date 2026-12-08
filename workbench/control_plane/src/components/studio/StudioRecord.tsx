@@ -8,8 +8,10 @@
  * Related draws a table for each relation field that points here, read through the door with a
  * filter on the link, so the rows are what the viewer reads. "New" opens the Form block over the
  * create action of the child, with the link filled by `linkedDoor`. Files lists the file fields.
- * Activity (STU-C4b) is the last tab, when the app declares `object:<name>.history`. It lists the changes of
- * the record through the door, and the door drops each key that the viewer may not read.
+ * Activity (STU-C4b, STU-D22c-2, STU-D22b-2) is the last tab, when the app declares
+ * `object:<name>.history`, `object:<name>.runs`, or the list of a notes object of `<name>`. It lists
+ * the changes, the workflow runs and the comments of the record through the door, and the door
+ * drops each item and key that the viewer may not read.
  * Lines draws the sheet of each `lines` field (`StudioSheet`, STU-D17a): the lines of the record edit
  * in a buffer and save with the record in one call.
  * It reuses `Tabs`, `StudioDetail`, `StudioForm` and `GenerativeUINode`, and holds no control of
@@ -35,7 +37,7 @@ import { computedKeys } from "@/lib/studio/inlineEdit";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleKeyOf } from "@/lib/studio/packagePreview";
 import {
-  type RelatedList, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
+  type RelatedList, activityReads, activityShown, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
 } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -195,8 +197,9 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
 }
 
 export default function StudioRecord({ object, objects, declared, recordId, door, actions, owner, tab, onTab, recordBase, onTitle, onDeleted }: StudioRecordProps) {
-  const historyDeclared = verbMap(actions)[`object:${object.name}.history`] !== undefined;
-  const tabs = useMemo(() => recordTabs(object, objects, historyDeclared), [object, objects, historyDeclared]);
+  const reads = useMemo(() => activityReads(verbMap(actions), object.name, objects), [actions, object.name, objects]);
+  const activityDeclared = activityShown(reads);
+  const tabs = useMemo(() => recordTabs(object, objects, activityDeclared), [object, objects, activityDeclared]);
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
@@ -253,7 +256,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
           ) : <p role="status" className={NOTE}>No other object of this app links to {object.label ?? object.name}.</p>
         ) : null}
         {active === "files" ? <Files object={object} recordId={recordId} door={door} actions={actions} /> : null}
-        {active === "activity" ? <StudioActivity object={object} recordId={recordId} door={door} declared={historyDeclared} /> : null}
+        {active === "activity" ? <StudioActivity object={object} recordId={recordId} door={door} reads={reads} /> : null}
       </div>
     </StudioDataContext.Provider>
   );

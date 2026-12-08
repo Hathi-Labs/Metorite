@@ -57,7 +57,6 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from fastapi import HTTPException
 from gateway.routes.apps import (
     _common,
     actions,
@@ -318,8 +317,14 @@ def test_r8_app_actions_audit_in_the_org_of_the_app(
     and that read sees no row as ``acb_app``. This test reads the row in the
     org of the app, as H4 will. The audit is the code under test. The agent
     run binds no tenant, and its row still lands in the org of the app.
-    The storage read of the action is unbound too, so the action fails, and
-    the audit row records ``ok`` False."""
+    The storage read of the action is unbound too, so it sees no row: the
+    action answers an empty list, and the audit row records ``ok`` True.
+
+    ⚠️ Before migration 597 (task 4420) that read raised 22P02 on a REUSED
+    connection (``app.tenant_id`` reads ``''`` there, and the policy cast
+    ``''::uuid``), so the route answered 502 and the row said ``ok`` False.
+    A new connection already gave the empty list. The policy now reads ``''``
+    as no tenant too, so the outcome no longer depends on the pool."""
     orgs = {app.slug: org for org, app in world.apps.items()}
     real_get = actions.get_app_or_404
 
@@ -336,10 +341,10 @@ def test_r8_app_actions_audit_in_the_org_of_the_app(
 
     async def _act(app: Any) -> None:
         # The storage read of the action is an H4 site too. As `acb_app` it
-        # fails, and the route answers 502 after it writes the audit row.
-        with pytest.raises(HTTPException) as err:
-            await actions.execute_app_action(app.slug, "list_notes", {}, _user(app.member))
-        assert err.value.status_code == 502
+        # sees no row, so the action answers an empty list after it writes
+        # the audit row.
+        out = await actions.execute_app_action(app.slug, "list_notes", {}, _user(app.member))
+        assert out == {"result": []}
 
     for org, app in world.apps.items():
         _run(world, org, lambda a=app: _act(a))
@@ -347,7 +352,7 @@ def test_r8_app_actions_audit_in_the_org_of_the_app(
 
     _assert_in_own_org(world, [("action", "list_notes"), ("action", "list_notes")])
     for app in world.apps.values():
-        assert [d["ok"] for _, _, d, _ in _audit(world, app.id)] == [False, False]
+        assert [d["ok"] for _, _, d, _ in _audit(world, app.id)] == [True, True]
 
 
 # ── h. The stop of a workflow (STU-J3c-2) ─────────────────────────────────

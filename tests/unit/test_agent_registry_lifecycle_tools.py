@@ -275,7 +275,7 @@ def test_the_three_rows_are_covered() -> None:
     for row, tool in rows.items():
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    assert cp.DEBT_CEILING["agents"] == 6
+    assert cp.DEBT_CEILING["agents"] == 5
     assert 4834 in cp.WAVES["P-6"][2]
 
 
@@ -287,7 +287,7 @@ GOOD_SLUGS = ["acme/sales-agent", "a/b", "Acme-Co/repo.name_1", "x/.github",
 BAD_SLUGS = [
     "a/b@evil", "a/b/../c", "a/..", "a/.", "../a/b", "https://x", "https://github.com/a/b",
     "http://github.com/a/b", "github.com/a/b", "user:tok@github.com/a/b", "a/b:c",
-    f"{GH_TOKEN}@github.com/a/b", "/opt/acb/agents/x", "C:\\agents\\x", "~/x", "a/b c",
+    pytest.param(f"{GH_TOKEN}@github.com/a/b", id="a-token-in-the-url"), "/opt/acb/agents/x", "C:\\agents\\x", "~/x", "a/b c",
     " a/b", "a/b ", "a/b\n", "a/b\t", "a\u200b/b", "\u0430cme/b", "acme/\uff42",
     "acme\uff0fb", "a//b", "a/b/c", "-a/b", "a-/b", "a--b/c", "a/b.git", "a/b.GIT",
     "a" * 40 + "/b", "a/" + "b" * 101, "", "a", "/b", "a/", "a/b#x", "a/b?x=1",

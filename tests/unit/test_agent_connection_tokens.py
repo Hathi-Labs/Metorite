@@ -87,7 +87,12 @@ from acb_common.settings import Settings
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    apply_ladder,
+    create_scratch_db,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"
@@ -164,7 +169,7 @@ def _create_database(admin_url, name: str) -> None:
     _drop_database(admin_url, name)
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
 
@@ -183,6 +188,8 @@ def promoted():
                   "03_constraints.sql", "04_policies.sql"):
         with eng.begin() as conn:
             _exec_sql_file(conn, (_GENERATED / phase).read_text(encoding="utf-8"))
+    with eng.begin() as conn:
+        owner_parity(conn)  # the admin seeds below with no tenant bound
 
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(
@@ -363,7 +370,7 @@ class TestTheCatalogIsPromoted:
                 for r in c.execute(text(
                     "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
                     "       (SELECT count(*) FROM pg_policies p "
-                    "         WHERE p.tablename = c.relname) "
+                    "         WHERE policyname <> 'r8_owner_parity' AND p.tablename = c.relname) "
                     "  FROM pg_class c "
                     " WHERE c.relname IN ('agent_connection', 'agent_token', "
                     "                     'agent_client', 'apps')"))
@@ -378,7 +385,9 @@ class TestTheCatalogIsPromoted:
         """The deploy replays the whole ladder on every push."""
         sql = _migration().read_text(encoding="utf-8")
         with promoted.admin_engine.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_sql_file(conn, sql)
+            owner_parity(conn)
 
 
 class TestTheLookupWorksUnbound:
@@ -1049,8 +1058,9 @@ class TestTheTenantBindIsLocal:
 
     ⚠️ It asserts on the setting and NOT on an unbound read of
     ``agent_connection``. After a LOCAL ``set_config`` the setting reads back
-    as ``''`` on that connection, and the policy's ``::uuid`` cast then raises
-    (22P02) instead of returning zero rows. An empty setting is the honest
+    as ``''`` on that connection. Before migration 597 (task 4420) the policy's
+    ``::uuid`` cast then raised (22P02). Now it reads zero rows, which cannot
+    tell "no tenant left" from "no row". An empty setting is the honest
     signal: no tenant is left behind.
     """
 

@@ -654,24 +654,27 @@ def test_bad_release_notes_are_refused_before_the_db(notes: Any) -> None:
 def test_rollback_copies_the_old_manifest_into_a_new_version_and_the_draft() -> None:
     old = _manifest(name="Old name")
     cur = _manifest(name="New name")
-    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3))
+    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3))
     new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
                               author=store.NO_HISTORY))
     assert new is not None and new.version == 3
+    # CE-3c: the rollback reads the files of its target before any write,
+    # on the path with no history too.
     assert _verbs(db) == [_LOCK, "SELECT v.app_id::text, v.version,", _PATHS,
+                          "SELECT v.files, v.files_sha256",
                           "INSERT INTO app_versions", "UPDATE apps SET", "UPDATE apps SET",
                           "INSERT INTO app_audit"]
     encoded = store.check_manifest(old)
-    assert db.calls[3][1]["manifest"] == encoded
-    point = db.calls[4]
+    assert db.calls[4][1]["manifest"] == encoded
+    point = db.calls[5]
     assert point[1]["manifest"] == encoded and point[1]["name"] == "Old name"
     assert "manifest = CAST" in point[0] and "live_version = :v" in point[0]
     # G8b: the draft files follow the target, in SQL. No files clears both.
-    assert db.calls[5] == (store._DRAFT_FILES_ROLLBACK_SQL,
+    assert db.calls[6] == (store._DRAFT_FILES_ROLLBACK_SQL,
                            {"m": "ana@x.test", "id": db.calls[0][1]["id"], "from_v": 1})
-    audit = json.loads(db.calls[6][1]["detail"])
+    audit = json.loads(db.calls[7][1]["detail"])
     assert (audit["to_version"], audit["new_version"], audit["from_version"]) == (1, 3, 2)
-    assert audit["draft_overwritten"] is True and db.calls[6][1]["kind"] == "rollback"
+    assert audit["draft_overwritten"] is True and db.calls[7][1]["kind"] == "rollback"
 
 
 def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
@@ -775,7 +778,7 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
     assert seen == ["Stored"]
     old = _manifest(name="Older")
     _run(store.rollback(
-        _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3)),
+        _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3)),
         "ana@x.test", str(uuid.uuid4()), 1, catalog={}, author=store.NO_HISTORY))
     assert seen == ["Stored", "Older"]
 
@@ -857,10 +860,10 @@ def test_publish_writes_the_files() -> None:
     assert (bare.calls[2][1]["files"], bare.calls[2][1]["files_sha"]) == (None, None)
     # The rollback copies both columns of :from_v, and binds no files of its own.
     old = _manifest(name="Old name")
-    back = _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3))
+    back = _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3))
     _run(store.rollback(back, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
                         author=store.NO_HISTORY))
-    copy_sql, copy_params = back.calls[3]
+    copy_sql, copy_params = back.calls[4]
     assert copy_sql == store._VERSION_COPY_SQL and copy_params["from_v"] == 1
     assert "files" not in copy_params and "files_sha" not in copy_params
     assert "SELECT s.files FROM app_versions s" in copy_sql
@@ -1222,3 +1225,74 @@ def test_only_persist_tool_writes_files() -> None:
         todo.extend(n for n in uses.get(name, ()) if n in uses)
     assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
     assert "_persist" not in reached and "persist_tool" not in reached
+
+
+# ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────
+#
+# L1b-2 D9 (task 5543): a screen file is each ``.ts`` or ``.tsx`` file outside
+# ``modules/``. Mutation: put back the ``screens/<name>/`` rule of L1b D3 in
+# ``is_screen_source`` -> the Mira shape ``screens/App.tsx`` and its helper
+# file fail the first case.
+
+
+@pytest.mark.parametrize("path", [
+    "screens/App.tsx", "lib/helpers.ts", "screens/App/parts/Tile.tsx", "Main.tsx",
+    "screens/kiosk/index.tsx", "screens/kiosk/parts/Tile.tsx", "screens/k_1-a/util.ts",
+    "screens/" + "k" * 48 + "/index.tsx", "screens/Kiosk/index.tsx", "Screens/kiosk/index.tsx",
+    "a/" * 7 + "x.tsx",
+])
+def test_l1b_is_screen_source_takes_each_ts_file_outside_modules(path: str) -> None:
+    assert store.is_screen_source(path)
+
+
+@pytest.mark.parametrize("path", [
+    "screens/kiosk/.tsx", "screens/kiosk/index.js", "screens/kiosk/kit.css", "AGENTS.md",
+    "screens/kiosk/../x.tsx", "screens/kiosk//x.tsx", "screens/kiosk/a:b.tsx",
+    "screens/kiosk/a\\b.tsx", "screens/kiosk/con.tsx", "/screens/kiosk/index.tsx",
+    "modules/count/main.py", "modules/count/x.ts", "Modules/count/x.ts", "MODULES/x.tsx",
+    "a/" * 8 + "x.tsx", "screens/kiosk/" + "a" * 200 + ".tsx", "screens/-a.tsx",
+    "screens/a\x01.tsx", "", None, 7,
+])
+def test_l1b_is_screen_source_refuses_each_other_path(path: Any) -> None:
+    assert not store.is_screen_source(path)
+
+
+_MOD = ["modules/count/SKILL.md", "modules/count/main.py"]
+_SCR = ["screens/kiosk/index.tsx"]
+#: The Mira shape (G16 B): one screen file and a helper file beside it.
+_MIRA = ["screens/App.tsx", "lib/helpers.ts"]
+
+
+@pytest.mark.parametrize("paths,approval,screens,waits", [
+    (_SCR, True, True, False),
+    (_SCR + _MOD, True, True, False),
+    (_SCR + _MOD, True, False, True),
+    (_SCR + _MOD, False, True, True),
+    (_SCR, 1, True, True),
+    (_SCR, True, 1, True),
+    (_MOD, True, False, False),
+    (_MIRA, True, True, False),
+    ([*_MIRA, *_MOD, "AGENTS.md"], True, True, False),
+    ([*_SCR, *_MIRA], True, True, False),
+    (_MIRA, True, False, True),
+    (_MIRA, False, True, True),
+    ([*_MOD, "AGENTS.md"], True, False, True),
+    ([*_MIRA, "screens/App.js"], True, True, True),
+    ([*_MIRA, "docs/AGENTS.md"], True, True, True),
+    ([*_MIRA, "modules/count/x.ts"], True, True, True),
+])
+def test_l1b_review_waits_opens_a_screen_version_only_with_both_flags(
+        paths: list[str], approval: Any, screens: Any, waits: bool) -> None:
+    assert store._review_waits(paths, approval, screens) is waits
+
+
+def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> None:
+    found = (_SCR, "a" * 64)
+    store._check_code_approve(found, "pending", True, "a" * 64, True)
+    for sent in (None, "b" * 64):
+        with pytest.raises(store.ApprovalConflict) as err:
+            store._check_code_approve(found, "pending", True, sent, True)
+        assert str(err.value) == store.FILES_NOT_READ
+    with pytest.raises(store.ApprovalConflict) as err:
+        store._check_code_approve(found, "pending", True, "a" * 64, False)
+    assert str(err.value) == store.SCREEN_REVIEW_WAITS

@@ -156,6 +156,34 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
+— the web forms of a Native CRM: the list, the targets, the draft and its
+PATCH, publish, pause, close, the token rotate, the soft delete and the
+submissions (tables ``crm_forms`` and ``crm_form_submissions``).
+``form_targets.py`` registers the ``lead`` and ``deal`` targets in
+``gateway/form_targets.py``. An org outside ``CRM_FORMS_ORGS`` gets 404.
+
+``public_form.py`` is CRM-FORMS S3 (task 4937): the handler of the door kind
+``crm_form`` in ``gateway/public_door.py``, for the hosted page and its
+submit. It registers on import and adds no ``/crm`` route. ``form_page.py``
+is the one renderer, for the page and the member preview. ``form_lead.py``
+is the ``create`` of the ``lead`` target.
+
+``form_embed.py`` is CRM-FORMS S6 (task 4939): ``GET /crm/forms/{id}/embed``
+and ``GET /crm/forms/{id}/qr.svg``, the codes, the links and the QR images
+of a live or paused form. It loads the form through ``forms._load`` and runs
+no SQL of its own.
+
+``home.py`` is AH-4 (task 5135, ``navigation_shell.md`` §4.6.9a) — ``GET
+/crm/home``, the one read of the CRM Home. Read only. It answers 404 while
+``APP_HOME_ORGS`` does not hold the org. It reuses the pipeline report, the
+board lanes, the list builder and the My Day reads, so each number equals the
+page that it links to.
+
+``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
+wording, each version word for word. ``public_form.py`` is the one writer of
+``crm_consents``, and it only inserts.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -177,6 +205,9 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import forms as _forms  # noqa: F401
+from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
@@ -185,6 +216,7 @@ from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
+from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401

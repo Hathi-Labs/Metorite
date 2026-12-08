@@ -372,7 +372,7 @@ def test_r8_the_table_has_enable_and_force_rls(world) -> None:
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE relname = 'goal_records'")).one()
         policies = c.execute(text(
-            "SELECT policyname FROM pg_policies WHERE tablename = 'goal_records'")
+            "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'goal_records'")
         ).scalars().all()
     assert tuple(row) == (True, True)
     assert "goal_records_tenant_isolation" in policies

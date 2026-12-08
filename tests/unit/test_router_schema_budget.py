@@ -1,7 +1,8 @@
 """Task 4367: the schema budget of the AI Router. The pure cases.
 
 Spec: ``project-docs/specs/customer_console.md`` §4.2. The count is
-``customer_console.schema_budget``. The route cases are in
+``acb_schema_budget`` (task 4949 moved it out of ``customer_console``). The
+route cases are in
 ``test_customer_console_router.py`` (R8), and the Vertex case is in
 ``test_router_vertex_identity.py``.
 
@@ -16,9 +17,9 @@ import random
 from pathlib import Path
 from typing import Any
 
+import acb_schema_budget as schema_budget
 import pytest
-from customer_console import schema_budget
-from customer_console.schema_budget import CAP_BYTES, RULE, budget_rule, expanded_size
+from acb_schema_budget import CAP_BYTES, RULE, budget_rule, expanded_size
 from litellm.litellm_core_utils.prompt_templates.common_utils import unpack_defs
 
 from tests.unit._linear_time import assert_linear_count
@@ -133,7 +134,7 @@ class TestTheBomb:
 _CHAIN_CHILD = r"""
 import json, resource, sys, tracemalloc
 resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
-from customer_console import schema_budget as sb
+import acb_schema_budget as sb
 
 kind, n = sys.argv[1], int(sys.argv[2])
 defs = {f"D{i}": {"type": "object", "properties": {"a": {"$ref": f"#/$defs/D{i + 1}"}}}
@@ -326,7 +327,7 @@ class TestTheGeminiView:
 _COST_CHILD = r"""
 import json, resource, sys, tracemalloc
 resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
-from customer_console import schema_budget as sb
+import acb_schema_budget as sb
 from tests.unit import test_router_schema_budget as t
 
 schema = {"anyof": lambda: t.anyof_chain(16),
@@ -463,7 +464,8 @@ import copy, json, random, resource, sys
 resource.setrlimit(resource.RLIMIT_AS, (1024**3,) * 2)
 cpu = int(sys.argv[3])
 resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-from customer_console import schema_budget as sb, vertex_identity as vi
+import acb_schema_budget as sb
+from customer_console import vertex_identity as vi
 from litellm.litellm_core_utils.prompt_templates.factory import _bedrock_tools_pt
 from litellm.llms.oci.chat import cohere, generic
 from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
@@ -641,12 +643,14 @@ class TestTheCountRunsOnce:
     after the gates and before any provider work. ``signed_call`` runs on the
     event loop for a stream, so it must not count."""
 
-    _PKG = Path(schema_budget.__file__).parent
+    #: The Console package. Task 4949 moved the count out of it, so the
+    #: count's own file is not here, and ``main`` is its only caller.
+    _PKG = Path(__import__("customer_console").__file__).parent
 
     def test_only_main_calls_the_count(self) -> None:
         callers = sorted(
             p.name for p in self._PKG.glob("*.py")
-            if p.name != "schema_budget.py" and "schema_budget" in p.read_text(encoding="utf-8")
+            if "schema_budget" in p.read_text(encoding="utf-8")
         )
         assert callers == ["main.py"]
 

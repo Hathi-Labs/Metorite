@@ -47,6 +47,8 @@ export type RunErrorCode =
   | "ai_unavailable"
   | "answered_once"
   | "answered_by_you"
+  | "credit_cap"
+  | "forwarded_thread"
   | "unknown";
 
 export interface RunErrorWords {
@@ -101,6 +103,14 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     body:
       `${productName()} refused this request. You may not have access to it, or your organization ` +
       "reached a spending limit. Ask an admin of your organization.",
+    retry: false,
+  },
+  // STU-J3b-2b: a 403 `build_cap_exceeded` or `run_ceiling_exceeded`.
+  credit_cap: {
+    title: "Credit cap reached",
+    body:
+      `This build used its 500 credits, so ${productName()} stopped. Your draft is saved. ` +
+      "An admin can see the spend in Settings, Billing.",
     retry: false,
   },
   cancelled: {
@@ -208,6 +218,18 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     body: "Your answer was not sent again, because the assistant already has it.",
     retry: false,
     tone: "notice",
+  },
+  // Task 4731 (WB-45 follow-up): the gateway refused a web run with 409
+  // `forwarded_thread`, because the thread holds a message that was
+  // forwarded on WhatsApp (`_refuse_forward_thread`). The refusal holds for
+  // as long as the thread exists, so Retry can never pass, and the card
+  // offers none. Its body is the gateway's own `FORWARD_THREAD_REFUSAL`.
+  forwarded_thread: {
+    title: "This chat cannot go on here",
+    body:
+      "This chat holds a message that was forwarded on WhatsApp. " +
+      "Start a new chat to go on in the web app.",
+    retry: false,
   },
   unknown: {
     title: "Something went wrong",
@@ -350,7 +372,37 @@ export function codeForStatus(status: number): RunErrorCode {
  */
 export function codeForGatewayRefusal(status: number, body: string): RunErrorCode {
   if (status === 429 && runCapFromRaw(body)) return "too_many_runs";
+  if (status === 409 && forwardedThreadOf(body)) return "forwarded_thread";
   return codeForStatus(status);
+}
+
+/**
+ * True for the gateway's 409 `forwarded_thread` body (WB-45, task 4731):
+ * `{"detail": {"error": "forwarded_thread", ...}}`, bare or inside the chat
+ * route's SSE error frame. Any other body is false, so a plain 409 stays
+ * `run_in_progress`.
+ */
+export function forwardedThreadOf(raw: string): boolean {
+  let text = raw.trim();
+  const frame = /^data:\s*(\{[\s\S]*\})\s*$/.exec(text);
+  if (frame) {
+    try {
+      const evt = JSON.parse(frame[1]) as { content?: unknown };
+      text = String(evt.content ?? "").trim();
+    } catch {
+      return false;
+    }
+  }
+  // The `/agent/run` path prefixes its text with "Gateway error: ".
+  const start = text.indexOf("{");
+  if (start < 0) return false;
+  try {
+    const body = JSON.parse(text.slice(start)) as { detail?: { error?: unknown } };
+    const d = body?.detail;
+    return !!d && typeof d === "object" && d.error === "forwarded_thread";
+  } catch {
+    return false;
+  }
 }
 
 /**

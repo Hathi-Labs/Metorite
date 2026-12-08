@@ -25,6 +25,7 @@ import {
   greetingLine,
   groupNeeds,
   keepApprovals,
+  RUN_AS_ROW,
   needsTaskIds,
   nextActions,
   rowTime,
@@ -133,6 +134,11 @@ describe("Needs you", () => {
     ]);
     expect(KIND_LABELS.needs_reply).toBe("Waiting for your reply");
     expect(KIND_LABELS.approval).toBe("Waiting for your approval");
+    // CRM-FORMS S8: the group of the form rows.
+    expect(KIND_LABELS.form_record).toBe("New from a form");
+    expect(failedLines({ crm_forms: "failed" })).toEqual([
+      "CRM did not answer, so its form records may be missing.",
+    ]);
   });
 
   it("keeps the server's order inside a group, and drops an empty group", () => {
@@ -330,6 +336,16 @@ describe("which cards a member gets", () => {
     const items = [row("o", "overdue"), row("a", "approval"), row("d", "due_today")];
     expect(keepApprovals(items, false).map((i) => i.id)).toEqual(["o", "d"]);
     expect(keepApprovals(items, true).map((i) => i.id)).toEqual(["o", "a", "d"]);
+  });
+
+  // STU-B6c-3b. Mutation: drop the `RUN_AS_ROW` branch, and a member who is no admin loses the
+  // run-as row. Drop the flag, and the row shows with the consent screen off.
+  it("keeps a run-as row for each member while the consent flag is on, and drops it while off", () => {
+    const items = [row(`${RUN_AS_ROW}p1:org`, "approval"), row("a", "approval")];
+    expect(keepApprovals(items, false, true).map((i) => i.id)).toEqual([`${RUN_AS_ROW}p1:org`]);
+    expect(keepApprovals(items, true, true).map((i) => i.id)).toEqual([`${RUN_AS_ROW}p1:org`, "a"]);
+    expect(keepApprovals(items, true, false).map((i) => i.id)).toEqual(["a"]);
+    expect(keepApprovals(items, false, false)).toEqual([]);
   });
 
   it("asks for what the server asks for: the lens needs feature:projects", () => {

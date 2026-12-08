@@ -110,6 +110,22 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    for a member who chose the international system. The charts and the CRM's
    `compactMoney` use it. Do not write a second "k/M" formatter. Fence:
    `src/lib/numberFormat.test.ts`.
+   **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
+   chat templates, the report card and the App Home draw it. Do not add a
+   second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**
+   **The App Home frame is `src/components/appHome/`** (`navigation_shell.md`
+   §4.6). An app with a Home draws it, and the frame computes no number.
+   `paneOpenHref` in `lib/nav.ts` is the one rule of the href that the
+   sidebar opens. Fences: `components/appHome/appHome.test.tsx` and
+   `lib/nav.test.ts`.
+   **The Projects Home is `app/projects/home/page.tsx`** (AH-3).
+   `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
+   page computes nothing. Fences: `projectsHome.test.ts` and
+   `home/page.test.tsx`.
+   **The CRM Home is `app/crm/home/page.tsx`** (AH-5). `app/crm/lib/crmHome.ts`
+   holds each rule, and the page computes nothing. `homeGate` in
+   `components/appHome/model.ts` is the one gate of each Home. Fences:
+   `crmHome.test.ts` and `app/crm/home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
@@ -176,6 +192,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    every prose colour at a token. **Chat Markdown has one renderer,**
    `MarkdownBody` in `MarkdownMessage.tsx`. Fence:
    `src/components/chatVisualReview.test.ts`.
+   The token looks of an element are in `components/markdownComponents.tsx`.
+   `MarkdownBody` spreads that map. The Detail of a custom screen draws its
+   rich text with `lib/studio/kitMarkdown.tsx`, which spreads the same map.
+   The kit build puts it in the place of `components/studio/detailMarkdown.tsx`.
+   Change a look in the map, never in a copy. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    **A remote image in agent Markdown loads only on a click.** Every
    renderer of agent text uses `MarkdownImage` as its `img`, and a renderer
    with `rehype-raw` also runs `rehypeGateRemoteMedia` after it. Both live in
@@ -326,6 +348,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the rules of the `dataGrid` template. A status is its chip, and the rows
    stack in a narrow box. A category column that the data names hides beside
    a status. Fence: `dataGridLayout.test.ts`.
+   The grid is `components/genui/DataGrid.tsx`, and its title row is
+   `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
+   they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
+   In the frame of a custom screen, `StudioTable` and `StudioBoard` only show
+   rows. The kit build puts `lib/studio/kitGridWrites.ts` in the place of
+   `components/studio/gridWrites.ts`. A new write control in either block
+   must check `BLOCK_WRITES`. Import that module by its `@/` path only. Fences:
+   `lib/studio/kitGridWrites.test.ts` and `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds
@@ -343,6 +374,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    non-JSON route. *(The previous version of that fence asserted
    `toContain("await res.text()")` and claimed `res.text()` "keeps the bytes" — it
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
+   The studio proxy is not on that list. Its one non-JSON answer is the file of a record
+   (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in
    this app that builds a Resend bearer) and `emailOtpFrom` (the one verified
@@ -455,6 +489,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: `dataCache.test.ts` (including a source grep for the storage APIs)
    and `useCachedResource.test.ts`. **Advisory:** nothing tests that a NEW
    surface adopts the cache instead of a cold fetch.
+   **A timed read goes through the cache too** (STU-G16c-2, task 5162). The
+   screen preview reads the draft files again each 10 s with `refresh` of
+   `useCachedResource`. It reads only while the tab shows, and never over a
+   read in flight. `startDraftPoll` in `lib/studio/draftScreens.ts` holds the timer,
+   and the unmount removes it. Fence: `draftScreens.test.ts`.
    **The chat caches in `localStorage` live in one namespace per account**
    (PR #652). Build every chat key with `chatKey` in `lib/sessions.ts`. A
    switch of accounts deletes nothing, and a sign-out clears that account
@@ -476,6 +515,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    at `cc-sidebar-folds:<email>|<orgId>`, and a sign-out clears them. Read
    and write them through `lib/shell/sidebarFolds.ts`. Fence:
    `src/lib/shell/sidebarFolds.test.ts`.
+   **The last route of each app with a Home is per account too** (AH-1).
+   It lives at `cc-app-last-route:<email>|<orgId>`, holds paths only, and a
+   sign-out clears it. "Where I left off" opens it, and never the Home. Read
+   and write it through `lib/shell/lastRoute.ts`. Fence:
+   `src/lib/shell/lastRoute.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,

@@ -1136,7 +1136,7 @@ def test_each_table_forces_row_level_security(ns, table: str) -> None:
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
             "WHERE oid = to_regclass(:t)"), {"t": table}).scalar()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = :t"), {"t": table},
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"), {"t": table},
         ).scalar()
     assert forced is True
     assert policies == 1
@@ -1229,6 +1229,8 @@ def replayed():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    # For a non-superuser owner the harness follows the ledger, so this second
+    # call runs no file. CI, as a superuser, proves the replay (AROH-1f).
     with eng.begin() as conn:
         apply_ladder(conn)
     yield eng

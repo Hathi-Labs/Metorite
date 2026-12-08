@@ -38,6 +38,23 @@ def data_dir(env: dict[str, str] | None = None) -> Path:
     return Path(base) / APP_DIR
 
 
+#: TLY-3: the status file of the tray icon lives in its OWN folder. The data
+#: folder lets nobody but SYSTEM and the administrators read. The installer
+#: makes this folder with read-only rights for Users, and only SYSTEM and the
+#: administrators write it. The file holds no secret.
+STATUS_DIR = "TallyBridgeStatus"
+
+
+def status_path(env: dict[str, str] | None = None) -> Path:
+    """``%ProgramData%\\TallyBridgeStatus\\status.json``. It needs ``PROGRAMDATA``."""
+    from tally_bridge.tray.status import STATUS_FILE
+
+    base = (env if env is not None else os.environ).get("PROGRAMDATA", "")
+    if not base:
+        raise RuntimeError("PROGRAMDATA is not set. This path is for Windows.")
+    return Path(base) / STATUS_DIR / STATUS_FILE
+
+
 def _write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")

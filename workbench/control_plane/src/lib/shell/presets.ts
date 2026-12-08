@@ -20,7 +20,7 @@
  * `SHELL_PRESETS`, `SHELL_CARDS`), and `test_auth_me_shell.py` fails when the
  * two lists differ.
  */
-import { PANES, type NavPane, type NavSection } from "@/lib/nav";
+import { PANES, type NavPane, type NavSection, type OpenOnChoice } from "@/lib/nav";
 import type { OrgDefault } from "@/lib/shell/orgLayout";
 
 export type PresetId =
@@ -232,6 +232,13 @@ export interface StoredShell {
    * the server's time, first write wins. A layout save never sends it.
    */
   buddy_hello_at: string | null;
+  /**
+   * "Open on" for each app with a Home (AH-1, `navigation_shell.md` §4.6.5):
+   * pane href → `"home"` or `"last"`. A missing app opens on Home. `null`:
+   * the member never chose. A layout save never sends it (`bodyFor`), and the
+   * server keeps it. `saveOpenOn` alone writes it.
+   */
+  openOn: Record<string, OpenOnChoice> | null;
 }
 
 export const EMPTY_SHELL: StoredShell = {
@@ -244,6 +251,7 @@ export const EMPTY_SHELL: StoredShell = {
   chat_first_message_at: null,
   tour_seen_at: null,
   buddy_hello_at: null,
+  openOn: null,
 };
 
 export interface ShellLayout {

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ════════════════════════════════════════════════════════════════════════════
-# Write the four env files of the Aroh VM from deploy/gcp/env/*.template
+# Write the five env files of the Aroh VM from deploy/gcp/env/*.template
 # (AROH-2, task 4239). startup.sh runs it as root at each boot.
 #
 # The secrets come from Secret Manager, read with the VM's own Google identity
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the four env files and the CA file.
+# touches the disk outside the five env files and the CA file.
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -92,11 +92,18 @@ case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be 
 # Each checked value is read into a plain variable first: a `fail` inside a
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
+# Email sign-in (AROH-8, task 5001): ON only when the metadata says `on`. A
+# missing key is OFF. md_key stops the render on an unclear answer, so a
+# metadata blip never turns the switch on or off by accident.
+email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
+case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
 label="$(deployment_label)"
+env_name="$(acb_env)"
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
   [OPERATOR_URL]="https://operator.$base"
+  [MCP_URL]="https://mcp.$base"
   [SQL_HOST]="$sql_ip"
   [SQL_SSLMODE]="$sslmode"
   [SQL_OWNER]="$AROH_SQL_OWNER"
@@ -106,6 +113,9 @@ declare -A var=(
   [DEMO_EMAIL]="$demo_email"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
+  [EMAIL_OTP_ENABLED]="$email_otp"
+  [EMAIL_OTP_FROM]="no-reply@$base"
+  [ACB_ENV]="$env_name"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
@@ -147,6 +157,9 @@ render "$GCP_DIR/env/app.env.template" "$APP/.env"
 render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
 render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local"
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
+# The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
+# edge, a DynamicUser, cannot open it.
+render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
 
 # The server CA of Cloud SQL: a public certificate, so 0644.
 install -d -m 0755 "$AROH_ETC"

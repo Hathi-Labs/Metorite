@@ -786,7 +786,8 @@ def test_the_rows_of_the_chat_list_have_their_decision() -> None:
     assert cp.DEBT["POST /api/feedback"] == "P-7"
     # PAR-11 part b (task 4013) paid eight more chat rows (19 to 11).
     # PAR-11c (task 4014) decided the ten rows of the chat files (11 to 3).
-    assert cp.DEBT_CEILING["chat"] == 3
-    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 3
+    # PAR-13c (task 5006) exempted the two file uploads as `file-upload` (3 to 1).
+    assert cp.DEBT_CEILING["chat"] == 1
+    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 1
     assert 4012 in cp.WAVES["P-7"][2]
     assert "packages/acb_skills/acb_skills/chat_thread_tools.py" in cp.TOOL_SOURCES

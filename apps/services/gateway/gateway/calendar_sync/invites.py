@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.4 rules 1, 2, 4
 and 8. :func:`apply_invite` takes one parsed invite
 (``acb_common.invite.parse_invite``) and writes at most one private ``invite``
-entry of one member. **No mail path calls it yet.** CE-16b and CE-16c do.
+entry of one member. Gmail mail reaches it through :func:`apply_mail_invite` (CE-16b). CE-16c adds
+Outlook.
 
 **Identity (R5).** The caller gives the organization of its own session and the
 id of the mailbox. The owner, the address and the shared mark come from the
@@ -28,9 +29,10 @@ Fence: ``tests/unit/test_calendar_mail_invites.py``.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from acb_common.invite import Invite, address
+from acb_common.invite import Invite, address, parse_invite
 from sqlalchemy import text
 
 from gateway.calendar_sync.flags import invites_allowed
@@ -74,7 +76,7 @@ _KNOWN_SQL = (
 
 #: The entries of one UID that one sender made.
 _FIND_SQL = (
-    "SELECT id, ical_sequence, ical_dtstamp, recurrence_id, status "
+    "SELECT id, ical_sequence, ical_dtstamp, recurrence_id, status, member_choice "
     "FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND owner_email = :owner AND kind = 'invite' AND ical_uid = :uid "
     "AND invite_sender = :sender ORDER BY id FOR UPDATE")
@@ -86,11 +88,11 @@ _INSERT_SQL = (
     "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, "
     f"{', '.join(_FIELDS)}, status, cancelled_at, ical_uid, recurrence_id, "
     "organizer_email, invite_sender, ical_sequence, ical_dtstamp, invite_list, "
-    "mail_message_id, mail_account_id) "
+    "mail_message_id, mail_account_id, member_choice) "
     "VALUES (CAST(:org AS uuid), :owner, 'invite', 'email', "
     f"{', '.join(':' + f for f in _FIELDS)}, :status, "
     "CASE WHEN :status = 'cancelled' THEN now() END, :uid, :rid, :organizer, "
-    ":sender, :sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid)) "
+    ":sender, :sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid), :choice) "
     "ON CONFLICT DO NOTHING RETURNING id")
 
 _UPDATE_SQL = (
@@ -98,6 +100,10 @@ _UPDATE_SQL = (
     "status = 'confirmed', cancelled_at = NULL, ical_sequence = :sequence, "
     "ical_dtstamp = :stamp, mail_message_id = CAST(:message AS uuid), "
     "mail_account_id = CAST(:account AS uuid), updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
+
+_OLD_CANCEL_SQL = (
+    "UPDATE calendar_entries SET cancelled_at = now() - interval '25 hours' "
     "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
 
 #: GREATEST: a series cancel never lowers the number of an instance, so an old
@@ -115,6 +121,12 @@ _ATTENDEE_SQL = (
     "(organization_id, entry_id, member_email, email, role, rsvp) "
     "VALUES (CAST(:org AS uuid), :entry, :member, :email, :role, 'needs_action') "
     "ON CONFLICT DO NOTHING")
+
+
+_ASK_AGAIN_SQL = (
+    "UPDATE calendar_entry_attendees SET rsvp = 'needs_action' "
+    "WHERE organization_id = CAST(:org AS uuid) AND entry_id = :entry "
+    "AND member_email = :owner")
 
 
 def _newer(invite: Invite, row: Any) -> bool:
@@ -137,10 +149,14 @@ async def _known(db: Any, org: str, owner: str, mailbox: str, who: str) -> bool:
 async def apply_invite(
     db: Any, org: str, account_id: str, invite: Invite, *,
     message_id: str | None, from_email: str | None, folder: str,
+    new_only_ahead: bool = False,
 ) -> str:
     """Write *invite*, which came in one mail of one mailbox. The answer is a
     word for the log: ``off``, ``skipped``, ``unchanged``,
-    ``added``, ``updated`` or ``cancelled``. The caller commits."""
+    ``added``, ``updated`` or ``cancelled``. The caller commits.
+    ``new_only_ahead`` makes no NEW row for a request of a meeting that is
+    over. A change or a cancel of a stored row still applies, and an old cancel
+    keeps its memory as a row that no screen draws."""
     if not invites_allowed(org):
         return "off"
     if (folder or "").strip().upper() in SKIPPED_FOLDERS:
@@ -155,7 +171,8 @@ async def apply_invite(
     # The second turn runs only after another read of the same mail inserted
     # first. It then finds that row, so a newer version is not lost.
     for _ in range(2):
-        word = await _write(db, org, box, account_id, invite, sender, message_id)
+        word = await _write(db, org, box, account_id, invite, sender, message_id,
+                            new_only_ahead)
         if word is not None:
             return word
     return "unchanged"
@@ -163,13 +180,14 @@ async def apply_invite(
 
 async def _write(
     db: Any, org: str, box: Any, account_id: str, invite: Invite, sender: str,
-    message_id: str | None,
+    message_id: str | None, new_only_ahead: bool,
 ) -> str | None:
     """One try. ``None`` means that an insert met a row of another read."""
     cancel = invite.method == "CANCEL"
     who = {"org": org, "owner": box.owner, "uid": invite.uid, "sender": sender}
     rows = (await db.execute(text(_FIND_SQL), who)).fetchall()
     exact = next((r for r in rows if r.recurrence_id == invite.recurrence_id), None)
+    hit: list[Any] = []
     if exact is not None:
         if not _newer(invite, exact):
             return "unchanged"
@@ -177,6 +195,10 @@ async def _write(
             await db.execute(text(_UPDATE_SQL), _values(invite) | {
                 "org": org, "id": exact.id, "sequence": invite.sequence,
                 "stamp": invite.stamp, "message": message_id, "account": account_id})
+            if invite.sequence > (exact.ical_sequence or 0):
+                # CE-19b: a changed meeting asks for a new answer (RFC 5546).
+                await db.execute(text(_ASK_AGAIN_SQL), {
+                    "org": org, "entry": exact.id, "owner": box.owner})
             return "updated"
     elif not cancel and invite.recurrence_id is not None:
         series = next((r for r in rows if r.recurrence_id is None), None)
@@ -193,15 +215,25 @@ async def _write(
             return "cancelled"
         if invite.starts_at is None and invite.start_date is None:
             return "cancelled" if hit else "skipped"  # no time, so no row to make
-    made = await _insert(db, org, box, account_id, invite, sender, message_id)
+    over = new_only_ahead and _is_over(invite)
+    if over and not cancel:
+        return "skipped"
+    # CE-16f: a new date of one series from one sender keeps my choice.
+    choice = next((r.member_choice for r in sorted(rows, key=lambda r: r.recurrence_id is not None)
+                   if r.member_choice), None)
+    made = await _insert(db, org, box, account_id, invite, sender, message_id, choice)
     if made is None:
         return None
+    if over:
+        # A series cancel can look like one old date. So the row stays as the
+        # memory that stops an older request, and its strike is already over.
+        await db.execute(text(_OLD_CANCEL_SQL), {"org": org, "id": made.id})
     return "cancelled" if cancel else "added"
 
 
 async def _insert(
     db: Any, org: str, box: Any, account_id: str, invite: Invite, sender: str,
-    message_id: str | None,
+    message_id: str | None, choice: str | None,
 ) -> Any:
     cancel = invite.method == "CANCEL"
     organizer = invite.organizer or sender
@@ -214,7 +246,7 @@ async def _insert(
         "sender": sender,
         "sequence": invite.sequence, "stamp": invite.stamp,
         "list": "grid" if known else "new",
-        "message": message_id, "account": account_id})).first()
+        "message": message_id, "account": account_id, "choice": choice})).first()
     if made is None:
         return None
     await db.execute(text(_ATTENDEE_SQL), {
@@ -224,6 +256,38 @@ async def _insert(
             "org": org, "entry": made.id, "member": None, "email": organizer,
             "role": "organizer"})
     return made
+
+
+def _is_over(invite: Invite) -> bool:
+    """True for one meeting that has ended. A series is never over here, and an
+    invite with no time is not."""
+    if invite.recurrence:
+        return False
+    now = datetime.now(UTC)
+    if invite.starts_at is not None:
+        return (invite.ends_at or invite.starts_at) <= now
+    if invite.start_date is None:
+        return False
+    # ``end_date`` is the day after. One more day covers each time zone. The
+    # math moves today back, because a date of a stranger can be the last one.
+    if invite.end_date is not None:
+        return invite.end_date <= now.date() - timedelta(days=1)
+    return invite.start_date <= now.date() - timedelta(days=2)
+
+
+async def apply_mail_invite(
+    db: Any, org: str, account_id: str, data: str, *,
+    message_id: str, from_email: str | None, folder: str,
+) -> str:
+    """The post-sync hook of ``email_ingestion`` (CE-16b): the text of the
+    calendar part of one mail. An old mail of an import makes no row for a
+    meeting that is over. The caller commits."""
+    invite = parse_invite(data)
+    if invite is None:
+        return "skipped"
+    return await apply_invite(
+        db, org, account_id, invite, message_id=message_id,
+        from_email=from_email, folder=folder, new_only_ahead=True)
 
 
 def _values(invite: Invite) -> dict[str, Any]:

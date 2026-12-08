@@ -8,6 +8,13 @@ grant after an approval (WS-43g2a). The broker writes the grants file, and this
 process mounts it read-only and reads it again for each request, so a revoke
 takes effect at the next request.
 
+**The paths (SBX-15b2, ``agent_sandbox.md`` §12.10 D3).** The image holds this
+file at ``/opt/mtr-egress/egress_proxy.py``. A local broker mounts its own copy
+over that path, and the grants dir ``/etc/mtr-egress`` read-only. On
+``docker-remote`` there is no mount. The proxy runs the copy of the image, and
+``/etc/mtr-egress`` is a tmpfs of uid 65534. The broker pushes the grants file
+there with ``docker exec -i`` and a rename.
+
 **What it refuses (§7.3, fence WS43-F5 ``tests/unit/test_sandbox_egress_proxy.py``):**
 
 1. A request with no valid grant token (HTTP 407). The token rides in the

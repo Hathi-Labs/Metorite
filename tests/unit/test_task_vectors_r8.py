@@ -336,7 +336,7 @@ def test_r8_force_rls_and_one_policy(w: Any) -> None:
     assert _q(w.p, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                    "WHERE oid = to_regclass('public.pm_task_vectors')") == [(True, True)]
     assert _q(w.p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'pm_task_vectors'") == [(True, True)]
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'pm_task_vectors'") == [(True, True)]
 
 
 def test_r8_a_row_cannot_name_a_task_of_another_org(w: Any) -> None:

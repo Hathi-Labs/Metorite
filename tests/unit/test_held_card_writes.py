@@ -134,6 +134,10 @@ OFF_CRM = frozenset({
     "crm_sync_now", "crm_set_module_sync",
     # P-3i (task 3959): no owner decision keeps the rename of a record type.
     "crm_rename_records",
+    # CRM-M10 S10b (task 5352): no owner decision keeps a write of a web form.
+    # Publish, close, the new link and the delete always ask (D164).
+    "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+    "crm_close_form", "crm_new_form_link", "crm_delete_form",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

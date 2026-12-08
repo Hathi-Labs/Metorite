@@ -3734,7 +3734,8 @@ clock.
    decide.
 3. `save_messages` caps each client stamp at the server's clock. Without
    this cap, the browser's save of a reply kept a fast stamp, and the next
-   prompt sorted above that reply.
+   prompt sorted above that reply. Rows that are ahead in one save keep
+   their order, 1 ms apart (task 4207).
 4. A new prompt, a steer and a minted reply sort after every row of their
    chat (`_newest_stamp`, `_prompt_after`). This covers a slow browser
    clock, and a row that code from before this fix saved with a fast
@@ -3745,7 +3746,9 @@ clock.
 saves the turn later. That stamp has the cap of item 3, and no floor.
 
 **Fences.** `workbench/control_plane/src/lib/chatOrder.test.ts` and
-`tests/unit/test_chat_prompt_saved_at_start.py` (R8).
+`tests/unit/test_chat_prompt_saved_at_start.py` (R8). The fence of the cap
+in item 3 is in `tests/unit/test_rooms.py` (R8):
+`test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast`.
 
 ## 21. Chat is saved on production (S15)
 
@@ -6209,6 +6212,9 @@ Every element of an assistant turn is one of four kinds.
    It never draws as a card after the answer.
 3. **THE RESULT OF A WRITE** — done, part done, unknown, refused, cancelled.
    It draws compact, in the flow, after the answer text.
+
+   **Amended 2026-12-07 (§24.12).** It draws at its place in the turn, before
+   the final answer text, and never after it.
 4. **THE ANSWER ITSELF** — a card the model chose to draw: a plan, a board, a
    report, a table. At most ONE for an answer, after the text. A list of fewer
    than six items stays Markdown, with no card.
@@ -6856,6 +6862,32 @@ chat draws and behaves as before this section.
 | **WD-1** (rung 1, STANDARD UI, dark) | 4089 | The dock for today's approvals and question cards as tabs of one card, the fold, the height caps, the thread line, K1 to K3, K6, K7 and the a11y line. Under the flag, `AskPin` never draws for an item of the dock. Every surface that draws `AgentChat` gets it. The flag and the shell key. | `src/lib/waitingDock.test.ts` (the dock draws only while an item waits, the fold, the cap math, K1, K2 and K6) and `src/components/waitingDock.test.ts` (the markup). Under the flag, `chatCardScroll.test.ts` C1 and C3, `pinnedDraft.test.ts` ("no card pins above the composer") and `askPin.test.ts` change: the dock is the one card path in the form, its body is the one new scroll box, and `AskPin` draws no dock item (it still draws a generative-UI ask until WD-2). Each keeps its old assertions for the flag-off path. `tests/unit/test_auth_me_shell.py` and `tests/unit/test_flag_reload.py` hold the key and the reload. |
 | **WD-2** (rung 2, STANDARD UI, dark) | 4090 | Each generative-UI ask draws as a tab and not in the bubble. A non-blocking ask waits until the member answers or declines it. K4 and K5. | `src/lib/waitingDock.test.ts` and `src/lib/askPin.test.ts`: each ask kind becomes a tab, a non-blocking ask survives a new message, and the K4 and K5 attributes. |
 | **WD-3** (rung 3, HIGH, dark) | 4091 | The fast path of C6 stays first. Else, while an item waits, one cheap call on the decide tier reads the text against the waiting items and returns `answers`, `change` or `open` for each, with a confidence. The card shows "Answered from your message" with Undo for 10 s. Low confidence asks one chip. The code drops an `answers` or approve result for an approval. In a room, only the member that a card waits on can answer or change it with text (the room rule of `orchestrator/pending_ask.py`). The model reads titles, kinds, options and field names, not outside body text. | `src/lib/typedAnswer.test.ts` (the fast path), `tests/unit/test_waiting_dock_typed_read.py` (a mutation of the approval guard turns it red, the room rule, each result kind and Undo), and a fixed eval of at least 30 typed replies with an eval spend under USD 0.50. The build names any file that differs. |
+
+### 24.12 The order of a turn (owner, 2026-12-07, task 5553)
+
+The owner saw three lines under a finished answer. They were one notice and the
+"Approved" lines of approvals that came before the answer. The owner set the
+order:
+
+1. A receipt draws where its card was answered, between the text segments of
+   that turn. An answered approval line and a write card are receipts.
+2. The final answer is the last text of a finished turn. When no text came
+   after the answer to a card, the receipt draws above the last segment.
+3. Only a card that waits on the member sits at the bottom (§24.10 C2).
+4. A notice that only informs shows by the message box and goes by itself.
+   "You already answered this" is such a notice. It is not a message.
+
+A receipt whose message is gone goes back to the reply of its time, never to
+the foot of the chat. Two cards with the same words, answered at one place,
+draw as one line that says "(2 times)". `studio_plan` can make such a pair,
+because the model plans again after the code files change.
+
+The write cards of one turn stay in one group, at the place of the latest
+write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
+
+Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
+`MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
+`e2e/chat-receipt-order.spec.ts`.
 
 ## 25. The fixed prefix of each request (2026-10-09)
 

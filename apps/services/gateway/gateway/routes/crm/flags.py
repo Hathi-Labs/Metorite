@@ -161,6 +161,22 @@ gateway reads them.
   nothing, so its flip is gate ``enforcement-flip``. Fences:
   ``tests/unit/test_crm_filter_words.py``,
   ``tests/unit/test_crm_filter_ops_r8.py``.
+* ``CRM_FORMS_ORGS`` — the organization ids whose Native CRM has web forms
+  (CRM-FORMS S2, task 4936, ``crm_conversational.md`` CRM-M10). The grammar
+  is the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/forms`` route answers 404 before any other check of the route, and
+  ``GET /crm/mode`` leaves out ``forms``. :func:`forms_allowed` is the one
+  check, and :func:`require_crm_forms` is the dependency. The flip is the
+  owner's act (CRM-M10 "Gate"). Fence: ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
+  the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
+  CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: no submission queues a mail, and a
+  change of the mail block of a form is 409 ``mail_off``.
+  :func:`forms_mail_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 A flip sends mail to a real person, so it is
+  owner-only. The grant ``enforcement-flip`` does not cover it. Fence:
+  ``tests/unit/test_crm_thank_you_queue.py``.
 
 :func:`require_crm_enabled` is the router dependency in ``core.py``. It runs
 BEFORE ``require_feature_router("crm")``, so an organization outside the list
@@ -286,6 +302,55 @@ def pipelines_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_pipelines_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_forms_orgs() -> frozenset[str]:
+    """The organization ids that get web forms (CRM-FORMS S2). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_forms_orgs or ""))
+
+
+def forms_allowed(organization_id: str | None) -> bool:
+    """True when this org may use the web forms of CRM-M10 (task 4936).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_FORMS_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_forms_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_forms_mail_orgs() -> frozenset[str]:
+    """The organization ids whose forms may queue the thank-you mail (S13b).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_forms_mail_orgs or ""))
+
+
+def forms_mail_listed() -> bool:
+    """True when ``CRM_FORMS_MAIL_ORGS`` names any org (S13c, task 5350).
+
+    The send job reads it first in each tick, so a dark tick reads nothing.
+    It never stands in for :func:`forms_mail_allowed`, which each org needs.
+    """
+    return bool(crm_forms_mail_orgs())
+
+
+def forms_mail_allowed(organization_id: str | None) -> bool:
+    """True when the forms of this org may queue the thank-you mail (task 5349).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORMS_MAIL_ORGS``, or
+    ``*`` there. The mail block of the form must be on too (B9). It reads the
+    settings on each call, so a reload applies a flip. The opt-out door never
+    calls it (B7).
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_forms_mail_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -618,6 +683,20 @@ async def require_crm_pipelines(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not pipelines_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_forms(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets web forms (CRM-FORMS S2).
+
+    It is a dependency of each ``/crm/forms`` route, so it runs before the
+    admin check (403) and before FastAPI reads a query value or a body. A
+    dark org gets 404 for any request. It reads ``user.organization_id`` and
+    nothing else from the request.
+    """
+    if not forms_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

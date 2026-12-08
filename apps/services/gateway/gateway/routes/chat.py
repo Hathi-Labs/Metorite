@@ -1913,13 +1913,22 @@ def _bounded_by_server_clock(
     browser clock here would sort rows out of the order they were sent in.
     A stamp that is not ahead stays as it is. The SQL of the upsert stays
     the same.
+
+    The rows that are ahead keep their order (task 4207): the last one gets
+    the server's clock, and each one before it gets 1 ms less. A tie would
+    let the random id set their order.
     """
     import time  # noqa: PLC0415
 
     now = int(time.time() * 1000) if now_ms is None else now_ms
+    # Oldest stamp first, and the body's order for equal stamps.
+    ahead = sorted(
+        (m.timestamp, i) for i, m in enumerate(messages) if m.timestamp > now
+    )
+    capped = {i: now - (len(ahead) - 1 - rank) for rank, (_, i) in enumerate(ahead)}
     return [
-        m if m.timestamp <= now else m.model_copy(update={"timestamp": now})
-        for m in messages
+        m.model_copy(update={"timestamp": capped[i]}) if i in capped else m
+        for i, m in enumerate(messages)
     ]
 
 

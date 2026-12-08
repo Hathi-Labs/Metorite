@@ -15,6 +15,9 @@
  * page has no record panel, so it plays the app frame: a click on a card
  * shows which record the link opens (`parseRecordLink`).
  *
+ * The PDF section is the recordPdf block (D13d). It has its own sample door (`sampleRecordPdf.ts`),
+ * and a picker that plays the picked record of the page. Each sample record shows one state.
+ *
  * The Steps section is the guided step player (D14a). It has its own sample door
  * (`sampleSteps.ts`) that stamps a sign-off with a member and a time. It is a preview only:
  * no catalog token, no route and no flag yet.
@@ -27,6 +30,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
+import StudioRecordPdf from "@/components/studio/StudioRecordPdf";
 import StudioStepPlayer from "@/components/studio/StudioStepPlayer";
 import Badge from "@/components/ui/Badge";
 import SelectButton from "@/components/ui/SelectButton";
@@ -39,6 +43,7 @@ import { parseRecordLink, recordLinkBase } from "@/lib/studio/recordPageModel";
 import {
   NO_PHOTO_EVERY, SAMPLE_ASSET_FIELDS, SAMPLE_FIELDS, SAMPLE_TABLE_KEYS, makeSampleDoor, sampleAssetRows,
 } from "@/lib/studio/sampleDoor";
+import { makeSampleRecordPdfDoor, sampleRecordPdfModel, sampleReportRows } from "@/lib/studio/sampleRecordPdf";
 import { makeSampleStepDoor, sampleStepRows } from "@/lib/studio/sampleSteps";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -64,6 +69,45 @@ function FlowPreview() {
         options={list.map((w) => ({ value: w.id, label: w.name }))} onChange={setPicked} />
       <GenerativeUINode spec={node as never} />
     </div>
+  );
+}
+
+/**
+ * The recordPdf block on a fake door (D13d). The Record picker plays the picked record of the page,
+ * and it starts with no record, so the empty state shows first. This page has no file to serve, so
+ * a click on Open PDF names the file that an app opens in a new tab.
+ */
+function RecordPdfPreview() {
+  const door = useMemo(() => makeSampleRecordPdfDoor(), []);
+  const rows = useMemo(() => sampleReportRows(), []);
+  const [member, setMember] = useState("owner");
+  const [picked, setPicked] = useState("");
+  const [opened, setOpened] = useState<string | null>(null);
+  const model = useMemo(() => sampleRecordPdfModel(member !== "viewer", member !== "undeclared"), [member]);
+  const onClick = (e: React.MouseEvent) => {
+    const a = e.target instanceof Element ? e.target.closest("a[data-record-pdf-open]") : null;
+    if (!a) return;
+    e.preventDefault();
+    setOpened(new URLSearchParams(a.getAttribute("href")?.split("?")[1] ?? "").get("pdf"));
+  };
+  return (
+    <section aria-label="PDF" className={PANEL} onClick={onClick}>
+      <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+        <SelectButton label="Member" value={member} widthClass="w-56"
+          options={[{ value: "owner", label: "Owner" }, { value: "undeclared", label: "Owner, no render action" },
+            { value: "viewer", label: "Read only" }]} onChange={setMember} />
+        <SelectButton label="Record" value={picked} widthClass="w-64"
+          options={[{ value: "", label: "No record picked" }, ...rows.map((r) => ({ value: String(r.id), label: String(r.title) }))]}
+          onChange={(v) => { setPicked(v); setOpened(null); }} />
+      </div>
+      <StudioRecordPdf key={member} model={model} door={door} selected={picked || null}
+        fileHref={(_rid, fid) => `?pdf=${encodeURIComponent(fid)}`} />
+      <p role="status" className="mt-3 text-xs text-muted-foreground">
+        {opened
+          ? `In an app, Open PDF opens the file ${opened} in a new tab.`
+          : "Each sample record shows one state of the block. A render that works stores a sample file. Nothing is saved."}
+      </p>
+    </section>
   );
 }
 
@@ -117,7 +161,7 @@ export default function BlocksPreviewPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <AppTopBar title="Block preview" subtitle="Table, Board, Gallery, Steps, Process flow, Form and Detail on sample records"
+      <AppTopBar title="Block preview" subtitle="Table, Board, Gallery, Steps, Process flow, Form, Detail and PDF on sample records"
         back={{ href: "/studio", label: "Back to Studio" }} />
       <div className="pb-askbar flex flex-1 flex-col gap-3 overflow-y-auto p-3 sm:gap-4 sm:p-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -199,6 +243,8 @@ export default function BlocksPreviewPage() {
               </p>
             </section>
 
+            {/* The PDF block sits under the Detail block, as a page puts the two side by side (D13d). */}
+            <div className="flex flex-col gap-3 sm:gap-4" data-detail-and-pdf>
             <section aria-label="Detail" className={PANEL}>
               <div className="mb-3 flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-foreground">Detail</h2>
@@ -208,6 +254,9 @@ export default function BlocksPreviewPage() {
               </div>
               {record && <StudioDetail fields={SAMPLE_FIELDS} record={record} />}
             </section>
+
+            <RecordPdfPreview />
+            </div>
           </div>
         </StudioDataContext.Provider>
       </div>

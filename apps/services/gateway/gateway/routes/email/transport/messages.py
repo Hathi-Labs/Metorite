@@ -17,6 +17,7 @@ from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import strip_nul
 from email_ingestion.providers.base import (
     canonical_folder,
     local_folder_after_move,
@@ -49,8 +50,8 @@ from gateway.routes.email.core import (
     _provider_for_message,
     _row_to_message,
     _savepoint,
-    _tenant_session,
     _stored_message_id_before_trash,
+    _tenant_session,
     _truncate_body,
     folder_scope,
     router,
@@ -442,17 +443,22 @@ async def list_messages(
         # Every order ends on the id, so two mails at one instant keep one
         # order across pages. Without it OFFSET may repeat or skip one
         # (review of #1014: the chat pages this route).
+        # DIG-3 (task 5254): a DESC order says NULLS LAST. Postgres puts NULL
+        # first in a plain DESC, so a mail with no date took the top of each
+        # folder (incident 5248). Migration 635 holds the matching index.
+        # tests/unit/test_order_nulls_last.py is the fence.
         if thread_id or sort == "oldest":
             order_sql, order_plain = "em.received_at ASC, em.id ASC", "received_at ASC, id ASC"
         elif sort == "importance":
             # Most-important first: high → normal → low, then unread, then recent.
             imp = ("CASE LOWER(COALESCE({p}importance, 'normal')) "
                    "WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, "
-                   "{p}is_read ASC, {p}received_at DESC, {p}id DESC")
+                   "{p}is_read ASC, {p}received_at DESC NULLS LAST, {p}id DESC")
             order_sql = imp.format(p="em.")
             order_plain = imp.format(p="")
         else:
-            order_sql, order_plain = "em.received_at DESC, em.id DESC", "received_at DESC, id DESC"
+            order_sql = "em.received_at DESC NULLS LAST, em.id DESC"
+            order_plain = "received_at DESC NULLS LAST, id DESC"
 
         # Count total — conversations when collapsing, else messages.
         count_sql = functools.partial(_count_sql, conv_key=conv_key, collapse=do_collapse)
@@ -487,7 +493,7 @@ async def list_messages(
                         FROM email_messages em
                         JOIN email_accounts ea ON em.account_id = ea.id
                         WHERE {where_sql}
-                        ORDER BY {conv_key}, em.received_at DESC
+                        ORDER BY {conv_key}, em.received_at DESC NULLS LAST
                     ) conv
                     ORDER BY {order_plain}
                     LIMIT :limit OFFSET :offset""")
@@ -716,11 +722,17 @@ _PRIORITY_EXCLUDE_CATEGORIES = ("newsletter", "marketing", "cold email",
                                 "notification")
 
 
+#: CAPS-3 (task 5430): the most rows of one /priority page. It was 100.
+PRIORITY_MAX_LIMIT = 1000
+
+
 @router.get("/priority")
 async def priority_inbox(
     account_id: str = Query(...),
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=PRIORITY_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """The emails that most need the user's attention — answers "what are the most
@@ -732,6 +744,8 @@ async def priority_inbox(
     Bulk/automated senders (Newsletter / Marketing / Cold Email / Notification)
     are excluded so the list stays high-signal. Returns one row per thread with
     the reason it ranked, newest-first within score."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -755,7 +769,7 @@ async def priority_inbox(
                    AND COALESCE(LOWER(se.category), '') NOT IN
                        ('newsletter', 'marketing', 'cold email', 'notification')
                  -- The id chooses one message when two share the instant.
-                 ORDER BY em.thread_id, em.received_at DESC, em.id DESC
+                 ORDER BY em.thread_id, em.received_at DESC NULLS LAST, em.id DESC
                )
                SELECT *, (
                    (CASE WHEN reply_status = 'NEEDS_REPLY' THEN 100 ELSE 0 END)
@@ -772,9 +786,9 @@ async def priority_inbox(
                FROM latest
                -- The id breaks a tie, so a bigger LIMIT begins with the
                -- smaller one (the chat pages by a bigger LIMIT).
-               ORDER BY score DESC, received_at DESC, id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "days": days, "limit": limit,
+               ORDER BY score DESC, received_at DESC NULLS LAST, id DESC
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "days": days, "limit": limit, "offset": offset,
             "human_cats": HUMAN_SENDER_CATEGORIES_LOWER})).fetchall()
 
         out = []
@@ -1038,8 +1052,8 @@ async def _hydrate_opened_body(
                     ),
                     {
                         "id": message_id,
-                        "bt": body_text,
-                        "bh": body_html,
+                        "bt": strip_nul(body_text),
+                        "bh": strip_nul(body_html),
                         "html_cold_before": html_tier.cold_before(),
                         "ha": full.has_attachments,
                     },

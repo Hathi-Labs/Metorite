@@ -49,9 +49,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_auth import agent_oauth
-from acb_playbook import PlaybookError, kit_version, kit_versions, load_all, load_topic
+from acb_playbook import PlaybookError, kit_version, kit_versions
 
-from agent_edge import tools
+from agent_edge import playbook_gate, tools
 
 #: The JSON-RPC error of a resource that is not found (MCP, ``-32002``).
 NOT_FOUND = -32002
@@ -168,7 +168,7 @@ def _playbook_rows(scopes: Iterable[str], organization_id: object) -> list[dict[
     if not _playbook_on(scopes, organization_id):
         return []
     try:
-        topics = load_all()
+        topics = playbook_gate.topics(organization_id)
     except PlaybookError:
         return []
     rows = [{
@@ -223,7 +223,7 @@ def _read_playbook(slug: str, scopes: Iterable[str], organization_id: object) ->
             "text": json.dumps(body),
         }]}
     try:
-        topic = load_topic(slug)
+        topic = playbook_gate.topic(slug, organization_id)
     except PlaybookError:
         topic = None
     if topic is None:

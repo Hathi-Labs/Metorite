@@ -7,7 +7,7 @@ The mapping tests need no database. The R8 tests run the REAL writer and the
 REAL read on a phase-4 promoted scratch database, as the non-privileged app
 role. No test calls Google or Microsoft.
 
-**The mutations (R7).** M1: ``writer.py``: drop ``_ANSWER_SQL``.
+**The mutations (R7).** M1: ``writer.py``: drop ``ANSWER_SQL``.
 ``test_r8_an_accept_at_the_provider_changes_my_answer``. M2: ``writer.py``:
 drop ``_NO_ANSWER_SQL``. The same test. M3: ``google.py``: drop
 ``maxAttendees``. ``test_google_asks_for_my_row_only_so_a_big_meeting_fits_a_page``.

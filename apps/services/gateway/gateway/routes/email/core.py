@@ -21,9 +21,11 @@ from uuid import UUID
 
 from acb_auth import require_feature_router
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import strip_nul
 from email_ingestion.providers.base import ProviderSignInUnchecked, trash_checks_message_id
 from fastapi import APIRouter, HTTPException
 
@@ -572,7 +574,8 @@ async def _store_hydrated_body(
                    updated_at = now()
                WHERE id = :id"""
         ),
-        {"id": message_id, "bt": body_text, "bh": body_html,
+        {"id": message_id, "bt": strip_nul(body_text),
+         "bh": strip_nul(body_html),
          "html_cold_before": html_tier.cold_before()},
     )
 
@@ -1457,8 +1460,11 @@ async def _upsert_message(
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
     """
     from email_ingestion.persist import upsert_message
+    from gateway.calendar_sync.flags import invites_allowed
 
-    await upsert_message(db, account_id, msg, reclaim=reclaim)
+    # CE-16b: a mail that "Load older" stores first is read for its invite too.
+    marked = {"mark_invite": True} if invites_allowed(current_tenant()) else {}
+    await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
 
 
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:

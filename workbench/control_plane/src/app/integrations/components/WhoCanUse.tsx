@@ -208,7 +208,7 @@ export interface PickList {
   onRetry: () => void;
 }
 
-function Picker({
+export function Picker({
   title,
   list,
   picked,
@@ -469,11 +469,14 @@ export default function WhoCanUseDialog({
   label,
   onClose,
   onSaved,
+  onDenied,
 }: {
   item: AccessItem;
   label: string;
   onClose: () => void;
   onSaved: (saved: AccessItem) => void;
+  /** Task 5189: a 403 says that the grant changed. The view closes the editor and says why. */
+  onDenied?: (text: string, err: unknown) => void;
 }) {
   const { isMobile } = useViewMode();
   const teamsRead = useCachedResource(GROUPS_KEY, api.getAccessGroups);
@@ -556,6 +559,11 @@ export default function WhoCanUseDialog({
     } catch (err) {
       // A network fault has the browser's words, so it gets ours.
       setError(err instanceof api.IntegrationsError ? err.message : SAVE_FAILED);
+      if (api.isGrantChange(err) && onDenied) {
+        setSaving(false);
+        onDenied((err as api.IntegrationsError).message, err);
+        return;
+      }
       // A 422 can name a team or a person that left since the lists loaded.
       if (err instanceof api.IntegrationsError && err.status === 422) {
         teamsRead.refresh();

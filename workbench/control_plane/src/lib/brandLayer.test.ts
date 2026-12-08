@@ -38,6 +38,17 @@ const read = (path: string) => readFileSync(path, "utf8");
 /** The refresh frame block of the brand layer, head and body. */
 const REFRESH_BLOCK_RE = /html\[data-brand="aroh"\]\.light \.rf-frame \{[^}]*\}/g;
 
+/** The two refresh shell blocks of the layer (AROH-8 stage 8b): light and dark. */
+const SHELL_HEADS = ['html[data-refresh][data-brand="aroh"].light', 'html[data-refresh][data-brand="aroh"]:not(.light)'];
+const SHELL_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\](?:\.light|:not\(\.light\)) \{[^}]*\}/g;
+
+/** The two mode-tile preview blocks of the layer (THEME-1c, task 5164). */
+const PREVIEW_HEADS = {
+  light: 'html[data-refresh][data-brand="aroh"] [data-mode-preview="light"]',
+  dark: 'html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"]',
+};
+const PREVIEW_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\] \[data-mode-preview="(?:light|dark)"\] \{[^}]*\}/g;
+
 /** The text between the markers, and the text with that span taken out. */
 function split(css: string): { layer: string; rest: string } {
   const a = css.indexOf(START);
@@ -153,7 +164,7 @@ describe("the brand layer holds the brand colours", () => {
   it("sets only the accent tokens, outside the refresh frame block", () => {
     // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
     // and only inside `.rf-frame`. The test below fences it.
-    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "");
+    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "").replace(PREVIEW_BLOCK_RE, "");
     const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
@@ -187,6 +198,90 @@ describe("the refresh frame block (AROH-8, task 4947)", () => {
       expect(contrast(rf["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
       expect(contrast(rf["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(contrast(light["--primary"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});
+
+describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
+  const PALETTE = [
+    "--rf-canvas", "--rf-card", "--rf-card-line", "--rf-card-shadow", "--rf-ink", "--rf-ink-2", "--rf-ink-3",
+    "--rf-leaf", "--rf-amber", "--rf-sidebar",
+  ];
+  const REMAP = [
+    "--background", "--background-grouped", "--card", "--popover", "--border", "--foreground", "--card-foreground",
+    "--muted-foreground", "--card-shadow", "--sidebar-background", "--sidebar-foreground", "--sidebar-accent",
+    "--sidebar-accent-foreground", "--sidebar-border",
+  ];
+
+  it("has one light and one dark block, scoped to the flag mark", () => {
+    expect(CP.layer.match(SHELL_BLOCK_RE)?.length).toBe(2);
+  });
+
+  it("sets the palette and remaps the shared surfaces, and never an accent token", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(Object.keys(b).sort()).toEqual([...PALETTE, ...REMAP].sort());
+      // The remap reads the palette, so no second colour is spelled twice.
+      for (const t of ["--background", "--card", "--border", "--foreground", "--sidebar-background"]) {
+        expect(b[t]).toMatch(/^var\(--rf-/);
+      }
+      for (const t of ["--primary", "--ring", "--primary-foreground", "--sidebar-primary"]) expect(b[t]).toBeUndefined();
+    }
+  });
+
+  it("is never pure white as the canvas, and the text passes AA on the canvas, the card and the sidebar", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(b["--rf-canvas"].toLowerCase()).not.toBe("#ffffff");
+      for (const bg of [b["--rf-canvas"], b["--rf-card"], b["--rf-sidebar"]]) {
+        expect(contrast(b["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-3"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+    }
+  });
+
+  it("fills the active sidebar row with the accent, so a member's accent still wins", () => {
+    const rule = CP.rest.match(/aside\[data-design-refresh\] \.glass\\:bg-sidebar-accent \{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/background-color:\s*var\(--primary\)/);
+    expect(rule?.[1]).toMatch(/color:\s*var\(--primary-foreground\)/);
+  });
+});
+
+describe("the mode tile previews (THEME-1c, task 5164)", () => {
+  const TOKENS = ["--background", "--border", "--card", "--foreground", "--muted-foreground"];
+  // Each preview value is the value that the real mode block resolves to.
+  const SHELL_OF = { light: SHELL_HEADS[0], dark: SHELL_HEADS[1] };
+
+  it("has one light and one dark block, in the layer, scoped to the flag mark", () => {
+    expect(CP.layer.match(PREVIEW_BLOCK_RE)?.length).toBe(2);
+  });
+
+  it("sets only surface tokens, and never an accent token", () => {
+    for (const mode of ["light", "dark"] as const) {
+      expect(Object.keys(block(CP.layer, PREVIEW_HEADS[mode])).sort()).toEqual(TOKENS);
+    }
+  });
+
+  it("paints the same canvas, card, line and inks as the real mode block", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = block(CP.layer, PREVIEW_HEADS[mode]);
+      const s = block(CP.layer, SHELL_OF[mode]);
+      expect(p["--background"].toLowerCase()).toBe(s["--rf-canvas"].toLowerCase());
+      expect(p["--card"].toLowerCase()).toBe(s["--rf-card"].toLowerCase());
+      expect(p["--border"].toLowerCase()).toBe(s["--rf-card-line"].toLowerCase());
+      expect(p["--foreground"].toLowerCase()).toBe(s["--rf-ink-2"].toLowerCase());
+      expect(p["--muted-foreground"].toLowerCase()).toBe(s["--rf-ink-3"].toLowerCase());
+    }
+  });
+
+  it("keeps the inks readable on the canvas and the card", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = block(CP.layer, PREVIEW_HEADS[mode]);
+      for (const bg of [p["--background"], p["--card"]]) {
+        expect(contrast(p["--foreground"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+        expect(contrast(p["--muted-foreground"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
     }
   });
 });

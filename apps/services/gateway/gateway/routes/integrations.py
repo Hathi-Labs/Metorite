@@ -18,12 +18,13 @@ GET  /integrations/test?service={name}
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -37,6 +38,7 @@ from acb_auth import (
 )
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.brand import branded, product_name
+from acb_common.url_mask import mask_server_url
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
@@ -44,7 +46,15 @@ from gateway.connections import github as github_connection
 from gateway.connections import profile_trigger
 from gateway.connections import store as connection_store
 from gateway.db import current_tenant, tenant_session
-from pydantic import BaseModel, Field, StrictBool, StrictStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import text
 
 _log = get_logger("gateway.integrations")
@@ -2275,6 +2285,13 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
 # MCP Server Registry — CRUD + connection test
 # ---------------------------------------------------------------------------
 
+#: Task 5186: the 409 of an add whose name the org already uses.
+MCP_NAME_TAKEN = "name_taken"
+_MCP_NAME_TAKEN_TEXT = (
+    "A server with this name is already connected. Choose another name, or replace it."
+)
+
+
 class McpServerRequest(BaseModel):
     name: str
     label: str = ""
@@ -2297,6 +2314,10 @@ class McpServerRequest(BaseModel):
     #: the server waits for the card. Off for a new server. A register is a
     #: full register, so a body with no key turns it off. Strict too.
     read_only_key: StrictBool = False
+    #: Task 5186: an add asks for a new name only. A server of that name
+    #: answers 409 ``name_taken``, and nothing is written. A body with no key
+    #: adds or replaces, as before. Strict, so "false" is 422, never a replace.
+    create_only: StrictBool = False
 
 
 #: CSY-7: the longest description that the PATCH stores. The chat reads at
@@ -2376,11 +2397,14 @@ def mcp_out(server: Any) -> dict[str, Any]:
 
     The shape stays as it was before IN-4, so the console needs no change.
     No stdio server is stored (D85), so ``command`` is ``None`` and no env
-    var name is listed.
+    var name is listed. A URL can hold a key (a Zoho path key, a query key, a
+    user and a password), so ``url`` is the display mask of the stored URL
+    (task 5154, ``acb_common.url_mask``). A save that sends the mask back keeps
+    the stored URL (``gateway.connections.mcp.save``).
     """
     return {
         "name": server.name, "label": server.label, "description": server.description,
-        "transport": server.transport, "command": None, "url": server.url,
+        "transport": server.transport, "command": None, "url": mask_server_url(server.url),
         "env_var_names": [], "header_names": list(server.header_names),
         "agent_scope": list(server.agent_scope), "enabled": server.enabled,
         "always_confirm": bool(server.always_confirm),
@@ -2447,6 +2471,416 @@ async def read_mcp_use(
     from acb_skills import server_brief  # noqa: PLC0415
 
     return await mcp_use.read_use(org, name, server_brief.REASONS)
+
+
+@router.get(
+    "/mcp/{name}/brief", summary="What the chat reads about one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_brief(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """CSY-9 (task 3409, spec ``chat_connected_systems.md`` §3.7): the brief for the panel.
+
+    The text comes from ``server_brief.server_brief``, the one builder that the chat
+    uses (CSY-1), with the label, the name, the admin's description and the remote
+    tool names. The tool names come from the cached ``tools/list`` of the server
+    (``mcp_tools.skill_tools``). This read never calls the server, so the server's own
+    instructions (CSY-6) are not in the text, and ``instructions_shown`` says so. The
+    summary of the APPROVED model (SEM-14) is in it, as the chat reads it
+    (``_tool_injection._mcp_models``): ``semantic_model.read_approved`` in
+    ``tenant_session(org)``, only a body that is not of untrusted origin, within
+    :data:`_BRIEF_MODEL_S`. ``model_shown`` says whether a summary went in. ``destructive_tools`` names each cached tool
+    whose ``destructiveHint`` is true, for the read-only nudge. A server that is off
+    or not connected gets no brief, as the chat attaches no tool of it. The org comes
+    from the session, and a server of another org is 404. A Redis fault gives
+    ``tools_listed: false`` and no tool names.
+    """
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    try:
+        from gateway.connections import mcp as mcp_registry
+
+        found = next((s for s in await mcp_registry.list_servers(org) if s.name == name), None)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if found is None:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    from acb_skills import server_brief
+    from gateway.connections import mcp_tools
+
+    in_chat = bool(found.enabled) and found.status == connection_store.STATUS_CONNECTED
+    tools: list[dict[str, Any]] = []
+    listed = False
+    if in_chat:
+        try:
+            cached = await mcp_tools.skill_tools(org, [found])
+            listed = name in cached
+            tools = cached.get(name, [])
+        except Exception as exc:  # the class only, as above
+            _log.warning("mcp.brief_tools_unavailable", error=type(exc).__name__)
+    names = [str(t["name"]) for t in tools if t.get("name")]
+    destructive = sorted({
+        str(t["name"]) for t in tools
+        if t.get("name") and isinstance(t.get("annotations"), dict)
+        and t["annotations"].get("destructiveHint") is True
+    })
+    model = await _approved_model(org, found) if in_chat else None
+    brief = (server_brief.server_brief(str(found.label or found.name), str(found.name),
+                                       str(found.description or ""), names, None, model)
+             if in_chat else "")
+    return {
+        "server": name, "in_chat": in_chat, "brief": brief,
+        "tools_listed": listed, "instructions_shown": False,
+        "model_shown": model is not None,
+        "destructive_tools": destructive,
+    }
+
+
+#: The most seconds that the panel waits for the approved model, as the chat does.
+_BRIEF_MODEL_S = 2.0
+
+
+async def _approved_model(org: str, server: Any) -> dict[str, Any] | None:
+    """CSY-9: the body of the approved model of *server*, as the chat reads it
+    (``_tool_injection._mcp_models``), or None. ``read_approved`` checks
+    ``CONNECTION_MODEL_ORGS`` itself. A body of untrusted origin gives None. A
+    fault or the time limit gives None, and the panel still answers."""
+    import asyncio
+
+    if not getattr(server, "connection_id", ""):
+        return None
+    try:
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return None
+        async with asyncio.timeout(_BRIEF_MODEL_S), tenant_session(org) as db:
+            approved = await semantic_model.read_approved(db, server.connection_id)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_model_unavailable", error=type(exc).__name__)
+        return None
+    if approved is None or approved.untrusted_origin is not False:
+        return None
+    return dict(approved.body)
+
+
+# ── SEM-16a: the model panel of an MCP server (semantic_model.md §10.14) ─────
+#
+# 🔒 Each route needs ``integrations:manage`` (D-SEM-4). The org comes from the
+# session, and the connection id from the registry row of the server NAME in
+# that org, never from the body. A name that the org does not hold is 404. The
+# admin sends ids only: the server builds each change from the STORED draft, so
+# an admin never writes ``code`` text. The read leaves out each figure
+# (:data:`_HIDDEN_KEYS`). The routes call ``read_model_row`` (a draft read), and
+# no chat path reaches them (D-SEM-11). Fences: ``test_connection_model_panel.py``,
+# ``test_connection_model_panel_r8.py`` (R8) and ``test_semantic_shape_only.py``.
+
+#: The keys of an item that the panel never shows, and that its id leaves out:
+#: the figures of §10.9 (``catalogue.FIGURE_KEYS``), the old ``records``, and the
+#: join figures of §10.12. SEM-16c may show the figures later.
+_JOIN_FIGURES = frozenset({"matched", "checked"})
+_MODEL_REFUSED_404 = frozenset({"off", "connection", "version"})
+_MODEL_REFUSED_409 = frozenset({"not_draft", "stale"})
+#: The order of the parts on the panel. Each section shows the parts it may hold.
+_PART_ORDER = ("entities", "fields", "joins", "measures", "tax_marks", "synonyms",
+               "samples", "queries", "instructions")
+#: The keys of an ``admin`` join that "Yes, they link" copies from a ``code`` join.
+_JOIN_COPY = ("module", "field", "target", "target_field")
+
+
+def _hidden_keys() -> frozenset[str]:
+    from gateway.crm_sync.catalogue import FIGURE_KEYS
+
+    return FIGURE_KEYS | _JOIN_FIGURES | {"records"}
+
+
+def _shown_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    """*item* without each hidden key."""
+    hidden = _hidden_keys()
+    return {k: v for k, v in item.items() if k not in hidden}
+
+
+def model_item_id(item: Mapping[str, Any]) -> str:
+    """The id of an item on the panel: the first 16 hex characters of the
+    SHA-256 of its sorted JSON, without the hidden keys. So no figure comes
+    back through the id."""
+    raw = json.dumps(_shown_item(item), sort_keys=True, ensure_ascii=False,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _part_items(body: Any, section: str, key: str) -> list[dict[str, Any]]:
+    parts = body.get(section) if isinstance(body, Mapping) else None
+    items = parts.get(key) if isinstance(parts, Mapping) else None
+    return [dict(i) for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+
+
+def _is_join_verdict(section: str, key: str, item: Mapping[str, Any]) -> bool:
+    """A ``code`` join with a verdict of §10.12. The two lists show it, not the diff."""
+    return section == "code" and key == "joins" and "verdict" in item
+
+
+def _model_sections(draft: Mapping[str, Any], base: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The diff of *draft* against *base* (the approved body, or ``{}``), by
+    section and part. An item is ``new`` or ``same``. A base item that the
+    draft lost is in ``removed``."""
+    from gateway.crm_sync.catalogue import MODEL_SECTIONS, SECTION_PARTS
+
+    out: list[dict[str, Any]] = []
+    for section in MODEL_SECTIONS:
+        parts: list[dict[str, Any]] = []
+        for key in (k for k in _PART_ORDER if k in SECTION_PARTS[section]):
+            now = [i for i in _part_items(draft, section, key)
+                   if not _is_join_verdict(section, key, i)]
+            old = [i for i in _part_items(base, section, key)
+                   if not _is_join_verdict(section, key, i)]
+            old_ids = {model_item_id(i) for i in old}
+            now_ids = {model_item_id(i) for i in now}
+            items = [{"id": model_item_id(i), "item": _shown_item(i),
+                      "change": "same" if model_item_id(i) in old_ids else "new"} for i in now]
+            removed = [{"id": model_item_id(i), "item": _shown_item(i)}
+                       for i in old if model_item_id(i) not in now_ids]
+            if items or removed:
+                parts.append({"key": key, "items": items, "removed": removed})
+        if parts:
+            out.append({"section": section, "parts": parts})
+    return out
+
+
+def _join_rows(draft: Mapping[str, Any], verdict: str) -> list[dict[str, Any]]:
+    """The ``code`` joins of *draft* with *verdict*, for the two lists of §10.12."""
+    return [{"id": model_item_id(i), **{k: i[k] for k in _JOIN_COPY if k in i}}
+            for i in _part_items(draft, "code", "joins") if i.get("verdict") == verdict]
+
+
+def _model_refusal(exc: Exception) -> HTTPException:
+    """The answer of a refused write. The detail is the short code only."""
+    code = str(getattr(exc, "code", "") or "refused")
+    if code in _MODEL_REFUSED_404:
+        return HTTPException(status.HTTP_404_NOT_FOUND, code)
+    if code in _MODEL_REFUSED_409:
+        return HTTPException(status.HTTP_409_CONFLICT, code)
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, code)
+
+
+async def _model_server(name: str) -> tuple[str, Any]:
+    """The org of the session and its MCP server *name*, with the flag on.
+    404 with no org, with the flag off, or for a name that the org does not
+    hold."""
+    from gateway.connections import semantic_model
+
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    if not semantic_model.connection_model_allowed(str(org)):
+        raise HTTPException(404, "off")
+    try:
+        from gateway.connections import mcp as mcp_registry
+
+        found = next((s for s in await mcp_registry.list_servers(str(org)) if s.name == name),
+                     None)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.model_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if found is None or not getattr(found, "connection_id", ""):
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    return str(org), found
+
+
+@router.get(
+    "/mcp/{name}/model", summary="The draft and the approved model of one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_model(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14): the model panel's read.
+
+    The highest version, when it is a draft, as a diff against the approved
+    version, by section and part, and the two join lists of §10.12. With the
+    flag off it answers ``state: off`` and reads no row. No item holds a key
+    of :func:`_hidden_keys`.
+    """
+    from gateway.connections import semantic_model
+
+    org = current_tenant()
+    if org and not semantic_model.connection_model_allowed(str(org)):
+        return {"server": name, "state": "off"}
+    org, server = await _model_server(name)
+    try:
+        async with tenant_session(org) as db:
+            top = await semantic_model.read_model_row(db, server.connection_id)
+            approved = await semantic_model.read_approved(db, server.connection_id)
+    except Exception as exc:  # the class only, as above
+        _log.warning("mcp.model_read_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The model could not be read.") from exc
+    draft = top if top is not None and top.state == semantic_model.STATE_DRAFT else None
+    body = draft.body if draft is not None else {}
+    return {
+        "server": name,
+        "state": "draft" if draft else "approved" if approved else "none",
+        "draft": {"version": draft.version, "made_by": draft.made_by,
+                  "untrusted_origin": bool(getattr(draft, "untrusted_origin", False))}
+        if draft else None,
+        "approved": {
+            "version": approved.version, "approved_role": approved.approved_role,
+            "approved_at": approved.approved_at.isoformat() if approved.approved_at else None,
+            "untrusted_origin": approved.untrusted_origin,
+        } if approved else None,
+        "sections": _model_sections(body, approved.body if approved else {}) if draft else [],
+        "links": _join_rows(body, "confirmed"),
+        "questions": _join_rows(body, "question"),
+    }
+
+
+class McpModelVerdict(BaseModel):
+    """The admin's verdict on one item of a draft. Ids only: a body with
+    any other key, item content too, is 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    section: StrictStr = Field(max_length=16)
+    key: StrictStr = Field(max_length=32)
+    item_id: StrictStr = Field(pattern=r"^[0-9a-f]{16}$")
+    verdict: Literal["accept", "reject"]
+
+
+def _join_names(join: Mapping[str, Any], part: str, item: Mapping[str, Any]) -> bool:
+    """True when the ``code`` join *join* names the code entity or the code
+    field *item* of *part*, on either side."""
+    if part == "entities":
+        return item.get("key") in (join.get("module"), join.get("target"))
+    sides = {(join.get("module"), join.get("field")), (join.get("target"), join.get("target_field"))}
+    return (item.get("entity"), item.get("key")) in sides
+
+
+async def _apply_verdict(db: Any, cid: str, version: int, req: McpModelVerdict) -> None:
+    """Build the change from the stored draft *version*, and write it with
+    ``accept_part``. Each write passes the items it read as ``expected``, so
+    a write of another admin in between refuses with ``stale``."""
+    from gateway.connections import semantic_model as sm
+    from gateway.crm_sync.catalogue import FIGURE_KEYS, MODEL_SECTIONS, SECTION_PARTS
+
+    if req.section not in MODEL_SECTIONS or req.key not in SECTION_PARTS[req.section]:
+        raise sm.ModelRefused("part")
+    row = await sm.read_model_row(db, cid, version)
+    if row is None:
+        raise sm.ModelRefused("version")
+    if row.state != sm.STATE_DRAFT:
+        raise sm.ModelRefused("not_draft")
+    items = _part_items(row.body, req.section, req.key)
+    at = next((n for n, i in enumerate(items) if model_item_id(i) == req.item_id), None)
+    if at is None:
+        raise sm.ModelRefused("item")
+    item = items[at]
+    if req.verdict == "reject":
+        if req.section == "code" and req.key in ("entities", "fields"):
+            # SEM-19 (§10.12.4): a code join must name two code entities and
+            # their fields. The joins that name the item leave first, so the
+            # body still passes ``shape_only`` when the item leaves.
+            joins = _part_items(row.body, "code", "joins")
+            kept = [j for j in joins if not _join_names(j, req.key, item)]
+            if kept != joins:
+                await sm.accept_part(db, cid, version, "code", "joins", kept or None,
+                                     expected=joins)
+        if req.section == "code" and req.key == "entities":
+            # §10.9: the entity leaves with its sample, so its fields drop each figure.
+            fields = _part_items(row.body, "code", "fields")
+            bare = [{k: v for k, v in f.items() if k not in FIGURE_KEYS}
+                    if f.get("entity") == item.get("key") else f for f in fields]
+            if bare != fields:
+                await sm.accept_part(db, cid, version, "code", "fields", bare, expected=fields)
+        rest = items[:at] + items[at + 1:]
+        await sm.accept_part(db, cid, version, req.section, req.key, rest or None,
+                             expected=items)
+        return
+    if req.section == "code" and req.key == "joins":
+        # §10.12 "Yes, they link": an admin join with the four keys of the code join.
+        joins = _part_items(row.body, "admin", "joins")
+        link = {"kind": "join", **{k: item[k] for k in _JOIN_COPY if k in item}}
+        if not any(all(j.get(k) == link.get(k) for k in _JOIN_COPY) for j in joins):
+            await sm.accept_part(db, cid, version, "admin", "joins", [*joins, link],
+                                 expected=joins)
+    await sm.accept_part(db, cid, version, req.section, req.key, items, expected=items)
+
+
+@router.post(
+    "/mcp/{name}/model/{version}/part", summary="Accept or reject one item of a draft",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def set_mcp_model_part(
+    name: str,
+    version: int,
+    req: McpModelVerdict,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: accept or reject one item of the draft *version*. A reject
+    removes exactly that item. An accept keeps it. An id that the stored
+    draft does not hold is 422. A version that is not a draft is 409."""
+    from gateway.connections import semantic_model
+
+    org, server = await _model_server(name)
+    try:
+        async with tenant_session(org) as db:
+            await _apply_verdict(db, str(server.connection_id), version, req)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.part",
+                      version=version, section=req.section, key=req.key,
+                      verdict=req.verdict)
+    return {"ok": True, "version": version}
+
+
+@router.post(
+    "/mcp/{name}/model/{version}/approve", summary="Approve a draft of the model",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def approve_mcp_model(
+    name: str,
+    version: int,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: approve the draft *version*. The old approved row becomes
+    archived in the same savepoint. The role comes from the session. A
+    version that is not a draft is 409."""
+    from gateway.connections import semantic_model
+
+    org, server = await _model_server(name)
+    role = str(getattr(user.role, "value", user.role))
+    try:
+        async with tenant_session(org) as db:
+            await semantic_model.approve(db, server.connection_id, version, role)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.approve",
+                      version=version)
+    return {"ok": True, "version": version}
+
+
+@router.post(
+    "/mcp/{name}/model/read-again", summary="Read the MCP server again for its model",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_model_again(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: the admin's "Read it again". One job with the key
+    ``profile:<id>:admin``, due now. A second press while that job is live
+    adds no job and answers ``live``. 409 when the worker is off, 503 on a
+    fault of the queue."""
+    org, server = await _model_server(name)
+    outcome = await profile_trigger.request_profile(org, server.connection_id)
+    if outcome == profile_trigger.FAILED:
+        raise HTTPException(503, "The read could not start. Try again later.")
+    if outcome == profile_trigger.OFF:
+        raise HTTPException(409, "off")
+    return {"state": outcome}
 
 
 #: D85: an MCP server over stdio starts a process on the host.
@@ -2516,6 +2950,7 @@ async def register_mcp_server(
             description=req.description, transport=req.transport,
             agent_scope=req.agent_scope, enabled=req.enabled,
             always_confirm=req.always_confirm, read_only_key=req.read_only_key,
+            create_only=req.create_only,
         )
     except mcp_registry.McpSwitchRefused as exc:
         # MCP-C2: both switches on, or the read-only key on an OAuth row.
@@ -2528,6 +2963,24 @@ async def register_mcp_server(
             status_code=status.HTTP_409_CONFLICT,
             detail="A local connector uses this name, and a local connector has no URL. "
                    "Use a different name, or remove the connector first.",
+        ) from None
+    except mcp_registry.MaskedUrlRefused:
+        # Task 5154 (G6): the URL holds the display mask, and it is not the
+        # mask of the stored URL. The mask is never stored as a URL, so the
+        # row stays as it was.
+        _log.info("mcp.register_masked_url", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The address shows a hidden key. Paste the full address.",
+        ) from None
+    except mcp_registry.McpNameTaken:
+        # Task 5186: an add with ``create_only`` named a server that the org
+        # has. The row stays as it was. The console reads the code and asks
+        # the member before a replace.
+        _log.info("mcp.register_name_taken", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": MCP_NAME_TAKEN, "message": _MCP_NAME_TAKEN_TEXT},
         ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
@@ -2659,7 +3112,7 @@ async def remove_mcp_server(
     try:
         from gateway.connections import mcp as mcp_registry  # noqa: PLC0415
 
-        removed = await mcp_registry.remove(org, name)
+        removed = await mcp_registry.remove(org, name, actor=user.email)
     except Exception as exc:
         # The class of the error only: a DB message can echo a bound value.
         _log.warning("mcp.remove_failed", error=type(exc).__name__)
@@ -2707,7 +3160,8 @@ async def test_mcp_server(
                         f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
-            return {"ok": False, "detail": f"Could not connect to {req.url}."}
+            # Task 5154: the URL can hold a key, so the answer names its mask.
+            return {"ok": False, "detail": f"Could not connect to {mask_server_url(req.url)}."}
         except Exception as exc:  # task 4625: the class only, never the message
             _log.warning("mcp.test_failed", error=type(exc).__name__)
             return {"ok": False, "detail": "The test failed. Check the address."}

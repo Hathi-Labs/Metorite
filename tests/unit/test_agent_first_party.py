@@ -305,6 +305,21 @@ class TestTheFirstPartyCheck:
             "client_id": AROH, "code_challenge": CHALLENGE, "redirect_uri": AROH_CB,
             "resource": "https://mcp.metorite.com/mcp", "scope": AROH_SCOPE}
 
+    async def test_no_scope_never_asks_for_studio_write(self, aroh_web, store, monkeypatch):
+        """STU-ONE-5 review P2a. With the Studio folder flag on, an authorize
+        with no ``scope`` still asks for the old default and not for
+        ``studio:write``, so a connection of the old default keeps the silent
+        continue. Mutation: return ``advertised_resource_scopes()`` for no
+        scope in ``_validate`` and this test fails."""
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+        assert "studio:write" in agent_oauth.advertised_resource_scopes()
+        assert "studio:write" not in agent_oauth.default_resource_scopes()
+        store.connections = [_covering("projects:read", "projects:write", "context:read")]
+        r = await _check(str(uuid.uuid4()), _aroh(scope=None))
+        assert r.status_code == 200, r.text
+        assert r.json()["first_party"] is True
+        assert "studio:write" not in store.calls[-1][2]["scope"]
+
     async def test_no_connection_shows_the_screen(self, aroh_web, store):
         store.connections = []
         _assert_screen(await _check(str(uuid.uuid4()), _aroh()))

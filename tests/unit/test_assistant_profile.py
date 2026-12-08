@@ -1138,6 +1138,92 @@ class TestTheConcern:
         # An absent fact is still a 404.
         assert _client().patch(f"{_URL}/facts/f9", json=body).status_code == 404
 
+    # ── "What I watch" (PZ-55, §20.1 item 4) ──
+
+    def test_the_member_edits_the_text_of_a_concern_in_settings(
+            self, fake: _FakeDB, monkeypatch) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 200, res.text
+        assert (res.json()["kind"], res.json()["text"]) == ("concern", "late invoices")
+        assert fake.row["facts"][-1] == {**_STORED_CONCERN, "text": "late invoices"}
+        # The one UPDATE holds the text guard, and no concern guard.
+        [(sql, params)] = _writes(fake)
+        assert "(CAST(:patch AS jsonb) - 'text') = CAST('{}' AS jsonb)" in sql
+        assert "c.e ->> 'kind' = 'concern'" not in sql
+        assert json.loads(params["patch"]) == {"text": "late invoices"}
+        # A Settings write records no last change.
+        assert ap.LAST_CHANGE not in fake.row
+
+    def test_the_text_guard_is_in_the_sql(self) -> None:
+        assert "(CAST(:patch AS jsonb) - 'text')" in ap._PATCH_FACT_TEXT_SQL
+        # The chat PATCH keeps the concern guard (PZ-54).
+        assert "c.e ->> 'kind' = 'concern'" in ap._PATCH_FACT_CHAT_SQL
+        assert "c.e ->> 'kind' = 'concern'" in ap._PATCH_FACT_SQL
+
+    @pytest.mark.parametrize("headers", [{"X-Profile-Via": "chat"}, _OFFER,
+                                         {"X-Profile-Via": "whatsapp"}])
+    def test_the_chat_never_edits_a_concern(self, fake: _FakeDB, monkeypatch,
+                                            headers) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"},
+                              headers=headers)
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+        assert "c.e ->> 'kind' = 'concern'" in _writes(fake)[-1][0]
+
+    @pytest.mark.parametrize("field", ["agent", "sandbox", "run_agent"])
+    def test_an_agent_session_never_edits_a_concern(self, fake: _FakeDB, monkeypatch,
+                                                    field: str) -> None:
+        import dataclasses
+
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        user = dataclasses.replace(_user(), **{field: "orchestrator" if field == "run_agent"
+                                               else object()})
+        res = _client(user).patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+
+    @pytest.mark.parametrize("body", [{"kind": "work"}, {"text": "x", "kind": "about"},
+                                      {"text": "x", "area": "goals"}])
+    def test_settings_changes_only_the_text_of_a_concern(self, fake: _FakeDB, monkeypatch,
+                                                         body) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json=body)
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+
+    def test_flag_off_settings_never_edits_a_concern(self, fake: _FakeDB,
+                                                     monkeypatch) -> None:
+        _concerns(monkeypatch, _OUT)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert "c.e ->> 'kind' = 'concern'" in _writes(fake)[-1][0]
+
+    def test_the_edit_names_the_session_member(self, fake: _FakeDB, monkeypatch) -> None:
+        """The fake holds one row, so it cannot show the refusal of member B.
+        It shows that the UPDATE names the member of the session, never of
+        the body. ``test_assistant_profile_concern_r8.py`` C6 proves the 404."""
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        _client(_user("bo@alpha.example")).patch(
+            f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert [p["uid"] for _s, p in _writes(fake)] == ["bo@alpha.example"]
+
+    def test_the_read_says_when_the_concerns_are_on(self, fake: _FakeDB,
+                                                    monkeypatch) -> None:
+        _concerns(monkeypatch, "")
+        assert "concerns_enabled" not in _client().get(_URL).json()
+        _concerns(monkeypatch, _OUT)
+        assert "concerns_enabled" not in _client().get(_URL).json()
+        _concerns(monkeypatch, _ORG)
+        assert _client().get(_URL).json()["concerns_enabled"] is True
+
     def test_a_delete_forgets_a_concern(self, fake: _FakeDB) -> None:
         _with_concern(fake)
         assert _client().delete(f"{_URL}/facts/fc1").status_code == 204

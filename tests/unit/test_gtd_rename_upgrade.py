@@ -84,7 +84,7 @@ import re
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MIGRATIONS = os.path.join(_ROOT, "infra", "postgres")
@@ -111,41 +111,49 @@ RENAMED: dict[str, tuple[str, str]] = {
 #: be shown to carry REAL data rather than an empty table. Not every table has
 #: one — the children of `people` need a parent first, and for those the row
 #: COUNT either side of the rename is the measurement.
+#: Every seed carries a real organization. The H3 template makes
+#: organization_id NOT NULL, so a row with none is refused. The CTE makes one
+#: organization per statement, and the test rolls it back.
+_ORG = (
+    "WITH o AS (INSERT INTO organization (id, slug, display_name) "
+    "VALUES (gen_random_uuid(), 'rename-keep', 'rename-keep') RETURNING id) "
+)
+
 SEED: dict[str, tuple[str, str]] = {
     "people": (
-        "INSERT INTO {t} (name, email) VALUES ('Existing Person', 'keep@rename.example')",
+        _ORG + "INSERT INTO {t} (name, email, organization_id) "
+        "SELECT 'Existing Person', 'keep@rename.example', id FROM o",
         "SELECT name FROM {t} WHERE email = 'keep@rename.example'",
     ),
-    # Since migration 239 the row needs its organization (NOT NULL, no
-    # default). The CTE makes one, and the test rolls both back.
+    # Since migration 239 the row needs its organization (NOT NULL, no default).
     "user_settings": (
-        "WITH o AS (INSERT INTO organization (id, slug, display_name) "
-        "VALUES (gen_random_uuid(), 'rename-keep', 'rename-keep') RETURNING id) "
-        "INSERT INTO {t} (user_id, organization_id) "
+        _ORG + "INSERT INTO {t} (user_id, organization_id) "
         "SELECT 'keep@rename.example', id FROM o",
         "SELECT user_id FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
     "calendar_day_state": (
-        "INSERT INTO {t} (user_id, day) VALUES ('keep@rename.example', DATE '2026-01-02')",
+        _ORG + "INSERT INTO {t} (user_id, day, organization_id) "
+        "SELECT 'keep@rename.example', DATE '2026-01-02', id FROM o",
         "SELECT user_id FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
     "calendar_rollover_log": (
-        "INSERT INTO {t} (user_id, item_id) "
-        "VALUES ('keep@rename.example', gen_random_uuid())",
+        _ORG + "INSERT INTO {t} (user_id, item_id, organization_id) "
+        "SELECT 'keep@rename.example', gen_random_uuid(), id FROM o",
         "SELECT user_id FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
     "attachments": (
-        "INSERT INTO {t} (user_id, name, path) "
-        "VALUES ('keep@rename.example', 'keep.pdf', 'data/keep.pdf')",
+        _ORG + "INSERT INTO {t} (user_id, name, path, organization_id) "
+        "SELECT 'keep@rename.example', 'keep.pdf', 'data/keep.pdf', id FROM o",
         "SELECT name FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
     "my_tasks_horizons": (
-        "INSERT INTO {t} (user_id, level, title) "
-        "VALUES ('keep@rename.example', 3, 'Ship My Tasks')",
+        _ORG + "INSERT INTO {t} (user_id, level, title, organization_id) "
+        "SELECT 'keep@rename.example', 3, 'Ship My Tasks', id FROM o",
         "SELECT title FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
     "my_tasks_reviews": (
-        "INSERT INTO {t} (user_id) VALUES ('keep@rename.example')",
+        _ORG + "INSERT INTO {t} (user_id, organization_id) "
+        "SELECT 'keep@rename.example', id FROM o",
         "SELECT user_id FROM {t} WHERE user_id = 'keep@rename.example'",
     ),
 }
@@ -217,7 +225,8 @@ def test_no_migration_creates_a_table_under_an_old_name():
 
 # -- The same, against a real Postgres (R8) ----------------------------------
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_URL = clone_url("gtd_rename")
+_gtd_rename_clone = module_clone("gtd_rename")
 
 live = pytest.mark.skipif(
     not _URL,
@@ -231,8 +240,6 @@ live = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 

@@ -94,6 +94,14 @@ The cases that the spec names with no M number, each red under its own mutation:
   ``test_a_reply_to_a_finished_run_stays_open_with_its_question_open``.
 * ``R``: the rule also binds a typed request.
   ``test_the_typed_archive_rule_does_not_change``.
+
+Task 3911 (the asker and the addressee of a row), on a committed tree:
+
+* M21. ``Q`` ``question_row``: ``run_member`` reads the address, not the name.
+  ``test_everyone_names_the_member_of_the_run_and_the_addressee`` and
+  ``test_a_row_carries_names_and_no_address``.
+* M22. ``people.core.names_of`` runs on the admin engine, so RLS does not
+  bind it. ``test_a_name_of_another_org_never_comes_back``.
 """
 
 from __future__ import annotations
@@ -169,7 +177,7 @@ FORBIDDEN_EVERYONE = (
 ROW_KEYS = {
     "run_id", "activity_id", "task_id", "task_number", "task_title", "agent_name",
     "agent_label", "client_via", "asked_at", "run_started_at", "project_path", "question",
-    "can_answer", "why",
+    "can_answer", "why", "run_member", "addressee",
 }
 
 
@@ -225,6 +233,59 @@ class TestTheShape:
         assert not filters.agent_questions_allowed(None), "no org never opens it"
 
 
+class TestThePeopleOfARow:
+    """Task 3911. The row names the member that the run acts for, and the member
+    that the question names in ``for``. Names only, never an address."""
+
+    @staticmethod
+    def _row(*, content: dict, me: str = "c@x.test", names: dict | None = None,
+             member: str = "B@x.test") -> dict:
+        run = SimpleNamespace(
+            run_id="r", task_id="t", task_number=1, task_title="T", client_via=VIA,
+            agent_label="lane-x", run_started_at=None, why=None, may_answer=False,
+            member_email=member)
+        question = SimpleNamespace(
+            id="q", created_at=None, content=content, signal_metadata={},
+            content_metadata=None)
+        return agent_questions.question_row(run, question, [], review=True, me=me,
+                                            names=names)
+
+    def test_the_row_names_the_run_member_and_the_addressee(self) -> None:
+        row = self._row(content={"body": "Merge?", "for": "a@x.test"},
+                        names={"a@x.test": "Asha", "b@x.test": "Bina"})
+        assert row["run_member"] == {"name": "Bina", "is_you": False}
+        assert row["addressee"] == {"name": "Asha", "is_you": False}
+
+    def test_the_reader_is_you(self) -> None:
+        row = self._row(content={"for": "A@X.test"}, me="a@x.test",
+                        names={"a@x.test": "Asha"}, member="A@x.test")
+        assert row["addressee"] == {"name": "Asha", "is_you": True}
+        assert row["run_member"] == {"name": "Asha", "is_you": True}
+
+    def test_no_for_gives_no_addressee_and_a_missing_name_reads_none(self) -> None:
+        row = self._row(content={"body": "Merge?"}, names={})
+        assert row["addressee"] is None
+        assert row["run_member"] == {"name": None, "is_you": False}
+        row = self._row(content={"for": "a@x.test"}, names={})
+        assert row["addressee"] == {"name": None, "is_you": False}
+
+    def test_a_row_carries_no_address_of_a_person(self) -> None:
+        row = self._row(content={"body": "Merge?", "for": "a@x.test"}, names={})
+        assert "a@x.test" not in repr(row) and "b@x.test" not in repr(row.values())
+
+    def test_the_names_read_the_one_name_query(self) -> None:
+        """``people.core.names_of`` is the one query of a name. The list and its
+        60 s badge count read no name: only the page rows do."""
+        listed = agent_questions.questions_sql(
+            "TRUE", core.Visibility(unrestricted=True, email="x", groups=(),
+                                    organization_id="o"))
+        assert "display_name" not in listed and "FROM people" not in listed
+        rows = inspect.getsource(agent_questions.question_rows)
+        assert "from gateway.routes.people.core import names_of" in rows
+        source = inspect.getsource(agent_questions)
+        assert "FROM app_user" not in source and "def names_of" not in source
+
+
 class TestTheOneText:
 
     def test_the_list_and_the_route_read_one_text(self) -> None:
@@ -235,9 +296,14 @@ class TestTheOneText:
         assert agent_runs.person_may_answer_sql("r") in listed
         assert agent_runs.answer_reason_sql("r") in listed
         assert agent_runs.question_reason_sql("r") in listed
-        source = inspect.getsource(agent_runs.may_answer_run)
-        assert "person_may_answer_sql('r')" in source
-        assert "holds_answer_role(user)" in source
+        # SW-121 (task 4825): the route reads `answer_right`, and with the
+        # flag off its core reads the text of `person_may_answer_sql`, the
+        # reason of `answer_reason_sql`, then the role test.
+        assert "answer_right(" in inspect.getsource(agent_runs.may_answer_run)
+        assert agent_runs.person_may_answer_sql("r") == (
+            f"({agent_runs.answer_reason_sql('r')} IS NOT NULL)")
+        assert "answer_reason_sql('r')" in inspect.getsource(agent_runs._answer_right_of)
+        assert "holds_answer_role(user)" in inspect.getsource(agent_runs.answer_right)
         assert "person_may_answer_sql" in inspect.getsource(filters.agent_focus_clause)
 
     def test_the_list_names_the_status_for_the_partial_index(self) -> None:
@@ -768,6 +834,92 @@ class TestWhoSeesWhat:
         async with _session(w.p) as call:
             await _ask(w, call, w.task_secret)
             assert await _rows(call, lost) == []
+
+
+async def _ask_of(w: Any, call: Any, named: str) -> str:
+    """A run of :data:`MEMBER` that asks :data:`ASSIGNEE`-style *named* in ``for``."""
+    run = await _start(w, call, user=w.agent, task=w.task)
+    asked = await _act(call, w.agent, run["id"], **{**_select("Merge it?"), "for": named})
+    assert asked.status_code == 201, asked.text
+    return run["id"]
+
+
+def _display(w: Any, email: str, name: str) -> None:
+    """The directory name (``people.name``), as ``people.core.names_of`` reads it."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE people SET name = :n WHERE lower(email) = lower(:e)"),
+                  {"n": name, "e": email})
+
+
+@_DB_GATE
+class TestThePeopleOfARowR8:
+    """Task 3911. A question asked of A (:data:`ASSIGNEE`) by a run of B
+    (:data:`MEMBER`), read by C (:data:`ADMIN`) in "Everyone"."""
+
+    async def test_everyone_names_the_member_of_the_run_and_the_addressee(self, w):
+        _display(w, MEMBER, "Bina Member")
+        _display(w, ASSIGNEE, "Asha Assignee")
+        try:
+            async with _session(w.p) as call:
+                run = await _ask_of(w, call, ASSIGNEE)
+                [row] = await _rows(call, w.admin, scope="everyone")
+                assert row["run_id"] == run
+                assert row["run_member"] == {"name": "Bina Member", "is_you": False}
+                assert row["addressee"] == {"name": "Asha Assignee", "is_you": False}
+                [row] = await _rows(call, w.assignee)
+                assert row["why"] == "asked_you"
+                assert row["addressee"] == {"name": "Asha Assignee", "is_you": True}
+                [row] = await _rows(call, w.member)
+                assert row["run_member"] == {"name": "Bina Member", "is_you": True}
+                assert row["addressee"]["is_you"] is False
+        finally:
+            _display(w, MEMBER, MEMBER)
+            _display(w, ASSIGNEE, ASSIGNEE)
+
+    async def test_a_row_carries_names_and_no_address(self, w):
+        _display(w, MEMBER, "Bina Member")
+        _display(w, ASSIGNEE, "Asha Assignee")
+        try:
+            async with _session(w.p) as call:
+                await _ask_of(w, call, ASSIGNEE)
+                got = await _list(call, w.admin, scope="everyone")
+                assert MEMBER not in got.text and ASSIGNEE not in got.text
+        finally:
+            _display(w, MEMBER, MEMBER)
+            _display(w, ASSIGNEE, ASSIGNEE)
+
+    async def test_a_question_with_no_for_has_no_addressee(self, w):
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            [row] = await _rows(call, w.admin, scope="everyone")
+            assert row["addressee"] is None
+            # The trigger of migration 206 copies the display name (the address) to `people`.
+            assert row["run_member"] == {"name": MEMBER, "is_you": False}
+
+    async def test_a_name_of_another_org_never_comes_back(self, w):
+        _display(w, B_MEMBER, "Bo Other")
+        try:
+            async with _session(w.p) as call:
+                run_a = await _ask_of(w, call, ASSIGNEE)
+                await _ask(w, call, w.task_b, agent=w.agent_b)
+                got = await _list(call, w.admin, scope="everyone")
+                assert [r["run_id"] for r in got.json()["rows"]] == [run_a]
+                assert "Bo Other" not in got.text
+                # The name read itself, in the tenant session of org A: FORCE
+                # RLS on `people` hides the member of org B.
+                scope = bind_tenant(w.org)
+                try:
+                    from gateway.routes.people.core import names_of
+
+                    async with core._tenant_session() as db:
+                        names = await names_of(db, {B_MEMBER, ASSIGNEE})
+                finally:
+                    release_tenant(scope)
+                assert names == {ASSIGNEE: ASSIGNEE}
+                [row_b] = await _rows(call, w.b_admin, scope="everyone")
+                assert row_b["run_member"] == {"name": "Bo Other", "is_you": False}
+        finally:
+            _display(w, B_MEMBER, B_MEMBER)
 
 
 @_DB_GATE

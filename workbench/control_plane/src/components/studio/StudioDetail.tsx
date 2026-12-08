@@ -6,11 +6,15 @@
  * A select draws as a chip (`Badge`), an address as a link only when it
  * passes the same check as the server (`safeHref`), and a missing value as a
  * dash. A value reads as the Table reads it: the words come from
- * `displayValue`, and a select or person draws through `ValueElement`, as a
+ * `displayValue`, and a select or person draws through `ValueChip`, as a
  * Table cell does. The sheet is generic. A caller adds its own actions beside it.
+ *
+ * The kit of a custom screen holds this block (task 4884). So it imports no
+ * chat module, and its Markdown comes through `./detailMarkdown`, which the
+ * kit build swaps. Fence: `lib/studio/studioKitClosure.test.ts`.
  */
-import { ValueElement } from "@/components/CardFieldValue";
-import { MarkdownBody } from "@/components/MarkdownMessage";
+import ValueChip from "@/components/ValueChip";
+import { MarkdownBody } from "@/components/studio/detailMarkdown";
 import { accentForHue } from "@/lib/statusAccent";
 import { type RelationNames, FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
@@ -26,7 +30,7 @@ export function Value({ field, value, names }: { field: FieldSpec; value: unknow
     case "multiSelect":
       return (
         <span className="inline-flex flex-wrap gap-1">
-          {items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind="tag" />)}
+          {items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind="tag" />)}
         </span>
       );
     case "url":
@@ -44,7 +48,7 @@ export function Value({ field, value, names }: { field: FieldSpec; value: unknow
     case "person":
       return (
         <span className="inline-flex flex-wrap gap-1">
-          {items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind="person" />)}
+          {items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind="person" />)}
         </span>
       );
     case "email":

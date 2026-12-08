@@ -25,8 +25,8 @@ Fences (R7):
 * ``chat-files-held``: no write is on ``HELD_CARD_WRITE_TOOLS``, and a held
   chat holds off each write. The read stays.
 * ``chat-files-parity``: the five rows are ``COVERED`` by the tools. Three
-  other rows are exempt with a kind of ``EXEMPT_KINDS``. The two file uploads
-  stay debt, as the avatar and the resume uploads of P-5b-2 do.
+  other rows are exempt with a kind of ``EXEMPT_KINDS``. PAR-13c (task 5006,
+  the owner answer 5072291e) exempted the two file uploads as ``file-upload``.
 
 Mutations run on 2026-11-27, each red here: skip the card of a write, send
 the write on a reject, read the memory id for the header, drop the shared-room
@@ -664,7 +664,8 @@ def test_no_write_is_on_the_held_card_list_and_a_held_chat_holds_each_off(
 # ── chat-files-parity ───────────────────────────────────────────────────────
 
 
-#: The ten rows of task 4014, and the decision of each.
+#: The ten rows of task 4014, and the decision of each. PAR-13c (task 5006)
+#: moved the two file uploads from DEBT to EXEMPT as ``file-upload``.
 ROWS = {
     "GET /api/agent/workspace/{}": ("COVERED", "list_chat_files"),
     "GET /api/agent/workspace/{}/history": ("COVERED", "list_chat_files"),
@@ -672,8 +673,8 @@ ROWS = {
     "POST /api/agent/workspace/{}/promote": ("COVERED", "promote_chat_file"),
     "DELETE /api/agent/workspace/{}/file": ("COVERED", "delete_chat_file"),
     "PATCH /api/agent/workspace/{}": ("EXEMPT", "chat"),
-    "POST /api/agent/workspace/{}/upload": ("DEBT", "P-7"),
-    "POST /api/agent/artifacts/upload": ("DEBT", "P-7"),
+    "POST /api/agent/workspace/{}/upload": ("EXEMPT", "file-upload"),
+    "POST /api/agent/artifacts/upload": ("EXEMPT", "file-upload"),
     "POST /api/artifacts/compile": ("EXEMPT", "download"),
     "POST /api/documents/pdf": ("EXEMPT", "download"),
 }
@@ -681,12 +682,8 @@ ROWS = {
 
 @pytest.mark.parametrize(("row", "decision"), ROWS.items())
 def test_each_row_of_the_task_has_its_decision(row: str, decision: tuple[str, str]) -> None:
-    """Mutation: move a file upload to EXEMPT again -> red."""
+    """Mutation: move a file upload back to DEBT -> red."""
     table, value = decision
-    if table == "DEBT":
-        # A file upload stays debt (P-5b-2 precedent), and no kind is added for it.
-        assert cp.DEBT[row] == value and row not in cp.EXEMPT and row not in cp.COVERED
-        return
     assert row not in cp.DEBT
     if table == "COVERED":
         assert cp.COVERED[row] == value and row not in cp.EXEMPT

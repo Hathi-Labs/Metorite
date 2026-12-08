@@ -191,21 +191,42 @@ async def draft_agenda(
 
 # ── Storage ─────────────────────────────────────────────────────────────────
 
-async def get_agenda(meeting_id: str) -> list[dict]:
-    # H4: shared helper also consumed by the copilot orchestrator background
-    # task (`copilot._run`), which has no ambient tenant; derive it from the
-    # meeting row before moving this off `_get_db`.
+_AGENDA_SQL = "SELECT agenda FROM meeting WHERE id = CAST(:id AS UUID)"
+
+
+async def get_agenda(meeting_id: str, db: Any = None) -> list[dict]:
+    """The agenda of a meeting ([] if none). Never raises.
+
+    No production code calls this function since task 5060. The copilot
+    task reads through ``get_agenda_strict``, and the agenda route reads
+    through ``load_owned_meeting``. With no ``db`` it reads on the unbound
+    session, which reads no row under FORCE RLS."""
     try:
-        async with await _get_db() as db:
+        if db is not None:
             row = (
-                await db.execute(
-                    text("SELECT agenda FROM meeting WHERE id = CAST(:id AS UUID)"),
-                    {"id": meeting_id},
-                )
+                await db.execute(text(_AGENDA_SQL), {"id": meeting_id})
             ).fetchone()
+        else:
+            # H4: the unbound session. No production caller takes this
+            # path since slice C of task 4778.
+            async with await _get_db() as unbound:
+                row = (
+                    await unbound.execute(text(_AGENDA_SQL), {"id": meeting_id})
+                ).fetchone()
         return normalize_agenda(row.agenda) if row is not None else []
     except Exception:
         return []
+
+
+async def get_agenda_strict(meeting_id: str, db: Any) -> list[dict]:
+    """The agenda of a meeting, for the copilot task (task 5060).
+
+    A meeting with no agenda gives ``[]``. A failed read RAISES, so
+    ``copilot._read_start`` stops the run. ``get_agenda`` turns that error
+    into ``[]``. ``db`` is the bound session of ``_read_start``.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
+    row = (await db.execute(text(_AGENDA_SQL), {"id": meeting_id})).fetchone()
+    return normalize_agenda(row.agenda) if row is not None else []
 
 
 async def get_instructions(owner_email: str) -> str:
@@ -227,8 +248,11 @@ async def get_instructions(owner_email: str) -> str:
 
 async def instructions_for_meeting(meeting_id: str) -> str:
     """Standing instructions of whoever owns this meeting."""
-    # H4: copilot-oriented helper (no request caller today); a background
-    # caller has no ambient tenant — derive it from the meeting row.
+    # Task 4778 slice D: this helper has NO caller today. It reads on the
+    # unbound get_db(), so under FORCE RLS it finds no meeting and returns
+    # "". The live copilot reads the instructions through `_read_start`.
+    # A new caller must first bind the tenant through `live.job_meeting_org`
+    # and change this read to `_tenant_session()`.
     try:
         async with await _get_db() as db:
             row = (
@@ -269,7 +293,7 @@ async def read_agenda(
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """The agenda of the meeting. Owner only, read in the bound tenant
-    (task 3966). ``get_agenda`` stays for the copilot task."""
+    (task 3966). The copilot task reads through ``get_agenda_strict``."""
     async with _tenant_session() as db:
         row = await load_owned_meeting(db, meeting_id, user.email, columns="m.agenda")
     return {"agenda": normalize_agenda(row.agenda)}

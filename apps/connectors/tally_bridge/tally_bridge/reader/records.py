@@ -64,6 +64,34 @@ def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
     return [el for el in root.iter(tag) if id(el) not in counts]
 
 
+@dataclass(frozen=True)
+class Company:
+    name: str
+    books_from: date | None
+
+
+def companies(root: ET.Element) -> list[Company]:
+    """The open companies with BOOKSFROM, from ``BridgeCompanies`` (R02).
+
+    Recorded R02 (2026-12-02): ``<BOOKSFROM TYPE="Date">20260401</BOOKSFROM>``.
+    The ``CMPINFO`` count ``<COMPANY>61</COMPANY>`` is not a company.
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    out = []
+    for el in root.iter("COMPANY"):
+        if id(el) in counts:
+            continue
+        name = _name(el)
+        if not name:
+            continue
+        try:
+            start = from_tally_date(_text(el, "BOOKSFROM"))
+        except ValueError:
+            start = None
+        out.append(Company(name, start))
+    return out
+
+
 def company_names(root: ET.Element) -> list[str]:
     """The open companies, from the answer to ``BridgeCompanies`` (R02)."""
     names = [_name(el) for el in _objects(root, "COMPANY")]

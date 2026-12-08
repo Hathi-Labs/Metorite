@@ -1634,6 +1634,20 @@ def graph_as_app(_session_catalog, monkeypatch):
         eng.dispose()
 
 
+def _lend_create(conn, role: str) -> bool:
+    """Grant *role* CREATE on schema public when it lacks it, and say so
+    (task 5473). PG16 lets a login that is not a superuser give an object
+    only to a role with CREATE on its schema. The caller revokes it in the
+    same transaction, so a right the role already had stays."""
+    from sqlalchemy import text
+
+    if conn.execute(text("SELECT has_schema_privilege(:r, 'public', 'CREATE')"),
+                    {"r": role}).scalar():
+        return False
+    conn.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
+    return True
+
+
 def _admin(cat: Any, sql: str, **params: Any) -> list[Any]:
     from sqlalchemy import text
 
@@ -1709,7 +1723,8 @@ def test_r8_the_table_is_forced_scoped_and_keyed_to_the_chat(graph_as_app) -> No
                                "WHERE relname = 'maf_agent_session'")
     assert [tuple(r) for r in rel] == [(True, True)]
     pol = _admin(graph_as_app, "SELECT polname FROM pg_policy "
-                               "WHERE polrelid = 'maf_agent_session'::regclass")
+                               "WHERE polrelid = 'maf_agent_session'::regclass "
+                               "AND polname <> 'r8_owner_parity'")
     assert [r[0] for r in pol] == ["maf_agent_session_tenant_isolation"]
     fks = _admin(graph_as_app, """
         SELECT confrelid::regclass::text, confdeltype FROM pg_constraint
@@ -1801,52 +1816,62 @@ def test_r8_the_migration_alone_forces_and_scopes_the_table(
     tid = _tid()
     _chat(org_a, tid)
     _one_turn(org_a, tid, _PROPOSE, _ASK)
-    try:
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
-            with c.connection.dbapi_connection.cursor() as cur:
-                cur.execute(_migration_body())
-            c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
-        rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
-                                   "FROM pg_class WHERE relname = 'maf_agent_session'")
-        assert [tuple(r) for r in rel] == [(True, True)]
-        with app_engine.connect() as c:
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
-                seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
-                seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            assert (seen_b, seen_a) == (0, 1)
-            with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+    # Task 5473. Cloud SQL's `postgres` is not a superuser. PG16 lets it give
+    # the table to the app role only when it may SET ROLE to that role, and
+    # take it back only when it holds the privileges of that role. `member_of`
+    # grants both for the block, and nothing on CI (a superuser).
+    from tests.unit.r8_roles import member_of
+
+    with member_of(graph_as_app.admin_engine, _APP_ROLE):
+        try:
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
+                c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
+                with c.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(_migration_body())
+                lent = _lend_create(c, _APP_ROLE)
+                c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
+                if lent:
+                    c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{_APP_ROLE}"'))
+            rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
+                                       "FROM pg_class WHERE relname = 'maf_agent_session'")
+            assert [tuple(r) for r in rel] == [(True, True)]
+            with app_engine.connect() as c:
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
+                    seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                assert (seen_b, seen_a) == (0, 1)
+                with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    c.execute(text(
+                        "INSERT INTO maf_agent_session (organization_id, thread_id, "
+                        "agent_name, session_json, transcript_digest, session_fingerprint) "
+                        "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
+                        {"a": org_a, "t": tid, "d": "0" * 64})
+                assert "row-level security" in str(refused.value).lower()
+        finally:
+            # A move of the owner moves the grants of the old owner too, so the app
+            # role gets its grant back when the table moves back.
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
+                c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
                 c.execute(text(
-                    "INSERT INTO maf_agent_session (organization_id, thread_id, "
-                    "agent_name, session_json, transcript_digest, session_fingerprint) "
-                    "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
-                    {"a": org_a, "t": tid, "d": "0" * 64})
-            assert "row-level security" in str(refused.value).lower()
-    finally:
-        # A move of the owner moves the grants of the old owner too, so the app
-        # role gets its grant back when the table moves back.
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
-            c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text(
-                "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
-                "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
-                "WITH CHECK (organization_id = "
-                "current_setting('app.tenant_id', true)::uuid)"))
-            c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
-                           f"TO {_APP_ROLE}"))
+                    "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
+                    "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
+                    "WITH CHECK (organization_id = "
+                    "current_setting('app.tenant_id', true)::uuid)"))
+                c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
+                               f"TO {_APP_ROLE}"))
 
 
 @_DB_GATE

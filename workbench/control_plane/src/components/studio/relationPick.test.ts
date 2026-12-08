@@ -496,7 +496,8 @@ describe("the related pick of a bare task, person or project (REL-R4c-3)", () =>
         expect(m[0], f).toMatch(/\bdeclared=\{/);
       }
     }
-    expect(n).toBe(9);
+    // STU task 4848: the logic form of AppFrame is the tenth surface.
+    expect(n).toBe(10);
     const frame = readFileSync(new URL(files[1], import.meta.url), "utf8");
     expect(frame).toMatch(/<StudioRecord [^>]*declared=\{detail\.objectNames\}/);
   });

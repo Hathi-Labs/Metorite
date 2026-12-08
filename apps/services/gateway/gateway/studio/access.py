@@ -123,12 +123,18 @@ async def member_owns_package(
         return None
 
 
-async def member_reads_package(
+async def member_package(
     db: Any, *, member: str, package_id: object, organization_id: str | None,
     studio_held: bool | None = None,
-) -> bool:
-    """True when *member* may read the package *package_id* in the org bound
-    to *db*. *db* is a ``tenant_session``. Never raises.
+) -> Any:
+    """The package *package_id* as *member* reads it in the org bound to *db*,
+    or None. *db* is a ``tenant_session``. Never raises.
+
+    The answer is the owner's ``packages_store.Package`` (the draft), or the
+    ``package_host.viewer.InstalledApp`` of an install (J2a), or None. A caller
+    that reads records for an install viewer limits them to the objects and
+    the fields of the installed version, as each record door of
+    ``routes/studio/invoke.py`` does (``_installed_object``).
 
     *studio_held* is the answer of :func:`members_holding_studio` for *member*.
     A caller that holds *db* passes it, so this call opens no second session.
@@ -141,21 +147,33 @@ async def member_reads_package(
     try:
         pid = str(uuid.UUID(str(package_id)))
         if "@" not in who:
-            return False
+            return None
         # The HTTP door holds feature:studio, and the run door holds it through
         # the same resolver. An author who is not active, or who lost the
         # feature, reads nothing here.
         if studio_held is None:
             studio_held = await _holds_studio(who, str(organization_id or ""))
         if not studio_held:
-            return False
+            return None
         # A savepoint: a failed read must not poison the caller's transaction.
         async with db.begin_nested():
-            if await packages_store.get_package(db, who, pid) is not None:
-                return True
+            owned = await packages_store.get_package(db, who, pid)
+            if owned is not None:
+                return owned
             if not package_host_allowed(organization_id):
-                return False
-            return await viewer.installed_app(db, viewer=who, app_id=pid) is not None
+                return None
+            return await viewer.installed_app(db, viewer=who, app_id=pid)
     except Exception as exc:  # fail closed
         _log.warning("studio.access.read_check_failed", error=type(exc).__name__)
-        return False
+        return None
+
+
+async def member_reads_package(
+    db: Any, *, member: str, package_id: object, organization_id: str | None,
+    studio_held: bool | None = None,
+) -> bool:
+    """True when *member* may read the package *package_id* in the org bound
+    to *db*: :func:`member_package` finds it. Never raises."""
+    return await member_package(
+        db, member=member, package_id=package_id, organization_id=organization_id,
+        studio_held=studio_held) is not None

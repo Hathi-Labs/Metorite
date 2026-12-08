@@ -378,6 +378,40 @@ async def test_build_tool_reaches_only_the_gated_run(
         assert names.count("build_tool") == 1
 
 
+async def test_the_real_run_carries_the_seam_and_its_clear_tools_are_owned(
+        staging_shape, orchestrator, store, monkeypatch) -> None:  # noqa: F811
+    """SBX-20c done-when 28 (``agent_sandbox.md`` §12.8). After the real
+    pack step and the real injection of the orchestrator, the run mark seam
+    is a middleware of the agent. Each clear tool that the run holds
+    (``build_tool`` and ``run_tool`` here) is the platform's own object, and
+    so are the two loaders. Else a clear call would mark the run, and no
+    inline build could skip the card. A Copilot-shaped agent gets no seam,
+    so no call of it is vouched for.
+
+    Mutations: drop ``_apply_run_mark`` from ``_inject_agent_tools``, or the
+    record of ``build_tool`` in ``_add_build_tool``, or of a loader in
+    ``tool_packs`` -> red."""
+    from acb_skills import egress
+
+    names = await _offered(monkeypatch, orchestrator, {})
+    assert "build_tool" in names and "run_tool" in names
+    [agent] = orchestrator
+    assert isinstance(agent.middleware[0], egress.MarkRunOnToolCall), agent.middleware
+    clear = [(ti._tool_name(t), t) for _label, pool in ti._own_tool_pools(agent) for t in pool
+             if ti._tool_name(t) in egress.RUN_CLEAR_TOOLS]
+    assert {"build_tool", "run_tool"} <= {n for n, _t in clear}, clear
+    for name, item in clear:
+        assert egress._platform_owned(item, name), name
+        assert egress.run_clear_call(item, []), name
+    for item, name in ((tp.find_tool(()), tp.FIND_TOOL), (tp.load_tool(()), tp.LOAD_TOOL),
+                       (tp.load_tool((), multi=True), tp.LOAD_TOOL)):
+        assert egress.run_clear_call(item, []), name
+    copilot = type("CopilotShaped", (), {"_permission_handler": None, "middleware": []})()
+    agents = [copilot]
+    ti._apply_run_mark(agents)
+    assert agents[0] is copilot and copilot.middleware == []
+
+
 @pytest.mark.parametrize("whatsapp", [True, False])
 async def test_build_tool_is_not_in_the_whatsapp_pack_turn(
         store, monkeypatch, whatsapp) -> None:  # noqa: F811

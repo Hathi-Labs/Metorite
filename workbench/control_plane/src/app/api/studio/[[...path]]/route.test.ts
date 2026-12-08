@@ -8,7 +8,8 @@
 // source check fails. Sign every POST and the "signs only the action route"
 // test fails. Drop the Retry-After copy and the 503 test fails. Drop the
 // `sameOrigin` check and the "signs only a POST from a page of this origin"
-// test fails (run 2026-11-03, before the fix).
+// test fails (run 2026-11-03, before the fix). J7-UI: drop `ifMatchOf` and the
+// "forwards If-Match of the PUT to settings/code" test fails.
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -218,6 +219,72 @@ POST
     }
   });
 
+  // STU-E3-2a. Mutation: pass the view header for each origin, and the cross-origin case turns red.
+  // Mutation: forward the browser's view header as it came, and the bad value case turns red.
+  it("signs v2 and sends X-Studio-View only for a same-origin POST to an action path with a good view", async () => {
+    const action = ["apps", APP, "actions", "add"];
+    const sign = vi.spyOn(Date, "now").mockReturnValue(1_790_000_000_000);
+    const post = (headers: Record<string, string>, path = action) =>
+      POST(req("http://x/api/studio/a", { method: "POST", body: "{}", headers }), ctx(path));
+    try {
+      await post({ ...SAME_ORIGIN, "x-studio-view": "new_order" });
+      const headers = seen[0].init.headers as Record<string, string>;
+      const mac = createHmac("sha256", KEY)
+        .update(`v2\n1790000000\na@example.com\nPOST\n/studio/apps/${APP}/actions/add\nnew_order`)
+        .digest("hex");
+      expect(headers["X-Studio-Direct"]).toBe(`v2.1790000000.${mac}`);
+      expect(headers["X-Studio-View"]).toBe("new_order");
+      expect(Object.keys(headers).sort()).toEqual(["Authorization", "Content-Type", "X-Studio-Direct", "X-Studio-View"]);
+      seen.length = 0;
+      // A cross-origin POST: no proof and no view.
+      await post({ origin: "https://evil.example", "sec-fetch-site": "cross-site", "x-studio-view": "new_order" });
+      // A bad view value: a v1 proof and no view.
+      for (const bad of ["New", "a b", "a.b", "a".repeat(49), "new_order;x"]) {
+        await post({ ...SAME_ORIGIN, "x-studio-view": bad });
+      }
+      // The CSV import of an object: a v1 proof and no view.
+      await post({ ...SAME_ORIGIN, "x-studio-view": "new_order" }, ["packages", APP, "objects", "ledger", "import"]);
+      // A GET of the action path: no proof and no view.
+      await GET(req("http://x/api/studio/a", { headers: { ...SAME_ORIGIN, "x-studio-view": "new_order" } }), ctx(action));
+      expect(seen).toHaveLength(8);
+      for (const call of seen) {
+        const h = call.init.headers as Record<string, string>;
+        expect(Object.keys(h)).not.toContain("X-Studio-View");
+        if (h["X-Studio-Direct"]) expect(h["X-Studio-Direct"].startsWith("v1.")).toBe(true);
+      }
+      expect((seen[0].init.headers as Record<string, string>)["X-Studio-Direct"]).toBeUndefined();
+      expect((seen.at(-1)!.init.headers as Record<string, string>)["X-Studio-Direct"]).toBeUndefined();
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
+  // STU-L1c D1. Mutation: drop `!askedCall(req)` and each asked case turns red, because the
+  // proxy signs it. Mutation: test `ask=1` only, and the `request_id`, `ask=0` and `a%73k` cases turn red.
+  it("signs no POST whose query holds ask or request_id, and still forwards the query (L1c D1)", async () => {
+    const action = ["apps", APP, "actions", "add"];
+    const post = (qs: string, headers: Record<string, string> = {}) =>
+      POST(req(`http://x/api/studio/a${qs}`, { method: "POST", body: "{}", headers: { ...SAME_ORIGIN, ...headers } }), ctx(action));
+    const asked = ["?ask=1", "?ask=0", "?ask=", "?ask", "?request_id=r-1", "?request_id=",
+      "?a%73k=1", "?x=1&request_id=r-2", "?ask=1&request_id=r-3"];
+    for (const qs of asked) await post(qs, { "x-studio-view": "new_order" });
+    expect(seen).toHaveLength(asked.length);
+    seen.forEach((call, i) => {
+      const h = call.init.headers as Record<string, string>;
+      expect(Object.keys(h)).not.toContain("X-Studio-Direct");
+      expect(Object.keys(h)).not.toContain("X-Studio-View");
+      const qs = new URLSearchParams(asked[i].slice(1)).toString();
+      expect(call.url).toBe(`http://gw.test/studio/apps/${APP}/actions/add?${qs}`);
+    });
+    seen.length = 0;
+    // A member's own Save holds neither key, so it keeps the proof. So does a key that only looks like one.
+    for (const qs of ["", "?asked=1", "?requestid=1", "?preview=1"]) await post(qs);
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(Object.keys(call.init.headers as Record<string, string>)).toContain("X-Studio-Direct");
+    }
+  });
+
   it("forwards Retry-After on a 503", async () => {
     reply = () =>
       new Response(JSON.stringify({ detail: { code: "store_busy" } }), {
@@ -344,14 +411,91 @@ POST
     expect(res.status).toBe(502);
   });
 
+  it("forwards If-Match of the PUT to settings/code, and of no other call (J7-UI)", async () => {
+    // Mutation: drop `ifMatchOf` from the headers and the first expect fails.
+    const token = "2026-12-01T10:00:00+00:00";
+    const put = (path: string[], method: "PUT" | "POST" | "GET" = "PUT") =>
+      (method === "PUT" ? PUT : method === "POST" ? POST : GET)(
+        req(`http://x/api/studio/${path.join("/")}`, {
+          method, headers: { "if-match": token, "x-user-email": "evil@example.com" },
+          ...(method === "GET" ? {} : { body: JSON.stringify({ writers: [] }) }),
+        }),
+        ctx(path),
+      );
+    await put(["settings", "code"]);
+    expect(seen[0].url).toBe("http://gw.test/studio/settings/code");
+    expect(seen[0].init.headers as Record<string, string>).toMatchObject({ "If-Match": token });
+    expect(Object.keys(seen[0].init.headers as Record<string, string>).sort()).toEqual(
+      ["Authorization", "Content-Type", "If-Match"]);
+    seen.length = 0;
+    await put(["settings", "code", "pause"], "POST");
+    await put(["settings", "code"], "GET");
+    await put(["skills"]);
+    await put(["settings", "code", "mine"]);
+    await put(["x", "settings", "code"]);
+    expect(seen).toHaveLength(5);
+    for (const call of seen) {
+      expect(Object.keys(call.init.headers as Record<string, string>)).not.toContain("If-Match");
+    }
+  });
+
+  it("sends no If-Match when the browser sent none", async () => {
+    await PUT(req("http://x/api/studio/settings/code", { method: "PUT", body: "{}" }), ctx(["settings", "code"]));
+    expect(Object.keys(seen[0].init.headers as Record<string, string>)).not.toContain("If-Match");
+  });
+
   it("adds no identity, no tenant and no header beyond gatewayHeaders and the proof (source check)", () => {
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
     expect(src.toLowerCase()).not.toContain("x-user-email");
     expect(src.toLowerCase()).not.toContain("x-studio-direct");
+    // STU-E3-2a: the view header is named once, in lib/gateway.ts, and only that helper sends it on.
+    expect(src.toLowerCase()).not.toContain("x-studio-view");
     expect(src).not.toContain("organization_id");
     expect(src).not.toContain("STUDIO_DIRECT_KEY");
     expect(src).toContain("refuseUnsafePath(path)");
     expect(src.match(/gatewayHeaders\(/g)).toHaveLength(1);
     expect(src.match(/studioDirectHeaders\(/g)).toHaveLength(1);
+  });
+
+  // STU-D13d fence: the file of a record is bytes. Mutation: parse each answer as JSON again,
+  // and the PDF case fails, because the body turns into `{}`.
+  it("passes a PDF answer through byte for byte, with its type, disposition, length, nosniff and cache rule only", async () => {
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0xfe, 0x0d]);
+    reply = () => new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": "inline; filename=\"a.pdf\"",
+        "Content-Length": String(bytes.length),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Set-Cookie": "s=1",
+        "X-Other": "no",
+      },
+    });
+    const path = ["packages", APP, "objects", "report", "records", APP, "files", APP];
+    const res = await GET(req(`http://x/api/studio/${path.join("/")}`), ctx(path));
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-disposition")).toBe("inline; filename=\"a.pdf\"");
+    expect(res.headers.get("content-length")).toBe(String(bytes.length));
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(res.headers.get("x-other")).toBeNull();
+    expect(seen[0].url).toBe(`http://gw.test/studio/${path.join("/")}`);
+  });
+
+  it("keeps the JSON path for a JSON answer: the parsed body, the status and Retry-After", async () => {
+    reply = () => new Response(JSON.stringify({ detail: { code: "not_found" } }), {
+      status: 404, headers: { "Content-Type": "application/json", "Retry-After": "3", "X-Other": "no" },
+    });
+    const res = await GET(req("http://x/api/studio/packages"), ctx(["packages"]));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ detail: { code: "not_found" } });
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(res.headers.get("retry-after")).toBe("3");
+    expect(res.headers.get("x-other")).toBeNull();
   });
 });

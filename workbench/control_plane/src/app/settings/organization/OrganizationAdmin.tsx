@@ -69,14 +69,6 @@ import {
 } from "./lib/sealPreview";
 import BrandingTab from "./BrandingTab";
 import EmailTab from "./EmailTab";
-import {
-  afterInvite,
-  describe as describeInvite,
-  fromInviteFailure,
-  memberExists,
-  shouldStayOpen,
-  type InviteOutcome,
-} from "./lib/inviteSeat";
 import SeatsTab from "./SeatsTab";
 import { orgTabFromSearch } from "./lib/orgTab";
 import type {
@@ -86,6 +78,7 @@ import type {
   Role,
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
+import InviteForm from "@/components/InviteForm";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -189,6 +182,8 @@ const PURGE_LABELS: Record<string, string> = {
   failure_event_rows: "tool failure record",
   studio_skill_runs: "AI Studio skill run",
   studio_private_views: "private AI Studio saved view",
+  // WS-STU C23c: the member's favourite codes of a code list.
+  studio_code_favourites: "favourite code",
   connection_asks: "connection request",
   chat_topics: "private chat topic",
   chat_pending_asks: "chat card question",
@@ -1344,11 +1339,8 @@ function RequestRow({
 }
 
 /**
- * Invite a member (`launch_surface.md` §6.3).
- *
- * The invite assigns no seat (task 4255). The one plan it assigned was `core`,
- * and membership itself holds the Core seat, so the Console refuses that assign
- * with 400 (`customer_console/main.py` `assign_seat_admin`).
+ * Invite a member (`launch_surface.md` §6.3). The dialog is the frame. The form
+ * is the shared `InviteForm`, which the Get started card draws as well (OB-1c).
  */
 function InviteDialog({
   roles,
@@ -1359,57 +1351,6 @@ function InviteDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
-  const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState("member");
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<InviteOutcome | null>(null);
-
-  const assignable = roles.filter((r) => r.slug !== "agent_service");
-
-  const submit = async () => {
-    setBusy(true);
-    setOutcome(null);
-    const target = email.trim();
-    try {
-      // WS-30 SC-2c (D50): `/api/admin/members/invite` SHADOWS the catch-all
-      // for this one path — it forwards the identical gateway call and, on a
-      // deployment configured for it, sends ONE notification email, reporting
-      // the channel back as `email_channel` ("disabled" | "sent" | "failed").
-      // A refusal is relayed verbatim, so the failure arm below is unchanged.
-      const res = await fetch("/api/admin/members/invite", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: target,
-          display_name: displayName.trim(),
-          roles: [role],
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setOutcome(fromInviteFailure(body.detail ?? "Invite failed."));
-        return;
-      }
-      const inviteBody = (await res.json().catch(() => ({}))) as {
-        email_channel?: "disabled" | "sent" | "failed";
-      };
-      const emailChannel = inviteBody.email_channel ?? "disabled";
-
-      const result = afterInvite(emailChannel);
-      setOutcome(result);
-      // Refresh the roster, so the new member appears.
-      if (memberExists(result)) await onDone();
-      if (!shouldStayOpen(result)) onClose();
-    } catch (e) {
-      setOutcome(
-        fromInviteFailure(e instanceof Error ? e.message : "Invite failed."),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
@@ -1432,72 +1373,7 @@ function InviteDialog({
             <Icon name="X" size={15} />
           </button>
         </div>
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Work email
-        </label>
-        <input
-          autoFocus
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="person@fracktal.in"
-          className="mb-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        />
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Display name (optional)
-        </label>
-        <input
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          className="mb-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        />
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Role
-        </label>
-        <select
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-          className="mb-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        >
-          {assignable.map((r) => (
-            <option key={r.slug} value={r.slug}>
-              {r.display_name}
-            </option>
-          ))}
-        </select>
-        <p className="mb-4 text-[11px] text-muted-foreground">
-          {assignable.find((r) => r.slug === role)?.description ?? ""}
-        </p>
-
-        {/* One message slot — the copy names the outcome
-            (`lib/inviteSeat.ts`). A member that EXISTS is never reported in a
-            way that reads as a failed invite, or an admin re-sends it. */}
-        {outcome && (
-          <p
-            className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
-              memberExists(outcome)
-                ? "border-warning/30 bg-warning/10 text-warning"
-                : "border-destructive/30 bg-destructive/10 text-destructive"
-            }`}
-          >
-            {describeInvite(outcome, displayName.trim() || email.trim())}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-border px-4 py-2 text-sm text-muted-foreground tech-transition hover:text-foreground"
-          >
-            Cancel
-          </button>
-          <Button size="none" layout="flex items-center" onClick={() => void submit()} disabled={busy || !email.includes("@")} className="gap-1.5 px-4 py-2 text-sm">
-            {busy && <Icon name="Loader2" size={14} className="animate-spin" />}
-            Invite
-          </Button>
-        </div>
+        <InviteForm roles={roles} onSent={onDone} onClose={onClose} />
       </div>
     </div>
   );

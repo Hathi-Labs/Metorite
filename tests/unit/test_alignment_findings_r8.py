@@ -355,7 +355,7 @@ def test_r8_force_rls_one_policy_and_a_replay_changes_nothing(w: Any) -> None:
     assert _q(w.p, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                    "WHERE oid = to_regclass('public.pm_alignment_findings')") == [(True, True)]
     assert _q(w.p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'pm_alignment_findings'") == [(True, True)]
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'pm_alignment_findings'") == [(True, True)]
     assert len(_q(w.p, "SELECT 1 FROM pg_trigger WHERE tgname = "
                        "'pm_alignment_findings_same_org'")) == 1
 
