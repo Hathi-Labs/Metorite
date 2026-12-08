@@ -83,9 +83,10 @@ The answers came from keyword search and from one mail at a time. One answer sai
 
 **In scope.**
 
-1. The measurement: a mail question set and its baseline (MIQ-1).
-2. Rung 2, MIQ-2 to MIQ-7: the text of each file, and the parts of long mails and files with vectors. Also one hybrid read that returns the file, the page and the quote. Then the re-rank of mail hits, and an index job after an import.
-3. Rung 3, MIQ-8 to MIQ-11: a digest of each thread and the link from a thread to its customer. Then a rollup of each customer for each month, and the chat read.
+1. Rung 1, MIQ-1 and MIQ-5a: a mail question set and its baseline. Also email search that finds a mail by meaning.
+2. Rung 2, MIQ-9, MIQ-2, MIQ-3 and MIQ-1b: the link from a thread to its customer, and the text of each file. Then the production check with the member.
+3. Rung 3, MIQ-8, MIQ-10 and MIQ-11: a digest of each thread, a rollup of each customer for each month, and the chat read.
+4. Later, MIQ-4 to MIQ-7: the parts of long mails and files with vectors, and one hybrid read that returns the file, the page and the quote. Then the re-rank of mail hits, and an index job after an import. Each one starts only when MIQ-1 shows that search is the weak point.
 
 **Non-goals.**
 
@@ -131,7 +132,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 
 ---
 
-## 5. Rung 2: find anything, files included
+## 5. Find anything, files included (MIQ-2 and MIQ-3 in rung 2, MIQ-4 to MIQ-7 Later)
 
 ### 5.1 The text of each file (MIQ-2)
 
@@ -204,7 +205,7 @@ Today a person runs `backfill_email_embeddings.py` by hand after a large import.
 - The "Mail history" banner row of HIST-3 shows the progress: "Indexing older mail: 12,400 of 56,300".
 - The scripts stay for a repair.
 
-### 5.7 Cost of rung 2 for the mailbox of §1.1
+### 5.7 Cost of §5 for the mailbox of §1.1
 
 Each number is an estimate that its slice measures and writes on its task.
 
@@ -217,7 +218,7 @@ Each number is an estimate that its slice measures and writes on its task.
 
 ---
 
-## 6. Rung 3: know each customer from mail
+## 6. Know each customer from mail (MIQ-9 in rung 2, MIQ-8, MIQ-10 and MIQ-11 in rung 3)
 
 ### 6.1 A digest of each thread (MIQ-8)
 
@@ -276,7 +277,7 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 - **The customer card** (task 2920, board only) gets a "Mail" part. The part shows the asking member's own rollup only.
 - The tool needs the fences of a new chat tool: `chatPlacement.ts`, the pack size pins of `test_tool_packs_registry.py` and `test_no_egress_tool_audit.py`.
 
-### 6.5 Cost of rung 3 for the mailbox of §1.1
+### 6.5 Cost of §6 for the mailbox of §1.1
 
 | Item | Estimate |
 |---|---|
@@ -350,7 +351,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-2 | 2 | `email_attachment_texts`, its writer job for new mail, its caps, its purge and its count in `stored_bytes`. `read_email_attachment` reads it first | HIGH (migration, stored member data) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-1) | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_texts_r8.py` (new), `test_mail_intel_privacy_r8.py` (new), `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py`, `test_tenant_coverage.py` | A new mail with a PDF gets its text once. A second org and a second member read 0 rows. A purge removes the rows. The MIQ-1 "find in a file" class gains | MIQ-1 | 5656 |
 | MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | AGENT-SAFE dark. The production run waits on Q-MIQ-1 and the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. Run `--estimate` first and post the result on the task | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` (new) | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
 | MIQ-4 | Later | `email_part_vectors`, the part writer in the embed sweep, `--parts` in the backfill script, and the HNSW indexes | HIGH (migration, index) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_email_part_vectors_r8.py` (new), `test_email_embeddings_backfill_r8.py` | A long mail and a file get parts with page numbers. A second run writes 0 rows. The MIQ-1 recall gains | MIQ-2 | 5658 |
-| MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | The demo question of MIQ-D2 passes on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
+| MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | A question that only a PDF part answers ("the quote where we offered part X") returns the file, the page and the quote on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
 | MIQ-5a | 1 | Email search finds by meaning (§5.4). With `hybrid`, the search adds the top vector hits of the member's mailbox, with the same folder and filters, to the keyword hits, fused by rank. `query_inbox` and the Email search bar send `hybrid`. A hit found only by meaning says so | HIGH (visibility) | AGENT-SAFE | `EMAIL_SEMANTIC_SEARCH_ENABLED` (on since 2026-12-08) | `test_company_search_fusion_r8.py`, `test_email_search_meaning_r8.py` (new) | A mail with no query word but near in meaning is returned. A second member's mail never is. The filters still bind. MIQ-1 records the recall gain | 5643 | 5690 |
 | MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
