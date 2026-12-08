@@ -1,5 +1,5 @@
 -- ============================================================================
--- 652_studio_package_logos.sql -- the logo of a Studio app (WS-STU STU-LOGO,
+-- 659_studio_package_logos.sql -- the logo of a Studio app (WS-STU STU-LOGO,
 -- task 5588).
 --
 -- What: one new table. `studio_package_logos` holds the logo of one package as

@@ -1,7 +1,7 @@
 """WS-STU STU-LOGO (task 5588) — the logo store and its three routes, on a real database (R8).
 
 Code: ``gateway/routes/studio/logo.py``, ``gateway/studio/logo_store.py`` and the
-migration that adds ``studio_package_logos`` (652 at build), found by its CONTENT
+migration that adds ``studio_package_logos`` (659 at build), found by its CONTENT
 (R1). The hermetic twin is ``tests/unit/test_studio_logo.py``.
 
 The real routes run on a phase-4 promoted scratch database, as the
