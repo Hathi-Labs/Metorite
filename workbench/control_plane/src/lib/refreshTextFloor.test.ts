@@ -74,7 +74,7 @@ describe("THEME-1f: small text under the refresh", () => {
 
   it("the floor skips a size variant, a fixed-height pill and a leading-none line, and the dim skips a hover colour", () => {
     const [floor, dim] = RULES.split("}");
-    for (const c of ['[class*=":text-"]', '[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
+    for (const c of ['[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
     expect(dim).toContain('[class*="hover:text-"]');
   });
 
@@ -98,6 +98,61 @@ describe("THEME-1f: small text under the refresh", () => {
       const ratio = contrast(t["--rf-ink-3"], t[bg]);
       expect(ratio, `${bg} dark`).not.toBeNull();
       expect(ratio!, `${bg} dark`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+
+  it("THEME-1l: the floor skips a SIZE variant by name and does not skip a colour variant (task 5450)", () => {
+    const [floor] = RULES.split("}");
+    // A bare `:text-` match would skip `hover:text-foreground` and leave it at 10.5 px.
+    expect(floor).not.toContain('[class*=":text-"]');
+    for (const n of ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "caption", "footnote", "label", "subhead", "callout", "body", "headline", "title", "largetitle"]) {
+      expect(floor, n).toContain(`[class*=":text-${n}"]`);
+    }
+    for (const d of "0123456789") expect(floor, d).toContain(`[class*=":text-[${d}"]`);
+    // No colour name sits in the skip list.
+    for (const colour of ["foreground", "primary", "muted", "accent", "destructive"]) expect(floor).not.toContain(`:text-${colour}`);
+  });
+});
+
+/**
+ * THEME-1k (task 5449): the active rail row. The row paints the accent fill
+ * with `--primary-foreground`, and every rail link sets the sidebar ink. The
+ * label and icon sit in the link, so without this rule they kept the sidebar
+ * ink on the fill (2.73 : 1 in Aroh light).
+ */
+describe("THEME-1k: the active rail row takes the row's ink", () => {
+  const RULE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent a {";
+
+  /** The body of the block that starts with `head`. */
+  function body(head: string): string {
+    const at = CSS.indexOf(head);
+    expect(at, head).toBeGreaterThan(-1);
+    return CSS.slice(at + head.length, CSS.indexOf("}", at));
+  }
+
+  it("the rule exists, starts with html[data-refresh], and makes the link inherit the row's colour", () => {
+    expect(body(RULE).trim()).toBe("color: inherit;");
+  });
+
+  it("the rule comes after the rail link rule, which it must beat", () => {
+    const link = CSS.indexOf("aside[data-design-refresh] nav a {");
+    expect(link).toBeGreaterThan(-1);
+    expect(CSS.indexOf(RULE)).toBeGreaterThan(link);
+  });
+
+  it("the row paints --primary with --primary-foreground, which the link now inherits", () => {
+    const row = body("aside[data-design-refresh] .glass\\:bg-sidebar-accent {");
+    expect(row).toContain("background-color: var(--primary)");
+    expect(row).toContain("color: var(--primary-foreground)");
+  });
+
+  it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
+    const light = tokens(`html[data-look="glass"]${AROH}.light`);
+    const dark = tokens(`html[data-look="glass"]${AROH}`);
+    for (const [mode, t] of [["light", light], ["dark", dark]] as const) {
+      const ratio = contrast(t["--primary-foreground"], t["--primary"]);
+      expect(ratio, mode).not.toBeNull();
+      expect(ratio!, mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
   });
 });
