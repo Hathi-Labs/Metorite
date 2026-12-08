@@ -1765,7 +1765,14 @@ Router or reads the org lifecycle. The fence is
   because only the owner can reconnect a private mailbox. An admin who does
   not own the mailbox gets no row. A shared mailbox gives no row.
 - When: the org is on `CRM_FORMS_MAIL_ORGS`, and so on `CRM_FORMS_ORGS`.
-  The CRM access rule passes for the member.
+  The CRM access rule passes for the member. The member holds
+  `feature:email`, because the row opens the Email page.
+- The mailbox needs a reconnect. The rule is
+  `email_ingestion.auth_failure.needs_reconnect`, the same rule that sets
+  `needs_reconnect` for the reconnect banner of the Email page. The code
+  `sign_in_failed` alone is not enough: the send job also writes it for a
+  timeout, a 429 or a 5xx, and `attempts` counts each claim, a pause too.
+  So a healthy mailbox gives no row.
 - What counts: rows of `crm_form_mails` in the bound org with status
   `queued`, `error_code = 'sign_in_failed'`, `attempts >= 2`, and
   `created_at` in the last 7 days (`form_mail.EXPIRE_DAYS`).
@@ -1777,8 +1784,8 @@ Router or reads the org lifecycle. The fence is
   row holds no visitor address, no answer and no form text.
 - The link is `/email?account=<mailbox id>`. The Email page shows its
   reconnect banner for that mailbox.
-- The row leaves when no row counts: a send passes, the 7 days end, or the
-  row fails.
+- The row leaves when the mailbox no longer needs a reconnect, or when no
+  row counts: a send passes, the 7 days end, or the row fails.
 - The SQL lives in `form_mail.py`, the one module that runs SQL on
   `crm_form_mails` (`waiting_for_reconnect`). Each table of the statement
   names the org. The index `crm_form_mails_mailbox_idx` serves it.
@@ -1790,11 +1797,15 @@ Router or reads the org lifecycle. The fence is
 - The notice rows keep their cap of 5 (`FORM_NOTICE_MAX`), and the
   waiting-mail rows come first.
 
-**A reconnect.** Decision of 2026-12-08 (task 5018): a reconnect does not
-wake a waiting mail. The mail sends at its next try, at the normal back-off
-of N3, at most 6 hours after the reconnect. No code in
-`email/transport/oauth.py` changes. A row older than 7 days drops, as N3
-says.
+**A reconnect.** The reconnect in `email/transport/oauth.py` sets
+`sync_status = 'idle'` and clears `sync_error`. So the bell row leaves at
+the next read of `GET /shell/needs`, which has no cache. The My Day feed can
+show it for one more cache life (see "The cache").
+
+Decision of 2026-12-08 (task 5018): a reconnect does not wake a waiting
+mail. The mail sends at its next try, at the normal back-off of N3, at most
+6 hours after the reconnect. No code in `email/transport/oauth.py` changes.
+A row older than 7 days drops, as N3 says.
 
 **The cache.** The answer key of `MY_DAY_CACHE` holds the member, so one
 member never sees the row of another. UX-8 adds no part to the hash. The
@@ -1805,7 +1816,8 @@ cache life.
 (R8, two orgs, two members, a shared mailbox, the count and the row through
 the real needs read). `TestTheFormBell` in `tests/unit/test_shell_needs.py`
 (the row, the flag, the faults and the cap).
-`tests/unit/test_crm_forms_plan.py` (static, decision 5).
+`tests/unit/test_crm_forms_plan.py` (static, decision 5). That fence reads
+direct imports and literal names only. It covers `forms.py` too.
 
 #### Rules for a suspended org (deferred, waits for WS-CM and WS-PLN)
 

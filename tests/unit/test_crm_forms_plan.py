@@ -19,6 +19,11 @@ The check walks the syntax tree of each module of the form path:
 
 The checker itself is proved on a small bad source, so a broken walk fails
 here and never passes in silence.
+
+⚠️ Limits: the fence reads DIRECT imports and LITERAL names only. It does
+not follow an import into the module that it imports, and it does not see a
+name that the code builds at run time (``getattr`` with a joined string).
+A reviewer still reads a new import of the form path.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 #: The modules of the form path (UX-8 build notes). Paths are under the gateway.
 FORM_PATH: tuple[str, ...] = (
     "routes/crm/public_form.py",
+    "routes/crm/forms.py",
     "routes/crm/form_page.py",
     "routes/crm/form_embed.py",
     "routes/crm/form_lead.py",

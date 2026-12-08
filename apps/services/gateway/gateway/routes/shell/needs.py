@@ -1608,7 +1608,9 @@ async def _connection_breaks(user: UserContext) -> Found:
 # UX-8 (task 5018, FX-47): the same source gives the member who owns a
 # private mailbox one row for each mailbox with thank-you mails that wait for
 # a reconnect (`form_mail.my_waiting_mails`). No admin right is needed, since
-# only the owner can reconnect. `CRM_FORMS_MAIL_ORGS` gates the read. The row
+# only the owner can reconnect. `CRM_FORMS_MAIL_ORGS` and `feature:email` gate
+# the read, and a row shows only while the mailbox needs a reconnect by the
+# rule of the Email page (`auth_failure.needs_reconnect`). The row
 # holds the count and the mailbox address, never a visitor value. These rows
 # come first among the notices, inside the same cap of 5.
 
@@ -1695,7 +1697,8 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
 
     async def mail_waits() -> list[Item]:
-        if not flags.forms_mail_allowed(org):
+        # The row opens the Email page, so a member without it gets none.
+        if not flags.forms_mail_allowed(org) or not user.has_permission("feature:email"):
             return []
         try:
             return _sort(_mail_wait_items(await asyncio.wait_for(

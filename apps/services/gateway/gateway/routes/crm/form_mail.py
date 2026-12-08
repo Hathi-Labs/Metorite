@@ -53,8 +53,11 @@ back-off of N3. :func:`finish` ends a row. :func:`sweep` fails a row stuck in
 subject and the body, and adds the footer with the opt-out link (N4).
 
 **The waiting mail** (UX-8, FX-47). :func:`waiting_for_reconnect` counts
-the ``queued`` rows that did not sign in at least twice, for each private
-mailbox of one member. :func:`my_waiting_mails` opens the session for the
+the ``queued`` rows that the send job paused with ``sign_in_failed`` at least
+twice, for each private mailbox of one member. That code also marks a
+timeout, a 429 or a 5xx, so a row shows only while the mailbox itself needs
+a reconnect: ``email_ingestion.auth_failure.needs_reconnect``, the one rule
+that the Email page reads too. :func:`my_waiting_mails` opens the session for the
 needs source ``crm_forms``, which shows one bell row for each mailbox.
 
 **Tenancy (R5).** The org is the org of the door row, or the org of the job
@@ -74,6 +77,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger
+from email_ingestion.auth_failure import needs_reconnect
 from gateway import mail_suppression
 from gateway.routes.crm import flags, form_consent
 from gateway.routes.email.mailbox_access import private_predicate
@@ -463,24 +467,29 @@ async def sweep(db: Any, org: str) -> list[str]:
 
 # ── The mail that waits for a reconnect (UX-8, FX-47) ───────────────────────
 
-#: The error code of a mailbox that does not sign in (``form_mail_job``).
+#: The error code of a send that did not start (``transport/send.py``). It
+#: also marks a timeout, a 429 or a 5xx, so it alone never means "reconnect".
 WAIT_CODE = "sign_in_failed"
-#: A row waits for a reconnect after this many tries that did not sign in.
+#: A row counts after this many claims. A claim counts a pause too.
 WAIT_MIN_ATTEMPTS = 2
 
 #: The waiting rows of the PRIVATE mailboxes of one member, one row for each
 #: mailbox. The private predicate of the mailbox seam keeps out a shared box
-#: and the box of another member. Each table names the org (R5).
+#: and the box of another member. Each table names the org (R5). The SQL
+#: keeps a mailbox in ``sync_status = 'error'`` only, and the caller applies
+#: the full rule of ``needs_reconnect`` to ``sync_status`` and ``sync_error``.
 _WAITING_SQL = (
     "SELECT m.mailbox_account_id AS mailbox_id, a.email_address AS address, "
+    "a.sync_status, a.sync_error, "
     "count(*) AS waiting, max(m.created_at) AS last_at FROM crm_form_mails m "
     "JOIN email_accounts a ON a.id = m.mailbox_account_id "
     "AND a.organization_id = m.organization_id "
     "WHERE m.organization_id = CAST(:o AS uuid) AND a.organization_id = CAST(:o AS uuid) "
     "AND m.status = 'queued' AND m.status <> 'skipped' AND m.error_code = :code "
-    "AND m.attempts >= :tries AND m.created_at > now() - make_interval(days => :days) AND "
+    "AND m.attempts >= :tries AND m.created_at > now() - make_interval(days => :days) "
+    "AND a.sync_status = 'error' AND "
     + private_predicate("a", uid="uid")
-    + " GROUP BY m.mailbox_account_id, a.email_address "
+    + " GROUP BY m.mailbox_account_id, a.email_address, a.sync_status, a.sync_error "
     "ORDER BY last_at DESC, m.mailbox_account_id LIMIT :limit"
 )
 
@@ -490,6 +499,10 @@ async def waiting_for_reconnect(db: Any, org: str, member: str, *,
     """The thank-you mails of *org* that wait for *member* to reconnect a
     private mailbox, one dict for each mailbox (UX-8, FX-47).
 
+    A mailbox counts only while ``needs_reconnect`` holds for it, the rule
+    of the Email page banner. A reconnect clears ``sync_status`` and
+    ``sync_error`` (``transport/oauth.py``), so the mailbox leaves at once.
+
     Each dict is ``{mailbox_id, address, waiting, last_at}``. ``address`` is
     the address of the mailbox, the member's own text. No key holds the
     address of a visitor or the text of a mail."""
@@ -498,7 +511,8 @@ async def waiting_for_reconnect(db: Any, org: str, member: str, *,
         "days": EXPIRE_DAYS, "limit": max(1, int(limit)),
     })).fetchall()
     return [{"mailbox_id": str(r.mailbox_id), "address": r.address,
-             "waiting": int(r.waiting), "last_at": r.last_at} for r in rows]
+             "waiting": int(r.waiting), "last_at": r.last_at} for r in rows
+            if needs_reconnect(r.sync_status, r.sync_error)]
 
 
 async def my_waiting_mails(user: Any, *, limit: int) -> list[dict[str, Any]]:

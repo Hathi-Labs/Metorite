@@ -2125,13 +2125,32 @@ class TestTheFormBell:
     BOX = "0F2A6C3E-1111-4222-8333-444455556666"
 
     @classmethod
+    def _mailer(cls) -> UserContext:
+        """A member with CRM and Email, and no admin right."""
+        return cls._member("crm", "email")
+
+    @staticmethod
+    def _mail_admin() -> UserContext:
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+            access=EffectiveAccess(role_granted=frozenset(
+                {"feature:crm", "feature:email", "admin:access:manage"})))
+
+    def test_a_member_without_the_email_feature_gets_no_wait_row(self, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)], mail="*",
+                         waits=[self._wait(2)])
+        answer = run(self._member())
+        assert [r["id"] for r in self._mine(answer)] == ["crm_forms:lead:l-1"]
+        assert "waits" not in calls
+
+    @classmethod
     def _wait(cls, n: int, **over) -> dict:
         return {"mailbox_id": cls.BOX, "address": "me@own.test", "waiting": n,
                 "last_at": NOW - timedelta(hours=2), **over}
 
     def test_the_owner_of_a_mailbox_gets_one_row_with_the_count(self, monkeypatch):
         calls = self._on(monkeypatch, [], mail="*", waits=[self._wait(2)])
-        answer = run(self._member())
+        answer = run(self._mailer())
         assert calls["waits"] == [(ORG, ME, shell.PER_APP + 1)]
         (row,) = self._mine(answer)
         box = self.BOX.lower()
@@ -2146,12 +2165,12 @@ class TestTheFormBell:
 
     def test_one_mail_reads_as_one(self, monkeypatch):
         self._on(monkeypatch, [], mail="*", waits=[self._wait(1)])
-        (row,) = self._mine(run(self._member()))
+        (row,) = self._mine(run(self._mailer()))
         assert row["title"] == "Reconnect your mailbox. 1 thank-you mail waits."
 
     def test_a_member_who_is_no_crm_admin_gets_the_row(self, monkeypatch):
         """Criterion 6: only the owner can reconnect, so no admin right is needed."""
-        user = self._member()
+        user = self._mailer()
         assert not user.has_permission("admin:access:manage")
         calls = self._on(monkeypatch, [], mail="*", waits=[self._wait(3)])
         assert [r["id"] for r in self._mine(run(user))] == [
@@ -2162,14 +2181,14 @@ class TestTheFormBell:
     def test_with_the_mail_flag_off_no_row_and_no_read(self, monkeypatch, mail: str):
         calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)], mail=mail,
                          waits=[self._wait(2)])
-        answer = run(self._member())
+        answer = run(self._mailer())
         assert answer["sources"]["crm_forms"] == "ok"
         assert [r["id"] for r in self._mine(answer)] == ["crm_forms:lead:l-1"]
         assert "waits" not in calls
 
     def test_the_mail_flag_needs_the_forms_flag(self, monkeypatch):
         calls = self._on(monkeypatch, [], forms="", mail="*", waits=[self._wait(2)])
-        answer = run(self._member())
+        answer = run(self._mailer())
         assert answer["sources"]["crm_forms"] == "absent" and "waits" not in calls
 
     @pytest.mark.parametrize("fault", ["raise", "slow"])
@@ -2188,7 +2207,7 @@ class TestTheFormBell:
 
         monkeypatch.setattr(form_mail, "my_waiting_mails", broken)
         monkeypatch.setattr(shell, "FORM_NOTICE_TIMEOUT_S", 0.05)
-        answer = run(self._crm_admin())
+        answer = run(self._mail_admin())
         assert answer["sources"]["crm_forms"] == "ok"
         assert sorted(r["id"] for r in self._mine(answer)) == [
             "crm_forms:failed:f-1", "crm_forms:lead:l-1"]
@@ -2205,7 +2224,7 @@ class TestTheFormBell:
             raise RuntimeError("no")
 
         monkeypatch.setattr(crm_forms, "my_form_notices", broken)
-        assert [r["id"] for r in self._mine(run(self._crm_admin()))] == [
+        assert [r["id"] for r in self._mine(run(self._mail_admin()))] == [
             f"crm_forms:mail_wait:{self.BOX.lower()}"]
 
     def test_the_wait_rows_come_first_inside_the_notice_cap(self, monkeypatch):
@@ -2214,7 +2233,7 @@ class TestTheFormBell:
         notices = [self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW - timedelta(minutes=n))
                    for n in range(shell.FORM_NOTICE_MAX)]
         self._on(monkeypatch, [], mail="*", waits=waits, notices=notices)
-        answer = run(self._crm_admin())
+        answer = run(self._mail_admin())
         ids = [r["id"] for r in self._mine(answer)]
         # The older wait rows still take their place: they come first in the cap.
         assert {"crm_forms:mail_wait:b-0", "crm_forms:mail_wait:b-1"} <= set(ids)
@@ -2227,7 +2246,7 @@ class TestTheFormBell:
         key that the read never gives stays out of the row."""
         self._on(monkeypatch, [], mail="*",
                  waits=[self._wait(2, to_address="asha@shop.test", body="Thanks Asha")])
-        (row,) = self._mine(run(self._member()))
+        (row,) = self._mine(run(self._mailer()))
         assert "asha" not in str(row).lower()
 
     def test_the_cache_key_of_a_non_admin_does_not_change(self, monkeypatch):
