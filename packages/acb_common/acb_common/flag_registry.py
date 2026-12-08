@@ -2610,6 +2610,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_residency_orgs
+    studio_screen_ai_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
     team_channels_orgs
