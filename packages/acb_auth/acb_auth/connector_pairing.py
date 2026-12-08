@@ -17,7 +17,7 @@ mints the link credential.
 RLS-EXEMPT, because the program starts and polls before any tenant exists,
 and the door finds a credential before it knows the tenant. So :func:`start`,
 :func:`poll`, :func:`lookup_link_credential`, :func:`touch_link_credential`,
-:func:`revoke_link_credential` and :func:`sweep` open the one UNBOUND session
+:func:`revoke_link` and :func:`sweep` open the one UNBOUND session
 of ``agent_tokens``. The
 approval runs in the caller's ``tenant_session(org)``, and the functions that
 take a ``db`` use that session.
@@ -211,6 +211,15 @@ class LinkCredential:
     connection_id: str
     name: str
     status: str
+
+
+@dataclass(frozen=True, slots=True)
+class RevokedLink:
+    """The ids of a credential that :func:`revoke_link` ended. No secret."""
+
+    credential_id: str
+    organization_id: str
+    connection_id: str
 
 
 # ── The flag ────────────────────────────────────────────────────────────────
@@ -802,12 +811,18 @@ async def touch_link_credential(credential_id: str, *, every_s: int = 3600) -> b
     return (await agent_tokens._run(_work)) is not None
 
 
-async def revoke_link_credential(raw: object, *, reason: str) -> bool:
-    """End one live credential by its raw value. ``True`` when a row changed.
-    An unknown or badly shaped value changes nothing (RFC 7009)."""
+async def revoke_link(raw: object, *, reason: str) -> RevokedLink | None:
+    """End one live credential by its raw value. Give the ids of the row that
+    changed, or ``None``. An unknown or badly shaped value changes nothing
+    (RFC 7009).
+
+    The door uses the org and the connection of the result to delete the
+    health key of that connection (LNK-4b part a). Both come from the row,
+    never from the request (R5).
+    """
     why = _reason(reason)
     if not well_formed_credential(raw):
-        return False
+        return None
     digest = agent_tokens.hash_token(str(raw))
 
     async def _work(session: Any) -> Any:
@@ -815,9 +830,17 @@ async def revoke_link_credential(raw: object, *, reason: str) -> bool:
 
     row = await agent_tokens._run(_work)
     if row is None:
-        return False
+        return None
     _log.info("connector_link.revoked", connection=str(row.connection_id), reason=why)
-    return True
+    return RevokedLink(credential_id=str(row.id), organization_id=str(row.organization_id),
+                       connection_id=str(row.connection_id))
+
+
+async def revoke_link_credential(raw: object, *, reason: str) -> bool:
+    """End one live credential by its raw value. ``True`` when a row changed.
+    An unknown or badly shaped value changes nothing (RFC 7009). The bool
+    form of :func:`revoke_link`."""
+    return (await revoke_link(raw, reason=reason)) is not None
 
 
 async def revoke_connection_credentials(db: Any, org: str, connection_id: str, *,
@@ -962,6 +985,7 @@ __all__ = [
     "Paired",
     "PairingUnavailable",
     "Pending",
+    "RevokedLink",
     "StartFields",
     "Started",
     "approve",
@@ -983,6 +1007,7 @@ __all__ = [
     "poll",
     "record_miss",
     "revoke_connection_credentials",
+    "revoke_link",
     "revoke_link_credential",
     "source_of",
     "start",

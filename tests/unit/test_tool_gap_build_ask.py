@@ -452,6 +452,53 @@ def test_the_model_texts_hold_no_internal_route_and_say_pypi_is_open() -> None:
     assert "Never show an id" in " ".join((ute.build_tool.__doc__ or "").split())
 
 
+def test_the_missing_package_line_leads_through_the_real_build_path() -> None:
+    """Task 5546: the line names the build only behind "If build_tool is in
+    your tools", and it takes the gap id of find_tools first. A query of the
+    module name alone ranks no tool, so the gap hook runs. Mutation: move the
+    build step before the condition, or ask for a query in plain words -> red."""
+    from acb_skills import compute_run as cr
+    from acb_skills import tool_search
+
+    line = cr.MISSING_PACKAGE
+    gate = line.index("If build_tool is in your tools")
+    find = line.index("call find_tools with a query of only the missing module name")
+    build = line.index("call build_tool with that gap_id and pypi true")
+    assert gate < find < build
+    assert "find_tools" not in line[:gate] and "call build_tool" not in line[:gate]
+    assert "do not hand-write a replacement" in line and ";" not in line
+    for module in ("pyfiglet", "cadquery", "yfinance"):
+        assert tool_search.rank(module) == [], module
+    assert "also set pypi to true" in tgp.SAY_BUILD_CARD
+
+
+def test_the_compute_text_names_each_module_of_the_image() -> None:
+    """Task 5546: the model reads what the image holds, from the one map. The
+    tool text names no build, because a run with no build_tool reads it too."""
+    import inspect
+
+    from acb_common.studio_runtime import SANDBOX_MODULES
+    from acb_skills import compute_run as cr
+
+    doc = " ".join(inspect.cleandoc(cr.compute_run.__doc__ or "").split())
+    named = doc.split("it has only these modules: ", 1)[1].split(". For code", 1)[0]
+    assert set(named.split(", ")) == set(SANDBOX_MODULES.values())
+    assert "do not hand-write a replacement" in doc
+    assert "build_tool" not in doc and "find_tools" not in doc
+
+
+async def test_a_missed_package_and_a_module_query_give_the_build_card(monkeypatch) -> None:
+    """Task 5546: compute_run missed a module, then find_tools asks with the
+    module name only. The unsure pick gives a gap id and the card sentence."""
+    from acb_skills import compute_run as cr
+
+    monkeypatch.setattr(cr, "_MISSING_RUNS", {(fk.ORG.lower(), fk.RUN): None})
+    fk.install(monkeypatch, picks=dict(UNSURE_PICKS))
+    with fk.in_run(), member_typed(ORDINARY):
+        told = await tgp.gap_hook("pyfiglet", _live())
+    assert told == tgp.SAY_BUILD_CARD.format(gap_id=GAP)
+
+
 async def test_an_asked_gap_is_marked_for_the_card_and_a_plain_one_is_not(monkeypatch) -> None:
     """Fix round 3: the hook marks the gap of an ask from the run binding, so
     build_tool shows the card. A sure none with no ask marks nothing."""

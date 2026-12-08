@@ -220,9 +220,14 @@ def test_a_stored_path_maps_both_ways() -> None:
     assert stored_path("pages/a/b/C.tsx") == "screens/a/b/C.tsx"
     assert stored_path("logic/scan/main.py") == "modules/scan/main.py"
     # The stored folders keep the names of the store (R6: no stored key is renamed).
+    # PUB-2a: ``acb_common.studio_paths`` holds the one definition of each name,
+    # and the folder and the store both import it.
+    from acb_common import studio_paths
     from gateway.studio import packages_store as store
 
     assert (sf.SCREENS_DIR, sf.MODULES_DIR) == (store.SCREENS_DIR, store.MODULES_DIR)
+    assert (sf.SCREENS_DIR, sf.MODULES_DIR) == ("screens", "modules")
+    assert sf.AGENTS_FILE is store.AGENTS_FILE is studio_paths.AGENTS_FILE
     assert store.AGENTS_FILE == "AGENTS.md"
 
 

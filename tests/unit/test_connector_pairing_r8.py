@@ -380,8 +380,13 @@ async def test_lookup_link_credential_finds_org_a_and_refuses_the_rest(lnk) -> N
          "WHERE id = CAST(:id AS uuid)")
     assert await cp.lookup_link_credential(credential) is not None
     # Revoked.
-    assert await cp.revoke_link_credential(credential, reason=cp.REVOKE_PROGRAM) is True
+    live = await cp.lookup_link_credential(credential)
+    ended = await cp.revoke_link(credential, reason=cp.REVOKE_PROGRAM)
+    assert ended == cp.RevokedLink(credential_id=live.credential_id,
+                                   organization_id=live.organization_id,
+                                   connection_id=live.connection_id)
     assert await cp.lookup_link_credential(credential) is None
+    assert await cp.revoke_link(credential, reason=cp.REVOKE_PROGRAM) is None
     assert await cp.revoke_link_credential(credential, reason=cp.REVOKE_PROGRAM) is False
     # Deleted: the cascade takes the credential row.
     credential2, connection2, _ = await _pair(lnk, lnk.org_a, _name("gone"))

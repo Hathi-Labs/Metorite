@@ -28,7 +28,12 @@ from datetime import date
 from typing import Annotated, Any, Literal, NoReturn
 
 from acb_auth import UserContext, get_current_user
-from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, client_label
+from acb_auth.agent_oauth import (
+    ACTOR_VIA_PATTERN,
+    PROJECTS_WRITE,
+    client_label,
+    plan_order_allowed,
+)
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.priority import importance_for
@@ -183,6 +188,7 @@ from gateway.routes.projects.notifications import (
     notify,
     task_audience,
 )
+from gateway.routes.projects.plan_order import skipped_slice
 from gateway.routes.projects.relations import (
     DIRECTED_TYPES,
     LINK_TYPES,
@@ -3175,6 +3181,22 @@ class ClaimIn(BaseModel):
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     role: Literal["orchestrator", "builder", "verifier", "reviewer", "merger"] | None = None
+    # EOS-7: why the agent skipped a higher ready slice. Free text, at most 300
+    # characters, no control character. The timeline records it as text of the
+    # agent, and the edge shows it as untrusted text.
+    skip_reason: str | None = Field(default=None, max_length=300,
+                                    pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+
+
+#: EOS-7. ``meta.kind`` of the timeline row that holds a ``skip_reason``.
+SKIP_REASON_KIND = "claim_skip_reason"
+
+
+def skip_warning_text(number: Any) -> str:
+    """EOS-7. The fixed ``warning`` of a claim that skips a higher slice. It
+    names the slice by its number and holds no user text."""
+    return (f"The plan has a higher ready slice in this epic: task {number}."
+            " This claim skips it. Claim again with skip_reason to say why.")
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3209,6 +3231,57 @@ async def _warn_open_subtasks(
         " Claim the slice, not the epic.")
     result["open_subtasks"] = [
         str(r[0]) for r in rows[:CLAIM_OPEN_SUBTASKS_MAX]]
+
+
+async def _skip_of_claim(db: Any, user: Any, vis: Any, task_id: str,
+                         me: str) -> dict[str, Any] | None:
+    """EOS-7 (agent_coordination.md SW-68a): the higher ready slice that this
+    claim skips. Dark behind ``MY_WORK_PLAN_ORDER_ORGS``. Never a refusal
+    (§3.10 rule 3). A claim that changed nothing does not warn."""
+    if not plan_order_allowed(getattr(user, "organization_id", None)):
+        return None
+    return await skipped_slice(db, vis, task_id, me)
+
+
+#: EOS-7. A row of this member with this body is already on the task.
+_SAME_REASON_SQL = (
+    "SELECT 1 FROM pm_activities"
+    " WHERE task_id = CAST(:tid AS uuid) AND type = 'system'"
+    "   AND created_by = :by AND body = :body AND meta->>'kind' = :kind"
+    " LIMIT 1")
+
+
+async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | None,
+                              note: dict[str, Any] | None, *, changed: bool) -> None:
+    """EOS-7: the timeline line of a skip reason, only while plan order is on.
+
+    The warning asks the agent to claim again with ``skip_reason``, so a claim
+    that changed nothing (*changed* False) records it too. Such a claim writes
+    no line that the task already has. The row holds no id of the skipped
+    slice: a reader of this task may not see it (R5, D12)."""
+    said = (reason or "").strip()
+    if not said or not plan_order_allowed(getattr(user, "organization_id", None)):
+        return
+    lead = "Claim out of plan order." if note else "A claim with a reason."
+    body = f"{lead} Reason: {said}"
+    if not changed and (await db.execute(text(_SAME_REASON_SQL), {
+            "tid": task_id, "by": actor(user), "body": body,
+            "kind": SKIP_REASON_KIND})).fetchone() is not None:
+        return
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=body, meta={"kind": SKIP_REASON_KIND},
+    )
+
+
+def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None) -> None:
+    """EOS-7: the skipped slice, by number, after the warnings already there."""
+    if note is None:
+        return
+    said = result.get("warning")
+    text_ = skip_warning_text(note["number"])
+    result["warning"] = f"{said} {text_}" if isinstance(said, str) and said else text_
+    result["skipped_slice"] = {"task_id": note["task_id"], "number": note["number"]}
 
 
 @router.post("/tasks/{task_id}/claim")
@@ -3306,6 +3379,7 @@ async def claim_task(
         # any write, and before the run opens, so a refusal writes nothing.
         await check_claim_gate(db, user, task_id, vis, label)
         wanted = sorted({me} - current)
+        skip_note = await _skip_of_claim(db, user, vis, task_id, me)
         await assert_assignable_here(db, str(seen.project_id), set(wanted))
         # Final fix (review P2): `added` is the set that THIS insert wrote,
         # not the set that the read above missed. Two claims of one member
@@ -3402,6 +3476,14 @@ async def claim_task(
         if scope_note is not None and added:
             await record_outside_claim(db, user, task_id, scope_note)
 
+        # EOS-7: a claim that took the key or started the task warns. A slice
+        # that was already assigned counts. The reason is recorded either way.
+        changed = bool(added) or moved is not None
+        await _record_skip_reason(db, user, task_id, payload.skip_reason, skip_note,
+                                  changed=changed)
+        if not changed:
+            skip_note = None
+
         row = await load_visible_task(db, vis, task_id)
         result = row_to_dict(row, TaskModel)
         result["assignees"] = sorted(current | set(wanted))
@@ -3416,6 +3498,7 @@ async def claim_task(
         # SW-45: the warning of a claim outside the own apps, after SW-63's.
         if scope_note is not None:
             apply_warning(result, scope_note)
+        _warn_skip(result, skip_note)
         # SW-107: a dropped dispatcher adds its fixed text after those warnings.
         agent_runs.warn_dispatch(result, dropped)
 

@@ -2,7 +2,10 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. Task 5530 (2026-12-07) adds §12.4 decision
+- **Status:** ACTIVE, 2026-10-27. Task 5546 (2026-12-08) adds seven packages
+  to the image (§6.9) and the route for a missing package (§12.4 decision 12).
+  It is built and not merged, and no box holds the new image yet.
+  Task 5530 (2026-12-07) adds §12.4 decision
   12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
   §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
   `sbx-p3`, and it is not merged. Task 5563 (2026-12-07) adds the OSV rule to
@@ -1721,7 +1724,7 @@ after SBX-5, so it is a later slice.
 
 ### 6.9 Building blocks for the model (D187)
 
-**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 24
+**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 31
 packages. `requirements.txt` beside it pins each one with a hash.
 
 | Set | Packages |
@@ -1731,6 +1734,7 @@ packages. `requirements.txt` beside it pins each one with a hash.
 | Analysis and charts | scipy, seaborn, networkx |
 | HTML, XML and templates | beautifulsoup4, lxml, jinja2 |
 | The data toolkit | duckdb. Only `sandbox/data_engine.py` imports it |
+| Codes, 3D files, math, charts and models (task 5546) | segno, qrcode, python-barcode, trimesh, sympy, plotly, scikit-learn |
 
 **Nothing installs at run time** (`requirements.in:16`). A build may install
 any wheel that its lock pins with a hash, through the egress proxy (§5.5,
@@ -3656,8 +3660,16 @@ reserved at agent registration.
   - The hook records each such gap by org, run and gap id, from the run
     binding (`user_tool_build.mark_asked_gap`). `build_tool` reads the record
     and then shows the card. A fault of the read also shows the card.
+  - **A missing package (task 5546, 2026-12-08).** The text of `compute_run`
+    names each module of the image, from `studio_runtime.SANDBOX_MODULES`.
+    For another package, it tells the model to run the code and to follow the
+    `next` field. `MISSING_PACKAGE` names the build only when `build_tool` is
+    in the tools. The model calls `find_tools` with the module name only, and
+    then `build_tool` with the gap id and `pypi` true. **Open limit:** a
+    query that ranks a tool gives no gap id, because the `compute` reason acts
+    only after an empty rank.
   - With `build_tool` in the request and no inline build, the `no_match`
-    sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
+    sentence is `SAY_BUILD_CARD`. It names `build_tool`, the card and `pypi`. Each
     `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,
     and the model sends the member to no other agent.
   - An inline build uses the packages of the image only. A call with `pypi`
