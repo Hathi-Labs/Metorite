@@ -102,17 +102,37 @@ async def auto_run_rules_for_account(account_id: str) -> None:
     ONE helper ``rules.auto_run_on`` (WS-17 EM-G11c2, §12.3.13.7). A stored
     OFF stops the run. A missing row stops it for Gmail, so a new Gmail
     mailbox runs no rule action until the member chooses Auto-run. A missing
-    row keeps Outlook ON, as before. Moved here from
+    row keeps Outlook ON, as before.
+
+    Task 5636 (owner 2026-12-08): for an org that
+    ``EMAIL_DEFAULT_RULES_ORGS`` lists, the hook first gives the mailbox the
+    preset rules once, after its first sync (``rules.seed_default_rules_once``),
+    and a missing Gmail row reads ON. A quiet mailbox seeds at its next new
+    mail. With the flag off, nothing changes. Moved here from
     ``email_ingestion.scheduler`` as part of the layering inversion — it is
     gateway-domain logic (it needs the gateway DB helper + the rules worker).
     """
-    from gateway.routes.email.automation.rules import auto_run_on
+    from gateway.routes.email.automation.rules import (
+        auto_run_on,
+        seed_default_rules_once,
+    )
     from gateway.routes.email.automation.runner import _run_rules_job
     from sqlalchemy import text
 
     # EM-T1b-1: the sync loop binds the organization of the mailbox, and the
     # webhook and the request jobs run bound too. With no tenant bound this
     # raises TenantUnbound, and `process_new_mail` logs it.
+    # Task 5636: its own transaction, so a failed seed rolls back its claim
+    # and the rule run below still goes on.
+    try:
+        async with _tenant_session() as db:
+            seeded = await seed_default_rules_once(db, account_id)
+        if seeded:
+            _log.info("email.default_rules_seeded", account_id=account_id,
+                      rules=len(seeded))
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("email.default_rules_seed_failed", account_id=account_id,
+                     error_type=type(exc).__name__)
     async with _tenant_session() as db:
         if not await auto_run_on(db, account_id):
             return
