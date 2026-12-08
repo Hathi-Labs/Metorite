@@ -105,7 +105,8 @@ class SalesforceWire:
 
     async def send(self, target: outbound_guard.Target, method: str, *,
                    headers: dict[str, str] | None = None, content: Any = None,
-                   json: Any = None) -> outbound_guard.Answer:
+                   json: Any = None, max_bytes: int | None = None) -> outbound_guard.Answer:
+        # API-10c-P: an API read passes the 1 MiB answer cap of its op.
         url = str(target.url)
         self.sent.append(Sent(host=target.host, method=method, url=url,
                               headers=dict(headers or {}), body=content or b""))

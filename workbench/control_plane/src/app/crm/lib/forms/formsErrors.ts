@@ -10,6 +10,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
+  choice_not_in_list: "A dropdown choice is not in the list of its CRM field. Add it to the CRM field, or remove it from the form.",
+  choice_ambiguous: "A dropdown choice matches two options of its CRM field. Rename an option in the CRM, or change the choice in the form.",
   required_unmapped: "A required CRM field has no required form field. Add one, or mark the field Required. Then publish.",
   target_not_ready: "This kind of form cannot go live yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
@@ -28,6 +30,9 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   bad_cursor: "The next page of the list did not load. Reload the page.",
   forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
   unknown_tag: "This form has no such source tag.",
+  mail_off: "Thank-you mail is off for your company. Ask the owner to turn it on.",
+  mailbox_required: "Pick the mailbox that sends the thank-you mail, then save.",
+  not_mailbox_owner: "Only the owner of this mailbox can pick it or approve its mail. Ask the owner.",
 };
 
 /** The 422 that points the editor to the privacy contact field (S4 build notes, B4). */
@@ -46,8 +51,14 @@ function problemsOf(e: CrmError): string[] {
     .filter(Boolean);
 }
 
+/** The codes whose server message says more than the map words (FX-6). */
+const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous"]);
+
 export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
   if (!(e instanceof CrmError)) return fallback;
+  // FX-6: the server message names the choice. The map words stand in for a refusal with none.
+  const named = e.code && NAMES_THE_CHOICE.has(e.code) ? e.detail?.message : undefined;
+  if (typeof named === "string" && named) return named;
   const words = e.code ? FORM_ERROR_WORDS[e.code] : undefined;
   if (words) {
     const problems = e.code === "invalid_field_spec" ? problemsOf(e) : [];

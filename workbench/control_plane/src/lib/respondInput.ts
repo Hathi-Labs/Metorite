@@ -41,7 +41,7 @@
 
 import { restartedCardDisplay, restartedCardMessage } from "@/lib/chatRecovery";
 import type { CardAnswer } from "@/lib/cardAnswer";
-import { runCapFromRaw } from "@/lib/runErrors";
+import { RUN_ERROR_WORDS, forwardedThreadOf, runCapFromRaw } from "@/lib/runErrors";
 import { productName } from "@/lib/brand";
 
 export type RespondOutcome = "ok" | "drop" | "retry" | "answered";
@@ -214,6 +214,9 @@ export function respondFailureText(status: number | undefined, body = ""): strin
   if (status === 409 && answeredOnceOf(body)) {
     return answeredByOf(body) === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT;
   }
+  // Task 4731 (WB-45): a late Approve in a thread that holds a forwarded
+  // WhatsApp turn. No web run starts there, so the words name the way out.
+  if (status === 409 && forwardedThreadOf(body)) return RUN_ERROR_WORDS.forwarded_thread.body;
   if (status === 409) return "Nothing waits on this answer now. The run ended, or someone answered it.";
   if (status === 403) return "You cannot answer this request. Ask its owner to answer it.";
   if (status === 401) return "Your session ended. Sign in again, then answer.";

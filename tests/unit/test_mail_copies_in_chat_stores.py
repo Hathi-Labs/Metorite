@@ -47,6 +47,21 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pytest.importorskip("agent_framework")
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 
@@ -226,18 +241,14 @@ def test_the_orchestrator_path_of_main_asks_the_same_predicate() -> None:
     fold = _called(cb, "persist_final_assistant_message")
     assert fold and any(k.arg == "holds_mail" for k in fold[0].keywords)
     assert asks[0].lineno < fold[0].lineno
-    guard = next(n for n in ast.walk(cb) if isinstance(n, ast.If)
-                 and isinstance(n.test, ast.Name) and n.test.id == "_holds_mail")
-    assert any(isinstance(s, ast.Return) for s in guard.body)
-    writers = _called(cb, "add_memories_background") + _called(cb, "add_episode")
-    assert writers and all(w.lineno > guard.lineno for w in writers)
-    # W4: the copilot route writes memory only inside _persist_cb.
+    # W4, and task 5519: the copilot route writes no memory at all. A
+    # delegated mail agent marks its own session, so the check above can read
+    # clear. tests/unit/test_forward_store_write_guard.py holds the behaviour.
     route = _function(main, "copilot_chat")
     names = {n.id for n in ast.walk(route) if isinstance(n, ast.Name)}
-    outside = [n for n in ast.walk(route) if isinstance(n, ast.Name)
-               and n.id in {"add_memories_background", "add_episode"}
-               and not (cb.lineno <= n.lineno <= cb.end_lineno)]
-    assert "run_holds_mail" in names and outside == []
+    writers = [n for n in ast.walk(route) if isinstance(n, ast.Name)
+               and n.id in {"add_memories_background", "add_episode"}]
+    assert "run_holds_mail" in names and writers == []
 
 
 def test_pull_writes_no_memory(monkeypatch, writes) -> None:
@@ -478,9 +489,12 @@ def test_the_email_chat_routes_are_gone() -> None:
 
 # ── the structural fence ───────────────────────────────────────────────────
 
-#: The memory writers.
+#: The memory writers. WS-DATA DATA-2a adds ``create_data_set``, the writer
+#: of the dataset store (``datasets.md`` §4.4): each caller asks the predicate
+#: before it asks the store to write.
 WRITERS = frozenset({
     "add_memories_background", "add_episode", "add_memories", "add_scoped_memories",
+    "create_data_set",
 })
 
 #: A file whose writers need not ask the predicate, and why. An entry that
@@ -565,10 +579,24 @@ def test_each_memory_writer_asks_the_predicate() -> None:
     stale = sorted(set(ALLOWLIST) - used)
     assert stale == [], f"stale ALLOWLIST entries: {stale}"
     assert all(reason.strip() for reason in ALLOWLIST.values())
-    # The two run-end writers of the chat ask it.
+    # The run-end writer of the chat asks it. The run end of /copilot/chat
+    # writes no memory since task 5519, so main.py holds no writer.
     asked = {(rel, getattr(fn, "name", "")) for rel, _l, fn in sites if _asks(fn)}
     assert ("apps/services/gateway/gateway/routes/agent.py", "_extract_run_memory") in asked
-    assert ("apps/services/gateway/gateway/main.py", "_persist_cb") in asked
+    assert not any(rel == "apps/services/gateway/gateway/main.py" for rel, _l, _f in sites)
+
+
+def test_the_dataset_writer_asks_the_predicate_itself() -> None:
+    """WS-DATA DATA-2a (``datasets.md`` §4.4). The one writer of the dataset
+    store asks ``run_holds_mail`` before its first session, so no caller can
+    skip the check. The R8 case of ``test_datasets_r8.py`` proves the refusal.
+    Mutation: drop the call, and this test fails."""
+    rel = "apps/services/gateway/gateway/datasets/store.py"
+    assert _called(_function(rel, "_holds_mail"), "run_holds_mail")
+    create = _function(rel, "create_data_set")
+    asks = [c.lineno for c in _called(create, "_holds_mail")]
+    opens = [c.lineno for c in _called(create, "tenant_session")]
+    assert asks and opens and max(asks) < min(opens)
 
 
 def test_the_structural_fence_bites(tmp_path) -> None:

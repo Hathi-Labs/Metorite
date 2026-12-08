@@ -452,8 +452,15 @@ export interface ConfirmationReceipt {
   intent: "approved" | "rejected";
   /** Why a refused answer did not land. */
   reason?: string;
-  /** The message the line draws under: the last one when the member answered. */
+  /** The turn the line belongs to: the reply of the run when the member answered. */
   afterId?: string | null;
+  /** Task 5553: how many text segments that turn held at the answer, so the
+   *  line draws at its place in the turn (`lib/receiptPlace.ts`). */
+  cutoff?: number;
+  /** When the member answered. It finds the turn again after an id change. */
+  at?: number;
+  /** How many equal lines this one stands for (`collapsedReceipts`). */
+  times?: number;
   /** A held Reject (`lib/rejectHold.ts`): the POST has not gone, and the line
    *  offers Undo. `released` clears it once the POST goes. */
   undo?: boolean;
@@ -524,7 +531,23 @@ export function answerReceiptLabel(card: Pick<PendingConfirmation, "detail" | "t
 export function receiptText(r: ConfirmationReceipt): string {
   const head = receiptHead(r);
   // SBX-3b: a held sandbox card says what happened to each row.
-  return r.rowResults?.length ? `${head} ${rowResultsText(r.rowResults)}` : head;
+  const text = r.rowResults?.length ? `${head} ${rowResultsText(r.rowResults)}` : head;
+  return r.times && r.times > 1 ? `${text} (${r.times} times)` : text;
+}
+
+/** Task 5553: two cards with the same words, answered at one place in a turn,
+ *  draw as ONE line that says how many. A line that still offers an action or
+ *  lists rows stays its own. */
+export function collapsedReceipts(receipts: readonly ConfirmationReceipt[]): ConfirmationReceipt[] {
+  const out: ConfirmationReceipt[] = [];
+  const plain = (r: ConfirmationReceipt) => !r.undo && !r.archive && !r.rowResults?.length;
+  for (const r of receipts) {
+    const last = out[out.length - 1];
+    if (last && plain(last) && plain(r) && receiptHead(last) === receiptHead(r)) {
+      out[out.length - 1] = { ...last, times: (last.times ?? 1) + 1 };
+    } else out.push(r);
+  }
+  return out;
 }
 
 function receiptHead(r: ConfirmationReceipt): string {
@@ -548,6 +571,13 @@ function receiptHead(r: ConfirmationReceipt): string {
       // Task 3827: the card was approved, and the tool refused the write.
       return `Not done · ${r.label}. ${CARD_OUTCOME_MEMBER_LINES["changed since"]}`;
   }
+}
+
+function placeOf(a: { cutoff?: number; answeredAt?: number }): { cutoff?: number; at?: number } {
+  return {
+    ...(a.cutoff === undefined ? {} : { cutoff: a.cutoff }),
+    ...(a.answeredAt === undefined ? {} : { at: a.answeredAt }),
+  };
 }
 
 function withoutError(errors: ReadonlyMap<string, string>, key: string): ReadonlyMap<string, string> {
@@ -582,6 +612,8 @@ export type ConfirmationAction =
       elsewhere?: boolean;
       /** The message the line of that Approve draws under. */
       afterId?: string | null;
+      cutoff?: number;
+      answeredAt?: number;
     }
   /** §18.11: a chat message carried this version of the card. */
   | { type: "memberVersion"; key: string; version: SentVersion }
@@ -596,6 +628,8 @@ export type ConfirmationAction =
       label?: string;
       intent?: "approved" | "rejected";
       afterId?: string | null;
+      cutoff?: number;
+      answeredAt?: number;
       /** A Reject held for Undo (`lib/rejectHold.ts`). */
       undo?: boolean;
     }
@@ -819,6 +853,7 @@ export function confirmationReducer(
               receipts: [...state.receipts, {
                 key, label: receiptLabel(shown), kind: "approved" as const, intent: "approved" as const,
                 afterId: action.afterId ?? null,
+                ...placeOf(action),
               }],
             }
           : {}),
@@ -839,6 +874,7 @@ export function confirmationReducer(
             kind: "applying",
             intent: action.intent ?? "approved",
             afterId: action.afterId ?? null,
+            ...placeOf(action),
             ...(action.undo ? { undo: true } : {}),
           }
         : null;

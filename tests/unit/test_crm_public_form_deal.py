@@ -63,7 +63,10 @@ from tests.unit.test_crm_forms_r8 import (
 from tests.unit.test_crm_public_form_r8 import (  # noqa: F401 — fixtures
     _app,
     _door,
+    _grant,
+    _member,
     _post_body,
+    _set_status,
     _submit,
     events,
     ns,
@@ -295,6 +298,28 @@ class TestTheDeal:
                       "WHERE organization_id = CAST(:o AS uuid)", o=a)[0].n
         assert links == 1
         assert _count(p, "crm_activities", a) == 2, "one task for each new deal"
+
+    async def test_a_replay_of_one_key_makes_no_second_deal(self, deal_ns, events) -> None:  # noqa: F811
+        """UX-1a (task 5011): a retry sends the key of its page load again.
+        The replay gets the same bytes and writes nothing, also with other
+        answers."""
+        p, a = deal_ns, deal_ns.org_a
+        form = await _form(p, a)
+        key = "deal-Page-Load-Key_0001"
+        first = await _submit(p, form, dict(ASHA), idem=key)
+        assert first.status_code == 200, first.text
+        before = (*_writes(p, a), _count(p, "crm_consents", a))
+        again = await _submit(p, form, dict(ASHA), idem=key)
+        other = await _submit(p, form, {**ASHA, "company": "Other Co", "amount": 9}, idem=key)
+        for res in (again, other):
+            assert (res.status_code, res.content) == (first.status_code, first.content)
+        assert (*_writes(p, a), _count(p, "crm_consents", a)) == before
+        (deal,) = _deals(p, a)
+        assert float(deal.amount) == 50000.0
+        assert [(s.outcome, s.idem_key) for s in _subs(p, form)] == [("created", key)]
+        assert [e[2]["outcome"] for e in events] == ["created"]
+        fresh = await _submit(p, form, {**ASHA, "message": "A new page"}, idem="deal-Page-Load-Key_0002")
+        assert fresh.status_code == 200 and len(_deals(p, a)) == 2, "a new key is a new post"
 
     async def test_no_company_text_takes_the_company_of_the_matched_contact(self, deal_ns) -> None:
         p, a = deal_ns, deal_ns.org_a
@@ -544,3 +569,33 @@ class TestTheLead:
         assert deal.lead_id is None and _subs(p, form)[0].outcome == "created"
         body = _task(p, deal.id).body
         assert "Asha lead" in body and str(lead) in body
+
+
+# ── The fallback owner (UX-1c, task 5558) ───────────────────────────────────
+
+
+@_DB_GATE
+class TestTheDealFallbackOwner:
+
+    async def test_the_admin_gets_the_deal_the_contact_the_company_and_the_task(
+        self, deal_ns,
+    ) -> None:
+        a = deal_ns.org_a
+        gone, boss = f"gone.{a[:8]}@s3-r8.test", f"boss.{a[:8]}@s3-r8.test"
+        _member(deal_ns, a, gone)
+        _member(deal_ns, a, boss)
+        _grant(deal_ns, a, boss)
+        form = await _form(deal_ns, a, owner_rule={"kind": "member", "email": gone})
+        _set_status(deal_ns, a, gone, "removed")
+        _set_status(deal_ns, a, _rep_email(a), "removed")
+        res = await _submit(deal_ns, form, {"first_name": "Dee", "email": "dee@shop.test",
+                                            "company": "Dee Works"})
+        assert res.status_code == 200, res.text
+        for table in ("crm_deals", "crm_contacts", "crm_companies"):
+            owners = [r.owner_email for r in _q(
+                deal_ns, f"SELECT owner_email FROM {table} "
+                         "WHERE organization_id = CAST(:o AS uuid)", o=a)]
+            assert owners == [boss], table
+        assert [r.created_by for r in _q(
+            deal_ns, "SELECT created_by FROM crm_activities "
+                     "WHERE organization_id = CAST(:o AS uuid) AND type = 'task'", o=a)] == [boss]

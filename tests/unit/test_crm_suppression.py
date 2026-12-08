@@ -60,9 +60,11 @@ _TABLES = ("mail_suppressions", "mail_optout_links")
 #: caller joins this list in its own PR, with the review of B5. S13b and S13c
 #: add the thank-you queue here, and STU-O9 adds its send.
 CALLERS: dict[str, frozenset[str]] = {
-    "is_suppressed": frozenset(),
+    # S13b (task 5349): the enqueue of the thank-you mail asks the gate.
+    # S13c (task 5350): the send job asks it again, and mints the link.
+    "is_suppressed": frozenset({"routes/crm/form_mail.py", "routes/crm/form_mail_job.py"}),
     "suppress": frozenset(),
-    "mint_optout_link": frozenset(),
+    "mint_optout_link": frozenset({"routes/crm/form_mail_job.py"}),
     "suppress_by_link": frozenset({"mail_optout.py"}),
 }
 
