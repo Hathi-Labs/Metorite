@@ -23,6 +23,65 @@ var STUDIO_CODE_ERRORS = {
   contract_unsupported: "The server does not serve the contract version that the folder pins, so pin a served version."
 };
 
+// src/lib/studio/filePaths.ts
+var MAX_FILE_PATH_CHARS = 200;
+var MAX_FILE_PATH_DEPTH = 8;
+var FILE_EXTENSIONS = [".ts", ".tsx"];
+var MODULES_DIR = "modules";
+var MODULE_FILES = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"];
+var MODULE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+var AGENTS_FILE = "AGENTS.md";
+var MODULE_PATH_TEXT = "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json.";
+var WINDOWS_RESERVED = /* @__PURE__ */ new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`)
+]);
+var SEGMENT = /^[A-Za-z0-9._-]+$/;
+function segmentRefusal(segment) {
+  if (segment === "" || segment === "." || segment === "..") return "A path holds an empty, a . or a .. part.";
+  if (!SEGMENT.test(segment)) return "Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -.";
+  if (segment.startsWith("-") || segment.endsWith(".") || segment.endsWith(" ")) {
+    return "A part of a path starts with - or ends with a . or a space.";
+  }
+  if (WINDOWS_RESERVED.has(segment.split(".", 1)[0].toUpperCase())) {
+    return "A part of a path is a reserved Windows name, such as CON or COM1. Rename it.";
+  }
+  return null;
+}
+function isModulePath(path2) {
+  const parts = path2.split("/");
+  return parts.length === 3 && parts[0] === MODULES_DIR && MODULE_NAME.test(parts[1]) && !WINDOWS_RESERVED.has(parts[1].toUpperCase()) && MODULE_FILES.includes(parts[2]);
+}
+function onePathRefusal(path2) {
+  if (!path2) return "Each path must be text that is not empty.";
+  if ([...path2].length > MAX_FILE_PATH_CHARS) return `A path is longer than ${MAX_FILE_PATH_CHARS} characters.`;
+  if (path2.startsWith("/")) return "A path is relative. Remove the first /.";
+  if (/[\\:]/.test(path2) || [...path2].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
+    return "A path holds a \\, a : or a control character. Use / only.";
+  }
+  const segments = path2.split("/");
+  if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
+  if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path2)) return MODULE_PATH_TEXT;
+  for (const segment of segments) {
+    const refused = segmentRefusal(segment);
+    if (refused) return refused;
+  }
+  const name = segments[segments.length - 1];
+  const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
+  if ((!ext || name.length === ext.length) && !isModulePath(path2) && path2 !== AGENTS_FILE) {
+    return "Each file is a .ts or a .tsx file with a name.";
+  }
+  return null;
+}
+function isSourceFile(path2) {
+  if (typeof path2 !== "string" || onePathRefusal(path2) !== null) return false;
+  return path2.split("/")[0].toLowerCase() !== MODULES_DIR && path2 !== AGENTS_FILE;
+}
+
 // src/lib/studio/screenErrors.ts
 var SCREEN_STATE_ERRORS = {
   frame_left: "The screen tried to leave its frame, so the page stopped it.",
@@ -67,8 +126,8 @@ var SCREEN_VIEWER_WORDS = Object.freeze(
 // src/lib/studio/draftScreens.ts
 var SCREEN_PATH_SHAPE = "screens/<name>/index.tsx";
 var SCREEN_PATH = /^screens\/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*\/index\.tsx)$/;
-function isUnderModules(path2) {
-  return path2.split("/")[0].toLowerCase() === "modules";
+function isScreenSource(path2) {
+  return isSourceFile(path2) && !path2.split("/").some((part) => part.startsWith("."));
 }
 function draftScreenPaths(files) {
   return Object.keys(files).filter((p) => SCREEN_PATH.test(p)).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
@@ -83,7 +142,7 @@ function screenSource(files, entry) {
 }
 function compileMap(files) {
   const out = {};
-  for (const [p, t] of Object.entries(files)) if (!isUnderModules(p)) out[p] = t;
+  for (const [p, t] of Object.entries(files)) if (typeof t === "string" && isScreenSource(p)) out[p] = t;
   return Object.freeze(out);
 }
 var NO_CHECKS = Object.freeze({ based_on: null, results: Object.freeze({}) });
@@ -134,7 +193,6 @@ var SCREEN_VENDOR_IMPORTS = Object.freeze([
   { spec: "react-hook-form", version: "7.93.0", needs: [] },
   { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
   { spec: "papaparse", version: "5.7.1", needs: [] },
-  { spec: "xlsx", version: "0.18.5", needs: [] },
   { spec: "three", version: "0.187.0", needs: [] },
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
   { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },

@@ -39,11 +39,6 @@
       "needs": []
     },
     {
-      "spec": "xlsx",
-      "version": "0.18.5",
-      "needs": []
-    },
-    {
       "spec": "three",
       "version": "0.187.0",
       "needs": []
@@ -89,7 +84,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, xlsx, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
+      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
     },
     {
       "spec": "lucide-react",
@@ -97,7 +92,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"lucide-react\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, xlsx, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable. Draw icons with Icon from @cc/ui/blocks."
+      "text": "A screen may not import \"lucide-react\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable. Draw icons with Icon from @cc/ui/blocks."
     },
     {
       "spec": "three/examples/jsm/controls/OrbitControls.js",
@@ -105,7 +100,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"three/examples/jsm/controls/OrbitControls.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, xlsx, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
+      "text": "A screen may not import \"three/examples/jsm/controls/OrbitControls.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
     },
     {
       "spec": "./missing",
@@ -140,7 +135,6 @@
       "react-hook-form": "7.93.0",
       "@tanstack/react-table": "9.3.1",
       "papaparse": "5.7.1",
-      "xlsx": "0.18.5",
       "three": "0.187.0",
       "@react-three/fiber": "9.8.2",
       "@react-three/drei": "10.7.9",
