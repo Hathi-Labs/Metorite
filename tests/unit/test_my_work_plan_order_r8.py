@@ -49,6 +49,8 @@ the timeline.
 * E5. ``G/plan_order.py`` ``skipped_slice`` raises. ``test_a_failed_plan_read_never_refuses_the_claim``.
 * E6. ``G/tasks.py`` ``claim_task`` warns only when it added the key.
   ``test_a_claim_of_a_slice_already_assigned_to_me_warns``.
+* E8. ``G/tasks.py`` ``claim_task`` records no reason for a claim that changed
+  nothing. ``test_a_second_claim_can_say_why``.
 * E7. ``G/plan_order.py`` ``skipped_slice`` takes the engine's ``ready`` with no
   ``plan_tasks``. ``test_a_slice_with_a_hidden_blocker_is_not_named``.
 """
@@ -488,7 +490,7 @@ class TestAClaimOutOfPlanOrder:
         assert again["isError"] is False, again
         rows = [r for r in _activities(live, y, "system")
                 if (r.meta or {}).get("kind") == "claim_skip_reason"]
-        assert len(rows) == 1  # a second claim changes nothing
+        assert len(rows) == 1  # the same reason is written once
 
     async def test_a_skip_reason_over_300_characters_is_refused(self, live):
         _, y = self._diamond(live, "eos7 long")
@@ -559,3 +561,16 @@ class TestAClaimOutOfPlanOrder:
         _block(live, blocker, x)
         result = await self._claim(live, y)
         assert "warning" not in result["structuredContent"], result
+
+    async def test_a_second_claim_can_say_why(self, live):
+        """The warning asks for a second claim with the reason."""
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        _, y = self._diamond(live, "eos7 later")
+        first = await self._claim(live, y)
+        assert "Claim again with skip_reason" in first["structuredContent"]["warning"]
+        second = await self._claim(live, y, skip_reason="x waits on me.")
+        assert second["isError"] is False, second
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert [r.body for r in rows] == ["Claim out of plan order. Reason: x waits on me."]

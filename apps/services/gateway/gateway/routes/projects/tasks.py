@@ -3196,7 +3196,7 @@ def skip_warning_text(number: Any) -> str:
     """EOS-7. The fixed ``warning`` of a claim that skips a higher slice. It
     names the slice by its number and holds no user text."""
     return (f"The plan has a higher ready slice in this epic: task {number}."
-            " This claim skips it. Send skip_reason to say why.")
+            " This claim skips it. Claim again with skip_reason to say why.")
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3237,26 +3237,40 @@ async def _skip_of_claim(db: Any, user: Any, vis: Any, task_id: str,
                          me: str) -> dict[str, Any] | None:
     """EOS-7 (agent_coordination.md SW-68a): the higher ready slice that this
     claim skips. Dark behind ``MY_WORK_PLAN_ORDER_ORGS``. Never a refusal
-    (§3.10 rule 3). The route drops the answer for a claim that changed
-    nothing."""
+    (§3.10 rule 3). A claim that changed nothing does not warn."""
     if not plan_order_allowed(getattr(user, "organization_id", None)):
         return None
     return await skipped_slice(db, vis, task_id, me)
 
 
+#: EOS-7. A row of this member with this body is already on the task.
+_SAME_REASON_SQL = (
+    "SELECT 1 FROM pm_activities"
+    " WHERE task_id = CAST(:tid AS uuid) AND type = 'system'"
+    "   AND created_by = :by AND body = :body AND meta->>'kind' = :kind"
+    " LIMIT 1")
+
+
 async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | None,
-                              note: dict[str, Any] | None) -> None:
-    """EOS-7: the ONE timeline line of a skip reason, only while plan order is
-    on. The caller calls it only for a claim that changed something. The row
-    holds no id of the skipped slice: a reader of this task may not see it
-    (R5, D12)."""
+                              note: dict[str, Any] | None, *, changed: bool) -> None:
+    """EOS-7: the timeline line of a skip reason, only while plan order is on.
+
+    The warning asks the agent to claim again with ``skip_reason``, so a claim
+    that changed nothing (*changed* False) records it too. Such a claim writes
+    no line that the task already has. The row holds no id of the skipped
+    slice: a reader of this task may not see it (R5, D12)."""
     said = (reason or "").strip()
     if not said or not plan_order_allowed(getattr(user, "organization_id", None)):
         return
     lead = "Claim out of plan order." if note else "A claim with a reason."
+    body = f"{lead} Reason: {said}"
+    if not changed and (await db.execute(text(_SAME_REASON_SQL), {
+            "tid": task_id, "by": actor(user), "body": body,
+            "kind": SKIP_REASON_KIND})).fetchone() is not None:
+        return
     await record_activity(
         db, activity_type="system", created_by=actor(user), task_id=task_id,
-        body=f"{lead} Reason: {said}", meta={"kind": SKIP_REASON_KIND},
+        body=body, meta={"kind": SKIP_REASON_KIND},
     )
 
 
@@ -3462,11 +3476,12 @@ async def claim_task(
         if scope_note is not None and added:
             await record_outside_claim(db, user, task_id, scope_note)
 
-        # EOS-7: a claim that took the key or started the task. A slice that
-        # was already assigned counts. A second claim changes nothing.
-        if added or moved is not None:
-            await _record_skip_reason(db, user, task_id, payload.skip_reason, skip_note)
-        else:
+        # EOS-7: a claim that took the key or started the task warns. A slice
+        # that was already assigned counts. The reason is recorded either way.
+        changed = bool(added) or moved is not None
+        await _record_skip_reason(db, user, task_id, payload.skip_reason, skip_note,
+                                  changed=changed)
+        if not changed:
             skip_note = None
 
         row = await load_visible_task(db, vis, task_id)

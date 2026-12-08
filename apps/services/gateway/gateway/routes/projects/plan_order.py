@@ -308,7 +308,12 @@ async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, A
                 text(_SKIP_CANDIDATES_SQL),
                 {"ids": ready, "open": list(AGENT_RUN_OPEN_STATUSES), "me": me},
             )).fetchall()}
-            plans = await plan_tasks(timed, vis, sorted(numbers), results=results)
+            # `plan_tasks` takes MAX_TASKS ids at a time, so read them all.
+            found = sorted(numbers)
+            plans: dict[str, TaskPlan] = {}
+            for at in range(0, len(found), MAX_TASKS):
+                plans.update(await plan_tasks(
+                    timed, vis, found[at:at + MAX_TASKS], results=results))
             higher = sorted(
                 (p.key(i), i) for i, p in plans.items()
                 if not p.blocked and p.key(i) < mine.key(task_id))

@@ -10032,7 +10032,7 @@ def skipped_slice_note(written: Any) -> str | None:
     if isinstance(number, bool) or not isinstance(number, int) or number < 1:
         return None
     return (f"The plan has a higher ready slice in this epic: task {number}."
-            " This claim skips it. Send skip_reason to say why.")
+            " This claim skips it. Claim again with skip_reason to say why.")
 
 
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
@@ -10205,8 +10205,9 @@ CLAIM_TASK = Tool(
         " replaces the old one. Send role: orchestrator, builder, verifier,"
         " reviewer or merger. It is display data and grants nothing. When the organization turned on plan"
         " order and the claim skips a higher ready slice of the same epic, the result has warning,"
-        " which names that slice by its number. Send skip_reason (at most 300 characters) to say"
-        " why, and the task timeline records it. A holder with no activity for 2 hours loses"
+        " which names that slice by its number. Send skip_reason (at most 300 characters) on the"
+        " claim, or claim again with it, and the task timeline records why. A claim that changes"
+        " nothing gives no warning. A holder with no activity for 2 hours loses"
         " the task to the next claim. When the organization turned on guidance,"
         " the result also has guidance: the organization's written rules for this"
         " task, nearest block first. The last block may be the Metorite default"
