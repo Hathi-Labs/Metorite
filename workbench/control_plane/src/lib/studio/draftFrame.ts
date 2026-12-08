@@ -15,6 +15,8 @@ import { draftObjects } from "./draftObjects";
 import type { FieldSpec } from "./fieldCheck";
 import type { PreviewControls } from "./packagePreview";
 import { type ObjectRow, type PackageDetail, manifestDetail } from "./realDoor";
+import type { StudioDataDoor } from "./dataDoor";
+import { makeRefusingDoor } from "./sampleRows";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -86,4 +88,21 @@ export function frameDoorActions(manifest: unknown): string[] {
 /** The fields of each object of the draft, for the refusing door. */
 export function frameDoorFields(manifest: unknown): Record<string, FieldSpec[]> {
   return Object.fromEntries(draftObjects(manifest).map((o) => [o.name, o.fields]));
+}
+
+/** STU-CF-R3. The one line that the app page of a draft shows above its sample data. */
+export const DRAFT_PAGE_LINE = "Draft. This shows sample data. Publish the app to use real records.";
+
+/**
+ * STU-CF-R3. The door of the app page (`/studio/package-preview`). A draft has no object rows, so the real door refuses
+ * each `object:<o>.list`. The page reads a draft on the preview door with the app's own `samples`, the same door as the
+ * app pane of the IDE. A live app keeps the real door (`real`, the door keeper's). `real` runs only for a live app.
+ */
+export function pageDoorFor(
+  pkg: string, detail: Pick<PackageDetail, "draft" | "draftHash" | "manifest">, real: () => StudioDataDoor,
+): StudioDataDoor {
+  if (!detail.draft) return real();
+  return makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
+    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest),
+  });
 }

@@ -538,7 +538,8 @@ describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
     try {
       const door = frameDoor();
       await expect(door.read({ action: "ticket_list" })).rejects.toBe(fail);
-      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.message.length ? (fail as { reason?: string }).reason : "" });
+      // A reason that names the action is a note for the author, so the member gets the words of the error (STU-CF-R3).
+      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.message });
       expect(logged).toEqual([[(fail as unknown as { reason: string }).reason], [(fail as unknown as { reason: string }).reason]]);
       logged.length = 0;
       fail = refuse("The member declined this change.");

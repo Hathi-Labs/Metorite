@@ -32,6 +32,7 @@ import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
+import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
 
 interface ScreenSdk {
@@ -86,12 +87,12 @@ function RenderBeacon(): null {
   return null;
 }
 
-/** The words of a refused change, from the error of the SDK: the reason of the door, or the code sentence. */
+/** The words of a refused change, from the error of the SDK: a plain reason of the door, else the member words of its `message`. */
 function refusedWords(err: unknown): string {
   const e = err as { reason?: unknown; message?: unknown } | null;
-  if (e && typeof e.reason === "string" && e.reason) return e.reason;
-  if (e && typeof e.message === "string" && e.message) return e.message;
-  return "The change did not run.";
+  if (e && isMemberReason(e.reason)) return e.reason.trim();
+  if (e && typeof e.message === "string" && e.message.trim()) return e.message;
+  return CHANGE_REFUSED_WORDS;
 }
 
 /**
