@@ -704,8 +704,10 @@ them. A real bug in the PR caused 9. Each red run cost about 30 minutes.
   parent of the merge commit that CI tests. When the base run gives no verdict, the ratchet
   fails open: CI shows a warning and goes on. A renamed fence that already
   fails counts NEW, because the base does not hold the new path. An ERROR
-  line counts as a failure on each side, so a fence that does not collect
-  on the PR and collects on the base is NEW.
+  line counts as a failure on each side. So a fence that does not collect
+  on the PR, and collects on the base, is NEW. When a fence file does not
+  collect on the base, its failures count OLD. No test of that file passed
+  there.
 - `scripts/process_fence_ratchet.py` holds the ratchet, and `premerge.sh`
   step 0c prints the same verdicts. Fence:
   `tests/unit/test_process_fence_ratchet.py`.
