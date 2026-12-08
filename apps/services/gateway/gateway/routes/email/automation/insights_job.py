@@ -79,6 +79,8 @@ __all__ = [
     "DOMAINS",
     "MAX_TRIES",
     "BatchStats",
+    "Pending",
+    "count_pending",
     "extract_insights",
     "job_ready",
     "run_batch",
@@ -180,11 +182,9 @@ _OPT_IN_SQL = text(
 _RECENT = f"COALESCE(em.received_at >= now() - interval '{RECENT_HOURS} hours', false)"
 
 # The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
-# The order of the CASE gives one reason for each skip.
-_BATCH_SQL = text(
-    "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
-    "em.received_at, em.body_text, em.insights_tries, "
-    f"{_RECENT} AS recent, "
+# The order of the CASE gives one reason for each skip. The batch read and the
+# estimate of the backfill script use this ONE text.
+_SKIP_CASE = (
     "CASE "
     " WHEN LOWER(COALESCE(em.folder, '')) NOT IN ('inbox', 'archive') THEN 'folder' "
     f" WHEN LOWER(em.from_address->>'email') IN ({SELF_ADDRESSES_SQL}) THEN 'self' "
@@ -198,17 +198,36 @@ _BATCH_SQL = text(
     " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
     "   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id) "
     "   THEN 'unsubscribe' "
-    "END AS skip "
-    "FROM email_messages em "
-    "WHERE em.account_id = CAST(:aid AS uuid) "
+    "END")
+
+# The rows that a batch may read: not read yet, under the tries, and past the
+# grace time of the rules (D-EM-76).
+_PENDING = (
+    "em.account_id = CAST(:aid AS uuid) "
     "AND em.insights_at IS NULL AND em.insights_tries < :max_tries "
     "AND (em.rules_processed_at IS NOT NULL "
-    "     OR em.received_at < now() - make_interval(mins => :grace)) "
+    "     OR em.received_at < now() - make_interval(mins => :grace)) ")
+
+_BATCH_SQL = text(
+    "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
+    "em.received_at, em.body_text, em.insights_tries, "
+    f"{_RECENT} AS recent, {_SKIP_CASE} AS skip "
+    f"FROM email_messages em WHERE {_PENDING}"
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
     f"ORDER BY {_RECENT} DESC, "
     f"CASE WHEN {_RECENT} THEN em.received_at END DESC NULLS LAST, "
     "em.received_at ASC NULLS LAST, em.id "
     "LIMIT :limit")
+
+# The estimate of the backfill script: counts only, never a value of a row.
+# A file counts when its name has a suffix that the job reads.
+_COUNT_SQL = text(
+    f"SELECT {_SKIP_CASE} AS skip, "
+    "COALESCE(NULLIF(btrim(em.body_text), ''), NULL) IS NOT NULL AS has_body, "
+    "(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id "
+    " AND lower(substring(ea.filename from '\\.[^.]+$')) = ANY(CAST(:suffixes AS text[]))"
+    ") AS files "
+    f"FROM email_messages em WHERE {_PENDING}")
 
 _FILES_SQL = text(
     "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
@@ -376,6 +395,35 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
             body_source(row.subject, row.sender, row.received_at, row.body_text),
             domains, stats)
     await _write(account_id, mid, None, facts, stats)
+
+
+@dataclass
+class Pending:
+    """The counts of the backlog of one mailbox, for ``--estimate``."""
+
+    rows: int = 0
+    skipped: int = 0
+    candidates: int = 0
+    files: int = 0
+
+
+async def count_pending(db: Any, account_id: str) -> Pending:
+    """Count the rows that the job would read in ``account_id``, the rows
+    that a free filter would skip, the candidates for the screen, and their
+    readable files (at most ``FILE_LIMIT`` each). Counts only."""
+    rows = (await db.execute(_COUNT_SQL, {
+        "aid": account_id, "max_tries": MAX_TRIES, "grace": RULES_GRACE_MINUTES,
+        "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES),
+    })).fetchall()
+    out = Pending(rows=len(rows))
+    for r in rows:
+        files = min(int(r.files or 0), insights_screen.FILE_LIMIT)
+        if r.skip is not None or (not r.has_body and not files):
+            out.skipped += 1
+        else:
+            out.candidates += 1
+            out.files += files
+    return out
 
 
 async def _plan(
