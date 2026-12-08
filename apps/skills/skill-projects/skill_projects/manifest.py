@@ -2243,6 +2243,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # AP-16 (task 4346): the member that an outside agent's question names.
         # The chat gets it with the run tools.
         "for": "G23",
+        # SW-121g (task 5459): the question kind that no stand-in may answer.
+        # The chat gets it with the run tools.
+        "giver_only": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
