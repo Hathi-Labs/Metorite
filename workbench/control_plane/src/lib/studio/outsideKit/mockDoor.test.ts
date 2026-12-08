@@ -7,9 +7,9 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, CORE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE } from "../realDoor";
+import { AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, AI_REFUSED_SENTENCE, CORE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE } from "../realDoor";
 import { AI_ARGS_REASON, AI_MODEL_REASON, AI_PROMPT_MAX } from "@/app/build/apps/lib/ccBridge";
-import { MOCK_AI_ARGS, MOCK_AI_BUDGET, MOCK_AI_CREDITS, MOCK_AI_MODEL, MOCK_AI_PREFIX, MOCK_AI_PROMPT_MAX } from "./mockDoor";
+import { MOCK_AI_ARGS, MOCK_AI_BUDGET, MOCK_AI_CREDITS, MOCK_AI_MODEL, MOCK_AI_PREFIX, MOCK_AI_PROMPT_MAX, MOCK_AI_REFUSED } from "./mockDoor";
 import { createMockDoor, installMockDoor, MOCK_CORE_ARGS, MOCK_CORE_FIELDS, MOCK_MAX_LINES, mockBadLines, mockLinesOverCap, mockNewRecordLines, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
@@ -349,9 +349,10 @@ describe("the mock AI (STU-CF-R3 C)", () => {
     }
   });
 
-  it("gives the credits and the cap refusals on request", async () => {
+  it("gives the credits, the cap and the AI refusals on request", async () => {
     await expect(install({ ai: "credits" }).complete({ prompt: "x" })).rejects.toMatchObject({ reason: MOCK_AI_CREDITS });
     await expect(install({ ai: "budget" }).complete({ prompt: "x" })).rejects.toMatchObject({ reason: MOCK_AI_BUDGET });
+    await expect(install({ ai: "refused" }).complete({ prompt: "x" })).rejects.toMatchObject({ reason: MOCK_AI_REFUSED });
   });
 
   it("says the sentences of the bridge and the real door", () => {
@@ -360,5 +361,6 @@ describe("the mock AI (STU-CF-R3 C)", () => {
     expect(MOCK_AI_PROMPT_MAX).toBe(AI_PROMPT_MAX);
     expect(MOCK_AI_CREDITS).toBe(AI_CREDITS_SENTENCE);
     expect(MOCK_AI_BUDGET).toBe(AI_BUDGET_SENTENCE);
+    expect(MOCK_AI_REFUSED).toBe(AI_REFUSED_SENTENCE);
   });
 });

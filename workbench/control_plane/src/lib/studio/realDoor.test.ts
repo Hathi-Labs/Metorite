@@ -51,7 +51,7 @@ import {
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, CORE_UNKNOWN_SENTENCE, coreMap, coreWriteRefusal,
-  AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, aiRefusal, screenAiUrl,
+  AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, AI_REFUSED_SENTENCE, aiRefusal, screenAiUrl,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1355,6 +1355,8 @@ describe("the AI host (STU-CF-R3 C)", () => {
       [429, { detail: { code: "ai_budget_exhausted", message: "anything" } }, AI_BUDGET_SENTENCE],
       [503, { detail: { code: "ai_unavailable", message: "vendor down" } }, AI_DOWN_SENTENCE],
       [504, {}, AI_DOWN_SENTENCE],
+      // The breaker or an unknown tier: a refusal, and no "try again".
+      [403, { detail: { code: "ai_refused", message: "anything" } }, AI_REFUSED_SENTENCE],
       [403, { detail: { code: "read_only", message: "x" } }, READ_ONLY_SENTENCE],
       [403, { detail: { code: "approval_required", message: "x" } }, APPROVAL_SENTENCE],
       [422, { detail: { code: "bad_input", message: "A screen cannot choose the model. The app picks it." } },

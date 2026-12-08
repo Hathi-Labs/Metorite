@@ -72,8 +72,9 @@
  *
  * It refuses as Metorite does: a request that names `model` or `tier`, and a request of the wrong
  * shape. On Metorite a call runs only in a click of the viewer. The mock has no click, so it runs at
- * once. Give `installMockDoor` the option `ai: "credits"` or `ai: "budget"`, and each call rejects
- * with the sentence of an org with no credits, or of a viewer at the monthly cap.
+ * once. Give `installMockDoor` the option `ai: "credits"`, `ai: "budget"` or `ai: "refused"`, and
+ * each call rejects with the sentence of an org with no credits, of a viewer at the monthly cap, or
+ * of a call that the AI refused.
  *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
@@ -375,8 +376,8 @@ export interface MockSdkOptions {
   records?: Record<string, readonly MockRow[]>;
   /** The manifest of the app. With it, the writes refuse an undeclared verb and a lines field. */
   manifest?: MockManifest;
-  /** STU-CF-R3 C. `"credits"` or `"budget"` makes each `cc.ai.complete` reject with that refusal. */
-  ai?: "credits" | "budget";
+  /** STU-CF-R3 C. `"credits"`, `"budget"` or `"refused"` makes each `cc.ai.complete` reject with that refusal. */
+  ai?: "credits" | "budget" | "refused";
 }
 
 /** STU-CF-R3 C. The most characters of a prompt, as on Metorite. */
@@ -391,6 +392,8 @@ export const MOCK_AI_CREDITS =
   "Your organization is out of AI credits. An admin can add credits in Settings, Billing.";
 /** STU-CF-R3 C. The refusal of a viewer at the monthly cap: `AI_BUDGET_SENTENCE` of the real door. */
 export const MOCK_AI_BUDGET = "This app used all of your AI for this month. It opens again next month.";
+/** STU-CF-R3 C. The refusal of the AI itself, such as the breaker: `AI_REFUSED_SENTENCE` of the real door. */
+export const MOCK_AI_REFUSED = "The AI refused this request. Do not send it again. Tell an admin of your company.";
 /** STU-CF-R3 C. The start of each sample answer. */
 export const MOCK_AI_PREFIX = "Sample answer. On Metorite the AI writes this text for: ";
 
@@ -412,6 +415,7 @@ function mockAi(mode: MockSdkOptions["ai"]) {
       }
       if (mode === "credits") throw refused(MOCK_AI_CREDITS);
       if (mode === "budget") throw refused(MOCK_AI_BUDGET);
+      if (mode === "refused") throw refused(MOCK_AI_REFUSED);
       const text = MOCK_AI_PREFIX + prompt.trim().slice(0, 80);
       const sent = prompt.length + (raw.data === undefined ? 0 : JSON.stringify(raw.data).length);
       return { text, usage: { tokens_in: Math.ceil(sent / 4), tokens_out: Math.ceil(text.length / 4) } };

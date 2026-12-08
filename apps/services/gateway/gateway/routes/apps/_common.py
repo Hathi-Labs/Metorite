@@ -465,6 +465,30 @@ def resolve_ai_budget(manifest: dict[str, Any] | None) -> int:
     return max(0, min(budget, MAX_AI_BUDGET_TOKENS))
 
 
+def usage_from_response(resp: Any) -> tuple[int, int]:
+    """``(tokens_in, tokens_out)`` of one model answer, or ``(0, 0)``. It reads
+    ``usage`` by key or by attribute. Callers: ``runtime.ai_complete`` and the
+    screen AI of Studio (``routes/studio/screen_ai.py``)."""
+    try:
+        usage = resp.get("usage") or {}
+        get = usage.get if hasattr(usage, "get") else (
+            lambda k: getattr(usage, k, None)
+        )
+        return int(get("prompt_tokens") or 0), int(get("completion_tokens") or 0)
+    except Exception:
+        return 0, 0
+
+
+def cost_from_response(model: str, resp: Any) -> float:
+    """Best-effort USD cost via acb_llm's pricer; 0 when unknown."""
+    try:
+        from acb_llm.client import _compute_cost, _usage_stats
+        cost = _compute_cost(model, resp, _usage_stats(resp))
+        return float(cost) if cost is not None else 0.0
+    except Exception:
+        return 0.0
+
+
 def check_bundle_size(data: bytes, cap: int = MAX_BUNDLE_BYTES) -> bytes:
     """Pass *data* through, or raise 413 when it exceeds *cap*."""
     if len(data) > cap:

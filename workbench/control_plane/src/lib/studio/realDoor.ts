@@ -488,6 +488,11 @@ export const AI_CREDITS_SENTENCE =
 export const AI_BUDGET_SENTENCE = "This app used all of your AI for this month. It opens again next month.";
 /** STU-CF-R3 C. The AI gave no answer in time, or no answer at all. */
 export const AI_DOWN_SENTENCE = "The AI did not answer, so try again in a minute.";
+/**
+ * STU-CF-R3 C. The Router refused the call: the per-run breaker (403) or an unknown tier (400). It is
+ * not an outage, so the sentence does not ask for a retry. `screen_ai.AI_REFUSED_TEXT` of the gateway.
+ */
+export const AI_REFUSED_SENTENCE = "The AI refused this request. Do not send it again. Tell an admin of your company.";
 
 /**
  * STU-CF-R3 C. The sentence of a refused AI call. Each one is a constant. A 422 and a 403 keep the
@@ -498,6 +503,7 @@ export function aiRefusal(status: number, body: unknown, retryAfter?: string | n
   if (status === 404) return AI_OFF_SENTENCE;
   if (status === 402) return AI_CREDITS_SENTENCE;
   if (status === 429 && d.code === "ai_budget_exhausted") return AI_BUDGET_SENTENCE;
+  if (status === 403 && d.code === "ai_refused") return AI_REFUSED_SENTENCE;
   if (status === 0 || status === 502 || status === 503 || status === 504) return AI_DOWN_SENTENCE;
   return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
 }

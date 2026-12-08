@@ -31,13 +31,22 @@ b. A call writes ONE ``app_audit`` row of kind ``ai`` in the bound org, with
 c. With ``STUDIO_SCREEN_AI_ORGS`` off, the route is 404, no model call runs
    and no row is written. With no proof of the BFF, the same holds.
 d. A viewer of an install (J2a) gets 403 ``read_only``, and nothing runs.
+e. The reservation (fix 1 of the review). The route writes the ``ai`` row
+   with the estimate and ``outcome: reserved`` in a committed transaction
+   BEFORE the model call. A timeout and a cancel keep the estimate as
+   ``unknown``. A 403 of the Console sets 0 tokens and ``refused``.
+f. The lock (fix 2). With the cap minus 1 token used, 6 calls at once
+   through the ASGI app reach the router once, and the other 5 get 429.
 
 **The mutations (R7).** See the hermetic half. C9 (no viewer in the month
-SQL) turns a red. C1 (no AI flag check) turns c red.
+SQL) turns a red. C1 (no AI flag check) turns c red. C10 (no reservation)
+turns e and f red. C11 (no lock) turns f red. C12 (a timeout drops the
+estimate) and C13 (a 403 is 503) turn e red.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -48,9 +57,8 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from fastapi import HTTPException
-from gateway.routes.apps import runtime as _runtime
-from gateway.routes.studio import screen_ai
+from fastapi import FastAPI, HTTPException
+from gateway.routes.studio import actions, screen_ai
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_viewer_r8 as j2a
@@ -123,7 +131,7 @@ def aiworld(world, monkeypatch):  # noqa: F811
         return _Resp(), MODEL
 
     monkeypatch.setattr(context, "acompletion_with_fallback", _router)
-    monkeypatch.setattr(_runtime, "_cost_from_response", lambda model, resp: 0.0042)
+    monkeypatch.setattr(screen_ai, "cost_from_response", lambda model, resp: 0.0042)
     return w
 
 
@@ -243,3 +251,147 @@ def test_r8_an_install_viewer_is_read_only(j2a_world, monkeypatch) -> None:
             "SELECT count(*) FROM app_audit WHERE app_id = CAST(:p AS uuid) AND kind = 'ai'"),
             {"p": w.pid}).scalar_one()
     assert rows == 0
+
+
+def _estimate(pid: str, body: Any = None) -> tuple[int, int]:
+    """The estimate of the route for *body*, with a fixed token: each token has 16 characters."""
+    b = ASK if body is None else body
+    messages = screen_ai.messages_for(b["prompt"], b.get("data"), token="0" * 16)
+    return screen_ai.estimate(messages, min(b.get("max_tokens", screen_ai.DEFAULT_MAX_TOKENS),
+                                            2000))
+
+
+def test_r8_the_row_is_reserved_and_committed_before_the_model_call(aiworld, monkeypatch) -> None:
+    """e: while the router runs, another connection already reads the reserved row."""
+    from acb_llm import context
+
+    w = aiworld
+    seen: list[Any] = []
+
+    async def _router(**kw: Any) -> tuple[Any, str]:
+        seen.append(_ai_rows(w, w.pkg))
+        return _Resp(), MODEL
+
+    monkeypatch.setattr(context, "acompletion_with_fallback", _router)
+    status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
+    assert status == 200, got
+    (during,) = seen
+    assert len(during) == 1
+    org, email, kind, tokens_in, tokens_out, cost, model, detail = during[0]
+    assert (org, email, kind, model, float(cost)) == (w.a, ANA, "ai", "", 0.0)
+    assert (tokens_in, tokens_out) == _estimate(w.pkg)
+    assert detail == {"surface": "screen", "op": "ai.complete", "tier": "tier-fast",
+                      "outcome": "reserved"}
+    # After the call, the SAME row holds the real tokens.
+    (after,) = _ai_rows(w, w.pkg)
+    assert (after[3], after[4], after[6], after[7]["outcome"]) == (90, 12, MODEL, "ran")
+
+
+def test_r8_a_timeout_keeps_the_estimate_as_unknown(aiworld, monkeypatch) -> None:
+    from acb_llm import context
+
+    w = aiworld
+
+    async def _slow(**kw: Any) -> tuple[Any, str]:
+        await asyncio.sleep(5)
+        return _Resp(), MODEL
+
+    monkeypatch.setattr(context, "acompletion_with_fallback", _slow)
+    monkeypatch.setattr(screen_ai, "CALL_TIMEOUT_S", 0.2)
+    status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
+    assert status == 504 and got["code"] == "ai_timeout"
+    (row,) = _ai_rows(w, w.pkg)
+    assert (row[3], row[4]) == _estimate(w.pkg) and row[3] > 0
+    assert row[7]["outcome"] == "unknown"
+    # The estimate counts toward the cap.
+    async def used() -> int:
+        async with tenant_session(w.a) as db:
+            return await screen_ai.month_tokens(db, w.pkg, ANA)
+
+    assert _run(w, used) == sum(_estimate(w.pkg))
+
+
+def test_r8_a_cancel_keeps_the_row_as_unknown(aiworld, monkeypatch) -> None:
+    """A client that goes away cancels the request. The row stays and counts."""
+    from acb_llm import context
+
+    w = aiworld
+
+    async def go() -> Any:
+        entered = asyncio.Event()
+
+        async def _hang(**kw: Any) -> tuple[Any, str]:
+            entered.set()
+            await asyncio.sleep(30)
+            return _Resp(), MODEL
+
+        monkeypatch.setattr(context, "acompletion_with_fallback", _hang)
+        task = asyncio.ensure_future(_ask(w.a, ANA, w.pkg))
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=10)
+        except asyncio.CancelledError:
+            return "cancelled"
+        return "not cancelled"
+
+    assert _run(w, go) == "cancelled"
+    (row,) = _ai_rows(w, w.pkg)
+    assert (row[3], row[4]) == _estimate(w.pkg)
+    assert row[7]["outcome"] == "unknown"
+
+
+def test_r8_a_refusal_of_the_console_sets_0_tokens(aiworld, monkeypatch) -> None:
+    from acb_llm import context
+    from acb_llm.routed import RoutedRefusal
+
+    w = aiworld
+
+    async def _breaker(**kw: Any) -> tuple[Any, str]:
+        raise RoutedRefusal(403, "breaker")
+
+    monkeypatch.setattr(context, "acompletion_with_fallback", _breaker)
+    status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
+    assert (status, got) == (403, {"code": "ai_refused", "message": screen_ai.AI_REFUSED_TEXT})
+    (row,) = _ai_rows(w, w.pkg)
+    assert (row[3], row[4], row[7]["outcome"]) == (0, 0, "refused")
+
+
+def test_r8_six_calls_at_once_at_the_cap_minus_1_reach_the_router_once(aiworld, monkeypatch) -> None:
+    """f: the advisory lock makes the read of the cap and the reservation one step."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_llm import context
+
+    w = aiworld
+    _seed(w, w.a, w.pkg, ANA, screen_ai.MONTH_TOKENS - 1)
+    calls: list[Any] = []
+
+    async def _slow(**kw: Any) -> tuple[Any, str]:
+        calls.append(kw)
+        await asyncio.sleep(0.5)
+        return _Resp(), MODEL
+
+    monkeypatch.setattr(context, "acompletion_with_fallback", _slow)
+    app = FastAPI()
+    app.include_router(actions.router)
+
+    async def _bound_user() -> Any:
+        # The auth layer binds the org of the session. An async dependency runs
+        # in the task of the request, so the route reads this binding.
+        bind_tenant(w.a)
+        return _user(w.a, ANA)
+
+    app.dependency_overrides[get_current_user] = _bound_user
+    headers = {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, ANA, "POST", _path(w.pkg))}
+
+    async def go() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            answers = await asyncio.gather(*[
+                client.post(_path(w.pkg), json=ASK, headers=headers) for _ in range(6)])
+        return sorted(r.status_code for r in answers)
+
+    assert _run(w, go) == [200, 429, 429, 429, 429, 429]
+    assert len(calls) == 1
+    assert [r[7]["outcome"] for r in _ai_rows(w, w.pkg)] == ["ran"]

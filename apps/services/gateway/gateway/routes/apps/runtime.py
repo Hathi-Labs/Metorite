@@ -27,6 +27,7 @@ from gateway.routes.apps._common import (
     _tenant_session,
     _uid,
     app_workspace_or_none,
+    cost_from_response,
     get_app_or_404,
     iso,
     parse_db_manifest,
@@ -38,6 +39,7 @@ from gateway.routes.apps._common import (
     resolve_ai_budget,
     resolve_ai_tier,
     router,
+    usage_from_response,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -312,27 +314,6 @@ def _build_messages(body: AiCompleteRequest) -> list[dict[str, Any]]:
     return [{"role": "user", "content": prompt}]
 
 
-def _usage_from_response(resp: Any) -> tuple[int, int]:
-    try:
-        usage = resp.get("usage") or {}
-        get = usage.get if hasattr(usage, "get") else (
-            lambda k: getattr(usage, k, None)
-        )
-        return int(get("prompt_tokens") or 0), int(get("completion_tokens") or 0)
-    except Exception:
-        return 0, 0
-
-
-def _cost_from_response(model: str, resp: Any) -> float:
-    """Best-effort USD cost via acb_llm's pricer; 0 when unknown."""
-    try:
-        from acb_llm.client import _compute_cost, _usage_stats
-        cost = _compute_cost(model, resp, _usage_stats(resp))
-        return float(cost) if cost is not None else 0.0
-    except Exception:
-        return 0.0
-
-
 @router.post("/{slug}/ai/complete")
 async def ai_complete(
     slug: str,
@@ -396,8 +377,8 @@ async def ai_complete(
         content = resp.choices[0].message.content or ""
     except (AttributeError, IndexError):
         content = ""
-    tokens_in, tokens_out = _usage_from_response(resp)
-    cost = _cost_from_response(used_model, resp)
+    tokens_in, tokens_out = usage_from_response(resp)
+    cost = cost_from_response(used_model, resp)
     await record_app_audit_bound(
         app_id=str(row.id), user_email=_uid(user), kind="ai",
         app_version=row.live_version,
