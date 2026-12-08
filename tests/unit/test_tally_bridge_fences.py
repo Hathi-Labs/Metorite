@@ -13,6 +13,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 PKG = ROOT / "tally_bridge"
@@ -175,10 +177,14 @@ def test_the_bc_package_imports_no_tally_reader_tools_setup_or_windows_side():
     bad = {
         m
         for m in _module_imports("bc")
-        if m.startswith((
-            "tally_bridge.reader", "tally_bridge.tools", "tally_bridge.setup",
-            "tally_bridge.localcopy", "tally_bridge.windows",
-        ))
+        if (
+            m.startswith((
+                "tally_bridge.reader", "tally_bridge.tools", "tally_bridge.setup",
+                "tally_bridge.localcopy", "tally_bridge.windows",
+            ))
+            # BC-D8: the BC tools may import the kind-neutral helpers.
+            and m != "tally_bridge.tools.base"
+        )
         or (m.startswith("tally_bridge.transport") and m != "tally_bridge.transport.link.store")
     }
     assert not bad, bad
@@ -206,3 +212,147 @@ def test_the_settings_import_nothing_of_bc():
     can form when a reader module imports the settings."""
     bad = {m for m in _imports(PKG / "settings.py") if m.startswith("tally_bridge.bc")}
     assert not bad, bad
+
+
+# --- BC-OP-3: the rules of BC-D8 (integrations_console.md §3.8.15.1) ----------
+
+#: The names that only ``tools/base.py`` defines. A copy in ``bc/tools/`` is a
+#: second seam.
+_BASE_ONLY = frozenset({"pick_company", "day_range", "CALL_CODE"})
+#: What ``bc/tools/`` may import of the program (BC-D7).
+_BC_TOOLS_MAY_IMPORT = ("tally_bridge.bc.reader", "tally_bridge.bc.tools")
+_BC_TOOLS_MAY_IMPORT_EXACT = frozenset({"tally_bridge.settings", "tally_bridge.tools.base"})
+
+
+def _defined_names(source: str) -> set[str]:
+    """Each name that a module binds: a function, a class, an assignment
+    target, a ``for`` or ``with`` target, or an import alias that renames."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            for a in node.names:
+                if a.asname and a.asname != a.name:
+                    names.add(a.asname)
+    return names
+
+
+def _base_only_defined(source: str) -> set[str]:
+    return _defined_names(source) & _BASE_ONLY
+
+
+def _base_reader_imports(source: str) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            mods = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+        else:
+            continue
+        out |= {
+            m for m in mods
+            if m.startswith(("tally_bridge.reader", "tally_bridge.bc", "tally_bridge.localcopy"))
+        }
+    return out
+
+
+def test_bc_tools_define_no_pick_company_day_range_or_call_code():
+    """BC-D8: ``bc/tools/`` uses the helpers of ``tools/base.py``. It never
+    defines its own ``pick_company``, ``day_range`` or ``CALL_CODE``."""
+    files = _py_files(PKG / "bc" / "tools")
+    assert files, "bc/tools/ is missing"
+    bad = {
+        f"{f.relative_to(REPO)}: {n}"
+        for f in files
+        for n in _base_only_defined(f.read_text(encoding="utf-8"))
+    }
+    assert not bad, bad
+
+
+def test_tools_base_imports_no_reader():
+    """BC-D8: ``tools/base.py`` is kind-neutral. It imports no reader of any kind."""
+    bad = _base_reader_imports((PKG / "tools" / "base.py").read_text(encoding="utf-8"))
+    assert not bad, bad
+
+
+def test_bc_tools_import_only_the_bc_reader_the_settings_and_tools_base():
+    """BC-D7: ``bc/tools/`` imports ``bc/reader/``, ``settings`` and
+    ``tools/base.py``. It never imports ``tools/common.py``, the Tally reader,
+    the transport or the setup page."""
+    bad = {
+        m
+        for m in _module_imports("bc/tools")
+        if m not in _BC_TOOLS_MAY_IMPORT_EXACT and not m.startswith(_BC_TOOLS_MAY_IMPORT)
+    }
+    assert not bad, bad
+
+
+def test_the_tally_helpers_are_one_seam():
+    """BC-D8: ``tools/common.py`` re-exports the moved names, so they are the
+    same objects as in ``tools/base.py``. It defines none of them again."""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from tally_bridge.tools import base, common, server
+
+    for name in (
+        "READ_ONLY", "NONE_ALLOWED", "MAX_ANSWER_BYTES", "TOO_LARGE", "TEXT_LIMIT", "Refusal",
+        "day", "day_range", "short", "iso", "answer", "refuse", "pick_company", "CALL_CODE",
+    ):
+        assert getattr(common, name) is getattr(base, name), name
+    assert server._BridgeMCP is base.BridgeMCP
+    assert server._compact_schemas is base.compact_schemas
+    common_src = (PKG / "tools" / "common.py").read_text(encoding="utf-8")
+    assert not _base_only_defined(common_src), _base_only_defined(common_src)
+
+
+def test_none_allowed_does_not_name_tally():
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from tally_bridge.tools.base import NONE_ALLOWED
+
+    assert "tally" not in NONE_ALLOWED.lower()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def pick_company(settings, company):\n    return company\n",
+        "async def day_range(a, b, c):\n    return a, b\n",
+        "from contextvars import ContextVar\nCALL_CODE = ContextVar('x')\n",
+        "CALL_CODE: object = None\n",
+        "from tally_bridge.tools.common import pick_company as pick_company\n"
+        "from tally_bridge.tools.base import guarded as day_range\n",
+        "class CALL_CODE:\n    pass\n",
+    ],
+)
+def test_the_bc_d8_fence_fails_on_a_copy_in_bc_tools(source):
+    """The fence finds each form of a copy of a base-only name."""
+    assert _base_only_defined(source)
+
+
+def test_the_bc_d8_fence_passes_an_import_of_the_base_names():
+    source = (
+        "from tally_bridge.tools.base import CALL_CODE, day_range, pick_company\n"
+        "x = pick_company(s, None)\n"
+    )
+    assert not _base_only_defined(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from tally_bridge.reader import TallyDown\n",
+        "import tally_bridge.reader.client\n",
+        "from tally_bridge.bc.reader import BcError\n",
+        "from tally_bridge import reader\n",
+        "from tally_bridge.localcopy.store import CopyStore\n",
+    ],
+)
+def test_the_bc_d8_fence_fails_when_base_imports_a_reader(source):
+    assert _base_reader_imports(source)
