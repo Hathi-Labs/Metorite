@@ -228,23 +228,32 @@ _STUDIO_GEMINI = (
     "This file holds no copy of the rules.\n"
 )
 
+#: STU-STORE-3: the screens of the folder are ``pages/<name>/index.tsx``, with the files beside it.
+#: ``skipLibCheck`` keeps the check on the screens, not on the types of each library.
 _STUDIO_TSCONFIG = {
     "compilerOptions": {
         "strict": True, "noEmit": True, "jsx": "react-jsx", "module": "esnext",
         "moduleResolution": "bundler", "target": "es2022", "lib": ["dom", "es2022"], "resolveJsonModule": True,
+        "skipLibCheck": True,
         "paths": {"@cc/ui/blocks": ["./types/ui-kit.d.ts"]},
     },
-    "include": ["types/*.d.ts", "pages/*.tsx", "mock/*.ts"],
+    "include": ["types/*.d.ts", "pages/**/*.ts", "pages/**/*.tsx", "mock/*.ts"],
 }
 
-
-#: The packages that ``tsconfig.json`` needs to check a screen: TypeScript and the types of React.
-#: The versions follow ``workbench/control_plane/package.json``. Studio does not take this file.
-_STUDIO_PACKAGE = {
-    "private": True,
-    "scripts": {"check": "tsc -p ."},
-    "devDependencies": {"@types/react": "^19", "typescript": "^5"},
-}
+#: The file of the imports of a screen (STU-STORE-3, task 5574). ``build-studio-kit.mjs`` writes it
+#: from ``screenCompile.ts``. The kit ``package.json``, the libraries of ``AGENTS.md`` and the import
+#: check of the gateway (``gateway/studio/screen_imports.py``) read it. No other list exists.
+SCREEN_IMPORTS_FILE = STUDIO_KIT_DIR / "screen_imports.json"
+#: The line of the topic ``studio-app`` that the build replaces with the libraries.
+LIBRARIES_MARKER = "<!-- studio-kit:libraries -->"
+#: The command of the kit: the types, then the compile of each screen, as Studio compiles it.
+STUDIO_CHECK_SCRIPT = "tsc -p . && node check/screen-compile.mjs"
+#: The example apps of the kit, each one a draft as the store keeps it: ``manifest.json`` and
+#: ``screens/``. The build splits each one into a folder with ``split_folder``, as ``studio_pull`` does.
+#: Task 5554 replaces them with the reference apps that Mira builds.
+STUDIO_EXAMPLES_DIR = Path(__file__).resolve().parent / "studio_examples"
+#: The suffixes of the made files of ``studio_kit/`` that the zip holds.
+_KIT_SUFFIXES = {".ts", ".json", ".mjs"}
 
 
 def live_manifest_schema() -> dict:
@@ -266,17 +275,33 @@ def _with_defs(root: dict, defs: dict) -> dict:
     return {**root, **({"$defs": {k: defs[k] for k in sorted(need)}} if need else {})}
 
 
+def order_schema() -> dict:
+    """The ``order`` key of ``app.json``: the names of each list in their stored order (``studio_folder``
+    rule 1). It is a key of the folder, not of the manifest, so the live schema does not hold it.
+    STU-STORE-3: without it, an ``app.json`` that ``studio_pull`` gives fails the kit schema."""
+    from acb_common.studio_folder import ORDERED
+
+    return {
+        "type": "object",
+        "description": "The names of each list in their stored order. studio_pull writes it, and the join reads it.",
+        "properties": {k: {"type": "array", "items": {"type": "string"}} for k in ORDERED},
+        "additionalProperties": False,
+    }
+
+
 def studio_file_schemas(live: dict | None = None) -> dict[str, dict]:
     """``{kit path: schema}`` for each JSON file of the folder, cut from the live schema.
 
-    No part is written by hand. ``app.json`` is the root without :data:`APP_ELSEWHERE`.
+    No part is written by hand. ``app.json`` is the root without :data:`APP_ELSEWHERE`, with the
+    ``order`` key of the folder (:func:`order_schema`).
     A data file is ``ObjectDef`` with :data:`DATA_EXTRA` of the root. A page file is
     ``PageDef``, and a workflow file is ``WorkflowDef``.
     """
     src = json.loads(json.dumps(live if live is not None else live_manifest_schema()))
     defs = src.pop("$defs", {})
     root_props = src.get("properties", {})
-    app = {**src, "properties": {k: v for k, v in root_props.items() if k not in APP_ELSEWHERE}}
+    app = {**src, "properties": {**{k: v for k, v in root_props.items() if k not in APP_ELSEWHERE},
+                                 "order": order_schema()}}
     app["required"] = [k for k in src.get("required", []) if k not in APP_ELSEWHERE]
     obj = defs["ObjectDef"]
     data = {**obj, "properties": {**obj.get("properties", {}), **{k: root_props[k] for k in DATA_EXTRA}}}
@@ -298,13 +323,76 @@ def studio_kit_version() -> int:
     return parse_topic(_text(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")).version
 
 
+def screen_imports() -> dict:
+    """The imports of a screen: ``screen_imports.json`` of the kit."""
+    return json.loads(_text(SCREEN_IMPORTS_FILE))
+
+
+def studio_package(imports: dict | None = None) -> dict:
+    """The kit ``package.json``: each library at its pin, its types, React, TypeScript and esbuild.
+    Studio does not take this file."""
+    dev = (imports if imports is not None else screen_imports())["kit"]["devDependencies"]
+    return {"private": True, "scripts": {"check": STUDIO_CHECK_SCRIPT},
+            "devDependencies": {k: dev[k] for k in sorted(dev)}}
+
+
+def libraries_section(imports: dict | None = None) -> str:
+    """The libraries of ``AGENTS.md``, made from ``screen_imports.json``."""
+    data = imports if imports is not None else screen_imports()
+    runtime = ", ".join(f"`{s}`" for s in data["runtime"])
+    lines = [
+        f"A screen imports only these modules. Each other import fails the compile. "
+        f"The list comes from the compiler of Studio ({data['compiler']}).",
+        "",
+        f"- {runtime}: React and the UI kit, from the runtime of the frame.",
+        "- A relative path, such as `./parts`, to a file in the folder of the same screen.",
+        "- A library of this table, by its exact name. A subpath, such as `three/examples/jsm/...`, is not on the list.",
+        "",
+        "| Library | Version | Shares one copy of |",
+        "|---|---|---|",
+    ]
+    for v in data["vendors"]:
+        shares = ", ".join(f"`{n}`" for n in v["needs"]) or "-"
+        lines.append(f"| `{v['spec']}` | {v['version']} | {shares} |")
+    lines += ["", "`package.json` pins each library at this version, so `tsc` reads the same types."]
+    return "\n".join(lines)
+
+
+def studio_agents_md(imports: dict | None = None) -> str:
+    """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker."""
+    body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")
+    if body.count(LIBRARIES_MARKER) != 1:
+        raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold the line {LIBRARIES_MARKER} once")
+    return body.replace(LIBRARIES_MARKER, libraries_section(imports))
+
+
+def studio_examples() -> dict[str, str]:
+    """``{kit path: text}`` of each example app, under ``examples/<slug>/``.
+
+    Each example is a stored draft: ``manifest.json`` and the files under ``screens/``.
+    ``split_folder`` makes its folder, the one split of ``studio_pull``. So each JSON file has
+    the shape that the join reads, and the screens show under ``pages/``.
+    """
+    from acb_common.studio_folder import split_folder
+
+    out: dict[str, str] = {}
+    for root in sorted(p for p in STUDIO_EXAMPLES_DIR.iterdir() if p.is_dir() and (p / "manifest.json").is_file()):
+        manifest = json.loads(_text(root / "manifest.json"))
+        files = {p.relative_to(root).as_posix(): _text(p)
+                 for p in sorted((root / "screens").rglob("*")) if p.is_file()}
+        for path, text in split_folder(manifest, files).items():
+            out[f"examples/{root.name}/{path}"] = text
+    return out
+
+
 def _studio_readme(version: int) -> str:
     lines = [
         f"{_brand.product_name()} Studio app kit, version {version}.",
         "Unzip the files into an empty folder. The folder is one Studio app.",
         "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
         "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
-        "Run npm install, then npm run check. tsconfig.json checks your screens against the types.",
+        "Run npm install, then npm run check. It checks the types of your screens, then compiles each screen as Studio does.",
+        "examples/ holds full apps. Copy one to the root of the folder to start from it.",
         "mock/door.ts and samples/ serve a local preview and the tests. Studio does not take package.json.",
         "The kit holds no token. Studio makes the sample rows of the real app.",
     ]
@@ -321,21 +409,24 @@ def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
 
     *live* replaces the live manifest schema, for a test only.
     """
+    imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md"),
+        "AGENTS.md": studio_agents_md(imports),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
-        "package.json": json.dumps(_STUDIO_PACKAGE, indent=2) + "\n",
+        "package.json": json.dumps(studio_package(imports), indent=2) + "\n",
     }
     for path, schema in studio_file_schemas(live).items():
         text[path] = json.dumps(schema, indent=2, sort_keys=True) + "\n"
-    for path in sorted(p for p in STUDIO_KIT_DIR.rglob("*") if p.is_file() and p.suffix in {".ts", ".json"}):
+    for path in sorted(p for p in STUDIO_KIT_DIR.rglob("*") if p.is_file() and p.suffix in _KIT_SUFFIXES):
         text[path.relative_to(STUDIO_KIT_DIR).as_posix()] = _text(path)
+    text.update(studio_examples())
     version = studio_kit_version()
     text[studio_readme_name()] = _studio_readme(version)
-    # Only the prose takes the words of the brand. A schema or a type file stays as it is made.
-    files = {p: (_branded(t) if p.endswith(".md") else t).encode("utf-8") for p, t in text.items()}
+    # Only the prose of the kit takes the words of the brand. A schema, a type file and an example stay as made.
+    files = {p: (_branded(t) if p.endswith(".md") and not p.startswith("examples/") else t).encode("utf-8")
+             for p, t in text.items()}
     sums = "".join(f"{hashlib.sha256(files[p]).hexdigest()}  {p}\n" for p in sorted(files))
     files["SHA256SUMS"] = sums.encode("utf-8")
     return files

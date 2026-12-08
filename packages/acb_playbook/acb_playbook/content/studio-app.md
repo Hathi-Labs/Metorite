@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 2
+version: 3
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -8,26 +8,31 @@ audience: agent
 
 # Rules for a Studio app folder
 
-This folder is one Metorite Studio app. You edit it with a coding agent, such as Claude Code or Antigravity. A member of the organization previews the app in Studio and publishes it there. You never publish.
+This folder is one Metorite Studio app. You edit it with a coding agent, such as Claude Code or Antigravity. You push it to Studio as a private draft. A member of the organization opens the draft in Studio and publishes it there. You never publish.
 
 Get this kit as a zip: open the app in the Studio IDE and click **Build outside Studio**. The same text is the playbook topic `studio-app`.
 
-## Prebuilt first
+## Code first
 
-1. Use a ready block first: a table, a board, a form, a detail or a chart in a page file.
-2. Write a custom screen (`pages/<name>.tsx`) only where no ready block fits. Name the gap in your plan.
-3. Write logic only where no ready action fits.
+1. Every screen of the app is code: a board, a table, a form, a dashboard, a calculator, a 3D view. Write each screen in `pages/<name>/index.tsx`, on the UI kit.
+2. Declare the data in the JSON files: each object in `data/<object>.json`, and its actions beside it.
+3. Show each screen through a code view in `app.json`: `{"id": "main", "block": "code", "screen": "<name>"}`. The name is lower case: letters, digits, `-` and `_`.
+4. A page of ready blocks (`pages/<name>.page.json`) is only for a quick start that the member asks for.
+
+## No ceiling
+
+The kit is where you start. It is not a limit. When the app needs a part that the kit does not have, write the layout or the component yourself. Use Tailwind and the libraries below. Any app that these libraries can make is in scope. Examples are a 3D viewer of a part, a spreadsheet import, a cost calculator and a planner with drag and drop.
 
 ## The folder
 
-Studio reads only these paths. It names each other path as a warning, and it does not take it.
+Studio reads only these paths. `studio_check` names each other path in `other_paths`. Studio keeps such a file, and does not read it.
 
 | Path | What it holds | Schema |
 |---|---|---|
-| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object | `schemas/app.schema.json` |
+| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view | `schemas/app.schema.json` |
 | `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object | `schemas/data.schema.json` |
+| `pages/<name>/index.tsx` | One screen. Its default export is the screen. More files of the same screen sit beside it, such as `pages/<name>/parts.tsx` | `types/ui-kit.d.ts`, `types/cc.d.ts` |
 | `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells | `schemas/page.schema.json` |
-| `pages/<name>.tsx` | One custom screen on the UI kit. It runs in the sandboxed frame of the viewer | `types/ui-kit.d.ts`, `types/cc.d.ts` |
 | `logic/*` | The logic modules. They run only in the sandbox of Metorite | None yet |
 | `workflows/<name>.json` | One workflow | `schemas/workflow.schema.json` |
 | `skill/SKILL.md` | The skill of the app, for the assistant | None |
@@ -35,26 +40,56 @@ Studio reads only these paths. It names each other path as a warning, and it doe
 
 The schemas come from the live manifest schema of Studio, the one that the tool `studio_describe` serves. When the two differ, the live schema wins. Do not add a key that a schema does not name. Do not put sample rows in the folder. Studio makes the sample rows.
 
+Studio stores a screen at `screens/<name>/index.tsx`, and its IDE and its assistant use that path. The folder shows the same file under `pages/`. Do not make a `screens/` or a `modules/` folder here. `studio_check` and `studio_push` refuse them.
+
+## A screen
+
+1. A screen is the default export of `pages/<name>/index.tsx`: `export default function Screen({ door }: { door: StudioDataDoor })`.
+2. A screen compiles with only the files of its own folder. A relative import that leaves the folder fails the compile. Put a shared helper in each folder that needs it.
+3. Studio compiles the source in the browser of each viewer. Send source only, never a bundle.
+
+## The libraries
+
+<!-- studio-kit:libraries -->
+
 ## The UI kit
 
-1. A screen imports only `react`, `react/jsx-runtime`, `react-dom/client` and `@cc/ui/blocks`. The standard set will also hold three.js. Import no other package.
-2. Draw with the kit: `StudioTable`, `StudioBoard`, `StudioForm`, `StudioDetail`, `StudioStat`, `Tabs`, `Button`, `Input`, `Textarea` and `Checkbox`. Never write your own button, input, table or tab control.
-3. Take each icon through the kit `Icon`, with a Lucide name: `<Icon name="Plus" />`. Never import an icon package.
-4. A screen is the default export of its file. It gets one prop, `door`, of the type `StudioDataDoor`.
+Import each part from `@cc/ui/blocks`. Never write your own button, input, table, dialog or tab control.
 
-## The one look
+- **The app frame:** `AppShell` (the left rail of pages), `PageHeader`, `StatTile`, `EmptyState`, `FileDrop`.
+- **The work patterns:** `KanbanBoard`, `RecordPanel`, `ViewSwitcher`, `FilterBar`, `CalendarMonth`, `Timeline`, `Stepper`.
+- **The charts:** `BarChartCard`, `LineChartCard`, `AreaChartCard`, `DonutChartCard`, and `chartTheme` for a chart of your own.
+- **The controls:** `Button`, `Input`, `Textarea`, `Checkbox`, `Select`, `Switch`, `Label`, `Icon`, and the hook `useToast`.
+- **The parts:** `Card`, `Table`, `DataTable`, `Dialog`, `Sheet`, `Tabs`, `Badge`, `Separator`, `Alert`, `Progress`, `Skeleton`, `Avatar`, `DropdownMenu`, `Tooltip`.
+- **The quick data views:** `StudioTable`, `StudioBoard`, `StudioForm`, `StudioDetail`, `StudioStat`, and `StudioBlockState` for the loading, empty and error states of a block. In a screen, `StudioTable` and `StudioBoard` only show rows.
+
+`types/ui-kit.d.ts` holds the props of each part.
+
+## The house pattern
+
+1. An app with more than one page uses `AppShell`, the left rail of pages.
+2. Work that moves through stages is a `KanbanBoard`.
+3. A record opens in a `RecordPanel`.
+4. Table, board and calendar views switch with `ViewSwitcher`, and `FilterBar` filters them.
+5. A KPI is a `StatTile`. A list is a `DataTable` with a search.
+6. A chart is `BarChartCard`, `LineChartCard`, `AreaChartCard` or `DonutChartCard`. For another chart, import `recharts` and take the colours from `chartTheme()`.
+7. Dates use `CalendarMonth`. A list with no rows shows an `EmptyState`.
+
+## The design bar
 
 1. Metorite has one look. Each app shows in it, so your screen must look like the screens around it.
-2. Take each colour from a token class, such as `bg-card`, `text-muted-foreground` or `border-border`. Never write a colour value, such as a hex value, `rgb()` or a colour in `style`.
+2. Style with Tailwind. Take each colour from a token class, such as `bg-card`, `text-muted-foreground`, `border-border` or `bg-primary/10`. Never write a colour value, such as a hex value, `rgb()` or a colour in `style`. For a canvas, read the tokens with `getComputedStyle`.
 3. Make no palette, font or control style of your own.
-4. Look at your screen in four contexts: light mode, compact density, a changed accent colour, and beside its neighbour screen.
+4. Take each icon through the kit `Icon`, with a Lucide name: `<Icon name="Plus" />`. Never import an icon package.
+5. Give each view one main action: a `Button` with the variant `primary`. Give each control a real label.
+6. Look at your screen in four contexts: light mode, compact density, a changed accent colour, and beside its neighbour screen.
 
 ## The door
 
-1. Data comes only through the door: `door.read(source)` and `door.run(action, args)`, or `window.cc.door`. The types are in `types/cc.d.ts`.
+1. Data comes only through the door: the prop `door`, or `window.cc.door`. The types are in `types/cc.d.ts`.
 2. Never call `fetch`, `XMLHttpRequest`, a WebSocket or any other network call. The frame has no network.
-3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`.
-4. A write (`object:<name>.create`, `.update` or `.delete`) waits for the viewer to approve it. Send the record in `data`: `run("object:visit.create", {data: {...}})`, `run("object:visit.update", {id, data: {...}})` and `run("object:visit.delete", {id})`.
+3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`: `door.read({action: "object:visit.list"})`.
+4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
 6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
 
@@ -70,8 +105,21 @@ Studio holds each app to the guardrails of the sandbox. The full table is sectio
 
 The other rules of the table bind too. Each version obeys the limits of the table: a version holds at most 256 KiB of source in at most 100 files. Each failure gives one code from a fixed set, with one sentence.
 
-## Before you hand over
+## The examples
 
-1. Check each JSON file against its schema.
-2. Run the unit tests of each screen on the mock door.
-3. Tell the member which files changed. The member previews the app in Studio and publishes it there.
+`examples/` holds full apps, each one a folder of this shape. Each one passes `studio_check`. To start from one, copy its files to the root of this folder, and change the `id` and the `name` in `app.json`. A later kit replaces these examples with the reference apps of Studio.
+
+## Check your work
+
+1. Run `npm install`, then `npm run check`. It checks the types of each screen, then it compiles each screen as Studio does. Each problem prints as `file:line:column message`.
+2. Check each JSON file against its schema.
+3. Run the unit tests of each screen on the mock door.
+
+## Plug it in
+
+The Metorite MCP server gives three tools for this folder. Send only the paths of the folder table, not the files of this kit.
+
+1. Call `studio_check` with the whole folder. It joins the files and runs the validator of Studio. It also checks the imports of each screen. Each problem names its file and its line. Fix each one, then check again.
+2. Call `studio_push` with `new_name` and the whole folder. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.
+3. Give the member `studio_url`. The member opens the draft in Studio, looks at each screen, and publishes the app there. Then the member installs it or shares it.
+4. Coming: an upload of this folder as a zip in Studio, with **Upload an app folder**.

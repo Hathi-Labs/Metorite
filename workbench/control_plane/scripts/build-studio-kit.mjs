@@ -13,6 +13,14 @@
  *   types/cc.d.ts       the `window.cc` of a custom screen (`lib/studio/screenRuntime.ts`)
  *   types/ui-kit.d.ts   the types of `@cc/ui/blocks` (`lib/artifactUiBlocks.ts`)
  *   mock/door.ts        a copy of `lib/studio/outsideKit/mockDoor.ts`
+ *   screen_imports.json the imports of a screen, from `lib/studio/screenCompile.ts`, and the
+ *                       devDependencies of the kit `package.json` (STU-STORE-3, task 5574)
+ *   check/screen-compile.mjs  the compile of `npm run check`: `outsideKit/screenCheck.ts`,
+ *                       bundled with the policy of `screenCompile.ts` (STU-STORE-3)
+ *
+ * `screen_imports.json` is the one list of the imports of a screen outside this app. The kit
+ * builder renders the libraries of `AGENTS.md` and the kit `package.json` from it, and the
+ * gateway check of a folder (`gateway/studio/screen_imports.py`) reads it.
  *
  * The types come from the TypeScript checker. For each export, the script copies the
  * declaration text of each type that it names, and it follows each name to its file. A name
@@ -21,10 +29,12 @@
  * Fence: `src/lib/studio/outsideKit/kitFiles.test.ts` (the committed files equal a fresh build)
  * and `tests/unit/test_studio_outside_kit.py` (the zip holds them).
  */
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
+import * as esbuild from "esbuild";
 import ts from "typescript";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,6 +43,8 @@ const SRC = path.join(ROOT, "src");
 const BLOCKS = path.join(SRC, "lib", "artifactUiBlocks.ts");
 const RUNTIME = path.join(SRC, "lib", "studio", "screenRuntime.ts");
 const MOCK = path.join(SRC, "lib", "studio", "outsideKit", "mockDoor.ts");
+const COMPILE = path.join(SRC, "lib", "studio", "screenCompile.ts");
+const CHECK = path.join(SRC, "lib", "studio", "outsideKit", "screenCheck.ts");
 
 const HEADER = (from) =>
   `// Made by workbench/control_plane/scripts/build-studio-kit.mjs from ${from}.\n` +
@@ -249,10 +261,146 @@ export function mockDoor() {
   return `${HEADER("src/lib/studio/outsideKit/mockDoor.ts")}\n${readFileSync(MOCK, "utf-8").replace(/\r\n/g, "\n")}`;
 }
 
+// ─── the imports of a screen and the kit compile (STU-STORE-3, task 5574) ───
+
+/** The exports of `screenCompile.ts`, run in a sandbox of node. The ONE policy, never a copy. */
+export function screenPolicy() {
+  const out = esbuild.buildSync({
+    absWorkingDir: ROOT,
+    entryPoints: [COMPILE],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    logLevel: "silent",
+    external: ["esbuild"],
+  });
+  const module = { exports: {} };
+  vm.runInNewContext(out.outputFiles[0].text, { module, exports: module.exports, TextEncoder });
+  return module.exports;
+}
+
+/** The version of *spec* in the `package.json` of this app, or null. */
+function pinOf(pkg, spec) {
+  return pkg.devDependencies?.[spec] ?? pkg.dependencies?.[spec] ?? null;
+}
+
+/** True when the installed package *spec* holds its own types. */
+function shipsTypes(spec) {
+  const dir = path.join(ROOT, "node_modules", ...spec.split("/"));
+  const meta = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf-8"));
+  if (meta.types || meta.typings || existsSync(path.join(dir, "index.d.ts"))) return true;
+  return JSON.stringify(meta.exports?.["."] ?? "").includes("types");
+}
+
+/**
+ * The types package of each library that holds no types of its own, such as `@types/three`.
+ * Each one takes the pin of the `package.json` of this app. A library with no types and no pin
+ * stops the build.
+ */
+function typePackages(pkg, vendors) {
+  const out = {};
+  for (const { spec } of vendors) {
+    if (shipsTypes(spec)) continue;
+    const name = `@types/${spec.startsWith("@") ? spec.slice(1).replace("/", "__") : spec}`;
+    const pin = pinOf(pkg, name);
+    if (!pin) throw new Error(`${spec} holds no types. Pin ${name} in package.json.`);
+    out[name] = pin;
+  }
+  return out;
+}
+
+/** Each case of a refusal that the gateway check must word as the Studio compile does. */
+const REFUSAL_CASES = [
+  { spec: "left-pad", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "lucide-react", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "three/examples/jsm/controls/OrbitControls.js", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "./missing", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "../outside", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "../modules/tax/main", importer: "screens/Visits.tsx", files: ["screens/Visits.tsx"] },
+];
+
+/** `screen_imports.json`: the imports of a screen, and the devDependencies of the kit. */
+export function screenImports(policy = screenPolicy()) {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf-8"));
+  const vendors = policy.SCREEN_VENDOR_IMPORTS.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] }));
+  const compiler = String(policy.COMPILER_VERSION);
+  const tool = (spec) => {
+    const pin = pinOf(pkg, spec);
+    if (!pin) throw new Error(`The kit needs ${spec}. Pin it in package.json.`);
+    return pin;
+  };
+  const refusals = REFUSAL_CASES.map((c) => {
+    const files = Object.fromEntries(c.files.map((f) => [f, ""]));
+    const to = policy.resolveScreenImport(c.spec, c.importer, files);
+    if (to.kind !== "refused") throw new Error(`${c.spec} is no refusal.`);
+    return { ...c, text: to.why };
+  });
+  const body = {
+    $comment: "Made by workbench/control_plane/scripts/build-studio-kit.mjs from src/lib/studio/screenCompile.ts. Do not edit this file.",
+    compiler,
+    runtime: [...policy.SCREEN_ALLOWED_IMPORTS],
+    vendors,
+    computed_import_text: policy.COMPUTED_IMPORT_TEXT,
+    refusals,
+    kit: {
+      devDependencies: {
+        ...Object.fromEntries(vendors.map((v) => [v.spec, v.version])),
+        ...typePackages(pkg, vendors),
+        // The one React of the frame, and its types. The libraries name React as a peer.
+        react: tool("react"),
+        "react-dom": tool("react-dom"),
+        "@types/react": tool("@types/react"),
+        "@types/react-dom": tool("@types/react-dom"),
+        typescript: tool("typescript"),
+        // The compile of `npm run check`: node esbuild at the version of the Studio compiler.
+        esbuild: compiler.split("@").pop(),
+      },
+    },
+  };
+  return `${JSON.stringify(body, null, 2)}\n`;
+}
+
+/** `check/screen-compile.mjs`: `outsideKit/screenCheck.ts` and the policy that it imports, in one file. */
+export function screenCompileCheck() {
+  const out = esbuild.buildSync({
+    absWorkingDir: ROOT,
+    stdin: {
+      contents:
+        'import * as esbuild from "esbuild";\n' +
+        `import { runScreenCheck } from ${JSON.stringify(`./${path.basename(CHECK, ".ts")}`)};\n` +
+        "process.exitCode = await runScreenCheck(esbuild, process.cwd(), (line) => console.log(line));\n",
+      resolveDir: path.dirname(CHECK),
+      sourcefile: "screen-compile.mjs",
+      loader: "js",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    target: ["node18"],
+    charset: "utf8",
+    logLevel: "silent",
+    legalComments: "none",
+    external: ["esbuild"],
+  });
+  const header =
+    "// Made by workbench/control_plane/scripts/build-studio-kit.mjs from src/lib/studio/outsideKit/screenCheck.ts\n" +
+    "// and src/lib/studio/screenCompile.ts. Do not edit this file. Run the script again.\n" +
+    "// npm run check runs it: it compiles each screen of pages/ as Studio compiles it.\n";
+  return `${header}${out.outputFiles[0].text}`;
+}
+
 /** `{path under studio_kit: text}` of each file that this script makes. */
 export function kitFiles() {
   const prog = program();
-  return { "types/cc.d.ts": ccTypes(prog), "types/ui-kit.d.ts": uiKitTypes(prog), "mock/door.ts": mockDoor() };
+  return {
+    "types/cc.d.ts": ccTypes(prog),
+    "types/ui-kit.d.ts": uiKitTypes(prog),
+    "mock/door.ts": mockDoor(),
+    "screen_imports.json": screenImports(),
+    "check/screen-compile.mjs": screenCompileCheck(),
+  };
 }
 
 /** The paths of the files that differ from a fresh build. */

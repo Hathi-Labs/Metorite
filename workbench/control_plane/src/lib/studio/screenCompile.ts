@@ -59,6 +59,8 @@ export const SCREEN_ALLOWED_IMPORTS: readonly string[] = Object.freeze([
  * global and reads `react`, `react-dom` and `react/jsx-runtime` from the one React of the runtime.
  * `needs` lists the libraries that it shares with, so that one copy of `three` serves the whole
  * frame. A subpath such as `three/examples/...` is not on the list, and a screen may not import it.
+ * STU-STORE-3: `scripts/build-studio-kit.mjs` writes this list to `screen_imports.json` of the outside
+ * kit, and the gateway check of a folder reads that file. Run the script after a change here.
  */
 export interface ScreenVendor {
   spec: string;
