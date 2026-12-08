@@ -711,6 +711,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-D2b-1: scripts/dev_seed_studio.py reads the gateway token of a local
     # dev_up.sh stack. It never runs on a box.
     "DEV_UP_GATEWAY_TOKEN",
+    # Task 5638: scripts/demo_seed/seed_demo.py lets host.docker.internal pass its local-only
+    # guard only inside the dev container, which sets this to 1. It holds no secret.
+    "DEV_UP_IN_CONTAINER",
     # WS-49 BH-6: the scripts of the root copy (root_lib_files.txt) are in
     # the scan now. These are their own variables and the BH-6 deploy steps.
     "ACK", "DROPIN", "EXPIRES", "EXPIRY_WHY", "HEALTH_TRIES", "NAME",
