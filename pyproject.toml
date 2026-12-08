@@ -75,6 +75,11 @@ dev = [
     "pytest-rerunfailures>=15.0",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.6",
+    # BC-OP-2 (task 5605): the Business Central reader of the connector
+    # program signs in with NTLM or Negotiate and checks TLS against the
+    # system store. The root tests import it, so CI runs those tests with no skip.
+    "pyspnego>=0.11,<1",
+    "truststore>=0.10,<1",
 ]
 
 [tool.uv.workspace]

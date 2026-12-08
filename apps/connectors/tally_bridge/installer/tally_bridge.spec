@@ -16,6 +16,10 @@ HIDDEN = [
     "uvicorn.protocols.http.auto",
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan.on",
+    # BC-OP-2: the BC reader imports these two inside a function, and no entry
+    # point imports the BC reader until BC-OP-4b. So the build names them.
+    "spnego",
+    "truststore",
 ]
 
 cli = Analysis(["cli_entry.py"], pathex=[str(ROOT)], datas=DATAS, hiddenimports=HIDDEN)
