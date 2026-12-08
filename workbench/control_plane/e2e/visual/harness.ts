@@ -2,6 +2,14 @@ import type { Locator, Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 
+import { accentFill, accentText } from "../../src/lib/theme/contrast";
+import {
+  ACCENT_FILL_PROPERTY,
+  ACCENT_INK_PROPERTIES,
+  ACCENT_PROPERTIES,
+  ACCENT_TEXT_PROPERTIES,
+} from "../../src/lib/theme/storage";
+
 import { failOnFindings, lintCapture } from "./uxLint";
 import type { UxFinding } from "./uxRules";
 
@@ -69,6 +77,37 @@ const clearVar = (name: string) => async (page: Page) => {
   await page.evaluate((n) => document.documentElement.style.removeProperty(n), name);
 };
 
+/**
+ * Each property that a member's accent writes, as `applyToDocument` in
+ * `src/lib/theme/store.ts` writes them. `--primary` alone changes nothing on
+ * screen: fills read `--primary-fill`, and text reads the two text tokens.
+ *
+ * Fence: `src/lib/theme/visualAccent.test.ts`.
+ */
+export function accentProperties(accent: string): Record<string, string> {
+  const pair = accentFill(accent);
+  const text = accentText(accent);
+  const out: Record<string, string> = {};
+  for (const prop of ACCENT_PROPERTIES) out[prop] = accent;
+  out[ACCENT_FILL_PROPERTY] = pair?.fill ?? accent;
+  if (pair?.ink) for (const prop of ACCENT_INK_PROPERTIES) out[prop] = pair.ink;
+  if (text) {
+    out[ACCENT_TEXT_PROPERTIES.dark] = text.onDark;
+    out[ACCENT_TEXT_PROPERTIES.light] = text.onLight;
+  }
+  return out;
+}
+
+const setAccent = (accent: string) => async (page: Page) => {
+  for (const [name, value] of Object.entries(accentProperties(accent))) await setVar(name, value)(page);
+};
+const clearAccent = (accent: string) => async (page: Page) => {
+  for (const name of Object.keys(accentProperties(accent))) await clearVar(name)(page);
+};
+
+/** The accent of the `accent-violet-1440` context. A hex, as the picker stores. */
+const VIOLET = "#9333ea";
+
 export const CONTEXTS: VisualContext[] = [
   { name: "dark-1440", width: 1440, height: 900 },
   {
@@ -97,14 +136,14 @@ export const CONTEXTS: VisualContext[] = [
     undo: clearVar("--ui-scale"),
   },
   {
-    // A changed accent. Settings writes --primary by setProperty, exactly so.
-    // Anything that reads --primary to mean something OTHER than "selected"
-    // shows up here and nowhere else.
+    // A changed accent, with each property that Settings writes. Anything that
+    // reads the accent to mean something OTHER than "selected" shows up here
+    // and nowhere else.
     name: "accent-violet-1440",
     width: 1440,
     height: 900,
-    apply: setVar("--primary", "hsl(280 70% 55%)"),
-    undo: clearVar("--primary"),
+    apply: setAccent(VIOLET),
+    undo: clearAccent(VIOLET),
   },
   { name: "wide-1920", width: 1920, height: 1000 },
   { name: "small-1280", width: 1280, height: 800 },

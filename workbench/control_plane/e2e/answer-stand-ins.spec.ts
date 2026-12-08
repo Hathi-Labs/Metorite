@@ -374,3 +374,25 @@ test("one Escape closes one surface: the dialog, then the panel, and no host abo
   await expect(panel(page)).toHaveCount(0);
   await expect(page.locator("body[data-escaped]")).toHaveCount(0);
 });
+
+test("the card action gives an open panel the keyboard", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { why: "asked_you" });
+  await page.locator("[data-stand-ins-door]").click({ timeout: 30_000 });
+  await expect(panel(page)).toBeFocused();
+  const action = page.locator("[data-stand-in-card-action]");
+  await action.click();
+  await expect(panel(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+  await expect(action).toBeFocused();
+});
+
+test("a link opens the panel with no focus ring, and Escape closes it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { url: "/projects?app=questions&panel=stand-ins" });
+  await expect(panel(page)).toBeFocused({ timeout: 30_000 });
+  expect(await panel(page).evaluate((el) => el.matches(":focus-visible"))).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+});
