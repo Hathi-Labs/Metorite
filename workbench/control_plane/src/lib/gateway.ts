@@ -266,7 +266,11 @@ export function studioActionPath(path: string[]): string | null {
     if (!STUDIO_APP_ID.test(path[1]) || !STUDIO_ACTION_ID.test(path[3])) return null;
     return `/studio/${path.join("/")}`;
   }
-  if (path.length === 4 && path[0] === "apps" && path[2] === "screen" && (path[3] === "writes" || path[3] === "ai")) {
+  if (path.length === 4 && path[0] === "apps" && path[2] === "screen" && path[3] === "writes") {
+    if (!STUDIO_APP_ID.test(path[1])) return null;
+    return `/studio/${path.join("/")}`;
+  }
+  if (path.length === 4 && path[0] === "apps" && path[2] === "screen" && path[3] === "ai") {
     if (!STUDIO_APP_ID.test(path[1])) return null;
     return `/studio/${path.join("/")}`;
   }

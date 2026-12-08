@@ -566,7 +566,7 @@ describe("the direct proof", () => {
     delete process.env.STUDIO_DIRECT_KEY;
   });
 
-  // STU-CF-R3 C. Mutation: drop `|| path[3] === "ai"` of `studioActionPath`, and this case turns red.
+  // STU-CF-R3 C. Mutation: drop the screen AI case of `studioActionPath`, and this case turns red.
   it("signs the AI call of a screen, v1 with no view, and no near path", () => {
     process.env.STUDIO_DIRECT_KEY = VECTOR.key;
     const ai = ["apps", APP, "screen", "ai"];

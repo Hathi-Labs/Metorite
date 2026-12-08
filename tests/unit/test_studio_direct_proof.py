@@ -478,6 +478,27 @@ def test_the_screen_writes_route_is_the_one_other_direct_write() -> None:
     assert not _check(_signed(), path=writes)
 
 
+def test_the_screen_ai_route_reads_the_proof_once_and_its_own_path() -> None:
+    """STU-CF-R3 C. ``cc.ai.complete`` reads the proof through the door's
+    ``_is_direct``, once, after the flags and before the body. The BFF signs
+    its path on its own, and a proof of one path never opens another."""
+    from gateway.routes.studio import screen_ai
+
+    route = inspect.getsource(screen_ai.screen_ai)
+    assert route.count("_is_direct(") == 1
+    assert route.index("screen_ai_allowed(") < route.index("_is_direct(") < route.index(
+        "_read_body(") < route.index("_call(")
+    assert "is_direct_proof(" not in Path(screen_ai.__file__).read_text(encoding="utf-8")
+    gateway_ts = (ROOT / "workbench/control_plane/src/lib/gateway.ts").read_text(encoding="utf-8")
+    assert 'path[2] === "screen" && path[3] === "ai"' in gateway_ts
+    ai = PATH.replace("/actions/add", "/screen/ai")
+    writes = PATH.replace("/actions/add", "/screen/writes")
+    assert _check(_signed(path=ai), path=ai)
+    assert not _check(_signed(path=writes), path=ai)
+    assert not _check(_signed(path=ai), path=writes)
+    assert not _check(_signed(), path=ai)
+
+
 def test_the_audit_is_in_the_write_session() -> None:
     src = inspect.getsource(invoke._run_object_write)
     assert "record_app_audit_in(db," in src
