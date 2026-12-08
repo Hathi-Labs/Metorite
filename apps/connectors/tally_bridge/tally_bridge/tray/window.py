@@ -30,8 +30,8 @@ from tally_bridge.brand import connector_name
 log = logging.getLogger("tally_bridge.tray")
 
 WIDTH = 560
-#: Fits a 1366 x 768 laptop screen, with the taskbar (CI capture of 9 Dec).
-HEIGHT = 680
+#: The wished height. ``place`` makes it shorter on a small screen.
+HEIGHT = 720
 MIN_SIZE = (440, 560)
 #: The registry key of the WebView2 runtime (Evergreen). The value ``pv`` is
 #: its version, and "0.0.0.0" or an empty value means that it is not there.
@@ -41,6 +41,47 @@ WEBVIEW2_KEYS = (
     ("HKLM", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
     ("HKCU", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
 )
+
+
+#: The gap kept free above and below the window, in pixels.
+MARGIN = 16
+
+
+def place(
+    work: tuple[int, int, int, int] | None,
+) -> tuple[int | None, int | None, int, int]:
+    """The x, y, width and height of the window inside *work*, the work area
+    (left, top, right, bottom) of the main screen, which leaves out the
+    taskbar. The window keeps its size when it fits, and gets shorter (never
+    under the minimum) when it does not. None for *work* lets Windows place it."""
+    if work is None:
+        return None, None, WIDTH, HEIGHT
+    left, top, right, bottom = work
+    free_w, free_h = right - left, bottom - top
+    width = max(MIN_SIZE[0], min(WIDTH, free_w - 2 * MARGIN))
+    height = max(MIN_SIZE[1], min(HEIGHT, free_h - 2 * MARGIN))
+    x = left + max(0, (free_w - width) // 2)
+    y = top + max(0, (free_h - height) // 2)
+    return x, y, width, height
+
+
+def work_area() -> tuple[int, int, int, int] | None:  # pragma: no cover - Windows only
+    """The work area of the main screen, or None when Windows does not say."""
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
 
 
 class Window(Protocol):
@@ -166,12 +207,15 @@ def run_window_tray(
 
     # A hidden window still fires "shown" once (pywebview shows and hides it at
     # start), so a later load_url or show from the tray thread does not wait.
+    x, y, width, height = place(work_area())
     window = webview.create_window(
         connector_name(),
         url=first,
         html=None if first else "",
-        width=WIDTH,
-        height=HEIGHT,
+        x=x,
+        y=y,
+        width=width,
+        height=height,
         min_size=MIN_SIZE,
         hidden=first is None,
         # The pairing code and the error text may need a copy.

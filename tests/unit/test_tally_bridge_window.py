@@ -131,3 +131,23 @@ def test_the_window_library_installs_on_windows_only_and_the_build_has_it():
     assert 'name = "pywebview"' in (BRIDGE / "uv.lock").read_text(encoding="utf-8")
     spec = (BRIDGE / "installer" / "tally_bridge.spec").read_text(encoding="utf-8")
     assert "webview.platforms.edgechromium" in spec
+
+
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        # Full HD with a 40 px taskbar: the full size, centred.
+        ((0, 0, 1920, 1040), (680, 160, 560, 720)),
+        # The CI runner and a small laptop: shorter, and inside the screen.
+        ((0, 0, 1024, 728), (232, 16, 560, 696)),
+        ((0, 0, 1366, 728), (403, 16, 560, 696)),
+        # A taskbar at the top moves the work area down.
+        ((0, 40, 1366, 768), (403, 56, 560, 696)),
+        # Never under the minimum size.
+        ((0, 0, 400, 500), (0, 0, 440, 560)),
+        # Windows did not say: it places the window itself.
+        (None, (None, None, 560, 720)),
+    ],
+)
+def test_the_window_fits_the_work_area(work, expected):
+    assert w.place(work) == expected
