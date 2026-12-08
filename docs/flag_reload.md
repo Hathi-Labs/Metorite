@@ -126,7 +126,9 @@ lead and an owner or admin may post a steer or a pause through
 `POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
 the unread notices on five tool results. `*` lists every org, and the default
 is empty. Empty means the route answers 404, and no answer carries `notices`
-or `unread_notices`. Its one reader is
+or `unread_notices`.
+
+The one reader of `AGENT_NOTICES_ORGS` is
 `gateway.routes.projects.filters.agent_notices_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).

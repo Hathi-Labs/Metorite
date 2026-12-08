@@ -1692,6 +1692,27 @@ async def _lock_run(db: Any, run_id: str, *, app: bool = False) -> Any:
     return await _load_run(db, run_id, app=app)
 
 
+#: SW-64. The run that a steer names: a task run, or a child run with the id
+#: of its parent. The bound org reads the row (FORCE RLS). This module holds
+#: the read, because only it names the child columns (SW-39).
+_STEER_TARGET_SQL = (
+    "SELECT r.id, CASE WHEN r.kind = 'child' THEN r.parent_run_id END AS parent_id"
+    "  FROM pm_agent_runs r"
+    " WHERE r.id = CAST(:rid AS uuid)"
+    "   AND (r.task_id IS NOT NULL OR r.kind = 'child')"
+)
+
+
+async def steer_target(db: Any, run_id: str) -> tuple[bool, str | None]:
+    """SW-64. ``(found, parent)``: *found* is False for no such run, and
+    *parent* is the id of the parent run when *run_id* is a child run. The
+    caller checks the visibility of the run that it steers."""
+    row = (await db.execute(text(_STEER_TARGET_SQL), {"rid": run_id})).fetchone()
+    if row is None:
+        return False, None
+    return True, (str(row.parent_id) if row.parent_id else None)
+
+
 async def _clock(db: Any) -> Any:
     """One instant, read after the lock. ``now()`` is the start of the
     transaction, and a write that waited on the lock would stamp a time
@@ -3028,12 +3049,14 @@ async def list_task_agent_runs(
         out = {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
         # SW-64. The unread notices of the caller's own OPEN runs of the task,
         # for `get_task_context`. It rides on this read, so the context makes
-        # no new gateway call. The key is absent while the flag is off.
+        # no new gateway call. The key is absent while the flag is off, and
+        # when no open run of the task is the caller's own. So a person's read
+        # never carries it, as for list_my_agent_runs.
         from gateway.routes.projects import agent_notices
 
         found = await agent_notices.notices_for(
             db, user, [r for r in rows if r.status in OPEN_STATUSES])
-        if found is not None:
+        if found:
             out[agent_notices.NOTICES_KEY] = [n for shown, _ in found.values() for n in shown]
         return out
 
@@ -5724,11 +5747,10 @@ async def post_agent_activity(
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
     await _bump_cleared(user, written.cleared)
-    out = {"activity": out_activity, "run": out_run, "created": written.created,
-           FOR_ME_KEY: for_me}
-    if notices is not None:
-        out[agent_notices.NOTICES_KEY] = notices
-    return out
+    # SW-64: the key `notices` (agent_notices.NOTICES_KEY) is absent while
+    # the flag is off, and for a caller who is not the run's own agent.
+    return {"activity": out_activity, "run": out_run, "created": written.created,
+            FOR_ME_KEY: for_me, **({"notices": notices} if notices is not None else {})}
 
 
 async def _refuse_an_outside_answer(

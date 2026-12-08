@@ -54,6 +54,7 @@ from gateway.routes.projects.agent_runs import (
     _parse_uuid,
     _refusal,
     lead_runs_param,
+    steer_target,
 )
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.core import _tenant_session, router, wire
@@ -190,10 +191,6 @@ def notice_body(payload: NoticeIn) -> str:
     return f"{said} {PAUSE_WORDS}" if said else PAUSE_WORDS
 
 
-_TARGET_SQL = (
-    "SELECT r.kind, r.parent_run_id FROM pm_agent_runs r"
-    " WHERE r.id = CAST(:rid AS uuid)"
-)
 _REPLAY_SQL = (
     "SELECT * FROM pm_agent_run_notices"
     " WHERE run_id = CAST(:rid AS uuid) AND idempotency_key = :key"
@@ -229,12 +226,12 @@ def notice_out(row: Any, sender_name: str | None = None) -> dict[str, Any]:
 
 async def _steer_target(db: Any, user: UserContext, run_id: str) -> tuple[Any, str | None]:
     """The task run that the caller steers, and the parent id when *run_id*
-    is a child run. The bound org reads the row (FORCE RLS). A run that the
-    caller cannot see is 404, also a child under such a run."""
-    found = (await db.execute(text(_TARGET_SQL), {"rid": run_id})).fetchone()
-    if found is None:
+    is a child run (:func:`agent_runs.steer_target`, the one module that
+    names the child columns). A run that the caller cannot see is 404, also a
+    child under such a run."""
+    found, parent = await steer_target(db, run_id)
+    if not found:
         raise HTTPException(status_code=404, detail="Agent run not found")
-    parent = str(found.parent_run_id) if found.kind == "child" and found.parent_run_id else None
     steered = parent or run_id
     await _load_visible_run(db, user, steered)
     return await _lock_run(db, steered), parent
@@ -276,7 +273,7 @@ async def post_agent_notice(
         if parent is not None:
             raise HTTPException(status_code=409, detail={
                 "error": NOTICE_CHILD_RUN, "message": NOTICE_CHILD_RUN_TEXT,
-                "parent_run_id": parent})
+                "parent_id": parent})
         if run.status not in NOTICE_STATUSES:
             raise _refusal(409, NOTICE_RUN_ENDED, NOTICE_RUN_ENDED_TEXT)
         now = await _clock(db)
@@ -299,10 +296,16 @@ def own_agent(run: Any, user: UserContext) -> bool:
     member, the same client stamp and the same connection (SW-13b), in the
     MCP session of the run (SW-7). A run with no session key belongs to each
     session of its connection, as the claim reads it. A person is never the
-    agent of a run."""
+    agent of a run. An agent with a malformed client stamp is False, never a
+    403, so a GET of runs keeps its status with the flag on."""
     if getattr(user, "agent", None) is None:
         return False
-    via = _agent_via(user)
+    try:
+        via = _agent_via(user)
+    except HTTPException:
+        # A malformed client stamp owns no run. A read gives no notice and
+        # keeps its status: only the write routes refuse with 403.
+        return False
     if str(getattr(run, "member_email", "") or "").strip().lower() != _member(user):
         return False
     if getattr(run, "client_via", None) != via:

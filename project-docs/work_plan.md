@@ -7487,10 +7487,12 @@ and one thing that cannot be written until a second person exists.
 > *(Registered 2026-12-08 with SW-64, task 5462. Gate id `enforcement-flip`.)*
 > With the flag on, a person may send a steer or a pause to a running agent
 > through `POST /projects/agent-runs/{run_id}/notices`. The run's own agent
-> then reads the notice on five results. It changes who may direct an agent,
-> so the flip is an owner act. The owner approves the flip after a preview
-> (D218 step 4). `specs/agent_coordination.md` §5.11 SW-64 is the authority.
-> No plan-guard rule names this flag, so this text is the only fence.
+> then reads the notice on five results.
+>
+> `AGENT_NOTICES_ORGS` changes who may direct an agent, so the flip is an
+> owner act. The owner approves the flip after a preview (D218 step 4).
+> `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
+> rule names this flag, so this text is the only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

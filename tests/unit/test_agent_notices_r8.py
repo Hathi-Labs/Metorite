@@ -150,6 +150,25 @@ class TestTheOneText:
         assert "FORCE  ROW LEVEL SECURITY" in sql
 
 
+class TestOwnAgent:
+
+    def _run(self, **extra: Any) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(**{
+            "member_email": MEMBER, "client_via": VIA, "connection_id": "c1",
+            "session_key": None, **extra})
+
+    def test_a_malformed_stamp_is_not_the_own_agent_and_raises_nothing(self) -> None:
+        """Repair round 1. ``_agent_via`` raises 403 for a malformed stamp.
+        :func:`own_agent` catches it, so a GET of runs keeps its status."""
+        good = _agent(MEMBER, str(uuid.uuid4()), "c1", None)
+        assert agent_notices.own_agent(self._run(), good) is True
+        for via in ("not-a-stamp", ""):
+            bad = _agent(MEMBER, str(uuid.uuid4()), "c1", None, via=via)
+            assert agent_notices.own_agent(self._run(), bad) is False, via
+
+
 class TestTheEdge:
     """The body and the sender name leave the edge as ``untrusted_text``."""
 
@@ -213,14 +232,16 @@ class TestTheEdge:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _agent(email: str, org: str, connection: str, session: str | None) -> UserContext:
-    """A signed agent of *email* on *connection*, in the MCP session *session*."""
+def _agent(email: str, org: str, connection: str, session: str | None,
+           via: str = VIA) -> UserContext:
+    """A signed agent of *email* on *connection*, in the MCP session *session*.
+    *via* is its client stamp."""
     return UserContext(
         email=email, role=UserRole.EMPLOYEE,
         access=build_access(["feature:projects", "data:org:read"]), organization_id=org,
         agent=AgentScope(connection_id=connection,
                          scopes=("projects:read", "projects:write"),
-                         include_personal=False, client_origin=ORIGIN, actor_via=VIA,
+                         include_personal=False, client_origin=ORIGIN, actor_via=via,
                          session_key=session),
     )
 
@@ -449,7 +470,7 @@ class TestWhoMaySteer:
             stranger = await _steer(call, n.manager, child)
         assert got.status_code == 409, got.text
         assert got.json()["detail"]["error"] == agent_notices.NOTICE_CHILD_RUN
-        assert got.json()["detail"]["parent_run_id"] == run
+        assert got.json()["detail"]["parent_id"] == run
         assert stranger.status_code == 403, stranger.text
 
     async def test_a_pause_carries_the_fixed_words(self, n) -> None:
@@ -480,7 +501,9 @@ class TestDelivery:
         assert "notices" not in prompt.json()
         assert all("notices" not in r and "unread_notices" not in r
                    for r in mine.json()["rows"])
-        assert task.json()["notices"] == []
+        # Repair round 1: a person's task read has no key, as list_my_agent_runs.
+        assert task.status_code == 200, task.text
+        assert "notices" not in task.json()
 
     async def test_another_session_of_the_member_gets_no_notice(self, n) -> None:
         async with _session(n.p) as call:
@@ -498,7 +521,26 @@ class TestDelivery:
             run = await _open(n, call)
             await _sent(call, n.member, run)
             other = await call(n.other_conn, "GET", f"/projects/tasks/{n.task}/agent-runs")
-        assert other.json()["notices"] == []
+        assert other.status_code == 200, other.text
+        assert "notices" not in other.json()
+
+    async def test_a_malformed_stamp_keeps_the_status_of_both_run_reads(
+            self, n, monkeypatch) -> None:
+        """Repair round 1. :func:`own_agent` is False for an agent with a
+        malformed client stamp, never a 403. So the two GET run reads answer
+        with the same status with the flag on as with it off."""
+        bad = _agent(MEMBER, n.org, n.conn, "S" * 22, via="not-a-stamp")
+        routes = ("/projects/agent-runs", f"/projects/tasks/{n.task}/agent-runs")
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _sent(call, n.member, run)
+            on = [await call(bad, "GET", r) for r in routes]
+            monkeypatch.setattr(get_settings(), "agent_notices_orgs", "")
+            off = [await call(bad, "GET", r) for r in routes]
+        assert [g.status_code for g in on] == [g.status_code for g in off], (
+            [g.text for g in on], [g.text for g in off])
+        assert all(g.status_code != 403 for g in on), [g.text for g in on]
+        assert "notices" not in on[1].json()
 
     async def test_a_thought_that_names_the_id_reads_it(self, n) -> None:
         async with _session(n.p) as call:

@@ -28,7 +28,9 @@
 -- guarded on relforcerowsecurity. A second run changes nothing.
 -- Tenant-scoped (R5): `organization_id` with ENABLE and FORCE row level
 -- security and one policy with USING and WITH CHECK, in the shape of
--- 305_pm_agent_run_strands.sql and 559_pm_agent_dispatches.sql. `REFERENCES`
+-- 305_pm_agent_run_strands.sql and 559_pm_agent_dispatches.sql. The policy
+-- reads the setting in the NULLIF form of 608 (task 4420), so a reused
+-- connection that reads '' finds no row and raises no 22P02. `REFERENCES`
 -- comes before `DEFAULT`, because the tenancy ratchet in
 -- tests/unit/test_tenancy_boundary.py matches the two with no comma between.
 -- The foreign key is inline, never `ADD CONSTRAINT <table>_org_fk`, because
@@ -111,8 +113,8 @@ BEGIN
         ALTER TABLE pm_agent_run_notices FORCE  ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS pm_agent_run_notices_tenant_isolation ON pm_agent_run_notices;
         CREATE POLICY pm_agent_run_notices_tenant_isolation ON pm_agent_run_notices
-            USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-            WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
 END
 $rls$;
