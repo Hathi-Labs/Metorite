@@ -267,6 +267,8 @@ ACTIVITY_ANSWER_PASSED: dict[str, str] = {
     "run": "run",
     "created": "created",
     agent_runs.FOR_ME_KEY: tools.ASK_AUDIENCE_KEY,
+    # SW-64: the unread notices of the run's own agent, only with the flag on.
+    "notices": "notices",
 }
 
 
