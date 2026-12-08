@@ -111,6 +111,19 @@ describe("the panel", () => {
     expect(panelPlan(row(), true).test).toBe(false);
   });
 
+  it("offers Test on a local connector row for a manager only", () => {
+    const link = row({ kind: "mcp", id: "mcp:tally-office", owning_app: "integrations", detail: { transport: "link" } });
+    expect(panelPlan(link, true).test).toBe(true);
+    expect(panelPlan(link, false).test).toBe(false);
+  });
+
+  it("shows plain text for each code of a local connector row", () => {
+    for (const code of ["link_source_down", "link_no_poll", "link_revoked"]) {
+      expect(errorMessage(code)).not.toMatch(/link_/);
+    }
+    expect(errorMessage("link_source_down")).toMatch(/TallyPrime is closed/);
+  });
+
   it("tells who manages a member row, and where", () => {
     expect(panelPlan(ROWS[1], true).memberNote).toBe("dana@x.test manages this connection in Email.");
     expect(panelPlan(row(), true).memberNote).toBeNull();

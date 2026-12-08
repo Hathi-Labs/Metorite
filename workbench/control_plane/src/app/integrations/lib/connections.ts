@@ -117,6 +117,10 @@ const ERROR_TEXT: Record<string, string> = {
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
+  // LNK-4b part (d): the codes of a local connector row (LNK-4c).
+  link_source_down: "TallyPrime is closed on the program's machine.",
+  link_no_poll: "The program has not polled in the last minute.",
+  link_revoked: "The program is not paired, or its pairing ended.",
 };
 
 // ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
@@ -351,7 +355,7 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
       (canManage || !row.provider.startsWith("api:")),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
-    test: canManage && !link && row.kind === "mcp" && mcpName(row) !== null,
+    test: canManage && row.kind === "mcp" && mcpName(row) !== null,
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
