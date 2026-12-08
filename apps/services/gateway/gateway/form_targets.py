@@ -178,6 +178,11 @@ class SubmitContext:
     #: them, and the lead target does not.
     deal_pipeline_id: str | None = None
     deal_stage_id: str | None = None
+    #: The anchor of the duplicate window (UX-1b). None at the door: the
+    #: window counts from now. A retry passes the ``created_at`` of its
+    #: submission, so a late try sees the twin that the door saw. A target
+    #: that reads its own candidates by age (the deal) counts from it too.
+    window_since: Any = None
 
 
 _TARGETS: dict[str, FormTarget] = {}
