@@ -886,6 +886,8 @@ def _summary_out(found: store.PackageSummary) -> dict[str, Any]:
         "description": found.description, "status": found.status,
         "live_version": found.live_version, "manifest_id": found.manifest_id,
         "created_at": found.created_at, "updated_at": found.updated_at,
+        # STU-LOGO. The stamp of the logo, or "" for none. The card draws the logo from it.
+        "logo": found.logo,
     }
 
 

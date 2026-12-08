@@ -1,0 +1,371 @@
+"""WS-STU STU-LOGO (task 5588) — the logo of a Studio app, the hermetic half.
+
+Code: ``gateway/routes/studio/logo.py`` (the routes), ``gateway/studio/logo.py``
+(the picture work), ``gateway/studio/logo_store.py`` (the one module that names
+the table), ``acb_llm.routed.image_on_router`` (the one image client) and the
+migration that adds ``studio_package_logos`` (652 at build), found by its
+CONTENT, never by number (R1).
+
+**Acceptance.** The sizes are 256 and 64 px, square. An upload is checked before
+it decodes. A generate checks the owner BEFORE it asks for a picture, so a
+refused caller costs nothing. The Console body has no ``size`` and no
+``response_format``. The manifest key is a 12-digit stamp and never a URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import io
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+from acb_auth import UserContext, UserRole, build_access
+from acb_common import get_settings
+from acb_common.studio_manifest import manifest_hash, validate_manifest
+from fastapi import HTTPException
+from gateway.routes.studio import logo as route
+from gateway.studio import logo as pictures
+from gateway.studio import logo_store
+from PIL import Image
+
+_ROOT = Path(__file__).resolve().parents[2]
+_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "CREATE TABLE IF NOT EXISTS studio_package_logos" in p.read_text(encoding="utf-8"))
+
+ORG = "00000000-0000-0000-0000-0000000000aa"
+PID = "00000000-0000-0000-0000-0000000000bb"
+ANA = "ana@example.test"
+MANIFEST = {"studio": 1, "id": "purchases", "name": "Purchase tracker",
+            "purpose": "Track purchase requests."}
+
+
+def _image(size: tuple[int, int] = (400, 300), fmt: str = "PNG") -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, (200, 40, 40)).save(out, format=fmt)
+    return out.getvalue()
+
+
+# ── the picture work ───────────────────────────────────────────────────────
+
+
+def test_a_logo_has_two_square_sizes_and_a_stamp() -> None:
+    made = pictures.make_logo(_image())
+    assert Image.open(io.BytesIO(made.png_256)).size == (256, 256)
+    assert Image.open(io.BytesIO(made.png_64)).size == (64, 64)
+    assert Image.open(io.BytesIO(made.png_256)).format == "PNG"
+    assert len(made.stamp) == 12 and set(made.stamp) <= set("0123456789abcdef")
+    assert pictures.make_logo(_image()).stamp == made.stamp
+
+
+def test_a_jpeg_is_accepted_and_comes_out_as_png() -> None:
+    made = pictures.make_logo(_image(fmt="JPEG"))
+    assert Image.open(io.BytesIO(made.png_64)).format == "PNG"
+
+
+@pytest.mark.parametrize("raw", [b"", b"not an image", _image((8, 8)), _image(fmt="GIF"),
+                                 b"\x89PNG\r\n\x1a\n" + b"0" * 40])
+def test_a_bad_image_is_refused_with_one_sentence(raw: bytes) -> None:
+    with pytest.raises(pictures.LogoRefused) as exc:
+        pictures.make_logo(raw)
+    assert exc.value.args[0].endswith(".")
+
+
+def test_an_image_over_the_byte_cap_is_refused_before_a_decode() -> None:
+    with pytest.raises(pictures.LogoRefused, match="too large"):
+        pictures.make_logo(b"x" * (pictures.MAX_UPLOAD_BYTES + 1))
+
+
+def test_an_image_over_the_pixel_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pictures, "MAX_PIXELS", 1000)
+    with pytest.raises(pictures.LogoRefused, match="too many pixels"):
+        pictures.make_logo(_image())
+
+
+def test_the_prompt_holds_the_house_style_and_a_capped_hint() -> None:
+    prompt = pictures.logo_prompt("Support desk", "Answer tickets.", "blue " * 100)
+    assert "no text" in prompt and "rounded square" in prompt
+    assert "Support desk" in prompt and "Answer tickets." in prompt
+    assert len(prompt) < 900
+
+
+# ── the manifest key ───────────────────────────────────────────────────────
+
+
+def test_the_manifest_key_is_a_stamp_and_never_a_url() -> None:
+    assert validate_manifest({**MANIFEST, "logo": "0123456789ab"}) == []
+    for bad in ("https://x.test/a.png", "data:image/png;base64,AAAA", "0123456789A", 5):
+        assert validate_manifest({**MANIFEST, "logo": bad}), bad
+
+
+# ── the image client ───────────────────────────────────────────────────────
+
+
+def _b64() -> str:
+    return base64.b64encode(_image()).decode()
+
+
+def test_the_client_sends_no_size_and_reads_the_b64(monkeypatch: pytest.MonkeyPatch) -> None:
+    from acb_auth import console_resolve
+    from acb_llm import routed
+
+    seen: list[dict[str, Any]] = []
+
+    async def _fake(payload: dict[str, Any], **kw: Any) -> tuple[int, dict[str, Any]]:
+        seen.append(payload)
+        return 200, {"data": [{"b64_json": _b64()}]}
+
+    monkeypatch.setattr(routed, "routing_is_on", lambda: True)
+    monkeypatch.setattr(console_resolve, "images_on_console", _fake)
+    out = asyncio.run(routed.image_on_router("a logo", source="studio"))
+    assert out == _image()
+    assert seen == [{"model": "tier-image", "prompt": "a logo", "n": 1}]
+
+
+@pytest.mark.parametrize("body", [{}, {"data": []}, {"data": [{"url": "https://x.test/a.png"}]}])
+def test_the_client_refuses_an_answer_with_no_b64(monkeypatch: pytest.MonkeyPatch,
+                                                  body: dict[str, Any]) -> None:
+    from acb_auth import console_resolve
+    from acb_llm import routed
+
+    async def _fake(payload: dict[str, Any], **kw: Any) -> tuple[int, dict[str, Any]]:
+        return 200, body
+
+    monkeypatch.setattr(routed, "routing_is_on", lambda: True)
+    monkeypatch.setattr(console_resolve, "images_on_console", _fake)
+    with pytest.raises(routed.RoutedRefusal):
+        asyncio.run(routed.image_on_router("a logo"))
+
+
+def test_the_client_passes_a_console_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    from acb_auth import console_resolve
+    from acb_llm import routed
+
+    async def _fake(payload: dict[str, Any], **kw: Any) -> tuple[int, dict[str, Any]]:
+        return 402, {"detail": "Out of credits."}
+
+    monkeypatch.setattr(routed, "routing_is_on", lambda: True)
+    monkeypatch.setattr(console_resolve, "images_on_console", _fake)
+    with pytest.raises(routed.RoutedRefusal) as exc:
+        asyncio.run(routed.image_on_router("a logo"))
+    assert exc.value.status == 402
+
+
+# ── the routes ─────────────────────────────────────────────────────────────
+
+
+def _user() -> UserContext:
+    return UserContext(email=ANA, role=UserRole.EMPLOYEE, organization_id=ORG,
+                       access=build_access(["feature:studio"]))
+
+
+class _Req:
+    """The body of a request, as ``request.stream()`` reads it."""
+
+    def __init__(self, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
+        self._body = body
+        self.headers = headers or {}
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        yield self._body
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    w = SimpleNamespace(trace=[], owner=True, saved=None, put=None, picture=_image(),
+                        error=None, stored=None, reach=True)
+    monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    route._last.clear()
+
+    @contextlib.asynccontextmanager
+    async def _session() -> AsyncIterator[object]:
+        w.trace.append("session")
+        yield object()
+
+    package = SimpleNamespace(name="Purchase tracker", description="Track purchase requests.",
+                              manifest=dict(MANIFEST))
+
+    async def _get(db: Any, member: str, pid: str, *, for_update: bool = False) -> Any:
+        w.trace.append("get")
+        return package if w.owner else None
+
+    async def _update(db: Any, member: str, pid: str, manifest: dict[str, Any], **kw: Any) -> Any:
+        w.trace.append("update")
+        w.saved = manifest
+        return SimpleNamespace(manifest=manifest)
+
+    async def _put(db: Any, member: str, **kw: Any) -> None:
+        w.trace.append("put")
+        w.put = kw
+
+    async def _read(db: Any, *, package_id: str) -> Any:
+        w.trace.append("read")
+        return w.stored
+
+    async def _reach(db: Any, member: str, org: Any, pid: str) -> Any:
+        w.trace.append("reach")
+        return object() if w.reach else None
+
+    async def _image_call(prompt: str, *, source: str | None = None) -> bytes:
+        w.trace.append("image")
+        w.prompt = prompt
+        if w.error:
+            raise w.error
+        return w.picture
+
+    from acb_llm import routed
+
+    monkeypatch.setattr(route, "_tenant_session", _session)
+    monkeypatch.setattr(route.store, "get_package", _get)
+    monkeypatch.setattr(route.store, "update_manifest", _update)
+    monkeypatch.setattr(route.logo_store, "put_logo", _put)
+    monkeypatch.setattr(route.logo_store, "read_logo", _read)
+    monkeypatch.setattr(route, "reach_package", _reach)
+    monkeypatch.setattr(routed, "image_on_router", _image_call)
+    return w
+
+
+def _run(coro: Any) -> tuple[int, Any]:
+    try:
+        return 200, asyncio.run(coro)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+
+
+def _generate(body: dict[str, Any] | None = None) -> tuple[int, Any]:
+    raw = json.dumps(body).encode() if body is not None else b""
+    return _run(route.generate_logo(PID, _Req(raw), user=_user()))
+
+
+def test_a_generate_keeps_the_logo_and_the_stamp(world: SimpleNamespace) -> None:
+    status, out = _generate({"hint": "a basket"})
+    assert status == 200
+    assert world.trace.index("image") > world.trace.index("get")
+    assert world.trace.index("image") < world.trace.index("update") < world.trace.index("put")
+    assert world.saved["logo"] == world.put["stamp"] == out["logo"]
+    assert out["manifest_hash"] == manifest_hash(world.saved)
+    assert world.put["source"] == "generated"
+    assert "a basket" in world.prompt
+    assert Image.open(io.BytesIO(world.put["png_64"])).size == (64, 64)
+
+
+def test_a_caller_who_is_not_the_owner_costs_no_picture(world: SimpleNamespace) -> None:
+    world.owner = False
+    assert _generate({}) == (404, "Not found")
+    assert "image" not in world.trace
+
+
+def test_the_switch_off_is_404_with_no_session(world: SimpleNamespace,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_orgs", "")
+    assert _generate({}) == (404, "Not found")
+    assert _run(route.get_logo(PID, _Req(), user=_user())) == (404, "Not found")
+    assert world.trace == []
+
+
+def test_a_bad_id_is_404(world: SimpleNamespace) -> None:
+    assert _run(route.generate_logo("x", _Req(b"{}"), user=_user())) == (404, "Not found")
+
+
+def test_a_second_generate_inside_the_cooldown_is_429(world: SimpleNamespace) -> None:
+    assert _generate({})[0] == 200
+    status, detail = _generate({})
+    assert status == 429 and detail["code"] == "logo_busy"
+    assert world.trace.count("image") == 1
+
+
+def test_a_refused_picture_stores_nothing_and_frees_the_cooldown(world: SimpleNamespace) -> None:
+    from acb_llm.routed import RoutedRefusal
+
+    world.error = RoutedRefusal(402, "Out of credits.")
+    status, detail = _generate({})
+    assert status == 402 and detail["message"] == "Out of credits."
+    assert "update" not in world.trace and "put" not in world.trace
+    world.error = None
+    assert _generate({})[0] == 200
+
+
+def test_an_outage_is_502(world: SimpleNamespace) -> None:
+    from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+    world.error = ConsoleRouterUnavailable("down")
+    assert _generate({})[0] == 502
+    assert "put" not in world.trace
+
+
+def test_a_picture_that_is_no_image_stores_nothing(world: SimpleNamespace) -> None:
+    world.picture = b"not an image"
+    status, _ = _generate({})
+    assert status == 422 and "put" not in world.trace
+
+
+def test_a_hint_that_is_not_text_is_422(world: SimpleNamespace) -> None:
+    assert _generate({"hint": 5})[0] == 422
+    assert "image" not in world.trace
+
+
+def test_an_upload_keeps_two_sizes(world: SimpleNamespace) -> None:
+    status, out = _run(route.upload_logo(PID, _Req(_image((500, 500))), user=_user()))
+    assert status == 200 and out["source"] == "uploaded"
+    assert "image" not in world.trace
+    assert world.put["source"] == "uploaded"
+
+
+def test_an_upload_over_the_cap_is_413_and_a_bad_file_is_422(world: SimpleNamespace) -> None:
+    big = _Req(b"x" * (pictures.MAX_UPLOAD_BYTES + 1))
+    assert _run(route.upload_logo(PID, big, user=_user()))[0] == 413
+    assert _run(route.upload_logo(PID, _Req(b"hello"), user=_user()))[0] == 422
+    assert "put" not in world.trace
+
+
+def test_a_non_owner_upload_is_404(world: SimpleNamespace) -> None:
+    world.owner = False
+    assert _run(route.upload_logo(PID, _Req(_image()), user=_user())) == (404, "Not found")
+
+
+def test_a_read_serves_the_size_with_an_etag(world: SimpleNamespace) -> None:
+    made = pictures.make_logo(_image())
+    world.stored = logo_store.LogoRow(made.stamp, made.png_256, made.png_64, "generated")
+    resp = asyncio.run(route.get_logo(PID, _Req(), size="64", user=_user()))
+    assert resp.status_code == 200 and resp.media_type == "image/png"
+    assert resp.body == made.png_64
+    assert resp.headers["etag"] == f'"{made.stamp}-64"'
+    again = asyncio.run(route.get_logo(
+        PID, _Req(headers={"if-none-match": resp.headers["etag"]}), size="64", user=_user()))
+    assert again.status_code == 304
+
+
+def test_a_read_with_no_logo_a_bad_size_or_no_reach_is_404(world: SimpleNamespace) -> None:
+    assert _run(route.get_logo(PID, _Req(), user=_user())) == (404, "Not found")
+    assert _run(route.get_logo(PID, _Req(), size="999", user=_user())) == (404, "Not found")
+    world.reach = False
+    assert _run(route.get_logo(PID, _Req(), user=_user())) == (404, "Not found")
+
+
+# ── the table ──────────────────────────────────────────────────────────────
+
+
+def test_the_migration_is_expand_only_and_tenant_scoped() -> None:
+    sql = _MIGRATION.read_text(encoding="utf-8")
+    assert "FORCE  ROW LEVEL SECURITY" in sql and "WITH CHECK" in sql
+    assert "NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid" in sql
+    assert "FOREIGN KEY (organization_id, package_id)" in sql
+    assert "DROP TABLE" not in sql and "RENAME" not in sql
+    policies = (_ROOT / "infra/postgres/generated/04_policies.sql").read_text(encoding="utf-8")
+    assert "ALTER TABLE studio_package_logos FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_one_module_runs_sql_on_the_table() -> None:
+    named = []
+    for path in (_ROOT / "apps/services/gateway/gateway").rglob("*.py"):
+        if "studio_package_logos" in path.read_text(encoding="utf-8"):
+            named.append(path.name)
+    assert named == ["logo_store.py"]
