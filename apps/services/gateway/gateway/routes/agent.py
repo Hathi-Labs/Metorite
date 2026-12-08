@@ -5060,7 +5060,7 @@ def _stored_call_resumes(stored: Any, row: dict[str, Any]) -> bool:
         return False
 
 
-async def _resume_or_card_act(
+async def _resume_or_late_send(
     req: UserInputResponseRequest, user: UserContext,
     background: BackgroundTasks | None,
 ) -> dict[str, Any] | Response | None:
@@ -5315,9 +5315,9 @@ async def respond_user_input(
         # RESUME-2a: a late Approve of a parked plain card with a stored call
         # runs that call once, in a new reply, with no member turn. Dark
         # behind CHAT_RESUME_ORGS. Task 5642: a Send on a parked email card
-        # acts on that card once (`_resume_or_card_act`). None takes the path
+        # acts on that card once (`_resume_or_late_send`). None takes the path
         # below, as before.
-        _resumed = await _resume_or_card_act(req, user, background)
+        _resumed = await _resume_or_late_send(req, user, background)
         if isinstance(_resumed, Response):
             return _resumed  # type: ignore[return-value]
         if _resumed is not None:

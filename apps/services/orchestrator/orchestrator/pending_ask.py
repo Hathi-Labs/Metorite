@@ -451,11 +451,17 @@ def twin_approved_since(organization_id: str, member: str, row: dict[str, Any]) 
         return s.execute(text(_TWIN_APPROVED_SQL), params).first() is not None
 
 
-#: Task 5642 (review P1-a): the answers of the other cards of one thread and
-#: member, answered after a parked card was asked. The org predicate stands
-#: beside RLS, as in ``move_ask``.
+#: Task 5642 (review P1-a): the columns of :func:`answered_since`, and no
+#: more. It needs the answer and its time only, so it names no payload and,
+#: as each read of a browser route, never ``stored_call`` (RESUME-1a). Fence:
+#: ``test_resume_stored_call.py::test_the_columns_of_a_browser_read_leave_the_stored_call_out``.
+_ANSWERED_COLUMNS = "request_id, answer, answered_at"
+
+#: The answers of the other cards of one thread and member, answered after a
+#: parked card was asked. The org predicate stands beside RLS, as in
+#: ``move_ask``.
 _ANSWERED_SINCE_SQL = (
-    "SELECT request_id, answer, answered_at FROM chat_pending_ask "
+    f"SELECT {_ANSWERED_COLUMNS} FROM chat_pending_ask "
     "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
     "  AND actor_email = :actor AND kind = 'confirmation' AND state = 'answered' "
     "  AND request_id <> :rid AND answered_at > CAST(:since AS timestamptz) "
