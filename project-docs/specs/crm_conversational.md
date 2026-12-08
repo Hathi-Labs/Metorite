@@ -1912,9 +1912,14 @@ rollback leaves no row for a later post to find.
 the flag). `admin:access:manage`, else 403 `not_crm_admin`.
 
 A Mirror org is 409 `mirror_mode_create`. An unknown or deleted form is 404. A
-closed form is 409 `form_closed`. The checks of a publish (`forms.check_publish`)
-run next, and a refusal is their 422 code. Then `public_form.check_values`: 400
-`invalid` with `fields`, the same texts as the door.
+closed form, and a form past `closes_at`, is 409 `form_closed`, as at the door.
+
+A draft has never passed a publish, so the checks of a publish
+(`forms.check_publish`) run next for a draft only. A refusal is their 422 code. A
+live or paused form gets no such check, so the test does what the door does. A
+mapping that broke gives `needs_fix`, and an owner who left gives the fallback
+owner. Then `public_form.check_values`: 400 `invalid` with `fields`, the same
+texts as the door.
 
 **The run.** In one savepoint, in the lock order of the door: the mode `FOR
 SHARE`, the form `FOR UPDATE`, then the write of a post. The write is ONE helper of
@@ -1925,23 +1930,37 @@ post wrote. Then it rolls the savepoint back.
 The test skips the honeypot, the fill time, the consent version and the retry key.
 It also skips the daily cap, the minute limit, the retry job and the event.
 
-**The answer.** `{outcome, record_kind, record, task_to, consent, mail}`.
+**The answer.** `{outcome, record_kind, record, task_to, consent, mail, mail_on, door}`.
 
 - `outcome`: `created`, `linked`, `duplicate`, `needs_fix` or `failed`.
 - `record_kind`: `lead`, `contact`, `deal` or null.
-- `record`: for `created` and `needs_fix` only. The values that the post wrote on the
-  new lead or deal, and its `owner_email`. For `linked` and `duplicate` it is null,
-  and the answer names no id and no owner of the match.
-- `task_to`: the owner of a new record, `match_owner` for a task on a match, or null.
+- `record`: for a NEW lead or deal. That is `created`, `needs_fix`, and a `linked`
+  deal post, which makes a new deal for a known contact. It holds the values that
+  the post wrote on that record, and its `owner_email`. For a `linked` lead post and
+  for `duplicate` it is null. The answer names no id, no owner and no value of the
+  match.
+- `task_to`: the address of the task owner. For a new record, that is its owner.
+  It is `match_owner` only when the task goes to the owner of a matched lead or
+  contact. `form_lead` gives the task to the owner of the form when the owner of the
+  match is not active, and then `task_to` names the owner of the form. Null for no
+  task.
 - `consent`: the purposes of the consent rows that the post wrote.
 - `mail`: the value of `form_mail.enqueue`: `queued`, a skip reason, or null.
+- `mail_on`: true when the thank-you mail of the form is on (`CRM_FORMS_MAIL_ORGS`
+  and the stored block). The chat says "off" only when it is false.
+- `door`: what the door does with a real post now. `open` takes it. `draft`,
+  `paused`, `full_today` (the day count reached `daily_cap`) and `door_off`
+  (`public_door.door_allowed` is false) take none. The chat says so in its first
+  line.
 
 **What stays.** Nothing. No lead, contact, company, deal, link, note, task, submission,
 consent row, mail row, job or event. `rr_cursor`, `submissions_total` and `version`
 of the form do not change. The daily count does not change. So a later real post
 finds no twin and no match from a test.
 
-**The log.** One line `crm.forms.tested` with the form id and the outcome. No answer.
+**The log.** One line `crm.forms.tested` with the form id, the outcome and the door
+state. No answer. With the mail on, the write also logs `crm.form_mail.enqueued`
+with the form id and the result, as a real post does. That line holds no address.
 
 **The chat.** The tool `crm_test_form` (class A) reaches the route. Its manifest row
 names it. A held chat keeps it, because it writes nothing.
@@ -1967,15 +1986,21 @@ not record them.
   route reads the task of the post by `created_at = now()`, so a task of an
   earlier post never counts.
 - **A fault.** A raise in the run rolls the savepoint back and answers 503
-  `unavailable`. A refusal in the run also rolls it back. The session then
-  commits nothing.
+  `unavailable`. A refusal in the run also rolls it back. When the rollback itself
+  raises (a dead connection), the answer is 503 `unavailable`, never 500. The raise
+  leaves the session, so the session commits nothing.
 - **No audit row.** The test keeps no row, so it writes no Change history row
   and no audit row. The log line is its record.
-- **The advisory locks.** The email, phone and company locks of the write end
-  with the transaction, at the end of the request. The lock of the mail caps does
-  too.
+- **The advisory locks.** The rollback of the savepoint frees the form row lock,
+  the email, phone and company locks of the write and the lock of the mail caps at
+  once. Postgres frees each lock that a savepoint took when it rolls back. Only the
+  mode `FOR SHARE` and the test lock of the org stay, to the end of the request.
 - **The chat words.** `apps/agents/agent-crm/agents.py` holds the words of each
-  code of the route. `chatPlacement.ts` draws the answer as evidence, because the
+  code of the route. A 400 `invalid` names the field keys. The mail skips
+  `suppressed`, `cap_address_form` and `cap_address_org` get one sentence, so the
+  chat tells nothing about the address. The `needs_fix` words name each cause: a
+  broken mapping, a pipeline or stage that is gone, or a failed full write that
+  keeps every answer in the description. `chatPlacement.ts` draws the answer as evidence, because the
   tool is a read.
 
 **Fence.** `tests/unit/test_crm_form_test.py`, `tests/unit/test_crm_form_test_r8.py`

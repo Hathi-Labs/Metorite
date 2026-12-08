@@ -233,7 +233,8 @@ class TestNothingStays:
         snap.same()
         assert spies["jobs"] == [] and spies["events"] == [] and spies["redis"] == []
         assert spies["writes"] == [None, None]
-        assert ("info", "crm.forms.tested", {"form_id": form["id"], "outcome": "created"}) in spies["logs"]
+        assert ("info", "crm.forms.tested",
+                {"form_id": form["id"], "outcome": "created", "door": "draft"}) in spies["logs"]
         _no_answer_in_logs(spies, "asha", "98450", "Call me")
 
     async def test_a_matched_lead_gets_no_note_and_the_answer_names_no_one(self, ns, spies) -> None:  # noqa: F811
@@ -247,8 +248,10 @@ class TestNothingStays:
         res = await _test(ns, form, {"first_name": "Other", "email": "ASHA@shop.test"})
         assert res.status_code == 200, res.text
         out = res.json()
-        assert out == {"outcome": "linked", "record_kind": "lead", "record": None,
-                       "task_to": "match_owner", "consent": ["enquiry_notice"], "mail": None}
+        assert {k: out[k] for k in ("outcome", "record_kind", "record", "task_to", "consent",
+                                    "mail")} == {
+            "outcome": "linked", "record_kind": "lead", "record": None,
+            "task_to": "match_owner", "consent": ["enquiry_notice"], "mail": None}
         assert str(lead.id) not in res.text and str(lead.owner_email) not in res.text
         snap.same()
         assert len(_q(ns, "SELECT 1 FROM crm_activities WHERE lead_id = CAST(:l AS uuid)",
@@ -275,9 +278,11 @@ class TestNothingStays:
                    f=form["id"])[0].submissions_total
         assert total == 1, "the test counted no post"
 
-    async def test_a_broken_mapping_gets_the_code_of_publish(self, ns, spies) -> None:  # noqa: F811
-        """A test runs the checks of a publish, so a mapping that broke after
-        the save is refused before the run, as a PATCH of a live form is."""
+    async def test_a_broken_mapping_on_a_live_form_is_needs_fix_as_at_the_door(
+            self, ns, spies) -> None:  # noqa: F811
+        """Fix round D. A live form gets no checks of a publish, so a mapping
+        that broke after the publish gives ``needs_fix``, as a real post does.
+        Mutation: run ``check_publish`` for a live form -> 422, red."""
         a = ns.org_a
         _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type) "
                   "VALUES (CAST(:o AS uuid), 'lead', 'budget', 'Budget', 'text')", o=a)
@@ -288,9 +293,65 @@ class TestNothingStays:
                   "CAST(:o AS uuid) AND key = 'budget'", o=a)
         snap = _Snapshot(ns, form["id"])
         res = await _test(ns, form, {"first_name": "Bo", "email": "bo@shop.test", "budget": "5 lakh"})
+        assert res.status_code == 200, res.text
+        assert (res.json()["outcome"], res.json()["record_kind"]) == ("needs_fix", "lead")
+        snap.same()
+        # The real post agrees.
+        assert (await _submit(ns, form, {"first_name": "Bo", "email": "bo@shop.test",
+                                         "budget": "5 lakh"})).status_code == 200
+        subs = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
+                  f=form["id"])
+        assert [x.outcome for x in subs] == ["needs_fix"]
+
+    async def test_a_broken_mapping_on_a_draft_gets_the_code_of_publish(self, ns, spies) -> None:  # noqa: F811
+        """A draft has never passed a publish, so it gets the checks of one."""
+        a = ns.org_a
+        _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type) "
+                  "VALUES (CAST(:o AS uuid), 'lead', 'budget', 'Budget', 'text')", o=a)
+        form = await _draft(ns, a, fields=_fields(
+            {"key": "budget", "label": "Budget", "type": "text",
+             "maps_to": {"target_id": "lead", "field_key": "custom.budget"}}))
+        _exec(ns, "UPDATE crm_field_defs SET retired_at = now() WHERE organization_id = "
+                  "CAST(:o AS uuid) AND key = 'budget'", o=a)
+        snap = _Snapshot(ns, form["id"])
+        res = await _test(ns, form, {"first_name": "Bo", "email": "bo@shop.test", "budget": "5 lakh"})
         assert _code(res) == (422, "unknown_field_key")
         snap.same()
         assert spies["writes"] == []
+
+    async def test_an_owner_who_left_gives_the_fallback_owner_on_a_live_form(
+            self, ns, spies) -> None:  # noqa: F811
+        """Fix round D. The owner of the rule is no member now. The door gives the
+        record to the maker of the form, and so does the test."""
+        a = ns.org_a
+        form = await _form(ns, a)
+        _exec(ns, "UPDATE crm_forms SET owner_rule = CAST(:r AS jsonb) WHERE id = CAST(:f AS uuid)",
+              r='{"kind": "member", "email": "gone@shop.test"}', f=form["id"])
+        maker = _q(ns, "SELECT created_by FROM crm_forms WHERE id = CAST(:f AS uuid)",
+                   f=form["id"])[0].created_by
+        snap = _Snapshot(ns, form["id"])
+        res = await _test(ns, form, ASHA_LEAD)
+        assert res.status_code == 200, res.text
+        out = res.json()
+        assert out["outcome"] == "created"
+        assert out["record"]["owner_email"] == maker and out["task_to"] == maker
+        snap.same()
+
+    async def test_a_linked_lead_whose_owner_left_names_the_task_owner(self, ns, spies) -> None:  # noqa: F811
+        """Fix round C. ``form_lead`` gives the task to the form owner when the
+        owner of the match is not active, so ``task_to`` is not ``match_owner``."""
+        a = ns.org_a
+        form = await _form(ns, a)
+        assert (await _submit(ns, form, ASHA_LEAD)).status_code == 200
+        _exec(ns, "UPDATE crm_leads SET owner_email = 'gone@shop.test' "
+                  "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        snap = _Snapshot(ns, form["id"])
+        res = await _test(ns, form, {"first_name": "Other", "email": "asha@shop.test"})
+        out = res.json()
+        assert out["outcome"] == "linked" and out["record"] is None
+        assert out["task_to"] not in (None, "match_owner")
+        assert "gone@shop.test" not in res.text
+        snap.same()
 
     async def test_a_failed_full_write_is_needs_fix_with_the_minimal_lead(
             self, ns, spies, monkeypatch) -> None:  # noqa: F811
@@ -326,8 +387,10 @@ class TestNothingStays:
         _exec(ns, "DELETE FROM crm_lead_statuses WHERE organization_id = CAST(:o AS uuid)", o=a)
         snap = _Snapshot(ns, form["id"])
         out = (await _test(ns, form, ASHA_LEAD)).json()
-        assert out == {"outcome": "failed", "record_kind": None, "record": None, "task_to": None,
-                       "consent": ["enquiry_notice"], "mail": None}
+        assert {k: out[k] for k in ("outcome", "record_kind", "record", "task_to", "consent",
+                                    "mail")} == {
+            "outcome": "failed", "record_kind": None, "record": None, "task_to": None,
+            "consent": ["enquiry_notice"], "mail": None}
         snap.same()
         assert spies["jobs"] == []
 
@@ -336,7 +399,7 @@ class TestNothingStays:
         form = await _mail_form(mail, a)
         snap = _Snapshot(mail, form["id"])
         out = (await _test(mail, form, ASHA_LEAD)).json()
-        assert (out["outcome"], out["mail"]) == ("created", "queued")
+        assert (out["outcome"], out["mail"], out["mail_on"]) == ("created", "queued", True)
         snap.same()
         assert _q(mail, "SELECT count(*) AS n FROM crm_form_mails WHERE organization_id = "
                         "CAST(:o AS uuid)", o=a)[0].n == 0
@@ -373,19 +436,31 @@ class TestTheDealForm:
         assert out["task_to"] == out["record"]["owner_email"]
         snap.same()
 
-    async def test_a_matched_contact_makes_a_linked_deal_and_names_no_one(self, deal_ns, spies) -> None:  # noqa: F811
+    async def test_a_matched_contact_shows_the_new_deal_and_names_no_one(self, deal_ns, spies) -> None:  # noqa: F811
+        """Fix round C. The contact has ANOTHER owner. A real post makes a new
+        deal for it, owned by the owner of the form. The answer shows that deal
+        and its owner, the task follows the deal owner, and no value of the
+        contact shows. Mutation: ``record`` None or ``task_to`` ``match_owner``
+        for a linked deal -> red."""
         a = deal_ns.org_a
         form = await _deal_form(deal_ns, a)
         res = await _submit(deal_ns, form, ASHA)
         assert res.status_code == 200, res.text
+        deal_owner = _q(deal_ns, "SELECT owner_email FROM crm_deals "
+                                 "WHERE organization_id = CAST(:o AS uuid)", o=a)[0].owner_email
+        _exec(deal_ns, "UPDATE crm_contacts SET owner_email = 'contact-owner@shop.test' "
+                       "WHERE organization_id = CAST(:o AS uuid)", o=a)
         contact = _q(deal_ns, "SELECT id, owner_email FROM crm_contacts "
                               "WHERE organization_id = CAST(:o AS uuid)", o=a)[0]
+        assert contact.owner_email != deal_owner, "non-vacuity: two owners"
         snap = _Snapshot(deal_ns, form["id"])
         res = await _test(deal_ns, form, {**ASHA, "amount": 7})
         out = res.json()
-        assert (out["outcome"], out["record_kind"], out["record"]) == ("linked", "deal", None)
-        assert out["task_to"] == "match_owner"
-        assert str(contact.id) not in res.text
+        assert (out["outcome"], out["record_kind"]) == ("linked", "deal")
+        assert out["record"]["values"]["amount"] == 7
+        assert out["record"]["owner_email"] == deal_owner
+        assert out["task_to"] == deal_owner
+        assert str(contact.id) not in res.text and "contact-owner@shop.test" not in res.text
         snap.same()
 
 
@@ -468,12 +543,40 @@ class TestTheGates:
         assert (await _call(ns, _admin(a), "POST", f"/forms/{live['id']}/close")).status_code == 200
         assert _code(await _test(ns, live, ASHA_LEAD)) == (409, "form_closed")
 
-    async def test_a_paused_form_runs(self, ns, spies) -> None:  # noqa: F811
+    async def test_a_paused_form_runs_and_says_its_door_is_shut(self, ns, spies) -> None:  # noqa: F811
+        """Fix round B. A paused form takes no real post, so ``door`` says
+        ``paused``. Mutation: ``door`` ``open`` for a paused form -> red."""
         live = await _form(ns, ns.org_a)
+        snap = _Snapshot(ns, live["id"])
+        assert (await _test(ns, live, ASHA_LEAD)).json()["door"] == "open"
         assert (await _call(ns, _admin(ns.org_a), "POST", f"/forms/{live['id']}/pause")).status_code == 200
         snap = _Snapshot(ns, live["id"])
-        assert (await _test(ns, live, ASHA_LEAD)).json()["outcome"] == "created"
+        out = (await _test(ns, live, ASHA_LEAD)).json()
+        assert (out["outcome"], out["door"]) == ("created", "paused")
         snap.same()
+
+    async def test_a_form_past_closes_at_is_closed_as_at_the_door(self, ns, spies) -> None:  # noqa: F811
+        """Fix round B. The door refuses a form past ``closes_at``, so the test
+        answers 409 ``form_closed`` and runs no write."""
+        live = await _form(ns, ns.org_a)
+        _exec(ns, "UPDATE crm_forms SET closes_at = now() - interval '1 minute' "
+                  "WHERE id = CAST(:f AS uuid)", f=live["id"])
+        snap = _Snapshot(ns, live["id"])
+        assert _code(await _test(ns, live, ASHA_LEAD)) == (409, "form_closed")
+        assert spies["writes"] == []
+        snap.same()
+        door = await _submit(ns, live, ASHA_LEAD)
+        assert door.status_code == 404, "non-vacuity: the door refuses it too"
+
+    async def test_a_full_day_and_a_door_off_say_so(self, ns, spies, monkeypatch) -> None:  # noqa: F811
+        """Fix round B. ``full_today`` when the posts of today reach the cap, and
+        ``door_off`` when ``PUBLIC_DOOR_ORGS`` does not hold the org."""
+        live = await _form(ns, ns.org_a)
+        assert (await _submit(ns, live, ASHA_LEAD)).status_code == 200
+        _exec(ns, "UPDATE crm_forms SET daily_cap = 1 WHERE id = CAST(:f AS uuid)", f=live["id"])
+        assert (await _test(ns, live, ASHA_LEAD)).json()["door"] == "full_today"
+        monkeypatch.setattr(get_settings(), "public_door_orgs", "", raising=False)
+        assert (await _test(ns, live, ASHA_LEAD)).json()["door"] == "door_off"
 
     async def test_a_draft_that_publish_refuses_gets_the_code_of_publish(self, ns) -> None:  # noqa: F811
         form = await _draft(ns, ns.org_a, privacy_contact=None)
@@ -543,3 +646,54 @@ class TestAtOnce:
         subs = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
                   f=form["id"])
         assert sorted(s.outcome for s in subs) == ["created"] * 3
+
+
+# ── 6. The chat tool against the real route (fix round G) ───────────────────
+
+
+_TOOL_TOKEN = "t5014-test-internal-token-0123456789abcdef"
+
+
+async def _as_tool(p: Any, user: Any, monkeypatch: Any, fn: Any) -> Any:
+    from tests.unit._crm_agent_fakes import load_agent_module
+    from tests.unit.test_crm_answer_first_r8 import _through_the_crm
+
+    agent = load_agent_module("crm_assistant_form_test_r8")
+
+    async def run() -> Any:
+        monkeypatch.setattr(agent, "_current_user_email", lambda: user.email)
+        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _TOOL_TOKEN)
+        return await fn(agent)
+
+    return await _through_the_crm(p, user, monkeypatch, run)
+
+
+@_DB_GATE
+class TestTheTool:
+
+    async def test_the_tool_reads_a_real_answer_and_keeps_nothing(self, ns, spies, monkeypatch) -> None:  # noqa: F811
+        a = ns.org_a
+        form = await _form(ns, a)
+        _exec(ns, "UPDATE crm_forms SET status = 'paused' WHERE id = CAST(:f AS uuid)", f=form["id"])
+        snap = _Snapshot(ns, form["id"])
+        out = await _as_tool(ns, _admin(a), monkeypatch,
+                             lambda m: m.crm_test_form(form["id"], ASHA_LEAD, marketing=True))
+        lines = out.splitlines()
+        assert "NOW gets no record" in lines[0] and "paused" in lines[0], out
+        assert "makes a new lead" in out and "The CRM kept nothing" in out
+        assert "Consent rows: enquiry notice, marketing email." in out
+        assert "Thank-you mail: off for this form." in out
+        snap.same()
+
+    async def test_the_tool_words_a_refusal(self, ns, spies, monkeypatch) -> None:  # noqa: F811
+        a = ns.org_a
+        form = await _form(ns, a)
+        snap = _Snapshot(ns, form["id"])
+        bad = await _as_tool(ns, _admin(a), monkeypatch,
+                             lambda m: m.crm_test_form(form["id"], {"first_name": "", "email": "nope"}))
+        assert bad.startswith("Nothing was tested.") and "(code invalid)" in bad, bad
+        assert "first_name" in bad and "email" in bad
+        rep = await _as_tool(ns, _rep(a), monkeypatch,
+                             lambda m: m.crm_test_form(form["id"], ASHA_LEAD))
+        assert "Only a CRM admin can test a form." in rep and "(code not_crm_admin)" in rep, rep
+        snap.same()

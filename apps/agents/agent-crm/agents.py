@@ -9885,8 +9885,11 @@ _FORM_TEST_CODE_WORDS: dict[str, str] = {
 #: What a real post would do, by outcome.
 _FORM_TEST_OUTCOMES: dict[str, str] = {
     "created": "A real post with these answers makes a new {kind}.",
-    "needs_fix": ("A real post with these answers makes a new {kind}. A field of the form "
-                  "saves to no CRM field now, so some answers stay on the submission only."),
+    "needs_fix": ("A real post with these answers makes a new {kind}, and the CRM marks the "
+                  "submission to fix. The cause is one of these: a field of the form saves to "
+                  "no CRM field now, the pipeline or stage of the form is gone, or the full "
+                  "write failed, so the {kind} keeps the name, the email, the phone and every "
+                  "answer in its description."),
     "linked": ("A real post with these answers finds a person whom the CRM has already. "
                "It adds a note and a task there, and changes no field of that person."),
     "duplicate": ("A real post with these answers is a duplicate of a post of the last 10 "
@@ -9895,7 +9898,47 @@ _FORM_TEST_OUTCOMES: dict[str, str] = {
                "submission as failed and tries again."),
 }
 
+#: Why the door takes no real post now, by the ``door`` key of the answer.
+_FORM_TEST_DOOR: dict[str, str] = {
+    "draft": "the form is a draft, and only a live form takes a post",
+    "paused": "the form is paused",
+    "full_today": "the form reached its daily limit of posts for today",
+    "door_off": "the public forms are not on for this company yet",
+}
+
+#: The skip reasons of the thank-you mail that tell about the address. The
+#: tool gives one sentence for each of them, so it says nothing of the address.
+_FORM_TEST_ADDRESS_SKIPS: frozenset[str] = frozenset(
+    {"suppressed", "cap_address_form", "cap_address_org"})
+
+#: The other skip reasons of the thank-you mail.
+_FORM_TEST_MAIL_SKIPS: dict[str, str] = {
+    "not_approved": "the mail of the form is not approved yet",
+    "no_mailbox": "the form has no mailbox to send from",
+    "no_email": "the answers hold no valid email address",
+    "cap_mailbox": "the mailbox reached its daily limit",
+}
+
+#: The outcomes that may queue a thank-you mail (``form_mail.ENQUEUE_OUTCOMES``).
+_FORM_TEST_MAIL_OUTCOMES: frozenset[str] = frozenset({"created", "linked", "needs_fix"})
+
 _FORM_TEST_KEPT_NOTHING = "The CRM kept nothing: no record, no submission and no mail."
+
+
+def _form_test_invalid_fields(refused: GatewayRefusal) -> list[str]:
+    """The field keys of a 400 ``invalid``. The route sends ``fields`` as a map
+    of key to the text of the door, so :func:`safe_detail` names none."""
+    import ast
+
+    _, sep, tail = str(refused).partition("): ")
+    if not sep:
+        return []
+    try:
+        got = ast.literal_eval(tail)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return []
+    fields = got.get("fields") if isinstance(got, dict) else None
+    return [str(k) for k in fields] if isinstance(fields, dict) else []
 
 
 def _form_test_refusal(refused: GatewayRefusal) -> str:
@@ -9911,6 +9954,10 @@ def _form_test_refusal(refused: GatewayRefusal) -> str:
     code = found.group(1) if found else ""
     words = _FORM_TEST_CODE_WORDS.get(code) or _FORM_CODE_WORDS.get(code)
     said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if code == "invalid":
+        names = ", ".join(data(f) for f in _form_test_invalid_fields(refused))
+        return (f"Nothing was tested. {words} (code {code})"
+                + (f" Fields: {names}." if names else "") + said)
     if words:
         return f"Nothing was tested. {words} (code {code}){said}"
     if refused.status == 422:
@@ -9920,13 +9967,37 @@ def _form_test_refusal(refused: GatewayRefusal) -> str:
     raise refused
 
 
+def _form_test_mail(got: dict[str, Any], outcome: str) -> str:
+    """The thank-you mail line. It says "off" only when the mail of the form
+    is off, and one sentence for each skip that tells about the address."""
+    mail = got.get("mail")
+    if mail == "queued":
+        return "Thank-you mail: one mail would be queued. No mail was sent."
+    if mail in _FORM_TEST_ADDRESS_SKIPS:
+        return "Thank-you mail: it would be skipped for this address. No mail was sent."
+    if mail:
+        why = _FORM_TEST_MAIL_SKIPS.get(str(mail)) or f"reason {data(mail)}"
+        return f"Thank-you mail: it would be skipped, because {why}. No mail was sent."
+    if got.get("mail_on") is not True:
+        return "Thank-you mail: off for this form."
+    if outcome not in _FORM_TEST_MAIL_OUTCOMES:
+        return "Thank-you mail: none, because a real post with this outcome sends no mail."
+    return "Thank-you mail: the CRM could not queue it in this test, so no mail would go."
+
+
 def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
     """The answer of a test as lines. Each value of a record is fenced."""
     outcome = str(got.get("outcome") or "")
     kind = str(got.get("record_kind") or "record")
-    out = [f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}"]
+    door = str(got.get("door") or "open")
+    out: list[str] = []
+    if door != "open":
+        why = _FORM_TEST_DOOR.get(door) or f"the door is {data(door)}"
+        out.append(f"A real post to this form NOW gets no record, because {why}. "
+                   "The lines below say what a post does when the form takes posts.")
+    out.append(f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}")
     if outcome == "linked" and kind == "deal":
-        out.append("A real post with these answers makes a new deal for a person whom the "
+        out.append("A real post with these answers makes a new deal for a contact whom the "
                    "CRM has already.")
     else:
         out.append(_FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
@@ -9947,13 +10018,7 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         out.append("No task would be made.")
     consent = [str(c).replace("_", " ") for c in got.get("consent") or []]
     out.append("Consent rows: " + (", ".join(consent) if consent else "none") + ".")
-    mail = got.get("mail")
-    if mail == "queued":
-        out.append("Thank-you mail: one mail would be queued. No mail was sent.")
-    elif mail:
-        out.append(f"Thank-you mail: it would be skipped ({data(mail)}). No mail was sent.")
-    else:
-        out.append("Thank-you mail: off for this form.")
+    out.append(_form_test_mail(got, outcome))
     return out
 
 
