@@ -14,6 +14,12 @@ R7 - the mutation that turns each rule red:
    ``test_a_nested_background_session_does_not_wait_for_a_second_slot``.
 3. The email sync loop and the post-sync jobs mark themselves background.
    Mutation: drop either mark -> ``test_the_email_job_seams_mark_background``.
+4. Task 5595: ``pool_pressure`` names each reason, and the wait gives up.
+   Mutation: drop a branch of ``pool_pressure`` ->
+   ``test_pool_pressure_names_each_reason``.
+5. Task 5595: the history lane holds one share, and every exit leaves it.
+   Mutation: drop the ``finally`` of ``_import_in_batches`` ->
+   ``test_a_history_share_leaves_the_lane_on_an_error_or_a_cancel``.
 """
 from __future__ import annotations
 
@@ -231,3 +237,122 @@ def test_webhook_and_rerun_and_subscription_are_background() -> None:
     assert "mark_background() if (from_loop or background)" in sched
     assert "bg2 = mark_background()" in sched
     assert "as_mailbox_owner(_ensure_subscription)" in hooks
+
+
+# -- Task 5595: background work of the lowest rank waits for a quiet pool --
+
+
+class _CountedPool:
+    def __init__(self, out: int) -> None:
+        self.out = out
+
+    def checkedout(self) -> int:
+        return self.out
+
+
+class _Engine:
+    def __init__(self, out: int) -> None:
+        self.pool = _CountedPool(out)
+
+
+@pytest.fixture
+def quiet(monkeypatch: pytest.MonkeyPatch):
+    from acb_common import db_busy
+
+    db_busy.reset()
+    dbmod._GATES.clear()
+    monkeypatch.setattr(dbmod, "_ENGINE", _Engine(0))
+    yield monkeypatch
+    db_busy.reset()
+    dbmod._GATES.clear()
+
+
+async def test_pool_pressure_names_each_reason(quiet) -> None:
+    from acb_common import db_busy
+
+    assert dbmod.pool_pressure() is None
+    dbmod._ENGINE.pool.out = dbmod.background_slots()
+    assert dbmod.pool_pressure() == "pool"
+    dbmod._ENGINE.pool.out = dbmod.background_slots() - 1
+    assert dbmod.pool_pressure() is None
+    gate = dbmod._background_gate()
+    for _ in range(dbmod.background_slots()):
+        await gate.acquire()
+    assert dbmod.pool_pressure() == "gate"
+    for _ in range(dbmod.background_slots()):
+        gate.release()
+    db_busy.mark()
+    assert dbmod.pool_pressure() == "refused"
+
+
+async def test_wait_for_quiet_pool_waits_then_gives_the_reason(quiet) -> None:
+    dbmod._ENGINE.pool.out = 99
+    assert await dbmod.wait_for_quiet_pool(0.05, poll=0.01) == "pool"
+
+    async def _quiet_soon() -> None:
+        await asyncio.sleep(0.05)
+        dbmod._ENGINE.pool.out = 0
+
+    task = asyncio.create_task(_quiet_soon())
+    assert await dbmod.wait_for_quiet_pool(2.0, poll=0.01) is None
+    await task
+
+
+def test_pool_pressure_with_no_engine_never_raises(quiet) -> None:
+    quiet.setattr(dbmod, "_ENGINE", None)
+    assert dbmod.pool_pressure() is None
+
+
+# -- Task 5595: the history lane of the mail scheduler ----------------------
+
+
+def test_the_history_lane_holds_one_share_and_refuses_the_same_mailbox() -> None:
+    """One share in the process. A second share of the SAME mailbox gets no
+    place either, and its refusal does not free the place of the first."""
+    pytest.importorskip("sqlalchemy")
+    import email_ingestion.scheduler as sched
+
+    a, b = "0000000a-0000-0000-0000-000000000001", "0000000b-0000-0000-0000-000000000002"
+    sched._history_lane.clear()
+    try:
+        assert sched._enter_history_lane(a) is True
+        assert sched._enter_history_lane(b) is False
+        assert sched._enter_history_lane(a.upper()) is False
+        assert sched._history_lane == {sched._lock_key(a)}
+        sched._leave_history_lane(a)
+        assert sched._enter_history_lane(b) is True
+    finally:
+        sched._history_lane.clear()
+
+
+@pytest.mark.parametrize("ending", ["error", "cancel"])
+async def test_a_history_share_leaves_the_lane_on_an_error_or_a_cancel(
+        monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    pytest.importorskip("sqlalchemy")
+    import email_ingestion.scheduler as sched
+
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def _run_import(*_a, **_kw) -> None:
+        started.set()
+        await go.wait()
+        if ending == "error":
+            raise RuntimeError("the provider failed")
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(sched, "_run_import", _run_import)
+    sched._history_lane.clear()
+    aid = "0000000c-0000-0000-0000-000000000003"
+    task = asyncio.create_task(sched._import_in_batches(
+        "org", aid, object(), object(), floor=None, progress=False,
+        history=True))
+    await started.wait()
+    assert sched._history_lane == {sched._lock_key(aid)}
+    if ending == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        go.set()
+        assert (await task)[1] == "the provider failed"
+    assert sched._history_lane == set()
