@@ -668,8 +668,8 @@ class TestTheFlagAndTheTenant:
 #   ``test_b2_a_read_a_stopping_and_a_done_run_count_0``.
 # * B3. ``N`` :func:`steer_unread_sql` drops the kind test.
 #   ``test_b3_the_other_three_kinds_never_count_and_never_bell``.
-# * B4. ``S`` :func:`_unread_bell` drops the marker test under the lock.
-#   ``test_b4_one_bell_for_the_sender``.
+# * B4. ``S`` :func:`_unread_bell` drops the recheck under the lock.
+#   ``test_b4_two_processes_with_one_read_send_one_bell``.
 # * B5. ``S`` :func:`_unread_bell` sends to the run's member.
 #   ``test_b5_the_bell_goes_to_the_sender_only``.
 # * B6. ``S`` ``run_org`` drops the flag test of step 6.
@@ -892,6 +892,25 @@ class TestSteerNotRead:
             both = [sweep.TickResult(), sweep.TickResult()]
             await asyncio.gather(*(sweep.run_org(n.org, r) for r in both))
         assert sorted(r.steer_unread for r in both) == [0, 1]
+        assert len(_bells(n)) == 1 and len(_bell_markers(n)) == 1
+
+    async def test_b4_two_processes_with_one_read_send_one_bell(self, unread) -> None:
+        """Two processes read the same notice, then each takes the lock in
+        turn. The recheck under the lock finds the marker of the first."""
+        n = unread
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            notice = await _sent(call, n.member, run)
+            _age(n, notice, 11)
+        url = n.p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url), sweep.tenant_session(n.org) as db:
+            [row] = (await db.execute(text(agent_notices.unread_bell_sql(sweep.SWEEP_ACTOR)),
+                                      {"n": 50})).fetchall()
+        sent = []
+        for _ in range(2):
+            async with tenant_engine_scope(url), sweep.tenant_session(n.org) as db:
+                sent.append(await sweep._unread_bell(db, row))
+        assert sent == [True, False]
         assert len(_bells(n)) == 1 and len(_bell_markers(n)) == 1
 
     async def test_b4_a_held_lock_sends_nothing(self, unread) -> None:
