@@ -213,6 +213,7 @@ class Seen:
     query: dict[str, str]
     headers: dict[str, str]
     client: tuple[str, int]
+    method: str = "GET"
 
 
 @dataclass
@@ -359,6 +360,7 @@ class FakeBc:
                 query=dict(parse_qsl(raw_query, keep_blank_values=True)),
                 headers={k.lower(): v for k, v in request.headers.items()},
                 client=conn,
+                method=request.method,
             )
         )
         if request.method != "GET":
