@@ -270,7 +270,7 @@ const BARE_LOOP_DEBT: Record<string, number> = {
   "components/ContextRing.tsx": 1,
   "components/SandboxedReact.tsx": 1,
   "components/Sidebar.tsx": 3,
-  "components/ThinkingContainer.tsx": 4,
+  "components/ThinkingContainer.tsx": 2,
   "components/ui/Skeleton.tsx": 1,
   "lib/streamCaret.ts": 1,
 };

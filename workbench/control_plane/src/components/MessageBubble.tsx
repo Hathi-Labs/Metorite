@@ -26,7 +26,10 @@ import StudioToolCards from "@/components/studio/StudioToolCards";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
-import { genUiFlow, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
+import ConfirmationReceipts from "@/components/ConfirmationReceipts";
+import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
+import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
+import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
 import { answersFromTools } from "@/lib/askAnswers";
@@ -163,6 +166,9 @@ function MessageBubble({
   entityPills = false,
   taskRefAgent,
   skillOfferOf,
+  receipts,
+  onUndo,
+  onUndoArchive,
 }: {
   message: ChatMessage;
   sessionId: string;
@@ -202,6 +208,11 @@ function MessageBubble({
    *  positive evidence (`provenSolo`). `AgentChat` passes it, and
    *  `lib/studio/skillOffer.ts` decides. */
   skillOfferOf?: { prompt: ChatMessage | null; solo: boolean };
+  /** The answered approval lines of this turn (task 5553). Each draws at its
+   *  place in the turn, never after the final text. */
+  receipts?: readonly ConfirmationReceipt[];
+  onUndo?: (key: string) => void;
+  onUndoArchive?: (key: string) => void;
 }) {
   // Whether a document may open in the side panel here (`lib/sidePanelFit.ts`).
   const panelFits = useSidePanelFits();
@@ -376,16 +387,55 @@ function MessageBubble({
   // 2026-10-09: the run's answer to a picked option drew above the picker,
   // so the click looked dead). `null` keeps the old order: all the text,
   // then all the cards. `genUiFlow` in lib/chatPlacement.ts is the rule.
-  const flow = genUiFlow(message.segments, genUiRaw.map((e) => e.segmentCutoff));
+  //
+  // Task 5553: the receipts of the turn (answered approvals, saved writes)
+  // draw at their place among the text, and the final text is last
+  // (`lib/receiptPlace.ts`, spec §24.12).
+  const cutoffs = genUiRaw.map((e) => e.segmentCutoff);
+  const live = !!message.streaming;
+  // The card components below are ALWAYS mounted: a day plan, an email board
+  // and a delegated draft are not writes. `writes` only sets their place.
+  const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
+    (e) => placementOf(e.name) === "write" || e.status === "error");
+  const hasRecords = writes.length > 0 || !!receipts?.length;
+  const segs = hasRecords ? textSegments(message.segments, message.content) : (message.segments ?? []);
+  const lines = receipts ?? [];
+  const stamps = writes.flatMap((e) => {
+    const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
+    return typeof stamp === "number" ? [stamp] : [];
+  });
+  // A finished turn can end on an empty segment. It is no text.
+  const said = live ? segs.length : textCount(segs);
+  const places = new Map<number, ConfirmationReceipt[]>();
+  for (const r of lines) {
+    const at = recordCutoff(r.cutoff, said, live);
+    places.set(at, [...(places.get(at) ?? []), r]);
+  }
+  // One entry per place of the receipt lines, then one for the write cards.
+  const records: { at: number; lines?: ConfirmationReceipt[] }[] = [
+    ...[...places].map(([at, group]) => ({ at, lines: group })),
+    ...(writes.length
+      ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, said, live) }]
+      : []),
+  ];
+  const flow = genUiFlow(segs, message.segments?.length ? cutoffs : cutoffs.map(() => undefined),
+    records.map((r) => r.at));
   const head = flow && flow[0]?.kind === "text" ? flow[0].text : "";
   // ONE slot for the cards in both layouts, so a card keeps its place in
   // the tree when the turn's first text arrives after it, and never
   // remounts: its block is the first after the head in both (`cards-0`).
-  const blocks: FlowBlock[] = flow
+  const ordered: FlowBlock[] = flow
     ? (head ? flow.slice(1) : flow)
-    : genUiEvents.length > 0
-      ? [{ kind: "cards", indexes: genUiEvents.map((_, i) => i) }]
-      : [];
+    : [
+        ...(records.length ? [{ kind: "records" as const, indexes: records.map((_, i) => i) }] : []),
+        ...(genUiEvents.length > 0
+          ? [{ kind: "cards" as const, indexes: genUiEvents.map((_, i) => i) }]
+          : []),
+      ];
+  // With no write in the turn, the card components keep their old place, last.
+  const blocks: FlowBlock[] = writes.length
+    ? ordered
+    : [...ordered, { kind: "records", indexes: [records.length] }];
   const lastTextIdx = flow ? flow.map((b) => b.kind).lastIndexOf("text") : -1;
 
   // The tiers that served this answer (WS-45 S3, D90 Q4), for every member.
@@ -760,6 +810,39 @@ function MessageBubble({
     );
   };
 
+  // One receipt record of the turn: the answered approval lines of one place,
+  // or the write cards. Its key is stable, so a record that moves keeps its
+  // state (an email draft keeps the member's edits).
+  const renderRecord = (record: { lines?: ConfirmationReceipt[] }) =>
+    record.lines ? (
+      <ConfirmationReceipts
+        key={`lines-${record.lines[0].key}`}
+        receipts={collapsedReceipts(record.lines)}
+        onUndo={onUndo}
+        onUndoArchive={onUndoArchive}
+      />
+    ) : (
+      <EntityIndexContext.Provider key="writes" value={null}>
+        <div className="min-w-0">
+          {/* Inline email-assistant cards (editable draft, rule disable/delete).
+              Inert unless the message holds email-assistant tool calls. */}
+          <EmailToolCards
+            toolEvents={emailCardEvents}
+            accountId={emailContext?.accountId}
+            emailId={emailContext?.emailId}
+          />
+          {/* Inline task-manager cards. Inert unless the message holds
+              my_tasks_* tool calls. */}
+          <TaskToolCards toolEvents={dedupedToolEvents} />
+          {/* Inline projects-assistant cards (WS-27bm). */}
+          <ProjectToolCards toolEvents={dedupedToolEvents} mine={ranByViewer(message, viewerEmail)} />
+          {/* The receipts of the assistant profile writes, each with Undo
+              (WS-63 PZ-6a). */}
+          <ProfileToolCards toolEvents={dedupedToolEvents} />
+        </div>
+      </EntityIndexContext.Provider>
+    );
+
   // ═══ Assistant message — no bubble, renders directly ═══
   return (
     <ArtifactOpenContext.Provider value={artifactOpeners}>
@@ -835,13 +918,17 @@ function MessageBubble({
           interactions through the blocking HITL resume path. */}
       {blocks.length > 0 && (
         <EntityIndexContext.Provider value={entityIndex}>
-          {blocks.map((b, k) =>
-            b.kind === "cards" ? (
-              <div key={`cards-${k}`} className="mt-3 space-y-2">
+          {blocks.flatMap((b, k) => {
+            // The key counts the blocks of its own kind, so a receipt that
+            // arrives never renumbers a card or a text block.
+            const nth = blocks.slice(0, k).filter((x) => x.kind === b.kind).length;
+            if (b.kind === "records") return b.indexes.map((i) => renderRecord(records[i] ?? {}));
+            return b.kind === "cards" ? (
+              <div key={`cards-${nth}`} className="mt-3 space-y-2">
                 {b.indexes.map((i) => renderGenUi(i))}
               </div>
             ) : (
-              <div key={`text-${k}`} className="mt-3 text-[12px] sm:text-[13px] text-foreground leading-relaxed min-w-0 glass:text-body glass:sm:text-body glass:leading-normal glass:glass-prose">
+              <div key={`text-${nth}`} className="mt-3 text-[12px] sm:text-[13px] text-foreground leading-relaxed min-w-0 glass:text-body glass:sm:text-body glass:leading-normal glass:glass-prose">
                 <MarkdownBody
                   content={b.text}
                   onChoice={onChoice}
@@ -855,33 +942,13 @@ function MessageBubble({
                   caret={!!message.streaming && flow!.indexOf(b) === lastTextIdx}
                 />
               </div>
-            ),
-          )}
+            );
+          })}
         </EntityIndexContext.Provider>
       )}
-      {/* Inline email-assistant cards (editable draft, rule disable/delete).
-          Inert unless the message contains email-assistant tool calls, so this
-          renders in both the chat app and the email app. */}
-      <EmailToolCards
-        toolEvents={emailCardEvents}
-        accountId={emailContext?.accountId}
-        emailId={emailContext?.emailId}
-      />
-      {/* Inline task-manager cards (clickable task lists, plan Apply, action
-          confirmations). Inert unless the message contains my_tasks_* tool calls,
-          so this renders in both the chat app and the Tasks assistant rail. */}
-      <TaskToolCards toolEvents={dedupedToolEvents} />
-      {/* Inline projects-assistant cards (task lists that open in Projects,
-          titled reads). Inert unless the message contains skill-projects tool
-          calls, so this renders in both the chat app and the Projects app's
-          AI chat (WS-27bm). */}
-      <ProjectToolCards toolEvents={dedupedToolEvents} mine={ranByViewer(message, viewerEmail)} />
       {/* The approval card of a Studio record change (STU-B2c-2c). Inert
           unless the message holds an ask of a studio_record_* write tool. */}
       <StudioToolCards toolEvents={dedupedToolEvents} sessionId={sessionId} />
-      {/* The receipts of the assistant profile writes, each with Undo (WS-63
-          PZ-6a). Inert unless the message holds a profile_* tool call. */}
-      <ProfileToolCards toolEvents={dedupedToolEvents} />
       <GenerativeUIPanel
         agentState={message.agentState}
         customEvents={message.customEvents}
@@ -989,5 +1056,9 @@ export default React.memo(MessageBubble, (a, b) =>
   // is compared field-wise. The prompt is a store message, kept by identity.
   a.skillOfferOf?.prompt === b.skillOfferOf?.prompt &&
   a.skillOfferOf?.solo === b.skillOfferOf?.solo &&
+  // The receipt lines (task 5553): AgentChat filters them inline, so they are
+  // compared one by one. A line that changes is a new object.
+  (a.receipts?.length ?? 0) === (b.receipts?.length ?? 0) &&
+  (a.receipts ?? []).every((r, i) => r === b.receipts?.[i]) &&
   sameParticipants(a.participants, b.participants),
 );

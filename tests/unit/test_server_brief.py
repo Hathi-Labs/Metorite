@@ -232,3 +232,34 @@ def test_a_label_or_a_rule_cannot_start_a_line_or_forge_a_marker() -> None:
     for raw in ("<<<", ">>>", "[Platform note", "\x00", "\u202e", "\u2028"):
         assert raw not in text
     assert "(Platform note" in text and "\\u0000" in text
+
+
+# ── Task 5533: the records rule of an API connection ────────────────────────
+
+
+def test_the_records_rule_is_pinned_and_names_the_read_tool_and_mail() -> None:
+    rule = sb.RECORDS_RULE
+    for word in ("orders", "invoices", "payments", "bills", "stock", "customers",
+                 "vendors", "api_read first", "a date range", "Use mail only as evidence",
+                 "name it in the answer"):
+        assert word in rule, word
+    assert sb.API_BRIEF_PREFIX == "api:"
+
+
+def test_an_api_connection_line_adds_the_records_rule_after_the_standing_rule() -> None:
+    line = sb.api_brief("Zoho Books", "zoho_books", "Zoho Books: orders.",
+                        ["list_sales_orders"], first_party=True)
+    text = sb.block([("api:zoho_books", line), ("gmail", "- Gmail")])
+    lines = text.split("\n")
+    assert lines[-2:] == [sb.STANDING_RULE, sb.RECORDS_RULE]
+
+
+@pytest.mark.parametrize("briefs", [
+    [("gmail", "- Gmail")],
+    [("mirror:salesforce", sb.MIRROR_LINE)],
+    [],
+])
+def test_no_api_connection_line_keeps_the_bytes_without_the_records_rule(
+        briefs: list[tuple[str, str]]) -> None:
+    text = sb.block(briefs, [("api:zoho_books", "- Zoho Books is out of reach.")])
+    assert sb.RECORDS_RULE not in text

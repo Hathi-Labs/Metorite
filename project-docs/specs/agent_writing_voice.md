@@ -491,8 +491,12 @@ and the trade-off.
 
 `call_agent` returns the final text of the sub-agent, and never its whole
 transcript. `call_agents_parallel` joins the replies as `[agent-name]` blocks.
-`_run_sub_agent_streaming` cuts each reply at 8000 characters
-(`SUB_AGENT_MAX_RESULT_CHARS`).
+`_run_sub_agent_streaming` cuts each reply at 24,000 characters
+(`SUB_AGENT_MAX_RESULT_CHARS`). CAPS-2 (task 5429) adds one case. When
+`TOOL_RESULT_SPILL` is `on` and the parent holds `read_tool_result`, a longer
+reply goes to the spill store under the parent's key. Then the parent gets
+the preview and a handle. In production the spill is `shadow`, so the cut
+applies.
 
 That shape makes it easy for a model to paste the blocks one after another.
 Before 2026-10-13, the instructions of the orchestrator also said "relay its

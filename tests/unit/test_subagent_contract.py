@@ -21,7 +21,7 @@ Mutations this file catches (R7). Each case names its own in its docstring.
 * M6 ``parse_jobs`` lets a child hold a tool that its parent lacks.
 * M7 ``parse_jobs`` lets a child hold a delegation tool or the spawn tool.
 * M8 ``annotated_read_only`` reads an unknown tool as read-only.
-* M9 ``parse_jobs`` runs a sixth job, or drops it with no name.
+* M9 ``parse_jobs`` runs an eleventh job, or drops it with no name.
 * M10 ``MAX_JOBS`` drifts from the cap of the one fan-out.
 * M11 a module of the platform imports the contract before OA-9b.
 """
@@ -209,19 +209,19 @@ def test_a_parsed_list_is_read_as_the_text_is() -> None:
 def test_a_call_that_is_not_an_array_of_jobs_runs_nothing(raw: str) -> None:
     plan = _plan(raw)
     assert plan.jobs == ()
-    assert plan.error.startswith("Error: jobs must be a JSON array of 1 to 5 jobs.")
+    assert plan.error.startswith("Error: jobs must be a JSON array of 1 to 10 jobs.")
     assert plan.notes() == plan.error
 
 
-def test_five_jobs_run_and_a_sixth_gets_its_name_and_does_not_run() -> None:
-    """OA-9b acceptance, the parser half: at most 5 run, the sixth is named.
-    Catches M9."""
-    jobs = [{"job": f"Read page {n}.", "tools": ["read_page"]} for n in range(1, 8)]
+def test_ten_jobs_run_and_an_eleventh_gets_its_name_and_does_not_run() -> None:
+    """OA-9b acceptance, the parser half: at most 10 run (CAPS-2), the
+    eleventh is named. Catches M9."""
+    jobs = [{"job": f"Read page {n}.", "tools": ["read_page"]} for n in range(1, 13)]
     plan = _plan(jobs)
-    assert [j.number for j in plan.jobs] == [1, 2, 3, 4, 5]
+    assert [j.number for j in plan.jobs] == list(range(1, 11))
     assert plan.refused == (
-        'At most 5 jobs run in one call. These did not run: job 6 ("Read page 6."), '
-        'job 7 ("Read page 7."). Call again with them.',
+        'At most 10 jobs run in one call. These did not run: job 11 ("Read page 11."), '
+        'job 12 ("Read page 12."). Call again with them.',
     )
 
 
@@ -245,8 +245,8 @@ def test_overflow_names_ten_jobs_and_counts_the_rest() -> None:
     jobs = [{"job": f"Read page {n}.", "tools": ["read_page"]} for n in range(1, 30)]
     (line,) = _plan(jobs).refused
     assert line.count('job ') == 10
-    assert 'job 15 ("Read page 15.")' in line and "job 16" not in line
-    assert ", and 14 more." in line
+    assert 'job 20 ("Read page 20.")' in line and "job 21" not in line
+    assert ", and 9 more." in line
 
 
 @pytest.mark.parametrize("tool", ["ask_questions", "ask_user", "request_confirmation",
@@ -258,6 +258,18 @@ def test_a_child_cannot_ask_the_member_or_show_a_card(tool: str) -> None:
                          parent_tools={tool}, read_only=lambda _n: True)
     assert plan.jobs == ()
     assert "a sub-agent cannot ask the member or show a card" in plan.refused[0]
+
+
+def test_a_job_that_names_the_page_reader_is_refused_in_plain_words() -> None:
+    """CAPS-2: the parent's ``run_tools`` name ``read_tool_result`` when the
+    orchestrator holds it. The worker never gets it, so a job that names it
+    is refused, and no child burns its calls with no tool for the job."""
+    plan = sc.parse_jobs(json.dumps([{"job": "Read tr_3f9c0a1b.", "tools": ["read_tool_result"]}]),
+                         parent_tools={"read_tool_result", "web_search"},
+                         read_only=lambda _n: True)
+    assert plan.jobs == ()
+    assert ("a sub-agent cannot read a stored result of this chat, so it cannot hold "
+            "'read_tool_result'. Read it yourself.") in plan.refused[0]
 
 
 def test_remember_stays_a_read_for_a_child() -> None:
@@ -501,11 +513,15 @@ def test_a_long_job_is_clipped_in_its_refusal_line() -> None:
 
 
 def test_the_caps_are_the_caps_of_section_6_2() -> None:
-    assert sc.MAX_JOBS == 5
-    assert sc.MAX_SPAWNS_PER_TURN == 2
-    assert sc.MAX_CHILD_ROUNDS == 4
-    assert sc.JOB_TIMEOUT_S == 120.0
-    assert sc.FANOUT_TIMEOUT_S == 180.0
+    """CAPS-2 (task 5429) raised each cap. Each raise keeps a bound."""
+    assert sc.MAX_JOBS == 10
+    assert sc.MAX_SPAWNS_PER_TURN == 4
+    assert sc.MAX_SPAWNS_PER_TURN * sc.MAX_JOBS == 40
+    assert sc.MAX_CHILD_ROUNDS == 15
+    assert sc.JOB_TIMEOUT_S == 900.0
+    assert sc.CHILD_LOOP_BUDGET_S == 870.0
+    assert sc.FANOUT_TIMEOUT_S == 960.0
+    assert sc.CHILD_LOOP_BUDGET_S < sc.JOB_TIMEOUT_S < sc.FANOUT_TIMEOUT_S
     assert sc.TIERS == ("fast", "main") and sc.DEFAULT_TIER == "main"
 
 
@@ -515,6 +531,22 @@ def test_the_job_cap_is_the_cap_of_the_one_fan_out() -> None:
     from acb_skills import agent_tools
 
     assert sc.MAX_JOBS == agent_tools._PARALLEL_MAX
+
+
+def test_a_job_takes_the_spawn_values_unless_its_runner_binds_its_own() -> None:
+    """CAPS-2: a spawn job takes the spawn round cap and loop budget. A
+    runner may bind smaller ones on its own job."""
+    job = sc.Job(1, "Read.", (), "fast")
+    assert (job.rounds, job.loop_budget_s) == (sc.MAX_CHILD_ROUNDS, sc.CHILD_LOOP_BUDGET_S)
+    own = sc.Job(1, "Read.", (), "fast", rounds=4, loop_budget_s=90.0)
+    assert (own.rounds, own.loop_budget_s) == (4, 90.0)
+
+
+def test_the_spawn_limit_text_names_the_spawn_cap() -> None:
+    """A bound that is hit is said plainly: the text names the real cap."""
+    from acb_skills import agent_tools
+
+    assert f"its {sc.MAX_SPAWNS_PER_TURN} spawn_subagents calls" in agent_tools._SPAWN_LIMIT
 
 
 def test_the_handoff_list_is_the_one_delegation_list() -> None:
