@@ -53,6 +53,7 @@ Every company has work that no general product covers. A 3D-printer maker tracks
 5. **No cross-company marketplace in this spec.** Templates are first-party. Sharing between organizations needs its own spec.
    A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
    **Amended by D207 (2026-11-11) for stages 1 and 2:** `app_marketplace.md` owns the App Store. A template with a listing file is a listed app.
+   **D259 (2026-12-08)** also lifts it for community apps and for "Load from GitHub" (`app_store.md` §13).
 6. **No agent creator.** A member builds a skill that Mira loads, not a second assistant (D125, D141).
 7. **No member-authored code on the box.** A member's logic module (B5) runs only on the off-box sandbox (D127.2, D130). A custom screen (L1) compiles and runs only in the browser of the member and of the viewer (D202.4). First-party logic (B4) is reviewed repo code, like any gateway route.
 8. **No general ledger.** Accounting stays in Tally and Zoho Books. A Studio app posts to them through connectors.
@@ -653,6 +654,7 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | `workflows/<name>.json` | One workflow (§3.3) |
 | `skill/SKILL.md` | The skill, in the format of F8 |
 | `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
+| `listing.json` | The facts of a release (`app_store.md` §4). PUB-2a adds it to the draft store |
 | `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, prebuilt first and the rules of this folder |
 
 The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
@@ -661,7 +663,7 @@ The join reads only these paths. Each other path stays in the stored draft as it
 
 **The server joins and splits, in one place (D255).** The one join is `join_folder()` in `packages/acb_common/acb_common/studio_folder.py` (new with ONE-3). It sits beside the one validator, `validate_manifest()` of `acb_common/studio_manifest.py`. Its exact inverse, `split_folder()`, sits in the same module.
 
-- The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. Each other path goes into the draft manifest.
+- The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. So does `listing.json` (`app_store.md` §4). Each other path goes into the draft manifest.
 - The split takes the stored draft and gives the folder.
 - A split and then a join give the same `manifest_hash`.
 - A joined manifest may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
