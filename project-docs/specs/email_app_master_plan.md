@@ -25290,6 +25290,7 @@ A skip in the R8 file is a fail.
 - A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
 - A mail with no Message-ID and no reference keeps a thread of its own.
 - **`thread_refs` is not in the storage meter.** It is in `storage.MESSAGE_DERIVED_COLUMNS`, as `fts` is, because the job fills it with no choice by the member.
+- **A new IMAP reply draft before its next sync.** The app stores a local draft with no `thread_refs` (`_upsert_local_draft`). Until the sync reads the draft back, an edit-and-save or a send of it names the thread key, by the rule of task 4965. The first draft that the app makes names the parent by UID, so only that short window is open. Follow-up, with the savepoint around the read in `_update_provider_draft` (review P3).
 - **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
 - A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
 - Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.

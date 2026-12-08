@@ -374,3 +374,30 @@ async def test_a_reference_that_postgres_refuses_does_not_stop_a_batch(
         assert refs == ["<R@x>", "<Q@x>"]
     finally:
         _drop(m)
+
+
+async def test_a_thread_that_keeps_a_mail_keeps_its_side_row(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Review P3 (verify, point 5): old thread X still holds a mail and has
+    the newer status row, old thread Y has no mail left. Both map to N. X
+    keeps its row, and the row of Y moves to N."""
+    from email_ingestion import imap_threads
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        _legacy(m, [("1", "<Y@x>", 1), ("2", "<X@x>", 2)])
+        _status(m, "<Y@x>", "1")
+        _status(m, "<X@x>", "2")
+        with m.admin.begin() as c:  # mail 1 has left Y; mail 2 stays in X
+            c.execute(text("UPDATE email_messages SET thread_id = 'n' WHERE "
+                           "account_id = CAST(:a AS uuid) AND provider_message_id "
+                           "= '1'"), {"a": m.aid})
+        async with _as_member(m), tenant_session(m.org) as db:
+            deleted = await imap_threads.carry_many(
+                db, m.aid, {"<X@x>": "n", "<Y@x>": "n"})
+            await db.commit()
+        assert _status_rows(m) == {"<X@x>": "2", "n": "1"}
+        assert deleted == []
+    finally:
+        _drop(m)
