@@ -30,7 +30,8 @@ from tally_bridge.brand import connector_name
 log = logging.getLogger("tally_bridge.tray")
 
 WIDTH = 560
-HEIGHT = 760
+#: Fits a 1366 x 768 laptop screen, with the taskbar (CI capture of 9 Dec).
+HEIGHT = 680
 MIN_SIZE = (440, 560)
 #: The registry key of the WebView2 runtime (Evergreen). The value ``pv`` is
 #: its version, and "0.0.0.0" or an empty value means that it is not there.

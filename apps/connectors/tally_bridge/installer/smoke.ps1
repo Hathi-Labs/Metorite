@@ -74,12 +74,16 @@ public struct RECT { public int Left; public int Top; public int Right; public i
     $bmp.Save((Join-Path $ShotDir "screen.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $rect = New-Object Shot.Win+RECT
     if ([Shot.Win]::GetWindowRect($Handle, [ref]$rect)) {
-        $w = $rect.Right - $rect.Left
-        $h = $rect.Bottom - $rect.Top
-        $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $rect.Left, $rect.Top, $w, $h), $bmp.PixelFormat)
+        # Clamp to the screen: a part of the window off screen fails Clone.
+        $left = [Math]::Max($rect.Left, 0)
+        $top = [Math]::Max($rect.Top, 0)
+        $w = [Math]::Min($rect.Right, $screen.Width) - $left
+        $h = [Math]::Min($rect.Bottom, $screen.Height) - $top
+        if ($rect.Bottom -gt $screen.Height) { Write-Host "warning: the window is taller than the screen" }
+        $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $left, $top, $w, $h), $bmp.PixelFormat)
         $crop.Save((Join-Path $ShotDir "window.png"), [System.Drawing.Imaging.ImageFormat]::Png)
         $crop.Dispose()
-        Write-Host "window: $w x $h at $($rect.Left),$($rect.Top)"
+        Write-Host "window: $($rect.Right - $rect.Left) x $($rect.Bottom - $rect.Top) at $($rect.Left),$($rect.Top)"
     }
     $g.Dispose()
     $bmp.Dispose()
