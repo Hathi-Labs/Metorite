@@ -131,7 +131,11 @@ class TestOutboundStaysOff:
     def test_no_key_or_secret_reaches_the_stack(self, tmp_path):
         env = _print_env(tmp_path)
         # GATEWAY_URL (task 2455) is the loopback address of the stack's own gateway.
-        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL"}
+        # FORMS_PUBLIC_BASE_URL and GATEWAY_SESSION_SECRET (CRM-M10 S5 A, task
+        # 4938) are the stack's own loopback origin and a value made from its
+        # random token. tests/unit/test_forms_host.py holds both.
+        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL",
+                   "FORMS_PUBLIC_BASE_URL", "GATEWAY_SESSION_SECRET"}
         for section, values in env.items():
             for name in values:
                 if name in allowed:
@@ -153,6 +157,21 @@ class TestPreviewSwitches:
         gw = _print_env(tmp_path)["gateway"]
         assert "PUSH_PROMPT_ORGS" not in gw
         assert gw["DATABASE_URL"].startswith("postgresql+psycopg://acb_app:")
+
+    def test_a_mail_switch_is_held(self):
+        """CRM-FORMS S13a (task 5348). ``CRM_FORMS_MAIL_ORGS`` sends mail to a
+        real person, and its name holds no EMAIL. MAIL in the pattern holds
+        it. Mutation: drop MAIL from both copies. This test fails."""
+        held = re.compile(_held(BODY))
+        assert held.search("CRM_FORMS_MAIL_ORGS")
+        assert not held.search("CRM_FORMS_ORGS")
+
+    @needs_bash
+    def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")
+        gw = _print_env(tmp_path)["gateway"]
+        assert "CRM_FORMS_MAIL_ORGS" not in gw
+        assert gw["CRM_FORMS_ORGS"] == "*"
 
 
 class TestToolBuildSwitch:

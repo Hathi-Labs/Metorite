@@ -76,13 +76,18 @@ EDGE_ENV = "apps/services/agent_edge/.env"
 #: env file, so a flip of one of these writes that file too and restarts the
 #: edge. Fence: test_flag_flip.py scans the edge source for registry names, and
 #: each function of acb_auth that the edge calls (LNK-2: LINK_CONNECTOR_ORGS is
-#: read by acb_auth.connector_pairing.link_connector_any).
+#: read by acb_auth.connector_pairing.link_connector_any). STU-ONE-5: the edge
+#: hides the three Studio folder tools through
+#: acb_auth.agent_oauth.studio_folder_allowed, which reads STUDIO_FOLDER_ORGS
+#: and STUDIO_ORGS.
 EDGE_FLAGS = frozenset({
     "AGENT_ACCESS_ORGS", "AGENT_BOX_HEALTH_ORGS", "AGENT_DISPATCH_RECORD_ORGS",
     "AGENT_PROTOCOL_ORGS",
     "AGENT_RESOURCES_ORGS",
+    "FLEET_PLAYBOOK_ORGS",
     "LINK_CONNECTOR_ORGS",
     "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS", "SEQUENCE_MARKS_ORGS",
+    "STUDIO_FOLDER_ORGS", "STUDIO_ORGS",
 })
 #: The env files whose units this tool does not restart. A key in one of them
 #: is refused, so the tool never reports a flip that a unit does not apply.
@@ -509,8 +514,35 @@ def current_value(app: Path, key: str, files: list[Path], allow_drift: bool = Fa
     return seen.pop() if seen else ""
 
 
+#: STU-ONE-5 review P1. The edge shows the three Studio folder tools only
+#: for an org of STUDIO_ORGS and of STUDIO_FOLDER_ORGS, and it reads only
+#: its own env file. A box that holds STUDIO_ORGS only in the root .env
+#: would take a STUDIO_FOLDER_ORGS flip, exit 0 and show no tool. So a flip
+#: that opens STUDIO_FOLDER_ORGS needs the same STUDIO_ORGS in both files.
+#: Fence: test_flag_flip.py::test_a_studio_folder_flip_needs_studio_orgs_in_the_edge_env.
+PAIRED_EDGE_FLAGS = {"STUDIO_FOLDER_ORGS": "STUDIO_ORGS"}
+
+
+def check_paired(app: Path, key: str, closing: bool) -> None:
+    """Refuse a flip that opens *key* while the edge env does not hold the
+    value of the flag that *key* needs (:data:`PAIRED_EDGE_FLAGS`) that the
+    root env holds. A flip that only closes *key* is fail-safe, so it goes on."""
+    need = PAIRED_EDGE_FLAGS.get(key)
+    if need is None or closing:
+        return
+    root_value = read_key(app / ROOT_ENV, need) or ""
+    edge = app / EDGE_ENV
+    edge_value = (read_key(edge, need) if edge.is_file() else None) or ""
+    if sorted(parse(need, root_value)) != sorted(parse(need, edge_value)):
+        raise Refused(
+            f"{key} shows the edge tools only with {need}, and {EDGE_ENV} holds "
+            f"{need}={edge_value!r} while {ROOT_ENV} holds {need}={root_value!r}. "
+            f"Run first: flag_flip.py {need} --set {root_value} --task <n>")
+
+
 def _flip_locked(a: argparse.Namespace, key: str, app: Path, root: Path) -> int:
     files = target_files(app, key)
+    check_paired(app, key, closing=a.off or a.remove is not None)
     edge = app / EDGE_ENV
     old_raw = current_value(app, key, files, allow_drift=a.set is not None)
     cur = parse(key, old_raw)

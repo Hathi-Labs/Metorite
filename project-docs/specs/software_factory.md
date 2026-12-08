@@ -26,6 +26,10 @@ SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
 (§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
 
+**SF-10c (task 4387) is BUILT, dark behind `AGENT_PERSON_REVIEW_ORGS`
+(2026-12-06, not merged).** A member records a review verdict under an open
+run of that member, through the SF-10 route (§5.3). It adds no migration.
+
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
 conformance scenario `factory`. Both texts sit behind `PLAYBOOK_ORGS`. No live
@@ -1891,18 +1895,43 @@ round order. A verifier verdict is not a review record, because the map reads a
 **Other tasks.**
 
 - SF-10b (task 4386): the read, below. It gates AMR-19.
-- SF-10c (task 4387): a record from a person. The route refuses a person today.
+- SF-10c (task 4387): a record from a person. The owner chose A on 2026-12-06. Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, not merged. See "A record from a person (SF-10c)" below.
 
-**Fences.** `test_agent_review_record_r8.py` (R8),
-`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
+#### A record from a person (SF-10c, task 4387)
+
+**Status: the owner chose A on 2026-12-06 (answer 3fdf2257). Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, branch `sf10c-spec`, not merged.** Option B (read the review events of GitHub) stays an owner-gated alternative. Nothing builds it.
+
+**The gap.** Before SF-10c, `report_job` refused a person with 422 `JOB_PERSON_REFUSED`. So a person who reviewed a PR could not record the verdict.
+
+**The design.**
+
+1. The route and the body do not change. A member sends the SF-10 body to `POST /projects/agent-runs/{run_id}/jobs` with the web session, not with an agent token.
+2. No new route, table, column or migration. The door tables, the chat manifest and the MCP edge do not change. The edge still sends only agent calls.
+3. Dark. While `AGENT_PERSON_REVIEW_ORGS` or `AGENT_MAP_ORGS` leaves out the org, a person gets the one 404 before any read. The agent arm does not read the new flag.
+4. A person sends only kind `review` with `verdict`, `round` and `pr`. Any other body is 422 `JOB_PERSON_REFUSED`. The body takes no member, connection or org field (422).
+5. The member comes from the session. The run must be a task run of that member. A run of another member, of another org, or no run is the one 404.
+6. A first report needs the run open, holding its task, on a task that the member sees. A run that ended is the one 404.
+7. The row is the SF-10 row. It carries the member, the connection and the stamp of the parent run. `started_by` holds the member. Only SQL tells a person record from an agent's by that column. No API read shows it.
+8. A person record ends at its first report. A person never moves a row. The key of an open job (always the agent's) is 409 `JOB_PERSON_OPEN_JOB`. The key of an ended job answers the row, 200, and changes nothing.
+   A person who no longer sees the task gets the one 404 for every key. No job row is read first.
+9. A later report of the agent on the key of a person record meets an ended row. It changes nothing.
+10. The record grants nothing. The read of SF-10b counts a person record as it counts an agent's.
+
+**No screen in SF-10c.** The route is the deliverable. A member reaches it only through the web session until a later slice adds a screen. That screen must send job ids in a key space of its own, with a fixed prefix. Then the hook of an agent never sends the key of a person record. An agent report on such a key answers `moved: false` and drops the verdict with no other signal.
+
+**Fences.** `test_agent_review_record_person_r8.py` (R8, the person arm),
+`test_agent_review_record_r8.py` (R8), `test_agent_run_jobs_r8.py` (R8),
+`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`),
+`test_flag_reload.py` (the reader of the flag) and
 `test_mcp_edge_report_job.py`.
 
 **Verify.**
 
 ```bash
 eval "$(bash scripts/dev_db.sh --export)"
-uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
-  tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
+uv run pytest -q -rs tests/unit/test_agent_review_record_person_r8.py \
+  tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_run_jobs_r8.py \
+  tests/unit/test_agent_review_read_r8.py tests/unit/test_agent_label_fence.py \
   tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
 ```
 
@@ -2100,7 +2129,9 @@ fires wins:
 3. **One person holds most of the open approvals.** Route the approvals for
    this project to a second person.
 4. **Ready work waits, and a machine is idle.** Start a lane on that machine.
-   The member's harness starts it.
+   The member's harness starts it. MCAP-4 (task 4491, built 2026-12-05) names
+   the idle machine with the largest room for N. A machine with no N comes
+   last. The rule of "idle" does not change.
 5. **The first-pass rate is low.** Improve the briefs before you add agents.
 
 A rule with no source never fires. Each rule has a floor of 5 items. The
@@ -2133,6 +2164,7 @@ FLOOR_ITEMS = 5
 class StationConstraint: station: str; waiting: int     # AMR-15
 @dataclass(frozen=True)
 class Machine: connection_id: str; label: str; offline: bool; sign_in_state: str; account_state: str; quota_state: str; sessions: int   # SW-77b
+    # MCAP-4: mem_free_mb, mem_free_min_15m_mb, mem_total_mb, cpu_count, load_1m, cpu_pct, disk_busy_pct, each optional
 @dataclass(frozen=True)
 class PersonWaits: member: str; open_waits: int           # SW-117
 @dataclass(frozen=True)
@@ -2432,7 +2464,7 @@ the gaps as "not found", not "does not exist".
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
-| SF-10c | F3 | A review record from a person | HIGH | 4387 |
+| SF-10c | F3 | A review record from a person. BUILT, dark (2026-12-06, not merged, §5.3) | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |

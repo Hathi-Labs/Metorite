@@ -18,36 +18,141 @@ and rolls the transaction back.
   draft give ``public_door.not_found(VIEW)``: one static page, the same bytes
   as an unknown token.
 * A closed form, and a form past ``closes_at``: 200 with "This form is
-  closed." A paused form: 200 with its own text (FX-19, FX-63).
+  closed." A paused form: 200 with its own text (FX-19, FX-63). A live form
+  with no ``privacy_contact`` shows the paused page too (S4, B4).
 * A live form: the page of ``form_page.render_form``, with a fresh nonce, the
-  CSP of ``form_page.page_csp`` and a signed issue time ``ft``.
+  CSP of ``form_page.page_csp``, a signed issue time ``ft``, the consent
+  notice, the marketing box when it shows, and ``nv``, the version of those
+  texts (``form_consent.render``).
+* The page context (S6, task 4939): :func:`_context` keeps the origin and the
+  path of ``page_url`` (with its ``utm_*`` keys) and of ``referrer``. With
+  ``embed=1``, :func:`resize_target` picks the origin that the page posts its
+  height to, as ``pm`` in the value of the script, or None for no message.
 
 **A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
 
 1. The body is a JSON object, else 400 ``invalid``. A NUL byte or a lone
-   UTF-16 surrogate in any key or value is 400.
+   UTF-16 surrogate in any key or value is 400. The ``context`` is not
+   checked here: :func:`_context` drops a bad value in it (S6, B5).
 2. The form, the flag, the mode and the state, as for a page read. Any miss
-   is the flat JSON 404, and so is a closed, paused or past form.
+   is the flat JSON 404, and so is a closed, paused or past form, and a live
+   form with no ``privacy_contact`` (S4, B4).
 3. The honeypot ``hp``: a hit answers the thank-you and writes nothing.
 4. The fill time ``ft`` (:func:`check_ft`): missing, false, from the future
    or younger than 2 seconds is 429 ``too_fast`` with the honest text of
    Forms UX Decision 2. Older than 24 hours is 422 ``reload``.
-5. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
-6. In one savepoint: the form row ``FOR UPDATE``, the daily cap (429
+5. The consent version (S4, B3): ``consent.notice_version`` must equal the
+   version of the texts that the server renders now. Missing or stale is 422
+   ``reload``, and nothing is written. It sits after ``ft``, so a fast fill
+   keeps its honest text, and before the values, so a stale page reloads
+   before the visitor corrects a field.
+6. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
+7. In one savepoint: the form row ``FOR UPDATE``, the retry key (UX-1a,
+   below), the daily cap (429
    ``form_full``) and the limit of 60 stored posts a minute (429
    ``too_many``), both counted in UTC under the lock. Then the ``create`` of
-   the target in its own savepoint, and the submission row. A failed
-   submission insert rolls the savepoint back and answers 503
-   ``unavailable`` (FX-72). A failed ``create`` stores the row as ``failed``.
-7. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
-   A new person, a match, a duplicate, a failed write and a honeypot hit get
-   the same bytes. The answer never says who is a contact (FX-61).
+   the target in its own savepoint, the submission row and its consent rows
+   (:func:`_consent_rows`). A failed submission or consent insert rolls the
+   savepoint back and answers 503 ``unavailable`` (FX-72). A failed
+   ``create`` stores the row as ``failed``, with its consent rows.
+8. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
+   A new person, a match, a duplicate, a failed write, a tick, no tick and a
+   honeypot hit get the same bytes. The answer never says who is a contact
+   (FX-61).
+9. The thank-you mail (S13b, task 5349): inside the savepoint of step 7,
+   after the consent rows, ``form_mail.enqueue`` queues one mail or one
+   skipped row for the outcomes ``created``, ``linked`` and ``needs_fix``.
+   It runs in its own savepoint and never raises, so the answer is the
+   same. It writes nothing while the org is off ``CRM_FORMS_MAIL_ORGS`` or
+   the mail block of the form is off.
+10. The retry key (UX-1a, task 5011): see "The retry key" below.
+11. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+   ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
+   ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
+   door commits and releases the tenant, with the org of the door row. The
+   payload holds ids, the target, the outcome and the checked tag, never an
+   answer. A failed commit gives no event.
+12. The retry (UX-1b, task 5557): a ``failed`` row gets one job
+   ``crm.form_retry`` and the outcome ``retrying``, when the job queue is on.
+   See "The retry" below.
+
+**The retry key** (UX-1a, task 5011). The page makes one key ``idem`` on
+each page load, and each post of that page sends it. Only a value that
+matches :data:`IDEM_RE` counts. Any other value, and no value, is no key: the
+post works as before UX-1a and stores NULL, so an old cached page never
+fails. Under the form lock, before the counts, :data:`_IDEM_SQL` looks for
+the key of the door's org and of this form. A hit rolls the savepoint back
+and answers the thank-you of the form (:func:`_replay`): no submission row,
+no consent row, no mail row, no ``submissions_total`` bump, no event, and no
+count against the daily cap or the minute limit. The answers of the replay
+do not count, so the bytes never say what the first post did. The unique
+index ``crm_form_submissions_idem_uniq`` (migration 650) is the backstop: a
+clash on it at the INSERT is a replay too, never a 503 (:func:`_idem_clash`).
+The door counts the address before the surface runs, so a replay still
+counts against the address limit. A replay after the form closes gets the
+flat 404, as each post to a closed form does. No log line holds the key.
+
+**The retry** (UX-1b, task 5557). The door already stores a failed write:
+``_create`` runs in its own savepoint, and the row goes in as ``failed`` with
+its consent rows. When ``worker.worker_enabled()`` is true and the target has
+a ``create``, :func:`_queue_retry` opens one more savepoint. In it, the door
+queues ``crm.form_retry`` with the submission id only, due in
+:data:`RETRY_DELAY`, with the dedupe key ``form_retry:<id>``, and sets the
+outcome ``retrying``. A failure of that savepoint keeps ``failed``, and the
+visitor still gets the thank-you. With the queue off, nothing changes.
+
+:func:`retry_one` is one try, on the session of the job. The org is the org
+of the job row, and each statement names it too. In this order:
+
+1. The mode of the org ``FOR SHARE``, as the door reads it, then the form
+   row ``FOR UPDATE`` (a deleted form too), then the submission row ``FOR
+   UPDATE``. A row that is gone, or not ``retrying``, gives ``gone`` and no
+   write. So the lock order is that of the door.
+2. A deleted form, an org off ``CRM_FORMS_ORGS``, a Mirror org and a row older
+   than :data:`RETRY_STUCK` give ``failed`` with no record. That is the one
+   age of the retry: the bell shows such a row as failed, so a try never
+   makes a record after it. A paused or closed form, and a form past
+   ``closes_at``, still get the record.
+3. :func:`_create` with the form of now and the stored answers, in a
+   savepoint. The twin window counts from the ``created_at`` of the row, not
+   from now: another submission of the same answers to the same record,
+   made from :data:`DUPLICATE_MINUTES` before the row up to now, gives
+   ``duplicate`` (:data:`_RECENT_SINCE_SQL`). The row itself never counts.
+   The deal target reads its candidate deals from the same anchor
+   (``SubmitContext.window_since``). A failure rolls the savepoint back. Before the last try it
+   gives ``again``, and the job raises. On the last try the row is
+   ``failed``.
+4. A success sets the outcome and the record of the row, and calls
+   ``form_mail.enqueue``, in the transaction of the job.
+
+The job holds no answer, and no log line holds an answer or a key. A
+``retrying`` row older than :data:`RETRY_STUCK` reads as ``failed``
+(``forms.STUCK_FAILED_SQL``). A lost lease on the last try leaves one, and so
+does any other failure of the last try outside the write.
+``routes/crm/form_retry.py`` holds the handler.
+
+**The consent rows** (S4, task 1439). Each stored submission gets one
+``enquiry_notice`` row. A ``marketing_email`` row goes in only when
+``consent.marketing`` is the JSON ``true``, the box showed
+(``form_consent.box_shows``), and the post holds a valid email. Any other
+value stores no marketing consent, and it is not an error. A row holds the
+text and the version that the server rendered, never a value of the client.
+``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
+This module is the ONE writer of ``crm_consents``, and it only inserts.
+
+**The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
+(``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
+lead pipeline, and the deal pipeline and stage, of the form row.
 
 **The owner** (:class:`_Owner`). A member rule takes that member when the
 member is active. A round robin skips members who are not active, and moves
-``rr_cursor`` under the form lock for a new lead only. With no active member
+``rr_cursor`` under the form lock for a new record only. With no active member
 of the rule, the owner is the member who made the form. If that member left
-too, no owner and no task (S3 rule for FX-10 and FX-11).
+too, the owner is the fallback owner (UX-1c, task 5558, FX-10 and FX-11): the
+earliest active member of the org who holds ``admin:access:manage``
+(:func:`_first_admin`). The post derives it and no column stores it. The
+fallback never moves ``rr_cursor``. With no active admin, no owner and no task.
+A failed read of the fallback gives no owner and never fails the post.
 
 **The fill-time token.** ``ft`` is ``<issued>.<mac>``. The mac is an
 HMAC-SHA256 of the door id and the issue time, keyed with
@@ -63,8 +168,10 @@ session of the door, and each call that takes an org gets the door's org.
 
 This module and ``routes/crm/forms.py`` are the two that run SQL on
 ``crm_forms`` and ``crm_form_submissions``. Fences:
-``tests/unit/test_crm_public_form.py`` and
-``tests/unit/test_crm_public_form_r8.py`` (R8).
+``tests/unit/test_crm_public_form.py``,
+``tests/unit/test_crm_public_form_r8.py`` (R8),
+``tests/unit/test_crm_consent.py``, ``tests/unit/test_crm_consent_r8.py``
+(R8) and ``tests/unit/test_crm_public_form_retry_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -76,18 +183,32 @@ import math
 import re
 import secrets
 import time
-from datetime import UTC, date, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from acb_auth import build_access
 from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_page
+from gateway import core_events, form_targets, public_door
+from gateway.jobs import queue, worker
+from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
-from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
+from gateway.routes.crm.form_lead import phone_key
+from gateway.routes.crm.forms import (
+    DOOR_KIND,
+    RETRY_STUCK_SECONDS,
+    STUCK_FAILED_SQL,
+    TAG_RE,
+    redirect_ok,
+)
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
+from gateway.routes.projects.core import _EFFECTIVE_PERMISSIONS_SQL
 from sqlalchemy import text
+from starlette.background import BackgroundTask
 from starlette.responses import Response
 
 _log = get_logger("gateway.crm.public_form")
@@ -116,8 +237,26 @@ MINUTE_LIMIT = 60
 #: The window in which the same answers to the same record are a duplicate.
 DUPLICATE_MINUTES = 10
 
+#: The job kind of a retry of a failed write (UX-1b).
+RETRY_KIND = "crm.form_retry"
+#: The tries of one retry job. The queue's own backoff spaces them.
+RETRY_ATTEMPTS = 5
+#: The wait before the first retry.
+RETRY_DELAY = timedelta(seconds=60)
+#: A ``retrying`` row older than this reads as ``failed``
+#: (``forms.STUCK_FAILED_SQL``), and a try on it writes ``failed`` and no
+#: record. It is the one age of the retry.
+RETRY_STUCK = timedelta(seconds=RETRY_STUCK_SECONDS)
+#: Each value of ``crm_form_submissions.outcome`` (migration 651). A
+#: ``create`` never answers ``retrying``, so ``form_targets.OUTCOMES`` stays.
+SUBMISSION_OUTCOMES: tuple[str, ...] = (*form_targets.OUTCOMES, "retrying")
+
 _KEY_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
-_EMAIL_RE = re.compile(r"\A[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s.]{2,63}\Z")
+#: The shape of the retry key of a page (UX-1a). Any other value is no key.
+IDEM_RE = re.compile(r"\A[A-Za-z0-9_-]{22,64}\Z")
+#: The unique index that backs the key lookup (migration 650).
+IDEM_INDEX = "crm_form_submissions_idem_uniq"
+_EMAIL_RE = form_consent.EMAIL_RE
 _DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _PHONE_CHARS = re.compile(r"\A\+?[0-9 ().-]{1,32}\Z")
 _FT_ISSUED = re.compile(r"\A[0-9]{1,12}\Z")
@@ -368,17 +507,110 @@ def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: A NUL, a C0 control character or a lone surrogate. A context value that
+#: holds one is dropped, on the page read and on the store (S6, B5).
+_BAD_CONTEXT = re.compile("[\x00-\x1f\ud800-\udfff]")
+
+#: The most bytes of the context as JSON (``ensure_ascii``, an upper bound of
+#: what the page posts). The page posts the context back, so the bound keeps a
+#: long form under the 16 KiB cap of the door (S6, B5).
+CONTEXT_MAX_BYTES = 3072
+
+
+def _context_text(raw: Any, cap: int) -> str | None:
+    """A trimmed context value cut to *cap*, or None for an empty value or a
+    value with a character of :data:`_BAD_CONTEXT`."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw):
+        return None
+    value = raw.strip()
+    return value[:cap] if value else None
+
+
+def origin_of(raw: Any) -> str | None:
+    """``scheme://host[:port]`` in lower case for an http or https origin with
+    no path, no query and no user part, or None."""
+    value = _context_text(raw, URL_MAX)
+    if value is None:
+        return None
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() not in ("http", "https") or not host or "@" in parts.netloc
+            or parts.path or parts.query or parts.fragment):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme.lower()}://{netloc}" + (f":{port}" if port is not None else "")
+
+
+def clean_url(raw: Any, *, keep_utm: bool = False) -> str | None:
+    """The origin and the path of an http or https URL, with no user part, no
+    fragment and no query. With *keep_utm*, the ``utm_*`` keys of the query
+    stay (the first of each key, cut to :data:`UTM_MAX`). Cut to
+    :data:`URL_MAX`. Any other value is None (S6, B3)."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw) or not raw.strip():
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    out = f"{parts.scheme.lower()}://{netloc}{parts.path or '/'}"
+    if keep_utm:
+        kept: dict[str, str] = {}
+        for key, value in parse_qsl(parts.query):
+            text_value = _context_text(value, UTM_MAX)
+            if key in UTM_KEYS and key not in kept and text_value:
+                kept[key] = text_value
+        if kept:
+            out += "?" + urlencode(kept)
+    return out[:URL_MAX]
+
+
+def _context_size(page_url: str | None, referrer: str | None, utm: dict[str, str] | None) -> int:
+    return len(json.dumps({"page_url": page_url, "referrer": referrer, "utm": utm or {}}).encode("ascii"))
+
+
 def _context(given: Any) -> tuple[str | None, str | None, dict[str, str] | None]:
-    """``(page_url, referrer, utm)`` of the post, each capped. Display only."""
+    """``(page_url, referrer, utm)`` of the post or of the page query. Display
+    only. Each URL is the origin and the path (the page URL keeps its utm
+    keys), each value is capped, and a value with a NUL, a C0 control or a
+    lone surrogate is dropped. Past :data:`CONTEXT_MAX_BYTES`, the referrer
+    goes first, then the page URL, then the utm keys (S6, B3 and B5)."""
     ctx = given if isinstance(given, dict) else {}
-
-    def _url(raw: Any) -> str | None:
-        return raw.strip()[:URL_MAX] if isinstance(raw, str) and raw.strip() else None
-
     utm_in = ctx.get("utm") if isinstance(ctx.get("utm"), dict) else {}
-    utm = {k: str(utm_in[k]).strip()[:UTM_MAX] for k in UTM_KEYS
-           if isinstance(utm_in.get(k), str) and utm_in[k].strip()}
-    return _url(ctx.get("page_url")), _url(ctx.get("referrer")), (utm or None)
+    utm = {k: v for k in UTM_KEYS if (v := _context_text(utm_in.get(k), UTM_MAX))} or None
+    page_url = clean_url(ctx.get("page_url"), keep_utm=True)
+    referrer = clean_url(ctx.get("referrer"))
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        referrer = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        page_url = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        utm = None
+    return page_url, referrer, utm
+
+
+def resize_target(query: Any, allowed: Any) -> str | None:
+    """The target origin of the resize message of the page, or None for no
+    message (S6, B1). Only a page with ``embed=1`` posts. With an allowed
+    list, the ``origin`` query value counts only when the list holds it, and
+    the page never posts to ``*``. With an empty list, it is that value when
+    it is a valid origin, else ``*``."""
+    query = query if isinstance(query, dict) else {}
+    if query.get("embed") != "1":
+        return None
+    origin = origin_of(query.get("origin"))
+    listed = [str(o).strip().rstrip("/").lower() for o in (allowed or ()) if o]
+    if listed:
+        return origin if origin is not None and origin in listed else None
+    return origin or "*"
 
 
 def _tag(raw: Any, form: Any) -> str | None:
@@ -389,9 +621,9 @@ def _tag(raw: Any, form: Any) -> str | None:
 # ── The SQL ─────────────────────────────────────────────────────────────────
 
 _FORM_COLUMNS = (
-    "id, name, target, lead_pipeline_id, fields, owner_rule, rr_cursor, allowed_origins, "
-    "thank_you, source_tags, daily_cap, privacy_contact, closes_at, status, door_id, "
-    "created_by, deleted_at"
+    "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
+    "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
+    "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -405,10 +637,22 @@ _COUNTS_SQL = (
     "AND created_at >= now() - interval '1 day'"
 )
 _INSERT_SQL = (
-    "INSERT INTO crm_form_submissions (form_id, outcome, tag, utm, page_url, referrer, "
-    "answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), :outcome, "
-    ":tag, CAST(:utm AS jsonb), :page_url, :referrer, CAST(:answers AS jsonb), :record_kind, "
-    "CAST(:record_id AS uuid), :address_hash) RETURNING id"
+    "INSERT INTO crm_form_submissions (form_id, idem_key, outcome, tag, utm, page_url, "
+    "referrer, answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), "
+    ":idem, :outcome, :tag, CAST(:utm AS jsonb), :page_url, :referrer, "
+    "CAST(:answers AS jsonb), :record_kind, CAST(:record_id AS uuid), :address_hash) RETURNING id"
+)
+#: The retry key lookup (UX-1a): the door's org, this form, this key.
+_IDEM_SQL = (
+    "SELECT 1 FROM crm_form_submissions WHERE organization_id = CAST(:org AS uuid) "
+    "AND form_id = CAST(:f AS uuid) AND idem_key = :k LIMIT 1"
+)
+#: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
+_CONSENT_SQL = (
+    "INSERT INTO crm_consents (form_id, submission_id, purpose, wording_version, "
+    "wording_text, email, phone_key, record_kind, record_id) VALUES (CAST(:form AS uuid), "
+    "CAST(:submission AS uuid), :purpose, :version, :wording, :email, :phone_key, "
+    ":record_kind, CAST(:record_id AS uuid))"
 )
 _TOTAL_SQL = (
     "UPDATE crm_forms SET submissions_total = submissions_total + 1 WHERE id = CAST(:f AS uuid)"
@@ -419,10 +663,62 @@ _RECENT_SQL = (
     "AND answers = CAST(:a AS jsonb) "
     f"AND created_at > now() - interval '{DUPLICATE_MINUTES} minutes' LIMIT 1"
 )
+#: The twin check of a retry (UX-1b): the window starts
+#: :data:`DUPLICATE_MINUTES` before the post of the retried row, and the row
+#: itself never counts. So a late try sees the twin that the door saw.
+_RECENT_SINCE_SQL = (
+    "SELECT 1 FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+    "AND record_kind = :k AND record_id = CAST(:r AS uuid) "
+    "AND answers = CAST(:a AS jsonb) AND id <> CAST(:self AS uuid) "
+    f"AND created_at > CAST(:since AS timestamptz) - interval '{DUPLICATE_MINUTES} minutes' "
+    "LIMIT 1"
+)
 _ACTIVE_SQL = (
     "SELECT lower(email) AS email FROM app_user "
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
     "AND lower(email) = ANY(CAST(:emails AS text[]))"
+)
+#: The only grants that can match ``admin:access:manage``
+#: (``acb_auth.permissions.permission_matches``).
+_ADMIN_GRANTS_SQL = "('*', 'admin:*', 'admin:access:*', 'admin:access:manage')"
+#: The candidates of the fallback owner (UX-1c), the earliest member first:
+#: each active member with such a grant. So an org with no admin runs no grant
+#: read for its other members. The matcher of ``acb_auth`` still decides,
+#: because a deny can take the grant away (:func:`_first_admin`).
+_ADMIN_CANDIDATES_SQL = (
+    "SELECT lower(email) AS email FROM app_user u "
+    f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
+    "AND (EXISTS (SELECT 1 FROM user_role ur "
+    "  JOIN org_role_permission rp ON rp.role_id = ur.role_id "
+    f"  WHERE ur.user_id = u.id AND lower(rp.permission) IN {_ADMIN_GRANTS_SQL}) "
+    " OR EXISTS (SELECT 1 FROM user_permission_override o WHERE o.user_id = u.id "
+    f"  AND o.effect = 'allow' AND lower(o.permission) IN {_ADMIN_GRANTS_SQL})) "
+    "ORDER BY COALESCE(joined_at, created_at), lower(email)"
+)
+#: The retry (UX-1b). Each statement names the org of the job too.
+_RETRYING_SQL = (
+    "UPDATE crm_form_submissions SET outcome = 'retrying' WHERE id = CAST(:id AS uuid) "
+    "AND organization_id = CAST(:org AS uuid) AND outcome = 'failed'"
+)
+_RETRY_FORM_ID_SQL = (
+    "SELECT form_id FROM crm_form_submissions WHERE id = CAST(:id AS uuid) "
+    "AND organization_id = CAST(:org AS uuid)"
+)
+#: The form of a retry, a deleted form too, under the lock of the door.
+_RETRY_FORM_SQL = (
+    f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:f AS uuid) "
+    "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
+)
+_RETRY_ROW_SQL = (
+    "SELECT id, outcome, answers, tag, created_at, "
+    f"(created_at < now() - interval '{RETRY_STUCK_SECONDS} seconds') AS stale "
+    "FROM crm_form_submissions WHERE id = CAST(:id AS uuid) "
+    "AND organization_id = CAST(:org AS uuid) FOR UPDATE"
+)
+_RETRY_SETTLE_SQL = (
+    "UPDATE crm_form_submissions SET outcome = :outcome, record_kind = :kind, "
+    "record_id = CAST(:record AS uuid) WHERE id = CAST(:id AS uuid) "
+    "AND organization_id = CAST(:org AS uuid) AND outcome = 'retrying'"
 )
 _CURSOR_SQL = "SELECT rr_cursor FROM crm_forms WHERE id = CAST(:f AS uuid)"
 _MOVE_CURSOR_SQL = "UPDATE crm_forms SET rr_cursor = :c WHERE id = CAST(:f AS uuid)"
@@ -442,6 +738,19 @@ async def _open_org(db: Any, org: str) -> bool:
     return not await is_mirror_mode(db, org, lock=True)
 
 
+def _contact(form: Any) -> str | None:
+    """The privacy contact of a form, or None. A live form with none shows
+    the paused page, and its submit is the flat 404 (S4, B4). The server
+    never uses the address of a member in its place."""
+    contact = str(form.privacy_contact or "").strip()
+    return contact or None
+
+
+async def _wording(db: Any, org: str, contact: str) -> form_consent.Rendered:
+    """The consent texts of the door's org and the form's contact, now."""
+    return form_consent.render(await form_consent.org_name(db, org), contact)
+
+
 def _past(form: Any, now: datetime | None = None) -> bool:
     closes = form.closes_at
     if closes is None:
@@ -452,6 +761,23 @@ def _past(form: Any, now: datetime | None = None) -> bool:
 
 
 # ── The owner ───────────────────────────────────────────────────────────────
+
+
+async def _first_admin(db: Any, org: str) -> str | None:
+    """The earliest active member of *org* who holds ``admin:access:manage``,
+    or None (UX-1c). It reads on *db*, the session of the door, so a post never
+    takes a second pool connection under the form lock. The grants and the
+    matcher are those of ``projects.core.resolve_visibility_for``."""
+    rows = (await db.execute(text(_ADMIN_CANDIDATES_SQL), {"org": org})).fetchall()
+    for row in rows:
+        grants = (await db.execute(
+            text(_EFFECTIVE_PERMISSIONS_SQL), {"email": row.email})).fetchall()
+        access = build_access(
+            [g.permission for g in grants if g.from_role],
+            [(g.permission, g.effect) for g in grants if not g.from_role])
+        if access.has(ADMIN_PERMISSION):
+            return str(row.email)
+    return None
 
 
 class _Owner:
@@ -493,7 +819,20 @@ class _Owner:
                     return self.emails[index]
         elif self.emails and self.emails[0] in live:
             return self.emails[0]
-        return fallback if fallback in live else None
+        if fallback in live:
+            return fallback
+        return await self._fallback_admin()
+
+    async def _fallback_admin(self) -> str | None:
+        """:func:`_first_admin` in its own savepoint (UX-1c). A fault gives no
+        owner, so the record still goes in."""
+        try:
+            async with self.db.begin_nested():
+                return await _first_admin(self.db, self.org)
+        except Exception as exc:  # the record matters more than its owner
+            _log.warning("crm.public_form.fallback_owner_failed", form_id=str(self.form.id),
+                         error_class=type(exc).__name__)
+            return None
 
 
 # ── The surface ─────────────────────────────────────────────────────────────
@@ -516,10 +855,12 @@ class FormSurface:
         if form.status == "closed" or _past(form):
             return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce),
                          form_page.page_csp(nonce, origins, script=False))
-        if form.status == "paused":
+        contact = _contact(form)
+        if form.status == "paused" or contact is None:
             return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce),
                          form_page.page_csp(nonce, origins, script=False))
         fields = list(_json(form.fields) or [])
+        wording = await _wording(db, org, contact)
         page_url, referrer, utm = _context({
             "page_url": req.query.get("page_url"), "referrer": req.query.get("referrer"),
             "utm": {k: req.query.get(k) for k in UTM_KEYS},
@@ -532,7 +873,9 @@ class FormSurface:
             "ft": issue_ft(req.door.id),
             "tag": _tag(req.query.get("tag"), form),
             "context": {"page_url": page_url, "referrer": referrer, "utm": utm or {}},
+            "pm": resize_target(req.query, origins),
             "t": form_page.TEXTS,
+            "nv": wording.notice_version,
             "codes": {
                 "rate_limited": rate, "too_many": rate, "form_full": form_page.TEXTS["full"],
                 "origin": form_page.TEXTS["origin"], "reload": form_page.TEXTS["reload"],
@@ -540,7 +883,9 @@ class FormSurface:
                 "unavailable": form_page.TEXTS["error"],
             },
         }
-        return _page(form_page.render_form(form.name, fields, nonce, config),
+        box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
+        return _page(form_page.render_form(form.name, fields, nonce, config,
+                                           notice=wording.notice, box=box),
                      form_page.page_csp(nonce, origins, script=True))
 
     async def submit(self, req: public_door.DoorRequest) -> Response:
@@ -549,10 +894,14 @@ class FormSurface:
             body = json.loads(req.body or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
-        if not isinstance(body, dict) or _unstorable(body):
+        # The context is display only. ``_context`` drops a bad value in it,
+        # so a link with ``utm_source=%00`` never blocks a submit (S6, B5).
+        if not isinstance(body, dict) or _unstorable(
+                {k: v for k, v in body.items() if k != "context"}):
             return _error(400, "invalid", fields={})
         form = await load_form(db, req.door)
-        if (form is None or form.status != "live" or _past(form)
+        contact = _contact(form) if form is not None else None
+        if (form is None or form.status != "live" or _past(form) or contact is None
                 or not await _open_org(db, org)):
             return public_door.not_found(public_door.SUBMIT)
         hp = body.get("hp")
@@ -566,11 +915,84 @@ class FormSurface:
         if verdict is not None:
             _log.info("crm.public_form.refused", reason="too_fast", form_id=str(form.id))
             return _error(429, "too_fast", message=contact_line(form.privacy_contact))
+        wording = await _wording(db, org, contact)
+        if not _version_ok(body.get("consent"), wording):
+            _log.info("crm.public_form.refused", reason="stale_notice", form_id=str(form.id))
+            return _error(422, "reload")
         fields = list(_json(form.fields) or [])
         answers, errors = check_values(fields, body.get("fields"))
         if errors:
             return _error(400, "invalid", fields=errors)
-        return await _store(req, form, fields, answers, body)
+        return await _store(req, form, fields, answers, body, wording)
+
+
+def _version_ok(consent: Any, wording: form_consent.Rendered) -> bool:
+    """True when the page sent the version of the texts that the server
+    renders now (S4, B3). Never trusted for more than this match."""
+    sent = consent.get("notice_version") if isinstance(consent, dict) else None
+    if not isinstance(sent, str) or not sent.isascii() or len(sent) > 64:
+        return False
+    return hmac.compare_digest(sent, wording.notice_version)
+
+
+def wants_marketing(consent: Any, fields: list[dict[str, Any]], form: Any,
+                    email: str | None) -> bool:
+    """True only for the JSON ``true``, a box that showed and a valid email
+    (S4, B6). Any other value is no marketing consent, and not an error."""
+    ticked = isinstance(consent, dict) and consent.get("marketing") is True
+    return ticked and email is not None and form_consent.box_shows(fields, form.show_marketing_box)
+
+
+async def _consent_rows(db: Any, form: Any, submission_id: str, made: form_targets.Made,
+                        fields: list[dict[str, Any]], answers: dict[str, Any],
+                        consent: Any, wording: form_consent.Rendered) -> None:
+    """The consent rows of one stored submission, in its savepoint (S4)."""
+    email = form_consent.first_answer(fields, answers, "email")
+    phone = phone_key(form_consent.first_answer(fields, answers, "phone")) or None
+    purposes = [(form_consent.ENQUIRY_NOTICE, wording.notice)]
+    if wants_marketing(consent, fields, form, email):
+        purposes.append((form_consent.MARKETING_EMAIL, wording.box))
+    for purpose, words in purposes:
+        await db.execute(text(_CONSENT_SQL), {
+            "form": str(form.id), "submission": submission_id, "purpose": purpose,
+            "version": wording.version, "wording": words, "email": email, "phone_key": phone,
+            "record_kind": made.record_kind, "record_id": made.record_id,
+        })
+
+
+def idem_key(raw: Any) -> str | None:
+    """The retry key of a post, or None for no key (UX-1a). A value of the
+    wrong shape is no key, and never an error."""
+    return raw if isinstance(raw, str) and IDEM_RE.match(raw) else None
+
+
+def _idem_clash(exc: BaseException) -> bool:
+    """True when *exc* is a clash on the unique index of the retry key.
+
+    Only the constraint name that the database sets counts: asyncpg puts it
+    on the error as ``constraint_name``, and psycopg puts it on ``diag``. No
+    text of an error counts, because SQLAlchemy's text holds the bound
+    values, and a visitor answer can hold the index name (FX-72)."""
+    seen: list[BaseException] = []
+    todo: list[Any] = [exc]
+    while todo:
+        err = todo.pop()
+        if not isinstance(err, BaseException) or any(err is e for e in seen):
+            continue
+        seen.append(err)
+        names = (getattr(err, "constraint_name", None),
+                 getattr(getattr(err, "diag", None), "constraint_name", None))
+        if IDEM_INDEX in names:
+            return True
+        todo.extend([getattr(err, "orig", None), err.__cause__, err.__context__])
+    return False
+
+
+def _replay(form: Any, fid: str) -> Response:
+    """The answer of a post whose key is stored: the thank-you of the form,
+    with no event. The log line holds no key and no answer."""
+    _log.info("crm.public_form.replayed", form_id=fid)
+    return _thanks(form)
 
 
 def _page(content: bytes, csp: str) -> Response:
@@ -581,18 +1003,25 @@ def _page(content: bytes, csp: str) -> Response:
 
 
 async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str, Any]],
-                 answers: dict[str, Any], body: dict[str, Any]) -> Response:
-    """Step 6 of the module docstring, in one savepoint."""
+                 answers: dict[str, Any], body: dict[str, Any],
+                 wording: form_consent.Rendered) -> Response:
+    """Step 7 of the module docstring, in one savepoint."""
     db, org, fid = req.db, req.door.organization_id, str(form.id)
     target = form_targets.target_for(str(form.target))
     page_url, referrer, utm = _context(body.get("context"))
     tag = _tag(body.get("tag"), form)
+    idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
         locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
             return public_door.not_found(public_door.SUBMIT)
+        # UX-1a: a stored key is a replay. Under the lock, before the counts.
+        if idem is not None and (await db.execute(text(_IDEM_SQL), {
+                "org": org, "f": fid, "k": idem})).first() is not None:
+            await outer.rollback()
+            return _replay(form, fid)
         counts = (await db.execute(text(_COUNTS_SQL), {"f": fid})).first()
         if int(counts.today or 0) >= int(locked.daily_cap):
             await outer.rollback()
@@ -603,34 +1032,161 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
             _log.info("crm.public_form.refused", reason="too_many", form_id=fid)
             return _error(429, "too_many")
         made = await _create(db, org, locked, target, fields, answers, tag)
-        await db.execute(text(_INSERT_SQL), {
+        submission_id = (await db.execute(text(_INSERT_SQL), {
             "form": fid, "outcome": made.outcome, "tag": tag,
             "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
             "answers": _answers_json(answers), "record_kind": made.record_kind,
             "record_id": made.record_id, "address_hash": req.address[:128] or None,
-        })
+            "idem": idem,
+        })).scalar_one()
+        await _consent_rows(db, form, str(submission_id), made, fields, answers,
+                            body.get("consent"), wording)
+        # S13b: the thank-you mail, in its own savepoint. It never raises.
+        await form_mail.enqueue(db, org, locked, str(submission_id), made.outcome,
+                                fields, answers)
+        stored = made.outcome
+        if made.outcome == "failed" and target is not None and target.create is not None:
+            stored = await _queue_retry(db, org, str(submission_id), fid)
         await db.execute(text(_TOTAL_SQL), {"f": fid})
         await outer.commit()
     except Exception as exc:  # FX-72: never the thank-you without a stored row
         if outer.is_active:
             await outer.rollback()
+        if idem is not None and _idem_clash(exc):
+            return _replay(form, fid)  # UX-1a: the index backstop
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
-    _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
-    return _thanks(form)
+    _log.info("crm.public_form.stored", form_id=fid, outcome=stored, kind=made.record_kind)
+    return with_event(_thanks(form), org, form, made, tag)
+
+
+async def _queue_retry(db: Any, org: str, submission_id: str, fid: str) -> str:
+    """Queue the retry of a ``failed`` row, and mark it ``retrying`` (UX-1b).
+    Answers the stored outcome. With the queue off, or on any fault, the row
+    stays ``failed``. It runs in its own savepoint and never raises, so the
+    answer to the visitor never changes. The payload holds the id only."""
+    if not worker.worker_enabled():
+        return "failed"
+    try:
+        async with db.begin_nested():
+            await queue.enqueue(
+                db, RETRY_KIND, {"submission_id": submission_id},
+                run_at=datetime.now(UTC) + RETRY_DELAY,
+                dedupe_key=f"form_retry:{submission_id}", max_attempts=RETRY_ATTEMPTS)
+            await db.execute(text(_RETRYING_SQL), {"id": submission_id, "org": str(org)})
+    except Exception as exc:  # the row stays `failed`, and the visitor still gets the thanks
+        _log.warning("crm.public_form.retry_queue_failed", form_id=fid,
+                     error_class=type(exc).__name__)
+        return "failed"
+    return "retrying"
+
+
+# ── The retry (UX-1b) ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class Retried:
+    """What one try of :func:`retry_one` did.
+
+    ``state`` is ``done`` (the row has its new outcome), ``again`` (the write
+    failed, and a later try may work), ``stopped`` (the row is ``failed`` for
+    good) or ``gone`` (no ``retrying`` row, so nothing was written). ``made``,
+    ``form`` and ``tag`` are set for ``done``, for the event."""
+
+    state: str
+    made: form_targets.Made | None = None
+    form: Any = None
+    tag: str | None = None
+
+
+async def _stop(db: Any, org: str, submission_id: str, reason: str) -> Retried:
+    await db.execute(text(_RETRY_SETTLE_SQL), {
+        "outcome": "failed", "kind": None, "record": None, "id": submission_id, "org": str(org)})
+    _log.info("crm.public_form.retry_stopped", reason=reason)
+    return Retried("stopped")
+
+
+async def retry_one(db: Any, org: str, submission_id: str, *, last: bool) -> Retried:
+    """One try of the write of a ``retrying`` row (UX-1b), on the session of
+    the job, which binds *org*. See "The retry" in the module docstring.
+    *last* is True on the last try of the job. It never commits."""
+    org = str(org)
+    found = (await db.execute(text(_RETRY_FORM_ID_SQL), {
+        "id": submission_id, "org": org})).first()
+    if found is None:
+        return Retried("gone")
+    open_org = flags.forms_allowed(org) and not await is_mirror_mode(db, org, lock=True)
+    form = (await db.execute(text(_RETRY_FORM_SQL), {"f": str(found.form_id), "org": org})).first()
+    row = (await db.execute(text(_RETRY_ROW_SQL), {"id": submission_id, "org": org})).first()
+    if row is None or row.outcome != "retrying" or form is None:
+        return Retried("gone")
+    if form.deleted_at is not None:
+        return await _stop(db, org, submission_id, "form_deleted")
+    if not open_org:
+        return await _stop(db, org, submission_id, "org_closed")
+    if row.stale:
+        return await _stop(db, org, submission_id, "too_old")
+    fields = list(_json(form.fields) or [])
+    answers = dict(_json(row.answers) or {})
+    target = form_targets.target_for(str(form.target))
+    inner = None
+    try:
+        inner = await db.begin_nested()
+        made = await _create(db, org, form, target, fields, answers, row.tag,
+                             twin_of=(submission_id, row.created_at))
+        if made.outcome == "failed":
+            await inner.rollback()
+        else:
+            await inner.commit()
+    except Exception as exc:  # the try failed. Its writes roll back
+        if inner is not None and inner.is_active:
+            await inner.rollback()
+        _log.warning("crm.public_form.retry_create_failed", form_id=str(form.id),
+                     error_class=type(exc).__name__)
+        made = form_targets.Made("failed")
+    if made.outcome == "failed":
+        if last:
+            return await _stop(db, org, submission_id, "create_failed")
+        return Retried("again")
+    await db.execute(text(_RETRY_SETTLE_SQL), {
+        "outcome": made.outcome, "kind": made.record_kind, "record": made.record_id,
+        "id": submission_id, "org": org})
+    await form_mail.enqueue(db, org, form, submission_id, made.outcome, fields, answers)
+    _log.info("crm.public_form.retried", form_id=str(form.id), outcome=made.outcome,
+              kind=made.record_kind)
+    return Retried("done", made, form, row.tag)
+
+
+def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
+               tag: str | None) -> Response:
+    """Put the ``crm.form.submitted`` emit on the thank-you as a
+    ``BackgroundTask`` (S3b, B1). The door commits before it sends the answer,
+    so the task runs after the commit, and a failed commit sends the flat 404
+    with no task. *org* is the org of the door row. *tag* is the checked
+    ``_tag()``. Another outcome gets no task. The bytes do not change."""
+    if made.outcome in core_events.FORM_EMIT_OUTCOMES:
+        resp.background = BackgroundTask(
+            core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
+            made.record_kind, made.record_id, made.outcome, tag)
+    return resp
 
 
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
                   fields: list[dict[str, Any]], answers: dict[str, Any],
-                  tag: str | None) -> form_targets.Made:
+                  tag: str | None, *,
+                  twin_of: tuple[str, datetime] | None = None) -> form_targets.Made:
     """The ``create`` of the target, in its own savepoint. Any error is the
-    outcome ``failed``, and the submission row still goes in."""
+    outcome ``failed``, and the submission row still goes in.
+
+    *twin_of* is ``(id, created_at)`` of the row that a retry writes. With it,
+    the twin window counts from that ``created_at`` (:data:`_RECENT_SINCE_SQL`).
+    The door passes none, so its window counts from now."""
     if target is None or target.create is None:
         _log.warning("crm.public_form.no_create", form_id=str(form.id), target=str(form.target))
         return form_targets.Made("failed")
     owner = _Owner(db, org, form)
     try:
-        by_key = {f.field_key for f in await target.fields(db)}
+        by_key = {f.field_key: f for f in await target.fields(db)}
         values: dict[str, Any] = {}
         broken = False
         for field in fields:
@@ -641,18 +1197,29 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
                 broken = True
                 continue
-            values[str(maps["field_key"])] = answers[key]
+            # FX-6: a choice may name a picklist option by its label. A choice
+            # that now names two options stays on the submission only.
+            target_field = by_key[maps["field_key"]]
+            if target_field.ambiguous(answers[key]):
+                broken = True
+                continue
+            values[str(maps["field_key"])] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
-            return (await db.execute(text(_RECENT_SQL), {
-                "f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers),
-            })).first() is not None
+            params = {"f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers)}
+            if twin_of is None:
+                return (await db.execute(text(_RECENT_SQL), params)).first() is not None
+            params.update({"self": twin_of[0], "since": twin_of[1]})
+            return (await db.execute(text(_RECENT_SINCE_SQL), params)).first() is not None
 
         ctx = form_targets.SubmitContext(
             db=db, org=org, form_id=str(form.id), form_name=str(form.name), values=values,
             summary=summary(fields, answers), tag=tag,
             pipeline_id=str(form.lead_pipeline_id) if form.lead_pipeline_id else None,
             broken=broken, owner=owner.owner, active=owner.active, recent=recent,
+            deal_pipeline_id=str(form.deal_pipeline_id) if form.deal_pipeline_id else None,
+            deal_stage_id=str(form.deal_stage_id) if form.deal_stage_id else None,
+            window_since=twin_of[1] if twin_of is not None else None,
         )
         async with db.begin_nested():
             made = await target.create(ctx)
@@ -680,16 +1247,26 @@ register()
 __all__ = [
     "FIELD_TEXT",
     "FT_DOMAIN",
+    "IDEM_RE",
     "MINUTE_LIMIT",
+    "RETRY_KIND",
+    "RETRY_STUCK",
+    "STUCK_FAILED_SQL",
+    "SUBMISSION_OUTCOMES",
     "SURFACE",
     "FormSurface",
+    "Retried",
     "check_ft",
     "check_value",
     "check_values",
     "contact_line",
+    "idem_key",
     "issue_ft",
     "load_form",
     "register",
+    "retry_one",
     "summary",
     "thank_you_body",
+    "wants_marketing",
+    "with_event",
 ]

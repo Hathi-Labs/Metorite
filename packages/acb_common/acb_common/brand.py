@@ -55,6 +55,10 @@ class Brand:
     #: agent connects to ``https://<mcp_host>/mcp``. Read it through
     #: :func:`mcp_url`.
     mcp_host: str
+    #: The host that serves the public forms of CRM-M10 (``/f/<token>``), or
+    #: "" while the brand has no forms host. Read it through
+    #: :func:`forms_base_url`, never here. S5 of CRM-M10 (task 4938).
+    forms_host: str
 
 
 #: The master table. Keep the copies in the two ``brand.ts`` files equal.
@@ -68,6 +72,7 @@ BRANDS: dict[BrandKey, Brand] = {
         mail_from_name="Metorite",
         app_host="app.metorite.com",
         mcp_host="mcp.metorite.com",
+        forms_host="forms.metorite.com",
     ),
     "aroh": Brand(
         key="aroh",
@@ -78,6 +83,8 @@ BRANDS: dict[BrandKey, Brand] = {
         mail_from_name="Aroh",
         app_host="app.aroh.si",
         mcp_host="mcp.aroh.si",
+        # The owner must confirm this name before an Aroh forms site goes live.
+        forms_host="forms.aroh.si",
     ),
 }
 
@@ -114,6 +121,26 @@ def mcp_url(b: Brand | None = None) -> str:
     """
     host = (b or current_brand()).mcp_host
     return f"https://{host}/mcp" if host else ""
+
+
+def forms_base_url(b: Brand | None = None) -> str:
+    """The public origin of the hosted forms, with no final slash, or "".
+
+    CRM-M10 S5 (task 4938). The setting ``forms_public_base_url`` (env
+    ``FORMS_PUBLIC_BASE_URL``) wins when it is set. The local stack and a
+    test box set it. Else the value is ``https://<forms_host>`` of brand *b*
+    (default: this process). A brand with no forms host gives "". S6 makes
+    the hosted link as ``forms_base_url() + "/f/" + token``. Do not use
+    ``public_api_base_url`` for a form: it names the API host.
+    Fence: ``tests/unit/test_forms_host.py``.
+    """
+    from acb_common.settings import get_settings
+
+    override = str(getattr(get_settings(), "forms_public_base_url", "") or "").strip()
+    if override:
+        return override.rstrip("/")
+    host = (b or current_brand()).forms_host
+    return f"https://{host}" if host else ""
 
 
 def mcp_server_name(b: Brand | None = None) -> str:

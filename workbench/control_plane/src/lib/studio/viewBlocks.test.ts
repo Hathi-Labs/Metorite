@@ -158,6 +158,18 @@ describe("mapView: a card list (LOOK-2c)", () => {
     expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
   });
 
+  // Task 5156. Mutation: drop the `ctx.bulk` test of the card branch. "draws the main table of a bulk page" turns red.
+  it("draws the main table of a bulk page, for a writer and for a viewer", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const bulk = { view: "c", ids: ["update_visit"] };
+    for (const owner of [true, false]) {
+      const m = mapView(cards, cardCtx({ owner, bulk }));
+      expect(m?.kind === "node" && m.node.props.name, String(owner)).toBe("dataGrid");
+    }
+    const other = mapView(cards, cardCtx({ bulk: { view: "other", ids: ["update_visit"] } }));
+    expect(other?.kind === "node" && other.node.props.name).toBe("gallery");
+  });
+
   it("refuses an undeclared list as the table does", () => {
     const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
     expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
@@ -588,6 +600,37 @@ describe("the ready apps map with no problem view", () => {
       }
     });
   }
+
+  // OPM-1e-2 (task 4729). Mutation: drop `row_actions` from the ledger view of `operations.json`.
+  // "operations: the ledger table" turns red.
+  describe("operations: the movement form and the ledger (OPM-1e-2)", () => {
+    const m = JSON.parse(readFileSync(resolve(dir, "operations.json"), "utf-8"));
+    const objects = (m.objects ?? []).map((o: Record<string, unknown>) => ({ rules: [], ...o }));
+    const of = (id: string) => (m.views as ViewDef[]).find((x) => x.id === id) as ViewDef;
+
+    it("operations: the movement form submits to the posting logic action", () => {
+      const out = mapView(of("movement"), { actions: m.actions, objects, owner: true });
+      if (out?.kind !== "form" || !out.logic) throw new Error("no logic form");
+      expect(out.action).toBe("post_stock");
+      expect((m.actions as DeclaredAction[]).find((a) => a.id === out.action)?.uses).toBe("logic:ops_post_stock");
+      expect(out.fields.map((f) => f.key)).toEqual(["kind", "source"]);
+      expect(out.logic.lines?.fields.map((f) => f.key)).toEqual(
+        ["item", "location", "qty", "direction", "rate", "batch", "to_location"]);
+      expect(out.logic.lines?.when).toEqual({
+        direction: { field: "kind", values: ["adjustment"] },
+        rate: { field: "kind", values: ["receipt", "adjustment"] },
+        to_location: { field: "kind", values: ["transfer"] },
+      });
+    });
+
+    it("operations: the ledger table has the Reverse row action, which asks first", () => {
+      const out = mapView(of("ledger"), { actions: m.actions, objects, owner: true });
+      const data = (out as unknown as { node: { props: { data: { rowActions?: unknown } } } }).node.props.data;
+      expect(data.rowActions).toEqual([{
+        action: "post_stock", label: "Reverse", args: { reverses: "posting_id" }, fixed: { kind: "reversal" }, confirm: true,
+      }]);
+    });
+  });
 
   it("field visits: the check_in form with an update submit is not built yet", () => {
     const m = JSON.parse(readFileSync(resolve(dir, "field_visits.json"), "utf-8"));

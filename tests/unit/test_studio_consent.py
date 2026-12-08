@@ -401,7 +401,7 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
 #: in NO_REACH, and a review of that reason.
 _NONE_FIELDS = {
     "Manifest.studio", "Manifest.name", "Manifest.purpose", "Manifest.pages", "Manifest.nav",
-    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer",
+    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer", "ObjectDef.notes_of",
     "FieldDef.label", "FieldDef.required", "FieldDef.options", "FieldDef.min", "FieldDef.max",
     "FieldDef.units", "FieldDef.normal", "FieldDef.critical", "FieldDef.conversions", "FieldDef.system",
     "FieldDef.format", "FieldDef.prefix", "FieldDef.pad", "FieldDef.reset",
@@ -409,12 +409,15 @@ _NONE_FIELDS = {
     "ViewDef.id", "ViewDef.block", "ViewDef.title", "ViewDef.fields", "ViewDef.group_by",
     "ViewDef.card", "ViewDef.start", "ViewDef.end", "ViewDef.columns", "ViewDef.sort",
     "ViewDef.text", "ViewDef.icon", "ViewDef.target", "ViewDef.emphasis", "ViewDef.cover",
+    "ViewDef.screen",
     "Card.title", "Card.meta",
     "ViewDef.inputs", "ViewDef.lines", "FormInputDef.key", "FormInputDef.type",
     "FormInputDef.label", "FormInputDef.required", "FormInputDef.options", "FormInputDef.to",
     "FormInputDef.when", "FormWhen.field", "FormWhen.values", "LinesDef.key", "LinesDef.label",
     "LinesDef.fields", "LinesDef.max",
+    "ViewDef.steps", "StepDef.title", "StepDef.fields",
     "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm", "RowActionDef.fixed",
+    "RowActionDef.subject", "RowActionDef.confirm_text",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",
@@ -526,3 +529,12 @@ def test_the_consent_hash_is_stable_and_leaves_out_run_as() -> None:
     assert widens(_m(), wider) and consent_hash(wider) != consent_hash(_m())
     assert consent_hash(None) == consent_hash({}) == consent_hash("not a manifest")
     assert len(consent_hash(_m())) == 64
+
+
+def test_the_steps_of_a_form_widen_nothing() -> None:
+    """STU-LY-5a: steps only order the fields that a form already asks for."""
+    form = {"id": "new", "block": "form", "object": "order"}
+    plain = _m(views=[form])
+    stepped = _m(views=[{**form, "steps": [{"title": "One", "fields": ["name"]}]}])
+    assert widens(plain, stepped) == []
+    assert consent(plain) == consent(stepped)

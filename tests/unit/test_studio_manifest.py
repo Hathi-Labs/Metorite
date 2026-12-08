@@ -18,9 +18,12 @@ from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
     LAYOUTS,
+    MAX_FORM_STEPS,
+    MAX_STEP_TITLE,
     NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
+    RESERVED_BLOCKS,
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
@@ -140,11 +143,51 @@ def test_unknown_block():
     one(d, "$.views[0].block", contains="carousel")
 
 
-def test_code_block_is_reserved_for_l1():
+@pytest.mark.parametrize("block", ["custom", "customUi"])
+def test_custom_blocks_stay_reserved_for_l1(block):
+    """L1b D1 lifts only `code`. `custom` and `customUi` stay refused."""
     d = copy.deepcopy(EXAMPLE)
-    d["views"][0]["block"] = "code"
+    d["views"][0]["block"] = block
     e = one(d, "$.views[0].block", contains="L1")
     assert "v1 does not accept it" in e.message
+
+
+def _code_view(**extra) -> dict:
+    d = copy.deepcopy(EXAMPLE)
+    d["views"].append({"id": "kiosk", "block": "code", "screen": "kiosk-1", **extra})
+    return d
+
+
+def test_a_code_view_with_a_screen_passes():
+    """L1b D1: `code` is a block, and its `screen` names the folder of the files."""
+    assert "code" in BLOCKS and "code" not in RESERVED_BLOCKS
+    assert validate_manifest(_code_view(), catalog=CATALOG) == []
+
+
+def test_a_code_view_with_no_screen_is_refused():
+    d = _code_view()
+    del d["views"][-1]["screen"]
+    one(d, "$.views[3].screen", catalog=CATALOG, contains="screen")
+
+
+@pytest.mark.parametrize("bad", ["Kiosk", "1kiosk", "a/b", "k" * 49, ""])
+def test_a_screen_name_outside_the_grammar_is_refused(bad):
+    errs = validate_manifest(_code_view(screen=bad), catalog=CATALOG)
+    assert [e.path for e in errs] == ["$.views[3].screen"], errs
+
+
+def test_a_screen_on_a_table_view_is_refused():
+    """L1b D1: `_check_view` refuses `screen` on each other block."""
+    d = copy.deepcopy(EXAMPLE)
+    d["views"][0]["screen"] = "kiosk"
+    one(d, "$.views[0].screen", catalog=CATALOG, contains="code view")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("source", {"object": "visit"}), ("object", "visit"), ("fields", ["status"]),
+])
+def test_a_code_view_takes_no_source_object_or_fields(key, value):
+    one(_code_view(**{key: value}), f"$.views[3].{key}", catalog=CATALOG, contains="code view")
 
 
 @pytest.mark.parametrize(
@@ -2715,3 +2758,187 @@ def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
             contains="from the session")
         one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
             "$.views[0].row_actions[0].args", contains="from the session")
+
+
+
+# --- OPM-1e-4: the words of the question of a row action ----------------------
+
+_WORDED = {**_REVERSAL, "subject": "row.posting_id",
+           "confirm_text": "This reverses the whole posting, each of its lines, not only this row."}
+
+
+def test_a_row_action_takes_a_subject_field_and_a_question_text() -> None:
+    assert validate_manifest(_ledger(_WORDED)) == []
+    assert validate_manifest(_ledger({**_WORDED, "subject": "row.id"})) == []
+    # A known read that asks may carry a text too.
+    fetch = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"}, "confirm": True,
+             "confirm_text": "This fetches the deal again."}
+    assert validate_manifest(_ledger(fetch), catalog={"logic:ops_post_stock": "B",
+                                                      "integration:zoho.deal": "A"}) == []
+
+
+def test_the_subject_is_row_dot_a_field_of_the_object() -> None:
+    """Mutation M8: drop the field check of ``subject`` -> the unknown field passes, red."""
+    one(_ledger({**_WORDED, "subject": "row.nope"}), "$.views[0].row_actions[0].subject",
+        contains="not a field of object `entry`")
+    for bad in ("posting_id", "row.", "row.Posting", "row.a.b"):
+        one(_ledger({**_WORDED, "subject": bad}), "$.views[0].row_actions[0].subject",
+            contains="row.<field>")
+
+
+def test_the_question_text_is_one_short_line_on_a_button_that_asks() -> None:
+    """Mutation M9: drop the ``isprintable`` check -> the line break passes, red."""
+    one(_ledger({**_WORDED, "confirm_text": "x" * 161}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": " "}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": "Two\nlines."}),
+        "$.views[0].row_actions[0].confirm_text", contains="one line of plain text")
+    read = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"},
+            "confirm_text": "This fetches the deal again."}
+    one(_ledger(read), "$.views[0].row_actions[0].confirm_text", contains="asks first",
+        catalog={"logic:ops_post_stock": "B", "integration:zoho.deal": "A"})
+    for e in validate_manifest(_ledger({**_WORDED, "subject": "row.nope",
+                                        "confirm_text": "a\tb"})):
+        assert words(e.message) <= 25, e.message
+
+
+# --- STU-LY-5a: the steps of a form view -------------------------------------
+
+
+def _stepped(steps: object = None, **view) -> dict:
+    """An object with an autonumber, a lines relation and a computed field, and one form."""
+    fields = [
+        {"key": "name", "type": "text"}, {"key": "qty", "type": "number"},
+        {"key": "note", "type": "text"}, {"key": "total", "type": "number"},
+        {"key": "no", "type": "autonumber"},
+        {"key": "rows", "type": "relation", "to": "row", "lines": "parent"},
+    ]
+    form = {"id": "new", "block": "form", "object": "order", **view}
+    if steps is not None:
+        form["steps"] = steps
+    return {
+        "studio": 1, "id": "orders", "name": "Orders", "purpose": "Orders.",
+        "objects": [
+            {"name": "order", "fields": fields, "rules": [
+                {"name": "t", "kind": "formula", "target": "total",
+                 "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"num": "2"}]},
+                 "rounding": "half_up"}]},
+            {"name": "row", "fields": [{"key": "parent", "type": "relation", "to": "order"}]},
+        ],
+        "actions": [{"id": "add_order", "uses": "object:order.create"},
+                    {"id": "run", "uses": "logic:run"}],
+        "views": [form],
+    }
+
+
+def _step(*fields: str, title: str = "Step") -> dict:
+    return {"title": title, "fields": list(fields)}
+
+
+ALL_STEPS = [_step("name", "qty"), _step("note")]
+
+
+def test_a_form_without_steps_is_valid_as_before() -> None:
+    assert validate_manifest(_stepped()) == []
+    assert Manifest.model_validate(_stepped()).views[0].steps is None
+
+
+def test_steps_over_each_writable_field_are_valid() -> None:
+    assert validate_manifest(_stepped(ALL_STEPS)) == []
+
+
+@pytest.mark.parametrize("view", [
+    {"source": {"object": "order"}, "object": None},
+    {"object": None, "submit": "add_order"},
+])
+def test_steps_find_the_object_as_the_renderer_does(view) -> None:
+    assert validate_manifest(_stepped(ALL_STEPS, **view)) == []
+    one(_stepped([_step("name", "qty")], **view), "$.views[0].steps", contains="`note`")
+
+
+def test_steps_cover_the_view_fields_when_it_names_them() -> None:
+    assert validate_manifest(_stepped([_step("note")], fields=["note", "total", "no"])) == []
+    one(_stepped([_step("note", "qty")], fields=["note"]), "$.views[0].steps[0].fields[1]")
+
+
+def test_a_field_in_two_steps_is_refused() -> None:
+    d = _stepped([_step("name", "qty"), _step("note", "name")])
+    one(d, "$.views[0].steps[1].fields[1]", contains="one step only")
+    d = _stepped([_step("name", "name", "qty", "note")])
+    one(d, "$.views[0].steps[0].fields[1]", contains="one step only")
+
+
+def test_a_field_in_no_step_is_refused() -> None:
+    one(_stepped([_step("name", "qty")]), "$.views[0].steps", contains="`note`")
+
+
+@pytest.mark.parametrize("key", ["ghost", "no", "rows", "total"])
+def test_a_step_names_only_a_field_that_the_form_asks_for(key) -> None:
+    d = _stepped([_step("name", "qty"), _step("note", key)])
+    one(d, "$.views[0].steps[1].fields[1]", contains="not a field")
+
+
+def test_a_rollup_target_is_left_out_too() -> None:
+    d = _stepped(ALL_STEPS)
+    d["objects"][1]["fields"][0]["hot"] = True
+    d["objects"][0]["rules"] = [{"name": "t", "kind": "rollup", "target": "total",
+                                 "source": "row", "via": "parent", "agg": "count"}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+@pytest.mark.parametrize("block", ["table", "detail"])
+def test_steps_on_another_block_are_refused(block) -> None:
+    one(_stepped(ALL_STEPS, block=block), "$.views[0].steps", contains="form view")
+
+
+_INPUT = [{"key": "a", "type": "text"}]
+
+
+@pytest.mark.parametrize("view", [
+    {"object": None, "submit": "run", "inputs": _INPUT},
+    {"object": None, "submit": "run", "lines": {"fields": _INPUT, "max": 3}},
+    {"object": None, "submit": "run"},
+    {"inputs": _INPUT},
+    {"lines": {"fields": _INPUT, "max": 3}},
+])
+def test_steps_on_a_logic_form_are_refused(view) -> None:
+    one(_stepped(ALL_STEPS, **view), "$.views[0].steps", contains="takes no steps")
+
+
+def test_steps_need_an_object() -> None:
+    one(_stepped(ALL_STEPS, object=None), "$.views[0].steps", contains="names its object")
+
+
+@pytest.mark.parametrize("title", ["", "   ", "a\tb", "a\x00", "a\x9f", "x" * (MAX_STEP_TITLE + 1)])
+def test_a_step_title_is_plain_and_short(title) -> None:
+    d = _stepped([_step("name", "qty", "note", title=title)])
+    one(d, "$.views[0].steps[0].title")
+
+
+def test_a_step_title_at_the_cap_is_valid() -> None:
+    d = _stepped([_step("name", "qty", "note", title="x" * MAX_STEP_TITLE)])
+    assert validate_manifest(d) == []
+
+
+def test_a_step_needs_a_title_and_a_field() -> None:
+    one(_stepped([{"fields": ["name", "qty", "note"]}]), "$.views[0].steps[0].title")
+    d = _stepped([_step("name", "qty", "note"), _step()])
+    one(d, "$.views[0].steps[1].fields")
+
+
+def test_an_empty_step_list_is_refused() -> None:
+    one(_stepped([]), "$.views[0].steps")
+
+
+@pytest.mark.parametrize("count", range(1, MAX_FORM_STEPS + 1))
+def test_each_step_count_up_to_the_cap_is_valid(count) -> None:
+    keys = [f"f{i}" for i in range(count)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+def test_one_step_over_the_cap_is_refused() -> None:
+    keys = [f"f{i}" for i in range(MAX_FORM_STEPS + 1)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    one(d, "$.views[0].steps")

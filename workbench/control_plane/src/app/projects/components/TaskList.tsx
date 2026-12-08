@@ -35,6 +35,7 @@
 import { ControlLink } from "@/components/ControlLink";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import { StatusChip } from "@/components/StatusChip";
@@ -45,6 +46,8 @@ import {
   TaskMeta,
 } from "@/components/TaskMeta";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
+import { pausedLimitOf } from "../lib/agentRuns";
 import { useMemo, useRef, useState } from "react";
 
 import { accentForGroup, accentForStatus } from "../lib/accent";
@@ -441,6 +444,7 @@ export function TaskList({
                         key={task.id}
                         ref={attach(task.id)}
                         data-phone-row=""
+                        {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                         onClick={() => {
                           if (pressed.current.fired) {
                             pressed.current.fired = false;
@@ -713,6 +717,7 @@ export function TaskList({
                 <tr
                   key={task.id}
                   ref={attach(task.id)}
+                  {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                   onClick={() => onSelect(task)}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-muted ${
                     selected?.has(task.id) ? "bg-accent/40" : ""
@@ -828,6 +833,8 @@ export function TaskList({
                         viewerEmail={me}
                         labels={personLabels}
                       />
+                      {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
+                      <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
                       <TaskMeta
                         chips={visibleChips(task, shownFields, undefined, tagHues, typeHues)}
                       />

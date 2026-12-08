@@ -19,6 +19,19 @@ const CONNECT_FRAME_HEADERS = [
 ];
 
 /**
+ * Task 5202: the package preview may be framed by its own origin only. The
+ * layout probe frames it from the same origin (`layoutProbe.ts` `frameUrl`).
+ * A hostile page must not frame it with the session of the member, because a
+ * framed preview honours `?layout_probe=empty` and shows an app with no rows.
+ * No other CSP header is set on this path, so nothing is duplicated.
+ * Fence: `src/lib/frameHeaders.test.ts`.
+ */
+const SAME_ORIGIN_FRAME_HEADERS = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+];
+
+/**
  * AI Studio A1 + E1 (`ai_studio.md` §14): one library at `/studio`. The old
  * panes redirect there. `/build/apps` is an EXACT source, so the run page
  * (`/build/apps/:slug`) and the Workshop (`/build/apps/:slug/edit`) are not
@@ -64,6 +77,8 @@ const nextConfig: NextConfig = {
       // WS-55 EA-19d (§10.9 question 3): the page that makes a box token
       // shows a secret once, so no other site may frame it either.
       { source: "/integrations/:path*", headers: CONNECT_FRAME_HEADERS },
+      // Task 5202. `:path*` matches the bare path too.
+      { source: "/studio/package-preview/:path*", headers: SAME_ORIGIN_FRAME_HEADERS },
     ];
   },
   // 🔴 **The deploy builds BESIDE the running build, never over it.**

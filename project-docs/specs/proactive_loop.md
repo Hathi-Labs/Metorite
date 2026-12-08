@@ -697,6 +697,8 @@ a model writes, or any error text (SBX-Q8), and only counts cross a tenant
 
 ## 6. The finding contract
 
+**D257 (2026-12-05).** A pack of `company_model.md` declares its patterns as finding kinds, each with a path over link types (ONT-4b). `ENTITY_TYPES` takes the company types. A finding's entity is never a person.
+
 This section fills the `nudges` and `insights` points of `building_blocks.md`
 §3.1. HX-0 (task 2762) writes the envelope of the points in `package_host.md`.
 This spec owns the fields.

@@ -219,6 +219,11 @@ export function reconcileAppearanceScope(
   if (saved !== null) {
     if (moved || chosen || restored) apply.setMode(saved);
   } else if (ownsScope(email, organizationId)) {
+    // THEME-1b: remember a light default, so the boot script paints it on the
+    // next load. A dark default is the page's own, so it needs no copy.
+    const cached = themeStorage.getFallbackMode();
+    const want = apply.fallbackMode === "light" ? "light" : null;
+    if (cached !== want) themeStorage.setFallbackMode(want);
     (apply.paintMode ?? apply.setMode)(apply.fallbackMode);
   } else if (moved) {
     apply.setMode(DEFAULT_MODE);

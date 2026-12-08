@@ -340,7 +340,12 @@ def test_every_table_keyed_by_a_member_email_is_in_the_purge() -> None:
 
     tables = _member_email_tables()
     assert "crm_business_rules" in tables and len(tables) >= 10, "the scan found too little"
+    from tests.unit.test_admin_member_purge import _PURGED_THROUGH_A_STORE
+
     purged = {r.table for r in (*members._PURGE_DELETES, *members._PURGE_KEEPS)}
+    # A table that only its store may write is purged by a call to that store.
+    # test_admin_member_purge proves each call is in purge_member_rows.
+    purged |= set(_PURGED_THROUGH_A_STORE)
     missing = sorted(tables - purged - set(KNOWN_UNPURGED))
     assert missing == [], (
         f"{missing} hold a member email and are not in the member purge "

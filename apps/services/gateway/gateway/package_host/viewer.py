@@ -156,7 +156,12 @@ class InstalledApp:
     def project_record(self, object_name: str, record: Record) -> Record:
         """The record *record* as a viewer reads it: only the values of the
         fields that the installed version declares, and no address of the
-        member who wrote it."""
+        member who wrote it.
+
+        D22b-1 (owner answer 744a80e5): the ``author`` field of a notes object
+        is a declared field, so its value stays. It is the one address that a
+        viewer reads, and only because the manifest declares it. The columns
+        ``created_by`` and ``updated_by`` stay blank."""
         keys = self.field_keys(object_name)
         return replace(record, data={k: v for k, v in record.data.items() if k in keys},
                        created_by="", updated_by="")

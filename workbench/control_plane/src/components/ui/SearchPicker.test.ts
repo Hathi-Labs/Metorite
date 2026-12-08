@@ -131,6 +131,12 @@ describe("the list", () => {
     expect(out.hasList).toBe(true);
   });
 
+  it("draws the hint of a hit as the muted line of its row, and a hit with no hint as before", () => {
+    const rows = searchRows([{ id: "a@x.io", name: "Ada", hint: "a@x.io" }, HITS[0]], null, undefined, false);
+    expect(rows[0]).toEqual({ id: "a@x.io", label: "Ada", description: "a@x.io" });
+    expect(rows[1]).toEqual({ id: "a", label: "Acme" });
+  });
+
   it("ends with one Clear row only when a value is held and the picker clears", () => {
     expect(searchRows(HITS, HITS[0], "User", true).at(-1)).toEqual({ id: CLEAR_ROW, label: "Clear", icon: "X" });
     expect(searchRows(HITS, HITS[0], "User", false)).toHaveLength(3);
@@ -162,6 +168,21 @@ describe("the box", () => {
     const plain = draw();
     expect(plain).not.toContain("aria-invalid");
     expect(plain).not.toContain("aria-label=");
+  });
+
+  it("takes the danger border and more classes only when the caller asks", () => {
+    const input = (html: string) => html.match(/<input[^>]*>/)?.[0] ?? "";
+    const refused = input(draw({ refused: true, className: "max-sm:min-h-11" }));
+    expect(refused).toContain('data-refused="true"');
+    expect(refused).toContain("max-sm:min-h-11");
+    expect(input(draw())).not.toContain("data-refused");
+  });
+
+  it("opens the list on a focus unless the caller says no, and a key or a click still opens it", () => {
+    const src = readFileSync(new URL("./SearchPicker.tsx", import.meta.url), "utf-8");
+    expect(src).toContain("openOnFocus = true,");
+    expect(src).toMatch(/onFocus=\{\(\) => \{\s+setEditing\(true\);\s+if \(openOnFocus\) setOpen\(true\);/);
+    expect(src).toMatch(/onClick=\{\(\) => \{\s+setEditing\(true\);\s+setOpen\(true\);/);
   });
 
   it("shows the name of a held value, and a note while the list is closed", () => {

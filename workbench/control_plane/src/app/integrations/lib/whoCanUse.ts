@@ -13,7 +13,7 @@
 // one. A built-in connector, a mailbox, a number and a stored key take no rule
 // (a PUT answers 422), so they get no control.
 
-import { mcpName, type Connection } from "./connections";
+import { mcpName, type Connection, type RuleKnown } from "./connections";
 import { productName } from "@/lib/brand";
 
 export type AccessMode = "everyone" | "chosen" | "admins";
@@ -108,6 +108,25 @@ export function rowRule(list: AccessList | null | undefined, row: Connection): A
   const service = serviceOfRow(row);
   if (!list || !service) return null;
   return list.services.find((i) => i.service === service && i.listed) ?? null;
+}
+
+/**
+ * What the console knows of the rule of `row`, for the remove confirm (task
+ * 5189). The gateway deletes the rule of a removed MCP server.
+ *
+ * - `unknown`: the rules are not read here (no right, the flag is off, or the
+ *   read is not back), or they cannot be read. A rule may exist.
+ *   `readable: false` on the list does not mean "no rule". `parse_rules`
+ *   gives it for an object with one bad key too, and the gateway still
+ *   deletes the key of the server from that object.
+ * - `ruled` or `none`: from the rule of the row, in a list that reads.
+ */
+export function ruleKnown(list: AccessList | null | undefined, row: Connection): RuleKnown {
+  if (!list || !list.readable) return "unknown";
+  const item = rowRule(list, row);
+  if (!item) return "none";
+  if (!item.readable) return "unknown";
+  return item.mode === "everyone" ? "none" : "ruled";
 }
 
 /**

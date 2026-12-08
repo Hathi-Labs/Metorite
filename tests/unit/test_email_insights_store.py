@@ -61,6 +61,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import member_of
 
 # ``promoted`` and ``app_engine`` are fixtures, used by name, so the import is
 # load-bearing even though it reads as unused.
@@ -577,33 +578,34 @@ class TestTheTenantBoundary:
         role = p.app_url.username
         _raw_insert(p.admin_engine, org=p.org_a, account_id=box.aid,
                     message_id=mid, key="k")
-        try:
-            with p.admin_engine.begin() as c:
-                c.execute(text(
-                    "ALTER TABLE email_insights NO FORCE ROW LEVEL SECURITY"))
-                with c.connection.dbapi_connection.cursor() as cur:
-                    cur.execute(body)
-                c.execute(text(f"ALTER TABLE email_insights OWNER TO {role}"))
-            assert _count_as(p.app_url, p.org_b, box.aid) == 0
-            assert _count_as(p.app_url, p.org_a, box.aid) == 1
-            with p.admin_engine.connect() as c:
-                forced = c.execute(text(
-                    "SELECT relforcerowsecurity FROM pg_class "
-                    "WHERE oid = 'email_insights'::regclass")).scalar_one()
-            assert forced is True
-            with pytest.raises(DBAPIError, match="row-level security"):
-                _raw_insert(app_engine, org=p.org_a, account_id=box.aid,
-                            message_id=mid, key="k2")
-        finally:
-            # A move of the owner moves the privileges of the old owner too, so
-            # the app role loses its grant when the table moves back.
-            with p.admin_engine.begin() as c:
-                c.execute(text("ALTER TABLE email_insights OWNER TO CURRENT_USER"))
-                c.execute(text(
-                    "ALTER TABLE email_insights FORCE ROW LEVEL SECURITY"))
-                c.execute(text(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE ON email_insights "
-                    f"TO {role}"))
+        with member_of(p.admin_engine, role):
+            try:
+                with p.admin_engine.begin() as c:
+                    c.execute(text(
+                        "ALTER TABLE email_insights NO FORCE ROW LEVEL SECURITY"))
+                    with c.connection.dbapi_connection.cursor() as cur:
+                        cur.execute(body)
+                    c.execute(text(f"ALTER TABLE email_insights OWNER TO {role}"))
+                assert _count_as(p.app_url, p.org_b, box.aid) == 0
+                assert _count_as(p.app_url, p.org_a, box.aid) == 1
+                with p.admin_engine.connect() as c:
+                    forced = c.execute(text(
+                        "SELECT relforcerowsecurity FROM pg_class "
+                        "WHERE oid = 'email_insights'::regclass")).scalar_one()
+                assert forced is True
+                with pytest.raises(DBAPIError, match="row-level security"):
+                    _raw_insert(app_engine, org=p.org_a, account_id=box.aid,
+                                message_id=mid, key="k2")
+            finally:
+                # A move of the owner moves the privileges of the old owner too, so
+                # the app role loses its grant when the table moves back.
+                with p.admin_engine.begin() as c:
+                    c.execute(text("ALTER TABLE email_insights OWNER TO CURRENT_USER"))
+                    c.execute(text(
+                        "ALTER TABLE email_insights FORCE ROW LEVEL SECURITY"))
+                    c.execute(text(
+                        "GRANT SELECT, INSERT, UPDATE, DELETE ON email_insights "
+                        f"TO {role}"))
             _purge(p.admin_engine, f"%-{tag}@t14a.test")
 
 

@@ -76,6 +76,9 @@ const SEARCH_LABEL: Record<CatalogMode, string> = {
   apis: "Search API connections",
 };
 
+/** Task 5232: the button of an API row that needs a reconnect. */
+export const API_AGAIN_BUTTON = "Connect again";
+
 export const ONLY_A_MANAGER_CONNECTS = "Only an admin who manages integrations can connect a tool.";
 
 async function getPlugins(): Promise<PluginRow[]> {
@@ -151,7 +154,13 @@ function ApiWayBlock({ card, rows, actions }: { card: CatalogCard; rows: readonl
   const row = card.api!;
   const provider = apiProviders(card);
   const way: ApiWay = provider === "salesforce" ? actions.salesforce : provider === "zoho_books" ? actions.books : "off";
-  const connected = (rows ?? []).some((r) => r.kind !== "mcp" && r.provider === row.id);
+  // Task 5232 (owner 2026-12-05): a row that is disconnected or needs a
+  // reconnect is no live connection. "Manage API" led to a side panel with no
+  // connect act, so an admin who disconnected by mistake could not connect
+  // again. Such a row now offers the connect dialog, as no row does.
+  const mine = (rows ?? []).filter((r) => r.kind !== "mcp" && r.provider === row.id);
+  const connected = mine.some((r) => r.status !== "disconnected" && r.status !== "needs_reconnect");
+  const again = !connected && mine.some((r) => r.status === "needs_reconnect");
   const later = chatLaterLine(row);
   return (
     <div className="flex flex-col gap-1" data-way="api">
@@ -174,7 +183,7 @@ function ApiWayBlock({ card, rows, actions }: { card: CatalogCard; rows: readonl
               disabled={way === "waiting" || provider === null}
               onClick={() => provider && actions.onApi(provider)}
             >
-              {API_BUTTON}
+              {again ? API_AGAIN_BUTTON : API_BUTTON}
             </Button>
           )}
         </div>

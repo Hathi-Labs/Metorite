@@ -148,6 +148,7 @@ PENDING: dict[str, str] = {
     "POST /crm/forms/{form_id}/pause": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
     "POST /crm/forms/{form_id}/close": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
     "POST /crm/forms/{form_id}/rotate-token": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/confirmation-mail/approve": "web forms (task 5349): CRM-M10-UX-7, task 5017, logs them (FX-55)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.

@@ -137,8 +137,10 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # added the read of a module timeline and four writes of the records. P-3h
     # (task 3958) added three reads and two writes of the Zoho sync. P-3i
     # (task 3959) added four reads and one write of the cutover and settings.
-    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 66.
-    assert len(hints) == 66
+    # CRM-M10 S10a (task 4943) added the five reads of the web forms, and
+    # S10b (task 5352) the seven writes.
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 78.
+    assert len(hints) == 78
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

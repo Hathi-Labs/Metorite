@@ -89,7 +89,12 @@ def test_the_rules_read_no_database_and_call_no_model() -> None:
         n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
     } | {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert not {m for m in imported if "sqlalchemy" in m or "decide" in m or "db" in m}
-    assert "text(" not in source
+    # No call of sqlalchemy ``text``. SEM-20b adds ``type_text`` (a pure
+    # function that the spec names), so the check reads the calls, not the
+    # characters ``text(``.
+    calls = [n.func for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert not [f for f in calls if (isinstance(f, ast.Name) and f.id == "text")
+                or (isinstance(f, ast.Attribute) and f.attr == "text")]
 
 
 # ── 2. Code rules 1 to 5: the purpose ────────────────────────────────────────

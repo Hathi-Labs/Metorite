@@ -47,7 +47,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
-from gateway.calendar_sync.flags import invites_allowed, rsvp_allowed
+from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
@@ -2089,7 +2089,7 @@ _COMPLETED_SINCE_SQL = (
     + MY_TASKS_FROM
     + " AND t.completed_at IS NOT NULL"
     " AND t.completed_at >= CAST(:since AS timestamptz)"
-    " ORDER BY t.completed_at DESC, t.id LIMIT :limit"
+    " ORDER BY t.completed_at DESC NULLS LAST, t.id LIMIT :limit"
 )
 
 
@@ -2287,7 +2287,7 @@ _UNBLOCKED_BY = (
     f" 'closed_by', CASE WHEN ({_BLOCKER_VISIBLE}) THEN {_closed_by_sql('b')} END,"
     " 'closed_at', b.completed_at)"
     + _BLOCKERS_FROM + _CLOSED_SINCE
-    + " ORDER BY b.completed_at DESC, b.id LIMIT 1) AS unblocked_by"
+    + " ORDER BY b.completed_at DESC NULLS LAST, b.id LIMIT 1) AS unblocked_by"
 )
 
 #: An open task of my lens that a blocker closed since ``:since``, and that
@@ -2858,7 +2858,8 @@ async def my_calendar(
             org = str(user.organization_id or "") or None
             entries = await read_my_entries(
                 db, email, window["start"], window["end"],
-                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email))
+                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email),
+                mail_rsvp=mail_rsvp_allowed(org, email))
 
     items.sort(key=calendar_key)
     # Deliberately unpaged: a window is already the bound, and a paged calendar

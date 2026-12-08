@@ -113,6 +113,14 @@ const detailOf = (body: unknown): Record<string, unknown> => {
   return isObject(d) ? d : {};
 };
 
+/** The words of a refusal as the server wrote them, or null when it wrote none. */
+export function refusalReason(body: unknown): string | null {
+  if (!isObject(body)) return null;
+  const d = body.detail ?? body.error;
+  const words = typeof d === "string" ? d : isObject(d) ? d.message : null;
+  return typeof words === "string" && words.trim() ? words.trim() : null;
+}
+
 /** The 409 words. `removed` is the total of the whole run, over every call. */
 export function changedText(removed: number): string {
   const earlier = removed > 0 ? ` ${plural(removed, "record")} already went.` : "";
@@ -147,6 +155,8 @@ export function classifyStep(status: number, body: unknown, retryAfter?: string 
     return { kind: "changed", preview: parsePreview(d.preview), removed, message: changedText(removed) };
   }
   if (status === 503) return { kind: "busy", message: busySentence(retryAfter) };
+  // A refused delete shows the reason of the server (task 5280).
+  if (status === 403) return { kind: "failed", message: refusalReason(body) ?? DELETE_FAILED_LINE };
   return { kind: "failed", message: DELETE_FAILED_LINE };
 }
 
@@ -170,6 +180,8 @@ export async function readPreview(
     const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(id)}/delete-preview`);
     if (res.status === 404) return { ok: false, gone: true, message: GONE_LINE };
     const body = await res.json().catch(() => null);
+    const refused = res.status === 403 ? refusalReason(body) : null;
+    if (refused) return { ok: false, gone: false, message: refused };
     const preview = res.ok ? parsePreview(body) : null;
     return preview ? { ok: true, preview } : { ok: false, gone: false, message: PREVIEW_FAILED_LINE };
   } catch {

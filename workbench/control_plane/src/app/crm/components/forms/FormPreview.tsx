@@ -16,7 +16,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
-import type { FormIn } from "../../lib/forms/types";
+import type { ConsentWording, FormIn } from "../../lib/forms/types";
 
 type PreviewSource = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you">;
 
@@ -70,10 +70,10 @@ function PreviewInput({ field, uid }: { field: PreviewField; uid: string }) {
   );
 }
 
-export default function FormPreview({ form }: { form: PreviewSource }) {
+export default function FormPreview({ form, wording }: { form: PreviewSource; wording?: ConsentWording | null }) {
   const uid = useId();
   const [thanks, setThanks] = useState(false);
-  const model = previewModel(form);
+  const model = previewModel(form, wording);
   return (
     <section aria-label="Form preview" className="rounded-xl border border-border bg-card" data-forms-preview="">
       <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
