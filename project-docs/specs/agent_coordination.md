@@ -1985,7 +1985,15 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-9c (task 5160) is built: one index for that read. FLEET-9b (task 5157) is built: the Machines panel shows that read. FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. FLEET-18 (task 5102, the topology recipes) is built, dark behind the same two flags, 2026-12-05. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
-**FLEET-8 (task 5089) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-06, not merged.** Migration 652 adds `accounts` and `accounts_at` to the machine record. The fences of F2, F3 and F4 are built.
+**FLEET-8 (task 5089) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, merged 2026-12-08 (PR 3927).** Migration 652 adds `accounts` and `accounts_at` to the machine record. The fences of F2, F3 and F4 are built.
+
+**FLEET-11 (task 5093) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, built 2026-12-06 on top of FLEET-8.** Each machine row of the Machines panel shows the live account (provider, plan and hub id), the 5-hour and weekly use, and the reset times. A value that the box does not report reads "Not reported", never zero.
+
+The panel names the machine with the most room, from `room_for` of MCAP-4 and the account room of FLEET-8. An offline machine, and a machine with no room or no figure, never win. A signed-out, rate-limited or limit-held machine never wins. A used-up account, or an account list with no live account, never wins. A machine with 10 percent of account room or less ranks last. An unknown account state or use does not remove a machine. The advice starts and assigns nothing (D237.5).
+
+The key of an account is the 12-hex hub id. A row shows the double-use warning when its live hub id is live on a second machine too. The warning proves only that two machines report the same hub id as live in their last list. It cannot prove that both lanes run now. It cannot see a machine with no list or a list older than 30 minutes. A saved account (not live) never counts.
+
+The hub id is the only cross-machine key, so a hub that gives the same id to two logins would warn in error. A box that connects again gets a new connection record, and the old record keeps its list for up to 30 minutes. Both records then show the warning, and so does an offline box inside that window. A member cannot see a machine of another member, so a double use across two members is invisible to a member who is not an admin. Fence: `workbench/control_plane/src/app/projects/lib/agentAccounts.test.ts` and `MachinesPanel.test.ts`. The slice adds no route, no migration and no flag.
 
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
@@ -2028,7 +2036,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-9b | 5157 | 3 | STANDARD | The Machines panel shows `last_switch`: the time, both masked names, the state and the test call. Built, display only. It shows no history, account use or reset time (FLEET-11). Fence: `MachinesPanel.test.ts` | Metorite |
 | FLEET-9c | 5160 | 3 | HIGH | One partial index for the `last_switch` read: `pm_agent_runs_switch_box` on `(organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)` where `switch_box IS NOT NULL`. The migration is a plain build with `lock_timeout` 5s. The task text asked for `CONCURRENTLY`. The build follows the owner decision of SW-107b (2026-11-23) for this table and this fence instead, because the table is small. The label fence takes this one statement word for word. The owner allowed that exemption (task 5160, 2026-12-05). Fence: `test_agent_switch_index_r8.py` | Metorite |
 | FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
-| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
+| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use. Built, display only, dark behind `AGENT_BOX_HEALTH_ORGS`. Fence: `agentAccounts.test.ts`, `MachinesPanel.test.ts` | Metorite |
 | FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
 | FLEET-13 | 5095 | 4 | STANDARD | The limit alarm of the Hub becomes the LIMIT notification | claude-hub, Metorite |
 | FLEET-14 | 5096 | 4 | HIGH | Auto-switch on, one box at a time, only after `hub verify` and a report | claude-hub, boxes |
@@ -4474,7 +4482,7 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** A call with `giver_only` and `for` reaches the gateway with the mark. A call with `giver_only` and no `for` gets a ToolError and writes nothing. A question shows its mark, and an unknown value shows `null`. A stand-in gets 403 `answer_giver_only` on a marked question where the org keeps addressed questions for the addressee and `AGENT_ANSWER_STAND_INS_ORGS` is on.
   - **Fence.** `tests/unit/test_mcp_edge_giver_only.py` (new) and `tests/unit/test_edge_projection_fence.py`. The 403 of a stand-in is proven by `tests/unit/test_answer_stand_ins_r8.py` (SW-121a).
   - **Risk.** HIGH (who may answer an identity question). **Gate.** AGENT-SAFE. The key is live, and its effect is dark. **Depends on.** SW-121a.
-- **SW-121b · The settings surface and the card action (task 5038).**
+- **SW-121b · The settings surface and the card action (task 5038). BUILT, dark, 2026-12-08.** The card has no menu, so the card action is a small text button under the card. The panel docks when the Questions view is 760 px wide or more, and else it stands over the page. A record name is text, not a `RailRow`, because it opens nothing. A 404 on `GET /answer-stand-ins` hides the door, the panel and the card action, as `questionsApi.list` does.
   - **Scope.** The panel, the header button and the menu item of the card. Client only.
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
   - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.

@@ -12,6 +12,10 @@ dependencies = [
     "starlette>=0.40",
     "uvicorn>=0.30",
     "cryptography>=42",
+    # BC-OP-2: the Business Central reader. pyspnego runs the NTLM or
+    # Negotiate sign-in. truststore checks TLS against the Windows store.
+    "pyspnego>=0.11,<1",
+    "truststore>=0.10,<1",
     # TLY-5 PR B: the Windows service. Windows only.
     "pywin32>=306; sys_platform == 'win32'",
     # TLY-3: the tray icon. Windows only, and only the tray program imports them.
