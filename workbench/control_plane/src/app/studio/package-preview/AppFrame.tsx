@@ -38,7 +38,10 @@ import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
-import { objectLabels } from "@/lib/studio/installConsent";
+import InstallConsent from "@/components/studio/InstallConsent";
+import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
+import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
+import { objectLabels } from "@/lib/studio/installWords";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -763,9 +766,11 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   const { isMobile } = useViewMode();
   // The owner verbs sit in the app bar on a desktop. A phone bar is too narrow, so they sit in the
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
+  // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
+  // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
-      <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />
+      {INSTALL_WORDS_ON ? <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} /> : null}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -774,12 +779,15 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
   // The floor view keeps "New <Object>" and drops the end-date bar. With no part left, no toolbar row.
-  const toolbarShown = adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
+  const lifetimeBar = parts.lifetime && !INSTALL_WORDS_ON;
+  const toolbarShown = lifetimeBar || adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
   const toolbar = (
     <>
       {floorPick ? (
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
+      {lifetimeBar ? <PackageLifetimeBar pkg={pkg} /> : null}
+      {lifetimeBar && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}

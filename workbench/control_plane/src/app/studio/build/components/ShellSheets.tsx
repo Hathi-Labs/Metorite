@@ -11,8 +11,10 @@
  * bottom sheet.
  */
 import InstallConsent from "@/components/studio/InstallConsent";
+import InstallWords from "@/components/studio/InstallWords";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
 import { previewHref } from "@/lib/studio/packagePreview";
 
 export function HistorySheet({ open, phone, onClose, change, versions }: {
@@ -57,7 +59,8 @@ export function ShareSheet({ open, phone, onClose, pkg, liveVersion, block, onPu
           <Button size="sm" variant="secondary" icon="ExternalLink" href={previewHref(pkg)}>Open app</Button>
         </div>
         {block ? <p role="status" className="text-xs text-warning">{block}</p> : null}
-        {live ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        {/* STU-LAND: the plain-words dialog waits for NEXT_PUBLIC_STUDIO_INSTALL_WORDS. Off, the panel of before. */}
+        {live ? (INSTALL_WORDS_ON ? <InstallWords pkg={pkg} scope="org" /> : <InstallConsent pkg={pkg} scope="org" />) : null}
       </div>
     </Modal>
   );

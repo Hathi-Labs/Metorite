@@ -1,21 +1,19 @@
 "use client";
 
 /**
- * The end date of an app page (`package_host.md` §6.2, PKG-10e-2, task 2971, STU-UX-1 task 5592).
+ * The end-date bar of an app page (`package_host.md` §6.2, PKG-10e-2, task 2971).
  *
- * The owner of a private install finds the end date as one quiet line in the "⋯" menu of the app
- * bar, with Keep. At 7 days or fewer, a notice with Keep shows beside the menu. An archived app
- * shows "Archived" with Restore at all times. Keep removes the end date and the bar goes away. Restore starts the 30 days again, and the bar reads
+ * The owner of a private install sees "Ends in N days" with Keep, or "Archived" with Restore. Keep
+ * removes the end date and the bar goes away. Restore starts the 30 days again, and the bar reads
  * the lifetime once more. An error shows the sentence of the gateway under the bar. A read that
  * fails, an install that is not private and a member who is not the owner draw nothing.
  * Fence: `PackageLifetimeBar.test.tsx`.
  */
 import { useState } from "react";
 
-import CardMenu from "@/components/studio/CardMenu";
 import Button from "@/components/ui/Button";
 import {
-  type FlowState, barState, barText, createLifetimeFlow, getLifetime, lifetimeKey, needsNotice,
+  type FlowState, barState, barText, createLifetimeFlow, getLifetime, lifetimeKey,
 } from "@/lib/studio/packageLifetime";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -30,26 +28,18 @@ export default function PackageLifetimeBar({ pkg }: { pkg: string }) {
   const words = install ? barText(install) : null;
   if (view.kept || !install || state === "none" || !words) return null;
   const { busy, problem } = view;
-  const notice = needsNotice(install);
-  const press = state === "ends"
-    ? () => { void flow.press("keep"); }
-    : async () => { if (await flow.press("restore")) lifetime.refresh(); };
 
-  // It sits among the buttons of the app bar. Far from the end date it is one quiet line in the
-  // "⋯" menu. At 7 days or fewer, and when archived, a notice shows beside it with the same verb.
   return (
-    <>
-      {notice ? (
-        <span role="status" className="flex items-center gap-2 text-xs text-warning">
-          <span>{words}</span>
-          <Button type="button" variant="secondary" size="sm" loading={busy} onClick={press}>
-            {state === "ends" ? "Keep" : "Restore"}
-          </Button>
-        </span>
-      ) : null}
-      <CardMenu name="this app" note={words} busy={busy}
-        items={[{ label: state === "ends" ? "Keep this app" : "Restore this app", icon: state === "ends" ? "Pin" : "Undo2", onSelect: press }]} />
-      {problem ? <span role="alert" className="text-xs text-destructive">{problem}</span> : null}
-    </>
+    <div>
+      <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 sm:p-4">
+        <span className="text-sm text-foreground">{words}</span>
+        {state === "ends" ? (
+          <Button type="button" variant="secondary" size="sm" loading={busy} onClick={() => flow.press("keep")}>Keep</Button>
+        ) : (
+          <Button type="button" variant="primary" size="sm" loading={busy} onClick={async () => { if (await flow.press("restore")) lifetime.refresh(); }}>Restore</Button>
+        )}
+      </div>
+      {problem ? <p role="alert" className="mt-1 text-xs text-destructive">{problem}</p> : null}
+    </div>
   );
 }

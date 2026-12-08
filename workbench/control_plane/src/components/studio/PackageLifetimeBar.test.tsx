@@ -34,31 +34,21 @@ describe("PackageLifetimeBar", () => {
     put(lifetimeKey("p1"), { kind: "bar", install: install({ state: "paused" }) });
     expect(draw()).toBe("");
   });
-  it("keeps the days in the menu, with no notice, far from the end", () => {
+  it("draws the days and Keep for an active install", () => {
     put(lifetimeKey("p1"), { kind: "bar", install: install() });
     const html = draw();
-    expect(html).toContain("More for this app");
-    expect(html).not.toContain('role="status"');
-    expect(html).not.toContain(">Keep<");
+    expect(html).toContain("Ends in 30 days");
+    expect(html).toContain("Keep");
+    expect(html).not.toContain("Restore");
     expect(html).not.toContain('role="alert"');
-  });
-  it("shows a notice and Keep at 7 days or fewer", () => {
-    put(lifetimeKey("p1"), { kind: "bar", install: install({ ends_at: "2026-11-18T12:00:00Z" }) });
-    const html = draw();
-    expect(html).toContain("Ends in 7 days");
-    expect(html).toContain(">Keep<");
-    expect(html).toContain('role="status"');
-    expect(draw()).not.toContain("Restore");
-    put(lifetimeKey("p1"), { kind: "bar", install: install({ ends_at: "2026-11-18T12:01:00Z" }) });
-    expect(draw()).not.toContain('role="status"');
   });
   it("draws the date and Restore for an archived install", () => {
     put(lifetimeKey("p1"), { kind: "bar", install: install({ state: "archived", restore_until: "2026-12-05T10:00:00Z" }) });
     const html = draw();
     expect(html).toContain("Archived. You can restore it until ");
     expect(html).toContain("2026");
-    expect(html).toContain(">Restore<");
-    expect(html).not.toContain(">Keep<");
+    expect(html).toContain("Restore");
+    expect(html).not.toContain("Keep");
   });
 });
 
