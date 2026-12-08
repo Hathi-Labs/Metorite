@@ -179,7 +179,7 @@ describe("the result of a compile (decision F)", () => {
   it("has the five keys, and a success has no error", () => {
     const c = screenCheck("h1", outcome());
     expect(Object.keys(c).sort()).toEqual(["based_on", "compiler", "errors", "ok", "runtime"]);
-    expect(c).toEqual({ based_on: "h1", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, rendered: false, errors: [] });
+    expect(c).toEqual({ based_on: "h1", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, errors: [] });
   });
 
   it("a failure names the file, the line and the column", () => {
@@ -361,7 +361,7 @@ describe("the read each 10 s (G16c-2 decision B)", () => {
 });
 
 describe("the send ledger (G16c-2 review P1)", () => {
-  const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, rendered: false, errors: [] });
+  const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, errors: [] });
   const key = (b: CheckBody) => sentKey(b);
   /** Offer and send one body, and give its answer at `at`. */
   function sentOnce(answer: Parameters<typeof answerCheck>[2], at: number, b = body()): CheckLedger {
