@@ -328,7 +328,8 @@ async def test_a_slow_negotiate_step_does_not_stall_the_event_loop(monkeypatch):
     # Each step blocks for 0.3 s. A step on the event loop leaves a gap of
     # 0.3 s or more between two ticks. In a thread, no gap reaches 0.1 s.
     gaps = [b - a for a, b in itertools.pairwise(stamps)]
-    assert max(gaps) < 0.1, max(gaps)
+    # A blocked step stalls the loop for 0.3 s. The Windows timer is coarse (about 15 ms), and a thread start can take 0.15 s.
+    assert max(gaps) < 0.25, max(gaps)
 
 
 async def test_a_sign_in_library_that_does_not_load_is_bc_auth(monkeypatch):
