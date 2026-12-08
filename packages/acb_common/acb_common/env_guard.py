@@ -726,6 +726,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
+    # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
+    # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
+    # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
+    # tool may point it elsewhere.
+    "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

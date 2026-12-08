@@ -453,6 +453,8 @@ Rules that make it work:
 - **Run the whole app before you push:** `bash scripts/dev_up.sh` in your
   worktree. It prints the URL, with two seeded tenants and outbound off. Look
   at your change there first. `engineering_practice.md` §1.2 owns it.
+  **For a real model, a feature profile and the proof robot, read
+  `docs/local_first.md`.** It is also the first page for a new developer.
 - `.claude/` (agents, commands, hooks, settings) is **tracked**, so every
   checkout inherits the same review loop and the same refusals (D29).
   Local-only and derived paths stay ignored. The CodeGraph index is rebuilt,
