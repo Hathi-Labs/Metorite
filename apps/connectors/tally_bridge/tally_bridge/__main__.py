@@ -36,7 +36,6 @@ from tally_bridge import __version__
 from tally_bridge.brand import product_name
 from tally_bridge.calllog import open_call_log
 from tally_bridge.localcopy import CopyStore, DevFileKeyProvider
-from tally_bridge.reader import TallyClient
 from tally_bridge.secret_store import (
     DevFileSecretStore,
     EnvSecretStore,
@@ -676,28 +675,40 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
             file=sys.stderr,
         )
         return 2
+    # CONN-2 (§3.8.16.2): the plug-in of the kind gives the local source and
+    # the MCP app. No site here names a kind.
+    from tally_bridge.plugins import factories
+
     try:
-        copy = _copy_store(args, settings)
+        plugin = factories.for_kind(settings.kind)
+    except factories.PluginError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        # The local copy reads through the Tally reader (TLY-4). A kind with
+        # no local copy serves with none.
+        copy = _copy_store(args, settings) if plugin.local_copy else None
     except SettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    reader = TallyClient(settings.tally_url, settings.tally_timeout_s)
+    source = plugin.source(settings)
     live = LiveSettings(settings)
     from tally_bridge import linkcli
 
-    controller = linkcli.link_controller(args, live, reader, copy)
+    controller = linkcli.link_controller(args, live, source.is_up, copy)
     from tally_bridge.windows.system import KeepAwake
 
     awake = KeepAwake()
     app = build_address_app(
         live,
         secrets,
-        reader,
+        source,
         store,
         copy,
         link=controller,
         on_machine_saved=_machine_applier(getattr(args, "windows", False), awake),
         machine_check=_machine_check(getattr(args, "windows", False)),
+        build_mcp=plugin.build_mcp,
     )
     if getattr(args, "windows", False):
         _signin_guard_at_start(settings)
@@ -716,14 +727,16 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
             return str(controller.state().get("mode", "off")) if controller is not None else "off"
 
         def status(stop_event: Any) -> Any:
-            return status_loop(Path(args.status_file), reader.is_up, link_mode, stop_event)
+            return status_loop(
+                Path(args.status_file), source.is_up, link_mode, stop_event, kind=settings.kind
+            )
 
     _awake_while(
         settings.keep_awake,
         lambda: asyncio.run(
             _serve_with_copy(
                 server,
-                reader,
+                source,
                 copy,
                 live,
                 stop,
