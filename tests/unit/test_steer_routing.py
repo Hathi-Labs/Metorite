@@ -436,7 +436,7 @@ def test_the_store_is_written_before_the_terminal_event(fake_redis):
 
         token = bind_tenant(ORG)
         try:
-            await stream_relay.push_event("t-order", {"type": "RUN_ERROR"})
+            await stream_relay.push_event("t-order", {"type": "RUN_ERROR"}, organization_id=ORG)
         finally:
             release_tenant(token)
 
@@ -451,7 +451,7 @@ def test_a_tool_event_gives_nothing_back(fake_redis):
     from orchestrator import stream_relay
 
     steer.buffer_guidance("t-mid", "alice@x.io", "skip staging", signal_id="s-3")
-    asyncio.run(stream_relay.push_event("t-mid", {"type": "TOOL_CALL_END"}))
+    asyncio.run(stream_relay.push_event("t-mid", {"type": "TOOL_CALL_END"}, organization_id=ORG))
     assert f"cc:{ORG}:steer:t-mid" not in fake_redis.lists
     assert "skip staging" in steer.take_steer_turns("t-mid")[0]
 

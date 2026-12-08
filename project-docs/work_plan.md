@@ -7471,6 +7471,18 @@ and one thing that cannot be written until a second person exists.
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
 >
+> **WS-MCP — `AGENT_ANSWER_STAND_INS_ORGS`, who may answer for the addressee.**
+> *(Registered 2026-12-06 with SW-121a, task 5037, D249. Gate id `enforcement-flip`.)*
+> With the flag on, an admin that the addressee chose (a stand-in) may answer an
+> agent question that names the addressee in `for`. The stand-in routes
+> `/projects/answer-stand-ins` answer only with the flag on. It acts only where
+> `AGENT_ANSWER_ADDRESSEE_ORGS` also names the org. It changes who may answer,
+> so the flip is an owner act. The flip waits for the flip of
+> `AGENT_ANSWER_ADDRESSEE_ORGS`, for SW-121b, for the create and revoke bell
+> (task 5456) and for the merge of SW-121g (task 5459), which builds the edge half of `giver_only`. The owner approves the flip
+> after a preview (D218 step 4). `specs/agent_coordination.md` §5.13.8 is the
+> authority. No plan-guard rule names this flag, so this text is the only fence.
+>
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
 > dark. To turn on `NEXT_PUBLIC_SHELL_BAR`, `NEXT_PUBLIC_SHELL_NAV`,

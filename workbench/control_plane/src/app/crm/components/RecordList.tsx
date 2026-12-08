@@ -48,6 +48,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { ShortcutsSheet } from "@/components/ShortcutsSheet";
 import { relativeTime } from "@/lib/taskCard";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   MAX_COLUMNS,
@@ -399,7 +400,7 @@ export default function RecordList({
   }, [selectedId, otherCardOpen]);
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
+    <div className="flex flex-1 flex-col overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-crm-list": "" } : {})}>
       {showingKeys && (
         <ShortcutsSheet
           sections={listShortcuts(recordKeys)}
@@ -499,6 +500,7 @@ export default function RecordList({
                   key={String(row.id)}
                   onClick={() => onOpen(String(row.id))}
                   aria-current={String(row.id) === selectedId ? "true" : undefined}
+                  {...(DESIGN_REFRESH ? { "data-rf-crm-row": String(row.id) === selectedId ? "selected" : "" } : {})}
                   className={`cursor-pointer border-b border-border/60 hover:bg-secondary/40 tech-transition ${
                     String(row.id) === selectedId ? "bg-primary/10" : String(row.id) === cursor ? ROW_CURSOR : ""
                   }`}
@@ -690,6 +692,7 @@ export function RecordCards({
               type="button"
               {...{ [LIST_ROW_ATTR]: String(row.id) }}
               onClick={() => onOpen(String(row.id))}
+              {...(DESIGN_REFRESH ? { "data-rf-crm-row": "" } : {})}
               className={`flex w-full min-w-0 flex-col gap-0.5 px-4 py-2.5 text-left hover:bg-secondary/40 tech-transition ${
                 String(row.id) === cursorId ? CURSOR_RING : ""
               }`}

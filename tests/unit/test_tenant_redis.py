@@ -944,18 +944,20 @@ _ALLOWED_CC_LITERALS: dict[str, str] = {
         "cc:_unattributed:cost:<day> hash of priced calls with no tenant. "
         "The '_' lead is not a legal org id, so no tenant key can equal it",
     "apps/services/orchestrator/orchestrator/stream_relay.py":
-        "FOLLOW-UP: seven PREFIX constants (:53, :54, :65, :71, :76, :557, :558)",
+        "FOLLOW-UP: seven PREFIX constants (:66, :67, :78, :84, :89, :1527, :1528)",
     # Incident 2026-10-09. Four keys belong to a PROCESS, not to a tenant: its
     # heartbeat, the set of processes, the sweep's claim, and the runs one
     # process holds. That last hash, cc:instance-runs:{id}, DOES hold the org
     # ids, row ids and run ids of many tenants, because one process holds the
     # runs of many orgs, so no single tenant can prefix it. It holds no member
-    # email: the sweep reads the actor from cc:runactor. RUN_OWNER_PREFIX and
-    # RECOVER_PREFIX sit beside cc:active:{tid} and are read wherever it is
-    # read, so they convert with stream_relay's prefixes in the same follow-up.
+    # email: the sweep reads the actor from cc:runactor. RECOVER_PREFIX sits
+    # beside cc:active:{tid}, so it converts with stream_relay's prefixes in
+    # MT-1e slice 2b-2b. RUN_OWNER_PREFIX is the design G holder (task 4348,
+    # answer 70025e60). Its value names a process, so it stays raw (class b).
     "apps/services/orchestrator/orchestrator/run_liveness.py":
-        "FOLLOW-UP: RUN_OWNER_PREFIX and RECOVER_PREFIX convert with stream_relay's "
-        "ACTIVE_PREFIX; INSTANCE_* are process-scoped, and instance-runs holds the "
+        "FOLLOW-UP: RECOVER_PREFIX converts with stream_relay's ACTIVE_PREFIX "
+        "(MT-1e slice 2b-2b). RUN_OWNER_PREFIX (the design G holder) and "
+        "INSTANCE_* are process-scoped and stay raw. instance-runs holds the "
         "org and row ids of many tenants (no emails)",
 }
 
