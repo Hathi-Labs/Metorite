@@ -910,6 +910,10 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
     "app/signup/SignUpForm.tsx": 1,
+    // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
+    // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
+    // the two apart, so the one use in the kit's record panel is pinned here.
+    "lib/studio/kit/record.tsx": 1,
   };
 
   const selects = (rel: string) =>
