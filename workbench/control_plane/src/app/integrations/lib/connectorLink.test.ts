@@ -114,10 +114,10 @@ describe("Disconnect", () => {
 
 describe("the connection sheet of a link row", () => {
   const plan = (r = link({ status: "needs_reconnect", setup_href: "/integrations" })) => panelPlan(r, true);
-  it("offers no Connect again and no Test", () => {
+  it("offers no Connect again, and offers Test (LNK-4b part d)", () => {
     const p = plan();
     expect(p.reconnect).toBe(false);
-    expect(p.test).toBe(false);
+    expect(p.test).toBe(true);
   });
   it("shows the switches as fixed, not editable", () => {
     const p = plan();
