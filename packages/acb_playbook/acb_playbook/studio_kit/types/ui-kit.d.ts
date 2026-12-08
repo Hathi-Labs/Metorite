@@ -25,19 +25,24 @@ export interface AppNavItem {
     meta?: ReactNode;
 }
 
-export declare function AppShell(props: AppShellProps): ReactElement;
+export declare function AppShell(raw: AppShellProps): ReactElement;
 
 export interface AppShellProps {
-    nav: AppNavItem[];
+    nav?: AppNavItem[];
+    items?: AppNavItem[];
+    pageTitle?: string;
     title?: string;
     actions?: ReactNode;
     active?: string;
     onNavigate?: (id: string) => void;
+    activeNav?: string;
+    onNav?: (id: string) => void;
+    onNavChange?: (id: string) => void;
     children?: ReactNode | ((active: string) => ReactNode);
     className?: string;
 }
 
-export declare function AreaChartCard(p: AreaChartCardProps): ReactElement;
+export declare function AreaChartCard(raw: AreaChartCardProps): ReactElement;
 
 export type AreaChartCardProps = ChartCardBase;
 
@@ -57,7 +62,7 @@ export declare function AvatarImage(props: KitAvatarImageProps): ReactElement | 
 
 export declare function Badge(props: KitBadgeProps): ReactElement;
 
-export declare function BarChartCard(p: BarChartCardProps): ReactElement;
+export declare function BarChartCard(raw: BarChartCardProps): ReactElement;
 
 export type BarChartCardProps = ChartCardBase;
 
@@ -167,7 +172,7 @@ export interface CalendarEventData {
     tone?: string;
 }
 
-export declare function CalendarMonth(props: CalendarMonthProps): ReactElement;
+export declare function CalendarMonth(raw: CalendarMonthProps): ReactElement;
 
 export interface CalendarMonthProps {
     events: CalendarEventData[];
@@ -213,6 +218,11 @@ export interface ChartCardBase {
     height?: number;
     numberSystem?: NumberSystem;
     className?: string;
+    index?: string;
+    categoryKey?: string;
+    categories?: string[];
+    yKey?: string;
+    dataKey?: string;
 }
 
 export interface ChartSeries {
@@ -240,16 +250,16 @@ export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "t
 
 export type CheckboxSize = "sm" | "md";
 
-export declare function DataTable(props: DataTableProps): ReactElement;
+export declare function DataTable(raw: DataTableProps): ReactElement;
 
 export interface DataTableColumn {
     key?: string;
     accessorKey?: string;
     header?: string;
-    cell?: (cell: {
-        value: unknown;
-        row: Row;
-    }) => ReactNode;
+    label?: string;
+    title?: string;
+    field?: string;
+    cell?: (cell: any) => ReactNode;
     sortable?: boolean;
     align?: "left" | "right";
     width?: number | string;
@@ -267,6 +277,8 @@ export interface DataTableProps {
     emptyText?: string;
     onRowClick?: (row: Row) => void;
     className?: string;
+    rows?: Row[];
+    searchable?: boolean;
 }
 
 export interface DataTabsProps {
@@ -320,16 +332,18 @@ export interface DialogTriggerProps {
     children?: ReactNode;
 }
 
-export declare function DonutChartCard(props: DonutChartCardProps): ReactElement;
+export declare function DonutChartCard(raw: DonutChartCardProps): ReactElement;
 
 export interface DonutChartCardProps {
     title: string;
     description?: string;
     actions?: ReactNode;
-    data: {
-        name: string;
-        value: number;
-    }[];
+    data: Record<string, unknown>[];
+    nameKey?: string;
+    valueKey?: string;
+    categoryKey?: string;
+    index?: string;
+    dataKey?: string;
     totalLabel?: string;
     numberSystem?: NumberSystem;
     size?: number;
@@ -394,7 +408,7 @@ export interface DropdownMenuTriggerProps {
     children?: ReactNode;
 }
 
-export declare function EmptyState(props: KitEmptyStateProps): ReactElement;
+export declare function EmptyState(raw: KitEmptyStateProps): ReactElement;
 
 export interface FieldSpec {
     key: string;
@@ -434,7 +448,7 @@ export interface FileDropProps {
     className?: string;
 }
 
-export declare function FilterBar(props: FilterBarProps): ReactElement;
+export declare function FilterBar(raw: FilterBarProps): ReactElement;
 
 export interface FilterBarProps {
     search?: string;
@@ -448,7 +462,9 @@ export interface FilterBarProps {
         onChange: (id: string) => void;
     };
     actions?: ReactNode;
+    children?: ReactNode;
     className?: string;
+    onSearch?: (value: string) => void;
 }
 
 export interface FilterChipDef {
@@ -456,6 +472,12 @@ export interface FilterChipDef {
     label: string;
     active?: boolean;
     count?: number;
+    options?: readonly (string | {
+        value: string;
+        label?: string;
+    })[];
+    value?: string;
+    onChange?: (value: string) => void;
 }
 
 export interface FormatOptions {
@@ -491,7 +513,7 @@ export type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "size
 
 export type InputSize = "sm" | "md" | "lg";
 
-export declare function KanbanBoard<T>(props: KanbanBoardProps<T>): ReactElement;
+export declare function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement;
 
 export interface KanbanBoardProps<T> {
     columns: KanbanColumnDef<T>[];
@@ -502,6 +524,9 @@ export interface KanbanBoardProps<T> {
     onMoveItem?: (itemId: string | number, toColumn: string, index: number) => void;
     getId?: (item: T) => string | number;
     onItemClick?: (item: T) => void;
+    onCardClick?: (id: string | number) => void;
+    onCardMove?: (itemId: string | number, toColumn: string, index: number) => void;
+    cards?: T[];
     emptyLabel?: string;
     className?: string;
 }
@@ -523,6 +548,9 @@ export interface KanbanColumnDef<T = unknown> {
     title: string;
     tone?: string;
     items?: T[];
+    cards?: T[];
+    key?: string;
+    label?: string;
 }
 
 export interface KanbanDrop {
@@ -566,6 +594,8 @@ export interface KitEmptyStateProps {
     title: string;
     description?: string;
     action?: ReactNode;
+    actionLabel?: string;
+    onAction?: () => void;
     className?: string;
 }
 
@@ -602,6 +632,8 @@ export interface KitStatTileProps {
     unit?: string;
     icon?: string;
     good?: boolean;
+    hint?: string;
+    className?: string;
 }
 
 export interface KitSwitchProps {
@@ -616,9 +648,13 @@ export interface KitSwitchProps {
 
 export type KitTableProps = HTMLAttributes<HTMLTableElement>;
 
+export interface KitToastApi extends ToastApi {
+    toast: (call: ToastCall) => string;
+}
+
 export declare function Label(props: KitLabelProps): ReactElement;
 
-export declare function LineChartCard(p: LineChartCardProps): ReactElement;
+export declare function LineChartCard(raw: LineChartCardProps): ReactElement;
 
 export type LineChartCardProps = ChartCardBase;
 
@@ -636,11 +672,12 @@ export declare function OverflowTip(props: {
     className?: string;
 }): ReactElement;
 
-export declare function PageHeader(props: PageHeaderProps): ReactElement;
+export declare function PageHeader(raw: PageHeaderProps): ReactElement;
 
 export interface PageHeaderProps {
     title: string;
     description?: string;
+    subtitle?: string;
     actions?: ReactNode;
     className?: string;
 }
@@ -666,7 +703,7 @@ export interface RecordField {
     edit?: ReactNode;
 }
 
-export declare function RecordPanel(props: RecordPanelProps): ReactElement;
+export declare function RecordPanel(raw: RecordPanelProps): ReactElement;
 
 export interface RecordPanelProps {
     open: boolean;
@@ -683,6 +720,7 @@ export interface RecordPanelProps {
     tab?: "details" | "activity";
     onTabChange?: (tab: "details" | "activity") => void;
     footer?: ReactNode;
+    actions?: ReactNode;
 }
 
 export type RelationNames = Readonly<Record<string, string | null>>;
@@ -782,7 +820,7 @@ export interface SortOption {
     label: string;
 }
 
-export declare function StatTile(props: KitStatTileProps): ReactElement;
+export declare function StatTile(raw: KitStatTileProps): ReactElement;
 
 export interface StepDef {
     id: string;
@@ -790,12 +828,17 @@ export interface StepDef {
     description?: string;
 }
 
-export declare function Stepper(props: StepperProps): ReactElement;
+export declare function Stepper(raw: StepperProps): ReactElement;
 
 export interface StepperProps {
-    steps: StepDef[];
-    current: string;
-    onStepClick?: (id: string) => void;
+    steps: (StepDef | {
+        id?: string;
+        label?: string;
+        title?: string;
+        description?: string;
+    })[];
+    current: string | number;
+    onStepClick?: (id: any) => void;
     className?: string;
 }
 
@@ -994,6 +1037,13 @@ export interface ToastApi {
     dismissAll(): void;
 }
 
+export type ToastCall = string | {
+    title?: string;
+    description?: string;
+    variant?: string;
+    key?: string;
+};
+
 export type ToastMessage<T> = string | ((value: T) => string);
 
 export interface ToastPromiseSpec<T> {
@@ -1032,7 +1082,7 @@ export interface ViewDef {
     count?: number;
 }
 
-export declare function ViewSwitcher(props: ViewSwitcherProps): ReactElement;
+export declare function ViewSwitcher(raw: ViewSwitcherProps): ReactElement;
 
 export interface ViewSwitcherProps {
     views?: readonly ViewDef[];
@@ -1041,12 +1091,22 @@ export interface ViewSwitcherProps {
     onValueChange?: (id: string) => void;
     actions?: ReactNode;
     className?: string;
+    options?: readonly ViewDef[];
+    onChange?: (id: string) => void;
 }
 
 export declare function chartTheme(system?: NumberSystem): ChartTheme;
 
-export declare function formatMoney(value: unknown, opts?: FormatOptions): string;
+export declare function formatMoney(value: unknown, options?: FormatOptions | string): string;
 
 export declare function formatNumber(value: unknown, opts?: FormatOptions): string;
 
-export declare function useToast(): ToastApi;
+export declare function linkId(value: unknown): string | null;
+
+export declare function linkIds(value: unknown): string[];
+
+export declare function moneyValue(value: unknown): number;
+
+export declare function sameLink(a: unknown, b: unknown): boolean;
+
+export declare function useToast(): KitToastApi;
