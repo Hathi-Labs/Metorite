@@ -76,7 +76,7 @@ def test_get_returns_the_tally_record(system):
         ("tally", catalog.MACOS),
         ("no-such-kind", catalog.WINDOWS),
         ("no-such-kind", catalog.DEV),
-        ("", catalog.WINDOWS),
+        ("Tally", catalog.WINDOWS),
     ],
 )
 def test_get_refuses_an_unknown_or_unoffered_kind_in_one_sentence(kind, system):
@@ -97,8 +97,62 @@ def test_the_closed_words_fall_back_to_tally():
 def test_macos_refuses_tally_in_one_sentence(monkeypatch):
     _on(monkeypatch, catalog.MACOS)
     with pytest.raises(SettingsError) as err:
-        Settings().validate()
+        Settings(kind="tally").validate()
     assert "tally" in str(err.value) and _one_sentence(str(err.value))
+
+
+def test_the_macos_default_is_unset_and_valid(monkeypatch):
+    """Review P1: a fresh Mac starts. Its default kind is "not chosen yet"."""
+    _on(monkeypatch, catalog.MACOS)
+    assert Settings().validate().kind == catalog.UNSET
+
+
+@pytest.mark.parametrize("system", [catalog.WINDOWS, catalog.MACOS, catalog.DEV])
+def test_unset_is_valid_on_each_system_and_never_offered(monkeypatch, system):
+    _on(monkeypatch, system)
+    assert Settings(kind=catalog.UNSET).validate().kind == catalog.UNSET
+    assert catalog.UNSET not in catalog.offered(system)
+    assert catalog.get(catalog.UNSET, system) is catalog.UNSET_PLUGIN
+
+
+@pytest.mark.parametrize(
+    ("system", "kind"),
+    [
+        (catalog.WINDOWS, "tally"),
+        (catalog.DEV, "tally"),
+        (catalog.MACOS, catalog.UNSET),
+    ],
+)
+def test_the_default_kind_comes_from_the_system(monkeypatch, system, kind):
+    assert catalog.default_kind(system) == kind
+    _on(monkeypatch, system)
+    assert Settings().kind == kind
+
+
+def test_an_old_windows_settings_file_with_no_kind_stays_tally(tmp_path, monkeypatch):
+    """Review P1: each existing Windows install keeps working. Its settings
+    file has no KIND key."""
+    import json
+
+    from tally_bridge.settings import FileSettingsStore
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert catalog.this_system() == catalog.WINDOWS
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"ALLOWED_COMPANIES": "Alpha Co", "COPY_DIR": ""}), encoding="utf-8")
+    assert FileSettingsStore(path).load().kind == "tally"
+    assert FileSettingsStore(tmp_path / "none.json").load().kind == "tally"
+
+
+def test_a_new_mac_loads_and_saves_the_unset_kind(tmp_path, monkeypatch):
+    from tally_bridge.settings import FileSettingsStore
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    store = FileSettingsStore(tmp_path / "settings.json")
+    settings = store.load()  # no file yet
+    assert settings.kind == catalog.UNSET
+    store.save(settings)
+    assert store.load().kind == catalog.UNSET
 
 
 @pytest.mark.parametrize("system", [catalog.WINDOWS, catalog.DEV])
@@ -130,9 +184,7 @@ def test_windows_refuses_a_kind_that_the_catalog_does_not_hold(monkeypatch):
 
 def test_bc_auth_windows_is_refused_on_macos(monkeypatch):
     _on(monkeypatch, catalog.MACOS)
-    # The catalog offers no kind on macOS yet. Offer one, so only the rule of
-    # BC_AUTH can refuse.
-    monkeypatch.setattr(catalog, "offered", lambda system: ("tally",))
+    # The default kind on macOS is UNSET, so only the rule of BC_AUTH can refuse.
     with pytest.raises(SettingsError) as err:
         Settings(bc_auth="windows").validate()
     assert "BC_AUTH" in str(err.value)
@@ -174,7 +226,7 @@ def test_the_factories_refuse_a_kind_with_no_plugin(monkeypatch):
         factories.for_kind("business-central")
     _on(monkeypatch, catalog.MACOS)
     with pytest.raises(factories.PluginError):
-        factories.source(Settings())
+        factories.source(Settings(kind="tally"))
 
 
 # --- _serve and the address app take the plug-in ----------------------------------
@@ -221,7 +273,7 @@ def test_serve_builds_the_source_and_the_mcp_of_the_plugin(tmp_path, monkeypatch
     from tally_bridge import __main__ as cli
 
     fake = _Fake()
-    plugin = factories.Factories("tally", fake.source, fake.build_mcp)
+    plugin = factories.Factories("tally", fake.source, fake.build_mcp, local_copy=True)
     asked: list[str] = []
 
     def for_kind(kind, system=None):
@@ -273,3 +325,101 @@ def test_serve_refuses_a_kind_with_no_plugin_in_one_sentence(tmp_path, monkeypat
     )
     assert cli._serve(args, need_secret=False) == 2
     assert "connector kind" in capsys.readouterr().err
+
+
+def test_the_tally_plugin_keeps_the_local_copy_and_unset_does_not():
+    assert factories.for_kind("tally").local_copy is True
+    assert factories.for_kind(catalog.UNSET).local_copy is False
+
+
+def _serve_args(tmp_path, **kw):
+    return argparse.Namespace(
+        **{
+            "windows": False,
+            "settings_file": str(tmp_path / "settings.json"),
+            "dev_secret_file": str(tmp_path / "secrets.json"),
+            "dev_copy_key_file": None,
+            "status_file": None,
+            "dev_link_file": None,
+            **kw,
+        }
+    )
+
+
+def _fake_uvicorn(monkeypatch, seen):
+    import uvicorn
+    from tally_bridge import __main__ as cli
+
+    class Config:
+        def __init__(self, app, **kw):
+            seen["app"] = app
+
+    class Server:
+        def __init__(self, config):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Config", Config)
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(cli, "_awake_while", lambda keep, run, awake=None: seen.update(ran=True))
+
+
+def test_serve_with_the_unset_kind_serves_health_and_no_tools(tmp_path, monkeypatch):
+    """Review P1: kind "" serves the setup page and /health, the source is
+    down, and the MCP app has no tools. COPY_DIR with no key does not stop it,
+    because UNSET has no local copy (review P2)."""
+    import asyncio
+    import json
+
+    from tally_bridge import __main__ as cli
+
+    _on(monkeypatch, catalog.MACOS)
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"COPY_DIR": str(tmp_path / "copy")}), encoding="utf-8"
+    )
+    built: list = []
+    real = factories.for_kind
+
+    def spy(kind, system=None):
+        f = real(kind, system)
+
+        def build(source, live, copy):
+            built.append((source, copy, f.build_mcp(source, live, copy)))
+            return built[-1][2]
+
+        return factories.Factories(f.kind, f.source, build, f.local_copy)
+
+    monkeypatch.setattr(factories, "for_kind", spy)
+    seen: dict = {}
+    _fake_uvicorn(monkeypatch, seen)
+    assert cli._serve(_serve_args(tmp_path), need_secret=False) == 0
+    assert seen["ran"]
+    ((source, copy, mcp),) = built
+    assert copy is None and asyncio.run(source.is_up()) is False
+    assert asyncio.run(mcp.list_tools()) == []
+    with TestClient(seen["app"], base_url="http://127.0.0.1:8765") as c:
+        assert c.get("/health").json() == {"ok": True, "tally": "down"}
+        assert c.get("/setup").status_code != 404
+
+
+def test_serve_builds_the_copy_only_for_a_plugin_with_the_local_copy(tmp_path, monkeypatch):
+    """Review P2: Tally with COPY_DIR and no key stops as before. The copy
+    store goes to the MCP factory only when the plug-in keeps a copy."""
+    import json
+
+    from tally_bridge import __main__ as cli
+    from tally_bridge.localcopy import CopyStore
+
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"COPY_DIR": str(tmp_path / "copy")}), encoding="utf-8"
+    )
+    seen: dict = {}
+    _fake_uvicorn(monkeypatch, seen)
+    assert cli._serve(_serve_args(tmp_path), need_secret=False) == 2  # tally, no key file
+
+    for keeps, want in ((True, CopyStore), (False, type(None))):
+        fake = _Fake()
+        plugin = factories.Factories("tally", fake.source, fake.build_mcp, local_copy=keeps)
+        monkeypatch.setattr(factories, "for_kind", lambda kind, system=None, p=plugin: p)
+        args = _serve_args(tmp_path, dev_copy_key_file=str(tmp_path / "copy.key"))
+        assert cli._serve(args, need_secret=False) == 0
+        assert isinstance(fake.calls[1][3], want)

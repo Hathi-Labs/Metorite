@@ -552,11 +552,6 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
             file=sys.stderr,
         )
         return 2
-    try:
-        copy = _copy_store(args, settings)
-    except SettingsError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
     # CONN-2 (§3.8.16.2): the plug-in of the kind gives the local source and
     # the MCP app. No site here names a kind.
     from tally_bridge.plugins import factories
@@ -564,6 +559,13 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
     try:
         plugin = factories.for_kind(settings.kind)
     except factories.PluginError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        # The local copy reads through the Tally reader (TLY-4). A kind with
+        # no local copy serves with none.
+        copy = _copy_store(args, settings) if plugin.local_copy else None
+    except SettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     source = plugin.source(settings)

@@ -57,7 +57,7 @@ def snapshot(
         "tally_up": tally_up,
         "link": link_mode,
     }
-    if kind:
+    if kind is not None:
         out["kind"] = kind
     return out
 

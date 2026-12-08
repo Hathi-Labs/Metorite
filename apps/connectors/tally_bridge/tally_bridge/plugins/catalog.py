@@ -11,6 +11,12 @@ The systems are ``windows`` and ``macos``. :func:`this_system` reads
 Linux, is ``dev``, and ``dev`` offers every kind, so the tests on Linux keep
 working. BC-OP-4b (task 5609) adds the Business Central row.
 
+The kind ``UNSET`` ("") means "not chosen yet". Each system accepts it, and
+``offered`` never lists it. :func:`default_kind` gives the kind of a new
+install: ``tally`` on Windows and on a dev box, so an old Windows settings file
+with no ``KIND`` stays Tally, and ``UNSET`` on macOS, where the person chooses
+the kind on the setup page.
+
 Fence: ``tests/unit/test_tally_bridge_fences.py`` (this file imports nothing of
 the program) and ``tests/unit/test_connector_plugins.py``.
 """
@@ -52,7 +58,18 @@ PLUGINS: tuple[Plugin, ...] = (
     ),
 )
 
+#: "Not chosen yet". It is valid on each system. ``offered`` never lists it.
+UNSET = ""
+UNSET_PLUGIN = Plugin(
+    kind=UNSET,
+    label="Not chosen",
+    systems=frozenset({WINDOWS, MACOS}),
+    closed_words="No connector kind is chosen",
+)
+
 _BY_KIND = {p.kind: p for p in PLUGINS}
+#: The kind of a new install on each system (CONN-D4). Any other system is UNSET.
+_DEFAULT_KIND = {WINDOWS: "tally", DEV: "tally"}
 
 
 def this_system(platform: str | None = None) -> str:
@@ -71,9 +88,18 @@ def offered(system: str) -> tuple[str, ...]:
     return tuple(p.kind for p in PLUGINS if system == DEV or system in p.systems)
 
 
+def default_kind(system: str) -> str:
+    """The kind of a new install on *system*: ``tally`` on Windows and on a dev
+    box, and ``UNSET`` on macOS."""
+    return _DEFAULT_KIND.get(system, UNSET)
+
+
 def get(kind: str, system: str) -> Plugin:
-    """The record of *kind*. Raises ``PluginError`` with one plain sentence
-    when the table does not hold the kind, or *system* does not offer it."""
+    """The record of *kind*. ``UNSET`` gives ``UNSET_PLUGIN`` on each system.
+    Raises ``PluginError`` with one plain sentence when the table does not
+    hold the kind, or *system* does not offer it."""
+    if kind == UNSET:
+        return UNSET_PLUGIN
     plugin = _BY_KIND.get(kind)
     if plugin is None or kind not in offered(system):
         raise PluginError(f"This computer does not offer the connector kind {kind!r}.")
@@ -83,5 +109,7 @@ def get(kind: str, system: str) -> Plugin:
 def closed_words(kind: object) -> str:
     """The tray words of *kind* when its local system does not answer. A
     missing or unknown kind gives the words of Tally."""
+    if kind == UNSET:
+        return UNSET_PLUGIN.closed_words
     plugin = _BY_KIND.get(kind) if isinstance(kind, str) else None
     return plugin.closed_words if plugin is not None else DEFAULT_CLOSED_WORDS
