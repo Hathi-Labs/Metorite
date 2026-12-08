@@ -721,7 +721,10 @@ async def test_r8_the_test_button_sends_nothing_for_a_link_row(ns, no_request) -
         await _set_status(ns.org_a, name, status)
         res = await _call(_user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name}/test")
         assert res.status_code == 200, res.text
-        assert res.json() == {"ok": False, "tools": None, "error": "no_url"}
+        # LNK-4b part (d): the Test of a link row reads the health key and
+        # makes no call. This org is off LINK_CONNECTOR_ORGS, so the flag
+        # check answers first, for both statuses.
+        assert res.json() == {"ok": False, "tools": None, "error": "link_off"}
     assert no_request == []
 
 

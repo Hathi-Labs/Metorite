@@ -81,7 +81,7 @@ def test_the_converter_keeps_three_heading_sizes_with_inline_font_sizes() -> Non
     assert '<h2 style="margin: 16px 0 8px 0; font-size: 18px;' in out.html
     assert out.html.count("font-size: 16px") == 2  # a level 4 heading is a level 3
     assert "<h4" not in out.html
-    assert out.text == "# One\n\n## Two\n\n### Three\n\n#### Four"
+    assert out.text == "One\n\nTwo\n\nThree\n\nFour"  # task 5536: no marks
 
 
 def test_the_converter_keeps_a_nested_list_in_both_parts() -> None:
@@ -91,7 +91,7 @@ def test_the_converter_keeps_a_nested_list_in_both_parts() -> None:
     assert out.html.startswith('<ol style="margin: 0 0 12px 0; padding-left: 24px">')
     assert '<ul style="margin: 4px 0 0 0; padding-left: 24px">' in out.html
     assert out.html.index("<ul") < out.html.index("Q3") < out.html.index("</ol>")
-    assert out.text == "1. Budget\n   - Q3\n   - Q4\n2. Hiring"
+    assert out.text == "1. Budget\n   \u2022 Q3\n   \u2022 Q4\n2. Hiring"
 
 
 def test_the_converter_numbers_a_list_that_starts_late_itself() -> None:
@@ -106,7 +106,9 @@ def test_the_converter_keeps_bold_italics_and_strikethrough() -> None:
     out = mm.mail_bodies("A **bold**, an _italic_ and a ~~gone~~ word.")
     assert out.html == ('<p style="margin: 0 0 12px 0">A <strong>bold</strong>, an '
                         "<em>italic</em> and a <s>gone</s> word.</p>")
-    assert out.text == "A **bold**, an _italic_ and a ~~gone~~ word."
+    # Task 5536: bold and italics lose their marks. Strikethrough keeps them,
+    # so a struck word never reads as kept.
+    assert out.text == "A bold, an italic and a ~~gone~~ word."
 
 
 def test_the_converter_keeps_each_link_the_sanitizer_keeps() -> None:
@@ -117,8 +119,8 @@ def test_the_converter_keeps_each_link_the_sanitizer_keeps() -> None:
     assert out.html is not None
     for href in ("https://e.test/r", "mailto:p@e.test", "tel:+911234", "https://e.test/x"):
         assert f'<a href="{href}">' in out.html
-    assert out.text == ("See [the report](https://e.test/r), [Priya](mailto:p@e.test) "
-                        "and [call](tel:+911234) or <https://e.test/x>.")
+    assert out.text == ("See the report (https://e.test/r), Priya (p@e.test) "
+                        "and call (tel:+911234) or <https://e.test/x>.")
 
 
 def test_an_http_link_shows_its_words_and_its_address_as_text() -> None:
@@ -127,7 +129,7 @@ def test_an_http_link_shows_its_words_and_its_address_as_text() -> None:
     out = mm.mail_bodies("- [old site](http://e.test/o)")
     assert out.html is not None and "<a" not in out.html
     assert "old site (http://e.test/o)" in out.html
-    assert out.text == "- [old site](http://e.test/o)"
+    assert out.text == "\u2022 old site (http://e.test/o)"
 
 
 def test_the_converter_keeps_a_table_with_inline_borders() -> None:
@@ -142,7 +144,7 @@ def test_the_converter_keeps_a_table_with_inline_borders() -> None:
             ) in out.html
     assert ('<td style="border: 1px solid #cccccc; padding: 6px 10px; '
             'text-align: right">10</td>') in out.html
-    assert out.text == "| Item | Cost |\n|---|--:|\n| A | 10 |"
+    assert out.text == "Item | Cost\nA | 10"
 
 
 def test_the_converter_writes_a_quote_and_code_with_kept_tags_only() -> None:
@@ -155,7 +157,8 @@ def test_the_converter_writes_a_quote_and_code_with_kept_tags_only() -> None:
     assert "border-left: 3px solid #cccccc" in out.html
     assert "font-family: Consolas, Menlo, monospace" in out.html
     assert "line 1<br>line 2" in out.html and "<hr style=" in out.html
-    assert out.text.startswith("> a quote\n\nUse `x = 1`.")
+    assert out.text == ("> a quote\n\nUse x = 1.\n\n   line 1\n   line 2\n\n"
+                        + "-" * 24 + "\n\nEnd")
 
 
 # ── 2. Nothing that loads or runs goes out ──────────────────────────────────
@@ -204,7 +207,7 @@ def test_an_image_never_loads() -> None:
     out = mm.mail_bodies("- ![logo *x*](https://e.test/logo.png)")
     assert out.html is not None and "<img" not in out.html
     assert "e.test/logo.png" not in out.html
-    assert out.text == "- ![logo *x*](https://e.test/logo.png)"
+    assert out.text == "\u2022 logo x"  # the alt text, with no marks
 
 
 def test_a_style_that_loads_a_resource_never_goes_out(monkeypatch) -> None:
@@ -223,7 +226,7 @@ def test_a_character_reference_never_becomes_a_hidden_character() -> None:
     assert out.html is not None
     for hidden in ("\u200b", "\u202e"):
         assert hidden not in out.html and hidden not in out.text
-    assert out.text == "- a&#8203;b &#x202E; &amp;"
+    assert out.text == "\u2022 a&#8203;b &#x202E; &amp;"
 
 
 def test_the_final_pass_alone_drops_what_loads_or_runs() -> None:
@@ -299,7 +302,7 @@ def test_the_words_of_a_link_show_beside_its_address() -> None:
     out = mm.mail_bodies(f"- [Pay the invoice]({EVIL})")
     assert out.html is not None
     assert f'Pay the invoice (<a href="{EVIL}">{EVIL}</a>)' in out.html
-    assert out.text == f"- [Pay the invoice]({EVIL})"  # the text part as written
+    assert out.text == f"\u2022 Pay the invoice ({EVIL})"  # words, then the address
 
 
 @pytest.mark.parametrize("body", [
@@ -323,7 +326,9 @@ def test_the_text_part_never_loses_a_character(body: str) -> None:
     a body with no real structure gets no HTML. Mutation: build the text part
     from the render, or count ``a*b*c`` as italics → red."""
     assert mm.mail_bodies(body) == (body, None)
-    assert mm.mail_bodies(f"- item\n\n{body}").text == f"- item\n\n{body}"
+    # Beside real structure the text part loses the list mark only (task
+    # 5536). An autolink keeps its angle brackets.
+    assert mm.mail_bodies(f"- item\n\n{body}").text == f"\u2022 item\n\n{body}"
 
 
 def test_marks_inside_a_word_stay_as_typed_in_the_html() -> None:
@@ -339,9 +344,20 @@ def test_marks_inside_a_word_stay_as_typed_in_the_html() -> None:
     "- one\n- two", "## Plan", "**bold** words", "| a | b |\n|---|---|\n| 1 | 2 |",
     "Use `x = 1`", "See [the plan](https://e.test/p)", "_note_ this",
 ])
-def test_real_structure_sends_html_and_its_text_as_written(body: str) -> None:
+def test_real_structure_sends_html_and_a_text_part_with_no_marks(body: str) -> None:
+    """Task 5536: the text part of a formatted mail carries no Markdown mark.
+    Mutation: send the Markdown as written → red."""
     out = mm.mail_bodies(body)
-    assert out.html is not None and out.text == body
+    assert out.html is not None
+    assert out.text == _NO_MARKS[body]
+
+
+_NO_MARKS = {
+    "- one\n- two": "\u2022 one\n\u2022 two", "## Plan": "Plan",
+    "**bold** words": "bold words", "| a | b |\n|---|---|\n| 1 | 2 |": "a | b\n1 | 2",
+    "Use `x = 1`": "Use x = 1", "See [the plan](https://e.test/p)": "See the plan (https://e.test/p)",
+    "_note_ this": "note this",
+}
 
 
 def _deep_list(depth: int) -> str:
@@ -374,7 +390,7 @@ def test_a_body_below_the_parser_limit_keeps_its_html(body: str) -> None:
     """The word count of round 1 sent these as text with no cut. Mutation:
     a depth limit of 8 levels → red."""
     out = mm.mail_bodies(body)
-    assert out.html is not None and out.text == body
+    assert out.html is not None and out.text != body and "](" not in out.text
 
 
 @pytest.mark.parametrize("body", [
@@ -415,7 +431,7 @@ def test_a_bidi_control_goes_from_both_parts() -> None:
     assert out.html is not None
     for c in controls:
         assert c not in out.text and c not in out.html
-    assert out.text == "- pay now\u200b"
+    assert out.text == "\u2022 pay now\u200b"
     assert mm.mail_bodies(f"Hi{chr(0x202E)} Kim") == ("Hi Kim", None)
 
 
@@ -425,7 +441,7 @@ def test_a_fault_of_the_converter_sends_the_text(monkeypatch) -> None:
     def broken(_text: str) -> str:
         raise RecursionError("deep")
 
-    monkeypatch.setattr(mm, "_convert", broken)
+    monkeypatch.setattr(mm, "_convert_parts", broken)
     assert mm.mail_bodies("- one") == ("- one", None)
     assert mm.draft_text("- one") == ("- one", False)
 
@@ -469,8 +485,23 @@ GOLDEN_HTML = (
     '(<a href="https://e.test/plan">https://e.test/plan</a>).'
     "<br>Best,<br>Jane</p>"
 )
-#: The text part is the Markdown as written (the review of task 3605, P2).
-GOLDEN_TEXT = GOLDEN_MD
+#: The text part carries no Markdown mark (task 5536). Each list item starts
+#: with a bullet or its number, and a link shows its words and its address.
+GOLDEN_TEXT = (
+    "Agenda\n"
+    "\n"
+    "1. Budget\n"
+    "   \u2022 Q3 numbers\n"
+    "   \u2022 Risks\n"
+    "2. Hiring\n"
+    "\n"
+    "Item | Cost\n"
+    "Laptops | 4\n"
+    "\n"
+    "See the plan (https://e.test/plan).\n"
+    "Best,\n"
+    "Jane"
+)
 
 
 def test_the_golden_sample_gives_the_golden_html_and_text() -> None:
@@ -509,6 +540,7 @@ def test_plain_prose_keeps_its_own_text_and_no_html(plain: str) -> None:
 
 
 REPLY_WITH_QUOTE = "Hi Sam,\n\n**Yes**, Friday works.\n\n> Can we meet on Friday?"
+REPLY_TEXT = "Hi Sam,\n\nYes, Friday works.\n\n> Can we meet on Friday?"
 
 
 def test_a_reply_that_quotes_the_sender_keeps_its_html_and_one_signature_at_the_end() -> None:
@@ -520,7 +552,7 @@ def test_a_reply_that_quotes_the_sender_keeps_its_html_and_one_signature_at_the_
     assert parts.html is not None and "<strong>Yes</strong>" in parts.html
     assert "border-left: 3px solid #cccccc" in parts.html
     text, html = build_signed_bodies(SIG, *parts, quoted_thread=False)
-    assert text == f"{REPLY_WITH_QUOTE}\n\n{SIG_TEXT}"
+    assert text == f"{REPLY_TEXT}\n\n{SIG_TEXT}"
     assert html is not None and html.endswith(f"<br><br>{SIG}") and html.count(SIG) == 1
 
 
@@ -628,7 +660,7 @@ async def test_the_send_route_signs_a_markdown_reply_with_a_quote_at_the_end(mon
     """The route passes ``quoted_thread=False`` for a Markdown body. Mutation:
     drop it → the text part signs above the quote → red."""
     sent = await _route_send(monkeypatch, body_text=REPLY_WITH_QUOTE, body_markdown=True)
-    assert sent["body_text"] == f"{REPLY_WITH_QUOTE}\n\n{SIG_TEXT}"
+    assert sent["body_text"] == f"{REPLY_TEXT}\n\n{SIG_TEXT}"
     assert sent["body_html"].endswith(f"<br><br>{SIG}")
     assert "<strong>Yes</strong>" in sent["body_html"]
 
@@ -665,11 +697,11 @@ async def test_the_send_route_sends_the_text_when_the_converter_fails(monkeypatc
 
 
 def test_a_draft_save_keeps_the_text_part_and_says_so() -> None:
-    """A draft holds text only. Mutation: save the Markdown source, or drop
-    the ``formatting`` key → red."""
+    """A draft holds the Markdown as written (task 5536 leaves drafts as they
+    were). Mutation: drop the ``formatting`` key → red."""
     req = drafting.DraftUpsertRequest(account_id="acc-1", body=GOLDEN_MD, body_markdown=True)
     out, extra = drafting._markdown_draft_text(req)
-    assert out.body == GOLDEN_TEXT and extra == {"formatting": "text_only"}
+    assert out.body == GOLDEN_MD and extra == {"formatting": "text_only"}
     plain = drafting.DraftUpsertRequest(account_id="acc-1", body="Hi.", body_markdown=True)
     assert drafting._markdown_draft_text(plain) == (plain, {})
     off = drafting.DraftUpsertRequest(account_id="acc-1", body=GOLDEN_MD)
@@ -721,7 +753,7 @@ async def test_a_draft_save_writes_the_text_part_and_one_signature(monkeypatch) 
         account_id="acc-1", to=["kim@client.test"], subject="Plan", body=GOLDEN_MD,
         body_markdown=True, from_chat=True), SimpleNamespace(email="jane@acme.test"))
     [kw] = created
-    assert kw["body_text"] == f"{GOLDEN_TEXT}\n\n{SIG_TEXT}"
+    assert kw["body_text"] == f"{GOLDEN_MD}\n\n{SIG_TEXT}"
     assert kw["body_text"].count(SIG_TEXT) == 1 and kw.get("body_html") is None
     assert out == {"id": "d1", "formatting": "text_only"}
 
@@ -799,12 +831,12 @@ async def _held_act(answer: str) -> dict[str, Any]:
 
 async def test_the_held_card_act_sends_the_text_part_only(world) -> None:
     """A held run (a ``no_egress`` run, H-236) sends no HTML. Its text is the
-    Markdown as written, so each link shows its address. Mutation: send
-    ``body_markdown=True`` → red."""
+    text part with no marks (task 5536), so each link shows its address.
+    Mutation: send ``body_markdown=True`` → red."""
     await _held_act(_answer(body="See [the form](https://e.test/f).\n\n- one"))
     [sent] = world["sends"].mails
     assert sent.body_markdown is False and sent.body_html is None
-    assert sent.body_text == "See [the form](https://e.test/f).\n\n- one"
+    assert sent.body_text == "See the form (https://e.test/f).\n\n\u2022 one"
 
 
 async def test_the_held_card_save_keeps_the_text_and_says_so(world) -> None:
@@ -897,7 +929,8 @@ async def test_the_reply_card_act_of_a_held_chat_sends_the_text_part(monkeypatch
     w = _ReplyWorld(monkeypatch)
     await w.act(held=True)
     [sent] = w.sent
-    assert sent.body_markdown is False and sent.body_text == TEXT_MD
+    assert sent.body_markdown is False
+    assert sent.body_text == "Hi Kim,\n\n\u2022 Rates for May\n\u2022 Terms"  # no marks
 
 
 async def test_a_reply_record_names_its_held_flag_and_fails_closed(monkeypatch) -> None:

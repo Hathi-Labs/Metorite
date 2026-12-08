@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import asyncio
 import socket  # noqa: F401 - tests patch g.socket.socket (same module object)
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -601,6 +602,21 @@ def is_link_server(server: Any) -> bool:
     return str(getattr(server, "transport", "") or "").strip().lower() == LINK_TRANSPORT
 
 
+def connector_kind_of(server: Any) -> str:
+    """The connector kind of a ``link`` row, from either shape (BC-OP-4a,
+    §3.8.15.1). An orchestrator ``McpServer`` carries ``connector_kind``. A
+    gateway ``StoredServer`` carries ``connector["kind"]``. Empty when
+    neither holds it. ``client_for`` reads it once, and nothing else parses
+    it."""
+    direct = getattr(server, "connector_kind", None)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip().lower()
+    facts = getattr(server, "connector", None)
+    if isinstance(facts, Mapping):
+        return str(facts.get("kind") or "").strip().lower()
+    return ""
+
+
 def url_for(server: Any) -> str:
     """The URL that an MCP client of *server* sends to: the fixed link URL for
     a ``link`` row (D8), else the URL of the row."""
@@ -620,12 +636,13 @@ async def client_for(server: Any, *, budget: AnswerBudget | None = None) -> http
     ``connections.link_transport.LinkTransport``, with the org and the
     connection of the row, never a URL of its own. Its org must be on
     ``LINK_CONNECTOR_ORGS``, else :class:`OutboundRefused`, so the link ships
-    dark. The chat (``orchestrator/_maf_mcp.py``) and Studio
+    dark. BC-OP-4a: a row of the kind ``business-central`` also needs
+    ``BC_CONNECTOR_ORGS`` (:func:`connector_kind_of`). The chat (``orchestrator/_maf_mcp.py``) and Studio
     (``connections/mcp_tools.py``) call it, and neither builds a client of
     its own. Fences: ``tests/unit/test_connector_link_transport.py`` and
     ``tests/unit/test_connector_link_shape.py``."""
     if is_link_server(server):
-        from acb_auth.connector_pairing import link_connector_allowed
+        from acb_auth.connector_pairing import connector_kind_allowed, link_connector_allowed
 
         from gateway.connections.link_transport import LINK_HOST, link_client
 
@@ -634,6 +651,8 @@ async def client_for(server: Any, *, budget: AnswerBudget | None = None) -> http
         if not org or not conn:
             raise OutboundRefused(LINK_HOST, "no connection")
         if not link_connector_allowed(org):
+            raise OutboundRefused(LINK_HOST, "flag off")
+        if not connector_kind_allowed(connector_kind_of(server), org):
             raise OutboundRefused(LINK_HOST, "flag off")
         return link_client(org, conn, budget=budget)
     url = str(getattr(server, "url", "") or "")
@@ -662,6 +681,7 @@ __all__ = [
     "check_mcp_url",
     "check_url",
     "client_for",
+    "connector_kind_of",
     "deadline",
     "is_link_server",
     "mcp_client",
