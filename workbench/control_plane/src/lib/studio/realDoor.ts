@@ -488,6 +488,11 @@ export const AI_CREDITS_SENTENCE =
   "Your organization is out of AI credits. An admin can add credits in Settings, Billing.";
 /** STU-CF-R3 C. The viewer used the monthly AI cap of this app: `screen_ai.BUDGET_TEXT`. */
 export const AI_BUDGET_SENTENCE = "This app used all of your AI for this month. It opens again next month.";
+/**
+ * STU-CF-R3 C. Another AI call of this viewer is still in flight, and its reservation fills the month
+ * for now: `screen_ai.BUSY_TEXT`. The month is not full, so the sentence does not say "next month".
+ */
+export const AI_BUSY_SENTENCE = "Another AI request of yours is still running. Try again in a minute.";
 /** STU-CF-R3 C. The AI gave no answer in time, or no answer at all. */
 export const AI_DOWN_SENTENCE = "The AI did not answer, so try again in a minute.";
 /**
@@ -505,6 +510,7 @@ export function aiRefusal(status: number, body: unknown, retryAfter?: string | n
   if (status === 404) return AI_OFF_SENTENCE;
   if (status === 402) return AI_CREDITS_SENTENCE;
   if (status === 429 && d.code === "ai_budget_exhausted") return AI_BUDGET_SENTENCE;
+  if (status === 429 && d.code === "ai_busy") return AI_BUSY_SENTENCE;
   if (status === 403 && d.code === "ai_refused") return AI_REFUSED_SENTENCE;
   if (status === 0 || status === 502 || status === 503 || status === 504) return AI_DOWN_SENTENCE;
   return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;

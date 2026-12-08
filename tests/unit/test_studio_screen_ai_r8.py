@@ -33,15 +33,22 @@ c. With ``STUDIO_SCREEN_AI_ORGS`` off, the route is 404, no model call runs
 d. A viewer of an install (J2a) gets 403 ``read_only``, and nothing runs.
 e. The reservation (fix 1 of the review). The route writes the ``ai`` row
    with the estimate and ``outcome: reserved`` in a committed transaction
-   BEFORE the model call. A timeout and a cancel keep the estimate as
-   ``unknown``. A 403 of the Console sets 0 tokens and ``refused``.
+   BEFORE the model call. A timeout and a cancel settle the row as
+   ``unknown`` to the bytes divided by 3, plus ``max_tokens``. A 403 of the
+   Console sets 0 tokens and ``refused``.
 f. The lock (fix 2). With the cap minus 1 token used, 6 calls at once
-   through the ASGI app reach the router once, and the other 5 get 429.
+   through the ASGI app reach the router once, and the other 5 get 429
+   ``ai_busy``, because the month is not full.
+g. Busy is not full (P2-b). A viewer just under the cap with one open
+   ``reserved`` row gets 429 ``ai_busy``. A viewer whose settled rows reach
+   the cap gets 429 ``ai_budget_exhausted``.
 
 **The mutations (R7).** See the hermetic half. C9 (no viewer in the month
 SQL) turns a red. C1 (no AI flag check) turns c red. C10 (no reservation)
 turns e and f red. C11 (no lock) turns f red. C12 (a timeout drops the
-estimate) and C13 (a 403 is 503) turn e red.
+estimate) and C13 (a 403 is 503) turn e red. C14 (unknown keeps the full
+bound) turns e red. C15 (busy is full) turns f and g red. C16 (the sums are
+read before the lock) turns f red.
 """
 
 from __future__ import annotations
@@ -136,14 +143,15 @@ def aiworld(world, monkeypatch):  # noqa: F811
 
 
 def _seed(w: Any, org: str, app: str, email: str, tokens: int, *, ago: str = "0 days",
-          kind: str = "ai") -> None:
+          kind: str = "ai", outcome: str = "ran") -> None:
     """One ``app_audit`` row, written as the superuser, in *org*."""
     with w.p.admin_engine.begin() as c:
         c.execute(text(
-            "INSERT INTO app_audit (organization_id, app_id, user_email, kind, tokens_in, "
-            "tokens_out, model, at) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :e, :k, :ti, 0, "
-            "'seed', now() - CAST(:ago AS interval))"),
-            {"o": org, "a": app, "e": email, "k": kind, "ti": tokens, "ago": ago})
+            "INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail, tokens_in, "
+            "tokens_out, model, at) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :e, :k, "
+            "CAST(:d AS jsonb), :ti, 0, 'seed', now() - CAST(:ago AS interval))"),
+            {"o": org, "a": app, "e": email, "k": kind, "ti": tokens, "ago": ago,
+             "d": json.dumps({"surface": "screen", "outcome": outcome})})
 
 
 def _ai_rows(w: Any, pid: str) -> list[tuple[Any, ...]]:
@@ -287,7 +295,12 @@ def test_r8_the_row_is_reserved_and_committed_before_the_model_call(aiworld, mon
     assert (after[3], after[4], after[6], after[7]["outcome"]) == (90, 12, MODEL, "ran")
 
 
-def test_r8_a_timeout_keeps_the_estimate_as_unknown(aiworld, monkeypatch) -> None:
+def _unknown(pid: str) -> tuple[int, int]:
+    """What an ``unknown`` row settles to: the bytes divided by 3, plus max_tokens."""
+    return screen_ai.unknown_spend(*_estimate(pid))
+
+
+def test_r8_a_timeout_settles_unknown_to_a_closer_guess(aiworld, monkeypatch) -> None:
     from acb_llm import context
 
     w = aiworld
@@ -301,14 +314,15 @@ def test_r8_a_timeout_keeps_the_estimate_as_unknown(aiworld, monkeypatch) -> Non
     status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
     assert status == 504 and got["code"] == "ai_timeout"
     (row,) = _ai_rows(w, w.pkg)
-    assert (row[3], row[4]) == _estimate(w.pkg) and row[3] > 0
+    assert (row[3], row[4]) == _unknown(w.pkg) and row[3] > 0
+    assert row[3] == _estimate(w.pkg)[0] // 3 < _estimate(w.pkg)[0]
     assert row[7]["outcome"] == "unknown"
-    # The estimate counts toward the cap.
-    async def used() -> int:
+    # The guess counts toward the cap, as a settled row and not as a reservation.
+    async def used() -> tuple[int, int]:
         async with tenant_session(w.a) as db:
-            return await screen_ai.month_tokens(db, w.pkg, ANA)
+            return await screen_ai.month_split(db, w.pkg, ANA)
 
-    assert _run(w, used) == sum(_estimate(w.pkg))
+    assert _run(w, used) == (sum(_unknown(w.pkg)), 0)
 
 
 def test_r8_a_cancel_keeps_the_row_as_unknown(aiworld, monkeypatch) -> None:
@@ -337,7 +351,7 @@ def test_r8_a_cancel_keeps_the_row_as_unknown(aiworld, monkeypatch) -> None:
 
     assert _run(w, go) == "cancelled"
     (row,) = _ai_rows(w, w.pkg)
-    assert (row[3], row[4]) == _estimate(w.pkg)
+    assert (row[3], row[4]) == _unknown(w.pkg) != _estimate(w.pkg)
     assert row[7]["outcome"] == "unknown"
 
 
@@ -385,13 +399,40 @@ def test_r8_six_calls_at_once_at_the_cap_minus_1_reach_the_router_once(aiworld, 
     app.dependency_overrides[get_current_user] = _bound_user
     headers = {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, ANA, "POST", _path(w.pkg))}
 
-    async def go() -> list[int]:
+    async def go() -> list[tuple[int, str]]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             answers = await asyncio.gather(*[
                 client.post(_path(w.pkg), json=ASK, headers=headers) for _ in range(6)])
-        return sorted(r.status_code for r in answers)
+        return sorted((r.status_code, r.json().get("detail", {}).get("code", ""))
+                      for r in answers)
 
-    assert _run(w, go) == [200, 429, 429, 429, 429, 429]
+    # The month is not full: the reservation of the first call fills it for now.
+    assert _run(w, go) == [(200, "")] + [(429, "ai_busy")] * 5
     assert len(calls) == 1
     assert [r[7]["outcome"] for r in _ai_rows(w, w.pkg)] == ["ran"]
+
+
+def test_r8_an_open_reservation_gives_ai_busy_and_a_full_month_does_not(aiworld) -> None:
+    """g: a call in flight fills the month for now, so the answer is ``ai_busy``.
+    Settled rows at the cap are a full month: ``ai_budget_exhausted``."""
+    w = aiworld
+    cap = screen_ai.MONTH_TOKENS
+    _seed(w, w.a, w.pkg, ANA, cap - 10)                          # settled, just under
+    _seed(w, w.a, w.pkg, ANA, 500, outcome="reserved")           # another call in flight
+
+    async def split() -> tuple[int, int]:
+        async with tenant_session(w.a) as db:
+            return await screen_ai.month_split(db, w.pkg, ANA)
+
+    assert _run(w, split) == (cap + 490, 500)
+    status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
+    assert (status, got) == (429, {"code": "ai_busy", "message": screen_ai.BUSY_TEXT})
+    assert w.router == []
+    # The settled rows of Ben's app reach the cap: a full month.
+    _seed(w, w.a, w.pkg_ben, BEN, cap)
+    _seed(w, w.a, w.pkg_ben, BEN, 500, outcome="reserved")
+    status, got = _run(w, lambda: _ask(w.a, BEN, w.pkg_ben))
+    assert (status, got) == (429, {"code": "ai_budget_exhausted",
+                                   "message": screen_ai.BUDGET_TEXT})
+    assert w.router == [] and _ai_rows(w, w.pkg) == []

@@ -51,7 +51,7 @@ import {
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, CORE_UNKNOWN_SENTENCE, coreMap, coreWriteRefusal,
-  AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, AI_REFUSED_SENTENCE, aiRefusal, screenAiUrl,
+  AI_BUDGET_SENTENCE, AI_BUSY_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, AI_REFUSED_SENTENCE, aiRefusal, screenAiUrl,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1353,6 +1353,8 @@ describe("the AI host (STU-CF-R3 C)", () => {
       [404, { detail: "Not found" }, AI_OFF_SENTENCE],
       [402, { detail: { code: "no_credits", message: "anything" } }, AI_CREDITS_SENTENCE],
       [429, { detail: { code: "ai_budget_exhausted", message: "anything" } }, AI_BUDGET_SENTENCE],
+      // Another call of the viewer is in flight: the month is not full, so no "next month".
+      [429, { detail: { code: "ai_busy", message: "anything" } }, AI_BUSY_SENTENCE],
       [503, { detail: { code: "ai_unavailable", message: "vendor down" } }, AI_DOWN_SENTENCE],
       [504, {}, AI_DOWN_SENTENCE],
       // The breaker or an unknown tier: a refusal, and no "try again".

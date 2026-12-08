@@ -35,12 +35,14 @@ tier. ``max_tokens`` is cut to ``MAX_AI_OUTPUT_TOKENS``.
    viewer, per app and per month, and the RESERVATION, in one short committed
    transaction (:func:`reserve`). The transaction takes an advisory lock on
    the bound org, the app and the viewer. Then it sums the ``app_audit`` rows
-   of kind ``ai`` of this month. A viewer at the cap gets 429
-   ``ai_budget_exhausted``, and NO model call runs. Else it writes one row of
-   kind ``ai`` with the estimate (:func:`estimate`) and ``outcome:
-   "reserved"``. A parallel call waits for the lock, and then it counts that
-   row. The estimate is an upper bound of the real tokens, so one viewer can
-   pass the cap by one call at most.
+   of kind ``ai`` of this month, and in the same SQL the rows that are
+   still ``reserved``. A viewer whose settled rows reach the cap gets 429
+   ``ai_budget_exhausted``. A viewer under the cap whose open reservations
+   reach it gets 429 ``ai_busy`` (:func:`cap_code`). In both cases, NO model
+   call runs. Else it writes one row of kind ``ai`` with the estimate
+   (:func:`estimate`) and ``outcome: "reserved"``. A parallel call waits for
+   the lock, and then it counts that row. The estimate is an upper bound of
+   the real tokens. So one viewer can pass the cap by one call at most.
 7. ONE model call through ``acb_llm.context.acompletion_with_fallback``, with
    no session open. The run context holds the session member with
    ``member_verified``, so the Router bills the viewer (H-73). The call has no
@@ -54,12 +56,15 @@ tier. ``max_tokens`` is cut to ``MAX_AI_OUTPUT_TOKENS``.
    answered with text                 the real tokens             ``ran``
    answered with no text              the real tokens             ``ai_empty``
    400, 402 or 403 of the Console     0                           ``refused``
-   a timeout, a 5xx, a cancel, else   the estimate stays          ``unknown``
+   a timeout, a 5xx, a cancel, else   a closer guess              ``unknown``
    =================================  ==========================  ===========
 
    The Console bills a call that the gateway stopped waiting for, so an
-   ``unknown`` row keeps the estimate. The row holds no prompt text and no
-   answer text.
+   ``unknown`` row keeps a charge. The reservation is the bound, but the
+   bound is about 4 times the real bill of English text. So an ``unknown``
+   row settles to :func:`unknown_spend`: the bytes of the messages divided
+   by 3, plus ``max_tokens``. The row holds no prompt text and no answer
+   text.
 
 **Untrusted text (AD-10, UMCC).** The prompt and the data come from screen
 code, so both reach the model inside the frame of ``acb_skills.untrusted``,
@@ -111,10 +116,12 @@ __all__ = [
     "MONTH_TOKENS",
     "SURFACE",
     "TIER",
+    "cap_code",
     "estimate",
     "reserve",
     "screen_ai",
     "settle",
+    "unknown_spend",
 ]
 
 _log = get_logger("gateway.studio.screen_ai")
@@ -166,6 +173,8 @@ TOO_LONG_TEXT = (
 NOT_DIRECT_TEXT = "A screen asks the AI only from a click of the member in the app."
 BUDGET_CODE = "ai_budget_exhausted"
 BUDGET_TEXT = "This app used all of your AI for this month. It opens again next month."
+BUSY_CODE = "ai_busy"
+BUSY_TEXT = "Another AI request of yours is still running. Try again in a minute."
 NO_CREDITS = "no_credits"
 AI_DOWN = "ai_unavailable"
 AI_DOWN_TEXT = "The AI did not answer, so try again in a minute."
@@ -206,8 +215,12 @@ _SETTLE_SQL = (
     "cost_usd = :cost, model = :model, detail = CAST(:detail AS jsonb) "
     "WHERE id = :id AND app_id = CAST(:app AS uuid) AND kind = 'ai'")
 
+#: The tokens of this month: all the ``ai`` rows, and the rows that are still
+#: ``reserved``. One statement, so :func:`reserve` reads both under its lock.
 _MONTH_SQL = (
-    "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)), 0) "
+    "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)), 0), "
+    "COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)) "
+    "FILTER (WHERE detail->>'outcome' = 'reserved'), 0) "
     "FROM app_audit WHERE app_id = CAST(:app AS uuid) AND kind = 'ai' "
     "AND lower(user_email) = lower(:me) AND at >= date_trunc('month', now())")
 
@@ -260,22 +273,57 @@ def messages_for(prompt: str, data: Any, *, token: str | None = None) -> list[di
     ]
 
 
+async def month_split(db: Any, app_id: str, member: str) -> tuple[int, int]:
+    """``(all, reserved)``: the tokens of *member* on *app_id* this month, in
+    the bound org. *all* counts each ``ai`` row, so the reserved, the unknown
+    and the ran rows. *reserved* counts only the rows of a call in flight.
+    FORCE RLS keeps the rows of each other org out."""
+    row = (await db.execute(text(_MONTH_SQL), {"app": app_id, "me": member})).one()
+    return int(row[0] or 0), int(row[1] or 0)
+
+
 async def month_tokens(db: Any, app_id: str, member: str) -> int:
-    """The tokens of *member* on *app_id* this month, in the bound org: each
-    ``ai`` row, so the reserved, the unknown and the ran rows. FORCE RLS keeps
-    the rows of each other org out."""
-    found = (await db.execute(text(_MONTH_SQL), {"app": app_id, "me": member})).scalar()
-    return int(found or 0)
+    """The tokens of all the ``ai`` rows of *member* on *app_id* this month."""
+    return (await month_split(db, app_id, member))[0]
+
+
+def cap_code(used: int, reserved: int) -> str | None:
+    """The 429 code for *used* tokens this month, of which *reserved* are in
+    flight, or None under the cap. Pure.
+
+    A month whose settled rows reach the cap is full: ``ai_budget_exhausted``.
+    A month that only the open reservations fill is busy: ``ai_busy``. A
+    reservation settles soon, often to less, so "next month" would be wrong."""
+    if used < MONTH_TOKENS:
+        return None
+    return BUDGET_CODE if used - reserved >= MONTH_TOKENS else BUSY_CODE
+
+
+#: The text of each 429 code of :func:`cap_code`.
+CAP_TEXT = {BUDGET_CODE: BUDGET_TEXT, BUSY_CODE: BUSY_TEXT}
 
 
 def estimate(messages: list[dict[str, str]], max_tokens: int) -> tuple[int, int]:
     """The reserved ``(tokens_in, tokens_out)``: the UTF-8 bytes of the messages,
     and the clamped *max_tokens*.
 
-    A byte-level tokenizer makes at most one token for each byte, so the
-    estimate is an upper bound for any text: JSON, CJK or emoji. The cap then
-    holds a call in flight at no less than its real cost."""
+    A byte-level tokenizer makes at most one token for each byte. So the
+    estimate is an upper bound for any text: JSON, CJK or emoji. The bytes do
+    not hold the tokens of the chat template, and the fixed system text of
+    about 1 KB covers them. The cap then holds a call in flight at no less
+    than its real cost."""
     return sum(len(m["content"].encode("utf-8")) for m in messages), max_tokens
+
+
+def unknown_spend(reserved_in: int, max_tokens: int) -> tuple[int, int]:
+    """The ``(tokens_in, tokens_out)`` of an ``unknown`` row. Pure.
+
+    *reserved_in* is the reserved ``tokens_in``: the UTF-8 bytes of the
+    messages. English text has about 4 bytes in a token, so the bytes
+    divided by 3 is a closer guess that still errs high. It is at least 1
+    token, and never more than *reserved_in*. The answer can be as long as
+    *max_tokens*, so ``tokens_out`` stays at *max_tokens*."""
+    return min(reserved_in, max(1, reserved_in // 3)), max_tokens
 
 
 def _detail(outcome: str) -> str:
@@ -284,13 +332,16 @@ def _detail(outcome: str) -> str:
 
 
 async def reserve(db: Any, app_id: str, member: str, *, tokens_in: int, tokens_out: int,
-                  version: int | None) -> int | None:
-    """The id of a new reserved ``ai`` row, or None at the cap. Run it alone
-    in one short session, so the commit ends the lock. The lock holds across
-    processes, so a parallel call of this viewer reads this row."""
+                  version: int | None) -> int | str:
+    """The id of a new reserved ``ai`` row, or the 429 code of
+    :func:`cap_code` at the cap. Run it alone in one short session, so the
+    commit ends the lock. The lock holds across processes, so a parallel call
+    of this viewer reads this row."""
     await db.execute(text(_LOCK_SQL), {"space": LOCK_SPACE, "app": app_id, "me": member})
-    if await month_tokens(db, app_id, member) >= MONTH_TOKENS:
-        return None
+    # Both sums come from ONE read under the lock, so no row settles between them.
+    refused = cap_code(*await month_split(db, app_id, member))
+    if refused is not None:
+        return refused
     found = (await db.execute(text(_RESERVE_SQL), {
         "app": app_id, "version": version, "me": member, "detail": _detail(RESERVED),
         "tokens_in": tokens_in, "tokens_out": tokens_out})).scalar()
@@ -300,7 +351,7 @@ async def reserve(db: Any, app_id: str, member: str, *, tokens_in: int, tokens_o
 async def settle(row_id: int, app_id: str, *, tokens_in: int, tokens_out: int,
                  cost: float, model: str, outcome: str) -> None:
     """Set the reserved row *row_id* to what the call spent. Best-effort: a
-    failure logs, and the row keeps the estimate, which the cap counts."""
+    failure logs, and the row keeps the reserved bound, which the cap counts."""
     try:
         async with _tenant_session() as db:
             await db.execute(text(_SETTLE_SQL), {
@@ -397,11 +448,12 @@ async def screen_ai(
     async with _tenant_session() as db:
         row_id = await reserve(db, pid, member, tokens_in=guess_in, tokens_out=guess_out,
                                version=getattr(package, "live_version", None))
-    if row_id is None:
-        raise _refuse(429, BUDGET_CODE, BUDGET_TEXT)
-    # Until the call answers, the row keeps the estimate: the Console bills a
+    if isinstance(row_id, str):
+        raise _refuse(429, row_id, CAP_TEXT.get(row_id, BUDGET_TEXT))
+    # Until the call answers, the row settles to a guess: the Console bills a
     # call that the gateway stopped waiting for.
-    spent: dict[str, Any] = {"tokens_in": guess_in, "tokens_out": guess_out, "cost": 0.0,
+    unknown_in, unknown_out = unknown_spend(guess_in, guess_out)
+    spent: dict[str, Any] = {"tokens_in": unknown_in, "tokens_out": unknown_out, "cost": 0.0,
                              "model": "", "outcome": UNKNOWN}
     try:
         resp, model = await _call(member, pid, TIER, messages, max_tokens)

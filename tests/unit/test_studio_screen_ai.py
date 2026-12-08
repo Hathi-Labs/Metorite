@@ -15,6 +15,8 @@ and no Console is called. This file proves:
 - with no proof of the BFF (no click), the route is 403 and calls no model;
 - a body key ``tier`` or ``model`` is 422, and the model is always ``tier-fast``;
 - a viewer at the monthly cap gets 429 with ZERO calls to the fake router;
+- a viewer whose open reservations alone fill the month gets 429 ``ai_busy``
+  with its own sentence, and a full month keeps ``ai_budget_exhausted``;
 - a viewer of an install gets 403 ``read_only`` and reads no body byte;
 - a 402 of the Router is 402 ``no_credits`` with the credits sentence, and a
   400 or a 403 is 403 ``ai_refused`` with a sentence that asks for no retry;
@@ -24,7 +26,8 @@ and no Console is called. This file proves:
   body that names a member or an org is 422;
 - the route reserves the estimate before the call, and settles the row to
   the tokens, the cost and the model after it, with no prompt text. A refusal
-  of the Console settles 0 tokens. A timeout or a 5xx keeps the estimate;
+  of the Console settles 0 tokens. A timeout or a 5xx settles to the bytes
+  divided by 3, plus ``max_tokens`` (``unknown_spend``);
 - the request rule does not fight the note of the frame.
 
 The R8 half proves the commit before the call, the cancel and the lock.
@@ -63,6 +66,20 @@ The fix round of the review (task 5549). Each one ran alone on 2026-12-08:
 * C13. ``_failure``: map a 400 or a 403 to 503 again.
   ``test_a_400_or_403_of_the_router_is_a_refusal_with_no_retry`` and
   ``test_r8_a_refusal_of_the_console_sets_0_tokens``.
+
+The second fix round (task 5549). Each one ran alone on 2026-12-08:
+
+* C14. ``screen_ai``: an ``unknown`` row settles to the full reserved bound.
+  ``test_another_failure_names_no_vendor_and_settles_a_closer_guess``,
+  ``test_r8_a_timeout_settles_unknown_to_a_closer_guess`` and
+  ``test_r8_a_cancel_keeps_the_row_as_unknown``.
+* C15. ``cap_code``: answer ``ai_budget_exhausted`` for a busy month too.
+  ``test_open_reservations_alone_give_ai_busy``,
+  ``test_the_cap_code_tells_a_full_month_from_a_busy_one``,
+  ``test_r8_an_open_reservation_gives_ai_busy_and_a_full_month_does_not`` and
+  the R8 six-calls test.
+* C16. ``reserve``: read the month sums before the advisory lock. The R8
+  six-calls test.
 """
 
 from __future__ import annotations
@@ -116,6 +133,7 @@ def ai(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "studio_screen_ai_orgs", "*", raising=False)
     w = world
     w.router, w.rows, w.used, w.months, w.reply, w.raises = [], [], 0, [], _Resp(ANSWER), None
+    w.inflight = 0
 
     async def _router(**kw: Any) -> tuple[Any, str]:
         w.log.append("model")
@@ -128,7 +146,8 @@ def ai(world, monkeypatch):  # noqa: F811
         w.log.append("month")
         w.months.append((app_id, member))
         w.reserved.append(kw)
-        return None if w.used >= screen_ai.MONTH_TOKENS else 41
+        # The real code of the cap: *used* holds *inflight* tokens of open reservations.
+        return screen_ai.cap_code(w.used, w.inflight) or 41
 
     async def _settle(row_id: int, app_id: str, **kw: Any) -> None:
         w.log.append("audit")
@@ -255,6 +274,27 @@ class TestTheCap:
                                       "message": screen_ai.BUDGET_TEXT}
         assert ai.router == [] and ai.rows == []
         assert ai.months == [(pid, ANA)]
+
+    def test_open_reservations_alone_give_ai_busy(self, ai):
+        """P2-b: the month is not full. Another call of the viewer is in flight."""
+        pid = _package(ai)
+        ai.used, ai.inflight = screen_ai.MONTH_TOKENS + 500, 1_000
+        r = _post(ai, pid, ASK)
+        assert r.status_code == 429
+        assert r.json()["detail"] == {"code": "ai_busy", "message": screen_ai.BUSY_TEXT}
+        assert "next month" not in r.text
+        assert ai.router == [] and ai.rows == []
+
+    def test_the_cap_code_tells_a_full_month_from_a_busy_one(self):
+        cap = screen_ai.MONTH_TOKENS
+        assert screen_ai.cap_code(cap - 1, 0) is None
+        assert screen_ai.cap_code(cap - 1, cap - 1) is None
+        assert screen_ai.cap_code(cap, 0) == "ai_budget_exhausted"
+        assert screen_ai.cap_code(cap + 10, 10) == "ai_budget_exhausted"
+        assert screen_ai.cap_code(cap + 10, 11) == "ai_busy"
+        assert screen_ai.cap_code(cap, 1) == "ai_busy"
+        assert screen_ai.CAP_TEXT == {"ai_budget_exhausted": screen_ai.BUDGET_TEXT,
+                                      "ai_busy": screen_ai.BUSY_TEXT}
 
     def test_a_viewer_under_the_cap_gets_the_answer(self, ai):
         pid = _package(ai)
@@ -409,9 +449,11 @@ class TestTheFailures:
         (RuntimeError("vendor key sk-123 failed"), 503, "ai_unavailable"),
         (TimeoutError(), 504, "ai_timeout"),
     ])
-    def test_another_failure_names_no_vendor_and_keeps_the_estimate(self, ai, exc, status, code):
+    def test_another_failure_names_no_vendor_and_settles_a_closer_guess(self, ai, exc, status,
+                                                                       code):
         """Fix 1: the Console may bill a call that the gateway gave up on, so the
-        row keeps the reserved estimate as ``unknown``."""
+        row keeps a charge as ``unknown``. P2-a: the charge is the bytes divided
+        by 3, plus max_tokens, and not the full reserved bound."""
         pid = _package(ai)
         ai.raises = exc
         r = _post(ai, pid, ASK)
@@ -419,8 +461,8 @@ class TestTheFailures:
         assert "sk-123" not in r.text
         (held,) = ai.reserved
         assert [(x["tokens_in"], x["tokens_out"], x["outcome"]) for x in ai.rows] == [
-            (held["tokens_in"], held["tokens_out"], "unknown")]
-        assert held["tokens_in"] > 0
+            (held["tokens_in"] // 3, held["tokens_out"], "unknown")]
+        assert held["tokens_in"] > 3
 
     def test_an_empty_answer_is_502_and_its_tokens_are_kept(self, ai):
         pid = _package(ai)
@@ -459,6 +501,7 @@ def test_the_page_and_the_mock_say_the_same_sentences() -> None:
         encoding="utf-8")
     assert f'"{OUT_OF_CREDITS}"' in real and f'"{OUT_OF_CREDITS}"' in mock
     assert f'"{screen_ai.BUDGET_TEXT}"' in real and f'"{screen_ai.BUDGET_TEXT}"' in mock
+    assert f'"{screen_ai.BUSY_TEXT}"' in real and f'"{screen_ai.BUSY_TEXT}"' in mock
     assert f'"{screen_ai.AI_DOWN_TEXT}"' in real
     assert f'"{screen_ai.AI_REFUSED_TEXT}"' in real and f'"{screen_ai.AI_REFUSED_TEXT}"' in mock
     assert f'"{screen_ai.NO_MODEL_TEXT}"' in bridge and f'"{screen_ai.NO_MODEL_TEXT}"' in mock
@@ -479,3 +522,17 @@ def test_the_estimate_is_an_upper_bound_for_dense_text():
     for text in ("会议纪要" * 500, "🚀" * 300, '{"a":1,"b":[1,2,3]}' * 200):
         tokens_in, tokens_out = screen_ai.estimate([{"role": "user", "content": text}], 50)
         assert tokens_in >= len(text.encode("utf-8")) and tokens_out == 50
+
+
+def test_an_unknown_call_settles_to_the_bytes_divided_by_3():
+    """P2-a: the reservation is the bound. An unknown call settles to a closer
+    guess: at least 1 token, never more than the reservation, and the whole
+    max_tokens."""
+    assert screen_ai.unknown_spend(3_000, 800) == (1_000, 800)
+    assert screen_ai.unknown_spend(3_002, 5) == (1_000, 5)
+    assert screen_ai.unknown_spend(2, 7) == (1, 7)
+    assert screen_ai.unknown_spend(1, 7) == (1, 7)
+    assert screen_ai.unknown_spend(0, 7) == (0, 7)
+    for reserved in range(0, 50):
+        got, _ = screen_ai.unknown_spend(reserved, 1)
+        assert got <= reserved
