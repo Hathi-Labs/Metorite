@@ -475,6 +475,7 @@ function Ide({ pkg }: { pkg: string }) {
         change={changeBar} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
+        onLogoChanged={watch.refresh}
         menu={[
           { label: "Open app", icon: "ExternalLink", onSelect: () => router.push(previewHref(pkg, object ?? undefined)) },
           { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },

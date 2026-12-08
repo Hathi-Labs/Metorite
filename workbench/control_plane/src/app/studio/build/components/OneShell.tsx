@@ -22,15 +22,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { AppTopBar } from "@/components/AppTopBar";
-import Icon from "@/components/Icon";
+import LogoMenu from "./LogoMenu";
 import Tabs from "@/components/Tabs";
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
-import { categoricalAccent } from "@/lib/categorical";
-import { isKnownIcon } from "@/lib/icons";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
@@ -87,6 +85,8 @@ export interface OneShellProps {
   publishBlock: string | null;
   onPublish: () => void;
   onRun: () => void;
+  /** A logo was kept: read the draft again, because the logo key moves its hash. */
+  onLogoChanged: () => void;
   menu: readonly CardMenuItem[];
   menuBusy: boolean;
   rail: { open: boolean; onToggle: () => void; noun: string };
@@ -120,8 +120,8 @@ const NO_LOGS: readonly CcConsoleEvent[] = [];
 export default function OneShell(p: OneShellProps) {
   const { pkg, draft, files, tabs, phone } = p;
   const name = cleanAppName(draft.name, draft.manifest);
-  const declared = (draft.manifest as { icon?: unknown } | null)?.icon;
-  const glyph = typeof declared === "string" && isKnownIcon(declared) ? declared : "Boxes";
+  const stamped = (draft.manifest as { logo?: unknown } | null)?.logo;
+  const logoStamp = typeof stamped === "string" ? stamped : null;
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
@@ -290,9 +290,7 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
-      <span aria-hidden className={`mr-2 inline-flex h-5 w-5 items-center justify-center rounded-md border align-text-bottom ${categoricalAccent(name).chip}`}>
-        <Icon name={glyph} size={12} />
-      </span>
+      <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} />
       {name}
     </>
   );

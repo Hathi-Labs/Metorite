@@ -747,6 +747,10 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/studio/packages": "studio_save",
     # STU-G3c: the IDE saves a draft with the PUT that studio_save sends (based_on in the query).
     "PUT /api/studio/packages/{}/draft": "studio_save",
+    # STU-LOGO (task 5588): the bar of the IDE makes a logo with the POST that studio_logo sends.
+    # The upload (PUT) and the picture read (GET) have no chat form: a chat holds no file bytes,
+    # and the GET is the src of an image. The rows below say so.
+    "POST /api/studio/packages/{}/logo": "studio_logo",
     # STU-G5: the IDE publishes with the POST that studio_publish sends (notes, based_on and origin in the body).
     "POST /api/studio/packages/{}/versions": "studio_publish",
     # STU-A5c-2: the app page deletes a package (BETA-1) with the preview and the DELETE
@@ -1107,6 +1111,16 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The member picks an image on the device for the mail signature. The bytes come from "
         "that device, and a model cannot hold them.",
+    ),
+    # STU-LOGO (task 5588): the logo of an app. The picture is the src of an image, and an upload
+    # comes from the device. The chat makes a logo with studio_logo (the POST row above).
+    "GET /api/studio/packages/{}/logo": (
+        "download",
+        "The PNG of the app logo, as the src of an image. The chat makes a logo with studio_logo.",
+    ),
+    "PUT /api/studio/packages/{}/logo": (
+        "file-upload",
+        "The member picks an image on the device as the app logo. A model cannot hold the bytes.",
     ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
