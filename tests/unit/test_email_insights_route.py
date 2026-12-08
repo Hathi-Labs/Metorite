@@ -376,7 +376,7 @@ def _mailbox(admin, *, org: str, owner: str, label: str,
             {"u": owner, "m": f"{label}-{owner}", "o": org,
              "pooled": pooled}).scalar_one())
         c.execute(text(
-            # D-EM-75: OFF is a stamped choice of the member (migration 657).
+            # D-EM-76: OFF is a stamped choice of the member (migration 658).
             "INSERT INTO email_assistant_settings (account_id, "
             "insights_enabled, insights_chosen_at, organization_id) "
             "VALUES (CAST(:a AS uuid), :on, "

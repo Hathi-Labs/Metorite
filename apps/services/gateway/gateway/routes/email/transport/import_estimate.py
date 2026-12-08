@@ -126,7 +126,7 @@ class ImportEstimateModel(BaseModel):
 
 def _account_sql() -> str:
     """The read of the mailbox, with its Insights opt-in through the ONE text
-    ``insights_store.opt_in_sql`` (D-EM-75). A missing row reads ON."""
+    ``insights_store.opt_in_sql`` (D-EM-76). A missing row reads ON."""
     from gateway.routes.email.automation.insights_store import opt_in_sql
 
     return (

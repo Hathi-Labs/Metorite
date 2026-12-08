@@ -2,7 +2,7 @@
 
 WS-17 EM-T14b-2. Spec: ``project-docs/specs/email_app_master_plan.md``
 §13.5 items 1 to 4, 8 and 10, §13.6 and §13.9.2. Decisions D-EM-37,
-D-EM-41, D-EM-43 and D-EM-75 (owner 2026-12-08: ON by default, and the
+D-EM-41, D-EM-43 and D-EM-76 (owner 2026-12-08: ON by default, and the
 job reads imported history too).
 
 **The gate.** :func:`extract_insights` is the post-sync hook. It reads
@@ -19,7 +19,7 @@ while the screen is off.
    (``insights_store.opt_in_sql``), the owner for the screen
    (``engine._decide_member``), at most ``limit`` messages and their files.
    Each message has ``insights_at IS NULL`` and fewer than
-   :data:`MAX_TRIES` tries. History is in (D-EM-75). A message waits for
+   :data:`MAX_TRIES` tries. History is in (D-EM-76). A message waits for
    the rules for :data:`RULES_GRACE_MINUTES`, so its labels exist. After that
    it qualifies with or without a rules stamp, because the rules never stamp
    history or a mailbox with Auto-run off. Mail of the last
@@ -92,7 +92,7 @@ BATCH = 10
 MAX_TRIES = 3
 #: Mail of the last this many hours always goes first (§13.6).
 RECENT_HOURS = 24
-#: A message with no rules stamp waits this long for the rules (D-EM-75).
+#: A message with no rules stamp waits this long for the rules (D-EM-76).
 RULES_GRACE_MINUTES = 60
 #: The share of the daily calls under which the job reads the backlog.
 BACKLOG_SHARE = 0.5
@@ -385,16 +385,22 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
         await _mark_read(account_id, [mid])
         return
     stats.screen["passed"] += 1
+    # Every call first, every write after. Each write sets insights_at, so a
+    # failed call after a write would leave the mail read with facts lost.
+    # Here a failed call raises before any write, and the mail gets a try.
+    found: list[tuple[str | None, list[Any]]] = []
     for att_id, name, body, cut in read:
-        facts = await _extract(file_source(name, body, truncated=cut), domains, stats)
-        await _write(account_id, mid, att_id, facts, stats)
-    # The body LAST: each write sets insights_at (§13.9.2 item 5).
-    facts: list[Any] = []
+        found.append((att_id, await _extract(
+            file_source(name, body, truncated=cut), domains, stats)))
+    body_facts: list[Any] = []
     if (row.body_text or "").strip():
-        facts = await _extract(
+        body_facts = await _extract(
             body_source(row.subject, row.sender, row.received_at, row.body_text),
             domains, stats)
-    await _write(account_id, mid, None, facts, stats)
+    # The body LAST (§13.9.2 item 5).
+    found.append((None, body_facts))
+    for att_id, facts in found:
+        await _write(account_id, mid, att_id, facts, stats)
 
 
 @dataclass

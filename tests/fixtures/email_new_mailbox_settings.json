@@ -13,7 +13,7 @@
     "  'Auto draft replies' toggle in SettingsTab.tsx draws.",
     "Neither side may restate these values in its own source (tests/fixtures/README.md rule 2).",
     "",
-    "WS-17 EM-T14b-2, D-EM-75 (owner 2026-12-08, amends D-EM-39): Insights is ON for a new mailbox.",
+    "WS-17 EM-T14b-2, D-EM-76 (owner 2026-12-08, amends D-EM-39): Insights is ON for a new mailbox.",
     "Only a member who chose OFF keeps it off. Only the gateway test reads `insights_enabled`,",
     "because no UI draws it yet.",
     "",

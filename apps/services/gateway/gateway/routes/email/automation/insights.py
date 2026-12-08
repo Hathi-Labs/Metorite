@@ -20,7 +20,7 @@ from the bound tenant, never from the request (R5, R11).
 
 * ``available`` is the flag (``insights_enabled()``). While it is false the
   route opens no session and answers no rows. It ships dark.
-* ``enabled`` is the opt-in of the mailbox (D-EM-75, which amends D-EM-39).
+* ``enabled`` is the opt-in of the mailbox (D-EM-76, which amends D-EM-39).
   In All inboxes it is true when one mailbox in the scope is ON. A missing
   settings row reads ON. Only a member who chose OFF reads false
   (``insights_store.opt_in_sql``).
@@ -199,7 +199,7 @@ async def list_insights(
         "ORDER BY em.dedupe_key, em.created_at, em.id")
 
     async with _tenant_session() as db:
-        # D-EM-75: each mailbox of the scope, with or without a settings
+        # D-EM-76: each mailbox of the scope, with or without a settings
         # row, through the ONE opt-in text. A missing row reads ON.
         enabled = (await db.execute(text(
             f"SELECT COALESCE(bool_or({opt_in_sql('s')}), false) "

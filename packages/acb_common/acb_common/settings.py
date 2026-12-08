@@ -1335,9 +1335,9 @@ class Settings(FlagRegistry):
     # in `gateway/routes/email/automation/insights_store.py`. It reads the
     # organization from `current_tenant()`, never from request input.
     #
-    # Each mailbox is ON by default (D-EM-75, owner 2026-12-08, amends
+    # Each mailbox is ON by default (D-EM-76, owner 2026-12-08, amends
     # D-EM-39). Only a member who chose OFF keeps it off
-    # (`email_assistant_settings.insights_chosen_at`, migration 657, read
+    # (`email_assistant_settings.insights_chosen_at`, migration 658, read
     # through `insights_store.opt_in_sql`). The job sends mail text to a
     # model only with this switch on and the mailbox ON (D-EM-44).
     #

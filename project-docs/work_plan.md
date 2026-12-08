@@ -7196,7 +7196,7 @@ Owner words in the Claude Code chat, 2026-12-08, to the question "facts on histo
 facts on history and on by default
 ```
 
-1. **ON by default.** A mailbox with no settings row reads Insights ON. Only a member who chose OFF keeps it off. Migration 657 adds the stamp `insights_chosen_at`, because the old column stored false for each save of another field. A false with no stamp reads ON. `insights_store.opt_in_sql` is the one text of the rule. It amends D-EM-39 and D-EM-44.
+1. **ON by default.** A mailbox with no settings row reads Insights ON. Only a member who chose OFF keeps it off. Migration 658 adds the stamp `insights_chosen_at`, because the old column stored false for each save of another field. A false with no stamp reads ON. `insights_store.opt_in_sql` is the one text of the rule. It amends D-EM-39 and D-EM-44.
 2. **History in.** The Insights job reads the imported history mail. Rules, cleanup, auto-archive and follow-ups still skip it (HIST-2b). It amends D-EM-74 and the rule "No rules and no Insights on the history" of §14.4.5b, for Insights only.
 3. **The dark gate stays.** `EMAIL_INSIGHTS` (default false) and the screen mode `email.insights_screen` gate the job. The flip stays an owner act (§6, row D4). `scripts/backfill_email_insights.py` (a second PR) reads the history with a hard `--max-calls`.
 
