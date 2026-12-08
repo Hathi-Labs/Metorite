@@ -219,21 +219,21 @@ def _image(state: str) -> Any:  # pragma: no cover - Windows only
     return img
 
 
-def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Windows only
+def run_tray(
+    status_path: Path, launch: Launch, open_url: str | None = None
+) -> int:  # pragma: no cover - Windows only
     """The tray program. It runs until the person picks Quit. A second copy
     exits at once (one named mutex for each sign-in session)."""
-    import ctypes
     import threading
 
     import pystray
 
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-    kernel.CreateMutexW.restype = ctypes.c_void_p
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    mutex = kernel.CreateMutexW(None, False, "Local\\TallyBridgeTray")
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+    mutex = take_mutex()
+    if mutex is None:
         return 0
+    if open_url is not None and _is_local(open_url):
+        # CONN-7g: the installer's address, on a PC with no WebView2.
+        webbrowser.open(open_url)
     tray = Tray(status_path, lambda: open_setup_page(launch))
     stop = threading.Event()
     icon = pystray.Icon(
@@ -255,8 +255,41 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
 
     threading.Thread(target=poll, daemon=True).start()
     icon.run()
-    kernel.CloseHandle(mutex)
+    release_mutex(mutex)
     return 0
 
 
-__all__ = ["Tray", "elevated_launch", "open_setup_page", "run_tray", "setup_link_params", "title"]
+def take_mutex() -> Any:  # pragma: no cover - Windows only
+    """The one-instance mutex of this sign-in session, or None when another
+    copy of the program holds it."""
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    mutex = kernel.CreateMutexW(None, False, "Local\\TallyBridgeTray")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        release_mutex(mutex)
+        return None
+    return mutex
+
+
+def release_mutex(mutex: Any) -> None:  # pragma: no cover - Windows only
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    if mutex:
+        kernel.CloseHandle(mutex)
+
+
+__all__ = [
+    "Tray",
+    "elevated_launch",
+    "open_setup_page",
+    "release_mutex",
+    "run_tray",
+    "setup_link_params",
+    "take_mutex",
+    "title",
+]
