@@ -1952,7 +1952,7 @@ Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as wel
 
 #### 3.8.16 The Aroh Connector: one program, plug-ins, Windows and macOS (CONN, task 5626)
 
-> **Status: 📝 PLAN (CONN-1, task 5627, 2026-12-08).** Ishaan's fleet builds it under D243. The parent task is 5626. Nothing in this section is built.
+> **Status: 🔨 BUILDING (2026-12-08).** Ishaan's fleet builds it under D243. The parent task is 5626. CONN-1 (PR 4050) and CONN-2 (PR 4060) are built. The other slices are not built.
 
 > **Verified against code** on 2026-12-08 at `origin/main` `5ff367dd25`. Each code anchor below was read at that commit. The setting `kind` does not exist at that commit. BC-OP-2 (PR 4036, task 5605) adds it, and CONN-2 starts after that merge.
 
@@ -2063,8 +2063,8 @@ Only a person can do these. The comment of 2026-12-08 on task 5626 lists them. U
 
 | Slice | Task | Tier | Gate | Rung | Done when | Needs |
 |---|---|---|---|---|---|---|
-| CONN-1 | 5627 | LOW | AGENT-SAFE | CONN-R1 | This section passes the spec audit | None |
-| CONN-2 | 5628 | HIGH | AGENT-SAFE | CONN-R1 | Each Tally test passes with `kind = tally` (`test_tally_bridge_*.py`). An unknown kind, and Tally on macOS, are refused with one plain sentence. The CONN-2 fences of §3.8.16.5 pass | CONN-1. BC-OP-2 (PR 4036) for `settings.kind` |
+| CONN-1 ✅ PR 4050 | 5627 | LOW | AGENT-SAFE | CONN-R1 | This section passes the spec audit | None |
+| CONN-2 ✅ PR 4060 | 5628 | HIGH | AGENT-SAFE | CONN-R1 | Each Tally test passes with `kind = tally` (`test_tally_bridge_*.py`). An unknown kind, and Tally on macOS, are refused with one plain sentence. The CONN-2 fences of §3.8.16.5 pass | CONN-1. BC-OP-2 (PR 4036) for `settings.kind` |
 | CONN-3a | 5629 | HIGH | AGENT-SAFE | CONN-R1 | The cases of `test_connector_macos.py` pass on Linux with a fake Keychain and a fake `launchctl`. Each `windows` store test still passes after the move | CONN-1. BC-OP-2 (PR 4036), which adds `linkcli.bc_store` and `bc.bin` |
 | CONN-3b | 5630 | STANDARD | AGENT-SAFE | CONN-R1 | The scripts pass `bash -n`. `test_connector_macos_package.py` passes | CONN-3a (the dependencies and the lock) |
 | CONN-3c | 5637 | STANDARD | AGENT-SAFE | CONN-R1 | `run_tray_macos` shows each state with a fake icon, and a click runs `setup-link --macos` with no elevation | CONN-3a, and CONN-2 (both edit `tray/app.py`) |
