@@ -59,7 +59,8 @@ import { useEffect, useRef } from "react";
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import {
-  type Row, type ScreenSdkHost, type ScreenViewer, type ScreenWriteOp, type StudioDataDoor, type StudioSource, rowsMeta,
+  type CoreWriteBody, type Row, type ScreenSdkHost, type ScreenViewer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
+  rowsMeta,
 } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
@@ -401,6 +402,11 @@ export function buildAppSrcDoc(
  * reader of `navigator.userActivation`, `Date.now` and its listeners before any screen code runs.
  * ⚠️ The frame is untrusted, so `act` is a claim. It only stops a screen that writes on load. The
  * parent checks its own activation too ({@link parentActivation}), and the gateway holds the walls.
+ *
+ * STU-CF-R3 B2: `records.deals`, `.companies` and `.contacts` also hold `update(id, values)`, and
+ * `records.tasks` holds `create(values)` and `update(id, values)`. Each one posts `act` as a write of
+ * `data` does. With no click the parent refuses it ({@link CORE_CLICK_REASON}), because no card exists
+ * for a core write.
  */
 const SCREEN_SDK = `
 <script>
@@ -528,9 +534,11 @@ const SCREEN_SDK = `
       if (!href || href.charAt(0) === "#") return;
       call("nav.open", [href]).catch(function () {});
     }, true);
-    function reader(kind, withGet) {
+    function reader(kind, withGet, canUpdate, canCreate) {
       var r = { list: function (args) { return call("records.list", args === undefined ? [kind] : [kind, args]); } };
       if (withGet) r.get = function (id) { return call("records.get", [kind, id]); };
+      if (canUpdate) r.update = function (id, values) { var a = clicked(); return call("records.update", [kind, id, values], TIMEOUT_MS, a); };
+      if (canCreate) r.create = function (values) { var a = clicked(); return call("records.create", [kind, values], TIMEOUT_MS, a); };
       return Object.freeze(r);
     }
     window.cc = Object.freeze({
@@ -551,11 +559,11 @@ const SCREEN_SDK = `
         });
       },
       records: Object.freeze({
-        deals: reader("deals", true),
-        companies: reader("companies", true),
-        contacts: reader("contacts", true),
-        tasks: reader("tasks", true),
-        calendar: reader("calendar", false)
+        deals: reader("deals", true, true, false),
+        companies: reader("companies", true, true, false),
+        contacts: reader("contacts", true, true, false),
+        tasks: reader("tasks", true, true, true),
+        calendar: reader("calendar", false, false, false)
       })
     });
   })();
@@ -907,6 +915,22 @@ export const PAGE_DEFAULT = 25;
 /** STU-CF-R3 A1. The last offset that a page may start at, as `MAX_OFFSET` of `studio_query.py`. */
 export const MAX_OFFSET = 10_000;
 
+/**
+ * STU-CF-R3 B2. The writes of each kind of `cc.records`, as `app_manifests.SCREEN_WRITE_OPS` names
+ * them. The calendar has none: a calendar create waits on the class decision of MCP-P4.
+ */
+export const RECORD_WRITES: Readonly<Record<string, readonly ("create" | "update")[]>> = Object.freeze({
+  deals: ["update"],
+  companies: ["update"],
+  contacts: ["update"],
+  tasks: ["create", "update"],
+});
+/**
+ * STU-CF-R3 B2. The refusal of a core write with no click of the viewer. A core write has no card, so
+ * it never asks, and nothing is sent.
+ */
+export const CORE_CLICK_REASON = "A change of company data runs only in a click of the viewer.";
+
 /** STU-CF-R3 B1. The app of each kind of `cc.records`, and the path key of its `get`. */
 export const RECORD_KINDS: Readonly<Record<string, { app: string; idKey: string | null }>> = Object.freeze({
   deals: { app: "crm", idKey: "record_id" },
@@ -1112,6 +1136,31 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     }, gone);
     return sized({ result: out.result, truncated: out.truncated }, gone);
   };
+  /**
+   * STU-CF-R3 B2. One core write as the viewer, in the write queue. It needs the click mark of the
+   * frame AND the activation of the parent. With no click it is refused, and nothing is sent: no card
+   * exists for a core write. It answers `{ok, id, record}`: the record that the app gave back.
+   */
+  const coreWrite = async (kind: unknown, verb: "create" | "update", body: CoreWriteBody, act: boolean,
+    gone: AbortSignal) => {
+    const k = typeof kind === "string" && Object.hasOwn(RECORD_KINDS, kind) ? RECORD_KINDS[kind] : undefined;
+    const verbs = typeof kind === "string" && Object.hasOwn(RECORD_WRITES, kind) ? RECORD_WRITES[kind] : [];
+    if (!k || !verbs.includes(verb)) throw new BridgeCallError("door_refused", "A screen has no such change.");
+    await viewer();
+    if (!clicked(act)) throw new BridgeCallError("door_refused", CORE_CLICK_REASON);
+    const host = opts.sdk as ScreenSdkHost;
+    if (!host.coreWrite) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
+    const out = await writes.run(async () => {
+      try {
+        return await host.coreWrite!(`core:${k.app}.${kind as string}.${verb}`, body);
+      } catch (err) {
+        throw doorRefusal(err);
+      }
+    }, gone);
+    const record = isPlainObject(out.result) ? out.result : null;
+    const id = typeof record?.id === "string" ? record.id : body.id ?? null;
+    return sized({ ok: true, id, record }, gone);
+  };
   /** STU-L1c D5. One `door.run` card: one open at a time, and at most `asks_per_mount` a mount. */
   const card = async (action: string, body: Record<string, unknown>, gone: AbortSignal): Promise<unknown> => {
     const ask = opts.ask;
@@ -1232,6 +1281,18 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }
       const k = typeof args[0] === "string" && Object.hasOwn(RECORD_KINDS, args[0]) ? RECORD_KINDS[args[0]] : undefined;
       return coreRead(args[0], "get", k?.idKey ? { [k.idKey]: id } : {}, gone);
+    },
+    // STU-CF-R3 B2. A change of a core record as the viewer, in a click only.
+    "records.update": async (args, gone, act) => {
+      const id = recordId(args[1]);
+      const values = args[2];
+      if (!isPlainObject(values) || args.length > 3) throw new BridgeCallError("door_refused", "An update sends the id and the values that change.");
+      return coreWrite(args[0], "update", { id, values }, act, gone);
+    },
+    "records.create": async (args, gone, act) => {
+      const values = args[1];
+      if (!isPlainObject(values) || args.length > 2) throw new BridgeCallError("door_refused", "A create sends the values of the record.");
+      return coreWrite(args[0], "create", { values }, act, gone);
     },
     "door.read": (args, gone) => {
       const source = readSource(args[0]);

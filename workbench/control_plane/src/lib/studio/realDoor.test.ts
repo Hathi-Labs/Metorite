@@ -50,6 +50,7 @@ import {
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, coreMap, coreWriteRefusal,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1240,5 +1241,76 @@ describe("the screen writes host (STU-CF-R3 A2)", () => {
     const viewer = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: ro.impl });
     await expect(viewer.sdk?.write?.([{ object: "visit", verb: "delete", id: "v1" }]))
       .rejects.toMatchObject({ status: 403, message: READ_ONLY_SENTENCE });
+  });
+});
+
+// STU-CF-R3 B2 (task 5549). The core writes of a screen on the real door.
+// Mutation: let `readActions` keep a core write -> "a viewer's door holds no core write" turns red.
+// Mutation: pass the text of the app for a 4xx -> "a refusal of a core write is one fixed sentence" turns red.
+describe("the core writes host (STU-CF-R3 B2)", () => {
+  const CORE = [...ACTIONS,
+    { id: "deals", uses: "core:crm.deals.list" },
+    { id: "deal_edit", uses: "core:crm.deals.update" },
+    { id: "task_add", uses: "core:projects.tasks.create" },
+    { id: "task_set", uses: "core:projects.tasks.update", set: { status: "done" } }];
+
+  it("a core write posts {id, values} to its declared action, with no ask", async () => {
+    const { impl, calls } = fakeFetch(200, { result: { id: "d1", next_step: "Call" }, truncated: false });
+    const door = createRealDoor({ packageId: PKG, actions: CORE, fetchImpl: impl });
+    expect(await door.sdk?.coreWrite?.("core:crm.deals.update", { id: "d1", values: { next_step: "Call" } }))
+      .toEqual({ result: { id: "d1", next_step: "Call" }, truncated: false });
+    await door.sdk?.coreWrite?.("core:projects.tasks.create", { values: { title: "Ring" } });
+    expect(calls).toEqual([
+      { url: `/api/studio/apps/${PKG}/actions/deal_edit`, body: { id: "d1", values: { next_step: "Call" } } },
+      { url: `/api/studio/apps/${PKG}/actions/task_add`, body: { values: { title: "Ring" } } },
+    ]);
+    // No ask marker, so the BFF signs the proof of a direct call.
+    expect(calls.every((c) => !c.url.includes("?"))).toBe(true);
+  });
+
+  it("an undeclared write, an action with a set, and a read reach no network", async () => {
+    const { impl, calls } = fakeFetch(200, {});
+    const door = createRealDoor({ packageId: PKG, actions: CORE, fetchImpl: impl });
+    await expect(door.sdk?.coreWrite?.("core:crm.contacts.update", { id: "c1", values: {} }))
+      .rejects.toMatchObject({ message: NOT_DECLARED_SENTENCE });
+    await expect(door.sdk?.coreWrite?.("core:projects.tasks.update", { id: "t1", values: {} }))
+      .rejects.toMatchObject({ message: NOT_DECLARED_SENTENCE });
+    await expect(door.sdk?.coreWrite?.("core:crm.deals.list", { values: {} })).rejects.toMatchObject({ message: NOT_OPEN_SENTENCE });
+    await expect(door.sdk?.coreWrite?.("core:crm.deals.delete", { id: "d1", values: {} })).rejects.toMatchObject({ message: NOT_OPEN_SENTENCE });
+    // A core read never posts a write action.
+    await expect(door.sdk?.core("core:crm.deals.update", {})).rejects.toMatchObject({ message: NOT_OPEN_SENTENCE });
+    expect(calls).toEqual([]);
+    expect(coreMap(CORE)).toEqual({ "core:crm.deals.list": "deals", "core:crm.deals.update": "deal_edit", "core:projects.tasks.create": "task_add" });
+  });
+
+  it("a viewer's door holds no core write", async () => {
+    expect(readActions(CORE).map((a) => a.id)).toEqual(["find", "peek", "tally", "deals"]);
+    const { impl, calls } = fakeFetch(200, {});
+    const viewer = createRealDoor({ packageId: PKG, actions: readActions(CORE), fetchImpl: impl });
+    await expect(viewer.sdk?.coreWrite?.("core:crm.deals.update", { id: "d1", values: {} }))
+      .rejects.toMatchObject({ message: NOT_DECLARED_SENTENCE });
+    expect(calls).toEqual([]);
+  });
+
+  it("a refusal of a core write is one fixed sentence, with no data of the app", async () => {
+    const cases: [number, unknown, string][] = [
+      [403, { detail: { code: "app_refused", message: "x" } }, CORE_REFUSED_SENTENCE],
+      [404, { detail: { code: "app_refused", message: "x" } }, GONE_SENTENCE],
+      [412, { detail: { code: "app_refused", current: { name: "Alpha secret" } } }, CORE_REFUSED_SENTENCE],
+      [422, { detail: { code: "bad_args", field: "owner_email" } }, CORE_ARGS_SENTENCE],
+      [422, { detail: "Alpha secret is too long" }, CORE_REFUSED_SENTENCE],
+      [409, { detail: { code: "mirrored_record", message: "Alpha secret" } }, CORE_REFUSED_SENTENCE],
+      [403, { detail: { code: "read_only", message: "no" } }, READ_ONLY_SENTENCE],
+      [403, { detail: { code: "approval_required", message: "no" } }, APPROVAL_SENTENCE],
+      [403, { detail: { code: "source_not_open", message: "no" } }, NOT_OPEN_SENTENCE],
+    ];
+    for (const [status, body, said] of cases) {
+      expect(coreWriteRefusal(status, body)).toBe(said);
+      const { impl } = fakeFetch(status, body);
+      const door = createRealDoor({ packageId: PKG, actions: CORE, fetchImpl: impl });
+      const err = await door.sdk?.coreWrite?.("core:crm.deals.update", { id: "d1", values: {} }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: "DoorReadError", status, message: said });
+      expect(String((err as Error).message)).not.toContain("Alpha");
+    }
   });
 });

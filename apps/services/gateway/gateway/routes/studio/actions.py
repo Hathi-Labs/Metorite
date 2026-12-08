@@ -55,7 +55,9 @@ registry holds only tools with ``integration=None``.
 9. ``core`` (STU-CF-R3 B1, ``ai_studio.md`` §14 Group R3): each read of a
    core app that a custom screen may make as the viewer, as
    ``core:<app>.<kind>.<verb>``, class A. ``app_manifests.screen_ids`` is the
-   one list, and each one is a ``sandbox`` row. A row shows only for an org on
+   one list, and each one is a ``sandbox`` row. B2 adds each write of
+   ``app_manifests.screen_write_ids``, class B, and each one is a
+   ``sandbox_write`` row. A row shows only for an org on
    ``STUDIO_SCREEN_SDK_ORGS``. The door runs it through ``door_op.py``.
 
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
@@ -95,7 +97,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
-from acb_common.app_manifests import door_ops, every_app, screen_ids
+from acb_common.app_manifests import door_ops, every_app, screen_ids, screen_write_ids
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
@@ -247,22 +249,28 @@ def _logic_rows() -> list[dict[str, Any]]:
 
 
 def _core_rows() -> list[dict[str, Any]]:
-    """The core reads of a screen (STU-CF-R3 B1), for an org on
-    ``STUDIO_SCREEN_SDK_ORGS``. The org is the bound tenant. A dark org gives
-    no row. Each row is class A: the app's own route decides as the viewer."""
+    """The core reads and writes of a screen (STU-CF-R3 B1 and B2), for an org
+    on ``STUDIO_SCREEN_SDK_ORGS``. The org is the bound tenant. A dark org
+    gives no row. Each read is class A, and each write of B2 is class B. The
+    app's own route decides as the viewer."""
     if not flags.screen_sdk_allowed(current_tenant()):
         return []
-    return [{
-        "id": uses,
-        "title": "Read " + " ".join(uses.split(":", 1)[1].split(".")[1:]),
-        "source": "core",
-        "class": "A",
-        "input_schema": None,
-        "output_schema": None,
-        "connection": None,
-        "app": uses.split(":", 1)[1].split(".")[0],
-        "tool": None,
-    } for uses in screen_ids()]
+
+    def row(uses: str, cls: str) -> dict[str, Any]:
+        app, kind, verb = uses.split(":", 1)[1].split(".")
+        return {
+            "id": uses,
+            "title": f"Read {kind} {verb}" if cls == "A" else f"{verb.capitalize()} {kind}",
+            "source": "core",
+            "class": cls,
+            "input_schema": None,
+            "output_schema": None,
+            "connection": None,
+            "app": app,
+            "tool": None,
+        }
+
+    return [*(row(u, "A") for u in screen_ids()), *(row(u, "B") for u in screen_write_ids())]
 
 
 def _chat_tool_rows() -> list[dict[str, Any]]:

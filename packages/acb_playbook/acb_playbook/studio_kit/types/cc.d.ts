@@ -8,6 +8,9 @@
 // at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.
 // Save a record with lines through cc.door.run(<action>, ...), which opens the card. A cc.data
 // write after a click takes no lines.
+// cc.records.deals, .companies and .contacts have update(id, values), and cc.records.tasks has
+// create(values) and update(id, values). Call each one in a click handler of the viewer. With no
+// click the door refuses it, because a change of company data has no card. It runs as the viewer.
 // truncated only means that the door cut this answer. For the calendar, ask for a shorter window.
 
 export type ScreenBatchOp = {
@@ -39,6 +42,20 @@ export interface ScreenCoreAnswer {
 export interface ScreenCoreReader {
     list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer>;
     get(id: string): Promise<ScreenCoreAnswer>;
+}
+
+export interface ScreenCoreRecord extends ScreenCoreReader {
+    update(id: string, values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
+}
+
+export interface ScreenCoreTasks extends ScreenCoreRecord {
+    create(values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
+}
+
+export interface ScreenCoreWriteResult {
+    ok: boolean;
+    id: string | null;
+    record: Record<string, unknown> | null;
 }
 
 export interface ScreenListQuery {
@@ -79,10 +96,10 @@ export interface ScreenSdk {
     me(): Promise<ScreenViewer>;
     data(object: string): ScreenObject;
     records: {
-        deals: ScreenCoreReader;
-        companies: ScreenCoreReader;
-        contacts: ScreenCoreReader;
-        tasks: ScreenCoreReader;
+        deals: ScreenCoreRecord;
+        companies: ScreenCoreRecord;
+        contacts: ScreenCoreRecord;
+        tasks: ScreenCoreTasks;
         calendar: {
             list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer>;
         };

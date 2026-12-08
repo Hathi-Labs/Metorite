@@ -88,8 +88,11 @@ def test_the_catalog_lists_the_core_reads_only_for_an_org_on_the_switch(monkeypa
     assert actions._core_rows() == []
     monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", ORG)
     rows = actions._core_rows()
-    assert [r["id"] for r in rows] == list(app_manifests.screen_ids())
-    assert {r["class"] for r in rows} == {"A"} and {r["source"] for r in rows} == {"core"}
+    reads = [r for r in rows if r["class"] == "A"]
+    assert [r["id"] for r in reads] == list(app_manifests.screen_ids())
+    # STU-CF-R3 B2: the core writes are the only other rows, each of class B.
+    assert [r["id"] for r in rows if r not in reads] == list(app_manifests.screen_write_ids())
+    assert {r["class"] for r in rows} == {"A", "B"} and {r["source"] for r in rows} == {"core"}
     assert "core:projects.calendar.create" not in {r["id"] for r in rows}
 
 

@@ -63,7 +63,7 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - `cc.data("visit").get(id)` gives one record, or null.
    - `cc.records.deals`, `.companies`, `.contacts` and `.tasks` each have `list(args)` and `get(id)`. `cc.records.calendar` has `list({from, to})` only.
    - Each read gives `{result, truncated}`. A list page holds at most 50 rows, so the door sets `page_size` to 50 when you send more or none. More pages exist while `page * page_size` is less than `result.total`, where `page_size` is at most 50. Send `page_size` as a whole number. The door refuses other text, such as `"+100"`. `truncated` only means that the door cut this answer. For the calendar, ask for a shorter window.
-8. A `cc.records` read needs a declared action with `uses: core:<app>.<kind>.<verb>`, such as `{"id": "deals", "uses": "core:crm.deals.list"}`. It reads as the viewer, so a viewer sees only the records that the viewer can see. A screen cannot write to a core record.
+8. A `cc.records` read needs a declared action with `uses: core:<app>.<kind>.<verb>`, such as `{"id": "deals", "uses": "core:crm.deals.list"}`. It reads as the viewer, so a viewer sees only the records that the viewer can see.
 9. Where the org has the screen SDK on, a screen also writes the app's own objects with `cc.data(object)`. Each write needs a plain declared action for its verb, such as `{"id": "approve", "uses": "object:request.update"}`.
    - `create(values)`, `update(id, values)` and `remove(id)` each give `{ok, id, direct}`.
    - `batch(ops)` runs at most 50 writes, all or none, and gives `{ok, writes}`. Each op is `{op: "create", values}`, `{op: "update", id, values}` or `{op: "remove", id}`. A refusal names the `index` of the op, and the door writes nothing. Split a longer list into batches of 50.
@@ -72,6 +72,13 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - Never write when the screen loads. A write on load always waits for a card, and a batch on load fails.
    - A viewer of a shared app can read only. The door refuses each write of that viewer, so hide the buttons that write.
    - `cc.door.run` still shows a card for each write.
+10. Where the org has the screen SDK on, a screen also changes core records as the viewer.
+   - `cc.records.deals`, `.companies` and `.contacts` each have `update(id, values)`. `cc.records.tasks` has `create(values)` and `update(id, values)`. Each one gives `{ok, id, record}`.
+   - Each write needs a declared action, such as `{"id": "deal_edit", "uses": "core:crm.deals.update"}` or `{"id": "task_add", "uses": "core:projects.tasks.create"}`.
+   - Call each one in a click handler of the viewer. With no click the door refuses it, because a change of company data has no card.
+   - The app decides as for the viewer. A record that the viewer cannot see or change gives a refusal, so show its sentence.
+   - Never send `organization_id`, `owner_email` or `created_by`. The door refuses each one. A new task needs a `project_id` that the viewer can see.
+   - No screen creates or removes a deal, a company or a contact, and no screen creates a calendar entry.
 
 ## The guardrails
 

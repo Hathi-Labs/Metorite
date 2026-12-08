@@ -271,6 +271,68 @@ def screen_op(app_id: object, kind: object, verb: object) -> DoorOp | None:
     return _SCREEN_ROWS.get((str(app_id), str(kind), str(verb)))
 
 
+# ── The core writes of a screen (STU-CF-R3 B2, ``ai_studio.md`` §14 Group R3) ─
+#
+# A custom screen changes a CRM record or a task as the viewer, after a click
+# of the viewer. Each write is a ``sandbox_write`` row with a fixed method and
+# path, and no row gets an ``op``. The table names only the writes of B2: no
+# create of a deal, a company or a contact, no delete, and no calendar create.
+# A pair that is not a ``sandbox_write`` row of class B stops the import.
+# Fence: ``tests/unit/test_sandbox_routes_coverage.py``.
+
+#: ``(app, kind, verb)`` of each core write of a screen, mapped to its
+#: ``(method, template)``. ``companies`` is the CRM kind ``organizations``.
+SCREEN_WRITE_OPS: Mapping[tuple[str, str, str], tuple[str, str]] = {
+    ("crm", "deals", "update"): ("PATCH", "/crm/deals/{record_id}"),
+    ("crm", "companies", "update"): ("PATCH", "/crm/organizations/{record_id}"),
+    ("crm", "contacts", "update"): ("PATCH", "/crm/contacts/{record_id}"),
+    ("projects", "tasks", "create"): ("POST", "/projects/tasks"),
+    ("projects", "tasks", "update"): ("PATCH", "/projects/tasks/{task_id}"),
+}
+
+#: The keys of the values of a core write that the door refuses. Each one
+#: names an org or a member, and only the session names those (R5). The CRM
+#: takes any ``owner_email`` that a member sends, so the door refuses it here.
+#: The routes drop or overwrite each other key of the list. Fence:
+#: ``tests/unit/test_studio_screen_core_writes.py``.
+SCREEN_WRITE_REFUSED_KEYS: frozenset[str] = frozenset({
+    "organization_id", "org_id", "tenant_id", "created_by", "owner_email"})
+
+
+def _screen_write_rows() -> Mapping[tuple[str, str, str], DoorOp]:
+    """The row of each entry of :data:`SCREEN_WRITE_OPS`. Each pair must be a
+    ``sandbox_write`` row of class B with no op, else the import stops."""
+    apps = {"crm": CRM, "projects": PROJECTS_DOOR}
+    out: dict[tuple[str, str, str], DoorOp] = {}
+    for key, pair in SCREEN_WRITE_OPS.items():
+        one = apps.get(key[0])
+        row = next((r for r in one.routes if (r.method, r.path) == pair), None) if one else None
+        if (row is None or not row.sandbox_write or row.cls != "B" or row.op
+                or pair not in SANDBOX_WRITE_ROUTES or row.method not in ("POST", "PATCH")):
+            raise ValueError(f"screen write {key}: {pair} is not a sandbox write of class B")
+        out[key] = DoorOp(app=one, route=row)  # type: ignore[arg-type]
+    return out
+
+
+_SCREEN_WRITE_ROWS: Mapping[tuple[str, str, str], DoorOp] = _screen_write_rows()
+
+if set(SCREEN_WRITE_OPS) & set(SCREEN_OPS):
+    raise ValueError("a screen op is a read or a write, not both")
+
+
+def screen_write_ids() -> tuple[str, ...]:
+    """The ``uses`` of each core write of a screen, as the catalog lists them."""
+    return tuple(f"core:{a}.{k}.{v}" for a, k, v in SCREEN_WRITE_OPS)
+
+
+def screen_write_op(app_id: object, kind: object, verb: object) -> DoorOp | None:
+    """The row of one core write of a screen, or ``None``. Its ``route`` is a
+    ``sandbox_write`` POST or PATCH of class B, and its ``op`` is empty."""
+    if not all(isinstance(x, str) for x in (app_id, kind, verb)):
+        return None
+    return _SCREEN_WRITE_ROWS.get((str(app_id), str(kind), str(verb)))
+
+
 __all__ = [
     "APPS",
     "APP_ID_PATTERN",
@@ -288,6 +350,8 @@ __all__ = [
     "SANDBOX_WRITE_SCOPES",
     "SCREEN_OPS",
     "SCREEN_PAGE_KEYS",
+    "SCREEN_WRITE_OPS",
+    "SCREEN_WRITE_REFUSED_KEYS",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -314,5 +378,7 @@ __all__ = [
     "screen_ids",
     "screen_op",
     "screen_page_key",
+    "screen_write_ids",
+    "screen_write_op",
 ]
 

@@ -50,6 +50,19 @@
  *   - a value for a lines field (C13), because a direct write takes no lines. Save a record with
  *     lines through `cc.door.run`, which opens the card.
  * With no manifest, the mock does not know the actions and the fields, so it runs each write.
+ * A declared action with `set: null` is plain, as on Metorite. A lines field with an empty list makes no
+ * line, so the mock drops the key and writes the rest, as the door does.
+ *
+ * It also puts the core writes of the screen SDK on `cc.records` (STU-CF-R3 B2), on the rows of
+ * `opts.records`:
+ *
+ *     await cc.records.deals.update("d1", { next_step: "Call" })   // {ok, id, record}
+ *     await cc.records.tasks.create({ project_id: "p1", title: "Ring" })
+ *
+ * `deals`, `companies`, `contacts` and `tasks` have `update`, and `tasks` has `create`. On Metorite each
+ * one runs only in a click of the viewer, and the door refuses it with no click. The mock has no click,
+ * so it runs at once. A value that names an org, an owner or an author is refused, as on Metorite. With
+ * a manifest, each write needs a declared action, such as `{"uses": "core:crm.deals.update"}`.
  *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
@@ -196,16 +209,60 @@ function shapeOf(raw: unknown): { verb: string; id?: string; values?: Record<str
   return null;
 }
 
-/** The refusal of a write that the manifest does not allow, or null. With no manifest, null. */
-function manifestRefusal(manifest: MockManifest | undefined, object: string, verb: string,
-                         values: Record<string, unknown> | undefined): string | null {
-  if (!manifest) return null;
-  const plain = (manifest.actions ?? []).some((a) => a.uses === `object:${object}.${verb}` && a.set === undefined);
-  if (!plain) return MOCK_NOT_DECLARED;
+/** The most lines of one save: `MAX_LINES_PER_SAVE` of `studio_rules.py`, one less than a batch. */
+export const MOCK_MAX_LINES = MOCK_BATCH_MAX - 1;
+/** The refusal of a lines value of the wrong shape: `BAD_LINES_INPUT` of `invoke.py`. */
+export const mockBadLines = (key: string): string =>
+  `Send the lines of \`${key}\` as a list. A new line is {"data": {...}}, and a changed line is {"id": "<line id>", "data": {...}}.`;
+/** The refusal of a line with an id in a create: `NEW_RECORD_LINES` of `invoke.py`. */
+export const mockNewRecordLines = (key: string): string =>
+  `A new record has no lines yet, so each line of \`${key}\` takes data only, and no id.`;
+/** The refusal of a save past {@link MOCK_MAX_LINES} lines: `LINES_OVER_CAP` of `invoke.py`. */
+export const mockLinesOverCap = (n: number): string =>
+  `A save holds at most ${MOCK_MAX_LINES} lines, and this save holds ${n}. Save at most ${MOCK_MAX_LINES} lines now, and add the rest in a second save.`;
+
+/** True for a declared action that has no `set`. A `set` of null is plain too, as `verbMap` reads it. */
+const isPlainAction = (a: { set?: unknown }): boolean => a.set === undefined || a.set === null;
+
+/**
+ * The check of a write against the manifest, as the real door runs it: the refusal, or the values that
+ * the door writes. With no manifest, the values go on as they are.
+ *
+ * The lines follow `_split_lines` of `invoke.py`, then the screen route. The door takes each lines field
+ * out of the values. A value that is not a list, a save of more than {@link MOCK_MAX_LINES} lines, a line
+ * of the wrong shape and a line with an id in a create are each refused. A list with no line makes no
+ * line, so the door drops the key and writes the rest. Any line at all is refused: a direct write takes
+ * no lines.
+ */
+function manifestCheck(manifest: MockManifest | undefined, object: string, verb: string,
+                       values: Record<string, unknown> | undefined): { refusal: string } | { values: Record<string, unknown> | undefined } {
+  if (!manifest) return { values };
+  const plain = (manifest.actions ?? []).some((a) => a.uses === `object:${object}.${verb}` && isPlainAction(a));
+  if (!plain) return { refusal: MOCK_NOT_DECLARED };
+  if (verb === "delete" || !values) return { values };
   const obj = (manifest.objects ?? []).find((o) => o.name === object);
-  const lines = (obj?.fields ?? []).filter((f) => f.lines !== undefined && f.lines !== null).map((f) => f.key);
-  if (values && lines.some((k) => k in values)) return MOCK_NO_LINES;
-  return null;
+  const kept: Record<string, unknown> = { ...values };
+  const lists: [string, unknown[]][] = [];
+  for (const f of obj?.fields ?? []) {
+    if (f.lines === undefined || f.lines === null || !(f.key in kept)) continue;
+    const items = kept[f.key];
+    delete kept[f.key];
+    if (!Array.isArray(items)) return { refusal: mockBadLines(f.key) };
+    lists.push([f.key, items]);
+  }
+  const total = lists.reduce((n, [, items]) => n + items.length, 0);
+  if (total > MOCK_MAX_LINES) return { refusal: mockLinesOverCap(total) };
+  for (const [key, items] of lists) {
+    for (const item of items) {
+      const keys = isPlain(item) ? Object.keys(item).sort().join(",") : "";
+      const ok = (keys === "data" || keys === "data,id") && isPlain((item as MockRow).data)
+        && (!("id" in (item as MockRow)) || typeof (item as MockRow).id === "string");
+      if (!ok) return { refusal: mockBadLines(key) };
+      if (verb === "create" && "id" in (item as MockRow)) return { refusal: mockNewRecordLines(key) };
+    }
+  }
+  if (total > 0) return { refusal: MOCK_NO_LINES };
+  return { values: kept };
 }
 
 /** The writes of `cc.data(object)` on the rows of *door*. A batch is all or none. */
@@ -219,10 +276,10 @@ function mockWrites(door: MockDoor, object: string, manifest?: MockManifest) {
     const op = verb === "delete" ? { op: "remove", id } : verb === "create" ? { op: "create", values: data } : { op: "update", id, values: data };
     const shape = shapeOf(op);
     if (!shape) throw refused(MOCK_BATCH_OP_REASON);
-    const no = manifestRefusal(manifest, object, shape.verb, shape.values);
-    if (no) throw refused(no);
+    const checked = manifestCheck(manifest, object, shape.verb, shape.values);
+    if ("refusal" in checked) throw refused(checked.refusal);
     try {
-      return { ok: true, id: applyWrite(stores(), object, verb, id, data), direct: true };
+      return { ok: true, id: applyWrite(stores(), object, verb, id, checked.values), direct: true };
     } catch (err) {
       throw refused((err as Error).message);
     }
@@ -241,9 +298,9 @@ function mockWrites(door: MockDoor, object: string, manifest?: MockManifest) {
       const shapes = ops.map((op, i) => {
         const shape = shapeOf(op);
         if (!shape) throw refused(MOCK_BATCH_OP_REASON, i);
-        const no = manifestRefusal(manifest, object, shape.verb, shape.values);
-        if (no) throw refused(no, i);
-        return shape;
+        const checked = manifestCheck(manifest, object, shape.verb, shape.values);
+        if ("refusal" in checked) throw refused(checked.refusal, i);
+        return { ...shape, values: checked.values };
       });
       const writes = shapes.map(({ verb, id, values }, i) => {
         try {
@@ -271,6 +328,23 @@ export const MOCK_VIEWER: MockViewer = { name: "Sample viewer", email: "viewer@e
 
 /** The kinds of `cc.records`, and whether each one has a `get`. */
 const RECORD_KINDS: Record<string, boolean> = { deals: true, companies: true, contacts: true, tasks: true, calendar: false };
+
+/**
+ * The writes of each kind of `cc.records` (STU-CF-R3 B2), and its app: `RECORD_WRITES` of the bridge.
+ * The calendar has none, and no kind has a delete.
+ */
+const RECORD_WRITES: Record<string, { app: string; verbs: readonly string[] }> = {
+  deals: { app: "crm", verbs: ["update"] },
+  companies: { app: "crm", verbs: ["update"] },
+  contacts: { app: "crm", verbs: ["update"] },
+  tasks: { app: "projects", verbs: ["create", "update"] },
+};
+
+/** The keys that a core write never sends: `SCREEN_WRITE_REFUSED_KEYS` of `app_manifests`. */
+export const MOCK_CORE_REFUSED_KEYS: readonly string[] = ["organization_id", "org_id", "tenant_id", "created_by", "owner_email"];
+/** The refusal of a core write that names one of {@link MOCK_CORE_REFUSED_KEYS}: `CORE_ARGS_SENTENCE` of the real door. */
+export const MOCK_CORE_ARGS =
+  "A change sends only the fields of the record. It never names an org, an owner or an author.";
 
 export interface MockSdkOptions {
   /** The answer of `cc.me()`. Default: {@link MOCK_VIEWER}. */
@@ -344,11 +418,53 @@ function mockRecordsPage(kind: string, rows: MockRow[], args: Record<string, unk
   return { result: { rows: out, total: rows.length }, truncated: asked > size && out.length === size };
 }
 
-/** The reads of the screen SDK over the rows of *door* and *opts*. */
+/**
+ * The core writes of one kind of `cc.records` on *rows* (STU-CF-R3 B2). The mock has no click, so each
+ * write runs at once and answers `{ok, id, record}`. A key of {@link MOCK_CORE_REFUSED_KEYS} is refused.
+ * With a manifest, a write needs a plain declared action `core:<app>.<kind>.<verb>`.
+ */
+function mockCoreWrites(kind: string, rows: MockRow[], manifest: MockManifest | undefined) {
+  const spec = RECORD_WRITES[kind];
+  if (!spec) return {};
+  let next = rows.length + 1;
+  const check = (verb: string, values: unknown) => {
+    if (!isPlainObject(values)) throw refused(MOCK_BATCH_OP_REASON);
+    if (Object.keys(values).some((k) => MOCK_CORE_REFUSED_KEYS.includes(k))) throw refused(MOCK_CORE_ARGS);
+    const uses = `core:${spec.app}.${kind}.${verb}`;
+    if (manifest && !(manifest.actions ?? []).some((a) => a.uses === uses && isPlainAction(a))) {
+      throw refused(MOCK_NOT_DECLARED);
+    }
+    return values;
+  };
+  const answer = (row: MockRow) => ({ ok: true, id: String(row.id), record: copy(row) });
+  return {
+    update: async (id: string, values: Record<string, unknown>) => {
+      const patch = check("update", values);
+      if (!isId(id)) throw refused(MOCK_BATCH_OP_REASON);
+      const at = rows.findIndex((r) => r.id === id);
+      if (at < 0) throw refused(GONE);
+      const merged: MockRow = { ...rows[at], ...copy(patch), id: rows[at].id };
+      for (const k of Object.keys(merged)) if (merged[k] === null) delete merged[k];
+      rows[at] = merged;
+      return answer(merged);
+    },
+    ...(spec.verbs.includes("create") ? {
+      create: async (values: Record<string, unknown>) => {
+        const made: MockRow = { ...copy(check("create", values)), id: `${kind[0]}${next++}` };
+        rows.push(made);
+        return answer(made);
+      },
+    } : {}),
+  };
+}
+
+/** The reads of the screen SDK over the rows of *door* and *opts*, and the core writes of B2. */
 function mockSdk(door: MockDoor, opts: MockSdkOptions) {
   const records: Record<string, unknown> = {};
   for (const [kind, withGet] of Object.entries(RECORD_KINDS)) {
-    const rows = () => (opts.records?.[kind] ?? []).map(copy);
+    // Each install keeps its own copy, so a core write shows in the next read and changes no sample.
+    const stored = (opts.records?.[kind] ?? []).map(copy);
+    const rows = () => stored.map(copy);
     records[kind] = {
       list: async (args?: Record<string, unknown>) => mockRecordsPage(kind, rows(), args),
       ...(withGet ? {
@@ -358,6 +474,7 @@ function mockSdk(door: MockDoor, opts: MockSdkOptions) {
           return { result: found, truncated: false };
         },
       } : {}),
+      ...mockCoreWrites(kind, stored, opts.manifest),
     };
   }
   return {

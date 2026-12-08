@@ -244,6 +244,11 @@ export interface CoreAnswer {
     truncated: boolean;
 }
 
+export interface CoreWriteBody {
+    id?: string;
+    values: Record<string, unknown>;
+}
+
 export declare function DataTable(props: DataTableProps): ReactElement;
 
 export interface DataTableColumn {
@@ -680,6 +685,7 @@ export interface ScreenSdkHost {
     me(): Promise<ScreenViewer | null>;
     core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
     write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
+    coreWrite?(uses: string, body: CoreWriteBody): Promise<CoreAnswer>;
 }
 
 export interface ScreenViewer {

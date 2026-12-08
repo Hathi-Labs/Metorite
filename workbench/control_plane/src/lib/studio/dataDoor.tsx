@@ -215,6 +215,19 @@ export interface ScreenSdkHost {
    * of the op that the gateway refused.
    */
   write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
+  /**
+   * STU-CF-R3 B2. One write of a core app as the viewer: `uses` is `core:<app>.<kind>.<verb>` of a
+   * declared action. `body` is `{id, values}` for an update and `{values}` for a create. It posts the
+   * action route, and the BFF signs the proof. Only the dispatcher calls it, and only after a click of
+   * the viewer. It throws a `DoorReadError` with one fixed sentence, and no data of the app.
+   */
+  coreWrite?(uses: string, body: CoreWriteBody): Promise<CoreAnswer>;
+}
+
+/** STU-CF-R3 B2. The body of one core write: the id of the record for an update, and the values. */
+export interface CoreWriteBody {
+  id?: string;
+  values: Record<string, unknown>;
 }
 
 /** STU-CF-R3 A2. One write of a screen: the verb of an object of the app, and its id or its data. */

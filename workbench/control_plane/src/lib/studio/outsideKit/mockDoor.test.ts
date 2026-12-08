@@ -7,8 +7,8 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { NOT_DECLARED_SENTENCE } from "../realDoor";
-import { createMockDoor, installMockDoor, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { CORE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE } from "../realDoor";
+import { createMockDoor, installMockDoor, MOCK_CORE_ARGS, MOCK_CORE_REFUSED_KEYS, MOCK_MAX_LINES, mockBadLines, mockLinesOverCap, mockNewRecordLines, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -214,5 +214,103 @@ describe("the mock writes follow the door (STU-CF-R3 A2 fix round)", () => {
     expect((await visit.update("v1", { title: "Ok" })).ok).toBe(true);
     // With no manifest, the mock runs each write.
     expect((await setup().create({ items: [] })).ok).toBe(true);
+  });
+});
+
+// The A2 review, P3 (task 5549). Mutations, each turns a case red:
+//   - read `set: null` as a set -> "a set of null is a plain action".
+//   - refuse an empty lines list -> "an empty lines list makes no line and is dropped".
+describe("the mock follows the lines and the set of the door (STU-CF-R3 A2 review)", () => {
+  type Data = Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+  const MANIFEST = {
+    objects: [{ name: "visit", fields: [{ key: "title" }, { key: "items", lines: { object: "item", via: "visit" } }] }],
+    actions: [
+      { id: "change", uses: "object:visit.update", set: null },
+      { id: "add", uses: "object:visit.create" },
+    ],
+  };
+  const setup = () => {
+    const target: { cc?: unknown } = {};
+    installMockDoor({ visit: VISITS }, target, { manifest: MANIFEST });
+    return (target.cc as { data(o: string): Data }).data("visit");
+  };
+
+  it("a set of null is a plain action", async () => {
+    expect((await setup().update("v1", { title: "Ok" })).ok).toBe(true);
+  });
+
+  it("an empty lines list makes no line and is dropped", async () => {
+    const visit = setup();
+    expect((await visit.update("v1", { title: "Kept", items: [] })).ok).toBe(true);
+    const row = await visit.get("v1");
+    expect(row).toMatchObject({ title: "Kept" });
+    expect(row).not.toHaveProperty("items");
+    const made = await visit.create({ title: "New", items: [] });
+    expect(await visit.get(made.id)).toEqual({ id: made.id, title: "New" });
+    const out = await visit.batch([{ op: "update", id: "v2", values: { items: [] } }]);
+    expect(out.ok).toBe(true);
+  });
+
+  it("refuses a lines value as the door does, in its order", async () => {
+    const visit = setup();
+    await expect(visit.update("v1", { items: "x" })).rejects.toMatchObject({ reason: mockBadLines("items") });
+    await expect(visit.update("v1", { items: [{ id: "l1" }] })).rejects.toMatchObject({ reason: mockBadLines("items") });
+    await expect(visit.update("v1", { items: [{ data: {}, x: 1 }] })).rejects.toMatchObject({ reason: mockBadLines("items") });
+    await expect(visit.create({ items: [{ id: "l1", data: {} }] })).rejects.toMatchObject({ reason: mockNewRecordLines("items") });
+    const many = Array.from({ length: MOCK_MAX_LINES + 1 }, () => ({ data: {} }));
+    await expect(visit.update("v1", { items: many })).rejects.toMatchObject({ reason: mockLinesOverCap(MOCK_MAX_LINES + 1) });
+    await expect(visit.update("v1", { items: [{ data: {} }] })).rejects.toMatchObject({ reason: MOCK_NO_LINES });
+    expect(MOCK_MAX_LINES).toBe(49);
+    expect((await visit.get("v1"))?.title).toBe("Install the press");
+  });
+});
+
+// STU-CF-R3 B2 (task 5549). Mutations, each turns a case red:
+//   - drop the refused keys -> "a core write refuses a key that names an org or an owner".
+//   - give the calendar a create -> "the core writes are the writes of B2".
+describe("the mock core writes (STU-CF-R3 B2)", () => {
+  type Rec = Record<string, ((...a: unknown[]) => Promise<Record<string, unknown>>) | undefined>;
+  const DEALS = [{ id: "d1", name: "Turbine", next_step: "Visit" }];
+  const setup = (manifest?: object) => {
+    const target: { cc?: unknown } = {};
+    const records = { deals: DEALS, tasks: [{ id: "t1", title: "Ring" }], calendar: [] };
+    installMockDoor({}, target, { records, ...(manifest ? { manifest } : {}) });
+    return (target.cc as { records: Record<string, Rec> }).records;
+  };
+
+  it("updates a deal and creates a task at once, and a later read shows it", async () => {
+    const records = setup();
+    const out = await records.deals.update!("d1", { next_step: "Call", name: null });
+    expect(out).toEqual({ ok: true, id: "d1", record: { id: "d1", next_step: "Call" } });
+    expect((await records.deals.get!("d1")).result).toEqual({ id: "d1", next_step: "Call" });
+    const made = await records.tasks.create!({ title: "Send the quote" });
+    expect(made.ok).toBe(true);
+    expect(((await records.tasks.list!()).result as { rows: unknown[] }).rows).toHaveLength(2);
+    // The sample rows do not change.
+    expect(DEALS[0].next_step).toBe("Visit");
+    await expect(records.deals.update!("nope", {})).rejects.toMatchObject({ code: "door_refused" });
+  });
+
+  it("the core writes are the writes of B2", () => {
+    const records = setup();
+    expect(Object.keys(records.deals).sort()).toEqual(["get", "list", "update"]);
+    expect(Object.keys(records.tasks).sort()).toEqual(["create", "get", "list", "update"]);
+    expect(Object.keys(records.calendar)).toEqual(["list"]);
+  });
+
+  it("a core write refuses a key that names an org or an owner", async () => {
+    expect(MOCK_CORE_ARGS).toBe(CORE_ARGS_SENTENCE);
+    const records = setup();
+    for (const key of MOCK_CORE_REFUSED_KEYS) {
+      await expect(records.deals.update!("d1", { [key]: "x" })).rejects.toMatchObject({ code: "door_refused", reason: MOCK_CORE_ARGS });
+      await expect(records.tasks.create!({ title: "x", [key]: "x" })).rejects.toMatchObject({ reason: MOCK_CORE_ARGS });
+    }
+    expect(MOCK_CORE_REFUSED_KEYS).toEqual(["organization_id", "org_id", "tenant_id", "created_by", "owner_email"]);
+  });
+
+  it("with a manifest, an undeclared core write is refused", async () => {
+    const records = setup({ actions: [{ id: "deal_edit", uses: "core:crm.deals.update", set: null }] });
+    expect((await records.deals.update!("d1", { next_step: "Call" })).ok).toBe(true);
+    await expect(records.tasks.create!({ title: "x" })).rejects.toMatchObject({ reason: MOCK_NOT_DECLARED });
   });
 });

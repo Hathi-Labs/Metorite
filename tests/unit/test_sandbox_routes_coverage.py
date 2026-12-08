@@ -407,3 +407,48 @@ def test_no_screen_op_sets_a_door_op():
         assert door.route.op == "" and door.route.sandbox and door.route.cls == "A"
     assert app_manifests.screen_op("projects", "calendar", "create") is None
     assert app_manifests.screen_op("crm", "deals", "update") is None
+
+
+# ── The core writes of a screen (STU-CF-R3 B2) ────────────────────────────────
+
+#: The writes of R3-B2, written by hand. A new screen write fails here until a
+#: person adds it, and so reviews it. No create of a deal, a company or a
+#: contact, no delete, and no calendar create.
+SCREEN_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("PATCH", "/crm/deals/{record_id}"), ("PATCH", "/crm/organizations/{record_id}"),
+    ("PATCH", "/crm/contacts/{record_id}"), ("POST", "/projects/tasks"),
+    ("PATCH", "/projects/tasks/{task_id}"),
+})
+
+
+def test_each_screen_write_is_a_sandbox_write_of_class_b():
+    """The screen writes are ``sandbox_write`` rows of class B, with a fixed
+    method and path. None is a read, a delete or a send."""
+    pairs = set(app_manifests.SCREEN_WRITE_OPS.values())
+    assert pairs == SCREEN_WRITE_PAIRS
+    assert pairs <= set(app_manifests.SANDBOX_WRITE_ROUTES)
+    assert {app_manifests.SANDBOX_WRITE_ROUTES[p] for p in pairs} == {"B"}
+    assert not pairs & app_manifests.SANDBOX_ROUTES
+    assert {method for method, _ in pairs} <= {"POST", "PATCH"}
+    assert {verb for _, _, verb in app_manifests.SCREEN_WRITE_OPS} == {"create", "update"}
+    assert [k for k in app_manifests.SCREEN_WRITE_OPS if k[2] == "create"] == [
+        ("projects", "tasks", "create")]
+    assert not set(app_manifests.SCREEN_WRITE_OPS) & set(app_manifests.SCREEN_OPS)
+
+
+def test_no_screen_write_sets_a_door_op():
+    """A screen write never opens a row to outside agents (MCP-P2a and AD-3)."""
+    for key in app_manifests.SCREEN_WRITE_OPS:
+        door = app_manifests.screen_write_op(*key)
+        assert door is not None and app_manifests.screen_op(*key) is None
+        route = door.route
+        assert route.op == "" and route.sandbox_write and not route.sandbox
+        assert route.cls == "B" and not route.sends
+    for key in (("crm", "deals", "create"), ("crm", "deals", "delete"),
+                ("projects", "calendar", "create"), ("projects", "tasks", "delete")):
+        assert app_manifests.screen_write_op(*key) is None
+
+
+def test_the_refused_keys_of_a_screen_write_name_an_org_or_a_member():
+    want = frozenset({"organization_id", "org_id", "tenant_id", "created_by", "owner_email"})
+    assert want == app_manifests.SCREEN_WRITE_REFUSED_KEYS

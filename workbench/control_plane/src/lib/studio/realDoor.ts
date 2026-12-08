@@ -43,7 +43,7 @@
  */
 import { WAITING_SENTENCE } from "./doorWords";
 import {
-  type ActionResult, type AskAnswer, type CoreAnswer, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
+  type ActionResult, type AskAnswer, type CoreAnswer, type CoreWriteBody, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
   type ScreenViewer, type ScreenWriteAnswer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
@@ -80,6 +80,19 @@ const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
  * `app_manifests.SCREEN_OPS`, each one a `sandbox` row, and only for an org on `STUDIO_SCREEN_SDK_ORGS`.
  */
 const CORE_USES = /^core:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}$/;
+/** STU-CF-R3 B1. A core READ: the verb is `list` or `get`. Only these reach a viewer of an install. */
+const CORE_READ_USES = /^core:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}\.(?:list|get)$/;
+/**
+ * STU-CF-R3 B2. A core WRITE: the verb is `create` or `update`. The gateway runs only the writes of
+ * `app_manifests.SCREEN_WRITE_OPS`, each one a `sandbox_write` row, and only for an org on
+ * `STUDIO_SCREEN_SDK_ORGS`.
+ */
+const CORE_WRITE_USES = /^core:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}\.(?:create|update)$/;
+/** STU-CF-R3 B2. The refusal of a core write that the app or the door refused. It holds no data. */
+export const CORE_REFUSED_SENTENCE = "The app refused this change, so check the record and try again.";
+/** STU-CF-R3 B2. The refusal of a core write whose values name a key that the door does not take. */
+export const CORE_ARGS_SENTENCE =
+  "A change sends only the fields of the record. It never names an org, an owner or an author.";
 /** STU-CF-R3 A1. The read of the viewer of a screen, through the BFF. Its 404 means the SDK is off. */
 export const SCREEN_ME_URL = "/api/studio/screen/me";
 /** STU-L1c D3. The canonical text of a request id (a UUID). */
@@ -156,11 +169,15 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
   // STU-CF-R3 B1: a core read is class A, and the app's own route decides as the viewer.
+  // STU-CF-R3 B2: a core write never reaches a viewer, so the door of a viewer holds no such action.
   return (actions ?? []).filter((a) => !!a && typeof a.uses === "string"
-    && (READ_SOURCE.test(a.uses) || CORE_USES.test(a.uses)));
+    && (READ_SOURCE.test(a.uses) || CORE_READ_USES.test(a.uses)));
 }
 
-/** STU-CF-R3 B1. The declared action id of each core read. The first action for a `uses` wins. */
+/**
+ * STU-CF-R3 B1 and B2. The declared action id of each core read and core write. The first action for a
+ * `uses` wins. An action with a `set` is not plain, as in `verbMap`.
+ */
 export function coreMap(actions: readonly DeclaredAction[] | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const a of actions ?? []) {
@@ -416,6 +433,20 @@ export function doorAnswer(status: number, body: unknown, retryAfter?: string | 
   return { ...mapAnswer(status, body, retryAfter), status, ...(typeof code === "string" ? { code } : {}) };
 }
 
+/**
+ * STU-CF-R3 B2. The sentence of a refused core write. Each one is a constant: a refusal of the app
+ * keeps its status, and the gateway drops its body (`invoke.CORE_WRITE_REFUSED`). A key that the
+ * door refuses gets {@link CORE_ARGS_SENTENCE}. Each other refusal gets the sentence of `mapAnswer`
+ * for its status and code, and never a text of the app.
+ */
+export function coreWriteRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  const d = detailOf(body);
+  if (status === 422 && d.code === "bad_args") return CORE_ARGS_SENTENCE;
+  if (d.code === "app_refused") return status === 404 ? GONE_SENTENCE : CORE_REFUSED_SENTENCE;
+  if (status === 422 || status === 409 || status === 412 || status === 413) return CORE_REFUSED_SENTENCE;
+  return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
 /** A read that failed. The message is a plain sentence, and `status` is the HTTP status. */
 export class DoorReadError extends Error {
   /** STU-CF-R3 A2. The index of the op of a screen batch that the door refused, when one did. */
@@ -482,13 +513,27 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     // STU-CF-R3 B1. A core read is a declared action of class A. The gateway maps it to one `sandbox`
     // row and runs that route as the viewer, so the app's own rules decide.
     async core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer> {
-      if (!CORE_USES.test(uses)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      if (!CORE_READ_USES.test(uses)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = cores[uses];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       const out = await post(id, args);
       if (out.status < 200 || out.status >= 300) {
         throw new DoorReadError(mapAnswer(out.status, out.body, out.wait).message ?? ACTION_FAILED, out.status);
       }
+      const b = isObject(out.body) ? out.body : {};
+      return { result: b.result ?? null, truncated: b.truncated === true };
+    },
+    // STU-CF-R3 B2. One core write as the viewer: a declared action of class B, posted with no `ask`,
+    // so the BFF signs the proof. The gateway maps it to one `sandbox_write` row and runs that route as
+    // the viewer. A refusal gives one fixed sentence, and no data of the app reaches the frame.
+    async coreWrite(uses: string, body: CoreWriteBody): Promise<CoreAnswer> {
+      if (!CORE_WRITE_USES.test(uses)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      const id = cores[uses];
+      if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
+      const sent: Record<string, unknown> = { values: body.values };
+      if (body.id !== undefined) sent.id = body.id;
+      const out = await post(id, sent);
+      if (out.status !== 200) throw new DoorReadError(coreWriteRefusal(out.status, out.body, out.wait), out.status);
       const b = isObject(out.body) ? out.body : {};
       return { result: b.result ?? null, truncated: b.truncated === true };
     },

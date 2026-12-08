@@ -246,6 +246,9 @@ export function ccTypes(prog = program()) {
     "// at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.\n" +
     "// Save a record with lines through cc.door.run(<action>, ...), which opens the card. A cc.data\n" +
     "// write after a click takes no lines.\n" +
+    "// cc.records.deals, .companies and .contacts have update(id, values), and cc.records.tasks has\n" +
+    "// create(values) and update(id, values). Call each one in a click handler of the viewer. With no\n" +
+    "// click the door refuses it, because a change of company data has no card. It runs as the viewer.\n" +
     "// truncated only means that the door cut this answer. For the calendar, ask for a shorter window.\n\n" +
     body +
     "\ndeclare global {\n  interface Window {\n    cc: ScreenSdk;\n  }\n}\n"

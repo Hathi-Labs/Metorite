@@ -168,6 +168,24 @@ rule, the second check with the same ``uses``, the loopback of
 app's router and its rules of who sees what decide. A read that the table does
 not hold, a calendar create too, gets ``not_in_catalog``.
 
+**A core write (STU-CF-R3 B2).** A class B ``core:<app>.<kind>.<verb>`` action
+of a custom screen changes a CRM record or a task as the caller.
+``app_manifests.screen_write_op`` maps it to one ``sandbox_write`` row of
+``SCREEN_WRITE_OPS``: a deal, a company or a contact update, and a task
+create or update. Each other write, a delete or a deal create too, gets
+``not_in_catalog``. ``_core_write_refusal`` decides the class check: a
+viewer (J2a) gets ``read_only``, a dark org ``source_not_open``, and each
+call that is not DIRECT ``approval_required``. The door builds no card for
+it. A preview is simulated and runs nothing. The body is ``{id, values}`` or
+``{values}``, and ``door_op.screen_write_args`` refuses a key that names an
+org or a member (422 ``bad_args``). Then it takes each step of a door op: the
+second check with the same ``uses``, and the loopback with the caller's own
+headers, never a proof. A 4xx of the app keeps its status, and its body
+becomes one fixed sentence (``CORE_WRITE_REFUSED``) with no row data. The
+audit row holds ``surface: screen``, the ``uses``, the outcome and the status
+of the app. ⚠️ The app writes in its own transaction, so the audit row
+follows it, best-effort, as for a read.
+
 **Tenancy and the member (R5).** The org is the bound session
 (``_tenant_session()``), and the member is ``user.email``. No check reads an
 org, a member or a package from the path, the query or the body. A key such
@@ -514,6 +532,7 @@ __all__ = [
     "CONNECTION_STATUS",
     "CONNECTION_TEXT",
     "CORE_OP",
+    "CORE_WRITE_REFUSED",
     "DELEGATED_EXECUTORS",
     "DIRECT_EXECUTORS",
     "DOOR_OP",
@@ -536,6 +555,7 @@ __all__ = [
     "RUNS_INPUT_KEYS",
     "RUN_AS_EXECUTORS",
     "RUN_AS_VIA",
+    "SCREEN_SURFACE",
     "SPEND_REFUSALS",
     "TREE_INPUT_KEYS",
     "WORKFLOW_VIA",
@@ -735,6 +755,12 @@ BAD_ARGS_TEXT = (
 APP_UNAVAILABLE = "app_unavailable"
 APP_DOWN = "The app of this action is not available now, so try the action again later."
 APP_REFUSED = "app_refused"
+#: STU-CF-R3 B2. The one sentence of a refusal of the app to a core write of
+#: a screen. The door keeps the status of the app and drops its body, so no
+#: row data, such as ``detail.current`` of a 412, reaches the frame.
+CORE_WRITE_REFUSED = "The app refused this change, so check the record and try again."
+#: STU-CF-R3 B2. The mark of each audit row of a core write of a screen.
+SCREEN_SURFACE = "screen"
 #: B2b-2b review: a door op whose request sends an identity header twice. It
 #: is 400 with the code ``bad_input``, before the body read.
 REPEATED_HEADERS = "Send each identity header of this request once, so the app reads one caller."
@@ -1209,7 +1235,10 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     door builds no card.
     A class A core read of a screen (STU-CF-R3 B1, ``core:``) runs only with
     *screen_sdk*, the switch of ``STUDIO_SCREEN_SDK_ORGS``. A viewer runs it
-    too, because the app's own route decides as the viewer."""
+    too, because the app's own route decides as the viewer.
+    A class B core write of a screen (STU-CF-R3 B2) has its own rule
+    (:func:`_core_write_refusal`): a viewer gets :data:`READ_ONLY`, and only
+    a *direct* call runs it."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -1222,6 +1251,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return _switched_refusal(logic, viewer, direct, preview)
     if ref.source == "object" and ref.op == RENDER_OP:
         return _switched_refusal(documents, viewer, direct, preview)
+    if ref.source == "core" and cls in ("B", "C"):
+        return _core_write_refusal(cls, screen_sdk, viewer, direct, preview)
     if cls in ("B", "C") and viewer:
         return READ_ONLY
     if cls in ("B", "C"):
@@ -1250,6 +1281,24 @@ def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> st
     return None if direct or preview else APPROVAL_REQUIRED
 
 
+def _core_write_refusal(cls: str, screen_sdk: bool, viewer: bool, direct: bool,
+                        preview: bool) -> str | None:
+    """The refusal of a core write of a screen (STU-CF-R3 B2, ``core:``). A
+    viewer of an install (J2a) gets :data:`READ_ONLY` with the switch on or
+    off, also in a preview. With *screen_sdk* off it is
+    :data:`SOURCE_NOT_OPEN`. A *preview* passes, and then no executor runs:
+    the answer is simulated (G4). Only a *direct* call of class B runs, and
+    each other call gets :data:`APPROVAL_REQUIRED`. The door builds no card
+    for a core write, so the frame gets a fixed refusal with no click."""
+    if viewer:
+        return READ_ONLY
+    if not screen_sdk:
+        return SOURCE_NOT_OPEN
+    if preview:
+        return None
+    return None if direct and cls == "B" else APPROVAL_REQUIRED
+
+
 def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
     """The door op of the class A action *ref*, or its refusal (B2b-2b). It
     runs before the body read.
@@ -1271,22 +1320,36 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
     return None, door
 
 
-def _core_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
-    """The ``sandbox`` row of the class A core read *ref*, or its refusal
-    (STU-CF-R3 B1). It runs before the body read, as :func:`_door_op_of`.
+def _core_op_of(ref: UsesRef, user: UserContext,
+                cls: str | None = "A") -> tuple[str | None, DoorOp | None]:
+    """The row of the core action *ref* of class *cls*, or its refusal
+    (STU-CF-R3 B1 and B2). It runs before the body read, as
+    :func:`_door_op_of`.
 
-    A signed outside agent gets :data:`OUTSIDE_AGENT`: a core read is for a
-    screen of a member. A read that ``app_manifests.screen_op`` does not hold
-    gets :data:`NOT_IN_CATALOG`, so a calendar create never runs. A row that is
-    not a ``sandbox`` GET of class A, or a route under ``/studio``, gets
-    :data:`SOURCE_NOT_OPEN`."""
+    A signed outside agent gets :data:`OUTSIDE_AGENT`: a core action is for a
+    screen of a member. Class A looks in ``app_manifests.screen_op``, the
+    reads, and class B looks in ``app_manifests.screen_write_op``, the writes
+    of B2. An action that its table does not hold gets
+    :data:`NOT_IN_CATALOG`, so a calendar create, a deal create and each
+    delete never run. A read must be a ``sandbox`` GET of class A. A write
+    must be a ``sandbox_write`` POST or PATCH of class B. Each other row, and
+    a route under ``/studio``, gets :data:`SOURCE_NOT_OPEN`."""
     if user.agent is not None:
         return OUTSIDE_AGENT, None
-    door = app_manifests.screen_op(ref.app, ref.kind, ref.op)
+    if cls == "A":
+        door = app_manifests.screen_op(ref.app, ref.kind, ref.op)
+    elif cls == "B":
+        door = app_manifests.screen_write_op(ref.app, ref.kind, ref.op)
+    else:
+        door = None
     if door is None:
         return NOT_IN_CATALOG, None
     path = door.route.path
-    if (door.route.cls != "A" or door.route.method != "GET" or not door.route.sandbox
+    route = door.route
+    fits = ((route.cls == "A" and route.method == "GET" and route.sandbox) if cls == "A"
+            else (route.cls == "B" and route.method in ("POST", "PATCH")
+                  and route.sandbox_write and not route.sandbox))
+    if (not fits or route.cls != cls or route.op
             or path == door_op.STUDIO_PREFIX or path.startswith(door_op.STUDIO_PREFIX + "/")):
         return SOURCE_NOT_OPEN, None
     return None, door
@@ -3506,6 +3569,11 @@ def _held_door_op(ref: UsesRef, out: _Outcome, uses: str | None, cls: str | None
     if ref.source not in ("manifest", "core") or out.uses != uses:
         out.refusal = SOURCE_NOT_OPEN
         return None
+    if cls in ("B", "C") and out.viewer:
+        # STU-CF-R3 B2: the member became a viewer of an install during the
+        # read. A viewer never reaches a core write (J2a).
+        out.refusal = READ_ONLY
+        return None
     out.cls = cls
     return door
 
@@ -3523,7 +3591,11 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
         return
     answer = await door_op.run(request, call, lowered)
     out.door_status = answer.status
-    if answer.reply is not None:
+    if answer.reply is not None and door_op.is_screen_write(door):
+        # STU-CF-R3 B2: the status of the app, and one fixed sentence.
+        out.door_reply = JSONResponse(status_code=answer.reply.status_code, content={
+            "detail": {"code": APP_REFUSED, "message": CORE_WRITE_REFUSED}})
+    elif answer.reply is not None:
         out.door_reply = answer.reply
     elif answer.unavailable:
         headers = {"Retry-After": answer.retry_after} if answer.retry_after else None
@@ -3531,6 +3603,9 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
             "code": APP_UNAVAILABLE, "message": APP_DOWN}, headers=headers))
     else:
         out.door_result = {"result": answer.result, "truncated": answer.truncated}
+        if door_op.is_screen_write(door) and isinstance(answer.result, dict):
+            # STU-CF-R3 B2: the audit row names the record that the app wrote.
+            out.record_id = _uuid_or_none(str(answer.result.get("id") or ""))
 
 
 #: I11a. The codes of a live read that failed, with their status and one
@@ -4419,12 +4494,22 @@ def _plain_outcome(out: _Outcome) -> tuple[str, str | None]:
     return outcome, reason
 
 
+def _core_write_uses(uses: str | None) -> bool:
+    """True when *uses* names a core write of a screen (STU-CF-R3 B2): a
+    ``core:`` action with a verb that is not a read."""
+    ref = parse_uses(uses) if uses else None
+    return ref is not None and ref.source == "core" and ref.op not in ("list", "get")
+
+
 def _audit_detail(out: _Outcome) -> dict[str, Any]:
     """The audit row of *out*: the action, its class and the outcome. It holds
     no record data and no value of the body, and each text is capped."""
     outcome, reason = _outcome(out)
     detail: dict[str, Any] = {"action": _cap(out.action), "uses": _cap(out.uses),
                               "class": _cap(out.cls), "outcome": outcome}
+    if _core_write_uses(out.uses):
+        # STU-CF-R3 B2: each row of a core write of a screen, also a refusal.
+        detail["surface"] = SCREEN_SURFACE
     if out.preview:
         detail["preview"] = True
     if reason is not None:
@@ -4660,17 +4745,24 @@ async def invoke_action(
                 # J2a: a viewer gets read_only for a class B or C action, also
                 # in a preview (G4), so a viewer never gets a simulated send.
                 out.refusal = refusal_for(
-                    ref, out.cls, viewer=out.viewer, preview=preview,
+                    ref, out.cls, direct=direct, viewer=out.viewer, preview=preview,
                     door_ops=flags.door_ops_allowed(user.organization_id),
                     live=live_preview_on(user.organization_id),
                     screen_sdk=flags.screen_sdk_allowed(user.organization_id))
-                if out.refusal is None and _key(ref) in (DOOR_OP, CORE_OP) and out.cls == "A":
+                # STU-CF-R3 B2: a class B core write of a screen runs on the
+                # same executor, for a direct call only. A preview of it is
+                # simulated below, and runs no executor.
+                core_write = (_key(ref) == CORE_OP and out.cls == "B" and direct
+                              and not preview)
+                if out.refusal is None and (
+                        (_key(ref) in (DOOR_OP, CORE_OP) and out.cls == "A") or core_write):
                     # B2b-2b: a class A door op runs as the caller, a viewer
                     # too. The app's own gates decide. A read in a preview is
                     # a real read (G4). STU-CF-R3 B1: a core read of a screen
-                    # runs the same way, on its ``sandbox`` row.
+                    # runs the same way, on its ``sandbox`` row. B2: a core
+                    # write runs on its ``sandbox_write`` row.
                     out.refusal, door = (_door_op_of(ref, user) if _key(ref) == DOOR_OP
-                                         else _core_op_of(ref, user))
+                                         else _core_op_of(ref, user, out.cls))
                     if out.refusal is None and door_op.repeated(request.headers):
                         # Two values of one identity header name no single caller.
                         out.fail = _Fail("refused", BAD_INPUT, HTTPException(

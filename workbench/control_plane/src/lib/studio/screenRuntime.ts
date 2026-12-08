@@ -18,6 +18,7 @@
  * `cc.door.run`. The parent asks the member on a card, and the frame gets the
  * answer of the write after Approve, or a refusal. `cc.door.run` never writes direct.
  * STU-CF-R3 A2: `cc.data(o)` writes direct after a click of the viewer (`ScreenObject`).
+ * STU-CF-R3 B2: `cc.records` changes a deal, a company, a contact or a task in a click only.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -115,6 +116,31 @@ interface ScreenCoreReader {
   get(id: string): Promise<ScreenCoreAnswer>;
 }
 
+/**
+ * STU-CF-R3 B2. The answer of one core write: `record` is the record that the app gave back, and
+ * `id` is its id. A refusal rejects with one fixed sentence in `reason`, and holds no data of the app.
+ */
+interface ScreenCoreWriteResult {
+  ok: boolean;
+  id: string | null;
+  record: Record<string, unknown> | null;
+}
+
+/**
+ * STU-CF-R3 B2. A kind of core record that the viewer can change. Call `update` in a click handler of
+ * the viewer: in the 5 s after a click or a key of the viewer it runs at once, as the viewer. With no
+ * click it is refused, because a change of company data has no card. `values` never names an org, an
+ * owner or an author (`organization_id`, `owner_email`, `created_by`): the door refuses them.
+ */
+interface ScreenCoreRecord extends ScreenCoreReader {
+  update(id: string, values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
+}
+
+/** STU-CF-R3 B2. The tasks: `create` too, in a click only, in a project that the viewer can see. */
+interface ScreenCoreTasks extends ScreenCoreRecord {
+  create(values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
+}
+
 interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
@@ -123,10 +149,10 @@ interface ScreenSdk {
   me(): Promise<ScreenViewer>;
   data(object: string): ScreenObject;
   records: {
-    deals: ScreenCoreReader;
-    companies: ScreenCoreReader;
-    contacts: ScreenCoreReader;
-    tasks: ScreenCoreReader;
+    deals: ScreenCoreRecord;
+    companies: ScreenCoreRecord;
+    contacts: ScreenCoreRecord;
+    tasks: ScreenCoreTasks;
     calendar: { list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer> };
   };
 }

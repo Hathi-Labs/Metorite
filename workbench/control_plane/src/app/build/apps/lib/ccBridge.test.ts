@@ -13,6 +13,8 @@ import {
   BATCH_CLICK_REASON,
   BridgeCallError,
   CLICK_WINDOW_MS,
+  CORE_CLICK_REASON,
+  RECORD_WRITES,
   parentActivation,
   CURSOR_REASON,
   SDK_OFF_REASON,
@@ -274,7 +276,11 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(Object.keys(records)).toEqual(["deals", "companies", "contacts", "tasks", "calendar"]);
     // The calendar has a list only: no calendar create, and no get (STU-CF-R3 choice 7).
     expect(Object.keys(records.calendar)).toEqual(["list"]);
-    expect(Object.keys(records.deals)).toEqual(["list", "get"]);
+    // STU-CF-R3 B2: a deal, a company and a contact add an update, and a task adds a create too.
+    expect(Object.keys(records.deals)).toEqual(["list", "get", "update"]);
+    expect(Object.keys(records.companies)).toEqual(["list", "get", "update"]);
+    expect(Object.keys(records.contacts)).toEqual(["list", "get", "update"]);
+    expect(Object.keys(records.tasks)).toEqual(["list", "get", "update", "create"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
@@ -1271,5 +1277,133 @@ describe("the parent click check fails closed (STU-CF-R3 A2 fix round)", () => {
       if (desc) Object.defineProperty(globalThis, "navigator", desc);
       else Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
     }
+  });
+});
+
+// STU-CF-R3 B2. Mutations, each turns a named case red:
+//   - drop the click check of `coreWrite` -> "no click is refused and sends nothing".
+//   - post `act: true` at each core write of the frame -> "the frame marks a core write only in a click".
+//   - let `coreWrite` take a calendar create or a deal create -> "only the writes of B2 exist".
+describe("the core writes (STU-CF-R3 B2)", () => {
+  const VIEWER = { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" };
+  function rig(opts: { on?: boolean; active?: boolean; fails?: unknown; noWrite?: boolean } = {}) {
+    const sent: { uses: string; body: unknown }[] = [];
+    const asks: string[] = [];
+    const host: ScreenSdkHost = {
+      me: async () => (opts.on === false ? null : VIEWER),
+      core: async () => ({ result: null, truncated: false }),
+      ...(opts.noWrite ? {} : {
+        coreWrite: async (uses: string, body: unknown) => {
+          sent.push({ uses, body });
+          if (opts.fails) throw opts.fails;
+          return { result: { id: "d1", next_step: "Call" }, truncated: false };
+        },
+      }),
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+      ask: async (action) => { asks.push(action); return { ok: true }; },
+      activation: () => opts.active !== false,
+    });
+    return { d, sent, asks };
+  }
+
+  it("a click updates a deal at once, as the viewer, with no card", async () => {
+    const r = rig();
+    const out = await r.d({ method: "records.update", args: ["deals", "d1", { next_step: "Call" }], act: true });
+    expect(out).toEqual({ ok: true, id: "d1", record: { id: "d1", next_step: "Call" } });
+    expect(r.sent).toEqual([{ uses: "core:crm.deals.update", body: { id: "d1", values: { next_step: "Call" } } }]);
+    expect(r.asks).toEqual([]);
+    await r.d({ method: "records.create", args: ["tasks", { title: "Ring" }], act: true });
+    await r.d({ method: "records.update", args: ["companies", "c1", { phone: "1" }], act: true });
+    await r.d({ method: "records.update", args: ["contacts", "p1", { title: "CEO" }], act: true });
+    await r.d({ method: "records.update", args: ["tasks", "t1", { title: "Ring" }], act: true });
+    expect(r.sent.slice(1).map((x) => x.uses)).toEqual([
+      "core:projects.tasks.create", "core:crm.companies.update", "core:crm.contacts.update",
+      "core:projects.tasks.update"]);
+    expect(r.sent[1].body).toEqual({ values: { title: "Ring" } });
+  });
+
+  it("no click is refused and sends nothing, and no card opens", async () => {
+    const r = rig();
+    for (const call of [
+      { method: "records.update", args: ["deals", "d1", { next_step: "x" }] },
+      { method: "records.update", args: ["deals", "d1", { next_step: "x" }], act: false },
+      { method: "records.create", args: ["tasks", { title: "x" }] },
+    ]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused", reason: CORE_CLICK_REASON });
+    }
+    expect(r.sent).toEqual([]);
+    expect(r.asks).toEqual([]);
+  });
+
+  it("a frame mark with no activation of the parent is refused", async () => {
+    const r = rig({ active: false });
+    await expect(r.d({ method: "records.update", args: ["deals", "d1", {}], act: true }))
+      .rejects.toMatchObject({ reason: CORE_CLICK_REASON });
+    expect(r.sent).toEqual([]);
+  });
+
+  it("only the writes of B2 exist", async () => {
+    expect(RECORD_WRITES).toEqual({ deals: ["update"], companies: ["update"], contacts: ["update"], tasks: ["create", "update"] });
+    const r = rig();
+    for (const call of [
+      { method: "records.create", args: ["deals", { name: "x" }], act: true },
+      { method: "records.create", args: ["calendar", { title: "x" }], act: true },
+      { method: "records.update", args: ["calendar", "e1", { title: "x" }], act: true },
+      { method: "records.update", args: ["leads", "l1", {}], act: true },
+      { method: "records.remove", args: ["deals", "d1"], act: true },
+    ]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused" });
+    }
+    expect(r.sent).toEqual([]);
+  });
+
+  it("a write of the wrong shape is refused before the host", async () => {
+    const r = rig();
+    for (const call of [
+      { method: "records.update", args: ["deals", "d1"], act: true },
+      { method: "records.update", args: ["deals", "", {}], act: true },
+      { method: "records.update", args: ["deals", "d1", [1]], act: true },
+      { method: "records.update", args: ["deals", "d1", {}, "extra"], act: true },
+      { method: "records.create", args: ["tasks", null], act: true },
+    ]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused" });
+    }
+    expect(r.sent).toEqual([]);
+  });
+
+  it("with the org off, a core write gets the fixed refusal and sends nothing", async () => {
+    const r = rig({ on: false });
+    await expect(r.d({ method: "records.update", args: ["deals", "d1", {}], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: SDK_OFF_REASON });
+    expect(r.sent).toEqual([]);
+    const none = rig({ noWrite: true });
+    await expect(none.d({ method: "records.update", args: ["deals", "d1", {}], act: true }))
+      .rejects.toMatchObject({ reason: SDK_OFF_REASON });
+  });
+
+  it("a refusal of the door reaches the screen as its fixed sentence", async () => {
+    const r = rig({ fails: new DoorReadError("The app refused this change, so check the record and try again.", 403) });
+    await expect(r.d({ method: "records.update", args: ["deals", "d1", {}], act: true })).rejects.toMatchObject({
+      code: "door_refused", reason: "The app refused this change, so check the record and try again." });
+  });
+
+  it("the frame marks a core write only in a click", () => {
+    let t = 1_000_000;
+    const { win, posted, listeners } = runScreenSdk("n-b2", { now: () => t });
+    const records = (win.cc as { records: Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>> }).records;
+    void records.deals.update("d1", {});
+    listeners.click?.forEach((fn) => fn({ isTrusted: true }));
+    void records.tasks.create({ title: "x" });
+    t += CLICK_WINDOW_MS + 1;
+    void records.contacts.update("p1", {});
+    void records.deals.list();
+    expect(posted.map((m) => [m.method, m.act, m.args])).toEqual([
+      ["records.update", false, ["deals", "d1", {}]],
+      ["records.create", true, ["tasks", { title: "x" }]],
+      ["records.update", false, ["contacts", "p1", {}]],
+      ["records.list", false, ["deals"]],
+    ]);
   });
 });

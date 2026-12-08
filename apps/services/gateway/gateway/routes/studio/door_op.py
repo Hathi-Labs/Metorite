@@ -20,12 +20,21 @@ args is at most :data:`MAX_ROWS` (AD-12), and a paged op with no limit gets
 :data:`MAX_ROWS`. So the app reads no more rows than the door gives, and a
 cursor of the app never skips a row that the door cut.
 
+**A core write of a screen (STU-CF-R3 B2).** A ``sandbox_write`` row with no
+op (:func:`is_screen_write`). Its body is ``{id, values}`` for an update and
+``{values}`` for a create, and no other key (:func:`screen_write_args`).
+``values`` names no path parameter and no key of
+``app_manifests.SCREEN_WRITE_REFUSED_KEYS``. The builder puts ``values`` in
+the JSON body of the call, and :func:`run` sends that body. It reads no row
+limit.
+
 **The identity.** The call carries the inbound ``Authorization``,
 ``X-User-Email``, ``X-User-Role`` and ``X-Actor-Via`` (:data:`FORWARDED`).
 The door refuses a call that sends one of them twice (:func:`repeated`),
 before the body read. The door never makes a header from the
 ``UserContext``, and it never reads the internal token. It sends no proof of
-a direct write (B2c-1), no cookie and no body. ``test_studio_direct_proof.py``
+a direct write (B2c-1), no cookie, and no byte of the inbound body. A core
+write sends only the body that the builder made. ``test_studio_direct_proof.py``
 holds that this file never names that proof header. So the app decides the
 call as it decides a call of the member, and the app's own gates and rules of
 who sees what hold.
@@ -66,14 +75,21 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
-from acb_common.app_manifests import BadCall, Call, DoorOp, build_call, screen_page_key
-from acb_common.app_manifests.base import build_route_call
+from acb_common.app_manifests import (
+    SCREEN_WRITE_REFUSED_KEYS,
+    BadCall,
+    Call,
+    DoorOp,
+    build_call,
+    screen_page_key,
+)
+from acb_common.app_manifests.base import build_route_call, path_params
 from fastapi import Request
 from fastapi.responses import Response
 
 __all__ = ["FORWARDED", "LIMIT_ARG", "LOOPBACK", "MAX_ANSWER_BYTES", "MAX_ROWS",
-           "STUDIO_PREFIX", "TIMEOUT_S", "Answer", "BadArgs", "call_of", "cut", "forwarded",
-           "repeated", "run"]
+           "STUDIO_PREFIX", "TIMEOUT_S", "WRITE_KEYS", "Answer", "BadArgs", "call_of", "cut",
+           "forwarded", "is_screen_write", "repeated", "run", "screen_write_args"]
 
 _log = get_logger("gateway.studio.door_op")
 
@@ -197,6 +213,52 @@ def _screen_page(key: str, out: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return out, True
 
 
+#: STU-CF-R3 B2. The keys of the body of a core write of a screen: ``id`` for
+#: an update, and ``values`` for each write.
+WRITE_KEYS: dict[bool, frozenset[str]] = {
+    True: frozenset({"id", "values"}),
+    False: frozenset({"values"}),
+}
+
+
+def is_screen_write(door: DoorOp) -> bool:
+    """True when *door* is a core write of a screen (STU-CF-R3 B2): a row with
+    no op that is not a GET. ``app_manifests.screen_write_op`` gives only
+    ``sandbox_write`` rows of class B."""
+    return not door.name and door.route.method != "GET"
+
+
+def screen_write_args(door: DoorOp, body: dict[str, Any]) -> dict[str, Any]:
+    """The args of the core write *door* from the body ``{id?, values}`` of
+    the door call (STU-CF-R3 B2). An update names its record in ``id``, and
+    ``id`` fills the one path parameter of the row. A create names none.
+
+    The body takes no other key. ``values`` is an object. It must not name a
+    path parameter, and it must not name a key of
+    ``app_manifests.SCREEN_WRITE_REFUSED_KEYS``, because only the session
+    names an org or a member (R5). Each miss raises :class:`BadArgs` with the
+    key name, and the app is not called."""
+    names = path_params(door.route.path)
+    if len(names) > 1:  # pragma: no cover - each row of the table has one or none
+        raise BadArgs(None)
+    wants = WRITE_KEYS[bool(names)]
+    if set(body) != wants:
+        missing = sorted(wants - set(body)) or sorted(set(body) - wants)
+        raise BadArgs(missing[0][:64])
+    values = body["values"]
+    if not isinstance(values, dict):
+        raise BadArgs("values")
+    for key in values:
+        if not isinstance(key, str) or key in names or key in SCREEN_WRITE_REFUSED_KEYS:
+            raise BadArgs(str(key)[:64])
+    args = dict(values)
+    if names:
+        if not isinstance(body["id"], str) or not body["id"]:
+            raise BadArgs("id")
+        args[names[0]] = body["id"]
+    return args
+
+
 def call_of(door: DoorOp, raw: bytes) -> tuple[Call, bool]:
     """The call of *door*, from the body *raw* of the door call, and True when
     the door lowered the row limit. An empty body means ``{}``. The ONE
@@ -209,7 +271,12 @@ def call_of(door: DoorOp, raw: bytes) -> tuple[Call, bool]:
             raise BadArgs(None) from None
     if not isinstance(args, dict):
         raise BadArgs(None)
-    args, lowered = _limited(door, args)
+    if is_screen_write(door):
+        # STU-CF-R3 B2: a core write of a screen. Its body has a fixed shape,
+        # and it reads no row limit.
+        args, lowered = screen_write_args(door, args), False
+    else:
+        args, lowered = _limited(door, args)
     try:
         if not door.name:
             # STU-CF-R3 B1: a core read of a screen is a ``sandbox`` row with no
@@ -252,10 +319,19 @@ async def _send(app: Any, call: Call, headers: Mapping[str, str]) -> httpx.Respo
     """Send *call* to *app* in the process. The client holds no cookie and
     follows no redirect. An error of the app comes back as its 500."""
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    sent = dict(headers)
+    extra: dict[str, Any] = {}
+    if call.method != "GET":
+        # STU-CF-R3 B2: a core write sends the JSON body that the one builder
+        # made, and ``If-Match`` when the args named a version.
+        sent["content-type"] = "application/json"
+        if call.if_match is not None:
+            sent["if-match"] = call.if_match
+        extra["content"] = call.body
     async with httpx.AsyncClient(transport=transport, base_url=LOOPBACK,
                                  follow_redirects=False, trust_env=False) as client:
         return await client.request(call.method, call.path, params=list(call.query),
-                                    headers=dict(headers))
+                                    headers=sent, **extra)
 
 
 def _retry_after(reply: httpx.Response) -> str | None:
