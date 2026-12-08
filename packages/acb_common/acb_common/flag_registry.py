@@ -1247,6 +1247,20 @@ class FlagRegistry(BaseSettings):
     # calendar_events_reminders.md section 5.11.
     due_push_orgs: str = ""
 
+    # ── The default rules run by default (task 5636, §12.3.13.7) ────────────
+    #
+    # `email_default_rules_orgs` lists the organization ids whose mailboxes
+    # get the preset rules once after the first sync, and whose Gmail
+    # mailboxes with no settings row read Auto-run ON (owner 2026-12-08). `*`
+    # lists each one. Empty means off, the default: no new seed, and a Gmail
+    # mailbox with no row reads OFF. Rules that a seed made stay. The
+    # one reader is `gateway.routes.email.automation.rules.default_rules_on`,
+    # and it fails closed. The name ends in `_orgs`, so a SIGHUP applies a
+    # change with no restart. A value on a box is an `enforcement-flip`: it
+    # starts automatic writes in members' mailboxes.
+    # Fence: tests/unit/test_email_default_rules.py.
+    email_default_rules_orgs: str = ""
+
     # ── The one email card of a new mail (email_app_master_plan.md §18.10) ──
     #
     # `email_edit_card_orgs` lists the organization ids whose chat shows a new
@@ -1276,6 +1290,18 @@ class FlagRegistry(BaseSettings):
     # box in the same message.
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
+
+    # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
+    #
+    # `email_save_attachment_orgs` lists the organization ids whose
+    # `read_email_attachment` also takes `save_file`, or `*`. Empty is off, the
+    # default: the tool is as before, and nothing saves. On, `save_file` puts
+    # the bytes of one attachment of the member's own mail into the chat's input
+    # folder. The one reader is `acb_skills.chat_inputs.save_attachment_on`.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart
+    # (`docs/flag_reload.md`). A production flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_email_save_attachment.py.
+    email_save_attachment_orgs: str = ""
 
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #

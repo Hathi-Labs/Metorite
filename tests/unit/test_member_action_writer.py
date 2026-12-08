@@ -29,6 +29,8 @@ from typing import Any
 import pytest
 from acb_common import member_actions as ma
 
+from tests.unit._draft_send_lock import draft_lock_answer
+
 _ROOT = Path(__file__).resolve().parents[2]
 _WRITER = _ROOT / "packages" / "acb_common" / "acb_common" / "member_actions.py"
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
@@ -157,6 +159,8 @@ class _Db:
     async def execute(self, stmt: Any, params: Any = None) -> Any:
         sql = str(stmt)
         self.sql.append(sql)
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         if sql.startswith("INSERT") and self.boom:
             raise RuntimeError("secret value in message")
         if "email_accounts" in sql:

@@ -90,6 +90,16 @@ jobs:
           & apps/connectors/tally_bridge/installer/build.ps1 -Version $env:BRIDGE_VERSION -Brand $env:BRIDGE_BRAND -LinkUrl $env:BRIDGE_LINK_URL
           if (-not $?) { throw "build.ps1 failed" }
 
+      # CONN-7f (task 5701): never upload an installer whose service does not
+      # start. Build main 5ff367dd25 shipped one.
+      - name: Install it, start the service and read /health
+        shell: pwsh
+        env:
+          BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/TallyBridgeSetup-$env:BRIDGE_VERSION.exe"
+          if (-not $?) { throw "smoke.ps1 failed" }
+
       - name: Record the size and the SHA-256
         shell: pwsh
         env:

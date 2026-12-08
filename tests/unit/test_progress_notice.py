@@ -412,7 +412,9 @@ def test_a_delegation_or_a_wait_for_the_member_gets_no_line(flag_on, name):
 def _answer_cards(after_s: float) -> Any:
     """A driver: it answers each confirmation card *after_s* after it shows."""
     async def driver(queue: _TimelineQueue) -> None:
-        answered: set[str] = set()
+        # Task 5707: a card that another test left in the registry is not
+        # this test's card, so the driver never answers it.
+        answered: set[str] = set(executor._pending_user_input)
         for _ in range(400):
             await asyncio.sleep(FAST / 5)
             for rid in list(executor._pending_user_input):

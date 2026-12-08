@@ -4152,9 +4152,11 @@ aside[data-design-refresh] nav a svg {
   height: 1.25rem;
 }
 /* The active row takes the accent, so a member's or an org's accent still
-   recolours it. Under Aroh the default accent is Evergreen. */
+   recolours it. Under Aroh the default accent is Evergreen. The surface is
+   `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
+   The raw tint gave 3.65 : 1 in dark glass with the default blue (task 5645). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {
-  background-color: var(--primary);
+  background-color: var(--primary-fill, var(--primary));
   color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
@@ -4168,13 +4170,19 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
   color: inherit;
 }
 /* The classic sidebar puts a note under each item. On the accent fill of the
-   active row, the note takes the accent's own ink at full strength, so it passes AA. */
-aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+   active row, the note takes the accent's own ink at full strength, so it passes AA.
+   The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
+   (0,4,1) beat the shorter form and painted the second ink on the fill (task
+   5639). Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
+/* A count pill on the active row is the row's pair, turned around: the ink is
+   the pill and the fill is its text, so it reads as well as the row does. A
+   24 % wash of the ink gave about 3.1 : 1 in dark (task 5647). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
-  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
-  color: var(--primary-foreground);
+  background-color: var(--primary-foreground);
+  color: var(--primary-fill, var(--primary));
 }
 
 /* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
