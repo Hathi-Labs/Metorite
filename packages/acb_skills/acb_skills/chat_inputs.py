@@ -13,10 +13,13 @@ under the broker's dir lock and its quota, as ``package_artifacts`` writes.
 The file is mirrored to the blob store, as a chat upload is, and shown through
 ``write_artifact.announce_file``.
 
-**Which folder.** ``inputs/<thread slug>/`` in EVERY kind of working dir, so no
-other chat can name the file (``agent_paths.is_other_thread_rel``). The
-tenant, the member, the chat and the working dir come from the run's bound
-artifact context, never from a tool argument (R5).
+**Which folder.** The folder of a chat upload (``agent_paths.upload_dir_rel``,
+H-229). In a shared agent's tenant dir that is ``inputs/<thread slug>/``: no
+other chat can name the file, and the delete of the chat removes it. A
+personal or team dir keeps ``inputs/``, as an upload there does, because the
+chat delete does not clear a thread folder in such a dir. The tenant, the
+member, the chat and the working dir come from the run's bound artifact
+context, never from a tool argument (R5).
 
 Flag: ``EMAIL_SAVE_ATTACHMENT_ORGS`` (:func:`save_attachment_on`).
 Fence: ``tests/unit/test_email_save_attachment.py``.
@@ -104,15 +107,19 @@ def _refusal(ctx: Mapping[str, Any]) -> str | None:
 def _publish(root: Path, rel: str, data: bytes) -> str:
     """Write *data* at *rel*, or at ``name (n).ext``. The path taken.
 
-    A file at *rel* with the same bytes is the same save, so it is kept.
+    A file at one of those names with the same bytes is the same save, so it
+    is kept and nothing is written.
     """
     from acb_skills import safe_open
     from acb_skills.write_artifact import _holds_same
 
-    if _holds_same(root, rel, data):
-        return rel
     p = PurePosixPath(rel)
     names = [rel] + [str(p.with_name(f"{p.stem} ({n}){p.suffix}")) for n in range(1, 100)]
+    for name in names:
+        if safe_open.stat_file(root, name) is None:
+            break
+        if _holds_same(root, name, data):
+            return name
     return safe_open.publish_stream(root, names, lambda out: out.write(data))
 
 
@@ -122,7 +129,7 @@ async def save_chat_input(name: object, data: bytes) -> dict[str, Any]:
     Returns ``{"path", "name", "size"}``, or ``{"error"}`` with nothing written.
     """
     from acb_skills import safe_open
-    from acb_skills.agent_paths import is_blocked_rel, refused_write, thread_inputs_rel
+    from acb_skills.agent_paths import is_blocked_rel, refused_write, upload_dir_rel
     from acb_skills.write_artifact import (
         _chat_dir_guard,
         announce_file,
@@ -143,7 +150,7 @@ async def save_chat_input(name: object, data: bytes) -> dict[str, Any]:
         return {"error": "The file name holds '..', so nothing was saved."}
     root = Path(str(ctx["workspace_root"])).resolve()
     try:
-        rel = f"{thread_inputs_rel(ctx.get('session_id'))}/{clean}"
+        rel = f"{upload_dir_rel(ctx.get('instance'), ctx.get('session_id'))}/{clean}"
     except ValueError:
         return {"error": "This chat has no thread folder, so nothing was saved."}
     if is_blocked_rel(rel):

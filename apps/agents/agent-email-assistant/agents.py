@@ -2358,7 +2358,7 @@ async def _save_email_attachment(email_id: str, attachment: str) -> str:
         f"Saved the original file ({saved['size']} bytes). The chat shows its card.",
         "To zip it, call package_artifacts with the path below.",
         frame.note(_ATTACHMENT_DATA_NOTE),
-        frame.wrap("SAVED FILE PATH", saved["path"]),
+        frame.wrap("CHAT FILE", saved["path"]),
     ])
 
 

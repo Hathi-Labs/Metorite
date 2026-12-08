@@ -2,7 +2,8 @@
 
 The owner asked a chat for a zip of two notices, and got two text copies:
 ``read_email_attachment`` gave words only. With ``save_file`` it puts the bytes
-of the download route into ``inputs/<thread slug>/``. It is one tool with one
+of the download route into the chat's upload folder (``inputs/<thread slug>/``
+in a shared agent's dir). It is one tool with one
 more argument, not a new tool: a new email tool would push the Email pack past
 the tool cap of a request (``test_projects_packs.py``, ``test_pack_room.py``).
 
@@ -217,6 +218,27 @@ def test_a_second_save_keeps_one_file_and_a_new_file_gets_a_new_name(
     _run(one)
     assert (ws / f"inputs/{_slug()}/Notice A.pdf").read_bytes() == PDF_A, "never replaced"
     assert (ws / f"inputs/{_slug()}/Notice A (1).pdf").read_bytes() == PDF_B
+    _run(one)
+    assert len(_files(ws)) == 2, "a repeat of the second file adds no third copy"
+
+
+def test_a_personal_dir_keeps_the_upload_folder(
+    gw: _Gateway, seen: dict, flag: Any, tmp_path: Path,
+) -> None:
+    """A thread folder there would outlive the delete of its chat."""
+    mine = tmp_path / "state" / "email-assistant" / "u-dir"
+    mine.mkdir(parents=True)
+
+    async def one():
+        with wa.artifact_context_scope():
+            wa.bind_artifact_context(
+                workspace_root=str(mine), session_id=CHAT, instance="u:member@contoso.test",
+                agent_name="email-assistant", member="member@contoso.test",
+            )
+            return await save(MAIL_ID, A_ID)
+
+    assert "inputs/Notice A.pdf" in _run(one)
+    assert _files(mine) == ["inputs/Notice A.pdf"]
 
 
 @pytest.mark.parametrize("name", ["../evil.pdf", "a/../../evil.pdf", "..\\evil.pdf", ".."])
