@@ -37,8 +37,8 @@ import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
-import InstallConsent from "@/components/studio/InstallConsent";
-import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
+import AppInstallBar from "@/components/studio/AppInstallBar";
+import { objectLabels } from "@/lib/studio/installConsent";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -112,6 +112,8 @@ export interface AppFrameProps {
   above?: React.ReactNode;
   /** ONE-2: the app pane of the Studio IDE. The DRAFT on sample rows, with no live part (see the header). */
   draft?: boolean;
+  /** The `sha` of the draft files (draft only). A `code` view reads its screen again when it changes. */
+  filesKey?: string | null;
 }
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
@@ -306,7 +308,7 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
-export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false }: AppFrameProps) {
+export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, filesKey = null }: AppFrameProps) {
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
@@ -686,7 +688,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} />
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null} />
           </div>
         );
       case "recordPdf":
@@ -763,6 +765,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
+      <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -771,14 +774,12 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
   // The floor view keeps "New <Object>" and drops the end-date bar. With no part left, no toolbar row.
-  const toolbarShown = parts.lifetime || adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
+  const toolbarShown = adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
   const toolbar = (
     <>
       {floorPick ? (
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
-      {parts.lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
-      {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}

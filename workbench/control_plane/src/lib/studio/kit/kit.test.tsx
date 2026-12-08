@@ -22,6 +22,9 @@ import { deltaSign } from "./app";
 import { eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
 import { niceScale } from "./chartModel";
 import { columnIds, holdKey, indexAt } from "./kanbanModel";
+import { cellKind } from "./dataTableModel";
+import { formatMoney, formatNumber } from "./format";
+import { boardCards } from "./kanban";
 
 const {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Card, CardContent, CardHeader, CardTitle, DataTable, Dialog, DialogContent,
@@ -403,5 +406,119 @@ describe("the app patterns of the kit (KIT2)", () => {
     expect(bar).toContain('aria-pressed="true"');
     expect(bar).toContain("Sort: Due date");
     expect(bar).toContain("NEW");
+  });
+});
+
+describe("money and numbers (task 5554, K3)", () => {
+  const nb = (t: string) => t.replace(/ /g, " ");
+
+  it("formats the money shape of the store, and a plain number, in rupees with lakh and crore", () => {
+    expect(formatMoney({ minor: 125000, currency: "INR" })).toBe("₹1,250");
+    expect(nb(formatMoney({ minor: 12500000, currency: "INR" }))).toBe("₹1.25 L");
+    expect(nb(formatMoney({ minor: 1250000000, currency: "INR" }))).toBe("₹1.25 Cr");
+    expect(formatMoney(98000.5)).toBe("₹98,000.5".replace(".5", ".50"));
+    expect(formatMoney({ minor: -50000, currency: "INR" })).toBe("-₹500");
+    expect(formatMoney({ minor: 5000, currency: "JPY" })).toBe("¥5,000");
+  });
+
+  it("gives a blank for a value that is no money, and groups a number the Indian way", () => {
+    expect(formatMoney(null)).toBe("");
+    expect(formatMoney("abc")).toBe("");
+    expect(formatNumber(undefined)).toBe("");
+    expect(formatNumber(1234)).toBe("1,234");
+    expect(nb(formatNumber(1234567))).toBe("12.3 L");
+    expect(formatNumber(1234567, { compact: false })).toBe("12,34,567");
+    expect(formatNumber(1234567, { system: "international" })).toBe("1.23M");
+    expect(nb(formatMoney(1234567, { system: "indian", compact: true }))).toBe("₹12.3 L");
+  });
+
+  it("makes StatTile and DataTable print money by themselves, never JSON", () => {
+    const tile = renderToStaticMarkup(<StatTile label="Claimed" value={{ minor: 12500000, currency: "INR" }} />);
+    expect(tile).toContain("₹1.25");
+    expect(tile).not.toContain("minor");
+    const table = renderToStaticMarkup(
+      <DataTable columns={[{ key: "amount", header: "Amount" }, { key: "who", header: "Who" }]} data={[{ amount: { minor: 125000, currency: "INR" }, who: { name: "Asha" } }]} />,
+    );
+    expect(table).toContain("₹1,250");
+    expect(table).toContain("Asha");
+    expect(table).not.toContain("minor");
+  });
+});
+
+describe("DataTable columns (task 5554, K2)", () => {
+  const rows = [{ id: "SUP-0001", email: "meera.krishnamurthy@examplecorp.com", amount: { minor: 100, currency: "INR" }, qty: 3, due: "2026-11-04", note: "A long note with many words in it" }];
+
+  it("reads what a column holds", () => {
+    expect(cellKind([null, 12])).toBe("number");
+    expect(cellKind([{ minor: 1, currency: "INR" }])).toBe("money");
+    expect(cellKind(["2026-11-04"])).toBe("date");
+    expect(cellKind(["2026-11-04T09:30:00Z"])).toBe("date");
+    expect(cellKind(["SUP-0001"])).toBe("id");
+    expect(cellKind(["A long note with many words"])).toBe("text");
+    expect(cellKind([])).toBe("text");
+  });
+
+  it("sets a width and a minimum width on the header, and aligns number and money right by themselves", () => {
+    const html = renderToStaticMarkup(
+      <DataTable
+        filterable={false}
+        columns={[{ key: "id", header: "Id", width: 120, minWidth: "6rem" }, { key: "amount", header: "Amount" }, { key: "qty", header: "Qty" }, { key: "note", header: "Note" }]}
+        data={rows}
+      />,
+    );
+    expect(html).toContain("width:120px;min-width:6rem");
+    expect((html.match(/text-right/g) ?? []).length).toBeGreaterThanOrEqual(4);
+    expect(html).toMatch(/<td[^>]*whitespace-nowrap[^>]*>SUP-0001</);
+    expect(html).not.toMatch(/<td[^>]*whitespace-nowrap[^>]*>A long note/);
+  });
+
+  it("truncates a long text with an ellipsis, and keeps the date and the id on one line", () => {
+    const html = renderToStaticMarkup(
+      <DataTable filterable={false} columns={[{ key: "email", header: "Email", truncate: true, width: 160 }, { key: "due", header: "Due" }]} data={rows} />,
+    );
+    expect(html).toMatch(/<td[^>]*max-width:160px[^>]*><span[^>]*truncate[^>]*>meera\.krishnamurthy@examplecorp\.com/);
+    expect(html).toMatch(/<td[^>]*whitespace-nowrap[^>]*>2026-11-04</);
+    // The box of the table scrolls on a narrow screen.
+    expect(html).toContain("overflow-x-auto");
+  });
+
+  it("gives the Table part the same truncate and no-wrap rules", () => {
+    const html = renderToStaticMarkup(
+      <table><tbody><tr><TableCell truncate>meera@examplecorp.com</TableCell><TableCell>SUP-0001</TableCell><TableCell>two words</TableCell></tr></tbody></table>,
+    );
+    expect(html).toMatch(/<td[^>]*max-w-\[20rem\][^>]*><span[^>]*truncate/);
+    expect(html).toMatch(/<td[^>]*whitespace-nowrap[^>]*>SUP-0001</);
+    expect(html).not.toMatch(/<td[^>]*whitespace-nowrap[^>]*>two words/);
+  });
+});
+
+describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 and K5)", () => {
+  it("lays out the AppShell by container width, from 40rem, and not by the width of the screen", () => {
+    const html = renderToStaticMarkup(<AppShell nav={[{ id: "a", label: "A" }]}>x</AppShell>);
+    expect(html).toContain("@container");
+    expect(html).toContain("@[40rem]:flex-row");
+    expect(html).toContain("@[40rem]:w-56");
+    expect(html).not.toContain("md:flex-row");
+  });
+
+  it("reads the cards of each lane from `items`, and the lane from where a card sits", () => {
+    const a = { id: 1 };
+    const b = { id: 2 };
+    const got = boardCards([{ id: "x", title: "X", items: [a] }, { id: "y", title: "Y", items: [b] }], undefined, undefined);
+    expect(got.items).toEqual([a, b]);
+    expect(got.columnOf(b)).toBe("y");
+    const own = boardCards([{ id: "x", title: "X" }], [a], () => "x");
+    expect(own.columnOf(a)).toBe("x");
+    expect(boardCards([], undefined, undefined).items).toEqual([]);
+  });
+
+  it("gives each lane a least width and lets the board scroll inside its box, with every lane whole", () => {
+    const html = renderToStaticMarkup(
+      <blocks.KanbanBoard columns={[{ id: "a", title: "A", items: [{ id: 1, title: "Visit", subtitle: "Site", meta: "Due 6 Nov 2026" }] }]} />,
+    );
+    expect(html).toContain("overflow-x-auto");
+    expect(html).toContain("min-w-[16rem]");
+    expect(html).toContain("max-w-full");
+    expect(html).toContain("Due 6 Nov 2026");
   });
 });

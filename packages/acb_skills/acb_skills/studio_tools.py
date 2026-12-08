@@ -3847,6 +3847,11 @@ _FIX_LINES = {
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
 }
+#: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
+#: member cannot fix it by editing the manifest. The words say what happened and the two ways out.
+_LIMIT_WORDS = "The workspace is full, so the app is not published. The draft is safe."
+_LIMIT_FIX = ("Tell the member: delete an old app that they do not use, then publish again, or ask "
+              "an admin to remove one. Do not retry before.")
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."
 #: The longest name in one problem. Three names, the longest kind and the
@@ -4430,16 +4435,60 @@ async def studio_save(
         return big
     # The same completion as the plan, so a save and a plan hold one manifest.
     doc, added, skipped = complete_record_actions(doc)
+    based = str(based_on or "").strip().lower()
     try:
+        if not pid:
+            pid = _bound_package()
+            if pid:
+                # STU-CF-R3 (M5): one build makes one package. A save with no id goes into the
+                # package that this build made, or that the dock is bound to, and never makes a twin.
+                based = based or await _stored_digest(pid)
         if not pid:
             out = await _create(doc)
         else:
-            out = await _save_draft(pid, doc, str(based_on or "").strip().lower())
+            out = await _save_draft(pid, doc, based)
     except _Refused as exc:
         return _refusal(str(exc))
     if out.get("ok"):
         out.update(_record_extra(added, skipped))
+        _remember_package(out.get("package_id"))
     return out
+
+
+#: The package that each run made or was bound to, by run id. The oldest entry goes first.
+_RUN_PACKAGE: dict[str, str] = {}
+_RUN_PACKAGE_KEPT = 2048
+
+
+def _bound_package() -> str:
+    """The package of this build, or "". The dock of the IDE binds ``studio_package_id`` in the artifact
+    context, and the first save of a run remembers its package. A frame with no run knows none."""
+    from acb_skills.write_artifact import artifact_context
+
+    ctx = artifact_context()
+    bound = _skill_path(ctx.get("studio_package_id")) if ctx.get("studio_package_id") else None
+    if bound:
+        return bound
+    return _RUN_PACKAGE.get(_run_key(), "") if _run_key() else ""
+
+
+def _remember_package(package_id: Any) -> None:
+    """Keep the package of a good save for the later saves of the same run."""
+    key = _run_key()
+    pid = _skill_path(package_id) if package_id else None
+    if not key or not pid:
+        return
+    _RUN_PACKAGE.pop(key, None)
+    _RUN_PACKAGE[key] = pid
+    while len(_RUN_PACKAGE) > _RUN_PACKAGE_KEPT:
+        _RUN_PACKAGE.pop(next(iter(_RUN_PACKAGE)))
+
+
+async def _stored_digest(pid: str) -> str:
+    """The hash of the stored draft of *pid* now, for a save of the same build. "" when it cannot be read."""
+    current = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    stored = _package_of(current).get("manifest") if current.ok else None
+    return manifest_hash(stored) if isinstance(stored, dict) else ""
 
 
 async def _create(doc: dict[str, Any]) -> dict[str, Any]:
@@ -4672,6 +4721,8 @@ def _problems(reply: _Reply, manifest: dict[str, Any]) -> dict[str, Any]:
                 where.append(f"{label} {_problem_name(p.get(label))}")
         words = _KIND_WORDS.get(kind, _OTHER_WORDS)
         fix = _FIX_LINES.get(kind, _OTHER_FIX)
+        if p.get("budget") is True:
+            words, fix = _LIMIT_WORDS, _LIMIT_FIX
         errors.append({
             "path": _problem_path(manifest, p.get("object"), p.get("field"), p.get("rule")),
             "message": f"{kind}: {', '.join(where)}. {words} {fix}"})
@@ -4718,9 +4769,9 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         if not isinstance(stored, dict):
             return _refusal(_PKG_SHAPE)
         digest = manifest_hash(stored)
-        plan = await _plan_on_record(stored, pid)
+        plan, refused = await _publish_ready(stored, pid)
         if plan is None:
-            return _refusal(_NO_PLAN, package_id=pid)
+            return refused or _refusal(_NO_PLAN, package_id=pid)
         if await _must_ask():
             held = await _held_publish(pid, current, stored, digest, notes, plan)
             if held is not None:
@@ -4753,6 +4804,38 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         return _package_fail(reply, "published")
     await _drop_plan(stored)
     return _published(reply, pid)
+
+
+#: STU-CF-R3. The refusal of a publish while the latest check of the draft found a screen that does not
+#: compile, throws, or draws nothing. It says what happened and what to do, in words for the member.
+_PKG_SCREEN_BROKEN = ("Nothing was published. The latest check of the draft found a screen that does not "
+                      "work: it does not compile, it throws an error, or it shows a blank page. Fix the "
+                      "screen with a file save, and check it again. Publish only after the check says ok. "
+                      "Tell the member that the app is not live yet, and why.")
+
+
+async def _publish_ready(stored: dict[str, Any], pid: str) -> tuple[_Plan | None, dict[str, Any] | None]:
+    """The approved plan of the draft, or the refusal: no plan, or a screen check that failed."""
+    plan = await _plan_on_record(stored, pid)
+    if plan is None:
+        return None, _refusal(_NO_PLAN, package_id=pid)
+    broken = await _screen_gate(pid)
+    return (None, broken) if broken is not None else (plan, None)
+
+
+async def _screen_gate(pid: str) -> dict[str, Any] | None:
+    """The refusal of a publish with a failed check, or None to go on. It reads the check of the browser of
+    the member once, with no wait, and spends no round of the repair loop. A draft with no result, a draft
+    with no screen and a fault of the read go on: the rules of Mira say never to call an app live before
+    an ok check."""
+    try:
+        found = await _check_once(pid, count_round=False)
+    except Exception:  # a fault of the read never blocks a publish by itself
+        return None
+    if found.get("check") != "errors":
+        return None
+    return _refusal(_PKG_SCREEN_BROKEN, package_id=pid, check="errors",
+                    failed=found.get("failed"))
 
 
 async def _held_publish(
@@ -7286,6 +7369,70 @@ _CONSENT_EMPTY: dict[str, str] = {
 }
 #: The keys whose section shows a count for each part, as the screen folds them.
 _CONSENT_FOLDED = frozenset({"shapes"})
+
+#: The install card says the terms in six plain rows (STU-UX-1, task 5592), as the install
+#: dialog does (``installConsent.ts`` ``plainSummaryOf``). ``CONSENT_LABELS`` stays as it is,
+#: because the approve card of another holder shares it and reads the raw terms.
+#: ``test_studio_install_tool.py`` holds these four tables equal to the ones of the screen.
+INSTALL_LABELS: dict[str, str] = {
+    "reads": "Records it reads",
+    "writes": "Records it changes",
+    "links": "Records of other apps it reads",
+    "sends": "What it sends",
+    "connections": "Accounts it connects to",
+    "viewers": "Who sees it",
+    "knowledge": "Knowledge it reads",
+    "hooks": "Parts it adds to other apps",
+    "runtime": "Extra code",
+    "sensitive_fields": "Private fields",
+    "unclassified": "Other parts",
+    "shapes": "Rules and layout",
+    "run_as": "Who it runs as",
+}
+_INSTALL_EMPTY: dict[str, str] = {
+    "sensitive_fields": "No field of this app is marked private.",
+    "run_as": "Each person uses it with their own access.",
+}
+_PLAIN_LABELS: dict[str, str] = {
+    "does": "What it does", "reads": "What it reads", "changes": "What it changes",
+    "sees": "Who sees it", "sends": "What it sends", "runs": "Where it runs",
+}
+_PLAIN_OPS: dict[str, str] = {
+    "list": "look through", "get": "open", "create": "add", "update": "edit", "delete": "remove",
+    "aggregate": "count", "tree": "look through", "history": "see the history of",
+    "render": "make a document from", "runs": "see the runs of",
+}
+#: How an operation reads in a sentence (``installConsent.ts`` ``OP_VERBS``).
+_PLAIN_VERBS: dict[str, str] = {
+    "list": "looks through",
+    "get": "opens",
+    "create": "adds",
+    "update": "edits",
+    "delete": "removes",
+    "aggregate": "counts",
+    "tree": "looks through",
+    "history": "reads the history of",
+    "render": "makes documents from",
+    "runs": "reads the runs of",
+}
+#: The display name of a connection (``app/integrations/lib/providerLabel.ts`` ``KNOWN``). A name
+#: that is not here is the name in words with a capital: "gmail" gives "Gmail".
+_PROVIDER_NAMES: dict[str, str] = {
+    "google": "Google",
+    "microsoft": "Microsoft",
+    "whatsapp": "WhatsApp",
+    "salesforce": "Salesforce",
+    "zoho": "Zoho",
+    "hubspot": "HubSpot",
+    "github": "GitHub",
+    "slack": "Slack",
+    "notion": "Notion",
+    "imap": "IMAP",
+    "smtp": "SMTP",
+    "mcp": "MCP",
+}
+_PLAIN_RUNS = "In each person's browser, with their own access."
+_PLAIN_SHAPES = "The exact rules, fields and layout are part of what you approve."
 _HEX64 = r"[0-9a-f]{64}"
 
 _INS_NO_ID = ("The package id must be a UUID. Use the package_id that studio_package_get or "
@@ -7447,6 +7594,173 @@ def _consent_rows(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
     return rows, dropped
 
 
+def _pname(value: Any) -> str:
+    """``ticket_reply`` gives ``ticket reply`` (``installConsent.ts`` ``humanName``)."""
+    return re.sub(r"[_-]+", " ", str(value)).strip()
+
+
+def _pop(op: str) -> str:
+    return _PLAIN_OPS.get(op, _pname(op))
+
+
+def _plist(value: Any) -> list[str]:
+    return [x for x in value if isinstance(x, str) and x] if isinstance(value, list) else []
+
+
+def _pnames(value: Any) -> str:
+    return ", ".join(_pname(x) for x in _plist(value))
+
+
+def _pobjects(value: Any) -> list[str]:
+    return [r["object"] for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
+        if isinstance(value, list) else []
+
+
+def _pcap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _pplural(phrase: str) -> str:
+    """The plural of the last word (``pluralOf`` in ``installConsent.ts``)."""
+    if re.search(r"[^aeiou]y$", phrase, re.I):
+        return f"{phrase[:-1]}ies"
+    if re.search(r"(s|x|z|ch|sh)$", phrase, re.I):
+        return f"{phrase}es"
+    return f"{phrase}s"
+
+
+def _pand(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else (
+        f"{', '.join(items[:-1])} and {items[-1]}" if items else "")
+
+
+def _pconn(name: str) -> str:
+    """``providerLabel`` of the screen: ``gmail`` gives ``Gmail``."""
+    known = _PROVIDER_NAMES.get(name.strip().lower())
+    return known if known else _pcap(_pname(name))
+
+
+def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """The six plain rows of the install card: key, label, lines. It is the twin of
+    ``plainSummaryOf`` in ``installConsent.ts`` (with no purpose and no object labels, which
+    the card does not read), and the two fences hold one case, the Support desk."""
+    def get(key: str) -> dict[str, Any]:
+        found = consent.get(key)
+        return found if isinstance(found, dict) else {}
+
+    reads, writes = _pobjects(consent.get("reads")), _pobjects(consent.get("writes"))
+    every = list(dict.fromkeys([*reads, *writes]))
+
+    def plural(name: str) -> str:
+        return _pcap(_pplural(_pname(name)))
+
+    def noun(name: str) -> str:
+        parent = next((o for o in every if o != name and name.startswith(f"{o}_")), None)
+        return _pplural(_pname(name[len(parent) + 1:] if parent else name)).lower()
+
+    def plurals(value: Any) -> str:
+        return _pand([plural(x) for x in _plist(value)])
+
+    does: list[str] = []
+    if every:
+        does.append(f"Keeps your {_pand([noun(o) for o in every])}.")
+    odd = [_pname(k) for k, v in get("unclassified").items() if not _consent_empty(v)]
+    if odd:
+        does.append(f"Has parts that this screen cannot describe: {', '.join(odd)}.")
+    if not does:
+        does.append("This app holds no records of its own.")
+
+    read_lines: list[str] = []
+    if reads:
+        read_lines.append(f"{_pand([plural(o) for o in reads])}.")
+    if _pnames(consent.get("links")):
+        read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
+    if _pnames(consent.get("knowledge")):
+        read_lines.append(f"Knowledge: {_pnames(consent.get('knowledge'))}.")
+
+    changes: list[str] = []
+    for row in consent.get("writes") if isinstance(consent.get("writes"), list) else []:
+        if isinstance(row, dict) and isinstance(row.get("object"), str):
+            verbs = list(dict.fromkeys(_PLAIN_VERBS.get(o, _pname(o)) for o in _plist(row.get("ops"))))
+            changes.append(f"{_pcap(_pand(verbs or ['changes']))} {noun(row['object'])}.")
+    if not _consent_empty(get("hooks")):
+        changes.append("Adds parts to the shell or to other apps.")
+
+    viewers = get("viewers")
+    sees: list[str] = []
+    if plurals(viewers.get("open")):
+        sees.append(f"Everyone who opens the app sees: {plurals(viewers.get('open'))}.")
+    if plurals(viewers.get("restricted")):
+        sees.append(f"Only some roles see: {plurals(viewers.get('restricted'))}.")
+    if not sees:
+        sees.append("Everyone who opens the app.")
+    sensitive = [f"{_pname(r['field'])} in {noun(r['object'])}"
+                 for r in (consent.get("sensitive_fields") or [])
+                 if isinstance(r, dict) and isinstance(r.get("object"), str)
+                 and isinstance(r.get("field"), str)]
+    if sensitive:
+        sees.append(f"Marked private: {', '.join(sensitive)}.")
+
+    sends = get("sends")
+    out: list[str] = []
+    if _plist(sends.get("integrations")):
+        out.append(f"Sends through: {', '.join(_pconn(c) for c in _plist(sends.get('integrations')))}.")
+    for key, text in (("mcp_tools", "Calls tools of other services"), ("workflows", "Starts workflows")):
+        if _pnames(sends.get(key)):
+            out.append(f"{text}: {_pnames(sends.get(key))}.")
+    if _plist(sends.get("app_workflows")):
+        out.append("Runs workflows of its own.")
+    for key, text in (("logic", "Runs logic"), ("door_ops", "Uses actions of other apps"),
+                      ("unknown", "Uses actions that this screen cannot describe")):
+        if _pnames(sends.get(key)):
+            out.append(f"{text}: {_pnames(sends.get(key))}.")
+    connections = get("connections")
+    sent = set(_plist(sends.get("integrations")))
+    connected = [c for c in [*_plist(connections.get("providers")),
+                             *_plist(connections.get("mcp_servers"))] if c not in sent]
+    if connected:
+        out.append(f"Connects to: {', '.join(_pconn(c) for c in connected)}.")
+    needs = connections.get("needs") if isinstance(connections.get("needs"), list) else []
+    shared = [_pconn(n["name"]) for n in needs
+              if isinstance(n, dict) and n.get("as") == "org" and isinstance(n.get("name"), str)]
+    if shared:
+        out.append(f"Uses one shared account for: {', '.join(shared)}.")
+    if _pnames(connections.get("unknown")):
+        out.append(f"Has connection items that this screen cannot describe: {_pnames(connections.get('unknown'))}.")
+
+    runtime = get("runtime")
+    kind = runtime.get("kind") if isinstance(runtime.get("kind"), str) else "none"
+    named = consent.get("run_as") if isinstance(consent.get("run_as"), str) and consent.get("run_as") else None
+    runs = ["In each person's browser." if named else _PLAIN_RUNS]
+    if named:
+        runs.append(f"A run uses the access of {named}, not of the person who starts it.")
+    if kind != "none":
+        runs.append(f"Part of it runs as {_pname(kind)} code on a server.")
+
+    def row(key: str, lines: list[str], empty: str = "Nothing.") -> tuple[str, str, list[str]]:
+        return key, _PLAIN_LABELS[key], lines or [empty]
+
+    return [row("does", does), row("reads", read_lines),
+            row("changes", changes, "Nothing. It does not change records."), row("sees", sees),
+            row("sends", out, "Nothing leaves this app."), row("runs", runs)]
+
+
+def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+    """The terms of the install card in plain words: one row for each line of the six rows,
+    then the one line of the rules and layout. Each line is inside « » (:func:`_shown_count`),
+    because a name of the manifest is data. The hash still binds every part of the answer."""
+    rows: list[tuple[str, str]] = []
+    dropped = 0
+    for _key, label, lines in _plain_rows(consent):
+        for line in lines:
+            shown, n = _shown_count(line)
+            dropped += n
+            rows.append(("terms", f"{label}: {shown}"))
+    if not _consent_empty(consent.get("shapes")):
+        rows.append(("terms", f"{INSTALL_LABELS['shapes']}: {_shown_count(_PLAIN_SHAPES)[0]}"))
+    return rows, dropped
+
+
 def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
     """The consent answer, checked, or None for a shape that this tool cannot
     read. The scope of the answer must be the scope that this call sent."""
@@ -7493,7 +7807,7 @@ def _install_rows(pid: str, name: str, scope: str,
         shown, n = _shown_count(line)
         dropped += n
         rows.append(("widens", f"Adds: {shown}"))
-    terms, n_terms = _consent_rows(read["consent"])
+    terms, n_terms = _plain_terms(read["consent"])
     rows.extend(terms)
     # The whole hash, so the member can match it with the audit row of the install.
     rows.append(("hash", f"Terms hash: {read['consent_hash']}"))
@@ -11100,7 +11414,10 @@ _CHECK_UNCHECKED = f"{CHECK_UNCHECKED}. Never say that a screen compiles before 
 _CHECK_NO_SCREEN = ("The draft has no screen to check. A screen is a file screens/<name>/index.tsx "
                     "or screens/<Name>.tsx. "
                     "Never say that a screen compiles.")
-_CHECK_OK = "Each screen of the draft compiles in the browser of the author."
+_CHECK_OK = ("Each screen of the draft compiled, drew on the screen and threw no error in the "
+             "browser of the author.")
+_CHECK_NOT_PAINTED = ("The screen compiled, but the browser has not shown that it drew. Never say "
+                      "that the app is built, live or published before a check says ok.")
 _CHECK_ERRORS = ("A screen does not compile. Fix the lines below with a file save, then check "
                  "again after the member opens the app in Studio.")
 _CHECK_NOTE = "The lines below are compile errors of the screens of the draft."
@@ -11192,8 +11509,9 @@ async def studio_check_screen(package_id: str) -> dict[str, Any]:
         waited += _CHECK_POLL_SECONDS
 
 
-async def _check_once(pid: str) -> dict[str, Any]:
-    """One read of the check results of the draft, as :func:`studio_check_screen` answers it."""
+async def _check_once(pid: str, *, count_round: bool = True) -> dict[str, Any]:
+    """One read of the check results of the draft, as :func:`studio_check_screen` answers it.
+    With *count_round* false (the gate of a publish), an ``errors`` answer uses no repair round."""
     try:
         reply = await _send("GET", f"/studio/packages/{pid}/files/check", None,
                             miss=_CHECK_UNCHECKED)
@@ -11213,8 +11531,11 @@ async def _check_once(pid: str) -> dict[str, Any]:
                        screens=[], note=_CHECK_NO_SCREEN)
     bad = [p for p in screens if isinstance(results.get(p), dict)
            and results[p].get("ok") is False]
+    # STU-CF-R3: an ok result counts only with the render verdict. A browser that sent none is unchecked.
     missing = [p for p in screens if not (isinstance(results.get(p), dict)
-                                          and isinstance(results[p].get("ok"), bool))]
+                                          and isinstance(results[p].get("ok"), bool)
+                                          and (results[p]["ok"] is False
+                                               or results[p].get("rendered") is True))]
     if bad:
         from acb_skills.untrusted import UntrustedFrame
 
@@ -11223,11 +11544,12 @@ async def _check_once(pid: str) -> dict[str, Any]:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="errors",
                        screens=screens, failed=bad, unchecked=missing,
                        lines=frame.wrap("STUDIO CHECK", "\n".join(lines)),
-                       rounds_left=_take_check_round(),
+                       rounds_left=_take_check_round() if count_round else 0,
                        note=f"{_CHECK_ERRORS} {frame.note(_CHECK_NOTE)}")
     if missing:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="unchecked",
-                       screens=screens, unchecked=missing, note=_CHECK_UNCHECKED)
+                       screens=screens, unchecked=missing,
+                       note=f"{_CHECK_UNCHECKED} {_CHECK_NOT_PAINTED}")
     return _result(True, [], [], package_id=pid, based_on=based_on, check="ok",
                    screens=screens, note=_CHECK_OK)
 
@@ -11390,6 +11712,57 @@ async def studio_check_look(package_id: str, audience: str | None = None) -> dic
 STUDIO_LOOK_TOOLS = (studio_check_look,)
 
 
+# ── The logo of an app (STU-LOGO, task 5588) ─────────────────────────────────
+
+_LOGO_NO_ID = "The package id must be a UUID. Use the package_id that studio_save gave."
+_LOGO_NOT_YOURS = ("No package of yours has this id, or AI Studio is not open for this "
+                   "organization.")
+_LOGO_MAYBE = ("The logo may have been made. Open the app to see it before you ask again, "
+               "because each logo is charged.")
+_LOGO_HINT = "The hint is text of at most 200 characters."
+_LOGO_DONE = ("The app has its logo. The logo does not change the hash of the draft, so the "
+              "plan card and the next save still count. Do not name the tool to the member.")
+_LOGO_FAILED = "The logo could not be made now. Try again in a moment."
+_LOGO_MAX_HINT = 200
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def studio_logo(package_id: str, hint: str = "") -> dict[str, Any]:
+    """Make the logo of one app of the member, once, with the picture service.
+
+    Send the package id, and an optional hint of at most 200 characters, such
+    as "use a blue basket". The picture follows the house style: flat,
+    geometric, a rounded square, no text, on-brand colours. It replaces the
+    old logo, and the Console charges each picture. Call it once after the
+    plan is approved, and again only when the member asks for a new one.
+    """
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_LOGO_NO_ID)
+    if not isinstance(hint, str) or len(hint) > _LOGO_MAX_HINT:
+        return _refusal(_LOGO_HINT)
+    try:
+        # The path is a literal, so the chat-parity fence reads the route.
+        reply = await _send("POST", f"/studio/packages/{pid}/logo", {"hint": hint.strip()},
+                            "make", _LOGO_MAYBE, timeout=150.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_LOGO_NOT_YOURS, status=404)
+    if not reply.ok:
+        detail = _detail(reply)
+        message = detail.get("message") if isinstance(detail, dict) else None
+        text = message if isinstance(message, str) and message else _LOGO_FAILED
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+    data = reply.data if isinstance(reply.data, dict) else {}
+    return _result(True, [], [], package_id=pid, logo=_tag(data.get("logo"), 12),
+                   manifest_hash=_tag(data.get("manifest_hash"), 80), note=_LOGO_DONE)
+
+
+#: The one tool of the dark pack ``studio-logo`` (STU-LOGO).
+STUDIO_LOGO_TOOLS = (studio_logo,)
+
+
 #: The eight tools, in the order of the skill family ``studio``.
 STUDIO_TOOLS = (
     studio_describe,
@@ -11428,6 +11801,7 @@ __all__ = [
     "STUDIO_APPROVAL_TOOLS",
     "STUDIO_CODE_NAMES",
     "STUDIO_CODE_TOOLS",
+    "STUDIO_LOGO_TOOLS",
     "STUDIO_LOOK_TOOLS",
     "STUDIO_PACKAGE_TOOLS",
     "STUDIO_RECORD_TOOLS",
@@ -11466,6 +11840,7 @@ __all__ = [
     "studio_interview",
     "studio_list_actions",
     "studio_list_approvals",
+    "studio_logo",
     "studio_outline",
     "studio_package_get",
     "studio_patch",

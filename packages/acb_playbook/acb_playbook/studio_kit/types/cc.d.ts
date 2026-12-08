@@ -127,6 +127,7 @@ export interface ScreenSdk {
             list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer>;
         };
     };
+    rendered?: (painted: boolean, note?: string) => void;
 }
 
 export interface ScreenViewer {

@@ -887,6 +887,10 @@ export interface PackageSummary {
   live_version: number | null;
   /** The last change, as the gateway writes it. Null when the answer has none. */
   updated_at: string | null;
+  /** The purpose of the app, as its manifest says it. Empty when the answer has none. */
+  description?: string;
+  /** The stamp of the app logo (STU-LOGO), or "" for none. */
+  logo?: string;
 }
 
 export interface ObjectRow {
@@ -943,6 +947,8 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /** STU-UX-1. The line that the manifest states for the app (`purpose`). Absent when it has none. */
+  purpose?: string;
   /**
    * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
    * answer names the hash of the installed version, which is no draft, so it stays out.
@@ -997,6 +1003,8 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
     id: String(p.id), name: String(p.name ?? ""), status: String(p.status ?? ""),
     live_version: typeof p.live_version === "number" ? p.live_version : null,
     updated_at: typeof p.updated_at === "string" ? p.updated_at : null,
+    description: typeof p.description === "string" ? p.description : "",
+    logo: typeof p.logo === "string" ? p.logo : "",
   }));
 }
 
@@ -1030,6 +1038,7 @@ export async function listOrgPackages(fetchImpl: typeof fetch = fetch): Promise<
       id: String(p.id), name: String(p.name ?? ""), status: String(p.status ?? ""),
       live_version: typeof p.live_version === "number" ? p.live_version : null,
       updated_at: typeof p.updated_at === "string" ? p.updated_at : null,
+      description: typeof p.description === "string" ? p.description : "",
       owner_email: String(p.owner_email ?? ""), mine: p.mine === true,
       action_calls: typeof p.action_calls === "number" ? p.action_calls : 0,
       action_calls_capped: p.action_calls_capped === true,
@@ -1085,7 +1094,8 @@ export function manifestDetail(
     const notes = notesOf.get(row.name);
     return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
+  const purpose = typeof manifest.purpose === "string" && manifest.purpose.trim() ? manifest.purpose.trim() : undefined;
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames, ...(purpose ? { purpose } : {}) };
 }
 
 /**

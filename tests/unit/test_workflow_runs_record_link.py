@@ -99,6 +99,9 @@ def test_only_the_door_emits_pass_a_link() -> None:
     assert _calls_with("emit_record_event", frozenset({"link"})) == {
         ("routes/studio/invoke.py", "_emit_record_event"),
         ("routes/studio/invoke.py", "_emit_logic_events"),
+        # STU-CF-R3 A2: the batch of a screen emits one record event per write,
+        # after its one apply_writes commits, as the door does for one write.
+        ("routes/studio/screen_writes.py", "_emit"),
     }
 
 
@@ -336,6 +339,7 @@ def test_only_the_door_and_the_logic_step_collect_change_ids() -> None:
                 if isinstance(node, ast.Call) and _callee(node) == "collect_change_ids":
                     found.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
     assert found == {("routes/studio/invoke.py", "_do_object_write"),
+                     ("routes/studio/screen_writes.py", "_apply"),
                      ("studio/logic/apply.py", "apply_proposed_writes")}
     for path in _sources():
         text = path.read_text(encoding="utf-8")

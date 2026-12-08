@@ -9,6 +9,11 @@
  * Small software, built by the team, for the team (docs/app-workshop §5).
  * A describe-to-create bar seeds the Workshop builder chat; app cards open
  * the published app full-page, drafts (and editors) jump into the Workshop.
+ *
+ * STORE-2 (task 5573): the bar has the one "Build an app" button beside it
+ * (`BuildAppButton`, dark behind `NEXT_PUBLIC_STUDIO_STORE`). Its path
+ * "Describe it to Mira" opens `/studio?build=<n>`, and the bar takes the
+ * focus. The bar keeps its one flow (`startApp`).
  */
 
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
@@ -17,8 +22,9 @@ import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
+import { PackageLogo } from "@/components/studio/PackageLogo";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import FilterPills from "@/components/FilterPills";
 import type { AppMeta } from "@/app/build/apps/lib/types";
@@ -31,6 +37,8 @@ import {
 } from "@/lib/studio/packageLibrary";
 import { canDeleteWorkshopApp, workshopDeleteCopy, workshopDeleteUrl } from "@/lib/studio/libraryDelete";
 import { buildHref } from "@/lib/studio/packageDraft";
+import BuildAppButton from "@/lib/studio/BuildAppButton";
+import { BUILD_BAR_PARAM } from "@/lib/studio/buildAppEntry";
 import { STUDIO_OFF, type OrgPackage, type PackageSummary, listOrgPackages, listPackages } from "@/lib/studio/realDoor";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -82,10 +90,14 @@ const HINTS = [
 
 type Filter = LibraryFilter;
 
+/** STORE-1 (task 5573): a name of two lines at most, which breaks a long word. */
+const NAME_WRAP = "line-clamp-2 break-words";
+
 // ─── App card ─────────────────────────────────────────────────────────────
 
 function AppCard({
   app,
+  wrapNames,
   onOpen,
   onWorkshop,
   onTogglePin,
@@ -94,6 +106,8 @@ function AppCard({
   onDeleted,
 }: {
   app: AppMeta;
+  /** STORE-1: the name wraps to two lines, and a cut name loses no word. */
+  wrapNames?: boolean;
   onOpen: () => void;
   onWorkshop: () => void;
   onTogglePin: () => void;
@@ -132,7 +146,7 @@ function AppCard({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-6">
-            <h3 title={app.name} className="max-w-full text-sm font-semibold text-foreground truncate">
+            <h3 title={wrapNames ? undefined : app.name} className={`max-w-full text-sm font-semibold text-foreground ${wrapNames ? NAME_WRAP : "truncate"}`}>
               {app.name}
             </h3>
             {app.pinned && (
@@ -241,7 +255,7 @@ function AppCard({
 // ─── Package card ─────────────────────────────────────────────────────────
 
 /** A Studio package. The whole card is a link to the app page. */
-function PackageCard({ card, onOpen, onDeleted }: { card: PackageCardData; onOpen: () => void; onDeleted: () => void }) {
+function PackageCard({ card, wrapNames, onOpen, onDeleted }: { card: PackageCardData; wrapNames?: boolean; onOpen: () => void; onDeleted: () => void }) {
   // The list of packages is the member's own, so each card may offer Delete.
   const remove = usePackageDelete(card.id, onDeleted);
   const live = card.state === "live";
@@ -249,19 +263,19 @@ function PackageCard({ card, onOpen, onDeleted }: { card: PackageCardData; onOpe
     <div className="group relative flex w-full flex-col rounded-xl border tech-transition border-border bg-card hover:border-primary/40 hover:bg-secondary/30">
       <button type="button" data-package-card={card.id} onClick={onOpen} className="w-full p-3 sm:p-4 pb-2 text-left">
         <div className="flex items-start gap-3">
-          <div
-            className={`w-9 h-9 rounded-lg border border-border flex items-center justify-center shrink-0 ${glyphGradient(card.id)}`}
-          >
-            <Icon name="Boxes" className="w-4 h-4 text-primary" />
-          </div>
+          <PackageLogo pkg={card.id} stamp={card.logo} name={card.name} size="md" tile={`border-border text-primary ${glyphGradient(card.id)}`} />
           <div className="min-w-0 flex-1 pr-8">
-            <h3 className="text-sm font-semibold text-foreground truncate">{card.name}</h3>
+            {/* The name wraps to a second line and is never cut with an ellipsis. */}
+            <h3 data-package-name className="text-sm font-semibold leading-snug text-foreground break-words">{card.name}</h3>
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
               <Icon name="Clock" className="w-3 h-3 shrink-0" />
               <span>{changedWords(card.changedAt)}</span>
             </div>
           </div>
         </div>
+        <p data-package-purpose className="mt-2 min-h-[2rem] text-xs leading-relaxed text-muted-foreground line-clamp-2">
+          {card.purpose || "No description yet."}
+        </p>
       </button>
       {/* A package has no duplicate route, so the menu has no Duplicate. */}
       <CardMenu name={card.name} busy={remove.reading} className="absolute top-2 right-2" items={[
@@ -334,7 +348,7 @@ function OrgPackageCard({ card }: { card: OrgCard }) {
 
 // ─── Page ─────────────────────────────────────────────────────────────────
 
-export default function AppsGallery() {
+export default function AppsGallery({ wrapNames = false }: { wrapNames?: boolean } = {}) {
   const router = useRouter();
   const { isMobile } = useViewMode();
   const { data: session } = useSession();
@@ -346,6 +360,17 @@ export default function AppsGallery() {
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Filter>("all");
   const [describe, setDescribe] = useState("");
+  // STORE-2 path a: `?build=<n>` asks the bar for the focus. The wait lets a closing dialog give its focus back first.
+  const barRef = useRef<HTMLInputElement | null>(null);
+  const askBar = useSearchParams().get(BUILD_BAR_PARAM);
+  useEffect(() => {
+    if (!askBar) return;
+    const t = window.setTimeout(() => {
+      barRef.current?.scrollIntoView({ block: "center" });
+      barRef.current?.focus();
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [askBar]);
   const [packages, setPackages] = useState<PackageSummary[]>([]);
   const [packagesError, setPackagesError] = useState(false);
   // The admin view (J4). The gateway says `admin: true` only to a holder of the admin right.
@@ -623,6 +648,8 @@ export default function AppsGallery() {
             >
               <Icon name="Sparkles" className="w-4 h-4 text-accent shrink-0" />
               <input
+                ref={barRef}
+                aria-label="Describe the tool you need"
                 value={describe}
                 onChange={(e) => setDescribe(e.target.value)}
                 placeholder="Describe the tool you need… e.g. “A board that shows every printer's service history and next due date”"
@@ -643,6 +670,9 @@ export default function AppsGallery() {
                   {h}
                 </button>
               ))}
+              <span className="ml-auto">
+                <BuildAppButton variant="secondary" />
+              </span>
             </div>
             {packagesError && (
               <div role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
@@ -715,7 +745,7 @@ export default function AppsGallery() {
           {!loading && !showMembers && !(error && total === 0) && visible.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
               {visible.map((item) => item.kind === "package" ? (
-                <PackageCard key={item.key} card={item} onOpen={() => router.push(item.href)} onDeleted={() => {
+                <PackageCard key={item.key} card={item} wrapNames={wrapNames} onOpen={() => router.push(item.href)} onDeleted={() => {
                   setPackages((prev) => prev.filter((p) => p.id !== item.id));
                   void readOrg();
                 }} />
@@ -723,6 +753,7 @@ export default function AppsGallery() {
                 <AppCard
                   key={item.key}
                   app={item.app}
+                  wrapNames={wrapNames}
                   onOpen={() => router.push(`/build/apps/${item.app.slug}`)}
                   onWorkshop={() =>
                     router.push(`/build/apps/${item.app.slug}/edit`)

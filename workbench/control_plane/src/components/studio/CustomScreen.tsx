@@ -90,6 +90,11 @@ export interface CustomScreenProps {
   /** STU-CF-R2. The frame of the screen loaded its document once. The author check starts its quiet window here. */
   onReady?: () => void;
   /**
+   * STU-CF-R3. The frame says what its first paint held: `painted` is true when `#root` holds text, and false for a
+   * blank frame or a screen that threw while it drew. The line of the console never reaches `onConsoleEvent`.
+   */
+  onRendered?: (painted: boolean, note: string) => void;
+  /**
    * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
    */
@@ -175,7 +180,7 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onAsk }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, attempt }), [files, entry, screenId, nonce, attempt]);
@@ -242,7 +247,22 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     const f = frameRef.current;
     if (f) watch.beat(f, Date.now());
   };
-  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent, onFrameLeft, onFrameBeat });
+  const renderedRef = useRef(onRendered);
+  useEffect(() => {
+    renderedRef.current = onRendered;
+  });
+  const onFrameConsole = useCallback(
+    (e: CcConsoleEvent) => {
+      if (e.level === "render") {
+        const painted = e.message.startsWith("painted");
+        renderedRef.current?.(painted, e.message.replace(/^(painted|blank):?\s*/, ""));
+        return;
+      }
+      onConsoleEvent?.(e);
+    },
+    [onConsoleEvent],
+  );
+  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent: onFrameConsole, onFrameLeft, onFrameBeat });
   // L1b D6: a frame that stops its beat goes, and its queue stops with it.
   const liveJob = frameJob && deadJob !== frameJob ? frameJob : null;
   useEffect(() => {

@@ -65,6 +65,14 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
 }
 
 /**
+ * STU-LOGO (task 5588). True for `packages/<id>/logo`, the one path whose PUT
+ * body is the bytes of an image and no JSON, and whose GET answer is a PNG.
+ */
+function isLogoPath(path: string[]): boolean {
+  return path.length === 3 && path[0] === "packages" && path[2] === "logo";
+}
+
+/**
  * The `If-Match` of the code setting write (J7-UI). The gateway answers 412
  * when the list moved since the admin read it (J7a). Dropped here, that check
  * could never fire from the browser. The path is exact, so no other Studio call
@@ -117,9 +125,15 @@ async function forward(
           : {}),
         ...ifMatchOf(method, path, req),
       },
-      signal: AbortSignal.timeout(60_000),
+      // The picture of a logo takes up to 180 s (the gateway waits that long for the Console). A shorter
+      // abort here would show a failure for a logo that the gateway then bills and keeps.
+      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 190_000 : 60_000),
     };
-    if (method !== "GET" && method !== "DELETE") {
+    if (method === "PUT" && isLogoPath(path)) {
+      // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.
+      init.body = await req.arrayBuffer();
+      init.headers = { ...(init.headers as Record<string, string>), "Content-Type": "application/octet-stream" };
+    } else if (method !== "GET" && method !== "DELETE") {
       const body = await req.json().catch(() => ({}));
       init.body = JSON.stringify(body);
     } else if (method === "DELETE") {
@@ -154,6 +168,16 @@ async function forward(
         if (value) headers.set(name, value);
       }
       return new NextResponse(res.body, { status: res.status, headers });
+    }
+    // STU-LOGO: the logo of an app is a PNG with no disposition. It passes as bytes, with its type, its
+    // length, nosniff and one short private cache rule. The stamp in the URL busts the cache.
+    if (type && /^image\/png(?:;|$)/i.test(type) && res.ok && isLogoPath(path)) {
+      const headers = new Headers({ "Content-Type": type, "Cache-Control": "private, max-age=300" });
+      for (const name of ["Content-Length", "X-Content-Type-Options"]) {
+        const value = res.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new NextResponse(res.body, { status: 200, headers });
     }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });

@@ -36,6 +36,10 @@ export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/lib/studio/kit/table";
 export { DataTable } from "@/lib/studio/kit/dataTable";
 export type { DataTableColumn, DataTableProps } from "@/lib/studio/kit/dataTable";
+export { OverflowTip } from "@/lib/studio/kit/overflowTip";
+// Money and numbers (task 5554): ₹ in lakh and crore by default. `StatTile` and `DataTable` call them for a money value.
+export { formatMoney, formatNumber } from "@/lib/studio/kit/format";
+export type { FormatOptions, MoneyValue } from "@/lib/studio/kit/format";
 export {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
   Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,

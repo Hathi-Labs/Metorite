@@ -23,6 +23,14 @@ export function clickLeaves(anchor: HTMLAnchorElement, event: MouseEvent): boole
   return url.pathname + url.search !== window.location.pathname + window.location.search;
 }
 
+/**
+ * For a move that is no link click, such as a menu item that calls the router: true when the member
+ * may go. The listeners below cannot see such a move, so the caller asks here.
+ */
+export function mayLeave(dirty: boolean, ask: (question: string) => boolean = (q) => window.confirm(q)): boolean {
+  return !dirty || ask(LEAVE_QUESTION);
+}
+
 export function useLeaveGuard(dirty: boolean, skip: RefObject<boolean>) {
   useEffect(() => {
     if (!dirty) return;

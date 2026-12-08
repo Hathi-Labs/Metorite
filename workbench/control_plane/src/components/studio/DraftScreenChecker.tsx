@@ -25,7 +25,7 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, NO_SENDS, RUNTIME_SETTLE_MS, answerCheck, checkBody, draftScreenPaths, dueChecks, keptRead,
-  mayStoreChecks, offerCheck, replaceCheck, screenSource, sentKey, startDraftPoll, withRuntimeErrors,
+  mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import type { ScreenCompileOutcome } from "@/lib/studio/screenCompile";
@@ -56,6 +56,8 @@ function Probe({ entry, basedOn, files, door, report }: ProbeProps) {
   const runtime = useRef<string[]>([]);
   const sent = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // STU-CF-R3: the verdict of the first paint. null = the frame has not said yet.
+  const render = useRef<{ painted: boolean; note: string } | null>(null);
 
   const emit = useCallback(() => {
     const found = outcome.current;
@@ -63,7 +65,9 @@ function Probe({ entry, basedOn, files, door, report }: ProbeProps) {
     // The outcome of a folder screen names `index.tsx`. The body names the path of the draft.
     const base = checkBody(entry, basedOn, { ...found, entry });
     if (!base) return;
-    const body = withRuntimeErrors(base, runtime.current);
+    // A frame that never reported counts as a blank screen, so an `ok` always holds a paint.
+    const seen = render.current ?? { painted: false, note: "" };
+    const body = withRuntimeErrors(withRender(base, seen.painted, seen.note), runtime.current);
     report(body, sent.current);
     sent.current = true;
   }, [entry, basedOn, report]);
@@ -85,8 +89,15 @@ function Probe({ entry, basedOn, files, door, report }: ProbeProps) {
           if (o.error) emit();
         }}
         onReady={() => {
+          // No paint report in RENDER_WAIT_MS: the timer sends a result that is not ok.
           if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(emit, RUNTIME_SETTLE_MS);
+          timer.current = setTimeout(emit, RENDER_WAIT_MS);
+        }}
+        onRendered={(painted, note) => {
+          render.current = { painted, note };
+          if (timer.current) clearTimeout(timer.current);
+          // A blank frame is final. A painted one waits for the quiet window of runtime errors.
+          timer.current = setTimeout(emit, painted ? RUNTIME_SETTLE_MS : 0);
         }}
         onConsoleEvent={(e) => {
           if (e.level !== "error" || runtime.current.length >= 5) return;

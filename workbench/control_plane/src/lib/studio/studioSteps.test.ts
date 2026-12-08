@@ -120,6 +120,7 @@ describe("the app and the reads", () => {
     expect(done("studio_interview", {}).label).toBe("Planned the questions");
     expect(done("studio_plan", {}).label).toBe("Showed the plan");
     expect(done("studio_describe", {}).label).toBe("Looked up the Studio parts");
+    expect(done("studio_logo", {}).label).toBe("Made the app logo");
     expect(done("studio_list_actions", {}).label).toBe("Looked up the Studio parts");
   });
 });
@@ -136,6 +137,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
+    "studio_logo",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {

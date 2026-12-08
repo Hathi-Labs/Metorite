@@ -294,6 +294,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   studio_workflow_live: { kind: "edit", verb: V.change, object: "if a workflow runs" },
   studio_view_manage: { kind: "edit", verb: V.change, object: "a view of the app" },
   studio_check_look: { kind: "run", verb: V.check, object: "how the app looks" },
+  studio_logo: { kind: "edit", verb: V.create, object: "the app logo" },
   // PAR-9 (task 3950): the Custom Apps of the App Workshop, noun-first names too.
   custom_app_read: { kind: "read", verb: V.read, object: "a custom app" },
   custom_app_save: { kind: "edit", verb: V.save, object: "a custom app" },

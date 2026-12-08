@@ -1304,7 +1304,11 @@ _STUDIO_APPROVAL_RULES = """STUDIO APPROVAL TOOLS. You hold the approval tools o
 _STUDIO_APPROVAL_WORDS = (
     "org approval", "org approvals", "organization approval", "organisation approval",
     "approval for the org", "approval for the organization", "approval for the organisation",
-    "pending approval", "pending approvals", "studio approval", "studio approvals",
+    # Task 5548: "pending approval" alone is a business stage ("a purchase request
+    # pending approval"). It loaded this pack on a Studio build and pushed the
+    # code pack out of the cap, so only the app-version forms stay.
+    "app pending approval", "apps pending approval", "versions pending approval",
+    "studio approval", "studio approvals",
     "approve version", "reject version", "approve the version", "reject the version",
     # PAR-9b (task 4816): the install for the org or a group.
     "install for the org", "install for the organization", "install for the organisation",
@@ -1448,12 +1452,14 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   "block": "code", "screen": "<name>"}. Use ready-made views only when the member
   asks for a quick start.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
-  with a recommended option. 2 Draft the manifest with the objects and the code
+  with a recommended option (set its recommended flag; never write
+  "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
   view, then save it: the draft gets its package id. 3 Show the plan card once,
   with the package id and one piece {need, source "custom", kind "screen", gap}.
   A manifest change after it needs a new card. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
-  only when the answer is ok.
+  only when the answer is ok. Never say built, live or published before ok:
+  ok means the screen drew with data and threw no error.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1498,6 +1504,19 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
   bg-primary/10. Write no colour literal. Read tokens for a canvas with getComputedStyle.
   Icons go through <Icon name="Save" />. Give each view one main action, a Button with variant "primary". Show an empty state for no rows. Give each control a real label.
+- SAMPLE DATA. Seed real-looking names, companies, items and amounts, with dates
+  relative to today: some overdue, some upcoming. Never "Customer 1", "Title 1"
+  or "Subject 3". Seed enough rows that each view shows something: board columns
+  filled, totals above zero, the wizard with content.
+- ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
+  the same words and no repeated section title. Each view has one primary action,
+  placed in the AppShell actions.
+- FIGURES. A computed figure agrees with the data: the on-time rate, totals and
+  counts. Show money with formatMoney from @cc/ui/blocks, never by hand.
+- The last message to the member shows no id such as purchase_request. Say the
+  plural label, such as Purchase requests.
+- If a publish says the workspace is full, tell the member in words: delete an
+  old app they do not use, or ask an admin. Never stop in silence.
 - EXAMPLE:
   import { PageHeader, Button, FileDrop } from "@cc/ui/blocks";
   export default function Screen({ door }) {
@@ -1591,6 +1610,26 @@ _STUDIO_LOOK_WORDS = (
     "look of my app", "look of my studio app", "check the look", "check how my app looks",
     "how my studio app looks", "layout report", "first screen of my studio app",
     "app looks good",
+)
+
+#: The rules of the ``studio-logo`` pack (WS-STU STU-LOGO, task 5588). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_LOGO_RULES = """STUDIO LOGO TOOL. You hold studio_logo, the tool that makes the logo of a Studio app. Use it yourself.
+- Call it with the package id, and with a short hint when the member asks for a look.
+- Make the logo ONCE, after the member approved the plan and the app is saved. Make it again
+  only when the member asks for a new one, because each picture is charged.
+- The house style is flat, geometric, a rounded square, no text and the colours of the brand.
+  Put a wish of the member in the hint. Never put a name, a number or a word to draw in it.
+- A logo does not change the hash of the draft, so the plan card and the next save still count.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-logo`` pack (STU-LOGO). Each names the logo of a Studio app. A bare
+#: "logo" is out: the settings pack holds the logo of the organization.
+_STUDIO_LOGO_WORDS = (
+    "logo for my studio app", "logo of my studio app", "logo for my app", "logo of my app",
+    "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
@@ -2517,6 +2556,16 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOOK_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
+    # WS-STU STU-LOGO (task 5588): the one tool of the logo of an app. As ``studio-look``: no
+    # surface and NOT in FOLLOWS, so a Studio turn holds no new tool and it stays off until the
+    # owner adds a TOOL_PACKS line. It sits before ``studio-share``.
+    "studio-logo": Pack(
+        slug="studio-logo",
+        when="Load to make or replace the logo of a Studio app.",
+        rules=_STUDIO_LOGO_RULES,
+        words=_STUDIO_LOGO_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
     # ``studio-workflows``: no surface, so a plain Studio turn holds no new tool,
     # and NOT in FOLLOWS, so it stays off until the owner adds a TOOL_PACKS line.
@@ -2776,6 +2825,8 @@ FOLLOWS: dict[str, str] = {
     # code right of the member and the plan card still gate each file save.
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
+    # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }
 
 
@@ -4452,19 +4503,28 @@ def _main_order_victim(
     return rest[-1] if rest else ""
 
 
+#: Task 5548 (owner, 2026-12-07): the packs that a surface needs to do its job.
+#: On a Studio build the code pack writes the app, so the cap moves each other
+#: new pack out first. A business word in the request ("email the approver")
+#: must not push it out. Fence: ``tests/unit/test_studio_code_tools.py``.
+SURFACE_KEEPS: frozenset[str] = frozenset({"studio-code"})
+
+
 def _new_pack_victim(order: Sequence[str], layers: Mapping[str, str], words: str) -> str:
     """The new pack (not sticky) of *order* that the cap moves out first.
 
     Task 1573: the open app is only a hint. A pack that came in by the
     surface alone leaves before a pack that the member's words asked for.
     Else the last pack that replaces its owner's specialist leaves, so the
-    specialist covers its tools. Else the last pack leaves."""
-    hinted = [slug for slug in order if layers.get(slug) == "surface"
+    specialist covers its tools. Else the last pack leaves. A pack of
+    :data:`SURFACE_KEEPS` leaves only when no other pack can (task 5548)."""
+    pool = [slug for slug in order if slug not in SURFACE_KEEPS] or list(order)
+    hinted = [slug for slug in pool if layers.get(slug) == "surface"
               and matched_layer(slug, words) is None]
-    replacing = [slug for slug in order if _replaces_specialist(slug)]
-    if hinted and len(hinted) < len(order):
+    replacing = [slug for slug in pool if _replaces_specialist(slug)]
+    if hinted and len(hinted) < len(pool):
         return hinted[-1]
-    return replacing[-1] if replacing and len(order) > 1 else order[-1]
+    return replacing[-1] if replacing and len(pool) > 1 else pool[-1]
 
 
 def _g1_victim(

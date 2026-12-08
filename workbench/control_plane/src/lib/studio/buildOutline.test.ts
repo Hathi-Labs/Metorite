@@ -5,10 +5,13 @@
  * Mutation 2: return no "None yet" child for an empty branch. "shows None yet" turns red.
  * Mutation 3: let `buildOutline` throw on a non-object. "never throws" turns red.
  * Mutation 4: drop the fields of an object from its children. "an object holds its fields" turns red.
+ * Mutation 5 (STU-CF-R2): keep an empty branch in `settingsNode`. "never shows None yet" turns red.
+ * Mutation 6 (STU-CF-R2): list the paths flat in `fileOutline`. "is a real folder tree" turns red.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { BRANCHES, EMPTY_HINT, NONE_YET, branchIds, buildOutline } from "./buildOutline";
+import { BRANCHES, EMPTY_HINT, NONE_YET, branchIds, buildOutline, fileOutline, settingsNode, type OutlineNode, rowOnlyOpens } from "./buildOutline";
 
 const manifest = {
   studio: 1, id: "train", name: "Metorite Train", purpose: "Track milestones",
@@ -130,5 +133,71 @@ describe("buildOutline", () => {
     const walk = (n: NonNullable<ReturnType<typeof buildOutline>["root"]>) => { ids.push(n.id); n.children?.forEach(walk); };
     walk(buildOutline(manifest, { frame: true, files: { paths: ["a.ts", "b.ts"] } }).root!);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+const walk = (n: OutlineNode, out: OutlineNode[] = []): OutlineNode[] => {
+  out.push(n);
+  n.children?.forEach((c) => walk(c, out));
+  return out;
+};
+
+describe("settingsNode (STU-CF-R2)", () => {
+  it("is ONE node that holds the manifest model", () => {
+    const s = settingsNode(manifest)!;
+    expect(s).toMatchObject({ id: "settings", kind: "settings", label: "Settings" });
+    expect(s.children!.map((c) => c.label)).toEqual(["Data", "Views", "Actions", "Rules", "Workflows", "Skill", "Code blocks"]);
+  });
+
+  it("never shows None yet, and drops each empty branch", () => {
+    const s = settingsNode({ id: "a", objects: [{ name: "job", fields: [] }] }, { frame: true })!;
+    expect(s.children!.map((c) => c.label)).toEqual(["Data"]);
+    expect(walk(settingsNode(manifest, { frame: true })!).some((n) => n.kind === "none" || n.label === NONE_YET)).toBe(false);
+  });
+
+  it("shows Pages and Rail only when the draft declares them", () => {
+    expect(walk(settingsNode(manifest, { frame: true })!).map((n) => n.label)).not.toContain("Pages");
+    const s = settingsNode({ ...manifest, pages: [{ id: "today", title: "Today", views: ["track"] }], nav: [{ page: "today" }] }, { frame: true })!;
+    expect(s.children!.map((c) => c.label)).toEqual(["Data", "Views", "Pages", "Rail", "Actions", "Rules", "Workflows", "Skill", "Code blocks"]);
+  });
+
+  it("is absent for a new app and for a manifest that is not an object", () => {
+    expect(settingsNode({ studio: 1, id: "a", name: "A", purpose: "p", objects: [], views: [], actions: [], workflows: [] }, { frame: true })).toBeNull();
+    expect(settingsNode(null)).toBeNull();
+  });
+});
+
+describe("fileOutline (STU-CF-R2)", () => {
+  const paths = ["tests/volume.test.ts", "README.md", "lib/volume.ts", "screens/Calculator.tsx", "components/Row.tsx", "data/rates.json", "extra/z.ts", "screens/rates/index.tsx"];
+
+  it("is a real folder tree, in the order of an app, with the root files last", () => {
+    const tree = fileOutline(paths);
+    expect(tree.map((n) => n.label)).toEqual(["screens", "components", "lib", "data", "tests", "extra", "README.md"]);
+    expect(tree[0]).toMatchObject({ kind: "folder", id: "dir:screens" });
+    expect(tree[0].children!.map((n) => n.label)).toEqual(["rates", "Calculator.tsx"]);
+    expect(tree[0].children![0].children![0]).toMatchObject({ kind: "file", label: "index.tsx", file: "screens/rates/index.tsx", tab: "files" });
+  });
+
+  it("names each path once, with unique ids", () => {
+    const all = fileOutline(paths).flatMap((n) => walk(n));
+    expect(all.filter((n) => n.file).map((n) => n.file).sort()).toEqual([...paths].sort());
+    expect(new Set(all.map((n) => n.id)).size).toBe(all.length);
+    expect(fileOutline([])).toEqual([]);
+  });
+});
+
+// Verifier finding F7. Mutation: let a branch of the one IDE pick. "a Settings group only opens" turns red.
+describe("a row that only opens (STU-CF-R2)", () => {
+  it("a Settings group only opens in the one IDE, and a part still picks", () => {
+    for (const kind of ["folder", "settings", "branch"] as const) expect(rowOnlyOpens(kind, true)).toBe(true);
+    for (const kind of ["file", "object", "field", "action", "code", "view"] as const) expect(rowOnlyOpens(kind, true)).toBe(false);
+    // The tree as before: a branch opens its tab.
+    expect(rowOnlyOpens("branch", false)).toBe(false);
+  });
+
+  it("the Explorer asks this rule, and picks nothing for such a row", () => {
+    const explorer = readFileSync(new URL("../../app/studio/build/components/Explorer.tsx", import.meta.url), "utf8");
+    expect(explorer).toContain("const only = rowOnlyOpens(n.kind, nodes !== undefined);");
+    expect(explorer).toMatch(/if \(only\) return;\s+onPick\(/);
   });
 });

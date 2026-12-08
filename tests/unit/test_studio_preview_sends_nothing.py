@@ -210,9 +210,10 @@ SAMPLES = {
     "manifest": "knowledge.list_pages",
     "logic": "logic:totals",
     "mcp": "mcp:github.get_issue",
+    "core": "core:crm.deals.update",
 }
 
-SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp")
+SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp", "core")
 CLASSES = ("A", "B", "C", "X", None)
 
 
@@ -222,7 +223,8 @@ def test_a_new_source_needs_a_preview_decision():
     assert set(get_args(get_type_hints(UsesRef)["source"])) == set(SOURCES)
     assert set(SAMPLES) == set(SOURCES)
     assert set(_USES_RE.groupindex) == {"obj", "op", "integ", "wf", "app", "appop", "logic",
-                                        "mcp_server", "mcp_tool"}
+                                        "mcp_server", "mcp_tool",
+                                        "core_app", "core_kind", "core_verb"}
     for source, uses in SAMPLES.items():
         ref = parse_uses(uses)
         assert ref is not None and ref.source == source
@@ -248,6 +250,11 @@ EXPECTED = {
     # class A with the switch (test_refusal_for_with_the_live_switch).
     ("mcp", "A"): "source_not_open", ("mcp", "B"): "source_not_open",
     ("mcp", "C"): "source_not_open", ("mcp", "X"): "class_x",
+    # STU-CF-R3 B1 and B2: a core read or write runs only for a screen of an org on
+    # STUDIO_SCREEN_SDK_ORGS (``refusal_for(screen_sdk=True)``). Outside that, each
+    # class but X is source_not_open, so a preview of a core row sends nothing.
+    ("core", "A"): "source_not_open", ("core", "B"): "source_not_open",
+    ("core", "C"): "source_not_open", ("core", "X"): "class_x",
 }
 
 

@@ -1,0 +1,89 @@
+{
+  "studio": 1,
+  "id": "example-field-visits",
+  "name": "Field visits",
+  "purpose": "Plan, run and close customer site visits.",
+  "team": "service",
+  "objects": [
+    {
+      "name": "visit",
+      "fields": [
+        {
+          "key": "customer",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "engineer",
+          "type": "person"
+        },
+        {
+          "key": "when",
+          "type": "datetime"
+        },
+        {
+          "key": "status",
+          "type": "select",
+          "hot": true,
+          "options": [
+            "planned",
+            "on site",
+            "done"
+          ]
+        },
+        {
+          "key": "notes",
+          "type": "longText"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "find",
+      "uses": "object:visit.list"
+    },
+    {
+      "id": "visit_get",
+      "uses": "object:visit.get"
+    },
+    {
+      "id": "visit_create",
+      "uses": "object:visit.create"
+    },
+    {
+      "id": "visit_update",
+      "uses": "object:visit.update"
+    },
+    {
+      "id": "visit_delete",
+      "uses": "object:visit.delete"
+    },
+    {
+      "id": "visit_aggregate",
+      "uses": "object:visit.aggregate"
+    },
+    {
+      "id": "close_visit",
+      "uses": "object:visit.update",
+      "set": {
+        "status": "done"
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "main",
+      "block": "code",
+      "screen": "visits"
+    }
+  ],
+  "skill": {
+    "description": "Use for site visits: plan one, find one, check in, close one.",
+    "instructions": "Ask which customer first. Close a visit only on the member's card.",
+    "actions": [
+      "object:visit.create",
+      "close_visit"
+    ]
+  }
+}

@@ -275,7 +275,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
   it("has door and the reads of STU-CF-R3, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc)).toEqual(["door", "me", "data", "ai", "records"]);
+    expect(Object.keys(cc)).toEqual(["door", "me", "data", "ai", "records", "rendered"]);
     // STU-CF-R3 C: `ai` holds `complete` only.
     expect(Object.keys(cc.ai)).toEqual(["complete"]);
     const records = cc.records as Record<string, Record<string, unknown>>;

@@ -17,11 +17,14 @@ export type { CalendarEventData } from "./calendarModel";
 
 export interface CalendarMonthProps {
   events: CalendarEventData[];
-  /** The month now shown, as `{ year, month }` with a month from 0 to 11. Leave it out to let the part keep it. */
-  month?: { year: number; month: number };
+  /**
+   * The month now shown, as `{ year, month }` with a month from 0 to 11, or as a Date of any day in it.
+   * With a Date, `onMonthChange` gets a Date too. Leave it out to let the part keep it.
+   */
+  month?: { year: number; month: number } | Date;
   /** The first month, for an uncontrolled part. Default: the month of today. */
   defaultMonth?: { year: number; month: number };
-  onMonthChange?: (month: { year: number; month: number }) => void;
+  onMonthChange?: (month: { year: number; month: number } | Date) => void;
   onEventClick?: (event: CalendarEventData) => void;
   onDayClick?: (day: string) => void;
   /** Mark another day as today, as "2026-12-07". Default: the clock. */
@@ -46,10 +49,11 @@ export function CalendarMonth({
 }: CalendarMonthProps): ReactElement {
   const now = today === undefined ? toDay(new Date()) : toDay(today);
   const nowParts = dayParts(now);
+  const asDate = month instanceof Date;
   const [shown, setShown] = useControllable<{ year: number; month: number }>(
-    month,
+    month instanceof Date ? { year: month.getFullYear(), month: month.getMonth() } : month,
     defaultMonth ?? { year: nowParts.y, month: nowParts.m },
-    onMonthChange,
+    onMonthChange && ((m) => onMonthChange(asDate ? new Date(m.year, m.month, 1) : m)),
   );
   const weeks = monthGrid(shown.year, shown.month, weekStartsOn);
   const heads = Array.from({ length: 7 }, (_, i) => WEEKDAYS[(i + weekStartsOn) % 7]);

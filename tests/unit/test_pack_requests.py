@@ -346,6 +346,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_check_look": ("check the look of my studio app",
                           "does my app looks good on a phone",
                           "read the layout report of the first page"),
+    # STU-LOGO (task 5588): the logo of an app, in the dark pack studio-logo.
+    "studio_logo": ("make a logo for my studio app",
+                    "make a new logo for my studio app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

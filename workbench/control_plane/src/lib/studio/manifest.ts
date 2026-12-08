@@ -542,6 +542,8 @@ export interface StudioManifest {
   name?: string | null;
   purpose?: string | null;
   team?: string | null;
+  // STU-LOGO. The stamp of the app logo: 12 hex digits. The bytes live in the gateway store.
+  logo?: string | null;
   // STU-I1a. Each name is `mcp:<server>` or a provider id, once, at most 32.
   // The server holds the check (`_check_connections`), and a missing one
   // makes the install `needs_setup`. STU-I9a: an item is a name, or an object

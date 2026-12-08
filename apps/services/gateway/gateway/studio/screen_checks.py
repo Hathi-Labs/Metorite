@@ -56,7 +56,7 @@ SCREEN_PATH = re.compile(
 #: A short version token, such as ``esbuild-wasm@0.28.1``.
 VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
-_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors"})
+_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors", "rendered"})
 
 #: The refusal of a body with a character that no person sees. The rule is
 #: the rule behind ``packages_store.FILE_HIDDEN_TEXT``. It echoes no text.
@@ -95,12 +95,18 @@ class ScreenCheck:
     runtime: str | None
     ok: bool
     errors: tuple[str, ...]
+    #: STU-CF-R3. True when the screen mounted and painted in the browser of the author, with no runtime
+    #: error before the first beat. None for a browser that sends no verdict: it never counts as a pass.
+    rendered: bool | None = None
 
     def stored(self) -> dict[str, Any]:
         """The value of the hash field. The hash and the entry are in the key
         and the field, so the value holds neither."""
-        return {"compiler": self.compiler, "runtime": self.runtime, "ok": self.ok,
-                "errors": list(self.errors)}
+        out: dict[str, Any] = {"compiler": self.compiler, "runtime": self.runtime, "ok": self.ok,
+                               "errors": list(self.errors)}
+        if self.rendered is not None:
+            out["rendered"] = self.rendered
+        return out
 
 
 def is_screen_path(path: object) -> bool:
@@ -133,7 +139,7 @@ def parse_check(body: object) -> ScreenCheck:
     load the runtime asset (``ScreenCheck.runtime`` of G16b-2). ``ok`` is a
     boolean. ``errors`` is a list of at most :data:`MAX_CHECK_ERRORS`
     strings. ``ok: true`` holds no error, and ``ok: false`` holds one or
-    more. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
+    more. ``rendered`` is optional (STU-CF-R3): true or false. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
     anywhere is refused first, before any other rule."""
     if not isinstance(body, Mapping):
         raise CheckRefused("$", "The check result is a JSON object.")
@@ -142,7 +148,7 @@ def parse_check(body: object) -> ScreenCheck:
     extra = sorted(str(k) for k in body if k not in _KEYS)
     if extra:
         raise CheckRefused("$", "The check result holds only based_on, entry, compiler, "
-                                "runtime, ok and errors.")
+                                "runtime, ok, errors and rendered.")
     based_on = body.get("based_on")
     if not isinstance(based_on, str) or not _HASH.fullmatch(based_on):
         raise CheckRefused("$.based_on", "based_on is the draft_files_sha256 of the read: 64 "
@@ -166,12 +172,18 @@ def parse_check(body: object) -> ScreenCheck:
         raise CheckRefused("$.errors", "errors is a list of text.")
     if len(errors) > MAX_CHECK_ERRORS:
         raise CheckRefused("$.errors", f"errors holds at most {MAX_CHECK_ERRORS} lines.")
+    rendered = body.get("rendered")
+    if rendered is not None and not isinstance(rendered, bool):
+        raise CheckRefused("$.rendered", "rendered is true or false.")
+    if ok and rendered is False:
+        raise CheckRefused("$.rendered", "A result with ok true has painted, so rendered is not false.")
     if ok and errors:
         raise CheckRefused("$.errors", "A result with ok true holds no error.")
     if not ok and not errors:
         raise CheckRefused("$.errors", "A result with ok false holds one error or more.")
     return ScreenCheck(based_on=based_on, entry=str(entry), compiler=compiler, runtime=runtime,
-                       ok=ok, errors=tuple(e[:CHECK_ERROR_CHARS] for e in errors))
+                       ok=ok, errors=tuple(e[:CHECK_ERROR_CHARS] for e in errors),
+                       rendered=rendered)
 
 
 def _member_part(member: str) -> str:
@@ -215,8 +227,10 @@ def _result_of(raw: Any) -> dict[str, Any] | None:
     errors = value.get("errors")
     if not isinstance(errors, list) or not all(isinstance(e, str) for e in errors):
         return None
+    rendered = value.get("rendered")
     return {"ok": value["ok"], "errors": errors[:MAX_CHECK_ERRORS],
-            "compiler": value.get("compiler"), "runtime": value.get("runtime")}
+            "compiler": value.get("compiler"), "runtime": value.get("runtime"),
+            "rendered": rendered if isinstance(rendered, bool) else None}
 
 
 async def read_checks(org: str, member: str, package_id: str, sha: str,

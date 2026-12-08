@@ -521,7 +521,7 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 - **The app, in the middle.** The real app in the app frame of §5.5 (D219), on sample rows. A switch sets the desktop or the phone width (ONE-2).
 - **Mira, on the right.** The dock of the shell, open and bound to THIS app. Chat is the main way to build.
 
-On a phone, the chat and the app are two full-screen views. The chat is the shell sheet (owner shape, 2026-12-05, ONE-1b).
+On a phone, the IDE has three tabs in the bar of the shell: App, Files and Mira. The App opens first (STU-CF-R2). Mira is the shell sheet.
 
 The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes.
 
@@ -543,15 +543,29 @@ The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a 
 └────────────────┴──────────────────────────────┴────────────────┘
 ```
 
+**The shape (STU-CF-R2, task 5548).** 🔨 **BUILT** (2026-12-07), dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`. The owner approved the shape on task 5545. It is on branch `stu-local-ide` and waits for the owner preview. `app/studio/build/components/OneShell.tsx` draws it, and `lib/studio/ideShell.ts` holds its rules.
+
+- **The bar** holds the icon, the name, "Draft · only you", Run, a tests pill, History and Share. The tests pill says "No tests yet" until G10. "Build outside Studio", "Open app" and "Delete app" are in the "…" menu.
+- **History** holds the newest change with its Undo, and the versions of G17 with "Undo last step".
+- **Share** publishes through the G5 dialog. For a live app it shows the install card of the organization.
+- **Files** is a folder tree of the draft files. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch. A group under it only opens and closes.
+- **Marks** ("new" and "changed") and "Mira is working" follow a run of a build thread of THIS app. A save of the member makes no mark. A new file of Mira shows while another file is unsaved.
+- **A save beside Mira.** She can change other files while the member edits, and the save of the member then keeps her files. If both changed one file, the page warns and keeps the copy of the member as it is. The server refuses a save over the newer draft. Revert then shows the new files.
+- **Reads** say "loading" or "failed" with a Retry. The new-app words show only after a good read of an empty draft. An old read never replaces newer text (`lib/studio/draftFilesIo.ts`).
+- **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on sample rows. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
+- **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here. "Console clean" shows only after a good compile. The strip compiles in the browser on its own, apart from the check that Mira reads.
+
+The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. A phone with no shell chat gets the page as before, with the versions and no App or Files tab. With the one IDE on, a new app takes a short title from the brief. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
+
 **The route** is `/studio/build?pkg=<id>`. It is under `/studio`, so the access gate of `/studio` covers it. It is no nav pane. An org outside `STUDIO_ORGS` sees an empty state. The page reads the DRAFT manifest from `GET /studio/packages/{id}`, so it needs no new route.
 
 "Build it" and "New app" make a draft package first. They then open the IDE, and open the dock with the brief in the box. A library card and the app page have an "Open in Studio IDE" link.
 
-**Files** is the tree of the folder that the server splits from the draft (ONE-3, §6.5). It replaces the Explorer of `lib/studio/buildOutline.ts`. An empty folder of the layout shows "None yet", so a member sees what an app can hold. A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
+**Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
 
 **The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
 
-**The Problems panel** shows only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
+**The Problems panel** opens from the strip, only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
 
 **The chat** is the dock of the shell. The dock agent is `orchestrator` on every page (D99). `studio-builder` only owns the `studio` pack. So the IDE mounts no `AgentChat` (rule 10, `seams.test.ts`).
 
@@ -653,7 +667,7 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | `workflows/<name>.json` | One workflow (§3.3) |
 | `skill/SKILL.md` | The skill, in the format of F8 |
 | `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
-| `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, prebuilt first and the rules of this folder |
+| `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, code first (STU-STORE-3) and the rules of this folder |
 
 The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
 
@@ -723,6 +737,16 @@ The fence commands of ONE-5:
     timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py -q
 
 **The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm.
+
+**The code-first kit (STU-STORE-3, task 5574, 🔨 BUILT 2026-12-08 on `stu-local`).** The kit teaches the runtime of a code-first screen, as Mira's code rules do. A screen is `pages/<name>/index.tsx` in the folder, stored as `screens/<name>/index.tsx`, and a code view names it.
+
+- **One list of imports.** `build-studio-kit.mjs` writes `studio_kit/screen_imports.json` from the constants of `screenCompile.ts`. The kit renders the libraries of `AGENTS.md` and the kit `package.json` from it. The package pins each library at its version, with `@types/three`, `@types/papaparse`, React and node esbuild at the version of `COMPILER_VERSION`.
+- **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
+- **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check.
+- **Examples.** `examples/` holds two apps, purchase requests and field visits. `split_folder` makes each one from a stored draft under `acb_playbook/studio_examples/`. Task 5554 replaces them with the reference apps of Mira.
+- **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
+
+Fences: `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_studio_screen_imports.py`, `tests/unit/test_studio_screen_imports_r8.py` (R8), `src/lib/studio/outsideKit/kitFiles.test.ts` and `screenCheck.test.ts`.
 
 **The chat cap.** The chat cap is 24,000 characters (`studio_tools.py` `MAX_MANIFEST_CHARS`), for a save from chat and for the facts of the IDE (§6.3). Above that cap, the IDE says that Mira in the dock cannot edit the whole draft. Mira then edits it file by file through the harness (G26). This is agent design.
 
@@ -913,6 +937,36 @@ Take the lowest open rung first (D211). ONE-4, ONE-7 and ONE-8 are in no demo, a
 3. The CE slices do not pause. These are CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
 
 Fence: advisory. The order of the board in Metorite holds the pause (D118).
+
+### 6.8 The app store (STU-STORE, task 5573)
+
+All apps becomes the one app store. `navigation_shell.md` §3.2d holds the shape, the sections, the card and the rights.
+
+| Slice | What it does | Tier | State |
+|---|---|---|---|
+| STORE-1 | All apps shows Installed, From Aroh, From your team, Built by you and Community. `/studio` loses its "Start from a ready app" list and gets a "Browse the app store" row. Its grid keeps the apps and drafts of the member, and their names wrap to two lines | STANDARD, UI | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/shell/appStore.test.ts` and `src/lib/shell/appStoreRender.test.ts` |
+| STORE-2 | One "Build an app" entry, in the store and beside the Studio build bar, with three paths: describe it to Mira, build with a coding agent, and upload an app folder | STANDARD, UI. It adds no route | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/studio/folderUpload.test.ts`, `src/lib/studio/buildAppRender.test.ts` and `src/lib/zipRead.test.ts` |
+
+With the flag off, `/studio` keeps `ReadyApps` (STU-K1b) and draws its grid as before.
+
+**STORE-2, the shape.** `lib/studio/BuildAppButton.tsx` is the one button. The store head row and the build bar of `/studio` draw it. It shows only to a member who holds `studio`, so no path answers 403.
+
+In the store, a press draws `BuildAppPanel` in place of the sections, so no dialog opens over another. On `/studio`, it opens `BuildAppDialog`. The panel offers three paths:
+
+1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
+2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
+3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
+   - It refuses each of these with words, and it makes no network call:
+     - two entries with one name, or more than 200 entries
+     - more than 1 MiB compressed, or more than 1 MiB once read
+     - an entry whose real size is not its declared size
+     - text that is not UTF-8
+     - no `app.json` at the root or under one common top folder
+   - It drops `__MACOSX/`, `.DS_Store`, `Thumbs.db` and `desktop.ini`, and lists each one. It drops nothing else. It takes away one common top folder only when that folder holds `app.json`.
+   - It sends the whole folder to `POST /studio/folder/check` and shows each problem with its file and line, the other paths and the record actions. Save stays off until `ok` is true.
+   - Save sends `POST /studio/packages/tree` once, and opens the new private draft. Each answer of the server has its own words. A 404 hides the path.
+
+ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge import (KB-2m). Knowledge and the upload each pass their own limits and words.
 
 ---
 
@@ -1677,6 +1731,18 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 ### Group ONE — One Studio (D255, §6.7)
 
 Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with the task, the tier, the needs and the fence of each. They have no row files.
+
+### Group LOGO — The logo of an app (task 5588)
+
+**STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` (task 5588). An app gets a logo from the Console tier `tier-image`, which bills one picture.
+
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 652 at build). The table is tenant-scoped with FORCE RLS.
+- **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save that names no logo keeps the stamp.
+- **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
+- **Tool.** `studio_logo` is the one tool of the dark pack `studio-logo`. The pack follows no other pack, because a Studio turn is at its tool budget. The owner adds `studio-logo` to `TOOL_PACKS` to turn it on.
+- **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
+- **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
+- **Open gap.** Production needs the Console binding of `tier-image` and a vendor key.
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

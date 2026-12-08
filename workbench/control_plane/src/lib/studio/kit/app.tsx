@@ -13,6 +13,8 @@ import RailRow from "@/components/ui/RailRow";
 import { cx, useControllable } from "./cx";
 import "./utilities";
 import { filesFrom } from "./fileDropModel";
+import { formatMoney, isMoney } from "./format";
+import type { MoneyValue } from "./format";
 
 export interface AppNavItem {
   id: string;
@@ -42,12 +44,15 @@ export function AppShell({ nav, title, actions, active, onNavigate, children, cl
   const [current, setCurrent] = useControllable<string>(active, nav[0]?.id ?? "", onNavigate);
   const page = nav.find((n) => n.id === current);
   return (
-    <div className={cx("flex min-h-screen w-full flex-col bg-background text-foreground md:flex-row", className)}>
-      <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 md:w-56 md:border-b-0 md:border-r">
+    // The shell answers the width of its own box, not of the screen: a container query. The Studio
+    // frame, a phone and a split pane all give the box a width of their own. Side by side from 40rem.
+    <div className={cx("@container w-full", className)}>
+      <div className="flex min-h-screen w-full flex-col bg-background text-foreground @[40rem]:flex-row">
+      <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 @[40rem]:w-56 @[40rem]:border-b-0 @[40rem]:border-r">
         {title ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{title}</div> : null}
-        <div className="flex gap-0.5 overflow-x-auto md:flex-col md:overflow-visible">
+        <div className="flex gap-0.5 overflow-x-auto @[40rem]:flex-col @[40rem]:overflow-visible">
           {nav.map((n) => (
-            <div key={n.id} className="shrink-0 md:shrink">
+            <div key={n.id} className="shrink-0 @[40rem]:shrink">
               <RailRow
                 label={n.label}
                 icon={n.icon ? <Icon name={n.icon} size={14} /> : undefined}
@@ -64,7 +69,8 @@ export function AppShell({ nav, title, actions, active, onNavigate, children, cl
           <span className="truncate text-sm font-medium text-foreground">{page?.label ?? title}</span>
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         </header>
-        <main className="min-w-0 flex-1 p-4 md:p-6">{typeof children === "function" ? children(current) : children}</main>
+        <main className="min-w-0 flex-1 p-4 @[40rem]:p-6">{typeof children === "function" ? children(current) : children}</main>
+      </div>
       </div>
     </div>
   );
@@ -91,7 +97,8 @@ export function PageHeader({ title, description, actions, className }: PageHeade
 
 export interface KitStatTileProps {
   label: string;
-  value: string | number;
+  /** A text, a number, or money: the `{ minor, currency }` of the store shows as ₹1.25 L. */
+  value: string | number | MoneyValue;
   /** A change: a number, or text such as "+12%". */
   delta?: string | number;
   /** The words after the change, such as "vs last week". */
@@ -122,7 +129,7 @@ export function StatTile({ label, value, delta, deltaLabel, unit, icon, good = t
         <span className="truncate">{label}</span>
       </div>
       <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
-        {value}
+        {isMoney(value) ? formatMoney(value) : (value as string | number)}
         {unit ? <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span> : null}
       </div>
       {sign !== null ? (

@@ -148,6 +148,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
     ("GET", "/studio/packages/{package_id}/layout-report"),
     ("PUT", "/studio/packages/{package_id}/layout-report"),
+    # STU-LOGO (task 5588): the logo of an app.
+    ("GET", "/studio/packages/{package_id}/logo"),
+    ("POST", "/studio/packages/{package_id}/logo"),
+    ("PUT", "/studio/packages/{package_id}/logo"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),

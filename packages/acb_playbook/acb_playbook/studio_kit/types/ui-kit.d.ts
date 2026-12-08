@@ -161,7 +161,8 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive" | 
 export interface CalendarEventData {
     id: string | number;
     title: string;
-    start: string | Date;
+    start?: string | Date;
+    date?: string | Date;
     end?: string | Date;
     tone?: string;
 }
@@ -173,7 +174,7 @@ export interface CalendarMonthProps {
     month?: {
         year: number;
         month: number;
-    };
+    } | Date;
     defaultMonth?: {
         year: number;
         month: number;
@@ -181,7 +182,7 @@ export interface CalendarMonthProps {
     onMonthChange?: (month: {
         year: number;
         month: number;
-    }) => void;
+    } | Date) => void;
     onEventClick?: (event: CalendarEventData) => void;
     onDayClick?: (day: string) => void;
     today?: string | Date;
@@ -261,6 +262,10 @@ export interface DataTableColumn {
     }) => ReactNode;
     sortable?: boolean;
     align?: "left" | "right";
+    width?: number | string;
+    minWidth?: number | string;
+    truncate?: boolean;
+    nowrap?: boolean;
 }
 
 export interface DataTableProps {
@@ -463,6 +468,12 @@ export interface FilterChipDef {
     count?: number;
 }
 
+export interface FormatOptions {
+    system?: KitNumberSystem;
+    compact?: boolean | "auto";
+    currency?: string;
+}
+
 export declare function Icon(props: IconProps): React.ReactElement | null;
 
 export type IconProps = {
@@ -493,11 +504,12 @@ export type InputSize = "sm" | "md" | "lg";
 export declare function KanbanBoard<T>(props: KanbanBoardProps<T>): ReactElement;
 
 export interface KanbanBoardProps<T> {
-    columns: KanbanColumnDef[];
-    items: T[];
-    columnOf: (item: T) => string;
+    columns: KanbanColumnDef<T>[];
+    items?: T[];
+    columnOf?: (item: T) => string;
     renderCard?: (item: T) => ReactNode;
-    onMove: (itemId: string | number, toColumn: string, index: number) => void;
+    onMove?: (itemId: string | number, toColumn: string, index: number) => void;
+    onMoveItem?: (itemId: string | number, toColumn: string, index: number) => void;
     getId?: (item: T) => string | number;
     onItemClick?: (item: T) => void;
     emptyLabel?: string;
@@ -512,12 +524,15 @@ export interface KanbanCardData {
         variant?: KitBadgeVariant;
     })[];
     assignee?: string;
+    subtitle?: string;
+    meta?: string;
 }
 
-export interface KanbanColumnDef {
+export interface KanbanColumnDef<T = unknown> {
     id: string;
     title: string;
     tone?: string;
+    items?: T[];
 }
 
 export interface KanbanDrop {
@@ -550,7 +565,9 @@ export type KitBadgeVariant = "default" | "secondary" | "outline" | "destructive
 
 export type KitCaptionProps = HTMLAttributes<HTMLTableCaptionElement>;
 
-export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement>;
+export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
+    truncate?: boolean;
+};
 
 export type KitDivProps = HTMLAttributes<HTMLDivElement>;
 
@@ -565,6 +582,8 @@ export interface KitEmptyStateProps {
 export type KitHeadProps = ThHTMLAttributes<HTMLTableCellElement>;
 
 export type KitLabelProps = LabelHTMLAttributes<HTMLLabelElement>;
+
+export type KitNumberSystem = "indian" | "international";
 
 export interface KitProgressProps {
     value?: number;
@@ -587,7 +606,7 @@ export interface KitSkeletonProps {
 
 export interface KitStatTileProps {
     label: string;
-    value: string | number;
+    value: string | number | MoneyValue;
     delta?: string | number;
     deltaLabel?: string;
     unit?: string;
@@ -615,7 +634,17 @@ export type LineChartCardProps = ChartCardBase;
 
 export type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "4xl" | "6xl";
 
+export interface MoneyValue {
+    minor: number;
+    currency: string;
+}
+
 export type NumberSystem = "indian" | "international";
+
+export declare function OverflowTip(props: {
+    children: ReactNode;
+    className?: string;
+}): ReactElement;
 
 export declare function PageHeader(props: PageHeaderProps): ReactElement;
 
@@ -1069,5 +1098,9 @@ export interface ViewSwitcherProps {
 }
 
 export declare function chartTheme(system?: NumberSystem): ChartTheme;
+
+export declare function formatMoney(value: unknown, opts?: FormatOptions): string;
+
+export declare function formatNumber(value: unknown, opts?: FormatOptions): string;
 
 export declare function useToast(): ToastApi;
