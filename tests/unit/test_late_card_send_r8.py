@@ -166,7 +166,13 @@ async def test_presses_at_the_same_moment_move_the_real_row_once_and_send_once(
     assert tuple(_row(email, rid)) == ("answered", _answer())
 
 
-def test_the_route_sends_on_the_first_press_and_once(email, liveness, no_persist) -> None:
+def test_the_route_sends_on_the_first_press_and_once(
+    email, liveness, no_persist, monkeypatch,
+) -> None:
+    from acb_common import get_settings
+
+    # The sent record of the chat (task 3594) runs on the real table too.
+    monkeypatch.setattr(get_settings(), "chat_card_record_orgs", "*", raising=False)
     w = email["w"]
     rid = asyncio.run(_parked_card(email))
     body = {"request_id": rid, "answer": _answer(), "thread_id": w.t_alice}
@@ -182,6 +188,13 @@ def test_the_route_sends_on_the_first_press_and_once(email, liveness, no_persist
     assert detail["at"] == card["at"]
     assert len(email["sends"].mails) == 1
     assert tuple(_row(email, rid)) == ("answered", _answer())
+    with w.admin_engine.connect() as c:
+        sent = c.execute(text(
+            "SELECT member_email, act_kind, message_id, recipients FROM chat_card_record "
+            "WHERE session_id = :s AND request_id = :r"), {"s": w.t_alice, "r": rid}).first()
+    assert sent is not None, "the late send wrote no sent record"
+    assert (sent[0], sent[1], sent[2]) == (_ALICE, "late_card.new_mail", "new-1")
+    assert list(sent[3]) == [F.KNOWN, F.COLLEAGUE]
 
 
 async def test_another_org_cannot_claim_the_card(email) -> None:
