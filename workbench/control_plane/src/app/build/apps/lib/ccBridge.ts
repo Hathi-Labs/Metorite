@@ -408,7 +408,7 @@ export function buildAppSrcDoc(
  * `data` does. With no click the parent refuses it ({@link CORE_CLICK_REASON}), because no card exists
  * for a core write.
  *
- * STU-CF-R3 C: `window.cc.ai.complete({prompt, data, max_tokens})` posts `ai.complete` with `act`, as a
+ * STU-CF-R3 C: `window.cc.ai.complete({prompt, data, max_tokens})` posts `screen.ai` with `act`, as a
  * write does. The parent refuses it with no click ({@link AI_CLICK_REASON}), because each call spends
  * credits. The frame names no model and no tier. The answer is `{text, usage}`: plain text, never code.
  */
@@ -564,7 +564,7 @@ const SCREEN_SDK = `
         });
       },
       ai: Object.freeze({
-        complete: function (request) { var a = clicked(); return call("ai.complete", [request], AI_MS, a); }
+        complete: function (request) { var a = clicked(); return call("screen.ai", [request], AI_MS, a); }
       }),
       records: Object.freeze({
         deals: reader("deals", true, true, false),
@@ -1104,14 +1104,16 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * {@link parentActivation}), each one is ONE direct call of `sdk.write`, all or none, one at a time.
  * Without the click, a create, an update or a remove opens the card of the ask handler, as `door.run`
  * does, and counts in `asks_per_mount`. A batch has no card: with no click it gets
- * {@link BATCH_CLICK_REASON}. A batch of more than {@link BATCH_MAX} ops gets {@link BATCH_CAP_REASON}.
- * STU-CF-R3 C: `ai.complete` is ONE call of `sdk.ai`, one at a time, after a click only
- * ({@link AI_CLICK_REASON}). A request that names a model or a tier gets {@link AI_MODEL_REASON}. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * {@link BATCH_CLICK_REASON}. A batch of more than {@link BATCH_MAX} ops gets {@link BATCH_CAP_REASON}. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
  * handler then declines its request (D6). Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
  * and at most 2 reads at once. At most 8 reads wait, and a read that times out
- * leaves the queue and never runs (P1-2). Each refusal is a
+ * leaves the queue and never runs (P1-2).
+ *
+ * STU-CF-R3 C: `screen.ai` (`cc.ai.complete`) is ONE call of `sdk.ai`, one at a time, after a click only
+ * ({@link AI_CLICK_REASON}). A request that names a model or a tier gets {@link AI_MODEL_REASON}.
+ * It waits at most {@link AI_CALL_SECONDS}. Each refusal is a
  * {@link BridgeCallError}.
  *
  * The rate check comes before the size check. So a stream of large posts costs
@@ -1392,7 +1394,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       return sized({ ok: true, writes: out.writes }, gone);
     },
     // STU-CF-R3 C. ONE model call as the viewer, in a click only. The answer is plain text.
-    "ai.complete": async (args, gone, act) => {
+    "screen.ai": async (args, gone, act) => {
       const request = aiRequest(args);
       await viewer();
       // `act` is the click guard that `run` read as the message arrived.
@@ -1434,7 +1436,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit. So does a
     // write of STU-CF-R3 A2 that can open the card.
     const seconds = CARD_METHODS.has(call.method) ? runSeconds(lim)
-      : call.method === "ai.complete" ? AI_CALL_SECONDS : lim.call_seconds;
+      : call.method === "screen.ai" ? AI_CALL_SECONDS : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");

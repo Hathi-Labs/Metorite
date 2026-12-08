@@ -51,6 +51,7 @@ import {
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, CORE_UNKNOWN_SENTENCE, coreMap, coreWriteRefusal,
+  AI_BUDGET_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, aiRefusal, screenAiUrl,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1324,5 +1325,55 @@ describe("the core writes host (STU-CF-R3 B2)", () => {
       expect(err).toMatchObject({ name: "DoorReadError", status, message: said });
       expect(String((err as Error).message)).not.toContain("Alpha");
     }
+  });
+});
+
+// STU-CF-R3 C (task 5549). `cc.ai.complete` of a screen on the real door.
+// Mutation: send a `model` key in the body -> "the AI call posts the prompt, the data and the cap only" turns red.
+// Mutation: map a 402 to the sentence of mapAnswer -> "each refusal of the AI is one fixed sentence" turns red.
+describe("the AI host (STU-CF-R3 C)", () => {
+  it("the AI call posts the prompt, the data and the cap only, to the screen AI route", async () => {
+    const { impl, calls } = fakeFetch(200, { text: "Two visits are open.", usage: { tokens_in: 90, tokens_out: 12 } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    const out = await door.sdk?.ai?.({ prompt: "Sum up", data: [{ site: "A" }], max_tokens: 100 });
+    expect(out).toEqual({ text: "Two visits are open.", usage: { tokens_in: 90, tokens_out: 12 } });
+    await door.sdk?.ai?.({ prompt: "Again" });
+    expect(screenAiUrl(PKG)).toBe(`/api/studio/apps/${PKG}/screen/ai`);
+    expect(calls).toEqual([
+      { url: screenAiUrl(PKG), body: { prompt: "Sum up", data: [{ site: "A" }], max_tokens: 100 } },
+      { url: screenAiUrl(PKG), body: { prompt: "Again" } },
+    ]);
+    // A viewer's door holds the AI host too. The gateway refuses a viewer with read_only.
+    const viewer = createRealDoor({ packageId: PKG, actions: readActions(ACTIONS), fetchImpl: impl });
+    expect(typeof viewer.sdk?.ai).toBe("function");
+  });
+
+  it("each refusal of the AI is one fixed sentence", async () => {
+    const cases: [number, unknown, string][] = [
+      [404, { detail: "Not found" }, AI_OFF_SENTENCE],
+      [402, { detail: { code: "no_credits", message: "anything" } }, AI_CREDITS_SENTENCE],
+      [429, { detail: { code: "ai_budget_exhausted", message: "anything" } }, AI_BUDGET_SENTENCE],
+      [503, { detail: { code: "ai_unavailable", message: "vendor down" } }, AI_DOWN_SENTENCE],
+      [504, {}, AI_DOWN_SENTENCE],
+      [403, { detail: { code: "read_only", message: "x" } }, READ_ONLY_SENTENCE],
+      [403, { detail: { code: "approval_required", message: "x" } }, APPROVAL_SENTENCE],
+      [422, { detail: { code: "bad_input", message: "A screen cannot choose the model. The app picks it." } },
+        "A screen cannot choose the model. The app picks it."],
+    ];
+    for (const [status, body, said] of cases) {
+      expect(aiRefusal(status, body)).toBe(said);
+      const { impl } = fakeFetch(status, body);
+      const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+      // A 503 keeps its sentence: the error says 502, so the bridge does not read it as a busy door.
+      await expect(door.sdk?.ai?.({ prompt: "x" })).rejects.toMatchObject({
+        name: "DoorReadError", message: said, status: status === 503 ? 502 : status });
+    }
+    expect(AI_CREDITS_SENTENCE).toBe("Your organization is out of AI credits. An admin can add credits in Settings, Billing.");
+  });
+
+  it("a fetch that throws gives the down sentence", async () => {
+    const impl = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.ai?.({ prompt: "x" })).rejects.toMatchObject({ status: 0, message: AI_DOWN_SENTENCE });
   });
 });

@@ -8,6 +8,10 @@ import { type Row, type ScreenSdkHost, type StudioDataDoor, type StudioSource, w
 import { DoorReadError } from "@/lib/studio/realDoor";
 
 import {
+  AI_ARGS_REASON,
+  AI_CALL_SECONDS,
+  AI_CLICK_REASON,
+  AI_MODEL_REASON,
   APP_METHOD_NAMES,
   BATCH_CAP_REASON,
   BATCH_CLICK_REASON,
@@ -271,7 +275,9 @@ describe("the screen SDK (L1a D4, D5)", () => {
   it("has door and the reads of STU-CF-R3, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc)).toEqual(["door", "me", "data", "records"]);
+    expect(Object.keys(cc)).toEqual(["door", "me", "data", "ai", "records"]);
+    // STU-CF-R3 C: `ai` holds `complete` only.
+    expect(Object.keys(cc.ai)).toEqual(["complete"]);
     const records = cc.records as Record<string, Record<string, unknown>>;
     expect(Object.keys(records)).toEqual(["deals", "companies", "contacts", "tasks", "calendar"]);
     // The calendar has a list only: no calendar create, and no get (STU-CF-R3 choice 7).
@@ -1434,5 +1440,133 @@ describe("the core writes (STU-CF-R3 B2)", () => {
       ["records.update", false, ["contacts", "p1", {}]],
       ["records.list", false, ["deals"]],
     ]);
+  });
+});
+
+// STU-CF-R3 C. Mutations, each turns a named case red:
+//   - drop the click check of `screen.ai` -> "no click is refused and calls no model".
+//   - drop the model check of `aiRequest` -> "a model or a tier is refused before the host".
+//   - post `act: true` at each `cc.ai.complete` of the frame -> "the frame marks an AI call only in a click".
+//   - give `screen.ai` the 30 s of a read -> "the parent gives an AI call its own limit too".
+describe("cc.ai.complete (STU-CF-R3 C)", () => {
+  const VIEWER = { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" };
+  function rig(opts: { on?: boolean; active?: boolean; fails?: unknown; noAi?: boolean } = {}) {
+    const sent: unknown[] = [];
+    const host: ScreenSdkHost = {
+      me: async () => (opts.on === false ? null : VIEWER),
+      core: async () => ({ result: null, truncated: false }),
+      ...(opts.noAi ? {} : {
+        ai: async (req) => {
+          sent.push(req);
+          if (opts.fails) throw opts.fails;
+          return { text: "Two visits are open.", usage: { tokens_in: 90, tokens_out: 12 } };
+        },
+      }),
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+      ask: async () => ({ ok: true }), activation: () => opts.active !== false,
+    });
+    return { d, sent };
+  }
+  const ASK = { prompt: "Sum up the open visits.", data: [{ site: "Plant 4" }] };
+
+  it("a click asks the AI once, as the viewer, and the answer is plain text", async () => {
+    const r = rig();
+    const out = await r.d({ method: "screen.ai", args: [ASK], act: true });
+    expect(out).toEqual({ text: "Two visits are open.", usage: { tokens_in: 90, tokens_out: 12 } });
+    expect(r.sent).toEqual([ASK]);
+    await r.d({ method: "screen.ai", args: [{ prompt: "x", max_tokens: 100 }], act: true });
+    expect(r.sent[1]).toEqual({ prompt: "x", max_tokens: 100 });
+  });
+
+  it("no click is refused and calls no model", async () => {
+    const r = rig();
+    for (const call of [{ method: "screen.ai", args: [ASK] }, { method: "screen.ai", args: [ASK], act: false }]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused", reason: AI_CLICK_REASON });
+    }
+    const idle = rig({ active: false });
+    await expect(idle.d({ method: "screen.ai", args: [ASK], act: true })).rejects.toMatchObject({ reason: AI_CLICK_REASON });
+    expect(r.sent).toEqual([]);
+    expect(idle.sent).toEqual([]);
+  });
+
+  it("a model or a tier is refused before the host", async () => {
+    const r = rig();
+    for (const extra of [{ model: "gpt-4o" }, { tier: "tier-powerful" }, { model: undefined }]) {
+      await expect(r.d({ method: "screen.ai", args: [{ ...ASK, ...extra }], act: true }))
+        .rejects.toMatchObject({ code: "door_refused", reason: AI_MODEL_REASON });
+    }
+    expect(r.sent).toEqual([]);
+  });
+
+  it("a request of the wrong shape is refused before the host", async () => {
+    const r = rig();
+    for (const args of [[], [ASK, {}], ["Sum up"], [{}], [{ prompt: "  " }], [{ prompt: "x".repeat(4001) }],
+      [{ prompt: "x", tools: [] }], [{ prompt: "x", max_tokens: 0 }], [{ prompt: "x", max_tokens: 1.5 }]]) {
+      await expect(r.d({ method: "screen.ai", args, act: true })).rejects.toMatchObject({ reason: AI_ARGS_REASON });
+    }
+    expect(r.sent).toEqual([]);
+  });
+
+  it("with the org off, the call gets the fixed refusal and calls no model", async () => {
+    const r = rig({ on: false });
+    await expect(r.d({ method: "screen.ai", args: [ASK], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: SDK_OFF_REASON });
+    expect(r.sent).toEqual([]);
+    const none = rig({ noAi: true });
+    await expect(none.d({ method: "screen.ai", args: [ASK], act: true })).rejects.toMatchObject({ reason: SDK_OFF_REASON });
+  });
+
+  it("a 402 of the door reaches the screen as door_refused with the credits sentence", async () => {
+    const credits = "Your organization is out of AI credits. An admin can add credits in Settings, Billing.";
+    const r = rig({ fails: new DoorReadError(credits, 402) });
+    await expect(r.d({ method: "screen.ai", args: [ASK], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: credits });
+  });
+
+  it("an AI call waits its own limit, not the 30 s of a read", () => {
+    expect(AI_CALL_SECONDS).toBeGreaterThan(SCREEN_CALL_LIMITS.call_seconds);
+    expect(AI_CALL_SECONDS).toBeGreaterThanOrEqual(60);
+    const { win, timeouts } = runScreenSdk("n-ai");
+    const ai = (win.cc as { ai: { complete: (r: unknown) => Promise<unknown> } }).ai;
+    void ai.complete(ASK);
+    expect(timeouts.at(-1)?.ms).toBe((AI_CALL_SECONDS + 5) * 1000);
+  });
+
+  it("the parent gives an AI call its own limit too", async () => {
+    const host: ScreenSdkHost = {
+      me: async () => VIEWER,
+      core: async () => ({ result: null, truncated: false }),
+      ai: () => new Promise(() => undefined),
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+      activation: () => true, limits: { call_seconds: 0.01 },
+    });
+    const call = d({ method: "screen.ai", args: [ASK], act: true });
+    const state = await Promise.race([
+      call.then(() => "done", () => "refused"),
+      new Promise((r) => setTimeout(() => r("waiting"), 60)),
+    ]);
+    expect(state).toBe("waiting");
+    call.catch(() => undefined);
+    d.dispose();
+  });
+
+  it("the frame marks an AI call only in a click, and names no model", () => {
+    let t = 1_000_000;
+    const { win, posted, listeners } = runScreenSdk("n-ai", { now: () => t });
+    const ai = (win.cc as { ai: { complete: (r: unknown) => Promise<unknown> } }).ai;
+    void ai.complete(ASK);
+    listeners.click?.forEach((fn) => fn({ isTrusted: true }));
+    void ai.complete(ASK);
+    t += CLICK_WINDOW_MS + 1;
+    void ai.complete(ASK);
+    listeners.click?.forEach((fn) => fn({ isTrusted: false }));
+    void ai.complete(ASK);
+    expect(posted.map((m) => [m.method, m.act])).toEqual([
+      ["screen.ai", false], ["screen.ai", true], ["screen.ai", false], ["screen.ai", false]]);
+    expect(posted[1].args).toEqual([ASK]);
   });
 });
