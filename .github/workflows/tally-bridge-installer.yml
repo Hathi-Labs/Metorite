@@ -23,6 +23,10 @@ on:
         type: choice
         options: [aroh, metorite]
         default: aroh
+      link_url:
+        description: "The LINK_URL default of the build (https and a host only). Empty packs none"
+        type: string
+        default: "https://mcp.metorite.com"
       version:
         description: "The installer version. Empty reads apps/connectors/tally_bridge/pyproject.toml"
         type: string
@@ -77,8 +81,9 @@ jobs:
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
+          BRIDGE_LINK_URL: ${{ inputs.link_url }}
         run: |
-          & apps/connectors/tally_bridge/installer/build.ps1 -Version $env:BRIDGE_VERSION -Brand $env:BRIDGE_BRAND
+          & apps/connectors/tally_bridge/installer/build.ps1 -Version $env:BRIDGE_VERSION -Brand $env:BRIDGE_BRAND -LinkUrl $env:BRIDGE_LINK_URL
           if (-not $?) { throw "build.ps1 failed" }
 
       - name: Record the size and the SHA-256
@@ -86,6 +91,7 @@ jobs:
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
+          BRIDGE_LINK_URL: ${{ inputs.link_url }}
         run: |
           $exe = "apps/connectors/tally_bridge/dist/TallyBridgeSetup-$env:BRIDGE_VERSION.exe"
           if (-not (Test-Path $exe)) { throw "No installer at $exe" }
@@ -95,9 +101,9 @@ jobs:
           @(
             "### Tally bridge installer (unsigned)",
             "",
-            "| File | Brand | Bytes | SHA-256 |",
-            "|---|---|---|---|",
-            "| $($item.Name) | $env:BRIDGE_BRAND | $($item.Length) | ``$sha`` |"
+            "| File | Brand | LINK_URL | Bytes | SHA-256 |",
+            "|---|---|---|---|---|",
+            "| $($item.Name) | $env:BRIDGE_BRAND | $env:BRIDGE_LINK_URL | $($item.Length) | ``$sha`` |"
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Keep the installer for 7 days

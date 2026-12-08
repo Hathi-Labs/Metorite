@@ -43,6 +43,12 @@ const INVENTORY: Record<string, { count: number; verdict: string; mustContain?: 
     verdict: "The mail body, in a sandboxed iframe srcdoc: DOMPurify, a CSP, and no allow-scripts.",
     mustContain: ["sanitizeEmailHtml(html, showImages, inlinePath)", "UNTRUSTED_FORBID_TAGS", "script-src 'none'"],
   },
+  "components/email/MailBodyField.tsx": {
+    count: 1,
+    verdict:
+      "The preview of a chat mail card: the gateway converter's HTML, sanitized there (clean_signature_html), then DOMPurify with the converter's tags, https/mailto/tel links only, and no style that loads.",
+    mustContain: ["previewHtml(preview.html)", "ALLOWED_TAGS: PREVIEW_TAGS", "ALLOWED_URI_REGEXP: LINK_SCHEMES"],
+  },
   "app/email/lib/signature.ts": {
     count: 1,
     verdict: "Decodes entities in a <textarea>, which parses as text. Tags are stripped first.",

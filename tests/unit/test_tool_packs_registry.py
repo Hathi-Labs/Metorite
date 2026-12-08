@@ -625,12 +625,13 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # task 3958), and the five tools of the cutover, the settings and the
     # record names (P-3i, task 3959), the five reads of the web forms
     # (CRM-M10 S10a, task 4943), and the seven writes of the web forms
-    # (CRM-M10 S10b, task 5352).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 92. The
-    # owner chooses the pack of a tool, so those are in no pack yet: with the
-    # 12 shared reads, 79 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
-    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 79).
-    assert len(scope) == 92, "non-vacuity: the owner declares 92 tools"
+    # (CRM-M10 S10b, task 5352), and the test submit of a form (CRM-M10-UX-4,
+    # task 5014).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 93.
+    # The owner chooses the pack of a tool, so those are in no pack yet: with
+    # the 12 shared reads, 80 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 80).
+    assert len(scope) == 93, "non-vacuity: the owner declares 93 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -668,7 +669,9 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
         "crm_close_form", "crm_new_form_link", "crm_delete_form"}
-    assert len(scope - set(family["tools"])) == 79
+    # CRM-M10-UX-4 (task 5014): the test submit of a form is in no pack.
+    assert "crm_test_form" in scope - set(family["tools"])
+    assert len(scope - set(family["tools"])) == 80
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

@@ -19,6 +19,7 @@ member as it is: they answer one plain sentence, and the log keeps the text.
 from __future__ import annotations
 
 import codecs
+import logging
 import re
 import xml.etree.ElementTree as ET
 
@@ -34,6 +35,7 @@ _PREFIX_USE = re.compile(r"(?:</?|\s)([A-Za-z_][A-Za-z0-9_.-]*):[A-Za-z_][A-Za-z
 _NAME_AT = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*")
 _DECLARED = re.compile(r"xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 _UNDECLARED_NS = "urn:tally-bridge:undeclared:"
+log = logging.getLogger("tally_bridge.reader")
 _BOMS = (
     # UTF-32 first: its little-endian mark starts with the UTF-16 one.
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -79,6 +81,20 @@ def _encoding(body: bytes, content_type: str | None) -> str:
     return "utf-8"
 
 
+def _fault_kind(exc: ET.ParseError) -> str:
+    """The kind of a parse fault, such as "not well-formed (invalid token)",
+    without the position that expat appends. It holds no text of the answer."""
+    from xml.parsers import expat
+
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        try:
+            return str(expat.ErrorString(code))
+        except Exception:  # an unknown code
+            pass
+    return "unknown"
+
+
 def _drop_bad_ref(m: re.Match[str]) -> str:
     ref = m.group(1)
     code = int(ref[1:], 16) if ref[0] in "xX" else int(ref)
@@ -88,11 +104,39 @@ def _drop_bad_ref(m: re.Match[str]) -> str:
     return ""
 
 
+def _is_utf8(name: str) -> bool:
+    try:
+        return codecs.lookup(name).name == "utf-8"
+    except LookupError:
+        return False
+
+
+def _decode(body: bytes, name: str) -> str:
+    """Decode *body* as *name*. CONN-7b: TallyPrime 7.1 sent a ledger list in
+    Windows-1252 (a 0xA0 byte, a non-breaking space, inside names), with no
+    BOM, while the request said UTF-8. So when UTF-8 fails, the answer is
+    read as cp1252. A byte that cp1252 leaves undefined reads as Latin-1."""
+    try:
+        return body.decode(name)
+    except UnicodeDecodeError as exc:
+        if not _is_utf8(name):
+            raise
+        log.warning(
+            "The answer is not UTF-8 at byte %d of %d. It is read as Windows-1252.",
+            exc.start,
+            len(body),
+        )
+    try:
+        return body.decode("cp1252")
+    except UnicodeDecodeError:
+        return body.decode("latin-1")
+
+
 def clean(body: bytes, content_type: str | None = None) -> str:
     """The answer as text, with the characters removed that XML cannot hold."""
     name = _encoding(body, content_type)
     try:
-        text = body.decode(name)
+        text = _decode(body, name)
     except (LookupError, UnicodeDecodeError) as exc:
         raise TallyAnswerError(f"The answer is not readable as {name}.") from exc
     text = _DECL_TEXT.sub("", text.lstrip("﻿"), count=1)
@@ -178,6 +222,15 @@ def parse_answer(
     try:
         root = SafeET.fromstring(text)
     except ET.ParseError as exc:
+        # CONN-7b: the position of the fault, never the text of the answer.
+        line, column = getattr(exc, "position", (0, 0))
+        log.warning(
+            "The answer is not well-formed XML: %s, line %d, column %d, %d characters.",
+            _fault_kind(exc),
+            line,
+            column,
+            len(text),
+        )
         raise TallyAnswerError("The answer is not well-formed XML.") from exc
     except Exception as exc:  # defusedxml refuses DTDs and entities with its own errors
         raise TallyAnswerError("The answer holds XML that the bridge refuses.") from exc
