@@ -290,13 +290,51 @@ SCREEN_WRITE_OPS: Mapping[tuple[str, str, str], tuple[str, str]] = {
     ("projects", "tasks", "update"): ("PATCH", "/projects/tasks/{task_id}"),
 }
 
-#: The keys of the values of a core write that the door refuses. Each one
-#: names an org or a member, and only the session names those (R5). The CRM
-#: takes any ``owner_email`` that a member sends, so the door refuses it here.
-#: The routes drop or overwrite each other key of the list. Fence:
-#: ``tests/unit/test_studio_screen_core_writes.py``.
+_TASK_FIELDS = ("title", "description", "importance", "leveraged", "estimate_mins",
+                "start_date", "due_at", "tags", "status_id")
+
+#: The ONLY keys of ``values`` that each core write of a screen takes: plain
+#: fields of the record, read from ``DealIn``, ``OrganizationIn`` and
+#: ``ContactIn`` of ``crm/core.py``, and ``TaskIn``, ``TaskPatchIn`` and
+#: ``TaskCreateIn`` of Projects. The door refuses each other key with 422
+#: ``bad_args``, so a key that a model drops, or adds later, never reaches the
+#: app. No relation id is here: the CRM does not check ``company_id`` or
+#: ``lead_id`` for the tenant. ``status_id`` is here because Projects checks it
+#: against the project (``require_status_in_project``). ``project_id`` is the
+#: target of a create, and Projects gives 404 for a project that the viewer
+#: cannot see. ``expected_version`` becomes the ``If-Match`` of a task update.
+#: Fence: ``tests/unit/test_studio_screen_core_writes.py``.
+SCREEN_WRITE_FIELDS: Mapping[tuple[str, str, str], frozenset[str]] = {
+    ("crm", "deals", "update"): frozenset({
+        "name", "amount", "currency", "probability", "expected_close_date",
+        "next_step", "description"}),
+    ("crm", "companies", "update"): frozenset({
+        "name", "website", "industry", "no_of_employees", "annual_revenue", "phone",
+        "email", "address", "description", "linkedin_url"}),
+    ("crm", "contacts", "update"): frozenset({
+        "first_name", "last_name", "email", "phone", "mobile", "title", "description",
+        "linkedin_url"}),
+    ("projects", "tasks", "create"): frozenset({"project_id", *_TASK_FIELDS}),
+    ("projects", "tasks", "update"): frozenset({"expected_version", *_TASK_FIELDS}),
+}
+
+#: The keys of ``values`` that a core write must hold.
+SCREEN_WRITE_REQUIRED: Mapping[tuple[str, str, str], frozenset[str]] = {
+    ("projects", "tasks", "create"): frozenset({"project_id"}),
+}
+
+#: The keys that no row of :data:`SCREEN_WRITE_FIELDS` may ever hold. Each one
+#: names an org, a member or an agent, sets who sees a record, links a record
+#: that the app does not check for the tenant, or runs a command. The import
+#: stops when a row allows one. Fence:
+#: ``tests/unit/test_sandbox_routes_coverage.py``.
 SCREEN_WRITE_REFUSED_KEYS: frozenset[str] = frozenset({
-    "organization_id", "org_id", "tenant_id", "created_by", "owner_email"})
+    "organization_id", "org_id", "tenant_id", "created_by", "updated_by",
+    "owner_email", "owner", "assignees", "agent_label", "check_text",
+    "epic_contract", "goal_task_id", "parent_task_id", "company_id", "lead_id",
+    "contact_ids", "deal_id", "contact_id", "pipeline_id", "lost_reason_id",
+    "type_id", "custom", "custom_fields", "source", "completed_at", "visibility",
+    "private", "is_private", "zoho_id"})
 
 
 def _screen_write_rows() -> Mapping[tuple[str, str, str], DoorOp]:
@@ -316,6 +354,27 @@ def _screen_write_rows() -> Mapping[tuple[str, str, str], DoorOp]:
 
 _SCREEN_WRITE_ROWS: Mapping[tuple[str, str, str], DoorOp] = _screen_write_rows()
 
+
+def _screen_write_fields() -> Mapping[tuple[str, str], tuple[frozenset[str], frozenset[str]]]:
+    """The allowed and the required keys of each core write, by its
+    ``(method, template)``. A row with no list, a list that holds a key of
+    :data:`SCREEN_WRITE_REFUSED_KEYS` or a path parameter, or a required key
+    that is not allowed stops the import."""
+    if set(SCREEN_WRITE_FIELDS) != set(SCREEN_WRITE_OPS):
+        raise ValueError("each screen write needs its list of fields, and only those")
+    out: dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]] = {}
+    for key, pair in SCREEN_WRITE_OPS.items():
+        allowed = SCREEN_WRITE_FIELDS[key]
+        required = SCREEN_WRITE_REQUIRED.get(key, frozenset())
+        bad = (allowed & SCREEN_WRITE_REFUSED_KEYS) | (allowed & set(path_params(pair[1])))
+        if bad or not required <= allowed:
+            raise ValueError(f"screen write {key}: the fields {sorted(bad or required)} are refused")
+        out[pair] = (allowed, required)
+    return out
+
+
+_SCREEN_WRITE_FIELDS_BY_ROUTE = _screen_write_fields()
+
 if set(SCREEN_WRITE_OPS) & set(SCREEN_OPS):
     raise ValueError("a screen op is a read or a write, not both")
 
@@ -331,6 +390,12 @@ def screen_write_op(app_id: object, kind: object, verb: object) -> DoorOp | None
     if not all(isinstance(x, str) for x in (app_id, kind, verb)):
         return None
     return _SCREEN_WRITE_ROWS.get((str(app_id), str(kind), str(verb)))
+
+
+def screen_write_fields(door: DoorOp) -> tuple[frozenset[str], frozenset[str]] | None:
+    """The allowed and the required keys of ``values`` of the core write
+    *door*, or ``None`` for a row that is not a core write of a screen."""
+    return _SCREEN_WRITE_FIELDS_BY_ROUTE.get((door.route.method, door.route.path))
 
 
 __all__ = [
@@ -350,8 +415,10 @@ __all__ = [
     "SANDBOX_WRITE_SCOPES",
     "SCREEN_OPS",
     "SCREEN_PAGE_KEYS",
+    "SCREEN_WRITE_FIELDS",
     "SCREEN_WRITE_OPS",
     "SCREEN_WRITE_REFUSED_KEYS",
+    "SCREEN_WRITE_REQUIRED",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -378,6 +445,7 @@ __all__ = [
     "screen_ids",
     "screen_op",
     "screen_page_key",
+    "screen_write_fields",
     "screen_write_ids",
     "screen_write_op",
 ]

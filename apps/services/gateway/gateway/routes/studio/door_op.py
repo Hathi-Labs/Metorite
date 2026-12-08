@@ -23,8 +23,8 @@ cursor of the app never skips a row that the door cut.
 **A core write of a screen (STU-CF-R3 B2).** A ``sandbox_write`` row with no
 op (:func:`is_screen_write`). Its body is ``{id, values}`` for an update and
 ``{values}`` for a create, and no other key (:func:`screen_write_args`).
-``values`` names no path parameter and no key of
-``app_manifests.SCREEN_WRITE_REFUSED_KEYS``. The builder puts ``values`` in
+Each key of ``values`` must be on the allowlist of the row,
+``app_manifests.SCREEN_WRITE_FIELDS``. The builder puts ``values`` in
 the JSON body of the call, and :func:`run` sends that body. It reads no row
 limit.
 
@@ -76,12 +76,12 @@ from typing import Any
 import httpx
 from acb_common import get_logger
 from acb_common.app_manifests import (
-    SCREEN_WRITE_REFUSED_KEYS,
     BadCall,
     Call,
     DoorOp,
     build_call,
     screen_page_key,
+    screen_write_fields,
 )
 from acb_common.app_manifests.base import build_route_call, path_params
 from fastapi import Request
@@ -233,14 +233,17 @@ def screen_write_args(door: DoorOp, body: dict[str, Any]) -> dict[str, Any]:
     the door call (STU-CF-R3 B2). An update names its record in ``id``, and
     ``id`` fills the one path parameter of the row. A create names none.
 
-    The body takes no other key. ``values`` is an object. It must not name a
-    path parameter, and it must not name a key of
-    ``app_manifests.SCREEN_WRITE_REFUSED_KEYS``, because only the session
-    names an org or a member (R5). Each miss raises :class:`BadArgs` with the
-    key name, and the app is not called."""
+    The body takes no other key. ``values`` is an object, and each of its keys
+    must be on the ALLOWLIST of the row, ``app_manifests.SCREEN_WRITE_FIELDS``.
+    So a key that names an org, a member or an agent, a relation id, a Check,
+    and a key that the model of the app drops never reach the app (R5). Each
+    required key must be there. Each miss raises :class:`BadArgs` with the key
+    name, and the app is not called."""
     names = path_params(door.route.path)
-    if len(names) > 1:  # pragma: no cover - each row of the table has one or none
+    fields = screen_write_fields(door)
+    if len(names) > 1 or fields is None:  # pragma: no cover - each row of the table has its list
         raise BadArgs(None)
+    allowed, required = fields
     wants = WRITE_KEYS[bool(names)]
     if set(body) != wants:
         missing = sorted(wants - set(body)) or sorted(set(body) - wants)
@@ -249,8 +252,11 @@ def screen_write_args(door: DoorOp, body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(values, dict):
         raise BadArgs("values")
     for key in values:
-        if not isinstance(key, str) or key in names or key in SCREEN_WRITE_REFUSED_KEYS:
+        if not isinstance(key, str) or key not in allowed:
             raise BadArgs(str(key)[:64])
+    for key in sorted(required):
+        if values.get(key) in (None, ""):
+            raise BadArgs(key)
     args = dict(values)
     if names:
         if not isinstance(body["id"], str) or not body["id"]:

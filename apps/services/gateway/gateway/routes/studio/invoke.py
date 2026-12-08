@@ -533,6 +533,8 @@ __all__ = [
     "CONNECTION_TEXT",
     "CORE_OP",
     "CORE_WRITE_REFUSED",
+    "CORE_WRITE_UNKNOWN",
+    "CORE_WRITE_UNKNOWN_TEXT",
     "DELEGATED_EXECUTORS",
     "DIRECT_EXECUTORS",
     "DOOR_OP",
@@ -759,6 +761,12 @@ APP_REFUSED = "app_refused"
 #: a screen. The door keeps the status of the app and drops its body, so no
 #: row data, such as ``detail.current`` of a 412, reaches the frame.
 CORE_WRITE_REFUSED = "The app refused this change, so check the record and try again."
+#: STU-CF-R3 B2 review. The code and the one sentence of a core write that
+#: timed out, or that got a 5xx. The app may have committed it, so the frame
+#: must not try again at once: a second click could make a second task.
+CORE_WRITE_UNKNOWN = "write_unknown"
+CORE_WRITE_UNKNOWN_TEXT = ("The app did not answer in time. The change may have saved. "
+                           "Reload before you try again.")
 #: STU-CF-R3 B2. The mark of each audit row of a core write of a screen.
 SCREEN_SURFACE = "screen"
 #: B2b-2b review: a door op whose request sends an identity header twice. It
@@ -1078,6 +1086,9 @@ class _Outcome:
     #: B2b-2b. The HTTP status of the app's answer to a door op, for the
     #: audit row. The row holds no data of the answer.
     door_status: int | None = None
+    #: STU-CF-R3 B2 review. A core write that timed out or got a 5xx: the
+    #: app may have committed it, so the audit row says ``maybe_saved``.
+    maybe_saved: bool = False
     #: B2b-2b. The answer of a door op that ran: ``{result, truncated}``.
     door_result: dict[str, Any] | None = None
     #: B2b-2b. A 4xx of the app: that app's own refusal, unchanged.
@@ -2264,6 +2275,11 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         out.refusal = NOT_DECLARED
         return package, ref
     out.uses = str(entry["uses"])
+    if ref.source == "core" and entry.get("set") not in (None, {}):
+        # STU-CF-R3 B2 review: a core action takes no ``set``. The door would
+        # drop it, so it refuses the action and runs nothing.
+        out.refusal = BAD_SET
+        return package, None
     if ref.source == "object":
         # F10b-2a: the set of THIS manifest, read at each run of the check.
         declared_set = entry.get("set")
@@ -3597,6 +3613,13 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
             "detail": {"code": APP_REFUSED, "message": CORE_WRITE_REFUSED}})
     elif answer.reply is not None:
         out.door_reply = answer.reply
+    elif answer.unavailable and door_op.is_screen_write(door):
+        # STU-CF-R3 B2 review: a core write that timed out or got a 5xx may
+        # have committed. The frame hears that, and no Retry-After. The audit
+        # row says ``failed`` with ``maybe_saved``, so the admin list shows it.
+        out.maybe_saved = True
+        out.fail = _Fail("failed", CORE_WRITE_UNKNOWN, HTTPException(status_code=503, detail={
+            "code": CORE_WRITE_UNKNOWN, "message": CORE_WRITE_UNKNOWN_TEXT}))
     elif answer.unavailable:
         headers = {"Retry-After": answer.retry_after} if answer.retry_after else None
         out.fail = _Fail("failed", APP_UNAVAILABLE, HTTPException(status_code=503, detail={
@@ -3805,7 +3828,10 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     if raw is None:
         out.too_large = True
         return
-    wants = mode in ("direct", "spend", "preview")
+    # STU-CF-R3 B2 review: a core write of a screen takes a writer slot too,
+    # so the cap of each org counts it. The slot holds through the app's call.
+    wants = (mode in ("direct", "spend", "preview")
+             or (mode == DOOR_OP_MODE and door is not None and door_op.is_screen_write(door)))
     # REL-R4a: the read of a get or a list collects the core ids (the CRM, a
     # task, a person and a project) while the flag holds the org. Their names
     # are read after the session below closes.
@@ -4529,6 +4555,8 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.door_status is not None:
         # B2b-2b: the status of the app's answer, and never its data.
         detail["status"] = out.door_status
+    # STU-CF-R3 B2 review: the app may have committed this core write.
+    detail.update({"maybe_saved": True} if out.maybe_saved else {})
     if out.live_note is not None:
         # I11a: what the live read did, and never its data.
         detail["live"] = _cap(out.live_note)

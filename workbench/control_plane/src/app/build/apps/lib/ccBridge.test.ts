@@ -1282,6 +1282,7 @@ describe("the parent click check fails closed (STU-CF-R3 A2 fix round)", () => {
 
 // STU-CF-R3 B2. Mutations, each turns a named case red:
 //   - drop the click check of `coreWrite` -> "no click is refused and sends nothing".
+//   - read `clicked(act)` after `await viewer()` again -> "reads the click as the message arrives".
 //   - post `act: true` at each core write of the frame -> "the frame marks a core write only in a click".
 //   - let `coreWrite` take a calendar create or a deal create -> "only the writes of B2 exist".
 describe("the core writes (STU-CF-R3 B2)", () => {
@@ -1387,6 +1388,34 @@ describe("the core writes (STU-CF-R3 B2)", () => {
     const r = rig({ fails: new DoorReadError("The app refused this change, so check the record and try again.", 403) });
     await expect(r.d({ method: "records.update", args: ["deals", "d1", {}], act: true })).rejects.toMatchObject({
       code: "door_refused", reason: "The app refused this change, so check the record and try again." });
+  });
+
+  it("reads the click as the message arrives, so a slow session read keeps it", async () => {
+    let active = true;
+    let release: (v: typeof VIEWER) => void = () => undefined;
+    const slow = new Promise<typeof VIEWER>((r) => { release = r; });
+    const sent: string[] = [];
+    const host: ScreenSdkHost = {
+      me: () => slow,
+      core: async () => ({ result: null, truncated: false }),
+      coreWrite: async (uses: string) => { sent.push(uses); return { result: { id: "d1" }, truncated: false }; },
+      write: async (ops) => { sent.push(`write:${ops.length}`); return { writes: ops.map((o) => ({ object: o.object, op: o.verb, id: o.id ?? "n1" })) }; },
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+      ask: async () => ({ ok: true }), activation: () => active,
+    });
+    const core = d({ method: "records.update", args: ["deals", "d1", {}], act: true });
+    const one = d({ method: "data.update", args: ["visit", "v1", {}], act: true });
+    const many = d({ method: "data.batch", args: ["visit", [{ op: "remove", id: "v1" }]], act: true });
+    // The activation ends while the session read is slow. The click was read at arrival.
+    active = false;
+    release(VIEWER);
+    await Promise.all([core, one, many]);
+    expect(sent.sort()).toEqual(["core:crm.deals.update", "write:1", "write:1"]);
+    // A call that arrives after the activation ended is refused.
+    await expect(d({ method: "records.update", args: ["deals", "d1", {}], act: true }))
+      .rejects.toMatchObject({ reason: CORE_CLICK_REASON });
   });
 
   it("the frame marks a core write only in a click", () => {

@@ -50,7 +50,7 @@ import {
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
-  CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, coreMap, coreWriteRefusal,
+  CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, CORE_UNKNOWN_SENTENCE, coreMap, coreWriteRefusal,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1247,6 +1247,7 @@ describe("the screen writes host (STU-CF-R3 A2)", () => {
 // STU-CF-R3 B2 (task 5549). The core writes of a screen on the real door.
 // Mutation: let `readActions` keep a core write -> "a viewer's door holds no core write" turns red.
 // Mutation: pass the text of the app for a 4xx -> "a refusal of a core write is one fixed sentence" turns red.
+// Mutation: map a 504 to the sentence of mapAnswer -> "a refusal of a core write is one fixed sentence" turns red.
 describe("the core writes host (STU-CF-R3 B2)", () => {
   const CORE = [...ACTIONS,
     { id: "deals", uses: "core:crm.deals.list" },
@@ -1283,6 +1284,14 @@ describe("the core writes host (STU-CF-R3 B2)", () => {
     expect(coreMap(CORE)).toEqual({ "core:crm.deals.list": "deals", "core:crm.deals.update": "deal_edit", "core:projects.tasks.create": "task_add" });
   });
 
+  it("a core write whose fetch throws may have saved", async () => {
+    const impl = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
+    const door = createRealDoor({ packageId: PKG, actions: CORE, fetchImpl: impl });
+    await expect(door.sdk?.coreWrite?.("core:projects.tasks.create", { values: { title: "x" } }))
+      .rejects.toMatchObject({ status: 0, message: CORE_UNKNOWN_SENTENCE });
+    expect(CORE_UNKNOWN_SENTENCE).toBe("The app did not answer in time. The change may have saved. Reload before you try again.");
+  });
+
   it("a viewer's door holds no core write", async () => {
     expect(readActions(CORE).map((a) => a.id)).toEqual(["find", "peek", "tally", "deals"]);
     const { impl, calls } = fakeFetch(200, {});
@@ -1303,6 +1312,9 @@ describe("the core writes host (STU-CF-R3 B2)", () => {
       [403, { detail: { code: "read_only", message: "no" } }, READ_ONLY_SENTENCE],
       [403, { detail: { code: "approval_required", message: "no" } }, APPROVAL_SENTENCE],
       [403, { detail: { code: "source_not_open", message: "no" } }, NOT_OPEN_SENTENCE],
+      [503, { detail: { code: "write_unknown", message: "x" } }, CORE_UNKNOWN_SENTENCE],
+      [504, { detail: "Alpha secret gateway" }, CORE_UNKNOWN_SENTENCE],
+      [502, {}, CORE_UNKNOWN_SENTENCE],
     ];
     for (const [status, body, said] of cases) {
       expect(coreWriteRefusal(status, body)).toBe(said);

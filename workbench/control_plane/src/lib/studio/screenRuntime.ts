@@ -129,14 +129,15 @@ interface ScreenCoreWriteResult {
 /**
  * STU-CF-R3 B2. A kind of core record that the viewer can change. Call `update` in a click handler of
  * the viewer: in the 5 s after a click or a key of the viewer it runs at once, as the viewer. With no
- * click it is refused, because a change of company data has no card. `values` never names an org, an
- * owner or an author (`organization_id`, `owner_email`, `created_by`): the door refuses them.
+ * click it is refused, because a change of company data has no card. `values` takes only the fields
+ * that a screen may set (`SCREEN_WRITE_FIELDS` of the gateway). The door refuses an owner, an assignee
+ * and a linked record. A value of null changes nothing.
  */
 interface ScreenCoreRecord extends ScreenCoreReader {
   update(id: string, values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
 }
 
-/** STU-CF-R3 B2. The tasks: `create` too, in a click only, in a project that the viewer can see. */
+/** STU-CF-R3 B2. The tasks: `create` too, in a click only. Its values name a `project_id` that the viewer can see. */
 interface ScreenCoreTasks extends ScreenCoreRecord {
   create(values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
 }

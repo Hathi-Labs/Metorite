@@ -77,7 +77,14 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - Each write needs a declared action, such as `{"id": "deal_edit", "uses": "core:crm.deals.update"}` or `{"id": "task_add", "uses": "core:projects.tasks.create"}`.
    - Call each one in a click handler of the viewer. With no click the door refuses it, because a change of company data has no card.
    - The app decides as for the viewer. A record that the viewer cannot see or change gives a refusal, so show its sentence.
-   - Never send `organization_id`, `owner_email` or `created_by`. The door refuses each one. A new task needs a `project_id` that the viewer can see.
+   - Send only the fields of this list. The door refuses each other key, such as an owner, an assignee or a linked record.
+     - A deal: `name`, `amount`, `currency`, `probability`, `expected_close_date`, `next_step` and `description`.
+     - A company: `name`, `website`, `industry`, `no_of_employees`, `annual_revenue`, `phone`, `email`, `address`, `description` and `linkedin_url`.
+     - A contact: `first_name`, `last_name`, `email`, `phone`, `mobile`, `title`, `description` and `linkedin_url`.
+     - A task: `title`, `description`, `importance`, `leveraged`, `estimate_mins`, `start_date`, `due_at`, `tags` and `status_id`. A task update can also send `expected_version`.
+   - A new task needs a `project_id` that the viewer can see. A task update cannot move the task to another project.
+   - A value of null changes nothing.
+   - When the app does not answer in time, the change may have saved. Show the sentence, and reload before the viewer tries again.
    - No screen creates or removes a deal, a company or a contact, and no screen creates a calendar entry.
 
 ## The guardrails

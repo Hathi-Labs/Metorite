@@ -449,6 +449,30 @@ def test_no_screen_write_sets_a_door_op():
         assert app_manifests.screen_write_op(*key) is None
 
 
-def test_the_refused_keys_of_a_screen_write_name_an_org_or_a_member():
-    want = frozenset({"organization_id", "org_id", "tenant_id", "created_by", "owner_email"})
-    assert want == app_manifests.SCREEN_WRITE_REFUSED_KEYS
+def test_no_allowlist_of_a_screen_write_holds_a_never_allow_key():
+    """The B2 review, P1. The never-allow set holds each key that names an org,
+    a member or an agent, a relation id, or a Check. No allowlist holds one."""
+    never = app_manifests.SCREEN_WRITE_REFUSED_KEYS
+    assert {"organization_id", "org_id", "tenant_id", "created_by", "owner_email", "owner",
+            "assignees", "check_text", "epic_contract", "goal_task_id", "parent_task_id",
+            "company_id", "lead_id", "contact_ids", "custom", "custom_fields"} <= never
+    for allowed in app_manifests.SCREEN_WRITE_FIELDS.values():
+        assert not allowed & never
+    assert set(app_manifests.SCREEN_WRITE_FIELDS) == set(app_manifests.SCREEN_WRITE_OPS)
+
+
+@pytest.mark.parametrize("bad", ["assignees", "owner_email", "record_id"])
+def test_the_import_check_refuses_an_allowlist_with_a_refused_key(monkeypatch, bad):
+    key = ("crm", "deals", "update")
+    fields = dict(app_manifests.SCREEN_WRITE_FIELDS)
+    fields[key] = fields[key] | {bad}
+    monkeypatch.setattr(app_manifests, "SCREEN_WRITE_FIELDS", fields)
+    with pytest.raises(ValueError, match="refused"):
+        app_manifests._screen_write_fields()
+
+
+def test_the_import_check_refuses_a_required_key_that_is_not_allowed(monkeypatch):
+    monkeypatch.setattr(app_manifests, "SCREEN_WRITE_REQUIRED",
+                        {("projects", "tasks", "update"): frozenset({"project_id"})})
+    with pytest.raises(ValueError):
+        app_manifests._screen_write_fields()

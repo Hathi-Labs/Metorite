@@ -1147,7 +1147,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const verbs = typeof kind === "string" && Object.hasOwn(RECORD_WRITES, kind) ? RECORD_WRITES[kind] : [];
     if (!k || !verbs.includes(verb)) throw new BridgeCallError("door_refused", "A screen has no such change.");
     await viewer();
-    if (!clicked(act)) throw new BridgeCallError("door_refused", CORE_CLICK_REASON);
+    // `act` is the click guard that `run` read as the message arrived.
+    if (!act) throw new BridgeCallError("door_refused", CORE_CLICK_REASON);
     const host = opts.sdk as ScreenSdkHost;
     if (!host.coreWrite) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
     const out = await writes.run(async () => {
@@ -1212,7 +1213,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
    */
   const oneWrite = async (op: ScreenWriteOp, act: boolean, gone: AbortSignal) => {
     await viewer();
-    if (clicked(act)) {
+    if (act) {
       const out = await direct([op], gone);
       return sized({ ok: true, id: out.writes[0]?.id ?? null, direct: true }, gone);
     }
@@ -1341,7 +1342,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (list.length === 0) throw new BridgeCallError("door_refused", BATCH_OP_REASON);
       const ops = list.map((raw, i) => batchOp(object, raw, i));
       await viewer();
-      if (!clicked(act)) throw new BridgeCallError("door_refused", BATCH_CLICK_REASON);
+      if (!act) throw new BridgeCallError("door_refused", BATCH_CLICK_REASON);
       const out = await direct(ops, gone);
       return sized({ ok: true, writes: out.writes }, gone);
     },
@@ -1355,6 +1356,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
   };
   const run = async (call: BridgeCall): Promise<unknown> => {
+    // STU-CF-R3 B2 review: read the click guard as the message arrives, before any await. A slow
+    // session read must not push a real click out of its window. Each method gets the result.
+    const act = clicked(call.act === true);
     if (disposed) throw new BridgeCallError("runtime_busy");
     const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
@@ -1374,7 +1378,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }, seconds * 1000);
     });
     try {
-      return await Promise.race([method(call.args, gone.signal, call.act === true), late]);
+      return await Promise.race([method(call.args, gone.signal, act), late]);
     } finally {
       clearTimeout(timer);
       live.delete(gone);

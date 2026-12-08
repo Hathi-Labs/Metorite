@@ -27,12 +27,15 @@ d. A task create lands in a project that the viewer may edit, in the org of
    the session, with ``created_by`` the viewer.
 e. With ``STUDIO_SCREEN_SDK_ORGS`` off, nothing is written and the app is not
    called. With no proof (no click), nothing is written.
-f. A key that names an org or an owner is the 422 of the door, and an
-   assignee of another org is the refusal of Projects. Nothing is written.
+f. A key off the allowlist of the row is the 422 of the door: an org, an
+   owner, an assignee (an agent or a person), a Check, a relation id, and a
+   key that the CRM model drops. No task, no assignee row and no agent run.
+g. An install viewer (J2a) gets ``read_only`` for each core write, live and
+   in a preview, and the loopback never runs.
 
-**The mutations (R7).** See the hermetic half. B2-M3 (``door_op.forwarded``
-sends the email of the owner of org A) turns b and a red. B2-M5 (no flag
-check) turns e red.
+**The mutations (R7).** See the hermetic half. B2-M3b (``door_op.run`` sends
+``system:internal`` as the email) turns a, b and c red. B2-M6 (the old
+denylist in place of the allowlist) turns f red.
 
 Run (one R8 suite at a time)::
 
@@ -67,13 +70,20 @@ from gateway.studio import packages_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
+from tests.unit import test_studio_package_viewer_r8 as j2a
 from tests.unit._crm_fakes import crm_switch_on
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _clone_promoted_database,
+    app_engine,
+    promoted,
+)
 from tests.unit.test_mcp_edge_writes import _DB_GATE, _URL, _drop_database
 from tests.unit.test_studio_screen_records_r8 import _Seeder
 
 pytestmark = _DB_GATE
+
+j2a_world = j2a.world
 
 INTERNAL = "studio-screen-core-writes-internal-token"
 DIRECT_KEY = "r8-screen-core-writes-key-" + "k" * 30
@@ -302,13 +312,37 @@ class TestTheRefusals:
         assert _one(live, "SELECT owner_email FROM crm_deals WHERE id = CAST(:d AS uuid)",
                     d=live.deal_a) == OWNER
 
-    async def test_an_assignee_of_another_org_is_refused_by_projects(self, live):
-        before = _one(live, "SELECT count(*) FROM pm_tasks")
+    @pytest.mark.parametrize("extra,field", [
+        ({"assignees": ["agent:x"]}, "assignees"),
+        ({"assignees": [PEER]}, "assignees"),
+        ({"assignees": [STRANGER]}, "assignees"),
+        ({"check_text": "echo hi"}, "check_text"),
+    ])
+    async def test_a_task_create_with_a_left_out_key_is_422_and_writes_nothing(
+            self, live, extra, field):
+        """The B2 review, P1: an assignee (an agent or a person) and a Check
+        are off the allowlist. No task, no assignee row and no agent run."""
+        counts = ("SELECT count(*) FROM pm_tasks", "SELECT count(*) FROM pm_task_assignees",
+                  "SELECT count(*) FROM pm_agent_runs")
+        before = [_one(live, q) for q in counts]
         r = await _write(live, OWNER, live.pkg, "task_add", {"values": {
-            "project_id": live.project_mine, "title": "Ask Beta", "assignees": [STRANGER]}})
-        assert 400 <= r.status_code < 500, r.text
-        assert r.json()["detail"]["code"] == "app_refused"
-        assert _one(live, "SELECT count(*) FROM pm_tasks") == before
+            "project_id": live.project_mine, "title": "Ask someone", **extra}})
+        assert r.status_code == 422, r.text
+        assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == ("bad_args", field)
+        assert [_one(live, q) for q in counts] == before
+        assert _one(live, "SELECT count(*) FROM pm_tasks WHERE title = 'Ask someone'") == 0
+        assert _audits(live, live.pkg)[-1]["outcome"] == "refused"
+
+    @pytest.mark.parametrize("key", ["owner", "email", "updated_by", "Organization_ID",
+                                     "company_id", "lead_id", "custom"])
+    async def test_a_deal_update_with_an_unknown_key_is_422(self, live, key):
+        """The probe P5 of the verifier: a key that the CRM model drops, or a
+        relation id that the CRM does not check for the tenant."""
+        r = await _write(live, OWNER, live.pkg, "deal_edit",
+                         {"id": live.deal_a, "values": {"next_step": "Probe", key: "x"}})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["field"] == key
+        assert _next_step(live, live.deal_a) != "Probe"
 
 
 class TestTheWrites:
@@ -377,3 +411,69 @@ class TestTheFlagOff:
         assert _next_step(live, live.deal_a) != "Flag off"
         assert _title(live, live.task_mine) == "Plan of owner"
         assert _one(live, "SELECT count(*) FROM pm_tasks") == before
+
+
+# ── J2a: an install viewer (the verifier, MEDIUM) ─────────────────────────
+
+_VIEW_KEY = DIRECT_KEY
+_J2A_PATH = "/studio/apps/x/actions/y"
+
+
+@pytest.fixture
+def j2a_core(j2a_world, monkeypatch):
+    """The J2a world, and one more app of Owen with the core writes,
+    published and installed for ``ops`` while the screen SDK is on."""
+    w = j2a_world
+    monkeypatch.setattr(get_settings(), "studio_direct_key", DIRECT_KEY)
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", "*")
+    extra = [{"id": "deal_edit", "uses": "core:crm.deals.update"},
+             {"id": "task_add", "uses": "core:projects.tasks.create"}]
+
+    async def setup() -> None:
+        status, got = await j2a._call("create_package", w.a, j2a.OWEN,
+                                      payload=j2a._manifest(j2a._mid(), "Desk", extra))
+        assert status == 200, got
+        w.core_pid = str(got["package"]["id"])
+        status, got = await j2a._call("publish", w.a, j2a.OWEN, w.core_pid, payload={})
+        assert status == 200, got
+        status, got = await j2a._call("install_package", w.a, j2a.OWEN, w.core_pid,
+                                      payload={"scope": j2a.OPS}, grants=j2a.PUBLISHER)
+        assert status == 201, got
+
+    j2a._run(w, setup)
+    return w
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_r8_an_install_viewer_gets_read_only_for_a_core_write(j2a_core, monkeypatch, preview):
+    """J2a. Ana runs Owen's app through the group install. Each core write is
+    403 ``read_only``, live and in a preview, and the loopback never runs."""
+    w = j2a_core
+    sent: list[Any] = []
+
+    async def _never(*a: Any, **k: Any) -> Any:
+        sent.append(a)
+        raise AssertionError("a viewer reached the loopback")
+
+    monkeypatch.setattr(door_op, "run", _never)
+    for action, body in (("deal_edit", {"id": str(uuid.uuid4()), "values": {"name": "x"}}),
+                         ("task_add", {"values": {"project_id": str(uuid.uuid4()),
+                                                  "title": "x"}})):
+        request = j2a._Request(body)
+        request.headers = {direct_proof.HEADER: direct_proof.sign(
+            DIRECT_KEY, j2a.ANA, "POST", _J2A_PATH)}
+        if preview:
+            request.query_params = {"preview": "1"}
+        status, got = j2a._run(w, lambda a=action, q=request: j2a._door(
+            w.a, j2a.ANA, w.core_pid, a, request=q))
+        assert status == 403, got
+        assert got["code"] == "read_only"
+    assert sent == []
+    with w.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+            "AND lower(user_email) = :e AND kind = 'action'"),
+            {"p": w.core_pid, "e": j2a.ANA_LOW}).scalars().all()
+    details = [r if isinstance(r, dict) else json.loads(r) for r in rows]
+    assert [(d["reason"], d["viewer"], d["surface"]) for d in details] == [
+        ("read_only", True, "screen")] * 2

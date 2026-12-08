@@ -249,6 +249,8 @@ export function ccTypes(prog = program()) {
     "// cc.records.deals, .companies and .contacts have update(id, values), and cc.records.tasks has\n" +
     "// create(values) and update(id, values). Call each one in a click handler of the viewer. With no\n" +
     "// click the door refuses it, because a change of company data has no card. It runs as the viewer.\n" +
+    "// values take only the fields that a screen may set: see MOCK_CORE_FIELDS in mock/door.ts. A task\n" +
+    "// create needs project_id. An owner, an assignee and a linked record are refused.\n" +
     "// truncated only means that the door cut this answer. For the calendar, ask for a shorter window.\n\n" +
     body +
     "\ndeclare global {\n  interface Window {\n    cc: ScreenSdk;\n  }\n}\n"

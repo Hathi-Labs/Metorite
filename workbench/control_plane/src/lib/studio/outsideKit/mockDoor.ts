@@ -58,8 +58,9 @@
  *
  * `deals`, `companies`, `contacts` and `tasks` have `update`, and `tasks` has `create`. On Metorite each
  * one runs only in a click of the viewer, and the door refuses it with no click. The mock has no click,
- * so it runs at once. A value that names an org, an owner or an author is refused, as on Metorite. With
- * a manifest, each write needs a declared action, such as `{"uses": "core:crm.deals.update"}`.
+ * so it runs at once. Each write takes only the fields of `MOCK_CORE_FIELDS`, as on Metorite, and a
+ * value of null changes nothing. With a manifest, each write needs a declared action, such as
+ * `{"uses": "core:crm.deals.update"}`.
  *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
@@ -337,11 +338,22 @@ const RECORD_WRITES: Record<string, { app: string; verbs: readonly string[] }> =
   tasks: { app: "projects", verbs: ["create", "update"] },
 };
 
-/** The keys that a core write never sends: `SCREEN_WRITE_REFUSED_KEYS` of `app_manifests`. */
-export const MOCK_CORE_REFUSED_KEYS: readonly string[] = ["organization_id", "org_id", "tenant_id", "created_by", "owner_email"];
-/** The refusal of a core write that names one of {@link MOCK_CORE_REFUSED_KEYS}: `CORE_ARGS_SENTENCE` of the real door. */
+const TASK_FIELDS = ["title", "description", "importance", "leveraged", "estimate_mins", "start_date", "due_at", "tags", "status_id"];
+/**
+ * The ONLY keys of the values of each core write: `SCREEN_WRITE_FIELDS` of `app_manifests`, by
+ * `<kind>.<verb>`. The door refuses each other key. `tasks.create` needs `project_id`.
+ * Fence: `test_studio_screen_core_writes.py` reads this list and compares it with the gateway.
+ */
+export const MOCK_CORE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "deals.update": ["name", "amount", "currency", "probability", "expected_close_date", "next_step", "description"],
+  "companies.update": ["name", "website", "industry", "no_of_employees", "annual_revenue", "phone", "email", "address", "description", "linkedin_url"],
+  "contacts.update": ["first_name", "last_name", "email", "phone", "mobile", "title", "description", "linkedin_url"],
+  "tasks.create": ["project_id", ...TASK_FIELDS],
+  "tasks.update": ["expected_version", ...TASK_FIELDS],
+};
+/** The refusal of a core write that names a key off {@link MOCK_CORE_FIELDS}: `CORE_ARGS_SENTENCE` of the real door. */
 export const MOCK_CORE_ARGS =
-  "A change sends only the fields of the record. It never names an org, an owner or an author.";
+  "A change sends only the fields that a screen may set on this record. It never names an org, a person or an agent.";
 
 export interface MockSdkOptions {
   /** The answer of `cc.me()`. Default: {@link MOCK_VIEWER}. */
@@ -417,7 +429,7 @@ function mockRecordsPage(kind: string, rows: MockRow[], args: Record<string, unk
 
 /**
  * The core writes of one kind of `cc.records` on *rows* (STU-CF-R3 B2). The mock has no click, so each
- * write runs at once and answers `{ok, id, record}`. A key of {@link MOCK_CORE_REFUSED_KEYS} is refused.
+ * write runs at once and answers `{ok, id, record}`. A key off {@link MOCK_CORE_FIELDS} is refused.
  * With a manifest, a write needs a plain declared action `core:<app>.<kind>.<verb>`.
  */
 function mockCoreWrites(kind: string, rows: MockRow[], manifest: MockManifest | undefined) {
@@ -426,7 +438,11 @@ function mockCoreWrites(kind: string, rows: MockRow[], manifest: MockManifest | 
   let next = rows.length + 1;
   const check = (verb: string, values: unknown) => {
     if (!isPlainObject(values)) throw refused(MOCK_BATCH_OP_REASON);
-    if (Object.keys(values).some((k) => MOCK_CORE_REFUSED_KEYS.includes(k))) throw refused(MOCK_CORE_ARGS);
+    const fields = MOCK_CORE_FIELDS[`${kind}.${verb}`] ?? [];
+    if (Object.keys(values).some((k) => !fields.includes(k))) throw refused(MOCK_CORE_ARGS);
+    if (verb === "create" && kind === "tasks" && (values.project_id == null || values.project_id === "")) {
+      throw refused(MOCK_CORE_ARGS);
+    }
     const uses = `core:${spec.app}.${kind}.${verb}`;
     if (manifest && !(manifest.actions ?? []).some((a) => a.uses === uses && isPlainAction(a))) {
       throw refused(MOCK_NOT_DECLARED);
@@ -440,14 +456,16 @@ function mockCoreWrites(kind: string, rows: MockRow[], manifest: MockManifest | 
       if (!isId(id)) throw refused(MOCK_BATCH_OP_REASON);
       const at = rows.findIndex((r) => r.id === id);
       if (at < 0) throw refused(GONE);
-      const merged: MockRow = { ...rows[at], ...copy(patch), id: rows[at].id };
-      for (const k of Object.keys(merged)) if (merged[k] === null) delete merged[k];
+      // The door drops a value of null, so a null changes no field. `expected_version` is a header.
+      const kept = Object.fromEntries(Object.entries(copy(patch)).filter(([k, v]) => v !== null && k !== "expected_version"));
+      const merged: MockRow = { ...rows[at], ...kept, id: rows[at].id };
       rows[at] = merged;
       return answer(merged);
     },
     ...(spec.verbs.includes("create") ? {
       create: async (values: Record<string, unknown>) => {
-        const made: MockRow = { ...copy(check("create", values)), id: `${kind[0]}${next++}` };
+        const kept = Object.fromEntries(Object.entries(copy(check("create", values))).filter(([, v]) => v !== null));
+        const made: MockRow = { ...kept, id: `${kind[0]}${next++}` };
         rows.push(made);
         return answer(made);
       },

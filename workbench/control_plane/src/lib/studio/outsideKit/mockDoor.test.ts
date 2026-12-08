@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
 import { CORE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE } from "../realDoor";
-import { createMockDoor, installMockDoor, MOCK_CORE_ARGS, MOCK_CORE_REFUSED_KEYS, MOCK_MAX_LINES, mockBadLines, mockLinesOverCap, mockNewRecordLines, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { createMockDoor, installMockDoor, MOCK_CORE_ARGS, MOCK_CORE_FIELDS, MOCK_MAX_LINES, mockBadLines, mockLinesOverCap, mockNewRecordLines, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -266,7 +266,7 @@ describe("the mock follows the lines and the set of the door (STU-CF-R3 A2 revie
 });
 
 // STU-CF-R3 B2 (task 5549). Mutations, each turns a case red:
-//   - drop the refused keys -> "a core write refuses a key that names an org or an owner".
+//   - take any key -> "a core write takes only the fields of its list".
 //   - give the calendar a create -> "the core writes are the writes of B2".
 describe("the mock core writes (STU-CF-R3 B2)", () => {
   type Rec = Record<string, ((...a: unknown[]) => Promise<Record<string, unknown>>) | undefined>;
@@ -280,10 +280,11 @@ describe("the mock core writes (STU-CF-R3 B2)", () => {
 
   it("updates a deal and creates a task at once, and a later read shows it", async () => {
     const records = setup();
+    // A null changes nothing: the door drops it.
     const out = await records.deals.update!("d1", { next_step: "Call", name: null });
-    expect(out).toEqual({ ok: true, id: "d1", record: { id: "d1", next_step: "Call" } });
-    expect((await records.deals.get!("d1")).result).toEqual({ id: "d1", next_step: "Call" });
-    const made = await records.tasks.create!({ title: "Send the quote" });
+    expect(out).toEqual({ ok: true, id: "d1", record: { id: "d1", name: "Turbine", next_step: "Call" } });
+    expect((await records.deals.get!("d1")).result).toEqual({ id: "d1", name: "Turbine", next_step: "Call" });
+    const made = await records.tasks.create!({ project_id: "p1", title: "Send the quote" });
     expect(made.ok).toBe(true);
     expect(((await records.tasks.list!()).result as { rows: unknown[] }).rows).toHaveLength(2);
     // The sample rows do not change.
@@ -298,19 +299,22 @@ describe("the mock core writes (STU-CF-R3 B2)", () => {
     expect(Object.keys(records.calendar)).toEqual(["list"]);
   });
 
-  it("a core write refuses a key that names an org or an owner", async () => {
+  it("a core write takes only the fields of its list", async () => {
     expect(MOCK_CORE_ARGS).toBe(CORE_ARGS_SENTENCE);
     const records = setup();
-    for (const key of MOCK_CORE_REFUSED_KEYS) {
+    for (const key of ["organization_id", "owner_email", "owner", "created_by", "assignees", "check_text", "company_id", "custom", "Organization_ID"]) {
       await expect(records.deals.update!("d1", { [key]: "x" })).rejects.toMatchObject({ code: "door_refused", reason: MOCK_CORE_ARGS });
-      await expect(records.tasks.create!({ title: "x", [key]: "x" })).rejects.toMatchObject({ reason: MOCK_CORE_ARGS });
+      await expect(records.tasks.create!({ project_id: "p1", title: "x", [key]: "x" })).rejects.toMatchObject({ reason: MOCK_CORE_ARGS });
     }
-    expect(MOCK_CORE_REFUSED_KEYS).toEqual(["organization_id", "org_id", "tenant_id", "created_by", "owner_email"]);
+    // A task create names its project.
+    await expect(records.tasks.create!({ title: "x" })).rejects.toMatchObject({ reason: MOCK_CORE_ARGS });
+    expect(MOCK_CORE_FIELDS["tasks.create"]).toContain("project_id");
+    expect(MOCK_CORE_FIELDS["tasks.update"]).not.toContain("project_id");
   });
 
   it("with a manifest, an undeclared core write is refused", async () => {
     const records = setup({ actions: [{ id: "deal_edit", uses: "core:crm.deals.update", set: null }] });
     expect((await records.deals.update!("d1", { next_step: "Call" })).ok).toBe(true);
-    await expect(records.tasks.create!({ title: "x" })).rejects.toMatchObject({ reason: MOCK_NOT_DECLARED });
+    await expect(records.tasks.create!({ project_id: "p1", title: "x" })).rejects.toMatchObject({ reason: MOCK_NOT_DECLARED });
   });
 });

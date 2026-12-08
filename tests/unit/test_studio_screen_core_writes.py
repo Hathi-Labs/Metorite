@@ -18,7 +18,14 @@ proves:
   ``approval_required``, and the door builds no card;
 - with ``STUDIO_SCREEN_SDK_ORGS`` off, nothing is sent to the app;
 - an install viewer (J2a) gets 403 ``read_only``, and nothing is sent;
-- a key of the values that names an org or a member is 422 ``bad_args``;
+- each key of the values must be on the allowlist of its row
+  (``SCREEN_WRITE_FIELDS``). Each other key is 422 ``bad_args``, and a task
+  create must name its project;
+- a core write that timed out or got a 5xx answers ``write_unknown``, and its
+  audit row holds ``maybe_saved``;
+- a core write takes a writer slot of the org, and a busy org is 503;
+- a ``core:`` action with a ``set`` is refused by the manifest check and by
+  the door;
 - the loopback carries the inbound identity headers and never the proof;
 - a 4xx of the app keeps its status, and its body becomes one fixed sentence;
 - each call writes one audit row with ``surface: screen``.
@@ -37,8 +44,17 @@ The results are in the report of task 5549.
 * B2-M4. ``invoke._core_write_refusal``: drop the viewer check.
   ``test_the_rule_of_a_core_write`` goes red.
 * B2-M5. ``invoke._core_write_refusal``: drop the flag check.
-  ``test_the_rule_of_a_core_write``, ``test_the_flag_off_sends_nothing`` and
-  the flag test of the R8 half go red.
+  ``test_the_rule_of_a_core_write`` and ``test_the_flag_off_sends_nothing``
+  go red. The R8 flag test stays green: the catalog lists no core write with
+  the flag off, so the door says ``not_in_catalog``.
+* B2-M6. ``door_op.screen_write_args``: check the old denylist in place of
+  the allowlist. The left-out key tests here and in the R8 half go red.
+* B2-M7. ``invoke._run_door_op``: drop the branch of a core write with no
+  answer. ``test_a_write_with_no_answer_may_have_saved`` goes red.
+* B2-M8. ``invoke._run_executor``: take no writer slot for a core write.
+  ``test_a_busy_org_is_503_and_sends_nothing`` goes red.
+* B2-M9. ``invoke._check``: drop the ``set`` check of a core action.
+  ``test_a_core_action_with_a_set_is_refused_and_sends_nothing`` goes red.
 """
 
 from __future__ import annotations
@@ -50,7 +66,7 @@ from typing import Any
 import pytest
 from acb_auth import UserContext, UserRole, build_access, direct_proof, get_current_user
 from acb_common import app_manifests, get_settings
-from acb_common.studio_manifest import parse_uses
+from acb_common.studio_manifest import parse_uses, validate_manifest
 from fastapi import APIRouter, FastAPI
 from fastapi import Request as _Request
 from fastapi.responses import JSONResponse
@@ -89,6 +105,28 @@ INBOUND: dict[str, str] = {
     "Authorization": "Bearer the-inbound-bearer", "X-User-Email": ANA,
     "X-User-Role": "employee", "X-Actor-Via": "studio:screen",
     "Cookie": "session=abc", "X-Other": "kept out",
+}
+
+#: The B2 review, P1. Each key that no core write of a screen takes: the
+#: never-allow set, and the keys that the review and the probe P5 sent.
+LEFT_OUT = sorted(app_manifests.SCREEN_WRITE_REFUSED_KEYS | {
+    "Organization_ID", "updated_by", "owner", "unknown_key", "record_id", "task_id", "id"})
+
+_TASK = {"title", "description", "importance", "leveraged", "estimate_mins", "start_date",
+         "due_at", "tags", "status_id"}
+#: The allowlist of each core write, as the report of the fix round lists it.
+ALLOWLISTS = {
+    ("crm", "deals", "update"): frozenset({
+        "name", "amount", "currency", "probability", "expected_close_date", "next_step",
+        "description"}),
+    ("crm", "companies", "update"): frozenset({
+        "name", "website", "industry", "no_of_employees", "annual_revenue", "phone", "email",
+        "address", "description", "linkedin_url"}),
+    ("crm", "contacts", "update"): frozenset({
+        "first_name", "last_name", "email", "phone", "mobile", "title", "description",
+        "linkedin_url"}),
+    ("projects", "tasks", "create"): frozenset({"project_id", *_TASK}),
+    ("projects", "tasks", "update"): frozenset({"expected_version", *_TASK}),
 }
 
 #: A secret value that an app refusal holds, which must never pass.
@@ -254,16 +292,57 @@ class TestTheArgs:
             door_op.call_of(door, json.dumps({"id": TASK, "values": {}}).encode())
         assert caught.value.field == "id"
 
-    @pytest.mark.parametrize("key", sorted(app_manifests.SCREEN_WRITE_REFUSED_KEYS))
-    def test_a_key_that_names_an_org_or_a_member_is_refused(self, key):
+    @pytest.mark.parametrize("op", sorted(app_manifests.SCREEN_WRITE_OPS))
+    @pytest.mark.parametrize("key", LEFT_OUT)
+    def test_each_key_off_the_allowlist_is_refused_on_each_op(self, op, key):
+        """The B2 review, P1: the door takes only the keys of the allowlist of
+        the row. Each key that it leaves out is refused alone, by its name."""
+        allowed, _ = app_manifests.screen_write_fields(self._door(op))
+        if key in allowed:
+            pytest.skip("allowed on this op")  # pragma: no cover - LEFT_OUT has none
+        door = self._door(op)
+        values: dict[str, Any] = {key: "agent:x" if key == "assignees" else "x"}
+        if op[2] == "create":
+            values = {"project_id": PROJECT, **values}
+        body: dict[str, Any] = {"values": values}
+        if op[2] == "update":
+            body["id"] = DEAL
+        with pytest.raises(door_op.BadArgs) as caught:
+            door_op.call_of(door, json.dumps(body).encode())
+        assert caught.value.field == key
+
+    def test_each_allowed_key_passes_on_its_op(self):
         for op in app_manifests.SCREEN_WRITE_OPS:
             door = self._door(op)
-            body = {"values": {"title": "x", key: "other@else.test"}}
+            allowed, _required = app_manifests.screen_write_fields(door)
+            values = {k: "x" for k in sorted(allowed)}
+            body: dict[str, Any] = {"values": values}
             if op[2] == "update":
-                body["id"] = DEAL
-            with pytest.raises(door_op.BadArgs) as caught:
-                door_op.call_of(door, json.dumps(body).encode())
-            assert caught.value.field == key
+                body["id"] = TASK
+            call, _ = door_op.call_of(door, json.dumps(body).encode())
+            sent = json.loads(call.body)
+            assert set(sent) | ({"expected_version"} if call.if_match else set()) == set(allowed)
+
+    def test_the_allowlists(self):
+        f = app_manifests.SCREEN_WRITE_FIELDS
+        assert f == ALLOWLISTS
+        want = {("projects", "tasks", "create"): frozenset({"project_id"})}
+        assert want == app_manifests.SCREEN_WRITE_REQUIRED
+        for allowed in f.values():
+            assert not allowed & app_manifests.SCREEN_WRITE_REFUSED_KEYS
+
+    def test_a_task_update_sends_its_version_as_if_match(self):
+        call, _ = door_op.call_of(self._door(("projects", "tasks", "update")), json.dumps(
+            {"id": TASK, "values": {"title": "x", "expected_version": "v7"}}).encode())
+        assert call.if_match == "v7" and json.loads(call.body) == {"title": "x"}
+
+    @pytest.mark.parametrize("values", [{"title": "x"}, {"project_id": None, "title": "x"},
+                                        {"project_id": "", "title": "x"}])
+    def test_a_task_create_names_its_project(self, values):
+        with pytest.raises(door_op.BadArgs) as caught:
+            door_op.call_of(self._door(("projects", "tasks", "create")),
+                            json.dumps({"values": values}).encode())
+        assert caught.value.field == "project_id"
 
     @pytest.mark.parametrize("body,field", [
         ({"values": {"name": "x"}}, "id"),
@@ -384,13 +463,106 @@ class TestTheFlow:
         held = invoke._held_door_op(parse_uses(out.uses), out, out.uses, "B", door)
         assert held is None and out.refusal == invoke.READ_ONLY
 
-    @pytest.mark.parametrize("key", ["organization_id", "owner_email", "created_by"])
+    @pytest.mark.parametrize("key", ["organization_id", "owner_email", "created_by", "owner",
+                                     "Organization_ID", "company_id", "custom", "source"])
     def test_an_identity_key_is_422_and_sends_nothing(self, cw, key):
         pid = _package(cw, manifest=CORE_MANIFEST)
         r = _call(cw, pid, "deal_edit", {"id": DEAL, "values": {key: "x@else.test"}})
         assert r.status_code == 422
         assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == ("bad_args", key)
         assert cw.calls == []
+        assert _row(cw)["outcome"] == "refused"
+
+    @pytest.mark.parametrize("values,key", [
+        ({"assignees": ["agent:x"]}, "assignees"),
+        ({"assignees": ["ben@example.test"]}, "assignees"),
+        ({"check_text": "rm -rf /"}, "check_text"),
+        ({"epic_contract": {}}, "epic_contract"),
+        ({"goal_task_id": TASK}, "goal_task_id"),
+        ({"parent_task_id": TASK}, "parent_task_id"),
+        ({"custom_fields": {}}, "custom_fields"),
+    ])
+    def test_a_task_create_with_a_dangerous_key_is_422_and_sends_nothing(self, cw, values, key):
+        pid = _package(cw, manifest=CORE_MANIFEST)
+        r = _call(cw, pid, "task_add", {"values": {"project_id": PROJECT, "title": "x",
+                                                   **values}})
+        assert r.status_code == 422
+        assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == ("bad_args", key)
+        assert cw.calls == []
+
+    @pytest.mark.parametrize("fault", ["timeout", "500", "502"])
+    def test_a_write_with_no_answer_may_have_saved(self, cw, monkeypatch, fault):
+        """The B2 review, P3: a core write that timed out or got a 5xx may
+        have committed. The frame hears that, and the audit row says so."""
+        pid = _package(cw, manifest=CORE_MANIFEST)
+        if fault == "timeout":
+            async def _slow(app, call, headers):
+                cw.calls.append({"sent": True})
+                raise TimeoutError
+
+            monkeypatch.setattr(door_op, "_send", _slow)
+        else:
+            cw.reply = (int(fault), {"detail": SECRET})
+        r = _call(cw, pid, "task_add", {"values": {"project_id": PROJECT, "title": "x"}})
+        assert r.status_code == 503
+        assert r.json()["detail"] == {"code": invoke.CORE_WRITE_UNKNOWN,
+                                      "message": invoke.CORE_WRITE_UNKNOWN_TEXT}
+        assert "retry-after" not in {k.lower() for k in r.headers}
+        assert SECRET not in r.text
+        row = _row(cw)
+        assert (row["outcome"], row["reason"], row["maybe_saved"], row["surface"]) == (
+            "failed", invoke.CORE_WRITE_UNKNOWN, True, "screen")
+        assert len(cw.calls) == 1
+
+    def test_a_core_read_that_fails_keeps_the_old_answer(self, cw, monkeypatch):
+        async def _slow(app, call, headers):
+            raise TimeoutError
+
+        monkeypatch.setattr(door_op, "_send", _slow)
+        pid = _package(cw, manifest={**CORE_MANIFEST, "actions": [
+            *CORE_MANIFEST["actions"], {"id": "deal", "uses": "core:crm.deals.get"}]})
+        r = _call(cw, pid, "deal", {"record_id": DEAL}, signed=False)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "app_unavailable"
+        assert "maybe_saved" not in _row(cw)
+
+    def test_a_busy_org_is_503_and_sends_nothing(self, cw, monkeypatch):
+        """The B2 review: a core write takes a writer slot of the org."""
+        monkeypatch.setattr(invoke, "WRITERS_PER_ORG", 0)
+        pid = _package(cw, manifest=CORE_MANIFEST)
+        r = _call(cw, pid, "deal_edit", {"id": DEAL, "values": {"next_step": "x"}})
+        assert r.status_code == 503 and r.json()["detail"]["code"] == invoke.STORE_BUSY
+        assert cw.calls == []
+
+    def test_a_core_read_takes_no_writer_slot(self, cw, monkeypatch):
+        monkeypatch.setattr(invoke, "WRITERS_PER_ORG", 0)
+        pid = _package(cw, manifest={**CORE_MANIFEST, "actions": [
+            *CORE_MANIFEST["actions"], {"id": "deal", "uses": "core:crm.deals.get"}]})
+        app = _client(cw)
+        app.app.add_api_route("/crm/deals/{record_id}", lambda record_id: {"id": record_id},
+                              methods=["GET"])
+        r = app.post(f"/studio/apps/{pid}/actions/deal", json={"record_id": DEAL},
+                     headers=INBOUND)
+        assert r.status_code == 200, r.text
+
+    def test_a_core_action_with_a_set_is_refused_and_sends_nothing(self, cw):
+        """The verifier, LOW: the door would drop a ``set`` of a core action,
+        so it refuses the action."""
+        pid = _package(cw, manifest={**CORE_MANIFEST, "actions": [
+            *CORE_MANIFEST["actions"],
+            {"id": "deal_won", "uses": "core:crm.deals.update", "set": {"name": "Won"}}]})
+        r = _call(cw, pid, "deal_won", {"id": DEAL, "values": {"next_step": "x"}})
+        assert r.status_code in (403, 422), r.text
+        assert r.json()["detail"]["code"] == invoke.BAD_SET
+        assert cw.calls == []
+
+    def test_the_manifest_check_refuses_a_set_on_a_core_action(self):
+        manifest = {"studio": 1, "id": "pulse", "name": "Pulse", "purpose": "Edit deals.",
+                    "objects": [], "actions": [
+                        {"id": "won", "uses": "core:crm.deals.update", "set": {"name": "Won"}}]}
+        errors = validate_manifest(manifest, catalog={"core:crm.deals.update": "B"})
+        assert [e.path for e in errors] == ["$.actions[0].set"]
+        manifest["actions"][0]["set"] = None
+        assert validate_manifest(manifest, catalog={"core:crm.deals.update": "B"}) == []
 
     @pytest.mark.parametrize("status", [403, 404, 409, 412, 422])
     def test_a_refusal_of_the_app_passes_with_no_data(self, cw, status):
@@ -427,3 +599,24 @@ class TestTheFlow:
         assert r.status_code == 200, r.text
         row = _row(cw)
         assert "surface" not in row and row["class"] == "A"
+
+
+def test_the_mock_of_the_kit_takes_the_same_fields():
+    """``MOCK_CORE_FIELDS`` of the outside kit equals the allowlist of the door,
+    so a screen that runs on the mock runs on Metorite too."""
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    src = (root / "workbench/control_plane/src/lib/studio/outsideKit/mockDoor.ts").read_text(
+        encoding="utf-8")
+    task = re.findall(r'"([a-z_]+)"', re.search(r"const TASK_FIELDS = \[(.*?)\];", src).group(1))
+    body = re.search(r"MOCK_CORE_FIELDS[^=]*= \{(.*?)\n\};", src, re.S).group(1)
+    got = {}
+    for name, items in re.findall(r'"([a-z]+\.[a-z]+)": \[(.*?)\]', body):
+        keys = set(re.findall(r'"([a-z_]+)"', items))
+        if "...TASK_FIELDS" in items:
+            keys |= set(task)
+        got[name] = frozenset(keys)
+    want = {f"{k}.{v}": fields for (_, k, v), fields in app_manifests.SCREEN_WRITE_FIELDS.items()}
+    assert got == want

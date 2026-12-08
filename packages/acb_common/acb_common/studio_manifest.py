@@ -2184,7 +2184,14 @@ def _check_set_keys(
     STU-F10b-2a (decision 4): a ``set`` binds a create or an update only. A
     ``set`` with a key on another verb of an object, such as a delete or a
     read, is an error at ``$.actions[i].set`` that names the verb. The door
-    refuses it at run time too (``invoke.BAD_SET``)."""
+    refuses it at run time too (``invoke.BAD_SET``).
+
+    STU-CF-R3 B2 review: a ``core:`` action takes no ``set``. The door would
+    drop it, so a manifest that names one is an error, and the door refuses
+    it at run time too."""
+    if a.uses.startswith("core:") and a.set:
+        out.append(_err(f"$.actions[{ai}].set", "A core action cannot set fields. Remove `set`."))
+        return
     m = _USES_RE.fullmatch(a.uses)
     if m and m.group("obj") and a.set and m.group("op") not in ("create", "update"):
         out.append(

@@ -92,7 +92,13 @@ const CORE_WRITE_USES = /^core:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}\.(?:cr
 export const CORE_REFUSED_SENTENCE = "The app refused this change, so check the record and try again.";
 /** STU-CF-R3 B2. The refusal of a core write whose values name a key that the door does not take. */
 export const CORE_ARGS_SENTENCE =
-  "A change sends only the fields of the record. It never names an org, an owner or an author.";
+  "A change sends only the fields that a screen may set on this record. It never names an org, a person or an agent.";
+/**
+ * STU-CF-R3 B2 review. A core write that timed out or got a 5xx: the app may have saved it
+ * (`invoke.CORE_WRITE_UNKNOWN_TEXT`). A second click could make a second task, so the screen reloads first.
+ */
+export const CORE_UNKNOWN_SENTENCE =
+  "The app did not answer in time. The change may have saved. Reload before you try again.";
 /** STU-CF-R3 A1. The read of the viewer of a screen, through the BFF. Its 404 means the SDK is off. */
 export const SCREEN_ME_URL = "/api/studio/screen/me";
 /** STU-L1c D3. The canonical text of a request id (a UUID). */
@@ -442,6 +448,8 @@ export function doorAnswer(status: number, body: unknown, retryAfter?: string | 
 export function coreWriteRefusal(status: number, body: unknown, retryAfter?: string | null): string {
   const d = detailOf(body);
   if (status === 422 && d.code === "bad_args") return CORE_ARGS_SENTENCE;
+  // The door, the BFF or the network gave no answer of the app, so the write may have saved.
+  if (d.code === "write_unknown" || status === 0 || status === 502 || status === 504) return CORE_UNKNOWN_SENTENCE;
   if (d.code === "app_refused") return status === 404 ? GONE_SENTENCE : CORE_REFUSED_SENTENCE;
   if (status === 422 || status === 409 || status === 412 || status === 413) return CORE_REFUSED_SENTENCE;
   return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
@@ -532,7 +540,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       const sent: Record<string, unknown> = { values: body.values };
       if (body.id !== undefined) sent.id = body.id;
-      const out = await post(id, sent);
+      // A fetch that throws got no answer, so the write may have saved.
+      const out = await post(id, sent).catch(() => ({ status: 0, body: {}, wait: null }));
       if (out.status !== 200) throw new DoorReadError(coreWriteRefusal(out.status, out.body, out.wait), out.status);
       const b = isObject(out.body) ? out.body : {};
       return { result: b.result ?? null, truncated: b.truncated === true };
