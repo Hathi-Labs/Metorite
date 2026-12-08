@@ -116,7 +116,7 @@ export const NO_PHOTO_EVERY = 9;
 export function sampleAssetRows(count: number): Row[] {
   return sampleRowsFor(SAMPLE_ASSET_FIELDS, count).map((full, i) => {
     // Each asset keeps its own number, so a gallery of 200 cards never repeats a name.
-    const row = { ...full, name: `Asset ${i + 1}` };
+    const row: Row = { ...full, name: `Asset ${i + 1}` };
     if ((i + 1) % NO_PHOTO_EVERY !== 0) return row;
     const { photo: _photo, ...rest } = row;
     void _photo;

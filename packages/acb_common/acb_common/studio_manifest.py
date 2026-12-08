@@ -1037,11 +1037,14 @@ def _scan(
             here = [*loc, k]
             lk = str(k).lower()
             in_object = k == "rules" and len(loc) == 2 and loc[0] == "objects"
+            # STU-CF-R3: a key of a sample row is a field key of its object, such as `colour`. `_check_samples`
+            # holds it to the declared fields, so this scan skips the key and the style names of its value.
+            in_sample = len(loc) == 4 and loc[0] == "objects" and loc[2] == "samples"
             if (isinstance(k, str) and k in RESERVED_KEYS and key not in _DATA_KEYS
                     and not in_object):
                 out.append(_err(_path(here), _reserved(k, RESERVED_KEYS[k], "Key ")))
                 continue
-            if lk in _COLOR_KEYS:
+            if lk in _COLOR_KEYS and not in_sample:
                 out.append(
                     _err(
                         _path(here),
@@ -1050,7 +1053,7 @@ def _scan(
                     )
                 )
                 continue
-            sub_key = key if key in _DATA_KEYS else lk
+            sub_key = "" if in_sample else key if key in _DATA_KEYS else lk
             _scan(v, here, out, sub_key, secret or is_secret_key(k), depth + 1)
     elif isinstance(node, list):
         for i, v in enumerate(node):

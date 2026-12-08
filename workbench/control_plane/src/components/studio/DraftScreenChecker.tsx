@@ -19,7 +19,7 @@
  * The send ledger, the body and the poll are those of `lib/studio/draftScreens.ts`, which the page
  * `/studio/screen-preview` uses too. Only the owner of an app with the code right stores a result.
  */
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
@@ -133,6 +133,16 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   const door = useMemo(() => (draft === undefined ? null : makeRefusingDoor(`${pkg}:check:${draftKey}`, frameDoorFields(draft), {
     samples: frameDoorSamples(draft), actions: frameDoorActions(draft),
   })), [pkg, draftKey, draft !== undefined]);
+  // The files and the package are two reads. A save of Mira changes both, and one can land first. A screen that reads
+  // an object that the old manifest lacks would then fail a check that the next poll makes good, and the stored
+  // result cannot be replaced. So no probe mounts before the pair (files hash, draft hash) has held for one poll.
+  const pair = `${sha}|${draftKey}`;
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    if (!sha) return;
+    const t = setTimeout(() => setSettled(pair), IDE_CHECK_POLL_MS);
+    return () => clearTimeout(t);
+  }, [pair, sha]);
   const screens = useMemo(() => (held && held.refusal !== "code_paused" ? draftScreenPaths(held.files) : []), [held]);
 
   const latest = useRef<LoadedFiles | null>(null);
@@ -188,7 +198,7 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
     });
   }, [polling]);
 
-  if (!held || !held.sha || !detail.data || !door || !screens.length || !mayStoreChecks(held)) return null;
+  if (!held || !held.sha || !detail.data || !door || !screens.length || settled !== pair || !mayStoreChecks(held)) return null;
   return (
     <div aria-hidden="true" data-draft-checker={held.sha} className={FRAME_BOX}>
       {screens.map((entry) => (

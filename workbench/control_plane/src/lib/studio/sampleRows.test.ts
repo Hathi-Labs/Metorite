@@ -192,6 +192,13 @@ describe("STU-CF-R3: believable sample rows", () => {
     expect(sampleRowsFor([{ key: "p", type: "relation", to: "project" }], 1)[0].p).toEqual({ id: "sample-project-1" });
   });
 
+  it("links a relation to its own object at the previous row, so no row links to itself", () => {
+    const f: FieldSpec[] = [{ key: "parent", type: "relation", to: "task" }];
+    const rows = sampleRowsFor(f, 5, { today: TODAY, objects: ["task"], self: "task" });
+    expect(rows.map((r) => r.parent)).toEqual([null, { id: "s1" }, { id: "s2" }, { id: "s3" }, { id: "s4" }]);
+    for (const r of rows) expect((r.parent as { id: string } | null)?.id).not.toBe(r.id);
+  });
+
   it("gives common field names short realistic values", () => {
     const f: FieldSpec[] = ["name", "title", "customer", "company", "email", "phone", "city", "address", "subject", "description", "notes", "owner", "assignee"]
       .map((key) => ({ key, type: "text" as const }));

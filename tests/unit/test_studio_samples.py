@@ -81,3 +81,16 @@ def test_samples_round_trip_through_the_folder_and_change_the_hash():
 
 def test_samples_give_no_reach():
     assert FIELD_PARTS["ObjectDef"]["samples"] == "none" and "ObjectDef.samples" in NO_REACH
+
+
+def test_a_sample_row_may_use_a_field_key_that_looks_like_style():
+    m = _manifest()
+    m["objects"][0]["fields"].append({"key": "colour", "type": "text"})
+    m["objects"][0]["fields"].append({"key": "color", "type": "text"})
+    m["objects"][0]["samples"] = [{"title": "Shirt", "colour": "red", "color": "navy"}]
+    assert validate_manifest(m) == []
+    # The same key outside a sample row is still refused, and so is a colour literal in a value.
+    m["objects"][0]["fields"].append({"key": "ok", "type": "text", "colour": "red"})
+    assert any("style choice" in e.message for e in validate_manifest(m))
+    m2 = _manifest([{"title": "#ff0000"}])
+    assert validate_manifest(m2) != []

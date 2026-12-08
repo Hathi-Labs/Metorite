@@ -88,11 +88,13 @@ export interface SampleOptions {
   today?: Date;
   /** The names of the objects of the app. A relation to one of them holds the id of a sample row of it. */
   objects?: readonly string[];
+  /** The name of the object that these fields belong to. A relation to itself links to the previous row, never to its own row. */
+  self?: string;
   /** The rows that the app carries for this object (`samples` of the manifest). */
   own?: readonly Record<string, unknown>[];
 }
 
-function one(f: FieldSpec, i: number, count: number, today: Date, objects: ReadonlySet<string>): unknown {
+function one(f: FieldSpec, i: number, count: number, today: Date, objects: ReadonlySet<string>, self?: string): unknown {
   const n = i + 1;
   const off = dayOffset(i, count) + (LATER.test(wordsOf(f)) ? 4 : 0);
   const day = dayText(today, off);
@@ -109,6 +111,8 @@ function one(f: FieldSpec, i: number, count: number, today: Date, objects: Reado
     case "person": return PEOPLE[i % PEOPLE.length];
     // A link to an object of the app holds the id of a real sample row (`s1`..`s5`), so a join finds it.
     case "relation":
+      // A link to its own object points at the previous row, so a screen that walks parents ends at row 1.
+      if (f.to && f.to === self) return i > 0 ? { id: `s${i}` } : f.required ? { id: "s2" } : null;
       return f.to && objects.has(f.to) ? { id: `s${(i % SAMPLE_COUNT) + 1}` } : { id: `sample-${f.to || "record"}-${n}` };
     case "file": return { id: `00000000-0000-4000-8000-00000000000${n % 10}` };
     case "url": return `https://example.com/${f.key}/${n}`;
@@ -153,7 +157,7 @@ export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMP
     }
     const row: Row = { id: `s${i + 1}` };
     for (const f of fields) {
-      const v = one(f, i, total, today, objects);
+      const v = one(f, i, total, today, objects, opts.self);
       row[f.key] = f.many && f.type !== "multiSelect" ? [v] : v;
     }
     rows.push(row);
@@ -175,7 +179,7 @@ function rowsFor(
   name: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, opts: SampleDoorOptions,
 ): Row[] {
   return sampleRowsFor(objects[name], SAMPLE_COUNT, {
-    today: opts.today, objects: Object.keys(objects), own: opts.samples?.[name],
+    today: opts.today, objects: Object.keys(objects), self: name, own: opts.samples?.[name],
   });
 }
 
