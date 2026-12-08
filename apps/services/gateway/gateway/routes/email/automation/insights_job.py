@@ -342,7 +342,7 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     stats.calls += 1
     data, _content, _used = await _llm_json(
         EMAIL_TASK_TIERS["insights"], build_prompt(source, domains=domains),
-        max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract")
+        max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract", job="structured")
     checked = check_answer(data, source, domains=domains)
     stats.drops.update(checked.drops)
     if data is None or checked.drops.get("bad_answer"):
