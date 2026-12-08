@@ -839,12 +839,25 @@ _LIST_SQL = (
     "ORDER BY f.updated_at DESC, f.id DESC LIMIT :limit"
 )
 
+#: A ``retrying`` row older than this many seconds reads as ``failed``
+#: (UX-1b, ``public_form.RETRY_STUCK``). A lost lease on the last try of the
+#: retry job leaves such a row.
+RETRY_STUCK_SECONDS = 3600
+#: The outcome of a submission as a member reads it: a stuck ``retrying``
+#: row is ``failed``. ``s`` is the alias of ``crm_form_submissions``. The
+#: bell and the submissions list read it.
+STUCK_FAILED_SQL = (
+    "(CASE WHEN s.outcome = 'retrying' AND s.created_at < now() - "
+    f"interval '{RETRY_STUCK_SECONDS} seconds' THEN 'failed' ELSE s.outcome END)"
+)
+
 _SUBMISSIONS_SQL = (
-    "SELECT id, created_at, outcome, tag, utm, record_kind, record_id "
-    "FROM crm_form_submissions WHERE form_id = CAST(:id AS uuid) "
+    f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
+    "s.record_kind, s.record_id "
+    "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
-    "     OR (created_at, id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
-    "ORDER BY created_at DESC, id DESC LIMIT :limit"
+    "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
+    "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
 )
 
 
@@ -858,7 +871,7 @@ async def _load(db: Any, form_id: str, *, lock: bool = False) -> Any:
 
 #: The notices of the forms of one org (UX-1c, task 5558): each live or old
 #: form with a ``failed`` submission of the last :data:`FAILED_NOTICE_DAYS`
-#: days, and each live form whose stored posts of this UTC day reached its
+#: days (a stuck ``retrying`` row counts as ``failed``, UX-1b), and each live form whose stored posts of this UTC day reached its
 #: daily cap. A form past ``closes_at`` takes no post, so it is never full.
 #: The day is the day of the cap count of ``public_form``. One row
 #: for each form. It reads no answer and no visitor value. The join and the
@@ -867,8 +880,8 @@ async def _load(db: Any, form_id: str, *, lock: bool = False) -> Any:
 _NOTICES_SQL = (
     "SELECT f.id, f.name, "
     "(date_trunc('day', now() AT TIME ZONE 'UTC'))::date AS day, "
-    "count(*) FILTER (WHERE s.outcome = 'failed') AS failed, "
-    "max(s.created_at) FILTER (WHERE s.outcome = 'failed') AS failed_at, "
+    f"count(*) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') AS failed, "
+    f"max(s.created_at) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') AS failed_at, "
     "(f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
     "  AND count(*) FILTER (WHERE s.created_at >= "
     "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "
@@ -879,7 +892,7 @@ _NOTICES_SQL = (
     "  AND s.created_at >= now() - make_interval(days => :days) "
     "WHERE f.organization_id = CAST(:org AS uuid) AND f.deleted_at IS NULL "
     "GROUP BY f.id "
-    "HAVING count(*) FILTER (WHERE s.outcome = 'failed') > 0 "
+    f"HAVING count(*) FILTER (WHERE {STUCK_FAILED_SQL} = 'failed') > 0 "
     "  OR (f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
     "  AND count(*) FILTER (WHERE s.created_at >= "
     "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "

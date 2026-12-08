@@ -35,6 +35,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5558 (CRM-FORMS slice CRM-M10-UX-1c) is built (2026-12-07, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A form lead or deal gets a fallback owner when the rule members and the maker left. A CRM admin sees a bell row for a failed submission and for a form that is full today. The banners are a UI gap. See "UX-1c build notes" under CRM-M10.
 
+**Task 5557 (CRM-FORMS slice CRM-M10-UX-1b) is built (2026-12-08, in review, migration 651, dark behind `CRM_FORMS_ORGS` and `JOB_QUEUE`).** A lead or deal write that fails at the door gets the outcome `retrying` and one `crm.form_retry` job on the shared queue. The job tries the write 5 times, then sets `failed`. The admin Retry is UX-1b2 (task 5568). See "UX-1b build notes" under CRM-M10.
+
 **Task 5011 (CRM-FORMS slice CRM-M10-UX-1a) is built (2026-12-07, in review, migration 650, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** For each page load, the page of a form sends one retry key, `idem`. A post whose key is already stored for its form gets the thank-you and writes nothing. So a retry never makes a second lead. See "UX-1a build notes" under CRM-M10. UX-1b, UX-1c and UX-1d keep the rest of UX-1.
 
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
@@ -1500,7 +1502,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first and retry is a GAP (CRM-M10-UX-1b). The row status and the Retry button are a UI GAP |
+| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is UX-1b2. The row status is a UI GAP (UX-2) |
 | FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
@@ -1547,7 +1549,8 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 |---|---|---|---|---|
 | CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values and `is_test`) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
 | CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
-| CRM-M10-UX-1b (task 5557) | Store first and retry: the submission row goes in before the target write, and a job retries a failed write with back-off | HIGH (public door, a job, a migration for the outcome values) | FX-57 | Gateway |
+| CRM-M10-UX-1b (task 5557) | Retry only: a job on the shared queue tries a failed lead or deal write again, 5 times. The submission already goes in first (S3). See UX-1b build notes | HIGH (public door, a job, a migration for the outcome `retrying`) | FX-57 | Gateway. BUILT 2026-12-08, in review, migration 651 |
+| CRM-M10-UX-1b2 (task 5568) | The admin Retry route of a failed submission (see "UX-1b2" under the UX-1b build notes). It ships with UX-2 | HIGH (an admin write, a job) | FX-57 | Gateway |
 | CRM-M10-UX-1c (task 5558) | The fallback owner and the bell rows for a failed submission and a full form (see UX-1c build notes). The banners of FX-7 to FX-11 are not in it | HIGH (public door owner pick, grants) | FX-10, FX-11 server half, FX-17 notice, FX-57 notice | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save (see UX-1d build notes) | STANDARD | FX-6 | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
@@ -1630,12 +1633,90 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 **Not built.** The banners of FX-7 to FX-11 are a UI gap. The rows have no dismiss and no Retry.
 
-**Before the `CRM_FORMS_ORGS` flip.** Two gaps block it.
+**Before the `CRM_FORMS_ORGS` flip.** These gaps block it.
 
 - The bell labels these rows "New from a form". `lib/shell/myDay.ts` and `lib/shell/feed.ts` need a new label.
-- The failed row opens an editor that shows no failed answer. UX-2 (the Submissions tab) and UX-1b (the retry) close that.
+- The failed row opens an editor that shows no failed answer. UX-2 (the Submissions tab) and UX-1b2 (the admin Retry) close that. UX-1b (the automatic retry) is built.
+- `JOB_QUEUE` must be on, or a failed write never tries again (UX-1b).
 
 **Fence.** `tests/unit/test_crm_public_form_r8.py` and `test_crm_public_form_deal.py` (the fallback, two orgs), `tests/unit/test_crm_form_bell_r8.py` (the rows, two orgs) and `TestTheFormBell` in `tests/unit/test_shell_needs.py`.
+
+#### UX-1b build notes (task 5557)
+
+**Scope.** UX-1b retries a failed lead or deal write with the shared job queue. It adds the outcome `retrying`. The admin Retry route is UX-1b2, and it ships with UX-2. The banner and the status words in the UI are UX-2.
+
+**Store first.** The door already stores the submission when the write fails. `_create` runs in its own savepoint. A failed write gives the row `failed`, with its answers and its consent rows. UX-1b does not change this order and adds no `pending` state.
+
+**The states.**
+
+| Outcome | Meaning |
+|---|---|
+| `retrying` | The write failed, and a job `crm.form_retry` waits for the next try |
+| `failed` | The write failed, and no job will try again |
+| `created`, `linked`, `duplicate`, `needs_fix` | As at the door. A retry can end in each of them |
+
+A `retrying` row older than 1 hour (`public_form.RETRY_STUCK`) reads as `failed`. The bell and the submissions list apply this rule, through `forms.STUCK_FAILED_SQL`. The age counts from `created_at`, the time of the post. A lost lease on the last try leaves such a row.
+
+**The queue.** At the door, `_store` inserts the row as `failed`. When `worker.worker_enabled()` is true and the target has a `create`, `public_form._queue_retry` opens one more savepoint. In it, the door calls `queue.enqueue(db, "crm.form_retry", {"submission_id": id}, run_at=now + 60 s, dedupe_key="form_retry:<id>", max_attempts=5)`. Then it sets the outcome to `retrying`.
+
+A failure of that savepoint keeps `failed`, and the visitor still gets the thank-you. The payload holds the id only. It holds no answer and no org.
+
+**The tries.** The queue runs 5 tries, with its own backoff of 30 s times 2 to the power n minus 1. The last try runs about 8.5 minutes after the post. A database outage uses no try.
+
+**The handler.** `routes/crm/form_retry.py` registers `crm.form_retry` as a detached kind, with `idempotent=True`, `effect="write"` and a `POLICY`. It needs the detached mode for `claim.attempts`, and it calls no provider. The handler binds the org for the try and opens one `tenant_session(org)`. The org comes from the worker, never from the payload. The bind is needed because `core.insert_row` reads the Mirror guard of the bound org. In that session, the handler does these steps in this order:
+1. It runs `queue.hold`. When `hold` gives False, the handler writes nothing.
+2. It calls `public_form.retry_one`, which holds all the SQL of a try. That function reads the form id of the submission with no lock. Then it reads the mode of the org `FOR SHARE`, as the door does. Then it locks the form row `FOR UPDATE`, and it reads deleted forms too.
+3. It locks the submission row `FOR UPDATE`. When the row is gone, or its outcome is not `retrying`, the job completes and nothing is written.
+4. It runs `_create` with the form of now and the stored answers, in its own savepoint.
+5. On a success, it sets the outcome, `record_kind` and `record_id` of the row, and calls `form_mail.enqueue`. Then the handler calls `queue.complete`.
+6. After the session commits, the handler awaits `core_events.emit_form_submitted` once.
+
+Built as: the code splits the steps between two modules. So `forms.py` and `public_form.py` stay the only modules that run SQL on `crm_forms` and `crm_form_submissions`. The mode read before the form lock keeps the lock order of the door. That order is `crm_settings`, then the form, then the submission, then the advisory locks of the target.
+
+**A failed try.** Before the last try, the handler raises `RetryFailed("create_failed")`. The session rolls back, and the queue takes the next try. The error text never holds the SQL error, because that text can hold an answer of the visitor. Any other error of a try becomes `RetryFailed(<error class>)`, and the try rolls back. On the last try, a failed write sets the outcome to `failed`, and the job completes as `done`.
+
+**Two workers.** The queue claim, the fence token and the dedupe key give one live job for each submission. The handler locks the form, then the submission, and acts only on `retrying`. The record and the new outcome commit in one transaction. So a second worker sees the new outcome and writes nothing. No retry makes a second lead.
+
+**Tenancy (R5).** The worker binds the org of the job row, the handler binds it again, and RLS binds each statement. Each statement of the handler also names the org. An id of another org reads no row, and the job completes with no write.
+
+**The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`. A lead that another post made in the meantime is a match, and never a second record.
+
+**The form of now.** The retry uses the fields, the mappings and the owner rule of the form now. It does not check the stored answers again.
+- An answer whose form field is gone stays on the submission only (FX-16).
+- A broken mapping gives `needs_fix` (FX-7).
+- The owner rule and the fallback owner of UX-1c apply. A round robin moves `rr_cursor` under the form lock.
+
+**The form state.**
+- A paused or closed form, or a form past `closes_at`, still gets the record. The door took the post while the form was live.
+- A deleted form gives `failed` with no write.
+- An org off `CRM_FORMS_ORGS`, or an org in Mirror mode, gives `failed` with no write.
+- A submission older than 24 hours gives `failed` with no write. This rule stops a late lead after the queue was off.
+
+**Mail, event and consent.** Each happens at most once.
+- The thank-you mail goes through `form_mail.enqueue` in the success transaction. The unique index `crm_form_mails_submission_key` keeps one mail row for each submission. The rules of S13b apply, including `CRM_FORMS_MAIL_ORGS`.
+- The event goes out once after the commit. A failed commit gives no event, and nothing sends it again.
+- The consent rows of the door stay as they are, with no record. The record links through the submission. No code updates `crm_consents`, so `public_form.py` stays its one writer, and only with INSERT.
+
+**The retry key (UX-1a).** A replay of a `retrying` or `failed` post gets the thank-you and writes nothing. It does not start a second job.
+
+**The daily cap.** A retry adds no submission row, no `submissions_total` count and no count against the daily cap or the minute limit. The cap and the minute limit do not refuse a retry.
+
+**Retention.** The answers stay on the submission, as before. UX-7 owns their erasure. The job row holds only the submission id, and `jobs.prune` deletes it after 30 days. When UX-7 deletes a submission, its job finds no row and writes nothing. No log line holds an answer or a retry key.
+
+**Not built.** The admin Retry is UX-1b2. The status words "Failed, retrying" and "Failed" are UX-2.
+
+**Before the `CRM_FORMS_ORGS` flip.** `JOB_QUEUE` must be on, or a failed write never tries again.
+
+**Fence.** `tests/unit/test_crm_public_form_retry_r8.py` is the R8 suite. It runs with two orgs, as the app role with no BYPASSRLS, through the real `worker.run_one` under `no_person_scope`. `tests/unit/test_crm_public_form.py` holds the queue off. `tests/unit/test_crm_form_bell_r8.py` holds the stuck row. `tests/unit/test_job_effects_fence.py` holds the effect and the policy.
+
+#### UX-1b2 (split, ships with UX-2): the admin Retry
+
+`POST /crm/forms/{form_id}/submissions/{submission_id}/retry`.
+- Only a CRM admin may call it. Anyone else gets 403 `not_crm_admin`. A Mirror org gets the refusal of `_refuse_mirror`. A deleted form gets 404.
+- The row must be `failed` or a stuck `retrying` row. Else the answer is 409 `not_failed`. With `JOB_QUEUE` off, the answer is 409 `retry_unavailable`.
+- The route locks the form, then the submission. It queues the same job with the same dedupe key and the same 5 tries, due now. A live job answers `created=False`, so no second job starts. It sets `retrying` and answers 202.
+- An admin retry has no 24-hour limit. It queues no thank-you mail for a submission older than 24 hours.
+- The route ledger in `test_crm_ui_actions.py` gets one planned row.
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
 

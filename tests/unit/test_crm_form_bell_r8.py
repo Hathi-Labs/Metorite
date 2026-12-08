@@ -18,7 +18,9 @@ the real ``/crm`` router and the real ``GET /shell/needs`` function:
    under the address of the member of company A never reaches company A.
 4. A failed submission makes no record and no task. The task owner gets no
    row, and a CRM admin of the org gets one row for the form (UX-1c, task
-   5558). A form that is full today gives an admin one row for that day.
+   5558). A form that is full today gives an admin one row for that day. A
+   ``retrying`` row older than 1 hour counts as failed, in the bell and in
+   the submissions list, and a newer one does not (UX-1b, task 5557).
 5. More open form records than the cap: the count is a floor, and
    ``crm_forms`` is in ``capped``.
 6. With the forms flag off, the source reads ``absent`` and gives no row.
@@ -31,6 +33,7 @@ SKIPS, and the run reads green. A skip is not a pass.
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -230,6 +233,40 @@ class TestTheFormBell:
         _exec(ns, "UPDATE crm_form_submissions SET created_at = now() - interval '8 days' "
                   "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
         assert _rows(await _needs(ns, _admin(a))) == [], "the row ages out"
+
+    async def test_a_stuck_retrying_row_reads_as_failed_and_a_new_one_does_not(
+            self, ns, monkeypatch) -> None:  # noqa: F811
+        """UX-1b: a ``retrying`` row older than 1 hour gives the failed bell row
+        and lists as ``failed``. A newer one gives neither."""
+        from gateway.routes.crm import public_form
+
+        a = ns.org_a
+        monkeypatch.setattr(get_settings(), "job_queue", True, raising=False)
+        form = await _form(ns, a)
+        _exec(ns, "DELETE FROM crm_lead_statuses WHERE organization_id = CAST(:o AS uuid)", o=a)
+        try:
+            res = await _submit(ns, form, {"first_name": "Lu", "email": "lu@shop.test"})
+            assert res.status_code == 200
+        finally:
+            _exec(ns, "DELETE FROM jobs WHERE organization_id = CAST(:o AS uuid)", o=a)
+
+        async def listed() -> list[str]:
+            got = await _call(ns, _admin(a), "GET", f"/forms/{form['id']}/submissions")
+            assert got.status_code == 200, got.text
+            return [i["outcome"] for i in got.json()["items"]]
+
+        assert [r.outcome for r in _q(ns, "SELECT outcome FROM crm_form_submissions "
+                                          "WHERE form_id = CAST(:f AS uuid)", f=form["id"])] == [
+            "retrying"]
+        assert _rows(await _needs(ns, _admin(a))) == [], "a new retrying row is no failure"
+        assert await listed() == ["retrying"]
+
+        age = public_form.RETRY_STUCK + timedelta(minutes=1)
+        _exec(ns, "UPDATE crm_form_submissions SET created_at = now() - make_interval(secs => :s) "
+                  "WHERE form_id = CAST(:f AS uuid)", s=age.total_seconds(), f=form["id"])
+        (row,) = _rows(await _needs(ns, _admin(a)))
+        assert row["id"] == f"crm_forms:failed:{form['id']}"
+        assert await listed() == ["failed"]
 
     async def test_a_full_form_gives_the_admin_one_row_for_the_day(self, ns) -> None:  # noqa: F811
         a, b = ns.org_a, ns.org_b
