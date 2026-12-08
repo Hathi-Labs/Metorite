@@ -33,6 +33,7 @@ input order for their tasks.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -136,7 +137,8 @@ def reorder(ids: Sequence[str], plans: Mapping[str, TaskPlan]) -> list[str]:
 
 
 async def plan_tasks(db: Any, vis: Any, task_ids: Sequence[str],
-                     labels: dict[str, dict[str, Any]] | None = None) -> dict[str, TaskPlan]:
+                     labels: dict[str, dict[str, Any]] | None = None,
+                     results: dict[str, dict] | None = None) -> dict[str, TaskPlan]:
     """The plan of each task in *task_ids* that sits under an epic, by id.
 
     A task that is not in the answer has no plan: no epic above it, a parent
@@ -144,6 +146,7 @@ async def plan_tasks(db: Any, vis: Any, task_ids: Sequence[str],
     """
     ids = list(dict.fromkeys(task_ids))[:MAX_TASKS]
     labels = labels if labels is not None else {}
+    results = results if results is not None else {}
     if not ids:
         return {}
     walk = (await db.execute(
@@ -168,8 +171,10 @@ async def plan_tasks(db: Any, vis: Any, task_ids: Sequence[str],
     plans: dict[str, TaskPlan] = {}
     for epic in list(by_epic)[:MAX_EPICS]:
         try:
-            await load_visible_task(db, vis, epic)
-            result = await compute_plan(db, vis, epic)
+            if epic not in results:
+                await load_visible_task(db, vis, epic)
+                results[epic] = await compute_plan(db, vis, epic)
+            result = results[epic]
         except HTTPException:
             continue
         if result.get("cycle"):
@@ -237,15 +242,14 @@ async def order_for(db: Any, user: UserContext, task_ids: Sequence[str]) -> tupl
 
 _log = logging.getLogger(__name__)
 
-#: EOS-7. The time that the skip read may take, in milliseconds. It is the
-#: ``statement_timeout`` of each query of the read. A claim never waits longer.
+#: EOS-7. The time that the whole skip read may take, in milliseconds.
 SKIP_READ_MS = 2000
 
-#: The ready slices of an epic that a claim may have skipped: the open ones
-#: that no open run holds and that no other member holds. ``:me`` is the
-#: claimer, in lower case.
+#: The ready slices of an epic that a claim may have skipped: the ones that no
+#: open run holds and that no other member holds. ``:me`` is the claimer, in
+#: lower case.
 _SKIP_CANDIDATES_SQL = """
-SELECT t.id, t.task_number, t.importance, t.leveraged, t.due_at
+SELECT t.id, t.task_number
   FROM pm_tasks t
  WHERE t.id = ANY(CAST(:ids AS uuid[]))
    AND NOT EXISTS (SELECT 1 FROM pm_agent_runs r
@@ -254,15 +258,33 @@ SELECT t.id, t.task_number, t.importance, t.leveraged, t.due_at
                     WHERE a.task_id = t.id AND lower(a.assignee) <> :me)
 """
 
+_SET_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
+class _Budget:
+    """A session view that holds every read under ONE deadline. Before each
+    statement it sets ``statement_timeout`` to the time that is left."""
+
+    def __init__(self, db: Any, ms: int) -> None:
+        self._db = db
+        self._end = time.monotonic() + ms / 1000
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        left = int((self._end - time.monotonic()) * 1000)
+        if left <= 0:
+            raise TimeoutError("the skip read is out of time")
+        await self._db.execute(text(_SET_TIMEOUT_SQL), {"ms": str(left)})
+        return await self._db.execute(statement, params)
+
 
 async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, Any] | None:
     """EOS-7. The higher ready slice of the same epic that a claim of *task_id*
     skips, as ``{"task_id", "number"}``, or ``None``. The caller has checked
     the flag. A warning only (``agent_coordination.md`` §3.10 rule 3): any
     failure or timeout gives ``None`` and the claim goes on. The read runs in
-    a savepoint, so a failure leaves the claim's transaction alive. It reads
-    the order of :func:`reorder` through :class:`TaskPlan` and holds no rule
-    of its own. The title of the slice never leaves (R5, untrusted text).
+    a savepoint, so a failure leaves the claim's transaction alive. Each
+    candidate goes through :func:`plan_tasks`, so a hidden blocker holds it as
+    it does in ``my_work``. The title of the slice never leaves.
     """
     from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
 
@@ -274,33 +296,26 @@ async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, A
         prior = (await db.execute(
             text("SELECT current_setting('statement_timeout')"))).scalar()
         async with begin_nested():
-            await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
-                             {"ms": str(SKIP_READ_MS)})
-            mine = (await plan_tasks(db, vis, [task_id])).get(task_id)
+            timed = _Budget(db, SKIP_READ_MS)
+            results: dict[str, dict] = {}
+            mine = (await plan_tasks(timed, vis, [task_id], results=results)).get(task_id)
             if mine is None:
                 return None
-            result = await compute_plan(db, vis, mine.epic_id)
-            if result.get("cycle"):
-                return None
-            ready = [i for i in result["ready"] if i != task_id][:MAX_TASKS]
+            ready = [i for i in results[mine.epic_id]["ready"] if i != task_id]
             if not ready:
                 return None
-            rows = (await db.execute(text(_SKIP_CANDIDATES_SQL), {
-                "ids": ready, "open": list(AGENT_RUN_OPEN_STATUSES), "me": me,
-            })).fetchall()
-            best: tuple[tuple[Any, ...], str, Any] | None = None
-            for r in rows:
-                rid = str(r.id)
-                plan = TaskPlan(
-                    epic_id=mine.epic_id, blocked=False,
-                    slack_mins=result["slack"].get(rid), blocked_by=(),
-                    blocked_by_hidden=0, rank=_rank(r))
-                key = plan.key(rid)
-                if best is None or key < best[0]:
-                    best = (key, rid, r.task_number)
-            if best is None or best[0] >= mine.key(task_id):
+            numbers = {str(r.id): r.task_number for r in (await timed.execute(
+                text(_SKIP_CANDIDATES_SQL),
+                {"ids": ready, "open": list(AGENT_RUN_OPEN_STATUSES), "me": me},
+            )).fetchall()}
+            plans = await plan_tasks(timed, vis, sorted(numbers), results=results)
+            higher = sorted(
+                (p.key(i), i) for i, p in plans.items()
+                if not p.blocked and p.key(i) < mine.key(task_id))
+            if not higher:
                 return None
-            return {"task_id": best[1], "number": best[2]}
+            best = higher[0][1]
+            return {"task_id": best, "number": numbers[best]}
     except Exception:  # a warning never refuses a claim
         _log.warning("the skip read of a claim failed", exc_info=True)
         return None
@@ -308,8 +323,7 @@ async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, A
         # The local setting outlives a released savepoint, so put it back.
         if prior is not None:
             try:
-                await db.execute(text("SELECT set_config('statement_timeout', :v, true)"),
-                                 {"v": str(prior)})
+                await db.execute(text(_SET_TIMEOUT_SQL), {"ms": str(prior)})
             except Exception:
                 _log.warning("the statement_timeout reset failed", exc_info=True)
 

@@ -3234,11 +3234,12 @@ async def _warn_open_subtasks(
 
 
 async def _skip_of_claim(db: Any, user: Any, vis: Any, task_id: str,
-                         me: str, wanted: list[str]) -> dict[str, Any] | None:
+                         me: str) -> dict[str, Any] | None:
     """EOS-7 (agent_coordination.md SW-68a): the higher ready slice that this
-    claim skips. Dark behind ``MY_WORK_PLAN_ORDER_ORGS``. Only a claim that
-    writes the key asks. Never a refusal (§3.10 rule 3)."""
-    if not wanted or not plan_order_allowed(getattr(user, "organization_id", None)):
+    claim skips. Dark behind ``MY_WORK_PLAN_ORDER_ORGS``. Never a refusal
+    (§3.10 rule 3). The route drops the answer for a claim that changed
+    nothing."""
+    if not plan_order_allowed(getattr(user, "organization_id", None)):
         return None
     return await skipped_slice(db, vis, task_id, me)
 
@@ -3246,15 +3247,16 @@ async def _skip_of_claim(db: Any, user: Any, vis: Any, task_id: str,
 async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | None,
                               note: dict[str, Any] | None) -> None:
     """EOS-7: the ONE timeline line of a skip reason, only while plan order is
-    on. The caller calls it only for a claim that wrote the key."""
+    on. The caller calls it only for a claim that changed something. The row
+    holds no id of the skipped slice: a reader of this task may not see it
+    (R5, D12)."""
     said = (reason or "").strip()
     if not said or not plan_order_allowed(getattr(user, "organization_id", None)):
         return
+    lead = "Claim out of plan order." if note else "A claim with a reason."
     await record_activity(
         db, activity_type="system", created_by=actor(user), task_id=task_id,
-        body=f"Claim out of plan order. Reason: {said}",
-        meta={"kind": SKIP_REASON_KIND,
-              "skipped_task_id": note["task_id"] if note else None},
+        body=f"{lead} Reason: {said}", meta={"kind": SKIP_REASON_KIND},
     )
 
 
@@ -3363,7 +3365,7 @@ async def claim_task(
         # any write, and before the run opens, so a refusal writes nothing.
         await check_claim_gate(db, user, task_id, vis, label)
         wanted = sorted({me} - current)
-        skip_note = await _skip_of_claim(db, user, vis, task_id, me, wanted)
+        skip_note = await _skip_of_claim(db, user, vis, task_id, me)
         await assert_assignable_here(db, str(seen.project_id), set(wanted))
         # Final fix (review P2): `added` is the set that THIS insert wrote,
         # not the set that the read above missed. Two claims of one member
@@ -3460,8 +3462,12 @@ async def claim_task(
         if scope_note is not None and added:
             await record_outside_claim(db, user, task_id, scope_note)
 
-        if added:  # EOS-7: a second claim writes no second line.
+        # EOS-7: a claim that took the key or started the task. A slice that
+        # was already assigned counts. A second claim changes nothing.
+        if added or moved is not None:
             await _record_skip_reason(db, user, task_id, payload.skip_reason, skip_note)
+        else:
+            skip_note = None
 
         row = await load_visible_task(db, vis, task_id)
         result = row_to_dict(row, TaskModel)

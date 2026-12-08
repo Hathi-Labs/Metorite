@@ -42,11 +42,15 @@ the timeline.
   ``test_a_claim_of_the_second_ready_slice_warns_and_names_the_first``.
 * E2. ``G/tasks.py`` ``claim_task`` skips the ``plan_order_allowed`` test.
   ``test_with_plan_order_off_a_claim_changes_nothing``.
-* E3. ``G/plan_order.py`` ``skipped_slice`` does not leave out the claimed task
-  (``i != task_id``). ``test_a_claim_of_the_top_slice_warns_nothing``.
+* E3. ``G/plan_order.py`` ``_SKIP_CANDIDATES_SQL`` drops the open-run arm.
+  ``test_a_slice_with_an_open_run_is_not_skipped``.
 * E4. ``G/tasks.py`` ``claim_task`` writes no ``claim_skip_reason`` row.
   ``test_a_skip_reason_writes_one_timeline_line``.
 * E5. ``G/plan_order.py`` ``skipped_slice`` raises. ``test_a_failed_plan_read_never_refuses_the_claim``.
+* E6. ``G/tasks.py`` ``claim_task`` warns only when it added the key.
+  ``test_a_claim_of_a_slice_already_assigned_to_me_warns``.
+* E7. ``G/plan_order.py`` ``skipped_slice`` takes the engine's ``ready`` with no
+  ``plan_tasks``. ``test_a_slice_with_a_hidden_blocker_is_not_named``.
 """
 from __future__ import annotations
 
@@ -515,3 +519,43 @@ class TestAClaimOutOfPlanOrder:
         result = await self._claim(live, y)
         assert result["isError"] is False, result
         assert "warning" not in result["structuredContent"]
+
+    async def test_a_claim_of_a_slice_already_assigned_to_me_warns(self, live):
+        """The normal flow: ``my_work`` ranks assigned slices, and a release
+        keeps the assignee."""
+        from tests.unit.test_mcp_edge_claim import _activities
+
+        x, y = self._diamond(live, "eos7 mine")
+        _assign(live, x, w.MEMBER)
+        _assign(live, y, w.MEMBER)
+        result = await self._claim(live, y, skip_reason="I have the context of y.")
+        assert "higher ready slice" in result["structuredContent"]["warning"], result
+        rows = [r for r in _activities(live, y, "system")
+                if (r.meta or {}).get("kind") == "claim_skip_reason"]
+        assert len(rows) == 1 and "skipped_task_id" not in rows[0].meta
+        again = await self._claim(live, y)
+        assert "warning" not in again["structuredContent"], again
+
+    async def test_a_slice_with_an_open_run_is_not_skipped(self, live, monkeypatch):
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+        x, y = self._diamond(live, "eos7 run")
+        first = await self._claim(live, x)  # opens a run on x
+        assert first["structuredContent"]["agent_run_id"], first
+        result = await self._claim(live, y)
+        assert "warning" not in result["structuredContent"], result
+
+    async def test_a_slice_with_a_hidden_blocker_is_not_named(self, live):
+        """``my_work`` holds ``x`` as blocked, so a claim of ``y`` skips nothing."""
+        seeder = live.seeder
+        x, y = self._diamond(live, "eos7 veiled")
+        project = seeder.project("eos7 veiled project", in_space=True)
+        for node in (project, seeder.root(project)):
+            seeder.one("DELETE FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)"
+                       " AND subject = :s RETURNING project_id", p=node, s=w.MEMBER)
+        status = seeder.status(project, "To do", "todo", 0)
+        blocker = live.task(project, status, "eos7 veiled blocker")
+        _block(live, blocker, x)
+        result = await self._claim(live, y)
+        assert "warning" not in result["structuredContent"], result
