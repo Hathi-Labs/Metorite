@@ -99,6 +99,16 @@ LOGGED: dict[str, str] = {
     "POST /crm/mapping/suggestions/{slot}/undo": "a field map suggestion undone (company)",
     "POST /crm/mapping/suggestions/{slot}/dismiss": "a field map suggestion dismissed (company)",
     "POST /crm/analysis/rerun": "a started AI analysis (company); a running one logs nothing",
+    # CRM-M10-UX-7a (task 5670, FX-55): each write of a web form, area "form".
+    # No Undo reverses them. test_crm_forms_audit_r8.py proves the rows.
+    "POST /crm/forms": "a new draft form (company)",
+    "PATCH /crm/forms/{form_id}": "a form edit, the changed keys only (company)",
+    "DELETE /crm/forms/{form_id}": "a form delete (always_ask)",
+    "POST /crm/forms/{form_id}/publish": "a publish or a resume (always_ask); a live form logs nothing",
+    "POST /crm/forms/{form_id}/pause": "a pause (company); a paused form logs nothing",
+    "POST /crm/forms/{form_id}/close": "a close (always_ask)",
+    "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
+    "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
@@ -141,14 +151,6 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
-    "POST /crm/forms": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "PATCH /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "DELETE /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/publish": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/pause": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/close": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/rotate-token": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
-    "POST /crm/forms/{form_id}/confirmation-mail/approve": "web forms (task 5349): CRM-M10-UX-7, task 5017, logs them (FX-55)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.
@@ -201,8 +203,8 @@ def test_the_start_over_keeps_the_history() -> None:
 
 
 #: The areas that no Undo of the history reverses. Each row of them says
-#: ``reversible: false`` (task 3971 adds the last two).
-NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis"})
+#: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form"})
 
 
 def test_each_area_has_an_undo_except_the_setup() -> None:
@@ -211,7 +213,7 @@ def test_each_area_has_an_undo_except_the_setup() -> None:
 
     assert change_log.undo_areas() == set(change_log.AREAS) - NO_UNDO_AREAS
     assert change_log.ADMIN_AREAS.issubset(change_log.AREAS)
-    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule"})
+    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule", "form"})
 
 
 
