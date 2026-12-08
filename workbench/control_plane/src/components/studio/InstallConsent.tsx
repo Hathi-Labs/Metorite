@@ -3,9 +3,10 @@
 /**
  * The install consent screen (`ai_studio.md` §14 J6, slice J6b-2, task 1426).
  *
- * One shared component. It reads what an install of the app at a scope asks the installer to agree
- * to, and it draws each row of that answer. It holds no list of capabilities: a new key in the
- * answer is a new row (`lib/studio/installConsent.ts`, `sectionsOf`). On an upgrade, the lines of
+ * One shared component (STU-UX-1, task 5592). It draws one button, "Install for the team" or
+ * "Installed ✓". The button opens a dialog with six plain rows (`plainSummaryOf`) and the raw terms
+ * behind "Show the detail". It holds no list of capabilities: a new key in the answer is a new row of
+ * the detail (`lib/studio/installConsent.ts`, `sectionsOf`). On an upgrade, the lines of
  * `widens` come first, marked New. The button sends the `consent_hash` of the answer on screen. A
  * 409 `consent_changed` reads the consent again and asks again, with a short note. A 202 says that
  * the install waits for a review.
@@ -18,19 +19,20 @@ import { useEffect, useRef, useState } from "react";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import CollapsibleSection from "@/components/ui/Collapsible";
+import Modal from "@/components/ui/Modal";
 import {
   INITIAL_RUN_AS_VIEW, RUN_AS_CONSENTED_LINE, RUN_AS_DECLINED_LINE, RUN_AS_WITHDRAWN_LINE, type RunAsFlow, type RunAsView,
   createRunAsFlow, runAsConsentOn, runAsLine,
-  CHANGED_LINE, GONE_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
-  actionOf, createInstallFlow, emptyLineOf, scopeTitle, sectionsOf,
+  CHANGED_LINE, GONE_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentAnswer, type ConsentSection, type InstallFlow, type InstallView,
+  actionOf, createInstallFlow, emptyLineOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel,
 } from "@/lib/studio/installConsent";
 
 const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
 
 function Section({ section }: { section: ConsentSection }) {
-  const { key, label, lines, detail } = section;
+  const { key, label, lines } = section;
   return (
-    <div className="grid grid-cols-1 gap-0.5 py-1.5 sm:grid-cols-[10rem_1fr] sm:gap-3" data-consent-row={key}>
+    <div className="grid grid-cols-1 gap-0.5 py-1.5 sm:grid-cols-[11rem_1fr] sm:gap-3" data-consent-row={key}>
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-sm text-foreground">
         {lines.length === 0 ? (
@@ -38,7 +40,7 @@ function Section({ section }: { section: ConsentSection }) {
         ) : (
           <ul className="flex flex-col gap-0.5">
             {lines.map((l, i) => (
-              // A long line (a rule or a shape) shows two lines, and its whole text is the title.
+              // A long line shows two lines, and its whole text is the title.
               <li key={i} className="line-clamp-2 break-words" title={`${l.lead ? `${l.lead} ` : ""}${l.text}`}>
                 {l.lead ? <span className="font-medium">{l.lead}</span> : null}
                 {l.lead && l.text ? " " : null}
@@ -47,13 +49,6 @@ function Section({ section }: { section: ConsentSection }) {
             ))}
           </ul>
         )}
-        {detail ? (
-          <div className="mt-1">
-            <CollapsibleSection label="Show the detail" defaultOpen={false} keepMounted>
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">{detail}</pre>
-            </CollapsibleSection>
-          </div>
-        ) : null}
       </dd>
     </div>
   );
@@ -71,71 +66,119 @@ function WithCode({ text }: { text: string }) {
   );
 }
 
-/** The screen for one view. It is pure, so the fence can draw it for each state. */
-export function InstallConsentView({ view, scope, onInstall }: {
-  view: InstallView; scope: string; onInstall: () => void;
+/** The six plain rows, then the detail behind "Show the detail". Pure, so the fence draws it for each answer. */
+export function ConsentBody({ answer, purpose, labels }: {
+  answer: ConsentAnswer; purpose?: string | null; labels?: Record<string, string>;
+}) {
+  const summary = plainSummaryOf(answer.consent, purpose, labels);
+  const sections = sectionsOf(answer.consent);
+  return (
+    <div className="flex flex-col gap-3">
+      <dl className="divide-y divide-border" data-consent-summary>
+        {summary.map((row) => (
+          <div key={row.key} className="grid grid-cols-1 gap-0.5 py-2 sm:grid-cols-[9rem_1fr] sm:gap-3" data-plain-row={row.key}>
+            <dt className="text-xs font-medium text-muted-foreground">{row.label}</dt>
+            <dd className="min-w-0 text-sm text-foreground">
+              <ul className="flex flex-col gap-0.5">
+                {row.lines.map((line, i) => <li key={i} className="break-words">{line}</li>)}
+              </ul>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <CollapsibleSection label="Show the detail" defaultOpen={false} keepMounted>
+        <dl className="divide-y divide-border">
+          {sections.map((s) => <Section key={s.key} section={s} />)}
+        </dl>
+      </CollapsibleSection>
+    </div>
+  );
+}
+
+/** The state line under the title of the dialog. */
+function stateLine(answer: ConsentAnswer): string {
+  const action = actionOf(answer);
+  if (answer.installed_version === null) return `Version ${answer.version} is ready to install.`;
+  return action.kind === "done"
+    ? `Version ${answer.version} is installed.`
+    : `Version ${answer.installed_version} is installed. Version ${answer.version} is ready.`;
+}
+
+/**
+ * What the dialog holds: the notes of the flow, what the new version adds, the plain summary, and
+ * the one Install action. It is pure, so the fence draws it for each state (a portal draws nothing
+ * on the server).
+ */
+export function InstallDialogBody({ view, onInstall, onClose, purpose, labels }: {
+  view: InstallView; onInstall: () => void; onClose: () => void; purpose?: string | null; labels?: Record<string, string>;
 }) {
   const { answer, busy, changed, problem, result } = view;
+  if (!answer) return null;
+  const action = actionOf(answer);
+  const widens = answer.widens ?? [];
+  const done = action.kind === "done";
+  return (
+    <div className="flex min-h-0 flex-col" data-install-dialog>
+      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
+        {changed ? <p role="status" className="text-xs text-warning">{CHANGED_LINE}</p> : null}
+        {result?.kind === "pending" ? <p role="status" className="text-xs text-foreground">{PENDING_LINE}</p> : null}
+        {result?.kind === "installed" ? (
+          <p role="status" className="text-xs text-success">
+            {result.version === null ? "Installed." : `Installed version ${result.version}.`}
+          </p>
+        ) : null}
+        {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
+        {widens.length > 0 ? (
+          <div className="rounded-lg border border-border bg-secondary/40 p-2.5" aria-label="What the new version adds">
+            <h3 className="mb-1 text-xs font-semibold text-foreground">The new version asks for more</h3>
+            <ul className="flex flex-col gap-1">
+              {widens.map((line, i) => (
+                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
+                  <Badge tone="warning" size="sm">New</Badge>
+                  <span className="min-w-0 break-words"><WithCode text={line} /></span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <ConsentBody answer={answer} purpose={purpose} labels={labels} />
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">
+        <Button type="button" variant="secondary" size="sm" onClick={onClose}>{done ? "Close" : "Not now"}</Button>
+        {done || result?.kind === "pending" ? null : (
+          <Button type="button" variant="primary" size="sm" loading={busy} onClick={onInstall}>{action.label}</Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The install button of the app bar, and the dialog that it opens. The button reads "Install for the
+ * team", or "Installed ✓" when the scope holds this version. The dialog holds the plain summary and
+ * the one Install action (`InstallDialogBody`).
+ */
+export function InstallConsentView({ view, scope, onInstall, open = false, onOpen = () => {}, onClose = () => {}, purpose, labels }: {
+  view: InstallView; scope: string; onInstall: () => void;
+  open?: boolean; onOpen?: () => void; onClose?: () => void; purpose?: string | null; labels?: Record<string, string>;
+}) {
+  const { answer, problem } = view;
   if (view.phase === "hidden" || view.phase === "loading") return null;
   if (view.phase === "gone") {
-    return (
-      <section aria-label={scopeTitle(scope)} className={PANEL}>
-        <h2 className="text-sm font-semibold text-foreground">{scopeTitle(scope)}</h2>
-        <p role="status" className="mt-1 text-xs text-muted-foreground">{GONE_LINE}</p>
-      </section>
-    );
+    return <span role="status" className="text-xs text-muted-foreground">{GONE_LINE}</span>;
   }
   if (!answer) {
     return problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null;
   }
-  const action = actionOf(answer);
-  const widens = answer.widens ?? [];
-  const sections = sectionsOf(answer.consent);
-  const state = answer.installed_version === null
-    ? `Version ${answer.version} is ready to install.`
-    : action.kind === "done"
-      ? `Version ${answer.version} is installed.`
-      : `Version ${answer.installed_version} is installed. Version ${answer.version} is ready.`;
+  const done = actionOf(answer).kind === "done";
   return (
-    <section aria-label={scopeTitle(scope)} className={PANEL}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">{scopeTitle(scope)}</h2>
-          <p className="text-xs text-muted-foreground">{state}</p>
-        </div>
-        {action.kind === "done" || result?.kind === "pending" ? null : (
-          <Button type="button" variant="primary" size="sm" loading={busy} onClick={onInstall}>{action.label}</Button>
-        )}
-      </div>
-      {changed ? <p role="status" className="mt-2 text-xs text-warning">{CHANGED_LINE}</p> : null}
-      {result?.kind === "pending" ? <p role="status" className="mt-2 text-xs text-foreground">{PENDING_LINE}</p> : null}
-      {result?.kind === "installed" ? (
-        <p role="status" className="mt-2 text-xs text-success">
-          {result.version === null ? "Installed." : `Installed version ${result.version}.`}
-        </p>
-      ) : null}
-      {problem ? <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p> : null}
-      {widens.length > 0 ? (
-        <div className="mt-3 rounded-lg border border-border bg-secondary/40 p-2.5" aria-label="What the new version adds">
-          <h3 className="mb-1 text-xs font-semibold text-foreground">The new version asks for more</h3>
-          <ul className="flex flex-col gap-1">
-            {widens.map((line, i) => (
-              <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                <Badge tone="warning" size="sm">New</Badge>
-                <span className="min-w-0 break-words"><WithCode text={line} /></span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      <div className="mt-3">
-        <CollapsibleSection label="What this app asks" defaultOpen={action.kind !== "done"} keepMounted>
-          <dl className="divide-y divide-border">
-            {sections.map((s) => <Section key={s.key} section={s} />)}
-          </dl>
-        </CollapsibleSection>
-      </div>
-    </section>
+    <>
+      <Button type="button" variant={done ? "secondary" : "primary"} size="sm" icon={done ? undefined : "Download"}
+        aria-haspopup="dialog" onClick={onOpen}>{triggerLabel(answer, scope)}</Button>
+      <Modal open={open} onClose={onClose} title={scopeTitle(scope)} description={stateLine(answer)} size="lg">
+        <InstallDialogBody view={view} onInstall={onInstall} onClose={onClose} purpose={purpose} labels={labels} />
+      </Modal>
+    </>
   );
 }
 
@@ -144,10 +187,15 @@ export interface InstallConsentProps {
   pkg: string;
   /** `org` or `group:<slug>`. */
   scope: string;
+  /** The line that the app states for itself ("What it does"). Absent: the dialog derives the line from the records. */
+  purpose?: string | null;
+  /** The label of each object by name, from the manifest. Absent: the name in words. */
+  labels?: Record<string, string>;
 }
 
-export default function InstallConsent({ pkg, scope }: InstallConsentProps) {
+export default function InstallConsent({ pkg, scope, purpose, labels }: InstallConsentProps) {
   const [view, setView] = useState<InstallView>(INITIAL_VIEW);
+  const [open, setOpen] = useState(false);
   const flow = useRef<InstallFlow | null>(null);
   useEffect(() => {
     const f = createInstallFlow(pkg, scope, { onChange: setView });
@@ -156,7 +204,8 @@ export default function InstallConsent({ pkg, scope }: InstallConsentProps) {
     void f.load();
     return () => { f.dispose(); flow.current = null; };
   }, [pkg, scope]);
-  return <InstallConsentView view={view} scope={scope} onInstall={() => { void flow.current?.install(); }} />;
+  return <InstallConsentView view={view} scope={scope} purpose={purpose} labels={labels} open={open}
+    onOpen={() => setOpen(true)} onClose={() => setOpen(false)} onInstall={() => { void flow.current?.install(); }} />;
 }
 
 /**
