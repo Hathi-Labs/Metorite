@@ -240,29 +240,23 @@ async def test_gmail_with_no_row_reads_on_only_under_the_flag(
         _flag(monkeypatch, promoted.org_b)
         assert await _auto(g) is True
         assert await _auto(o) is True
-        with g.admin.begin() as c:  # a save of another field wrote false
+        with g.admin.begin() as c:  # any stored OFF wins (D-EM-75)
             c.execute(text("INSERT INTO email_assistant_settings (account_id, "
                            "auto_run, organization_id) VALUES "
                            "(CAST(:a AS uuid), false, CAST(:o AS uuid))"),
                       {"a": g.aid, "o": g.org})
-        assert await _auto(g) is True, "a row with no stamp is no choice"
-        _flag(monkeypatch, "")
-        assert await _auto(g) is False, "the read of before"
-        _flag(monkeypatch, promoted.org_b)
-        with g.admin.begin() as c:  # the member's own OFF (task 2305)
-            c.execute(text("UPDATE email_assistant_settings SET "
-                           "auto_run_chosen_at = now() WHERE account_id = "
-                           "CAST(:a AS uuid)"), {"a": g.aid})
-        assert await _auto(g) is False, "a stored choice of OFF wins"
+        assert await _auto(g) is False, "a stored OFF wins, stamp or not"
     finally:
         _drop(g, o)
 
 
-async def test_a_save_under_the_flag_stores_no_on_that_nobody_chose(
+async def test_a_save_under_the_flag_answers_what_the_read_gives(
         promoted, app_engine, monkeypatch):  # noqa: F811
-    """Review P1. The GET reads ON under the flag, and a client spreads the
-    GET body into the PUT. The save stores the read of before. So an empty
-    flag gives Gmail OFF back, and the member's own act still stores ON."""
+    """Review round 2. The PUT answer, the stored row and the GET agree, so
+    the switch never shows OFF while the rules run. A save with no Auto-run
+    act stores what the read gives (as on main). The member's own OFF stays
+    OFF under the flag. A save while the flag is on stores ON, and that ON
+    stays after the flag is emptied (the one-way edge of §12.3.13.7)."""
     from gateway.routes.email.automation import assistant
 
     _assert_non_priv(app_engine)
@@ -275,24 +269,25 @@ async def test_a_save_under_the_flag_stores_no_on_that_nobody_chose(
         body = {k: v for k, v in got.items()
                 if k in assistant.AssistantSettingsModel.model_fields}
         body["signature"] = None
+        body.pop("auto_run")  # a body that does not say
         async with _as_member(g):
-            await assistant.put_assistant_settings(
+            put = await assistant.put_assistant_settings(
                 assistant.AssistantSettingsModel(**body), user=g.me)
-        with g.admin.connect() as c:
-            row = c.execute(text(
-                "SELECT auto_run, auto_run_chosen_at FROM "
-                "email_assistant_settings WHERE account_id = CAST(:a AS uuid)"),
-                {"a": g.aid}).one()
-        assert (row.auto_run, row.auto_run_chosen_at) == (False, None)
+            again = await assistant.get_assistant_settings(g.aid, user=g.me)
+        assert put["auto_run"] is True and again["auto_run"] is True
         assert await _auto(g) is True
-        _flag(monkeypatch, "")
-        assert await _auto(g) is False
-        # The member's own act stores ON, with its stamp.
-        body["auto_run"], body["auto_run_choice"] = True, True
+        # The member's own OFF, with its stamp, stays OFF under the flag.
+        body["auto_run"], body["auto_run_choice"] = False, True
         async with _as_member(g):
-            await assistant.put_assistant_settings(
+            put = await assistant.put_assistant_settings(
                 assistant.AssistantSettingsModel(**body), user=g.me)
-        assert await _auto(g) is True
+        assert put["auto_run"] is False and await _auto(g) is False
+        # A later save that does not say keeps the OFF.
+        body.pop("auto_run"), body.pop("auto_run_choice")
+        async with _as_member(g):
+            put = await assistant.put_assistant_settings(
+                assistant.AssistantSettingsModel(**body), user=g.me)
+        assert put["auto_run"] is False and await _auto(g) is False
     finally:
         _drop(g)
 

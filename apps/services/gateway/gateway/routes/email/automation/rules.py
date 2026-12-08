@@ -544,41 +544,6 @@ def default_rules_on(org: object = None) -> bool:
         return False
 
 
-_AUTO_RUN_SQL = (
-    "SELECT a.provider, a.organization_id, s.auto_run, s.auto_run_chosen_at, "
-    "s.account_id AS settings_row "
-    "FROM email_accounts a "
-    "LEFT JOIN email_assistant_settings s ON s.account_id = a.id "
-    "WHERE a.id = :aid"
-)
-
-
-def _auto_run_read(row: Any, *, flag: bool) -> bool:
-    """The Auto-run read of one row of :data:`_AUTO_RUN_SQL`.
-
-    With ``flag`` False this is the read of before task 5636. With ``flag``
-    True (the org is in ``EMAIL_DEFAULT_RULES_ORGS``), a Gmail mailbox reads
-    ON unless the member's own act stored OFF (``auto_run_chosen_at``, task
-    2305). A row with no stamp is no choice: a save of another field wrote it.
-    """
-    if row is None:
-        return False
-    provider = getattr(row, "provider", "") or ""
-    if getattr(row, "settings_row", None) is None:
-        return provider not in AUTO_RUN_OFF_WITHOUT_ROW or flag
-    stored = getattr(row, "auto_run", None) is True
-    if (flag and provider in AUTO_RUN_OFF_WITHOUT_ROW
-            and getattr(row, "auto_run_chosen_at", None) is None):
-        return True
-    # ``is True``: only a stored true runs the background writes.
-    return stored
-
-
-def _row_flag(row: Any) -> bool:
-    org = getattr(row, "organization_id", None) if row is not None else None
-    return bool(org) and default_rules_on(str(org))
-
-
 async def auto_run_on(db: Any, account_id: str) -> bool:
     """The account's "Run rules automatically on new mail" choice.
 
@@ -590,33 +555,34 @@ async def auto_run_on(db: Any, account_id: str) -> bool:
     because the settings screen and the agent tool PUT its body back. A
     different answer there would store ON for a member who chose nothing.
 
-    - A stored row gives its stored value.
+    - A stored row gives its stored value, with or without the flag. So a
+      member's OFF stays OFF (D-EM-75).
     - A missing row gives OFF for a provider in
       :data:`AUTO_RUN_OFF_WITHOUT_ROW` (Gmail), and ON for the others.
-    - Task 5636: for an org that ``EMAIL_DEFAULT_RULES_ORGS`` lists, a Gmail
-      mailbox reads ON unless the member's own act stored OFF (a stamped
-      row, task 2305). :func:`auto_run_to_store` gives what a save stores.
+      Task 5636: for an org that ``EMAIL_DEFAULT_RULES_ORGS`` lists, a
+      missing row gives ON for every provider.
     - A missing mailbox gives OFF, so a failed read writes nothing.
 
     The read joins ``email_accounts``, so it runs under the RLS of the bound
     tenant and needs no organization argument. The org of the flag comes from
     the stored row, never from a request.
     """
-    row = (await db.execute(text(_AUTO_RUN_SQL), {"aid": account_id})).fetchone()
-    return _auto_run_read(row, flag=_row_flag(row))
-
-
-async def auto_run_to_store(db: Any, account_id: str) -> bool:
-    """The ``auto_run`` value that a save with no Auto-run act stores.
-
-    Task 5636, review P1. It is the read of before the flag. So a save under
-    ``EMAIL_DEFAULT_RULES_ORGS`` never stores an ON that the member did not
-    choose, and an empty flag gives back the read of before. The writers are
-    the settings PUT (a body with no ``auto_run_choice``), the writing-style
-    save and the Always-copy save.
-    """
-    row = (await db.execute(text(_AUTO_RUN_SQL), {"aid": account_id})).fetchone()
-    return _auto_run_read(row, flag=False)
+    row = (await db.execute(text(
+        "SELECT a.provider, a.organization_id, s.auto_run, "
+        "s.account_id AS settings_row "
+        "FROM email_accounts a "
+        "LEFT JOIN email_assistant_settings s ON s.account_id = a.id "
+        "WHERE a.id = :aid"
+    ), {"aid": account_id})).fetchone()
+    if row is None:
+        return False
+    if getattr(row, "settings_row", None) is None:
+        if (getattr(row, "provider", "") or "") not in AUTO_RUN_OFF_WITHOUT_ROW:
+            return True
+        org = getattr(row, "organization_id", None)
+        return bool(org) and default_rules_on(str(org))
+    # ``is True``: only a stored true runs the background writes.
+    return getattr(row, "auto_run", None) is True
 
 
 async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:

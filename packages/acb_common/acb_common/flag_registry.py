@@ -1216,8 +1216,8 @@ class FlagRegistry(BaseSettings):
     # `email_default_rules_orgs` lists the organization ids whose mailboxes
     # get the preset rules once after the first sync, and whose Gmail
     # mailboxes with no settings row read Auto-run ON (owner 2026-12-08). `*`
-    # lists each one. Empty means off, the default: no new seed, and the
-    # Auto-run read of before. Rules that a seed made stay. The
+    # lists each one. Empty means off, the default: no new seed, and a Gmail
+    # mailbox with no row reads OFF. Rules that a seed made stay. The
     # one reader is `gateway.routes.email.automation.rules.default_rules_on`,
     # and it fails closed. The name ends in `_orgs`, so a SIGHUP applies a
     # change with no restart. A value on a box is an `enforcement-flip`: it

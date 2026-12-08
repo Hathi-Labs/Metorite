@@ -15513,21 +15513,24 @@ listed org, six points bind.
    (migration 656). It claims the row with `UPDATE ... WHERE preset_rules_seeded_at IS NULL
    RETURNING`, so the loop, the webhook and a manual sync seed one set. A mailbox with any rule gets
    the mark only. A mailbox with no rule and a rule run in `email_executed_rules` also gets the mark
-   only, because its member emptied it before the mark existed. A member who deletes the rules after
-   the mark never gets them again.
+   only, because its member emptied it before the mark existed. A removal of old mail at the storage
+   limit deletes the log rows of that mail, so such a mailbox can lose this signal. A member who
+   deletes the rules after the mark never gets them again.
 3. **One seeder.** The seed is `_seed_preset_rules(skip_existing=True)`, the seeder of "Add defaults".
    D-EM-6 holds: the Needs Reply preset gets DRAFT_EMAIL only when the member turned on reply drafts.
    Each insert uses `ON CONFLICT (account_id, name) DO NOTHING`. So the seed and "Add defaults" can
    run at the same time, and neither fails.
-4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a Gmail mailbox as ON, unless the
-   member's own act stored OFF. That act is a row with `auto_run_chosen_at` (task 2305). A row with
-   no stamp is no choice, because a save of another field wrote it. So it reads ON too. A stamped
-   `auto_run = false` still reads OFF. The notice of point 2 above hides when the GET answers
-   `auto_run: true`.
-   **A save stores the read of before (review P1).** Each client spreads the GET body into the PUT.
-   So a save with no Auto-run act stores `rules.auto_run_to_store`, which is the read with the flag
-   ignored. The writing-style save and the Always-copy save do the same. So the flag never stores an
-   ON that the member did not choose. An empty flag gives the read of before back.
+4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a missing settings row as ON for
+   Gmail too. A stored row gives its stored value, with or without a stamp. So a member's OFF stays
+   OFF, also an OFF from before migration 390. The notice of point 2 above hides when the GET
+   answers `auto_run: true`.
+   **The one-way edge (review round 2).** Each client spreads the GET body into the PUT. So a save
+   while the flag is on stores what the read gives, ON, as main does for Outlook. The PUT answer,
+   the stored row and the GET then agree. An empty flag stops new seeds, but that stored ON stays.
+   To undo it, an operator clears the rows that a save wrote after the flip with no stamp:
+   `UPDATE email_assistant_settings s SET auto_run = false FROM email_accounts a WHERE
+   a.id = s.account_id AND a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL
+   AND s.updated_at >= '<flip time>'`.
 5. **New mail only.** The automatic rule run acts on mail received after the first enabled rule, and
    never on history (`runner._NEW_MAIL_ONLY`, D-EM-74). So the seeded rules do not touch the
    imported mail. ⚠️ The cleanup sweep of each sync cycle (`cleanup.sweep_uncategorized`,
@@ -15542,8 +15545,9 @@ listed org, six points bind.
    Auto-run read, and no address.
 
 The flip of `EMAIL_DEFAULT_RULES_ORGS` is OWNER-GATE (`enforcement-flip`): it starts automatic
-writes in members' mailboxes. An empty flag stops each new seed and gives the Auto-run read of
-before back. The rules that a seed made stay, as rules from "Add defaults" do. Fences: `tests/unit/test_email_default_rules.py` and
+writes in members' mailboxes. An empty flag stops each new seed, and a Gmail mailbox with no row
+reads OFF again. The rules that a seed made stay, as rules from "Add defaults" do. A stored ON
+from a save under the flag stays too (point 4). Fences: `tests/unit/test_email_default_rules.py` and
 `tests/unit/test_email_default_rules_r8.py` (R8).
 
 **Only the member's own act records a choice (task 2305, 2026-11-09).** Each client spreads the GET

@@ -120,8 +120,6 @@ def routes(monkeypatch) -> _SettingsDb:
         return True
 
     monkeypatch.setattr(rules_mod, "auto_run_on", _on)
-    # Task 5636: the save stores the Auto-run read with the flag ignored.
-    monkeypatch.setattr(rules_mod, "auto_run_to_store", _on)
     monkeypatch.setattr(rules_mod, "reply_rule_drafts", _on)
 
     async def me(_db: Any, _aid: str) -> Any:

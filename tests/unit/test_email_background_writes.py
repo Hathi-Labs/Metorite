@@ -186,24 +186,11 @@ def test_every_reader_goes_through_the_one_helper() -> None:
 
 def test_the_choice_stamp_never_feeds_the_one_reader() -> None:
     """Task 2305, acceptance 9: the stamp tells the UI that the member chose.
-    It never turns a background write on, and no SQL of the email routes
-    writes a literal ON.
-
-    Task 5636 (D-EM-75): with ``EMAIL_DEFAULT_RULES_ORGS`` off, the read
-    ignores the stamp, as before. With it on, a stamp can only keep a Gmail
-    mailbox OFF: a stamped row reads its stored value."""
-    assert "s.auto_run," in rules._AUTO_RUN_SQL
-    for provider in ("gmail", "microsoft", "imap"):
-        for stored in (None, False, True):
-            for chosen in (None, "2026-12-08"):
-                row = SimpleNamespace(
-                    provider=provider, auto_run=stored, auto_run_chosen_at=chosen,
-                    settings_row=None if stored is None else ACC)
-                plain = SimpleNamespace(**{**vars(row), "auto_run_chosen_at": None})
-                off = rules._auto_run_read(row, flag=False)
-                assert off == rules._auto_run_read(plain, flag=False), row
-                if chosen and stored is not None:
-                    assert rules._auto_run_read(row, flag=True) is stored, row
+    It never turns a background write on. ``auto_run_on`` reads ``auto_run``
+    only, and no SQL of the email routes writes a literal ON."""
+    src = inspect.getsource(rules.auto_run_on)
+    assert "auto_run_chosen" not in src
+    assert "s.auto_run," in src
     email_routes = _ROOT / "apps/services/gateway/gateway/routes/email"
     literal_on = re.compile(r"\bauto_run\s*=\s*(true|TRUE)\b")
     for path in email_routes.rglob("*.py"):
@@ -880,17 +867,13 @@ def test_every_settings_insert_names_auto_run() -> None:
     """The column default of ``auto_run`` is false. An INSERT that omits it
     makes a first row that turns OFF the rules, the Reply Zero labels and the
     sweep of an Outlook mailbox. So each INSERT must name ``auto_run``, and
-    the writer must pass what ``rules.auto_run_on`` reads (R7 fence).
-
-    Task 5636 (review P1): the style save passes ``auto_run_to_store``, the
-    same read with ``EMAIL_DEFAULT_RULES_ORGS`` ignored. With the flag off
-    the two are equal, and with it on a save stores no ON that nobody chose."""
+    the writer must pass what ``rules.auto_run_on`` reads (R7 fence)."""
     inserts = _settings_inserts()
     assert len(inserts) >= 2, inserts  # the PUT and the writing style
     for name, cols in inserts:
         assert "auto_run" in cols, f"{name} inserts a settings row without auto_run"
     gen = inspect.getsource(assistant.generate_writing_style)
-    assert '"auto": await auto_run_to_store(db, account_id)' in gen
+    assert '"auto": await auto_run_on(db, account_id)' in gen
     assert "auto_run = EXCLUDED" not in gen, "the style save must keep a stored choice"
 
 

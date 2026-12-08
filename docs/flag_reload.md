@@ -762,7 +762,9 @@ each listed org, a mailbox gets the preset rules once after its first sync, at
 its next new mail. A Gmail mailbox with no settings row then reads Auto-run ON,
 as Outlook and IMAP do. A stored choice still wins. `*` lists every org, and
 the default is empty. Empty keeps the behaviour of before: no seed, and a Gmail
-mailbox with no row reads OFF. The rules that a seed made stay.
+mailbox with no row reads OFF. The rules that a seed made stay, and so does an
+ON that a settings save stored while the flag was on
+(`email_app_master_plan.md` §12.3.13.7 point 4 holds the rollback).
 
 Its one reader is `gateway.routes.email.automation.rules.default_rules_on`.
 Each sync cycle asks it, so a reload applies to the next cycle. The flip

@@ -300,15 +300,11 @@ async def put_always_copy(
             raise HTTPException(status_code=422, detail=(
                 f"Nothing changed. {stranger[0]} is not a colleague, and you never wrote "
                 "to them. A rule copies only a colleague or a person you wrote to before."))
-        # Task 5636 (review P1): the read of before EMAIL_DEFAULT_RULES_ORGS.
-        from gateway.routes.email.automation.rules import (
-            auto_run_to_store,
-            reply_rule_drafts,
-        )
+        from gateway.routes.email.automation.rules import auto_run_on, reply_rule_drafts
 
         await db.execute(text(WRITE_SQL), {
             "aid": req.account_id, "rules": json.dumps(rules),
             "dr": await reply_rule_drafts(db, req.account_id),
-            "auto": await auto_run_to_store(db, req.account_id)})
+            "auto": await auto_run_on(db, req.account_id)})
     _log.info("email.always_copy_saved", rules=len(rules), people=len(people))
     return {"account_id": req.account_id, "rules": rules, "version": version_of(rules)}
