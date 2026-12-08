@@ -257,5 +257,8 @@ test.describe("the reply goes on below an answered card", () => {
     const top = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.y;
     expect(await top(page.getByRole("paragraph").filter({ hasText: "Two things first." }))).toBeLessThan(await top(folded));
     expect(await top(folded)).toBeLessThan(await top(after));
+    // The move makes a new card. Opened, it still shows the pick.
+    await page.getByRole("button", { name: /Answered/ }).click();
+    await expect(folded.locator('[aria-pressed="true"]')).toHaveText(/staging/);
   });
 });

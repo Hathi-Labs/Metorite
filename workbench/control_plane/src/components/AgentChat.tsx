@@ -1354,6 +1354,8 @@ export default function AgentChat({
     /** Task 5538: the reply it was answered inside (`cardInTurn`). */
     replyId?: string;
     cutoff?: number;
+    /** The member's picks, so a card that mounts again shows them. */
+    picks?: ElicitationAnswers;
   } | null>(null);
 
   // ── Native ask_user state (Copilot SDK on_user_input_request) ────────
@@ -1373,6 +1375,7 @@ export default function AgentChat({
     /** As for `elicitation` (task 5538). */
     replyId?: string;
     cutoff?: number;
+    picks?: ElicitationAnswers;
   } | null>(null);
 
   // The words of each answer this session sent to a blocking generative-UI
@@ -1593,7 +1596,7 @@ export default function AgentChat({
       if (c.waiting) waiting.add(c.requestId);
       emit(c.kind === "elicitation" ? "elicitation_requested" : "user_input_requested", c.value);
       if (c.waiting) continue;
-      const settled = { answered: c.declined ? undefined : c.answer, declined: c.declined || undefined };
+      const settled = { answered: c.declined ? undefined : c.answer, declined: c.declined || undefined, ...c.kept };
       if (c.kind === "elicitation") {
         setElicitation((prev) => (prev?.requestId === c.requestId ? { ...prev, ...settled } : prev));
       } else {
@@ -2672,8 +2675,9 @@ export default function AgentChat({
       const card = elicitation;
       const reqId = card.requestId!;
       const summary = answerSummary(card.questions, answers);
-      setElicitation({ ...card, answered: summary, ...answeredPlace() });
-      noteCardAnswered(sessionId, reqId, summary);
+      const place = answeredPlace();
+      setElicitation({ ...card, answered: summary, ...place, picks: answers });
+      noteCardAnswered(sessionId, reqId, summary, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
       postRespondInput(
         { request_id: reqId, answer, was_freeform: wasFreeform },
         () => { setElicitation(card); giveBack?.(); },
@@ -2706,8 +2710,9 @@ export default function AgentChat({
     if (!userInput) return;
     const { answer, wasFreeform } = userInputAnswer(answers);
     const card = userInput;
-    setUserInput({ ...card, answered: answer, ...answeredPlace() });
-    noteCardAnswered(sessionId, card.requestId, answer);
+    const place = answeredPlace();
+    setUserInput({ ...card, answered: answer, ...place, picks: answers });
+    noteCardAnswered(sessionId, card.requestId, answer, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
@@ -2752,13 +2757,15 @@ export default function AgentChat({
         questions={elicitation.questions}
         answered={elicitation.answered}
         declined={elicitation.declined}
+        initial={elicitation.picks}
         // Only a blocking card parks a run, so only it can be declined.
         // A decline that cannot pass now opens the card again. A 4xx
         // keeps it declined: no run waits, and nothing goes as a message.
         onDecline={elicitation.requestId ? () => {
           const card = elicitation;
-          setElicitation({ ...card, declined: true, ...answeredPlace() });
-          noteCardAnswered(sessionId, card.requestId!, "", true);
+          const place = answeredPlace();
+          setElicitation({ ...card, declined: true, ...place });
+          noteCardAnswered(sessionId, card.requestId!, "", true, { replyId: place.replyId, cutoff: place.cutoff });
           postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
         } : undefined}
         onSubmit={answerElicitation}
@@ -2780,10 +2787,12 @@ export default function AgentChat({
         }]}
         answered={userInput.answered}
         declined={userInput.declined}
+        initial={userInput.picks}
         onDecline={() => {
           const card = userInput;
-          setUserInput({ ...card, declined: true, ...answeredPlace() });
-          noteCardAnswered(sessionId, card.requestId, "", true);
+          const place = answeredPlace();
+          setUserInput({ ...card, declined: true, ...place });
+          noteCardAnswered(sessionId, card.requestId, "", true, { replyId: place.replyId, cutoff: place.cutoff });
           postRespondInput(declineBody(card.requestId), () => setUserInput(card));
         }}
         onSubmit={answerUserInput}

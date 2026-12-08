@@ -32,6 +32,7 @@
  * Pure, so the node-env vitest holds it. Fence: `src/lib/cardSlots.test.ts`.
  */
 
+import type { ElicitationAnswers } from "./elicitationAnswer";
 import { textCount, textSegments } from "./receiptPlace";
 
 export interface SlotCard {
@@ -76,6 +77,15 @@ export function foldedCardDrawsTurn(
 export interface TurnPlace {
   replyId?: string;
   cutoff?: number;
+}
+
+/**
+ * What an answered card keeps besides its summary. A move into the reply, and
+ * a new mount of the chat, make a new card, and it reads this again.
+ */
+export interface CardKept extends TurnPlace {
+  /** The member's picks and typed text, for the opened card. */
+  picks?: ElicitationAnswers;
 }
 
 /**

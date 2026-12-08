@@ -904,7 +904,7 @@ function MessageBubble({
         if (visible.length === 0) return null;
         return (
           <div className="mt-3 space-y-2">
-            {visible.flatMap((a) => {
+            {visible.map((a) => {
               const id = a.sha256 ?? a.path;
               return (
                 <DismissableCard key={id} onDismiss={() => dismissToolCard(id)}>

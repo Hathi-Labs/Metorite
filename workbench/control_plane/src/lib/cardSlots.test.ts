@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+
+import { planCardRedraw } from "@/lib/cardReplay";
+import { getCardLog, noteCardAnswered, noteCardEvent } from "@/lib/chatStore";
 import { resendPlan } from "@/lib/cardAnswer";
 import { cardSlot, foldedCardDrawsTurn, newestShown, cardInTurn } from "@/lib/cardSlots";
 
@@ -85,5 +88,14 @@ describe("cardInTurn (task 5538)", () => {
     expect(cardInTurn({ waits: false, replyId: "a1" }, grown)).toBeNull();
     expect(cardInTurn(card, reply(["Before.", "After."], { redacted: true }))).toBeNull();
     expect(cardInTurn(null, grown)).toBeNull();
+  });
+});
+
+describe("the card log keeps the place and the picks of an answer (task 5538)", () => {
+  it("hands them back to the redraw of a new mount", () => {
+    const kept = { replyId: "a1", cutoff: 1, picks: { Question: { selected: ["staging"] } } };
+    noteCardEvent("t-5538", "user_input_requested", { request_id: "r1" });
+    noteCardAnswered("t-5538", "r1", "staging", false, kept);
+    expect(planCardRedraw(getCardLog("t-5538"))[0]).toMatchObject({ waiting: false, answer: "staging", kept });
   });
 });
