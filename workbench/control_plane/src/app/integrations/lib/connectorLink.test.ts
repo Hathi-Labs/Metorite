@@ -1,7 +1,7 @@
 // LNK-4 (task 3661): the state line of a link row (spec §3.8.6 table).
 import { describe, expect, it } from "vitest";
 
-import { disconnectCopy, panelPlan } from "./connections";
+import { detailRows, disconnectCopy, panelPlan } from "./connections";
 import { isLinkRow, linkStateLine } from "./connectorLink";
 import { row } from "./testRows";
 
@@ -133,5 +133,31 @@ describe("the connection sheet of a link row", () => {
     expect(p.test).toBe(true);
     expect(p.readOnlyKey).toBe("edit");
     expect(p.link).toBe(false);
+  });
+});
+
+describe("a link row of the Business Central kind (BC-OP-4a)", () => {
+  const bc = { name: "bc-office", transport: "link", machine: "BC-PC", connector_kind: "business-central" };
+  it("says Business Central does not answer, not that TallyPrime is closed", () => {
+    const r = link({ status: "error", last_error: "link_source_down", detail: bc });
+    expect(linkStateLine(r, NOW)).toBe("Business Central does not answer from BC-PC.");
+  });
+  it("keeps the Tally line for the Tally kind", () => {
+    const r = link({
+      status: "error",
+      last_error: "link_source_down",
+      detail: { ...bc, machine: "OFFICE-PC", connector_kind: "tally" },
+    });
+    expect(linkStateLine(r, NOW)).toBe("TallyPrime is closed on OFFICE-PC.");
+  });
+  it("shows the kind in words in the facts of the sheet", () => {
+    const facts = detailRows(link({ detail: bc }));
+    expect(facts).toContainEqual({ label: "Connects to", value: "Business Central (on-premises)" });
+    expect(facts.map((f) => f.label)).not.toContain("Connector kind");
+    expect(facts.map((f) => f.label)).not.toContain("Kind");
+  });
+  it("shows TallyPrime, never the raw id, for a Tally row", () => {
+    const facts = detailRows(link({ detail: { ...bc, connector_kind: "tally" } }));
+    expect(facts).toContainEqual({ label: "Connects to", value: "TallyPrime" });
   });
 });
