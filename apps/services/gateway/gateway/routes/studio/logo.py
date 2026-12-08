@@ -164,8 +164,9 @@ async def generate_logo(
     package = await _owned_brief(user, pid)
     _cooldown(org, pid)
 
-    from acb_auth.console_resolve import ConsoleRouterUnavailable
-    from acb_llm.routed import RoutedRefusal, image_on_router
+    # The gateway adds no importer of the Console client: ``is_router_outage`` of
+    # ``acb_llm.routed`` names the outage (``test_console_dependency_boundary.py``).
+    from acb_llm.routed import RoutedRefusal, image_on_router, is_router_outage
 
     prompt = logo_mod.logo_prompt(package.name, package.description, hint)
     try:
@@ -175,8 +176,10 @@ async def generate_logo(
         status = exc.status if exc.status in (400, 402, 403) else 502
         raise HTTPException(status_code=status, detail={
             "code": "logo_refused", "message": exc.detail or NO_PICTURE}) from None
-    except ConsoleRouterUnavailable:
+    except Exception as exc:
         _last.pop((org, pid), None)
+        if not is_router_outage(exc):
+            raise
         raise HTTPException(status_code=502, detail={
             "code": "logo_unavailable", "message": NO_PICTURE}) from None
     return await _keep(user, pid, picture, "generated")

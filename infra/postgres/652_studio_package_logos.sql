@@ -57,26 +57,20 @@ CREATE TABLE IF NOT EXISTS studio_package_logos (
 );
 
 DO $rls$
-DECLARE
-    t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['studio_package_logos'] LOOP
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_class
-             WHERE oid = to_regclass(t)
-               AND relrowsecurity
-               AND relforcerowsecurity
-        ) THEN
-            EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
-            EXECUTE format('ALTER TABLE %I FORCE  ROW LEVEL SECURITY', t);
-            EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
-            EXECUTE format(
-                'CREATE POLICY %I ON %I '
-                'USING      (organization_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid) '
-                'WITH CHECK (organization_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)',
-                t || '_tenant_isolation', t);
-        END IF;
-    END LOOP;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid = to_regclass('studio_package_logos')
+           AND relrowsecurity
+           AND relforcerowsecurity
+    ) THEN
+        ALTER TABLE studio_package_logos ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE studio_package_logos FORCE  ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS studio_package_logos_tenant_isolation ON studio_package_logos;
+        CREATE POLICY studio_package_logos_tenant_isolation ON studio_package_logos
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+    END IF;
 END
 $rls$;
 

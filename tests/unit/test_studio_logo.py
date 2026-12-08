@@ -356,7 +356,7 @@ def test_a_read_with_no_logo_a_bad_size_or_no_reach_is_404(world: SimpleNamespac
 def test_the_migration_is_expand_only_and_tenant_scoped() -> None:
     sql = _MIGRATION.read_text(encoding="utf-8")
     assert "FORCE  ROW LEVEL SECURITY" in sql and "WITH CHECK" in sql
-    assert "NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid" in sql
+    assert "NULLIF(current_setting('app.tenant_id', true), '')::uuid" in sql
     assert "FOREIGN KEY (organization_id, package_id)" in sql
     assert "DROP TABLE" not in sql and "RENAME" not in sql
     policies = (_ROOT / "infra/postgres/generated/04_policies.sql").read_text(encoding="utf-8")
