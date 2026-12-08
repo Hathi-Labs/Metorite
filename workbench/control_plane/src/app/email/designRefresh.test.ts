@@ -115,7 +115,8 @@ describe("the My Email page refresh (AROH-8 stage 8c)", () => {
     expect(sel.length).toBeGreaterThan(20);
     for (const s of sel) {
       expect(s, s).toMatch(/^html\[data-refresh\]/);
-      expect(s, s).toMatch(/\[data-design-refresh="email"\]/);
+      // The rail opens outside the page on a phone, so its head rule uses the rail mark (task 5618).
+      expect(s, s).toMatch(/\[data-design-refresh="email"\]|^html\[data-refresh\] \[data-rf-mail-rail\] \.tracking-widest/);
     }
   });
 

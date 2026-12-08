@@ -38,7 +38,7 @@ const SITES: Record<string, Record<string, number>> = {
   "./components/KanbanBoard.tsx": { "data-rf-crm-board": 2, "data-rf-crm-lane": 2 },
   "./components/RecordList.tsx": { "data-rf-crm-list": 1, "data-rf-crm-row": 2 },
   "./components/RecordShell.tsx": { "data-rf-crm-record-head": 1 },
-  "./components/FirstOpen.tsx": { "data-design-refresh": 1, "data-rf-crm-setup": 1 },
+  "./components/FirstOpen.tsx": { "data-rf-crm-setup": 1 },
 };
 
 /** The shared parts that the CRM board and list draw. No CRM mark goes in them. */
@@ -121,7 +121,8 @@ describe("the CRM page refresh (AROH-8 stage 8c)", () => {
     expect(sel.length).toBeGreaterThan(20);
     for (const s of sel) {
       expect(s, s).toMatch(/^html\[data-refresh\]/);
-      expect(s, s).toMatch(/\[data-design-refresh="crm"\]/);
+      // The setup screen has no page root: its own CRM-only mark scopes it (task 5618).
+      expect(s, s).toMatch(/\[data-design-refresh="crm"\]|\[data-rf-crm-setup\]/);
     }
   });
 

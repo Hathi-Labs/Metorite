@@ -3595,8 +3595,9 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
 }
 
 /* The setup screen (task 5618): its buttons draw 11.96 px at compact
-   density. `FirstOpen.tsx` marks the column of the two choices. */
-html[data-refresh] [data-design-refresh="crm"][data-rf-crm-setup] button {
+   density. `FirstOpen.tsx` marks the column of the two choices. The column
+   takes no page mark, because that mark paints a canvas on the column only. */
+html[data-refresh] [data-rf-crm-setup] button {
   font-size: max(12px, 0.8125rem);
 }
 
@@ -4408,7 +4409,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-x
 
 /* Task 5618: the date heads of the chat list (11 px at compact density) and
    the "Files" head of the file pane (11.96 px). */
-html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane] h3.text-\[11px\] {
+html[data-refresh] [data-design-refresh="artifacts"] h3.text-\[11px\] {
   font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane="files"] aside .text-xs.font-semibold {
@@ -4549,8 +4550,9 @@ html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf
 }
 
 /* Task 5618: the "Email Automation" head of the rail (11 px at compact
-   density). The THEME-1f floor skips it for its `glass:text-caption`. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-rail] .tracking-widest.text-\[10px\] {
+   density). The THEME-1f floor skips it for its `glass:text-caption`. No
+   page mark here: on a phone the rail opens in a drawer outside the page. */
+html[data-refresh] [data-rf-mail-rail] .tracking-widest.text-\[10px\] {
   font-size: max(12px, 0.75rem);
 }
 
