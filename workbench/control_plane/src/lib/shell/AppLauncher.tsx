@@ -164,7 +164,7 @@ export default function AppLauncher({
             data-store-card={p.href}
             className={storeCardFrame(here)}
           >
-            <StoreCardBody icon={p.icon} name={p.label} line={builtIn.has(p.href) ? (p.blurb ?? p.note) : installLine(p.href, p.blurb ?? p.note, purposes)} padEnd={starrable} />
+            <StoreCardBody icon={p.icon} name={p.label} line={builtIn.has(p.href) ? (p.blurb ?? p.note) : installLine(p.href, p.blurb ?? p.note, purposes, installedPublisher(p, builtIn, manifest))} padEnd={starrable} />
             <StoreCardFoot publisher={installedPublisher(p, builtIn, manifest)}>
               <span className="text-xs font-medium text-primary">Open</span>
             </StoreCardFoot>

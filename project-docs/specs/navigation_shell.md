@@ -675,7 +675,8 @@ listen, and the shell mounts only one of them.
    claims (the package manifest). The second part is the live App Workshop
    apps of other members that `GET /apps` gives. The rule is the same for an admin and a member,
    and each card opens. The admin list `?scope=org` has no sign of a share,
-   so it lists no card (review of STORE-1, 2026-12-08).
+   so it lists no card (review of STORE-1, 2026-12-08). An install of a
+   package that the member owns shows under "Built by you", not here.
 4. **Built by you.** The Studio packages of the member (`GET
    /studio/packages`) and their own App Workshop apps.
 5. **Community.** "Coming soon", with no card and no data.
@@ -686,6 +687,11 @@ gateway sends. It also has a publisher badge (Aroh, Team, Community or You)
 and one main action. The state of an app of the member, such as "Draft",
 sits beside the badge, never in place of the purpose. An installed package
 with no note takes the purpose from the package lists that the store reads.
+
+The nav claim of a Studio app carries the purpose as `description`, so a
+member who cannot read those lists sees it too. An install made before that
+change has no purpose in its claim. Its card says "Installed for your team."
+or "Installed for you.", and never shows an empty line.
 
 `StoreCardLogo` in `AppStoreCard.tsx` is the one logo slot. It draws the
 icon until task 5588 gives `PackageLogo`.

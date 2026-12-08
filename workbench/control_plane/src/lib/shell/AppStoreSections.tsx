@@ -225,11 +225,13 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
   // The installs of the organization and of the groups come from the manifest, which needs no
   // read here. The Workshop apps of other members come from `GET /apps`.
   const purposes = purposeById(packages.data, org.data?.packages);
+  // An install of the member's own package shows under "Built by you", not here (review F7).
+  const own = new Set((packages.data ?? []).map((p) => p.id));
   let team: React.ReactNode;
-  const installCards = teamCards(null, manifest, me, purposes, access.features);
+  const installCards = teamCards(null, manifest, me, purposes, access.features, own);
   if (build && apps.loading && installCards.length === 0) team = <Loading label={STORE_WORDS.team} />;
   else {
-    const cards = teamCards(build ? (apps.data ?? null) : null, manifest, me, purposes, access.features);
+    const cards = teamCards(build ? (apps.data ?? null) : null, manifest, me, purposes, access.features, own);
     const failed = build && apps.error && apps.data === undefined;
     team = (
       <>

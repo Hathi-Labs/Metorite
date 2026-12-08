@@ -15,7 +15,7 @@
  * draws what they decide. It uses the shared `Modal`, `Button` and `Input`.
  */
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -27,9 +27,14 @@ import { agentClients } from "@/app/integrations/lib/agents";
 import { buildHref } from "./packageDraft";
 import { AGENT_TOOLS_LINE, BUILD_WORDS, buildBarHref, type BuildPaths } from "./buildAppEntry";
 import {
+  CHECK_WORDS,
   FolderRefusal,
   MAX_APP_NAME,
+  UPLOAD_WORDS,
+  afterSave,
+  canSaveFolder,
   checkFolder,
+  checkView,
   createFromFolder,
   onceSave,
   problemLine,
@@ -37,6 +42,7 @@ import {
   type AppFolder,
   type FolderCheck,
   type UploadRefusal,
+  type UploadState,
 } from "./folderUpload";
 import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "./outsideKit/download";
 
@@ -45,14 +51,7 @@ export const AGENT_SETUP_HREF = "/integrations?view=agents";
 
 type Step = "choose" | "agent" | "upload";
 
-/** The state of the upload path, one value at a time. */
-export type UploadState =
-  | { at: "idle" }
-  | { at: "reading"; file: string }
-  | { at: "refused"; file: string; message: string }
-  | { at: "checking"; file: string; folder: AppFolder }
-  | { at: "checked"; file: string; folder: AppFolder; check: FolderCheck }
-  | { at: "answer"; file: string; folder: AppFolder | null; refusal: UploadRefusal };
+export type { UploadState };
 
 /**
  * The body of "Build an app": the three paths and the step of each. The store
@@ -260,9 +259,21 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
   const [state, setState] = useState<UploadState>({ at: "idle" });
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
+  // A save that the server refused, or that did not reach it. The checked folder and the name stay,
+  // so the member can save again (review F5).
+  const [saveError, setSaveError] = useState<UploadRefusal | null>(null);
   // The newest pick wins: an answer for an older zip is dropped (M17).
   const seq = useRef(0);
   const saveRef = useRef<((name: string) => Promise<Awaited<ReturnType<typeof createFromFolder>>>) | null>(null);
+  // Escape or Back unmounts this part. An answer that comes later opens no page and sets no state (review F4).
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const current = (mine: number) => alive.current && mine === seq.current;
 
   const refuse = (refusal: UploadRefusal, file: string, folder: AppFolder | null) => {
     if (refusal.kind === "off") onOff();
@@ -272,21 +283,22 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
   async function pick(file: File) {
     const mine = ++seq.current;
     saveRef.current = null;
+    setSaveError(null);
     setState({ at: "reading", file: file.name });
     let folder: AppFolder;
     try {
       folder = await readAppFolder(new Uint8Array(await file.arrayBuffer()), file.name);
     } catch (err) {
-      if (mine !== seq.current) return;
+      if (!current(mine)) return;
       const message = err instanceof FolderRefusal ? err.message : "This file could not be read. Nothing was sent.";
       setState({ at: "refused", file: file.name, message });
       return;
     }
-    if (mine !== seq.current) return;
+    if (!current(mine)) return;
     setName(folder.suggestedName);
     setState({ at: "checking", file: file.name, folder });
     const answer = await checkFolder(folder.files);
-    if (mine !== seq.current) return;
+    if (!current(mine)) return;
     if (!answer.ok) refuse(answer.refusal, file.name, folder);
     else {
       setState({ at: "checked", file: file.name, folder, check: answer.check });
@@ -299,26 +311,27 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
     if (state.at !== "checked" || !state.check.ok || !saveRef.current) return;
     const mine = seq.current;
     setSaving(true);
+    setSaveError(null);
     try {
       const made = await saveRef.current(name.trim());
-      if (mine !== seq.current) return;
-      if (made.ok) onOpen(made.packageId);
-      else refuse(made.refusal, state.file, state.folder);
+      const next = afterSave(made, current(mine));
+      if (next.open !== null) onOpen(next.open);
+      else if (next.error !== null) {
+        if (next.error.kind === "off") onOff();
+        setSaveError(next.error);
+      }
     } finally {
-      setSaving(false);
+      if (alive.current) setSaving(false);
     }
   }
 
   const folder = state.at === "checking" || state.at === "checked" ? state.folder : state.at === "answer" ? state.folder : null;
-  const canSave = state.at === "checked" && state.check.ok && name.trim().length > 0 && !saving;
+  const canSave = canSaveFolder(state, name, saving);
 
   return (
     <div className="flex flex-col gap-4" data-build-upload="" data-upload-state={state.at}>
       <StepHead title={BUILD_WORDS.uploadTitle} onBack={onBack} />
-      <p className="text-sm text-muted-foreground">
-        Zip the folder of one app: app.json at its root, with data/, pages/ and workflows/ beside it. The zip may be
-        1 MB at most. Studio reads it here, checks it, and saves it as a new private draft.
-      </p>
+      <p className="text-sm text-muted-foreground" data-upload-step="">{UPLOAD_WORDS.step}</p>
       <div className="flex flex-wrap items-center gap-2">
         {/* The file input stays hidden behind the Button (AGENTS.md rule 3). */}
         <input
@@ -355,6 +368,8 @@ export function UploadPath({ onBack, onOpen, onOff }: { onBack: () => void; onOp
 
       {state.at === "answer" && <AnswerResult refusal={state.refusal} onOpen={onOpen} />}
 
+      {saveError && <AnswerResult refusal={saveError} onOpen={onOpen} />}
+
       {state.at === "checked" && state.check.ok && (
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-medium text-muted-foreground">App name</span>
@@ -388,7 +403,8 @@ function FolderFacts({ folder }: { folder: AppFolder }) {
   );
 }
 
-function CheckResult({ check }: { check: FolderCheck }) {
+export function CheckResult({ check }: { check: FolderCheck }) {
+  const view = checkView(check);
   return (
     <div className="flex flex-col gap-2" data-upload-check={check.ok ? "ok" : "problems"}>
       {check.ok ? (
@@ -397,13 +413,23 @@ function CheckResult({ check }: { check: FolderCheck }) {
         </p>
       ) : (
         <Problems lead="The folder has problems. Fix each one in your folder, then choose the zip again. Nothing was saved."
-          problems={check.problems.map(problemLine)} />
+          problems={view.problems}>
+          {view.notApp.length > 0 && (
+            <div className="flex flex-col gap-1 text-xs text-foreground" data-upload-not-app="">
+              {view.wholeKit && <p className="break-words" data-upload-whole-kit="">{CHECK_WORDS.wholeKit}</p>}
+              <span>{CHECK_WORDS.notApp}</span>
+              <ul className="max-h-40 list-disc overflow-y-auto pl-5">
+                {view.notApp.map((p) => <li key={p} className="break-all">{p}</li>)}
+              </ul>
+            </div>
+          )}
+        </Problems>
       )}
-      {check.otherPaths.length > 0 && (
+      {view.kept.length > 0 && (
         <div className="text-xs text-muted-foreground" data-upload-other="">
-          <span>Studio keeps these files, and the app does not read them:</span>
+          <span>{CHECK_WORDS.kept}</span>
           <ul className="mt-0.5 list-disc pl-5">
-            {check.otherPaths.map((p) => <li key={p} className="break-all">{p}</li>)}
+            {view.kept.map((p) => <li key={p} className="break-all">{p}</li>)}
           </ul>
         </div>
       )}
@@ -416,7 +442,7 @@ function CheckResult({ check }: { check: FolderCheck }) {
   );
 }
 
-function Problems({ lead, problems }: { lead: string; problems: string[] }) {
+function Problems({ lead, problems, children }: { lead: string; problems: string[]; children?: ReactNode }) {
   return (
     <div role="alert" className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2" data-upload-problems="">
       <p className="text-sm text-destructive">{lead}</p>
@@ -425,6 +451,7 @@ function Problems({ lead, problems }: { lead: string; problems: string[] }) {
           {problems.map((p, i) => <li key={`${i}:${p}`} className="break-words">{p}</li>)}
         </ul>
       )}
+      {children}
     </div>
   );
 }

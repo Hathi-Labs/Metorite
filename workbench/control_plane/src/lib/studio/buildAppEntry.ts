@@ -14,7 +14,7 @@
  *   c. Upload an app folder (.zip): `folderUpload.ts`.
  *
  * Pure. It imports nothing, so the shell can read it on each page.
- * Fence: `buildAppEntry.test.ts`.
+ * Fence: `buildAppRender.test.ts` ("the rights of each path").
  */
 
 /** The words of the entry. */

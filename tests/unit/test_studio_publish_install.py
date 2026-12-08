@@ -62,6 +62,37 @@ def test_a_published_app_claims_one_nav_entry_keyed_by_its_href() -> None:
         "href": f"/apps/{PID}", "label": "Field visits", "icon": "Boxes", "feature": "studio"})]
 
 
+def test_the_nav_claim_carries_the_purpose_as_description() -> None:
+    """STORE-1 review F3: a member who cannot read the package lists still reads
+    what a shared app is for. The purpose is cleaned and capped as a label is."""
+    [claim] = studio_app.claims_of(PID, {"name": "Spares", "purpose": "  Track the\u202e spare parts.\n "})
+    assert claim.payload["description"] == "Track the spare parts."
+    [long] = studio_app.claims_of(PID, {"name": "S", "purpose": "x" * 400})
+    assert len(long.payload["description"]) == studio_app.MAX_PURPOSE_CHARS
+    for manifest in ({"name": "S"}, {"name": "S", "purpose": "   "}, {"name": "S", "purpose": 7}):
+        [bare] = studio_app.claims_of(PID, manifest)
+        assert "description" not in bare.payload, manifest
+
+
+def test_a_viewer_who_cannot_see_the_app_gets_no_purpose() -> None:
+    """The purpose rides the nav claim, so the shell manifest gives it only
+    where it gives the name: to a viewer who holds the install and the feature."""
+    from datetime import UTC, datetime
+
+    from gateway.package_host import resolve
+    from gateway.package_host.resolve import ClaimRow, InstallRow
+
+    [nav] = studio_app.claims_of(PID, {"name": "Spares", "purpose": "Track the spare parts."})
+    claim = ClaimRow(install_id="o", point="nav", key=nav.key, payload=dict(nav.payload), position=0)
+    inst = InstallRow(id="o", app_id=PID, scope_kind="org", scope_subject="org",
+                      created_at=datetime(2026, 12, 1, tzinfo=UTC), manifest={"id": PID},
+                      review_status=None, owner_email=None, version=1)
+    seen = resolve.resolve({}, [inst], [claim], lambda f: f == "studio")
+    assert [e["description"] for e in seen["nav"]] == ["Track the spare parts."]
+    assert resolve.resolve({}, [inst], [claim], lambda _f: False) == {}
+    assert resolve.resolve({}, [], [claim], lambda _f: True) == {}
+
+
 def test_an_app_with_no_name_is_untitled() -> None:
     for manifest in ({}, {"name": "   "}, {"name": 7}):
         [claim] = studio_app.claims_of(PID, manifest)

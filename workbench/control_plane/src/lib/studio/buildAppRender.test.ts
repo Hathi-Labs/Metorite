@@ -47,7 +47,8 @@ vi.mock("@/lib/shell/packageManifest", async (orig) => {
 import AppLauncher from "@/lib/shell/AppLauncher";
 import { claudeCodeCommand } from "@/app/integrations/lib/agents";
 import BuildAppButton from "./BuildAppButton";
-import BuildAppDialog, { AgentPath, ChoosePath, UploadPath } from "./BuildAppDialog";
+import BuildAppDialog, { AgentPath, CheckResult, ChoosePath, UploadPath } from "./BuildAppDialog";
+import { CHECK_WORDS, STORE_FILE_RULE, UPLOAD_WORDS } from "./folderUpload";
 import { BUILD_WORDS, FOLDER_TOOLS, buildBarHref, buildPaths } from "./buildAppEntry";
 import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL } from "./outsideKit/download";
 
@@ -160,4 +161,42 @@ describe("the dialog", () => {
     expect(knowledge).toMatch(/from "@\/lib\/zipRead"/);
     expect(knowledge).not.toMatch(/new Unzip\(|unzipSync\(/);
   });
+
+  // Review F1: README.md beside a good folder. The panel names it, and never says Studio keeps it.
+  it("a failed check names the files that cause it, and does not say Studio keeps them", () => {
+    const html = renderToStaticMarkup(createElement(CheckResult, { check: {
+      ok: false, otherPaths: ["README.md", "notes.txt"], recordActions: { added: [], skipped: [] },
+      problems: [{ file: null, line: null, path: "$.files", message: STORE_FILE_RULE }],
+    } }));
+    expect(html).toContain("data-upload-not-app");
+    expect(html).toContain(CHECK_WORDS.notApp);
+    expect(html).toContain("<li class=\"break-all\">README.md</li>");
+    expect(html).not.toContain(CHECK_WORDS.kept);
+    expect(html).not.toContain(STORE_FILE_RULE);
+    expect(html).not.toContain("data-upload-other");
+  });
+
+  it("a passed check names the files that Studio keeps", () => {
+    const html = renderToStaticMarkup(createElement(CheckResult, { check: {
+      ok: true, otherPaths: ["lib/util.ts"], recordActions: { added: [], skipped: [] }, problems: [],
+    } }));
+    expect(html).toContain(CHECK_WORDS.kept);
+    expect(html).toContain("lib/util.ts");
+  });
+
+  it("the upload step says what to put in the zip", () => {
+    const html = renderToStaticMarkup(createElement(UploadPath, { onBack: noop, onOpen: noop, onOff: noop }));
+    expect(html).toContain(UPLOAD_WORDS.step);
+  });
+
+  // Review F4 and F5: the save goes through afterSave with the unmount guard, and a refusal does not leave
+  // the checked state, so the name field and Save stay.
+  it("a save answer that comes after Escape or Back opens nothing, and a refused save keeps the name field", () => {
+    const src = readFileSync(new URL("./BuildAppDialog.tsx", import.meta.url), "utf8");
+    const save = src.slice(src.indexOf("async function save()"), src.indexOf("const folder ="));
+    expect(save).toMatch(/afterSave\(made, current\(mine\)\)/);
+    expect(save).not.toMatch(/refuse\(/);
+    expect(src).toMatch(/alive\.current = false/);
+  });
 });
+

@@ -9,7 +9,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ANSWER_WORDS,
+  CHECK_WORDS,
   FolderRefusal,
+  STORE_FILE_RULE,
+  afterSave,
+  canSaveFolder,
+  checkView,
   MAX_UPLOAD_ENTRIES,
   UPLOAD_WORDS,
   checkFolder,
@@ -19,6 +24,7 @@ import {
   problemLine,
   readAppFolder,
   uploadRefusal,
+  type FolderProblem,
 } from "./folderUpload";
 
 const APP = JSON.stringify({ id: "stock_room", name: "Stock room" }, null, 2);
@@ -121,6 +127,19 @@ describe("readAppFolder: the refusals of the browser (point 3)", () => {
   it("refuses bytes that are not a zip, and an entry that leaves its folder", async () => {
     expect(await refusal(readAppFolder(new Uint8Array([1, 2, 3, 4])))).toBe(UPLOAD_WORDS.notZip);
     expect(await refusal(readAppFolder(await zipOf({ "app.json": APP, "../evil.md": "x" })))).toMatch(/leaves its folder/);
+  });
+
+  // Review F2: a local header that names another entry than the central list. The zip of the verifier,
+  // with synthetic names: app.json, data/part.json and notes.txt.
+  it("refuses a zip whose local headers do not agree with its own list, and names the file", async () => {
+    const bad = Uint8Array.from(Buffer.from(
+      "UEsDBBQAAAAIAC5GiF3QAiX7EwAAABUAAAAIAAAAYXBwLmpzb26rVspMUbJSKlDSUcpLzE0FM2sBWFhYWBQAAAAIAC5GiF1Dv6ajBAAAAAIAAAAOAAAAZGF0YS9wYXJ0Lmpzb26rrgUAUEsDBBQAAAAIAC5GiF2GphA2BwAAAAUAAAAJAAAAbm90ZXMudHh0y0jNyckHAFBLAQIUAxQAAAAIAC5GiF3QAiX7EwAAABUAAAAIAAAAAAAAAAAAAACAAQAAAABhcHAuanNvblBLAQIUAxQAAAAIAC5GiF1Dv6ajBAAAAAIAAAAOAAAAAAAAAAAAAACAATkAAABkYXRhL3BhcnQuanNvblBLAQIUAxQAAAAIAC5GiF2GphA2BwAAAAUAAAAJAAAAAAAAAAAAAACAAWkAAABub3Rlcy50eHRQSwUGAAAAAAMAAwCpAAAAlwAAAAAA",
+      "base64",
+    ));
+    const message = await refusal(readAppFolder(bad, "badlocal.zip"));
+    expect(message).toContain("does not agree with its own list");
+    expect(message).toContain('"data/part.json"');
+    expect(message).toContain("Nothing was sent.");
   });
 
   it("sends nothing to the server when it refuses", async () => {
@@ -287,5 +306,88 @@ describe("check first, then one create", () => {
     const out = await checkFolder(folder.files, f as unknown as typeof fetch);
     expect(out.ok && out.check.ok).toBe(true);
     expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({ files: { "app.json": APP, "data/stock.json": "{}" } });
+  });
+});
+
+// Review F1: a good folder with README.md. The store refuses each other path that is not a .ts or a
+// .tsx file, with one sentence and no file. So the words name the files, and never say Studio keeps them.
+describe("the words of a check (review F1)", () => {
+  const failed = (otherPaths: string[], problems: FolderProblem[] = [{ file: null, line: null, path: "$.files", message: STORE_FILE_RULE }]) => ({
+    ok: false, problems, otherPaths, recordActions: { added: [], skipped: [] },
+  });
+
+  it("names each file that an app folder cannot hold, and drops the sentence that names none", () => {
+    const view = checkView(failed(["README.md", "lib/util.ts", "notes.txt"]));
+    expect(view.notApp).toEqual(["README.md", "notes.txt"]);
+    expect(view.problems).toEqual([]);
+    expect(view.kept).toEqual([]);
+    expect(view.wholeKit).toBe(false);
+  });
+
+  it("never says Studio keeps a file when the check failed", () => {
+    expect(checkView(failed(["lib/util.ts"], [{ file: "app.json", line: 2, path: "$", message: "bad" }])).kept).toEqual([]);
+  });
+
+  it("keeps each other problem, and the sentence when it names no file of the list", () => {
+    const other = { file: "data/part.json", line: 3, path: "$.fields", message: "fields is a list." };
+    const view = checkView(failed(["notes.txt"], [other, { file: null, line: null, path: "$.files", message: STORE_FILE_RULE }]));
+    expect(view.problems).toEqual(["data/part.json, line 3: fields is a list."]);
+    expect(checkView(failed([])).problems).toEqual([STORE_FILE_RULE]);
+  });
+
+  it("names the files that Studio keeps only after a passed check", () => {
+    const view = checkView({ ok: true, problems: [], otherPaths: ["lib/util.ts"], recordActions: { added: [], skipped: [] } });
+    expect(view.kept).toEqual(["lib/util.ts"]);
+    expect(view.notApp).toEqual([]);
+  });
+
+  it("tells a member who zipped the whole kit folder what to zip", () => {
+    const view = checkView(failed(["CLAUDE.md", "SHA256SUMS", "package.json", "schemas/app.schema.json", "types/cc.d.ts"]));
+    expect(view.wholeKit).toBe(true);
+    expect(view.notApp).toEqual(["CLAUDE.md", "SHA256SUMS", "package.json", "schemas/app.schema.json"]);
+    expect(CHECK_WORDS.wholeKit).toContain("app.json");
+  });
+
+  it("the step text says what to put in the zip and what to leave out", () => {
+    for (const w of ["app.json", "data/", "pages/", "workflows/", "README.md", "package.json", "kit"]) expect(UPLOAD_WORDS.step).toContain(w);
+  });
+});
+
+// Review F4 and F5: the answer of a save.
+describe("the answer of a save (review F4 and F5)", () => {
+  const folder = { files: { "app.json": APP }, dropped: [], stripped: null, suggestedName: "Stock room" };
+  const checked = { at: "checked" as const, file: "s.zip", folder, check: { ok: true, problems: [], otherPaths: [], recordActions: { added: [], skipped: [] } } };
+
+  it("opens no page when the panel is gone or a newer zip was chosen", () => {
+    expect(afterSave({ ok: true, packageId: "pkg-1" }, false)).toEqual({ open: null, error: null });
+    expect(afterSave({ ok: false, refusal: { kind: "network", message: ANSWER_WORDS.network } }, false)).toEqual({ open: null, error: null });
+    expect(afterSave({ ok: true, packageId: "pkg-1" }, true)).toEqual({ open: "pkg-1", error: null });
+  });
+
+  it("a failed save is an error beside the checked folder, so Save may run again", async () => {
+    const refusalAnswer = { kind: "network" as const, message: ANSWER_WORDS.network };
+    expect(afterSave({ ok: false, refusal: refusalAnswer }, true)).toEqual({ open: null, error: refusalAnswer });
+    // The state stays checked, so the name field stays and Save is on once the save ends.
+    expect(canSaveFolder(checked, "Stock room", false)).toBe(true);
+    expect(canSaveFolder(checked, "Stock room", true)).toBe(false);
+    expect(canSaveFolder(checked, "  ", false)).toBe(false);
+    // The network drops once, then the server answers: the second press sends a second request.
+    let n = 0;
+    const f = vi.fn(async () => {
+      if (++n === 1) throw new TypeError("network");
+      return answer(201, { package_id: "pkg-2" });
+    });
+    const save = onceSave((name: string) => createFromFolder(name, { "app.json": APP }, f as unknown as typeof fetch));
+    expect(await save("Stock room")).toEqual({ ok: false, refusal: refusalAnswer });
+    expect(await save("Stock room")).toEqual({ ok: true, packageId: "pkg-2" });
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it("a retry after the server made the draft leads to that draft, not a second one", async () => {
+    const f = vi.fn(async () => answer(409, { detail: { code: "package_exists", package_id: "pkg-1" } }));
+    const made = await createFromFolder("Stock room", { "app.json": APP }, f as unknown as typeof fetch);
+    const next = afterSave(made, true);
+    expect(next.open).toBeNull();
+    expect(next.error).toEqual({ kind: "package-exists", message: ANSWER_WORDS.packageExists, packageId: "pkg-1" });
   });
 });
