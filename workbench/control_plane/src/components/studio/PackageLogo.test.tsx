@@ -43,7 +43,7 @@ describe("PackageLogo", () => {
   it("is the one logo that the card and the bar draw, and names no colour", () => {
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
     expect(read("../../app/studio/components/AppsGallery.tsx")).toContain("<PackageLogo");
-    expect(read("../../app/studio/build/components/LogoMenu.tsx")).toContain("<PackageLogo");
+    expect(read("./LogoMenu.tsx")).toContain("<PackageLogo");
     expect(read("./PackageLogo.tsx")).not.toMatch(/#[0-9a-f]{3,8}\b|\b(?:bg|text|border)-(?:sky|red|blue|green)-\d/i);
   });
 });

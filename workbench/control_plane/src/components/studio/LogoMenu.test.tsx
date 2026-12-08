@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { makeLogo, uploadLogo } from "@/lib/studio/logoApi";
 import LogoMenu from "./LogoMenu";
 
+
 const PKG = "6f1f7a3e-2b0f-4f43-a3a5-0d3f8f6f9c11";
 
 describe("LogoMenu", () => {

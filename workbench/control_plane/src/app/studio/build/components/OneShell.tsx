@@ -22,7 +22,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { AppTopBar } from "@/components/AppTopBar";
-import LogoMenu from "./LogoMenu";
+import LogoMenu from "@/components/studio/LogoMenu";
 import Tabs from "@/components/Tabs";
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
