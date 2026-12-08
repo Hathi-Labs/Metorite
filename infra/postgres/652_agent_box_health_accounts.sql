@@ -1,5 +1,5 @@
 -- ============================================================================
--- 642_agent_box_health_accounts.sql — the accounts of a machine (FLEET-8,
+-- 652_agent_box_health_accounts.sql — the accounts of a machine (FLEET-8,
 -- Metorite task 5089, agent_coordination.md §3.14 rules F2 to F4, D252).
 --
 -- What: two nullable columns on the machine record of SW-77a (migration
@@ -27,8 +27,8 @@
 -- route (`gateway/routes/box_health.py`) and the edge check each value first
 -- (422), by the one rule of acb_auth/agent_oauth.py (`box_accounts_ok`).
 --
--- The number (R1): main holds 640, and an open pull request (3918) books
--- 641, so this slice takes 642. Re-check it at merge. Pinned by
+-- The number (R1): main holds 651 on 2026-12-08, so this slice takes 652
+-- (renumbered from 642 at merge). Re-check it at merge. Pinned by
 -- tests/unit/test_agent_box_health_r8.py, which finds this file by CONTENT,
 -- never by number.
 -- ============================================================================
