@@ -38,6 +38,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from email_ingestion import llm_cap
+from gateway.routes.email import core as email_core
 
 from tests.unit.test_email_insights_job import (  # noqa: F401
     _DB_GATE,
@@ -144,5 +145,29 @@ class TestTheRun:
             assert [str(f["message_id"]) for f in _facts(p.admin_engine, one.aid)] == [old]
             assert _row(p.admin_engine, old).insights_at is not None
             assert total["capped"] >= 1
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_busy_row_is_read_once_in_a_run(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9: a row that a batch found busy is not read
+        again 1 s later in the same run, so it costs no second screen call."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise RuntimeError("router down")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        box = _box(p, p.org_b, tag)
+        mid = _message(p.admin_engine, org=p.org_b, aid=box.aid, age=timedelta(days=5))
+        try:
+            async with _as_app(p, p.org_b):
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=50)
+            assert [s["message_id"] for s in model.screens].count(mid) == 1
+            assert total["busy"] >= 1
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
         finally:
             _purge(p.admin_engine, tag)

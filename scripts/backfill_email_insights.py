@@ -113,10 +113,14 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
     from gateway.routes.email.scheduler_hooks import as_mailbox_owner
 
     used = idle = 0
+    # A row that a batch found busy (a file it could not fetch, a model that
+    # did not answer) is not read again in this run. A later run tries it.
+    busy: set[str] = set()
     while idle < MAX_IDLE_IN_A_ROW and budget - used > 0:
         stats = await as_mailbox_owner(run_batch)(
             acct, limit=batch, backlog=True, max_calls=budget - used,
-            daily_cap=False)
+            daily_cap=False, skip_ids=frozenset(busy))
+        busy |= stats.busy_ids
         used += stats.calls
         got["batches"] += 1
         got["read"] += stats.read
@@ -124,6 +128,7 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
         got["facts"] += stats.facts
         got["skipped"] += sum(stats.skipped.values())
         got["failed"] += stats.failed
+        got["busy"] += stats.busy
         if stats.read == 0 or stats.stopped in ("opted_out", "budget", "max_calls"):
             if stats.stopped == "max_calls":
                 got["capped"] += 1
@@ -137,7 +142,7 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
 async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> dict[str, int]:
     from acb_common.db import bind_tenant, release_tenant
 
-    keys = ("batches", "read", "calls", "facts", "skipped", "failed", "capped")
+    keys = ("batches", "read", "calls", "facts", "skipped", "failed", "busy", "capped")
     total = dict.fromkeys(keys, 0)
     for org in orgs:
         got = dict.fromkeys(keys, 0)
