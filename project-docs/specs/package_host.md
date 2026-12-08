@@ -47,6 +47,7 @@ This spec does not add a second app model. It grows the AI Studio package (`ai_s
 6. **No move without consent.** The AI never moves a stable region (§9.2).
 7. **No schema change for each tenant.** A field extension is a row, never a column (§8.3).
 8. **No cross-company marketplace.** That needs its own spec. A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8). **Amended by D207 (2026-11-11) for stages 1 and 2.** `app_marketplace.md` owns the App Store. Each install runs in its own company.
+   **D259 (2026-12-08)** also lifts it for community apps and for "Load from GitHub" (`app_store.md` §13).
 
 ---
 

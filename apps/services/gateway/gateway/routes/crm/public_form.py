@@ -673,6 +673,18 @@ _RECENT_SINCE_SQL = (
     f"AND created_at > CAST(:since AS timestamptz) - interval '{DUPLICATE_MINUTES} minutes' "
     "LIMIT 1"
 )
+#: The twin check of a minimal write (task 5569): each record that the same
+#: answers reached from this form, in the window of :data:`_RECENT_SQL` at the
+#: door and of :data:`_RECENT_SINCE_SQL` in a retry. It names no person, so it
+#: still works when the match of the full write failed.
+_TWINS_SQL = (
+    "SELECT record_kind, record_id FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+    "AND answers = CAST(:a AS jsonb) AND record_id IS NOT NULL "
+    "AND id IS DISTINCT FROM CAST(:self AS uuid) "
+    "AND created_at > COALESCE(CAST(:since AS timestamptz), now()) "
+    f"- interval '{DUPLICATE_MINUTES} minutes' "
+    "ORDER BY created_at DESC, id DESC LIMIT 20"
+)
 _ACTIVE_SQL = (
     "SELECT lower(email) AS email FROM app_user "
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
@@ -1212,6 +1224,13 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             params.update({"self": twin_of[0], "since": twin_of[1]})
             return (await db.execute(text(_RECENT_SINCE_SQL), params)).first() is not None
 
+        async def twins() -> list[tuple[str, str]]:
+            rows = (await db.execute(text(_TWINS_SQL), {
+                "f": str(form.id), "a": _answers_json(answers),
+                "self": twin_of[0] if twin_of is not None else None,
+                "since": twin_of[1] if twin_of is not None else None})).fetchall()
+            return [(str(r.record_kind), str(r.record_id)) for r in rows]
+
         ctx = form_targets.SubmitContext(
             db=db, org=org, form_id=str(form.id), form_name=str(form.name), values=values,
             summary=summary(fields, answers), tag=tag,
@@ -1220,6 +1239,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             deal_pipeline_id=str(form.deal_pipeline_id) if form.deal_pipeline_id else None,
             deal_stage_id=str(form.deal_stage_id) if form.deal_stage_id else None,
             window_since=twin_of[1] if twin_of is not None else None,
+            twins=twins,
         )
         async with db.begin_nested():
             made = await target.create(ctx)
