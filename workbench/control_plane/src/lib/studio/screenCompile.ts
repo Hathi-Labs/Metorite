@@ -348,12 +348,24 @@ export function tailwindCandidates(files: ScreenFiles): string[] {
 }
 
 /**
+ * STU-CF-R3 (task 5554). The candidates that the screen CSS must define: the ones of `tailwindCandidates`
+ * that the kit stylesheet does not define. The frame sheet holds the kit block, then the screen block.
+ * A class that both define would come twice, and the later copy would win over the kit's order of a
+ * shorthand and a longhand (`px-2.5` over `pl-8` on the search field with an icon). So the screen
+ * never redefines a kit class, and the order of the two blocks stops mattering for them.
+ */
+export function screenCandidates(files: ScreenFiles, kitSet?: ReadonlySet<string>): string[] {
+  const all = tailwindCandidates(files);
+  return kitSet && kitSet.size ? all.filter((c) => !kitSet.has(c)) : all;
+}
+
+/**
  * The CSS for the classes of a screen, over `themeCss` (`screenTailwindInput` in `frameBuild.ts`).
  * Each colour class reads a token of the app (`bg-card`, `text-muted-foreground`), and the frame
  * stylesheet aliases each token to a `--cc-*` value. The input has no raw palette.
  */
-export async function screenTailwindCss(tailwind: TailwindApi, themeCss: string, files: ScreenFiles): Promise<string> {
-  const candidates = tailwindCandidates(files);
+export async function screenTailwindCss(tailwind: TailwindApi, themeCss: string, files: ScreenFiles, kitSet?: ReadonlySet<string>): Promise<string> {
+  const candidates = screenCandidates(files, kitSet);
   if (!candidates.length) return "";
   const compiler = await tailwind.compile(themeCss, {
     loadStylesheet: async (id: string) => {
@@ -387,7 +399,7 @@ export async function compileWithEsbuild(
   esbuild: EsbuildApi,
   files: ScreenFiles,
   entry: string = SCREEN_ENTRY,
-  tailwind?: { api: TailwindApi; themeCss: string },
+  tailwind?: { api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> },
 ): Promise<CompileResult> {
   const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
@@ -414,7 +426,7 @@ export async function compileWithEsbuild(
     let css = "";
     if (tailwind) {
       try {
-        css = await screenTailwindCss(tailwind.api, tailwind.themeCss, files);
+        css = await screenTailwindCss(tailwind.api, tailwind.themeCss, files, tailwind.kitClasses);
       } catch {
         // A screen with no CSS of its own still draws with the kit CSS.
         css = "";

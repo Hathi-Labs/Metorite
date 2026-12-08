@@ -353,3 +353,27 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
     }),
   );
 }
+
+/**
+ * STU-CF-R3 (task 5554). Every class that the utilities layer of the kit stylesheet defines, sorted,
+ * with the CSS escapes undone (`.px-2\.5` is `px-2.5`, `.hover\:bg-x:hover` is `hover:bg-x`). The screen
+ * compile drops each of these from its own candidates. A screen block that defines a kit class again
+ * comes later in the sheet, and its copy would beat the kit's order of shorthand and longhand rules
+ * (`px-2.5` over `pl-8` on a search field with an icon).
+ */
+export function kitClassNames(css: string): string[] {
+  const out = new Set<string>();
+  const unescape = (raw: string) =>
+    raw
+      .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+      .replace(/\\(.)/g, "$1");
+  for (const block of cssBlocks(css, "@layer utilities")) {
+    for (const m of block.matchAll(/(?<=^|[{};])\s*([^{};]+)\{/g)) {
+      for (const sel of m[1].split(",")) {
+        const lead = /^\s*\.((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[^\\\s.:,>+~[{&])+)/.exec(sel);
+        if (lead) out.add(unescape(lead[1]));
+      }
+    }
+  }
+  return [...out].sort();
+}

@@ -109,7 +109,7 @@ describe("the asset swap", () => {
     const wasm = path.join(parent, "fake.wasm");
     writeFileSync(wasm, Buffer.from([0, 97, 115, 109]));
     const manifest = await main(["--if-flag"], { [FLAG]: "1" }, { out, loadEnv: false, build: fakeBuild, wasm });
-    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit.css", "manifest.json", "runtime.js", "screen-tailwind.css", "vendor"]);
+    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit-classes.json", "kit.css", "manifest.json", "runtime.js", "screen-tailwind.css", "vendor"]);
     const onDisk = JSON.parse(readFileSync(path.join(out, "manifest.json"), "utf8"));
     expect(onDisk).toEqual(manifest);
     expect(onDisk).toMatchObject({ version: "test-1", runtime: "runtime.js", css: "kit.css" });

@@ -29,6 +29,7 @@ import * as ReactDOMClient from "react-dom/client";
 import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
+import { runLayoutLint } from "@/lib/studio/layoutLint";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { readResult } from "@/lib/studio/readResult";
@@ -51,6 +52,9 @@ function reportRender(painted: boolean, note?: string): void {
   }
 }
 
+/** How long after the first paint the layout lint measures. */
+const LAYOUT_LINT_DELAY_MS = 800;
+
 /** How long the beacon waits for an animation frame before it reports anyway. */
 const BEACON_FALLBACK_MS = 500;
 
@@ -66,7 +70,11 @@ function RenderBeacon(): null {
       if (done) return;
       done = true;
       const root = document.getElementById("root");
-      reportRender(!!root && rootPainted(root), root && rootPainted(root) ? undefined : "The screen drew nothing.");
+      const painted = !!root && rootPainted(root);
+      reportRender(painted, painted ? undefined : "The screen drew nothing.");
+      // STU-CF-R3: a layout fault of the kit shapes is a console error, so the render check fails the draft.
+      // It waits a little, so rows that came after the first commit are drawn too. The draft check settles 2.5 s.
+      if (painted) setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
     };
     const id = requestAnimationFrame(report);
     const timer = setTimeout(report, BEACON_FALLBACK_MS);

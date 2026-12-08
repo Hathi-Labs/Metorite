@@ -38,14 +38,28 @@ const scope = self as unknown as WorkerScope;
 
 let compiler: Promise<EsbuildApi> | null = null;
 /** The Tailwind of the classes of a screen (STU-CF-R1): `compile()` of the package, over the theme asset. */
-let tailwind: Promise<{ api: TailwindApi; themeCss: string } | undefined> | null = null;
+let tailwind: Promise<{ api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> } | undefined> | null = null;
 
-function loadTailwind(): Promise<{ api: TailwindApi; themeCss: string } | undefined> {
+function loadTailwind(): Promise<{ api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> } | undefined> {
   tailwind ??= (async () => {
     try {
-      const [mod, res] = await Promise.all([import("tailwindcss"), fetch(`${SCREEN_ASSET_BASE}/screen-tailwind.css`, { credentials: "same-origin" })]);
+      const [mod, res, kitRes] = await Promise.all([
+        import("tailwindcss"),
+        fetch(`${SCREEN_ASSET_BASE}/screen-tailwind.css`, { credentials: "same-origin" }),
+        fetch(`${SCREEN_ASSET_BASE}/kit-classes.json`, { credentials: "same-origin" }).catch(() => null),
+      ]);
       if (!res.ok) return undefined;
-      return { api: mod as unknown as TailwindApi, themeCss: await res.text() };
+      // STU-CF-R3: the classes of the kit stylesheet. Without the list the screen compiles as before.
+      let kitClasses: Set<string> | undefined;
+      try {
+        if (!kitRes || !kitRes.ok) throw new Error("no list");
+        const list: unknown = await kitRes.json();
+        if (!Array.isArray(list)) throw new Error("not a list");
+        kitClasses = new Set(list.filter((c): c is string => typeof c === "string"));
+      } catch {
+        console.warn("The list of kit classes (kit-classes.json) did not load, so the screen CSS may repeat a kit class.");
+      }
+      return { api: mod as unknown as TailwindApi, themeCss: await res.text(), kitClasses };
     } catch {
       // A screen with no CSS of its own still draws. The next job tries again.
       tailwind = null;
