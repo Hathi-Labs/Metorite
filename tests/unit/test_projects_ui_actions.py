@@ -491,6 +491,8 @@ def test_the_reader_finds_the_client_objects_and_their_routes() -> None:
         "agentsOverviewApi",
         "agentMapApi",
         "agentRecentRunsApi",
+        # SW-121b: "Who answers for me".
+        "answerStandInsApi",
     }
     assert len(methods) >= 100
     # A constant of the object is not a method.
