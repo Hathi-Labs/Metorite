@@ -28,6 +28,7 @@ import * as ReactDOMClient from "react-dom/client";
 
 import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
+import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 
 interface ScreenSdk {
@@ -35,6 +36,29 @@ interface ScreenSdk {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
   };
+  /** STU-CF-R3: tell the page what the first paint held. Old pages have none. */
+  rendered?: (painted: boolean, note?: string) => void;
+}
+
+/** Tell the page that the first paint held something (`painted`), or nothing or a crash. Never throws. */
+function reportRender(painted: boolean, note?: string): void {
+  try {
+    (window as unknown as { cc?: ScreenSdk }).cc?.rendered?.(painted, note);
+  } catch {
+    /* the report is best effort */
+  }
+}
+
+/** After the first commit, one frame later: report whether `#root` holds a painted screen. */
+function RenderBeacon(): null {
+  React.useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const root = document.getElementById("root");
+      reportRender(!!root && rootPainted(root), root && rootPainted(root) ? undefined : "The screen drew nothing.");
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return null;
 }
 
 /** The words of a refused change, from the error of the SDK: the reason of the door, or the code sentence. */
@@ -92,6 +116,7 @@ class ScreenBoundary extends Component<{ children: ReactNode }, BoundaryState> {
   }
   componentDidCatch(err: unknown, info: ErrorInfo): void {
     console.error(err instanceof Error ? err : new Error(String(err)), info.componentStack ?? "");
+    reportRender(false, "The screen threw while it drew.");
   }
   render(): ReactNode {
     if (this.state.error === null) return this.props.children;
@@ -116,7 +141,7 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   }
   const screen = createElement(Screen, { door: frameDoor() });
   ReactDOMClient.createRoot(el).render(
-    createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
+    createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen), createElement(RenderBeacon)),
   );
 }
 

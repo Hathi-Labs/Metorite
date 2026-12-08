@@ -203,8 +203,13 @@ export function cleanCheckLine(text: string): string {
   return Array.from(clean).slice(0, CHECK_ERROR_CHARS).join("");
 }
 
-/** The body of `PUT .../files/check`: one result of one screen, with its exact six keys. */
+/** The body of `PUT .../files/check`: one result of one screen, with its exact seven keys. */
 export interface CheckBody {
+  /**
+   * STU-CF-R3. True only when the screen compiled, mounted, painted text with no runtime error. A body with
+   * `ok` true and `rendered` false cannot exist: `ok` waits for the paint.
+   */
+  rendered?: boolean;
   based_on: string;
   entry: string;
   compiler: string;
@@ -242,6 +247,7 @@ export function checkBody(entry: string, basedOn: string | null, outcome: Screen
     compiler: outcome.compiler,
     runtime: outcome.runtime !== null && VERSION_TOKEN.test(outcome.runtime) ? outcome.runtime : null,
     ok: check.ok,
+    rendered: false,
     errors: check.ok ? [] : errors,
   };
   while (body.errors.length > 1 && checkBodyBytes(body) > MAX_CHECK_BODY_BYTES) body.errors.pop();
@@ -354,6 +360,27 @@ export const RUNTIME_SETTLE_MS = 2_500;
 export const MAX_RUNTIME_LINES = 5;
 
 /**
+ * STU-CF-R3. How long after its load a frame has to report its first paint. A frame that says nothing in
+ * this time is a blank screen: the result is not `ok`.
+ */
+export const RENDER_WAIT_MS = 8_000;
+
+/** The words of a screen that never painted, for a member who reads the check lines. */
+export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";
+
+/**
+ * The body of a result that holds the verdict of the first paint (STU-CF-R3). `painted` true keeps a body that
+ * compiled as `ok` and sets `rendered`. `painted` false makes it not `ok` and adds one line with the reason. A body
+ * that did not compile stays as it is.
+ */
+export function withRender(body: CheckBody, painted: boolean, note?: string): CheckBody {
+  if (!body.ok) return body;
+  if (painted) return { ...body, rendered: true };
+  const line = cleanCheckLine(`${body.entry}:1:1 render error: ${(note ?? "").replace(/\s+/g, " ").trim() || NO_PAINT_LINE}`);
+  return { ...body, ok: false, rendered: false, errors: [line] };
+}
+
+/**
  * The body of a result that also holds the runtime errors of the frame (STU-CF-R2). A screen that throws,
  * rejects a promise or logs `console.error` is not `ok`. The lines keep the six keys of the body, and each line
  * loses its hidden characters and is cut. No line: the body stays as it is.
@@ -365,7 +392,7 @@ export function withRuntimeErrors(body: CheckBody, messages: readonly string[]):
     .slice(0, MAX_RUNTIME_LINES);
   if (!lines.length) return body;
   const errors = [...body.errors, ...lines].slice(0, MAX_CHECK_ERRORS);
-  return { ...body, ok: false, errors };
+  return { ...body, ok: false, rendered: false, errors };
 }
 
 /** A new body for a key that the ledger holds: a runtime error that came after the first send. The send is pending. */

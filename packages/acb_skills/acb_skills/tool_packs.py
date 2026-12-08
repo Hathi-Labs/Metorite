@@ -1458,7 +1458,8 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   with the package id and one piece {need, source "custom", kind "screen", gap}.
   A manifest change after it needs a new card. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
-  only when the answer is ok.
+  only when the answer is ok. Never say built, live or published before ok:
+  ok means the screen drew with data and threw no error.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1503,6 +1504,19 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
   bg-primary/10. Write no colour literal. Read tokens for a canvas with getComputedStyle.
   Icons go through <Icon name="Save" />. Give each view one main action, a Button with variant "primary". Show an empty state for no rows. Give each control a real label.
+- SAMPLE DATA. Seed real-looking names, companies, items and amounts, with dates
+  relative to today: some overdue, some upcoming. Never "Customer 1", "Title 1"
+  or "Subject 3". Seed enough rows that each view shows something: board columns
+  filled, totals above zero, the wizard with content.
+- ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
+  the same words and no repeated section title. Each view has one primary action,
+  placed in the AppShell actions.
+- FIGURES. A computed figure agrees with the data: the on-time rate, totals and
+  counts. Show money with formatMoney from @cc/ui/blocks, never by hand.
+- The last message to the member shows no id such as purchase_request. Say the
+  plural label, such as Purchase requests.
+- If a publish says the workspace is full, tell the member in words: delete an
+  old app they do not use, or ask an admin. Never stop in silence.
 - EXAMPLE:
   import { PageHeader, Button, FileDrop } from "@cc/ui/blocks";
   export default function Screen({ door }) {
