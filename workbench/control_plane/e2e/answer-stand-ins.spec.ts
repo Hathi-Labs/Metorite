@@ -66,6 +66,7 @@ async function stub(
     for_others?: Record<string, unknown>[];
     why?: string;
     url?: string;
+    slowRead?: number;
   } = {},
 ) {
   const posts: Record<string, unknown>[] = [];
@@ -83,6 +84,7 @@ async function stub(
       return route.fulfill({ json: { rows: [{ email: "ada@example.com", display_name: "Ada Admin" }] } });
     }
     if (path === BASE && method === "GET") {
+      if (opts.slowRead) await new Promise((done) => setTimeout(done, opts.slowRead));
       if (opts.off) return route.fulfill({ status: 404, json: { detail: "Not Found" } });
       if (failRead) return route.fulfill({ status: 500, body: "Internal Server Error" });
       return route.fulfill({ json: { mine, for_others: opts.for_others ?? [] } });
@@ -267,4 +269,63 @@ test("at compact density the panel stays inside the window", async ({ page }) =>
     const right = await control.evaluate((el) => el.getBoundingClientRect().right);
     expect(right).toBeLessThanOrEqual(1440);
   }
+});
+
+for (const width of [768, 1024]) {
+  test(`at ${width} px the panel stands over the page, inside the window`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height: 900 });
+    await stub(page, { url: "/projects?app=questions&panel=stand-ins", mine: [record()] });
+    await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+    await expect(panel(page)).toHaveCSS("position", "fixed");
+    const box = (await panel(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    // Nothing paints over the panel: Close takes the click.
+    await panel(page).getByRole("button", { name: "Close" }).click();
+    await expect(panel(page)).toHaveCount(0);
+  });
+}
+
+test("a late stand-in read keeps the answer that the member types", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { why: "asked_you", slowRead: 6000 });
+  const answer = page.getByPlaceholder("Or type your own answer");
+  await answer.fill("my half written answer", { timeout: 30_000 });
+  await expect(page.locator("[data-stand-in-card-action]")).toHaveCount(0);
+  await expect(page.locator("[data-stand-in-card-action]")).toBeVisible({ timeout: 30_000 });
+  await expect(answer).toHaveValue("my half written answer");
+});
+
+test("a failed read draws no card action", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { why: "asked_you", failRead: true });
+  await expect(page.locator("[data-stand-ins-door]")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("[data-stand-in-card-action]")).toHaveCount(0);
+});
+
+test("Escape closes the panel and gives the focus back to the door", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page);
+  const door = page.locator("[data-stand-ins-door]");
+  await door.click({ timeout: 30_000 });
+  await expect(panel(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+  await expect(door).toBeFocused();
+});
+
+test("a person who already answers is not added again, and the empty line holds", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { posts } = await stub(page, {
+    mine: [record()],
+    url: "/projects?app=questions&panel=stand-ins",
+  });
+  await panel(page).getByRole("combobox").click({ timeout: 30_000 });
+  await page.getByRole("option", { name: /Ada Admin/ }).click();
+  await panel(page).getByRole("button", { name: "Add", exact: true }).click();
+  await expect(panel(page).locator("[data-stand-in-add-error]")).toContainText("already answers for you");
+  expect(posts).toHaveLength(0);
+  await panel(page).getByRole("button", { name: "Remove" }).click();
+  await expect(panel(page).locator("[data-stand-ins-empty]")).toBeVisible();
 });

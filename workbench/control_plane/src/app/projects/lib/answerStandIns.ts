@@ -25,6 +25,9 @@ import type { QuestionWhy } from "./agentQuestions";
 /** The query value that opens the panel: `?app=questions&panel=stand-ins`. */
 export const STAND_INS_PANEL = "stand-ins";
 
+/** The window width from which the panel is a docked column. */
+export const STAND_INS_DOCK_MIN_PX = 1280;
+
 export const STAND_INS_COPY = {
   door: "Who answers for me",
   title: "Who answers for me",
@@ -43,6 +46,7 @@ export const STAND_INS_COPY = {
   addFailed: "Could not add the stand-in.",
   endFailed: "Could not end it.",
   pastDay: "Pick a day that has not passed.",
+  already: "This person already answers for you. Remove them first to change the end date.",
   confirmTitle: "Add a stand-in",
   confirmLabel: "Add stand-in",
   cardAction: "Let an admin answer for me",

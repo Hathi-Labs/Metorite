@@ -12,15 +12,15 @@
  * confirm sends the POST. No line here says that a person was told: the bell of
  * a create and a revoke is not built (task 5456).
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
-import { RailRow } from "@/components/ui/RailRow";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { LAYER_CLASS } from "@/lib/layers";
 
 import {
   STAND_INS_COPY as C,
@@ -42,6 +42,8 @@ export interface StandInsPanelProps {
   error: string | null;
   /** `card` when the card action opened the panel. The POST sends it as `via`. */
   via: StandInVia;
+  /** True: a column beside the list. False: it stands over the page. */
+  docked: boolean;
   onReload: () => void;
   onClose: () => void;
 }
@@ -63,9 +65,10 @@ function StandInRecord({
   return (
     <li className="space-y-0.5 py-1" data-stand-in-row={record.id}>
       <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <RailRow label={record.display_name} />
-        </div>
+        {/* Text, not a `RailRow`: a record opens nothing, so it is no button. */}
+        <p className="min-w-0 flex-1 truncate px-2 text-sm text-foreground" title={record.display_name}>
+          {record.display_name}
+        </p>
         <Button size="sm" variant="secondary" disabled={busy} data-stand-in-act="" onClick={onAct}>
           {action}
         </Button>
@@ -87,7 +90,7 @@ function StandInRecord({
   );
 }
 
-export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsPanelProps) {
+export function StandInsPanel({ page, error, via, docked, onReload, onClose }: StandInsPanelProps) {
   const toast = useToast();
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [day, setDay] = useState("");
@@ -95,6 +98,16 @@ export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsP
   const [busy, setBusy] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [endError, setEndError] = useState<Record<string, string>>({});
+
+  // The panel takes the keyboard when it opens, and gives it back on close.
+  const rootRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    rootRef.current?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
 
   const search = useCallback(async (q: string) => {
     const all = await standInsApi.candidates();
@@ -108,6 +121,11 @@ export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsP
   function ask() {
     setAddError(null);
     if (!pick) return;
+    // The route answers 200 for an active pair and writes nothing.
+    if (page?.mine.some((r) => r.stand_in.toLowerCase() === pick.id.toLowerCase())) {
+      setAddError(C.already);
+      return;
+    }
     if (day && (day < min || untilToIso(day) === null)) {
       setAddError(C.pastDay);
       return;
@@ -147,13 +165,23 @@ export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsP
     }
   }
 
-  const empty = page !== null && page.mine.length === 0 && page.for_others.length === 0;
+  const empty = page !== null && page.mine.length === 0;
 
   return (
     <aside
       aria-label={C.title}
       data-stand-ins-panel=""
-      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card pb-[var(--phone-bar-h)] sm:static sm:z-auto sm:pb-0 sm:h-full sm:w-full sm:max-w-sm sm:shrink-0 sm:min-w-0 sm:overflow-hidden"
+      ref={rootRef}
+      tabIndex={-1}
+      // Scoped to the panel. The picker and the dialog take their own Escape first.
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.defaultPrevented && !asking) onClose();
+      }}
+      className={`flex min-h-0 flex-col border-l border-border bg-card outline-none ${
+        docked
+          ? "h-full w-full max-w-sm min-w-0 shrink-0 overflow-hidden"
+          : `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)] sm:left-auto sm:w-96 sm:pb-0 sm:shadow-lg`
+      }`}
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>

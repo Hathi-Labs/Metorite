@@ -36,6 +36,7 @@ import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import SelectButton from "@/components/ui/SelectButton";
+import { useViewportWidth } from "@/lib/shell/assistant";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
 
 import {
@@ -77,6 +78,7 @@ import {
 } from "../lib/agentQuestions";
 import {
   STAND_INS_COPY,
+  STAND_INS_DOCK_MIN_PX,
   type StandInVia,
   type StandInsPage,
   cardActionShown,
@@ -193,6 +195,12 @@ export function QuestionsView({
     if (panelOpenFrom(new URLSearchParams(window.location.search).get("panel"))) setPanelOpen(true);
   }, [loadStandIns]);
   const standInsOn = standIns.on === true;
+  // The card action needs a read that succeeded: a failed read does not show
+  // that the flag is on. The door stays, so the error and Retry have a place.
+  const standInsRead = standInsOn && standIns.page !== null;
+  // A docked column needs room beside the shell and the Projects rail. Below
+  // that, and inside a card, the panel stands over the page.
+  const dockStandIns = useViewportWidth() >= STAND_INS_DOCK_MIN_PX && !embedded;
 
   const query = useRef({ scope, project, sort });
   useEffect(() => {
@@ -598,7 +606,7 @@ export function QuestionsView({
                       onAnswer={(answers) => void answer(row, answers)}
                       onDecision={(decision) => void decide(row, decision)}
                       onStandIn={
-                        cardActionShown(row.why, standInsOn)
+                        cardActionShown(row.why, standInsRead)
                           ? () => {
                               setPanelVia("card");
                               setPanelOpen(true);
@@ -637,9 +645,10 @@ export function QuestionsView({
       </div>
       </div>
       {standInsOn ? (
-        <SidePanelMotion docked>
+        <SidePanelMotion docked={dockStandIns}>
           {panelOpen ? (
             <StandInsPanel
+              docked={dockStandIns}
               page={standIns.page}
               error={standIns.error}
               via={panelVia}

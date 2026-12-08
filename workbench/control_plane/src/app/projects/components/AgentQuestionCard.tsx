@@ -109,15 +109,19 @@ export interface AgentQuestionCardProps {
 }
 
 export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProps) {
-  const body = <AgentQuestionCardBody {...props} />;
-  if (!onStandIn || props.answer || !props.open) return body;
+  const shown = Boolean(onStandIn) && !props.answer && props.open;
+  // ⚠️ The same tree with and without the button. `onStandIn` arrives after the
+  // stand-in read, and a new element type above the card would mount it again
+  // and erase an answer that the member types.
   return (
-    <div className="space-y-1.5" data-agent-question-stand-in="">
-      {body}
-      <Button variant="text" size="none" icon="UserPlus" className="gap-1.5 text-xs font-normal" data-stand-in-card-action="" onClick={onStandIn}>
-        {STAND_INS_COPY.cardAction}
-      </Button>
-    </div>
+    <>
+      <AgentQuestionCardBody {...props} />
+      {shown ? (
+        <Button variant="text" size="none" icon="UserPlus" className="mt-1.5 gap-1.5 text-xs font-normal" data-stand-in-card-action="" onClick={onStandIn}>
+          {STAND_INS_COPY.cardAction}
+        </Button>
+      ) : null}
+    </>
   );
 }
 
