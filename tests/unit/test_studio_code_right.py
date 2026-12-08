@@ -999,7 +999,7 @@ def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -
             ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
             ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
             ("approve_version", "    a = _member(approver)\n"),
-            ("check_draft_files", "    check_file_paths(files)\n")):
+            ("check_draft_files", "    with _path_refusal():\n        check_file_paths(files)\n")):
         assert src.count(anchor) == 1, fn
         mutated = src.replace(anchor, "    code_right.code_refusal\n" + anchor, 1)
         assert fn in code_right_readers(mutated), fn
