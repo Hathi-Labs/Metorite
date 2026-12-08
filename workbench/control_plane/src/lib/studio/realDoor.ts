@@ -44,7 +44,7 @@
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type CoreAnswer, type CoreWriteBody, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
-  type ScreenViewer, type ScreenWriteAnswer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
+  type ScreenAiAnswer, type ScreenAiRequest, type ScreenViewer, type ScreenWriteAnswer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -471,6 +471,37 @@ export function screenWritesUrl(packageId: string): string {
   return `/api/studio/apps/${packageId}/screen/writes`;
 }
 
+/** STU-CF-R3 C. The route of `cc.ai.complete` of a custom screen, through the BFF. */
+export function screenAiUrl(packageId: string): string {
+  return `/api/studio/apps/${packageId}/screen/ai`;
+}
+
+/** STU-CF-R3 C. The refusal while `STUDIO_SCREEN_AI_ORGS` leaves the org out: the route is 404. */
+export const AI_OFF_SENTENCE = "This screen cannot ask the AI here yet.";
+/**
+ * STU-CF-R3 C. The org has no AI credits: the 402 of the Router. The words of
+ * `acb_llm.routed.OUT_OF_CREDITS`. Fence: `test_studio_screen_ai.py`.
+ */
+export const AI_CREDITS_SENTENCE =
+  "Your organization is out of AI credits. An admin can add credits in Settings, Billing.";
+/** STU-CF-R3 C. The viewer used the monthly AI cap of this app: `screen_ai.BUDGET_TEXT`. */
+export const AI_BUDGET_SENTENCE = "This app used all of your AI for this month. It opens again next month.";
+/** STU-CF-R3 C. The AI gave no answer in time, or no answer at all. */
+export const AI_DOWN_SENTENCE = "The AI did not answer, so try again in a minute.";
+
+/**
+ * STU-CF-R3 C. The sentence of a refused AI call. Each one is a constant. A 422 and a 403 keep the
+ * sentence of `mapAnswer`, which is the fixed text of the gateway.
+ */
+export function aiRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  const d = detailOf(body);
+  if (status === 404) return AI_OFF_SENTENCE;
+  if (status === 402) return AI_CREDITS_SENTENCE;
+  if (status === 429 && d.code === "ai_budget_exhausted") return AI_BUDGET_SENTENCE;
+  if (status === 0 || status === 502 || status === 503 || status === 504) return AI_DOWN_SENTENCE;
+  return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
 /** STU-CF-R3 A2. The most ops of one screen batch: `MAX_WRITES_PER_BATCH` of `studio_rules.py`. */
 export const SCREEN_BATCH_MAX = 50;
 /** STU-CF-R3 A2. The refusal of a batch of no op or of more than {@link SCREEN_BATCH_MAX} ops. */
@@ -545,6 +576,32 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       if (out.status !== 200) throw new DoorReadError(coreWriteRefusal(out.status, out.body, out.wait), out.status);
       const b = isObject(out.body) ? out.body : {};
       return { result: b.result ?? null, truncated: b.truncated === true };
+    },
+    // STU-CF-R3 C. ONE model call as the viewer. The body holds the prompt, the data and the cap of
+    // the answer, and never a model or a tier: the server picks it. The BFF signs the proof.
+    async ai(req: ScreenAiRequest): Promise<ScreenAiAnswer> {
+      const sent: Record<string, unknown> = { prompt: req.prompt };
+      if (req.data !== undefined) sent.data = req.data;
+      if (req.max_tokens !== undefined) sent.max_tokens = req.max_tokens;
+      let res: Response;
+      try {
+        res = await fetchImpl(screenAiUrl(opts.packageId), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sent),
+        });
+      } catch {
+        throw new DoorReadError(AI_DOWN_SENTENCE, 0);
+      }
+      const parsed: unknown = await res.json().catch(() => ({}));
+      if (res.status === 200 && isObject(parsed) && typeof parsed.text === "string") {
+        const u = isObject(parsed.usage) ? parsed.usage : {};
+        const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+        return { text: parsed.text, usage: { tokens_in: n(u.tokens_in), tokens_out: n(u.tokens_out) } };
+      }
+      const said = aiRefusal(res.status, parsed, res.headers?.get?.("Retry-After") ?? null);
+      // A 503 of the AI is not a busy door: keep its sentence (`doorRefusal` turns a 503 into runtime_busy).
+      throw new DoorReadError(said, res.status === 503 ? 502 : res.status);
     },
     // STU-CF-R3 A2. The direct writes of a screen: ONE post of every op, all or none. Each op names a
     // verb of an object, and the door maps it to the declared plain action of the manifest, as `run`

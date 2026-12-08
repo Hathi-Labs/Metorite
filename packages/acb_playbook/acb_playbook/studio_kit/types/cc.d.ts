@@ -6,6 +6,8 @@
 // page_size is at most 50. Send page_size as a whole number: the door refuses other text.
 // Call a write of cc.data in a click handler of the viewer. In the 5 s after a click it writes
 // at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.
+// Call cc.ai.complete in a click handler of the viewer too: with no click it is refused, because
+// it spends AI credits. Name no model and no tier. Show the text of the answer as text only.
 // Save a record with lines through cc.door.run(<action>, ...), which opens the card. A cc.data
 // write after a click takes no lines.
 // cc.records.deals, .companies and .contacts have update(id, values), and cc.records.tasks has
@@ -14,6 +16,24 @@
 // values take only the fields that a screen may set: see MOCK_CORE_FIELDS in mock/door.ts. A task
 // create needs project_id. An owner, an assignee and a linked record are refused.
 // truncated only means that the door cut this answer. For the calendar, ask for a shorter window.
+
+export interface ScreenAi {
+    complete(request: ScreenAiRequest): Promise<ScreenAiAnswer>;
+}
+
+export interface ScreenAiAnswer {
+    text: string;
+    usage: {
+        tokens_in: number;
+        tokens_out: number;
+    };
+}
+
+export interface ScreenAiRequest {
+    prompt: string;
+    data?: unknown;
+    max_tokens?: number;
+}
 
 export type ScreenBatchOp = {
     op: "create";
@@ -97,6 +117,7 @@ export interface ScreenSdk {
     };
     me(): Promise<ScreenViewer>;
     data(object: string): ScreenObject;
+    ai: ScreenAi;
     records: {
         deals: ScreenCoreRecord;
         companies: ScreenCoreRecord;

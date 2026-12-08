@@ -1503,6 +1503,16 @@ lists no `core:` row, the door refuses each `core:` action, and
 also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SCREEN_AI_ORGS` opens `cc.ai.complete` of a custom screen
+(`ai_studio.md` §14 Group R3, row R3-C, task 5549). For each listed org, a
+screen makes one model call as the viewer, after a click. Each viewer has a
+monthly token cap for each app. `*` lists every org, and the default is empty.
+Empty means `POST /studio/apps/{id}/screen/ai` answers 404 and no model call
+runs. Its one reader is `gateway.routes.studio.flags.screen_ai_allowed`, and
+each request asks it. It also needs `STUDIO_ORGS` and `STUDIO_SCREEN_SDK_ORGS`.
+A reload applies a change. The flip in production is the owner's only,
+because each call spends credits.
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

@@ -14,6 +14,11 @@ same default. It opens ``cc.me``, ``cc.data`` and ``cc.records`` of a custom
 screen, and the ``core:`` reads of the action door. :func:`screen_sdk_allowed`
 is its one reader. A flip in production is the gate ``enforcement-flip``.
 
+``STUDIO_SCREEN_AI_ORGS`` (STU-CF-R3 C, task 5549) has the same grammar and the
+same default. It opens ``cc.ai.complete`` of a custom screen, and only with
+``STUDIO_SCREEN_SDK_ORGS``. :func:`screen_ai_allowed` is its one reader. The
+flip in production is the owner's only, because each call spends credits.
+
 ``STUDIO_SEARCH_ORGS`` (C5a) has the same grammar and the same default. It
 opens the ``studio`` source of company search. :func:`search_allowed` is its
 one reader.
@@ -455,4 +460,15 @@ def screen_sdk_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_screen_sdk_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def screen_ai_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SCREEN_AI_ORGS`` holds the org, or holds ``*``
+    (STU-CF-R3 C). Default OFF. The one reader of the setting. The org comes
+    from the session, never from request input (R5). The route also needs
+    :func:`screen_sdk_allowed`."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_screen_ai_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

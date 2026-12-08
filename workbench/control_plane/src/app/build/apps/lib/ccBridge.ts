@@ -59,7 +59,7 @@ import { useEffect, useRef } from "react";
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import {
-  type CoreWriteBody, type Row, type ScreenSdkHost, type ScreenViewer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
+  type CoreWriteBody, type Row, type ScreenAiRequest, type ScreenSdkHost, type ScreenViewer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
   rowsMeta,
 } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
@@ -407,6 +407,10 @@ export function buildAppSrcDoc(
  * `records.tasks` holds `create(values)` and `update(id, values)`. Each one posts `act` as a write of
  * `data` does. With no click the parent refuses it ({@link CORE_CLICK_REASON}), because no card exists
  * for a core write.
+ *
+ * STU-CF-R3 C: `window.cc.ai.complete({prompt, data, max_tokens})` posts `ai.complete` with `act`, as a
+ * write does. The parent refuses it with no click ({@link AI_CLICK_REASON}), because each call spends
+ * credits. The frame names no model and no tier. The answer is `{text, usage}`: plain text, never code.
  */
 const SCREEN_SDK = `
 <script>
@@ -426,6 +430,7 @@ const SCREEN_SDK = `
     var TIMEOUT_MS = __TIMEOUT__;
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var ACT_MS = __ACT_MS__;
+    var AI_MS = __AI_TIMEOUT__;
     var seq = 0;
     var pending = Object.create(null);
     // STU-CF-R3 A2. The click guard, taken before any screen code runs: the reader of the
@@ -558,6 +563,9 @@ const SCREEN_SDK = `
           batch: function (ops) { var a = clicked(); return call("data.batch", [name, ops], TIMEOUT_MS, a); }
         });
       },
+      ai: Object.freeze({
+        complete: function (request) { var a = clicked(); return call("ai.complete", [request], AI_MS, a); }
+      }),
       records: Object.freeze({
         deals: reader("deals", true, true, false),
         companies: reader("companies", true, true, false),
@@ -586,6 +594,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
     .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
     .replace("__ACT_MS__", () => String(CLICK_WINDOW_MS))
+    .replace("__AI_TIMEOUT__", () => String((AI_CALL_SECONDS + 5) * 1000))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
@@ -931,6 +940,38 @@ export const RECORD_WRITES: Readonly<Record<string, readonly ("create" | "update
  */
 export const CORE_CLICK_REASON = "A change of company data runs only in a click of the viewer.";
 
+/**
+ * STU-CF-R3 C. The longest wait of `cc.ai.complete` in the parent, in seconds: the 60 s of the BFF and
+ * a margin. The frame waits 5 s more, so the answer of the parent comes first.
+ */
+export const AI_CALL_SECONDS = 65;
+/** STU-CF-R3 C. The most characters of the prompt of `cc.ai.complete`, as `screen_ai.MAX_PROMPT_CHARS`. */
+export const AI_PROMPT_MAX = 4_000;
+/** STU-CF-R3 C. The refusal of `cc.ai.complete` with no click. Each call spends credits, so nothing is sent. */
+export const AI_CLICK_REASON = "A screen asks the AI only in a click of the viewer.";
+/** STU-CF-R3 C. The refusal of a request that names a model or a tier, as `screen_ai.NO_MODEL_TEXT`. */
+export const AI_MODEL_REASON = "A screen cannot choose the model. The app picks it.";
+/** STU-CF-R3 C. The refusal of a request of the wrong shape. */
+export const AI_ARGS_REASON =
+  "cc.ai.complete takes one object: prompt, a text of 1 to 4000 characters, and data and max_tokens if you need them.";
+const AI_KEYS = new Set(["prompt", "data", "max_tokens"]);
+
+/** STU-CF-R3 C. The request of `cc.ai.complete`, checked. A key `model` or `tier` is refused first. */
+export function aiRequest(args: unknown[]): ScreenAiRequest {
+  const raw = args[0];
+  if (args.length !== 1 || !isPlainObject(raw)) throw new BridgeCallError("door_refused", AI_ARGS_REASON);
+  if (Object.hasOwn(raw, "model") || Object.hasOwn(raw, "tier")) throw new BridgeCallError("door_refused", AI_MODEL_REASON);
+  if (Object.keys(raw).some((k) => !AI_KEYS.has(k))) throw new BridgeCallError("door_refused", AI_ARGS_REASON);
+  const { prompt, data, max_tokens } = raw;
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > AI_PROMPT_MAX) {
+    throw new BridgeCallError("door_refused", AI_ARGS_REASON);
+  }
+  if (max_tokens !== undefined && (typeof max_tokens !== "number" || !Number.isInteger(max_tokens) || max_tokens < 1)) {
+    throw new BridgeCallError("door_refused", AI_ARGS_REASON);
+  }
+  return { prompt, ...(data !== undefined ? { data } : {}), ...(max_tokens !== undefined ? { max_tokens } : {}) };
+}
+
 /** STU-CF-R3 B1. The app of each kind of `cc.records`, and the path key of its `get`. */
 export const RECORD_KINDS: Readonly<Record<string, { app: string; idKey: string | null }>> = Object.freeze({
   deals: { app: "crm", idKey: "record_id" },
@@ -1063,7 +1104,9 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * {@link parentActivation}), each one is ONE direct call of `sdk.write`, all or none, one at a time.
  * Without the click, a create, an update or a remove opens the card of the ask handler, as `door.run`
  * does, and counts in `asks_per_mount`. A batch has no card: with no click it gets
- * {@link BATCH_CLICK_REASON}. A batch of more than {@link BATCH_MAX} ops gets {@link BATCH_CAP_REASON}. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * {@link BATCH_CLICK_REASON}. A batch of more than {@link BATCH_MAX} ops gets {@link BATCH_CAP_REASON}.
+ * STU-CF-R3 C: `ai.complete` is ONE call of `sdk.ai`, one at a time, after a click only
+ * ({@link AI_CLICK_REASON}). A request that names a model or a tier gets {@link AI_MODEL_REASON}. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
  * handler then declines its request (D6). Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
@@ -1092,6 +1135,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const key = cursorKey();
   // STU-CF-R3 A2. One direct write of the frame at a time, and at most 8 wait.
   const writes = readQueue(1, lim.reads_waiting);
+  // STU-CF-R3 C. One AI call of the frame at a time, and at most 8 wait.
+  const aiCalls = readQueue(1, lim.reads_waiting);
   const activeParent = opts.activation ?? parentActivation;
   /** The viewer of the session, or the fixed refusal while the screen SDK is off. */
   const viewer = async (): Promise<ScreenViewer> => {
@@ -1346,6 +1391,25 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       const out = await direct(ops, gone);
       return sized({ ok: true, writes: out.writes }, gone);
     },
+    // STU-CF-R3 C. ONE model call as the viewer, in a click only. The answer is plain text.
+    "ai.complete": async (args, gone, act) => {
+      const request = aiRequest(args);
+      await viewer();
+      // `act` is the click guard that `run` read as the message arrived.
+      if (!act) throw new BridgeCallError("door_refused", AI_CLICK_REASON);
+      const host = opts.sdk as ScreenSdkHost;
+      if (!host.ai) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
+      const out = await aiCalls.run(async () => {
+        try {
+          return await host.ai!(request);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+      }, gone);
+      const text = typeof out?.text === "string" ? out.text : "";
+      const used = out?.usage ?? { tokens_in: 0, tokens_out: 0 };
+      return sized({ text, usage: { tokens_in: used.tokens_in, tokens_out: used.tokens_out } }, gone);
+    },
     "nav.open": async (args) => {
       const href = args[0];
       if (typeof href !== "string" || !isInAppPath(href)) {
@@ -1369,7 +1433,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit. So does a
     // write of STU-CF-R3 A2 that can open the card.
-    const seconds = CARD_METHODS.has(call.method) ? runSeconds(lim) : lim.call_seconds;
+    const seconds = CARD_METHODS.has(call.method) ? runSeconds(lim)
+      : call.method === "ai.complete" ? AI_CALL_SECONDS : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
@@ -1392,6 +1457,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       live.clear();
       reads.dispose();
       writes.dispose();
+      aiCalls.dispose();
     },
     stats: () => ({ ...reads.size(), disposed }),
   });

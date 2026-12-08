@@ -681,11 +681,26 @@ export interface RunOptions {
     view?: string;
 }
 
+export interface ScreenAiAnswer {
+    text: string;
+    usage: {
+        tokens_in: number;
+        tokens_out: number;
+    };
+}
+
+export interface ScreenAiRequest {
+    prompt: string;
+    data?: unknown;
+    max_tokens?: number;
+}
+
 export interface ScreenSdkHost {
     me(): Promise<ScreenViewer | null>;
     core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
     write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
     coreWrite?(uses: string, body: CoreWriteBody): Promise<CoreAnswer>;
+    ai?(req: ScreenAiRequest): Promise<ScreenAiAnswer>;
 }
 
 export interface ScreenViewer {

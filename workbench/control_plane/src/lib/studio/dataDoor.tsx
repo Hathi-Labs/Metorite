@@ -222,6 +222,25 @@ export interface ScreenSdkHost {
    * the viewer. It throws a `DoorReadError` with one fixed sentence, and no data of the app.
    */
   coreWrite?(uses: string, body: CoreWriteBody): Promise<CoreAnswer>;
+  /**
+   * STU-CF-R3 C. ONE model call as the viewer, to `POST /studio/apps/<id>/screen/ai`. The BFF signs
+   * the proof. Only the dispatcher calls it, and only after a click of the viewer. The server picks
+   * the model. It throws a `DoorReadError` with one fixed sentence, such as the credits sentence.
+   */
+  ai?(req: ScreenAiRequest): Promise<ScreenAiAnswer>;
+}
+
+/** STU-CF-R3 C. What a screen asks the AI: the prompt, the data that it reads, and a cap on the answer. */
+export interface ScreenAiRequest {
+  prompt: string;
+  data?: unknown;
+  max_tokens?: number;
+}
+
+/** STU-CF-R3 C. The answer of the AI as plain text, and the tokens that the call used. */
+export interface ScreenAiAnswer {
+  text: string;
+  usage: { tokens_in: number; tokens_out: number };
 }
 
 /** STU-CF-R3 B2. The body of one core write: the id of the record for an update, and the values. */

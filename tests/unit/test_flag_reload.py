@@ -269,6 +269,7 @@ _READERS = {
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
     "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
+    "STUDIO_SCREEN_AI_ORGS": ("gateway.routes.studio.flags", "screen_ai_allowed"),
     "STUDIO_SCREEN_SDK_ORGS": ("gateway.routes.studio.flags", "screen_sdk_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),

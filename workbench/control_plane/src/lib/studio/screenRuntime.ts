@@ -19,6 +19,7 @@
  * answer of the write after Approve, or a refusal. `cc.door.run` never writes direct.
  * STU-CF-R3 A2: `cc.data(o)` writes direct after a click of the viewer (`ScreenObject`).
  * STU-CF-R3 B2: `cc.records` changes a deal, a company, a contact or a task in a click only.
+ * STU-CF-R3 C: `cc.ai.complete` makes one model call as the viewer, in a click only.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -142,6 +143,36 @@ interface ScreenCoreTasks extends ScreenCoreRecord {
   create(values: Record<string, unknown>): Promise<ScreenCoreWriteResult>;
 }
 
+/**
+ * STU-CF-R3 C. What a screen asks the AI. `prompt` says which text to write, at most 4000 characters.
+ * `data` is the JSON that the text is about. `max_tokens` caps the answer, at most 2000. Name no model
+ * and no tier: the app picks the model, and a request that names one is refused.
+ */
+interface ScreenAiRequest {
+  prompt: string;
+  data?: unknown;
+  max_tokens?: number;
+}
+
+/**
+ * STU-CF-R3 C. The answer of the AI: plain text, and the tokens of the call. Show the text as text.
+ * Never run it as code, and never put it in the HTML of the page.
+ */
+interface ScreenAiAnswer {
+  text: string;
+  usage: { tokens_in: number; tokens_out: number };
+}
+
+/**
+ * STU-CF-R3 C. One model call as the viewer. Call `complete` in a click handler of the viewer: with
+ * no click it is refused, because each call spends the AI credits of the company. A viewer who used
+ * the monthly AI of this app, and a company with no credits, get a refusal with one sentence in
+ * `reason`. A viewer of a shared app cannot ask the AI.
+ */
+interface ScreenAi {
+  complete(request: ScreenAiRequest): Promise<ScreenAiAnswer>;
+}
+
 interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
@@ -149,6 +180,7 @@ interface ScreenSdk {
   };
   me(): Promise<ScreenViewer>;
   data(object: string): ScreenObject;
+  ai: ScreenAi;
   records: {
     deals: ScreenCoreRecord;
     companies: ScreenCoreRecord;

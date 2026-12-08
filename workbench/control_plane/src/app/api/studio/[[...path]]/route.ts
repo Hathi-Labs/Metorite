@@ -27,6 +27,10 @@
  * screen, with a `v1` proof and no view. The parent page of the screen sends it only after a click of
  * the viewer. The gateway answers 404 while `STUDIO_SCREEN_SDK_ORGS` leaves the org out.
  *
+ * STU-CF-R3 C: it signs a POST to `apps/<id>/screen/ai`, the one AI call of a custom screen, in the
+ * same way. The gateway answers 404 while `STUDIO_SCREEN_AI_ORGS` or `STUDIO_SCREEN_SDK_ORGS` leaves
+ * the org out.
+ *
  * STU-L1c D1: it signs NO call whose query holds the key `ask` or the key
  * `request_id`, with any value (`askedCall`). It still forwards the query. So the
  * gateway treats the call as delegated (a card, B2c-2a), or refuses it with

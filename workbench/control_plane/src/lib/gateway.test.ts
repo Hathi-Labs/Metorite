@@ -566,6 +566,21 @@ describe("the direct proof", () => {
     delete process.env.STUDIO_DIRECT_KEY;
   });
 
+  // STU-CF-R3 C. Mutation: drop `|| path[3] === "ai"` of `studioActionPath`, and this case turns red.
+  it("signs the AI call of a screen, v1 with no view, and no near path", () => {
+    process.env.STUDIO_DIRECT_KEY = VECTOR.key;
+    const ai = ["apps", APP, "screen", "ai"];
+    expect(studioDirectHeaders("Ana@Example.test", "POST", ai, 1790000000, "new_order")).toEqual({
+      "X-Studio-Direct": signStudioDirect(VECTOR.key, "ana@example.test", "POST", `/studio/apps/${APP}/screen/ai`, 1790000000),
+    });
+    expect(studioDirectHeaders("a@example.test", "GET", ai)).toEqual({});
+    for (const path of [["apps", "x", "screen", "ai"], ["apps", APP, "screen", "AI"], ["apps", APP, "screen", "ai", "x"],
+      ["apps", APP, "screens", "ai"], ["apps", APP, "ai"]]) {
+      expect(studioDirectHeaders("a@example.test", "POST", path)).toEqual({});
+    }
+    delete process.env.STUDIO_DIRECT_KEY;
+  });
+
   it("signs the CSV import of an object, and nothing else under packages (STU-C11b)", () => {
     process.env.STUDIO_DIRECT_KEY = VECTOR.key;
     const imp = ["packages", APP, "objects", "ledger", "import"];

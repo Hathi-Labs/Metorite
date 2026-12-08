@@ -244,6 +244,8 @@ export function ccTypes(prog = program()) {
     "// page_size is at most 50. Send page_size as a whole number: the door refuses other text.\n" +
     "// Call a write of cc.data in a click handler of the viewer. In the 5 s after a click it writes\n" +
     "// at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.\n" +
+    "// Call cc.ai.complete in a click handler of the viewer too: with no click it is refused, because\n" +
+    "// it spends AI credits. Name no model and no tier. Show the text of the answer as text only.\n" +
     "// Save a record with lines through cc.door.run(<action>, ...), which opens the card. A cc.data\n" +
     "// write after a click takes no lines.\n" +
     "// cc.records.deals, .companies and .contacts have update(id, values), and cc.records.tasks has\n" +

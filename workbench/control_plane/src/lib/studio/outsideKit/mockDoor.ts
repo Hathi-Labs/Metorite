@@ -62,6 +62,16 @@
  * value of null changes nothing. With a manifest, each write needs a declared action, such as
  * `{"uses": "core:crm.deals.update"}`.
  *
+ * It also puts `cc.ai.complete` of the screen SDK on `window.cc` (STU-CF-R3 C). The mock calls no
+ * model and sends no network call. It answers a fixed sample text that names the prompt:
+ *
+ *     await cc.ai.complete({ prompt: "Sum up the visits", data: rows })   // {text, usage}
+ *
+ * It refuses as Metorite does: a request that names `model` or `tier`, and a request of the wrong
+ * shape. On Metorite a call runs only in a click of the viewer. The mock has no click, so it runs at
+ * once. Give `installMockDoor` the option `ai: "credits"` or `ai: "budget"`, and each call rejects
+ * with the sentence of an org with no credits, or of a viewer at the monthly cap.
+ *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
  */
@@ -362,6 +372,48 @@ export interface MockSdkOptions {
   records?: Record<string, readonly MockRow[]>;
   /** The manifest of the app. With it, the writes refuse an undeclared verb and a lines field. */
   manifest?: MockManifest;
+  /** STU-CF-R3 C. `"credits"` or `"budget"` makes each `cc.ai.complete` reject with that refusal. */
+  ai?: "credits" | "budget";
+}
+
+/** STU-CF-R3 C. The most characters of a prompt, as on Metorite. */
+export const MOCK_AI_PROMPT_MAX = 4000;
+/** STU-CF-R3 C. The refusal of a request that names a model or a tier: `AI_MODEL_REASON` of the bridge. */
+export const MOCK_AI_MODEL = "A screen cannot choose the model. The app picks it.";
+/** STU-CF-R3 C. The refusal of a request of the wrong shape: `AI_ARGS_REASON` of the bridge. */
+export const MOCK_AI_ARGS =
+  "cc.ai.complete takes one object: prompt, a text of 1 to 4000 characters, and data and max_tokens if you need them.";
+/** STU-CF-R3 C. The refusal of an org with no AI credits: `AI_CREDITS_SENTENCE` of the real door. */
+export const MOCK_AI_CREDITS =
+  "Your organization is out of AI credits. An admin can add credits in Settings, Billing.";
+/** STU-CF-R3 C. The refusal of a viewer at the monthly cap: `AI_BUDGET_SENTENCE` of the real door. */
+export const MOCK_AI_BUDGET = "This app used all of your AI for this month. It opens again next month.";
+/** STU-CF-R3 C. The start of each sample answer. */
+export const MOCK_AI_PREFIX = "Sample answer. On Metorite the AI writes this text for: ";
+
+/**
+ * STU-CF-R3 C. `cc.ai.complete` of the mock: a fixed sample text, with no model and no network. The
+ * same prompt always gives the same text. The tokens are the characters divided by 4, rounded up.
+ */
+function mockAi(mode: MockSdkOptions["ai"]) {
+  return {
+    complete: async (...args: unknown[]) => {
+      const raw = args[0];
+      if (args.length !== 1 || !isPlainObject(raw)) throw refused(MOCK_AI_ARGS);
+      if (Object.hasOwn(raw, "model") || Object.hasOwn(raw, "tier")) throw refused(MOCK_AI_MODEL);
+      if (Object.keys(raw).some((k) => k !== "prompt" && k !== "data" && k !== "max_tokens")) throw refused(MOCK_AI_ARGS);
+      const { prompt, max_tokens } = raw;
+      if (typeof prompt !== "string" || !prompt.trim() || prompt.length > MOCK_AI_PROMPT_MAX) throw refused(MOCK_AI_ARGS);
+      if (max_tokens !== undefined && (typeof max_tokens !== "number" || !Number.isInteger(max_tokens) || max_tokens < 1)) {
+        throw refused(MOCK_AI_ARGS);
+      }
+      if (mode === "credits") throw refused(MOCK_AI_CREDITS);
+      if (mode === "budget") throw refused(MOCK_AI_BUDGET);
+      const text = MOCK_AI_PREFIX + prompt.trim().slice(0, 80);
+      const sent = prompt.length + (raw.data === undefined ? 0 : JSON.stringify(raw.data).length);
+      return { text, usage: { tokens_in: Math.ceil(sent / 4), tokens_out: Math.ceil(text.length / 4) } };
+    },
+  };
 }
 
 /** The refusal of a cursor that the mock did not make. */
@@ -500,6 +552,7 @@ function mockSdk(door: MockDoor, opts: MockSdkOptions) {
       get: async (id: string) => (await door.read({ action: `object:${object}.get`, args: { id } }))[0] ?? null,
       ...mockWrites(door, object, opts.manifest),
     }),
+    ai: mockAi(opts.ai),
     records,
   };
 }

@@ -216,6 +216,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/screen/me"),
     # STU-CF-R3 A2, the direct writes of a custom screen.
     ("POST", "/studio/apps/{app_id}/screen/writes"),
+    # STU-CF-R3 C, cc.ai.complete of a custom screen.
+    ("POST", "/studio/apps/{app_id}/screen/ai"),
     # WS-STU J7a, the admin routes of the code right.
     ("GET", "/studio/settings/code"),
     ("PUT", "/studio/settings/code"),
@@ -299,6 +301,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         files,
         invoke,
         packages,
+        screen_ai,
         screen_writes,
         skills,
         tool_gaps,
@@ -306,7 +309,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     )
 
     for module in (actions, code_settings, connections, files, invoke, packages,
-                   screen_writes, skills, tool_gaps, views):
+                   screen_ai, screen_writes, skills, tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))
