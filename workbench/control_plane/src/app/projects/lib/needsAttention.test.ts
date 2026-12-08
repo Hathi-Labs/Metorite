@@ -211,6 +211,23 @@ describe("the words of a row", () => {
     expect(text).toContain("Order steel");
   });
 
+  it("says what an early quiet blocking run holds up (EOS-5)", () => {
+    const quiet = row({
+      reason: "quiet_blocking",
+      blocks_open: 3,
+      action: "close_run",
+      actions: ["close_run"],
+      can_resume: false,
+    });
+    expect(rowDetail(quiet)).toBe("Claude Code sent nothing for 3 hours. It blocks 3 open tasks.");
+    expect(rowDetail(row({ reason: "quiet_blocking", blocks_open: 1 }))).toBe(
+      "Claude Code sent nothing for 3 hours. It blocks 1 open task.",
+    );
+    // The server offers Close the run only, because Resume refuses a run
+    // with no recovery record.
+    expect(rowActions(quiet)).toEqual(["close_run"]);
+  });
+
   it("names the owner, the caller as You, and no owner", () => {
     expect(ownerText(stalled)).toBe("Alice Archer");
     expect(ownerText(row({ yours: true }))).toBe("You");

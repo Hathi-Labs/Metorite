@@ -28,6 +28,14 @@ names one task and the one next action that ends it:
    may set its lead. The open work is Load's open-work predicate, and the
    lead test is ``authority.no_lead_sql``.
 
+EOS-5 (task 5465, ``agent_coordination.md`` §3.3). While
+``AGENT_BLOCKER_NUDGE_ORGS`` holds the org, the ``stalled`` kind also lists
+each early quiet blocking run (``filters.quiet_blocking_clause``) with the
+reason ``quiet_blocking``, derived on read. Its one act is Close the run,
+because it has no recovery record and Resume refuses it. Each stalled row
+then carries ``blocks_open``, the open tasks it blocks that the reader can
+see, and the kind sorts by it, the most first, before the cap.
+
 ⚠️ **Each rule here is a rule that already exists, joined.** The scope is
 ``analytics.scope_clause``, the open-work predicate is Load's
 ``analytics.load_open_where`` (as the handoffs of RA-3 read it), and who may
@@ -83,10 +91,14 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
+    QUIET_BLOCKING_REASON,
     agent_runs_enabled,
+    blocked_open_from_sql,
+    blocker_nudge_allowed,
     connection_gone_sql,
     open_block_sql,
     open_recovery_sql,
+    quiet_blocking_clause,
     task_closed_sql,
 )
 from sqlalchemy import text
@@ -123,6 +135,9 @@ ACTIONS: dict[str, tuple[str, ...]] = {
 }
 #: The acts of a stalled run with a dead connection (spec §12.7).
 STALLED_CONNECTION_GONE: tuple[str, ...] = (ACTION_CLOSE_RUN,)
+#: EOS-5. The acts of an early quiet blocking run. It has no recovery record,
+#: so ``resume_agent_run`` answers 409, and the row offers Close the run only.
+QUIET_BLOCKING_ACTIONS: tuple[str, ...] = (ACTION_CLOSE_RUN,)
 
 #: The status category of a parked blocker.
 PARKED_CATEGORY = "backlog"
@@ -167,15 +182,28 @@ def _run_where(scope_sql: str, vis: Any) -> str:
     return f"({scope_sql}) AND ({task_visibility_clause(vis, 't')})"
 
 
-def stalled_sql(scope_sql: str, vis: Any) -> str:
+def blocks_open_sql(vis: Any) -> str:
+    """EOS-5. The number of open tasks that the task ``t`` blocks and that
+    the reader can see (§7 rule 1: a hidden task adds nothing to the count).
+    The task status alias is ``s``. Binds ``:closed`` and the visibility
+    binds."""
+    return (
+        f"(SELECT count(DISTINCT bt.id){blocked_open_from_sql('t', 's')}"
+        f" AND ({task_visibility_clause(vis, 'bt')}))"
+    )
+
+
+def stalled_sql(scope_sql: str, vis: Any, *, blocks: bool = False) -> str:
     """The ``stalled`` kind: an open recovery record that still fits its run,
     on a task that is not closed. One row for each run. Binds ``:me`` and
-    ``:cap``."""
+    ``:cap``. With *blocks* (EOS-5) each row also carries ``blocks_open``."""
+    extra = f"       {blocks_open_sql(vis)} AS blocks_open," if blocks else ""
     return (
         f"SELECT DISTINCT ON (r.id) {_TASK_COLUMNS},"
         f"       r.id AS run_id, r.status AS run_status, r.client_via,"
         f"       r.member_email AS owner, {_name('r.member_email')} AS owner_name,"
         f"       s2.reason AS reason, r.last_activity_at AS since,"
+        f"{extra}"
         f"       {person_may_end_sql('r')} AS may_end,"
         f"       {connection_gone_sql('r')} AS connection_gone,"
         f"       (r.member_email = :me) AS yours"
@@ -189,6 +217,43 @@ def stalled_sql(scope_sql: str, vis: Any) -> str:
         f"   AND NOT {task_closed_sql('r')}"
         f"   AND {_run_where(scope_sql, vis)}"
         f" ORDER BY r.id, s2.recovered_at DESC NULLS LAST"
+    )
+
+
+def quiet_blocking_sql(scope_sql: str, vis: Any, *, skip_paused: bool) -> str:
+    """EOS-5. The early quiet blocking runs, as stalled rows with the reason
+    :data:`filters.QUIET_BLOCKING_REASON`. The rule is the one text of
+    ``filters.quiet_blocking_clause``, which the sweep reads for its bell. It
+    is derived on read and writes nothing.
+
+    A blocked task counts only when the reader can see it, so a run whose
+    blocked tasks are all hidden gives no row. A run with an open recovery
+    record is a stalled row already, so it is left out here. Binds ``:me``,
+    ``:closed`` and the visibility binds. Same columns as
+    :func:`stalled_sql` with ``blocks``."""
+    rule = quiet_blocking_clause(
+        skip_paused=skip_paused, task_status="s",
+        blocked_where=task_visibility_clause(vis, "bt"),
+    )
+    return (
+        f"SELECT {_TASK_COLUMNS},"
+        f"       r.id AS run_id, r.status AS run_status, r.client_via,"
+        f"       r.member_email AS owner, {_name('r.member_email')} AS owner_name,"
+        f"       CAST('{QUIET_BLOCKING_REASON}' AS text) AS reason,"
+        f"       r.last_activity_at AS since,"
+        f"       {blocks_open_sql(vis)} AS blocks_open,"
+        f"       {person_may_end_sql('r')} AS may_end,"
+        f"       {connection_gone_sql('r')} AS connection_gone,"
+        f"       (r.member_email = :me) AS yours"
+        f"  FROM pm_agent_runs r"
+        f"  JOIN pm_tasks t ON t.id = r.task_id"
+        f"  JOIN pm_projects tp ON tp.id = t.project_id"
+        f"  JOIN pm_task_statuses s ON s.id = t.status_id"
+        f" WHERE {rule}"
+        f"   AND r.task_id IS NOT NULL"
+        f"   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_strands s3"
+        f"                    WHERE {open_recovery_sql('s3', 'r')})"
+        f"   AND {_run_where(scope_sql, vis)}"
     )
 
 
@@ -351,13 +416,29 @@ def no_lead_kind_sql(scope_sql: str, vis: Any) -> str:
     )
 
 
-def _capped(inner: str) -> str:
+def _capped(inner: str, *, by_blocks: bool = False) -> str:
     """At most :data:`MAX_PER_KIND` rows of a kind, the oldest first, each
-    with the exact count of the kind. Binds ``:cap``."""
+    with the exact count of the kind. Binds ``:cap``.
+
+    EOS-5: with *by_blocks* the rows sort by ``blocks_open``, the most first,
+    then the oldest first. The sort comes before the cap, so a run that
+    blocks the most work is never cut."""
+    order = "k.blocks_open DESC, " if by_blocks else ""
     return (
         f"SELECT k.*, count(*) OVER () AS kind_total FROM ({inner}) k"
-        f" ORDER BY k.since ASC, k.task_id ASC LIMIT :cap"
+        f" ORDER BY {order}k.since ASC, k.task_id ASC LIMIT :cap"
     )
+
+
+def stalled_kind_sql(scope_sql: str, vis: Any, *, blocks: bool, skip_paused: bool) -> str:
+    """The whole ``stalled`` kind, capped. Flag off, it is the read of the
+    recovery records as before. Flag on (EOS-5), it adds the early quiet
+    blocking runs and sorts by the open tasks that each row blocks."""
+    if not blocks:
+        return _capped(stalled_sql(scope_sql, vis))
+    inner = (f"({stalled_sql(scope_sql, vis, blocks=True)})"
+             f" UNION ALL ({quiet_blocking_sql(scope_sql, vis, skip_paused=skip_paused)})")
+    return _capped(inner, by_blocks=True)
 
 
 def _iso(value: Any) -> str | None:
@@ -385,7 +466,12 @@ def _row(kind: str, hit: Any, clock: datetime, admin: bool) -> dict[str, Any]:
     run_id = getattr(hit, "run_id", None)
     via = getattr(hit, "client_via", None)
     gone = bool(getattr(hit, "connection_gone", False))
-    actions = STALLED_CONNECTION_GONE if kind == KIND_STALLED and gone else ACTIONS[kind]
+    quiet = kind == KIND_STALLED and getattr(hit, "reason", None) == QUIET_BLOCKING_REASON
+    actions = ACTIONS[kind]
+    if kind == KIND_STALLED and gone:
+        actions = STALLED_CONNECTION_GONE
+    elif quiet:
+        actions = QUIET_BLOCKING_ACTIONS
     can_act = True if kind == KIND_BLOCKED else bool(admin or hit.may_end)
     owner = getattr(hit, "owner", None)
     blockers = _blockers(getattr(hit, "blockers", None))
@@ -427,7 +513,7 @@ def _row(kind: str, hit: Any, clock: datetime, admin: bool) -> dict[str, Any]:
         # True when the run's agent connection is revoked or expired. Then
         # no session of that client can come back, and Resume is refused.
         "connection_gone": gone,
-        "can_resume": kind == KIND_STALLED and can_act and not gone,
+        "can_resume": kind == KIND_STALLED and can_act and not gone and not quiet,
         "yours": bool(hit.yours),
     }
 
@@ -528,9 +614,13 @@ async def needs_attention(
         # One clock for every age, the database's, as the run states read it.
         clock = (await db.execute(text("SELECT now()"))).scalar()
         found: dict[str, list[Any]] = {kind: [] for kind in TASK_KINDS}
+        # EOS-5. Off, the stalled kind and the wire are as before.
+        blocks = agent_runs_enabled() and blocker_nudge_allowed(vis.organization_id)
         if agent_runs_enabled():
-            found[KIND_STALLED] = list((await db.execute(
-                text(_capped(stalled_sql(scope_sql, vis))), params)).fetchall())
+            found[KIND_STALLED] = list((await db.execute(text(stalled_kind_sql(
+                scope_sql, vis, blocks=blocks,
+                skip_paused=agent_oauth.limit_alerts_allowed(vis.organization_id),
+            )), params)).fetchall())
             found[KIND_DANGLING] = list((await db.execute(
                 text(_capped(dangling_sql(scope_sql, vis))), params)).fetchall())
         open_where = load_open_where(scope_sql, vis)
@@ -552,12 +642,24 @@ async def needs_attention(
         total = int(found[kind][0].kind_total) if found[kind] else 0
         counts[kind] = len(hits) if mine else total
         capped = capped or total > len(found[kind])
-        rows.extend(_row(kind, hit, clock, admin) for hit in hits)
+        for hit in hits:
+            row = _row(kind, hit, clock, admin)
+            if blocks:
+                # EOS-5. The open tasks that the row's task blocks and that
+                # the reader can see. Only on a stalled row. The key exists
+                # only while the flag holds the org.
+                n = getattr(hit, "blocks_open", None)
+                row["blocks_open"] = int(n) if n is not None else None
+            rows.append(row)
     # The authority filter runs after the read, so the count is exact here,
     # and the list keeps at most MAX_PER_KIND rows, as the other kinds do.
     counts[KIND_NO_LEAD] = len(no_lead)
     capped = capped or len(no_lead) > MAX_PER_KIND
-    rows.extend(_project_row(hit, clock) for hit in no_lead[:MAX_PER_KIND])
+    for hit in no_lead[:MAX_PER_KIND]:
+        row = _project_row(hit, clock)
+        if blocks:
+            row["blocks_open"] = None
+        rows.append(row)
     page = rows[offset:offset + limit]
     return {
         "rows": page,
@@ -575,6 +677,7 @@ __all__ = [
     "KINDS",
     "MAX_PER_KIND",
     "PARKED_CATEGORY",
+    "QUIET_BLOCKING_ACTIONS",
     "STALLED_CONNECTION_GONE",
     "TASK_KINDS",
     "app_roots_of",
@@ -582,5 +685,7 @@ __all__ = [
     "dangling_sql",
     "needs_attention",
     "no_lead_kind_sql",
+    "quiet_blocking_sql",
+    "stalled_kind_sql",
     "stalled_sql",
 ]

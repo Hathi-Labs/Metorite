@@ -221,6 +221,9 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
 # CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
 # Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
 _READERS = {
+    "AGENT_BLOCKER_NUDGE_ORGS": (
+        "gateway.routes.projects.filters", "blocker_nudge_allowed",
+    ),
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),

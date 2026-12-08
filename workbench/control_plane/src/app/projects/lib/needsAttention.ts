@@ -83,6 +83,11 @@ export interface AttentionRow {
   can_resume?: boolean;
   /** The open tasks of a `no_lead` project and the projects below it. */
   open_tasks?: number | null;
+  /**
+   * EOS-5. The open tasks that a stalled row blocks and that the reader can
+   * see. Present only while the early nudge is on for the org.
+   */
+  blocks_open?: number | null;
 }
 
 /** The whole answer of the route. */
@@ -256,9 +261,15 @@ export function rowDetail(row: AttentionRow): string {
   }
   const age = waitedFor(row.age_hours);
   if (row.kind === "stalled") {
-    return row.reason === "answer_unread"
-      ? `${client(row)} did not read the answer for ${age}.`
-      : `${client(row)} sent nothing for ${age}.`;
+    const said =
+      row.reason === "answer_unread"
+        ? `${client(row)} did not read the answer for ${age}.`
+        : `${client(row)} sent nothing for ${age}.`;
+    // EOS-5. An early quiet run that blocks open work has no recovery record
+    // yet, so the line says what it holds up.
+    if (row.reason !== "quiet_blocking") return said;
+    const n = typeof row.blocks_open === "number" ? row.blocks_open : 0;
+    return `${said} It blocks ${n === 1 ? "1 open task" : `${n} open tasks`}.`;
   }
   if (row.kind === "dangling") {
     const why =

@@ -1273,3 +1273,150 @@ class TestTheAppProjectWithNoLead:
             await _list(w, user, apps.root)
         assert _snapshot(w) == before
         assert _rows(w.p, "SELECT id, lead FROM pm_projects ORDER BY id") == leads
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EOS-5 (task 5465, agent_coordination.md §3.3): an early quiet blocking run
+# ═══════════════════════════════════════════════════════════════════════════
+
+QUIET_35 = 35 * 60
+
+
+class TestTheQuietBlockingShape:
+    """Hermetic. The list reads the one rule that the sweep reads."""
+
+    def test_the_stalled_kind_reads_the_one_rule(self) -> None:
+        quiet = needs_attention.quiet_blocking_sql("TRUE", _Vis(), skip_paused=False)
+        rule = filters.quiet_blocking_clause(
+            skip_paused=False, task_status="s",
+            blocked_where=needs_attention.task_visibility_clause(_Vis(), "bt"))
+        assert rule in quiet
+        assert filters.open_recovery_sql("s3", "r") in quiet
+        whole = needs_attention.stalled_kind_sql("TRUE", _Vis(), blocks=True, skip_paused=False)
+        assert quiet in whole and "k.blocks_open DESC" in whole
+        # The sort comes before the cap.
+        assert whole.index("k.blocks_open DESC") < whole.index("LIMIT :cap")
+        off = needs_attention.stalled_kind_sql("TRUE", _Vis(), blocks=False, skip_paused=False)
+        assert off == needs_attention._capped(needs_attention.stalled_sql("TRUE", _Vis()))
+        assert "blocks_open" not in off
+
+    async def test_the_chat_read_names_a_quiet_blocking_row(self, monkeypatch):
+        import skill_projects
+
+        from tests.unit._projects_agent_fakes import fake_gateway
+
+        row = {**_chat_rows()[0], "reason": "quiet_blocking", "blocks_open": 2,
+               "action": "close_run"}
+        fake_gateway(monkeypatch, {"rows": [row], "counts": {"stalled": 1}, "total": 1,
+                                   "listed": 1})
+        out = await skill_projects.needs_attention()
+        assert "it blocks 2 open tasks, and no recovery record exists yet" in out
+        assert "next: Close the run" in out
+
+
+def _nudge_on(w: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", w.a)
+
+
+@_DB_GATE
+class TestTheQuietBlockingRow:
+    """R8. The mutations: Q1 no union of the quiet rows, Q2 no sort by
+    ``blocks_open`` (or the sort after the cap), Q3 no visibility on the
+    counted tasks, Q4 a quiet row offers Resume, Q5 no flag check."""
+
+    async def test_q1_flag_on_lists_the_quiet_run_sorted_by_what_it_blocks(
+            self, w, monkeypatch):
+        proj = _project(w)
+        old_task = _task(w, proj)
+        old_run = await _stalled(w, old_task)  # quiet for 3 hours, blocks nothing
+        quiet_task = _task(w, proj)
+        for _ in range(2):
+            _link(w, quiet_task, _task(w, proj))
+        quiet_run = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        # Flag off: the list and the wire are as before.
+        off = await _list(w, w.alice, proj)
+        assert [(r["kind"], r["run_id"]) for r in off["rows"] if r["kind"] == "stalled"] == [
+            ("stalled", old_run)]
+        assert all("blocks_open" not in r for r in off["rows"])
+        _nudge_on(w, monkeypatch)
+        body = await _list(w, w.alice, proj)
+        stalled = [r for r in body["rows"] if r["kind"] == "stalled"]
+        assert [r["run_id"] for r in stalled] == [quiet_run, old_run]
+        first, second = stalled
+        assert (first["reason"], first["blocks_open"]) == ("quiet_blocking", 2)
+        assert (first["action"], first["actions"]) == ("close_run", ["close_run"])
+        assert first["can_resume"] is False and first["can_act"] is True
+        assert first["yours"] is True and first["owner"] == ALICE
+        assert (second["reason"], second["blocks_open"]) == ("agent_quiet", 0)
+        assert second["actions"] == ["resume", "close_run"]
+        assert body["counts"]["stalled"] == 2
+        assert all("blocks_open" in r for r in body["rows"])
+
+    async def test_q2_the_sort_comes_before_the_cap(self, w, monkeypatch):
+        proj = _project(w)
+        await _stalled(w, _task(w, proj))
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        quiet_run = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        monkeypatch.setattr(needs_attention, "MAX_PER_KIND", 1)
+        body = await _list(w, w.alice, proj)
+        stalled = [r for r in body["rows"] if r["kind"] == "stalled"]
+        assert [r["run_id"] for r in stalled] == [quiet_run]
+        assert body["counts"]["stalled"] == 2 and body["capped"] is True
+
+    async def test_q3_the_count_holds_only_tasks_the_reader_can_open(self, w, monkeypatch):
+        granted = _project(w, grant=MALLORY)
+        hidden = _project(w)
+        quiet_task = _task(w, granted)
+        _link(w, quiet_task, _task(w, granted))
+        _link(w, quiet_task, _task(w, hidden))
+        _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        only_hidden = _task(w, granted)
+        _link(w, only_hidden, _task(w, hidden))
+        _insert_run(w, only_hidden, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        hers = [r for r in (await _list(w, w.mallory, granted))["rows"]
+                if r["kind"] == "stalled"]
+        assert [(r["task_id"], r["blocks_open"]) for r in hers] == [(quiet_task, 1)]
+        alice = {r["task_id"]: r["blocks_open"]
+                 for r in (await _list(w, w.alice))["rows"] if r["kind"] == "stalled"}
+        assert alice == {quiet_task: 2, only_hidden: 1}
+
+    async def test_q4_the_offered_act_works_and_resume_is_not_offered(self, w, monkeypatch):
+        """Resume refuses a run with no recovery record, so the row does not
+        offer it. Close the run takes the row, and the row leaves the list."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        [row] = [r for r in (await _list(w, w.alice, proj))["rows"] if r["kind"] == "stalled"]
+        assert "resume" not in row["actions"]
+        refused = await _post(w, w.alice, f"/projects/agent-runs/{rid}/resume",
+                              {"idempotency_key": _key()})
+        assert refused.status_code == 409, refused.text
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q5_the_read_writes_nothing_and_a_waiting_run_gives_no_row(
+            self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task, waiting_task = _task(w, proj), _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        _link(w, waiting_task, _task(w, proj))
+        _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        waiting = _insert_run(w, waiting_task, idle_s=QUIET_35, member=ALICE)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET waiting_on = 'ci',"
+                           " waiting_until = now() + interval '1 hour'"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": waiting})
+        _nudge_on(w, monkeypatch)
+        before = _snapshot(w)
+        for user in (w.alice, w.erin, w.dave):
+            body = await _list(w, user, proj)
+            assert [r["task_id"] for r in body["rows"] if r["kind"] == "stalled"] == [
+                quiet_task]
+        assert _snapshot(w) == before

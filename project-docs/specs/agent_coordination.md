@@ -240,6 +240,13 @@ While the sweep is off, no fingerprint exists, so `stranded` is null. That is wh
 
 Needs attention sorts these runs by the number of tasks they block. A `waiting` run and a run paused by LIMIT-1b get no early nudge. **Done when.** R8 with a moved clock: a quiet run of 35 minutes that blocks one open task gets one nudge. A quiet run that blocks nothing gets none before its lease ends. Fence: `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`.
 
+**EOS-5 is BUILT 2026-12-08, dark (task 5465). It has no migration.** The flag `AGENT_BLOCKER_NUDGE_ORGS` holds the organization ids or `*`, and the default is empty. Its one reader is `filters.blocker_nudge_allowed`, and a reload applies a change. The sweep also needs `AGENT_RUN_SWEEP_ENABLED`. Off, the sweep and the Needs attention wire do not change.
+
+- **The rule.** `filters.quiet_blocking_clause` is the one text. The run is `in_progress` and reads `stale`, and its life clock is 30 minutes old. Its lease still holds. Its task is open and blocks at least one open task that is not archived. A `waiting` run, an `awaiting` run and a run paused by LIMIT-1b do not match.
+- **The marker.** The sweep writes one `system` row on the task timeline. Its meta holds the run and the life clock of the run. The row moves no clock of the run, so the lease does not change. A new activity moves the life clock, so a later quiet spell may get one more nudge.
+- **One bell.** The sweep takes `pg_try_advisory_xact_lock` on the run, then reads the marker again. So two sweep processes send one bell.
+- **Needs attention.** With the flag on, the `stalled` kind also lists these runs with the reason `quiet_blocking`. Each stalled row carries `blocks_open`, the open blocked tasks that the reader can see. The kind sorts by `blocks_open`, the most first, before the cap. A quiet row offers Close the run only, because Resume refuses a run with no recovery record.
+
 **Two clocks, two meanings.** The 5-minute **stale band** says whether an agent works on the task now. It is display only. The 2-hour **lease** says whether the run still keeps the task.
 
 A quiet run keeps its task until the lease ends. An orchestrator can wait 20 to 50 minutes on sub-agents or CI and post nothing (task 1045). While its own sub-agents work, the run reads `working`, so the agent posts a thought at least once a minute (owner, 2026-11-07). The `waiting` line is only for work that is not the agent's own: CI, a deploy, a review or a person, or another agent. It tells the board the truth during that wait.
@@ -2090,7 +2097,7 @@ Rung 1 has no migration. EOS-8 rides with the Order view rung (demo task 4081). 
 
 **Not verified.** We did not install or run eos. Each statement above about eos comes from its README and the notes of task 5445.
 
-**Open points.** SW-94 (task 1940) waits on SW-31 (task 1048). The audit of task 1942 decides whether SW-96 needs more than the built SW-94 backend. Whether EOS-5 needs a migration is open. If it does, it becomes HIGH.
+**Open points.** SW-94 (task 1940) waits on SW-31 (task 1048). The audit of task 1942 decides whether SW-96 needs more than the built SW-94 backend. EOS-5 needs no migration (§3.3), so it stays STANDARD.
 
 **Fence.** Advisory (R7). Each row above names its own fence.
 
@@ -2299,7 +2306,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 ### 5.4 P3 — the liveness contract
 
-**Built.** SW-11a, Needs attention (#1345). SW-10a, the sweep, is #1333, dark. **EOS-5 (task 5465)** adds the early nudge of §3.3 to SW-10a and the sort by blocked tasks to SW-11a.
+**Built.** SW-11a, Needs attention (#1345). SW-10a, the sweep, is #1333, dark. **EOS-5 (task 5465), BUILT 2026-12-08, dark,** adds the early nudge of §3.3 to SW-10a and the sort by blocked tasks to SW-11a.
 
 #### 1045a · The `waiting` state
 

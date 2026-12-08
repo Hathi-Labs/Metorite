@@ -27,6 +27,16 @@ lists every org, and the default is empty. It acts only where
 `gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BLOCKER_NUDGE_ORGS` turns on the early nudge of EOS-5
+(`agent_coordination.md` §3.3, task 5465). For a listed org, the sweep of
+SW-10a sends one bell after 30 minutes of quiet when the task of the run
+blocks an open task. Needs attention then lists such a run as a stalled row,
+and it sorts the stalled rows by the open tasks they block. `*` lists every
+org, and the default is empty. Empty means the sweep and the list do not
+change. The sweep also needs `AGENT_RUN_SWEEP_ENABLED`. Its one reader is
+`gateway.routes.projects.filters.blocker_nudge_allowed`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list
