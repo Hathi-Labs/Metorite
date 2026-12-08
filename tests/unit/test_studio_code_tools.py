@@ -1286,8 +1286,10 @@ async def test_a_publish_is_refused_while_a_screen_check_failed(screens: Gateway
 
 
 def test_the_publish_calls_the_screen_gate_after_the_plan_and_before_the_card() -> None:
-    src = inspect.getsource(st.studio_publish)
-    assert src.index("_plan_on_record") < src.index("_screen_gate(pid)") < src.index("_must_ask()")
+    assert inspect.getsource(st.studio_publish).index("_publish_ready") < inspect.getsource(
+        st.studio_publish).index("_must_ask()")
+    ready = inspect.getsource(st._publish_ready)
+    assert ready.index("_plan_on_record") < ready.index("_screen_gate(pid)")
 
 
 def test_a_full_workspace_says_what_happened_and_what_to_do() -> None:

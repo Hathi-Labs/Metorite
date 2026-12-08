@@ -4769,12 +4769,9 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         if not isinstance(stored, dict):
             return _refusal(_PKG_SHAPE)
         digest = manifest_hash(stored)
-        plan = await _plan_on_record(stored, pid)
+        plan, refused = await _publish_ready(stored, pid)
         if plan is None:
-            return _refusal(_NO_PLAN, package_id=pid)
-        broken = await _screen_gate(pid)
-        if broken is not None:
-            return broken
+            return refused or _refusal(_NO_PLAN, package_id=pid)
         if await _must_ask():
             held = await _held_publish(pid, current, stored, digest, notes, plan)
             if held is not None:
@@ -4815,6 +4812,15 @@ _PKG_SCREEN_BROKEN = ("Nothing was published. The latest check of the draft foun
                       "work: it does not compile, it throws an error, or it shows a blank page. Fix the "
                       "screen with a file save, and check it again. Publish only after the check says ok. "
                       "Tell the member that the app is not live yet, and why.")
+
+
+async def _publish_ready(stored: dict[str, Any], pid: str) -> tuple[_Plan | None, dict[str, Any] | None]:
+    """The approved plan of the draft, or the refusal: no plan, or a screen check that failed."""
+    plan = await _plan_on_record(stored, pid)
+    if plan is None:
+        return None, _refusal(_NO_PLAN, package_id=pid)
+    broken = await _screen_gate(pid)
+    return (None, broken) if broken is not None else (plan, None)
 
 
 async def _screen_gate(pid: str) -> dict[str, Any] | None:
