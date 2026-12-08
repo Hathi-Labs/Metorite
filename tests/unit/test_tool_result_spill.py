@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -378,9 +379,10 @@ class TestTheReadTool:
             self._spill("x" * 10)
         assert len(trs._STORE) == trs.MAX_OWNER_ENTRIES
 
-    def test_the_total_cap_evicts_the_least_recently_used(self, as_run, monkeypatch) -> None:
+    def test_the_byte_cap_evicts_the_least_recently_used(self, as_run, monkeypatch) -> None:
         as_run()
-        monkeypatch.setattr(trs, "MAX_TOTAL_CHARS", 100)
+        one = sys.getsizeof("a" * 40)
+        monkeypatch.setattr(trs, "MAX_TOTAL_BYTES", one * 2 + 10)
         owner = trs._owner_key()
         first = trs._keep(owner, "a" * 40, False, "t")
         second = trs._keep(owner, "b" * 40, False, "t")
@@ -388,19 +390,100 @@ class TestTheReadTool:
         third = trs._keep(owner, "c" * 40, False, "t")
         refs = {k[3] for k in trs._STORE}
         assert refs == {first, third} and second not in refs
-        assert trs._total_chars() <= 100
+        assert trs._STORE.bytes == one * 2 <= trs.MAX_TOTAL_BYTES
 
-    async def test_an_entry_above_the_total_cap_passes_through_whole(
+    async def test_an_entry_above_the_byte_cap_passes_through_whole(
         self, as_run, monkeypatch, logged,
     ) -> None:
         as_run()
-        monkeypatch.setattr(trs, "MAX_TOTAL_CHARS", 50_000)
+        monkeypatch.setattr(trs, "MAX_TOTAL_BYTES", 50_000)
         agent, client = _agent([("call", "fetch_rows", {}), ("text", "Done.")])
         await _view(agent, "on").run("go")
         assert len(_tool_texts(client.requests[1])[0]) == BIG
         assert trs._STORE == {}
         line = [e for e in logged if e["event"] == "tool_result.size"][0]
         assert line["oversize"] is True and line["would_spill"] is True
+
+    def test_the_caps_are_the_caps2_values(self) -> None:
+        """CAPS-2 (task 5429): each raise keeps a bound."""
+        assert trs.TTL_S == 4 * 60 * 60
+        assert (trs.MAX_OWNER_ENTRIES, trs.MAX_OWNER_CHARS) == (256, 20_000_000)
+        assert (trs.MAX_ENTRIES, trs.MAX_TOTAL_BYTES) == (8_192, 256 * 1024 * 1024)
+        assert trs.MAX_STORED_CHARS == 2_000_000
+        assert not hasattr(trs, "MAX_TOTAL_CHARS")
+        assert "4 hours" in NOT_FOUND and "Call the tool again" in NOT_FOUND
+        assert "4 hours" in (read_tool_result.__doc__ or "")
+
+    def test_the_byte_cap_evicts_the_heaviest_owner_first_and_logs_counts_only(
+        self, as_run, monkeypatch,
+    ) -> None:
+        """CAPS-2: the oldest entry of the owner with the most BYTES goes, and
+        ONE ``tool_result.evicted`` line names the reason, the count and the
+        bytes. It holds no text, no ref and no owner."""
+        lines: list[dict[str, Any]] = []
+        for level in ("info", "warning"):
+            monkeypatch.setattr(trs._log, level,
+                                lambda event, **kw: lines.append({"event": event, **kw}))
+        small, heavy = ("org-s", "sue@s.test", "t-s"), ("org-h", "hal@h.test", "t-h")
+        unit = sys.getsizeof("s" * 100)
+        big = sys.getsizeof("h" * 300)
+        monkeypatch.setattr(trs, "MAX_TOTAL_BYTES", unit * 2 + big * 2 + 10)
+        s1 = trs._keep(small, "s" * 100, False, "t")
+        h1 = trs._keep(heavy, "h" * 300, False, "t")
+        s2 = trs._keep(small, "s" * 100, False, "t")
+        h2 = trs._keep(heavy, "h" * 300, False, "t")
+        assert lines == [], "nothing went while the store fits"
+        # The small owner adds one more. The heavy owner holds the most bytes,
+        # so ITS oldest entry goes, though the small owner's entry is older.
+        s3 = trs._keep(small, "s" * 100, False, "t")
+        refs = {k[3] for k in trs._STORE}
+        assert refs == {s1, s2, s3, h2} and h1 not in refs
+        (line,) = [e for e in lines if e["event"] == "tool_result.evicted"]
+        assert line["reason"] == "process_bytes"
+        assert line["count"] == 1 and line["bytes"] == big
+        assert set(line) == {"event", "reason", "count", "bytes", "entries_left", "bytes_left"}
+        assert all(isinstance(v, (int, str)) for v in line.values())
+        text = repr(line)
+        for secret in (h1, "org-h", "hal@h.test", "t-h", "hhhh"):
+            assert secret not in text
+
+    async def test_an_evicted_ref_answers_not_found_and_another_owner_too(
+        self, as_run, monkeypatch,
+    ) -> None:
+        """CAPS-2: a ref that the owner cap evicted is gone, and a ref of
+        another owner is never found."""
+        monkeypatch.setattr(trs, "MAX_OWNER_ENTRIES", 2)
+        as_run("org-a", "ann@a.test", "t-1")
+        owner = trs._owner_key()
+        gone = trs._keep(owner, "old text", False, "t")
+        kept = [trs._keep(owner, f"new text {n}", False, "t") for n in range(2)]
+        assert await read_tool_result(gone) == NOT_FOUND
+        assert (await read_tool_result(kept[0])).startswith("new text 0")
+        as_run("org-b", "ann@a.test", "t-1")
+        assert await read_tool_result(kept[0]) == NOT_FOUND
+
+    def test_the_running_byte_count_equals_the_real_sum_after_the_sweep(
+        self, as_run, monkeypatch,
+    ) -> None:
+        """CAPS-2: the store keeps a running byte count. It equals the real sum
+        after each add, pop, sweep and clear."""
+        as_run()
+        owner = trs._owner_key()
+
+        def real() -> int:
+            return sum(sys.getsizeof(e.text) for e in trs._STORE.values())
+
+        refs = [trs._keep(owner, "x" * n, False, "t") for n in (10, 2000, 30_000)]
+        assert trs._STORE.bytes == real() > 0
+        trs._STORE.pop((*owner, refs[0]))
+        assert trs._STORE.bytes == real()
+        now = trs.time.monotonic
+        monkeypatch.setattr(trs.time, "monotonic", lambda: now() + trs.TTL_S + 1)
+        trs._keep(owner, "y" * 500, False, "t")  # the sweep drops the two old entries
+        assert len(trs._STORE) == 1
+        assert trs._STORE.bytes == real() == sys.getsizeof("y" * 500)
+        trs.clear_store()
+        assert trs._STORE.bytes == 0 == real()
 
     async def test_no_tool_argument_names_the_org_member_or_thread(self) -> None:
         import inspect

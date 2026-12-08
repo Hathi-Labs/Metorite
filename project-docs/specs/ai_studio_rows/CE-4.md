@@ -55,6 +55,8 @@ The org install (`_org_gate`) passes the flag too, so with the flag on it asks f
 
 **What exists.** The version states exist. Only the owner requests an approval. Another holder of `studio:publish` approves, but the owner and the publisher cannot (PKG-Q10). The route takes the right and the email from `UserContext` (R5).
 
+**Amended 2026-12-07 (STU-CF-1a, owner "yes go", epic 5541).** PKG-Q10 has one exception. In the org install, the owner approves their own version, behind `STUDIO_SELF_INSTALL_ORGS`. A version of modules still needs `STUDIO_CODE_APPROVAL_ORGS` and its `files_sha256`, as here. `package_host.md` §6.2 holds the rules and the risk.
+
 Reach is already private before an approval. An org install needs `approved` (`_org_gate`). A group install and a share of a code package need `approved` (`_approval_gate`). No version that is not a tool runs, because `_tool_files` gives no files. So CE-4a only lifts the refusal in `request_org_approval` and `approve_version`.
 
 1. **Only a version of modules opens.** A version can hold screen files and modules together. A new predicate keeps the refusal (409 `SCREEN_REVIEW_WAITS`) for each version that holds any file outside `modules/`. Only a version whose files are all module files may be requested and approved. The screen lift stays with L1b.

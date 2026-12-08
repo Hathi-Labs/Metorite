@@ -79,6 +79,14 @@ export function writtenObject(action: string): { name: string; verb: "create" | 
 /** The line of the app pane of the Studio IDE (ONE-2, `ai_studio.md` §6.3). */
 export const FRAME_SAMPLE_LABEL = "Sample data. Nothing is saved.";
 
+/**
+ * STU-I11b (`ai_studio.md` §8.1 rule 7). The second line of the app pane, after a live read of a
+ * connection in a preview. `server` is the server key of `live_from`.
+ */
+export function liveLine(server: string): string {
+  return `Live data from ${server}. Nothing is sent.`;
+}
+
 /** The object name in `object:<name>.get`, or null. */
 export function gotObject(action: string): string | null {
   const m = /^object:([^.]+)\.get$/.exec(action);

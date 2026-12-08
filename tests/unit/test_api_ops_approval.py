@@ -221,7 +221,29 @@ def test_the_five_sites_use_the_one_rule() -> None:
 def test_each_op_has_a_scope_of_the_consent() -> None:
     for op in ZOHO_BOOKS.operations:
         assert connect.op_scope(ZOHO_BOOKS, op) in connect.ZOHO_BOOKS_SCOPES, op.name
+        assert not connect.scope_missing(ZOHO_BOOKS, op, connect.ZOHO_BOOKS_SCOPES), op.name
     assert connect.path_scope(connect.ORGANIZATIONS_PATH) == SETTINGS
+
+
+#: The ops before the sales reads of API-10c-2 (task 5219).
+_BEFORE_SALES = ("list_invoices", "get_invoice", "list_contacts", "list_items", "get_item",
+                 "list_locations")
+
+
+def test_the_sales_reads_need_no_reconnect_for_a_row_of_the_full_consent() -> None:
+    """API-10c-2: a row that consented to the 15 scopes before the sales ops
+    runs each new op. The verdict is soft, and no scope is missing."""
+    before = dataclasses.replace(ZOHO_BOOKS, operations=tuple(
+        op for op in ZOHO_BOOKS.operations if op.name in _BEFORE_SALES))
+    meta = _meta(before)
+    assert len(ZOHO_BOOKS.operations) > len(before.operations)
+    assert connect.ops_verdict(ZOHO_BOOKS, meta) == connect.OPS_SOFT
+    assert connect.ops_approved(ZOHO_BOOKS, meta)
+    assert connect.missing_scopes(ZOHO_BOOKS, connect.ZOHO_BOOKS_SCOPES) == ()
+    new = [op for op in ZOHO_BOOKS.operations if op.name not in _BEFORE_SALES]
+    assert new and all(op.cls == "A" for op in new)
+    for op in new:
+        assert not connect.scope_missing(ZOHO_BOOKS, op, connect.ZOHO_BOOKS_SCOPES), op.name
 
 
 def test_a_path_that_only_starts_with_a_module_name_has_no_scope() -> None:

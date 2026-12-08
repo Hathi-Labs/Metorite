@@ -218,6 +218,11 @@ EXPECTED_SCOPED = {
     # WS-MCP SW-121a (2026-12-06, task 5037): migration 645, the stand-in
     # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
     "pm_answer_stand_ins",
+    # WS-DATA DATA-2a (2026-12-06, task 5408): migration 646, the dataset
+    # store, keyed at CREATE time, FORCE RLS. A row of a set keys its set by
+    # `(organization_id, data_set_id)`.
+    "data_sets",
+    "data_set_rows",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

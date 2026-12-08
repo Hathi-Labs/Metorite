@@ -14,6 +14,9 @@
  * A blank text is refused with one sentence, and Remove header deletes the header with its count.
  * A refused field is marked invalid and points at its sentence, as in the sections editor (STU-AF7f).
  *
+ * ONE-4: the form of one page in the one IDE passes `only`. The tab then shows that page alone, with
+ * no Add page, no move and no rail, because the order and the rail belong to the app.
+ *
  * Every act calls one function of `frameEdit.ts` or `pagesTabModel.ts` through `applyFrame`. This file edits nothing
  * by itself, so a bad request sends nothing. It never calls the network. The toolbar of the page saves.
  */
@@ -48,6 +51,8 @@ export interface PagesTabProps {
   locked: boolean;
   /** The page that an Explorer click put in focus. Local state of the page, never the URL. */
   focusPage?: string | null;
+  /** ONE-4: the id of the one page to show, as the form of that page. Absent, the tab shows each page and the rail. */
+  only?: string;
 }
 
 type Ask = { kind: "page"; id: string } | { kind: "section"; index: number } | { kind: "tab"; page: string; tab: string } | null;
@@ -107,8 +112,9 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
   );
 }
 
-export default function PagesTab({ manifest, onChange, locked, focusPage = null }: PagesTabProps) {
-  const pages = pagesView(manifest);
+export default function PagesTab({ manifest, onChange, locked, focusPage = null, only }: PagesTabProps) {
+  const every = pagesView(manifest);
+  const pages = only === undefined ? every : { ...every, pages: every.pages.filter((p) => p.id === only) };
   const rail = railView(manifest);
   const views = isObject(manifest) && Array.isArray(manifest.views)
     ? manifest.views.filter(isObject).map((v) => str(v.id)).filter(Boolean)
@@ -123,7 +129,7 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
 
   const act = (fn: (m: unknown) => unknown) => applyFrame(manifest, onChange, fn);
   const viewChoice = views.includes(newView) ? newView : views[0] ?? "";
-  const pageChoices = pages.pages.map((p) => ({ value: p.id, label: p.title || p.id, hint: p.title ? p.id : undefined }));
+  const pageChoices = every.pages.map((p) => ({ value: p.id, label: p.title || p.id, hint: p.title ? p.id : undefined }));
   const canMaterialize = materializePages(manifest) !== manifest;
 
   // An Explorer click on a page scrolls the card of that page into view.
@@ -181,10 +187,14 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
                 <SelectButton label={`Columns of the ${p.id} page`} value={String(p.cols)} widthClass="w-20"
                   disabled={locked || p.colsWhy !== null} describedBy={p.colsWhy ? `pages-tab-${p.id}-cols-why` : undefined}
                   options={colsOptions(p.floor)} onChange={(v) => act((m) => setPageCols(m, p.id, Number(v)))} />
-                <Button size="icon-sm" variant="ghost" icon="ChevronUp" aria-label={`Move the ${p.id} page up`}
-                  disabled={locked || i === 0} onClick={() => act((m) => movePage(m, p.id, -1))} />
-                <Button size="icon-sm" variant="ghost" icon="ChevronDown" aria-label={`Move the ${p.id} page down`}
-                  disabled={locked || i === pages.pages.length - 1} onClick={() => act((m) => movePage(m, p.id, 1))} />
+                {only === undefined ? (
+                  <>
+                    <Button size="icon-sm" variant="ghost" icon="ChevronUp" aria-label={`Move the ${p.id} page up`}
+                      disabled={locked || i === 0} onClick={() => act((m) => movePage(m, p.id, -1))} />
+                    <Button size="icon-sm" variant="ghost" icon="ChevronDown" aria-label={`Move the ${p.id} page down`}
+                      disabled={locked || i === pages.pages.length - 1} onClick={() => act((m) => movePage(m, p.id, 1))} />
+                  </>
+                ) : null}
                 <Button size="icon-sm" variant="ghost" icon="Trash2" aria-label={`Delete the ${p.id} page`} disabled={locked}
                   onClick={() => setAsk({ kind: "page", id: p.id })} />
               </div>
@@ -198,7 +208,7 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
           </li>
         ))}
       </ul>
-      <div className="flex flex-wrap items-center gap-2">
+      {only === undefined ? <div className="flex flex-wrap items-center gap-2">
         <CommitInput className="w-48" label="Title of the new page" value={newTitle} placeholder="Title, such as Orders"
           disabled={locked || pages.full} onCommit={setNewTitle} />
         <SelectButton label="View of the new page" value={viewChoice} widthClass="w-44" prompt="No view yet"
@@ -207,7 +217,7 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
           if (act((m) => addPage(m, newTitle, viewChoice))) setNewTitle("");
         }}>Add page</Button>
         {pages.full ? <span className="text-xs text-muted-foreground">{CAP_NOTE}</span> : null}
-      </div>
+      </div> : null}
     </>
   );
 
@@ -294,10 +304,12 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
         <h3 className="text-sm font-medium">Pages</h3>
         {pagesBlock}
       </section>
-      <section aria-label="Rail" className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Rail</h3>
-        {railBlock}
-      </section>
+      {only === undefined ? (
+        <section aria-label="Rail" className="flex flex-col gap-3">
+          <h3 className="text-sm font-medium">Rail</h3>
+          {railBlock}
+        </section>
+      ) : null}
       <p className="text-xs text-muted-foreground">A change is a draft until you press Save. A page holds no records, so a delete never touches data.</p>
       <ConfirmDialog open={ask !== null} title={ask?.kind === "section" ? "Delete this section?" : ask?.kind === "tab" ? "Remove this tab?" : "Delete this page?"}
         subject={ask?.kind === "page" ? ask.id : ask?.kind === "section" ? rail.sections[ask.index]?.title ?? null : ask?.kind === "tab" ? askTab?.title ?? ask.tab : null}

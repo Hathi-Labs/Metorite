@@ -97,6 +97,22 @@ STANDING_RULE = (
     "say that something does not exist, or that you cannot find it, try each system "
     "whose description covers the topic. Name the system that gave each fact.")
 )
+#: Task 5533: the rule of an API connection, such as Zoho Books. It comes after
+#: :data:`STANDING_RULE`, and only when an API connection line is in the block
+#: (a brief whose name starts with :data:`API_BRIEF_PREFIX`). The records of
+#: such a system are its own, so mail is evidence beside them, never the
+#: source. A pinned text. Fence: ``tests/unit/test_server_brief.py``.
+RECORDS_RULE = (
+    "An API connection below holds the records that its description names, such as "
+    "orders, invoices, payments, bills, stock, customers and vendors. For a question "
+    "about those records, read that connection with api_read first, with the filters of "
+    "the question (a customer or vendor name, a status, a date range). Use mail only as "
+    "evidence beside it. If you did not read a system that covers the question, name it "
+    "in the answer."
+)
+#: Task 5533: the name prefix of an API connection brief
+#: (``orchestrator.api_tools.attach`` names each one ``api:<connection>``).
+API_BRIEF_PREFIX = "api:"
 
 
 def escape(text: object) -> str:
@@ -239,6 +255,19 @@ REASON_TEXT: dict[str, str] = {
                        "read mail. A new chat asks none."),
 }
 REASONS = tuple(REASON_TEXT)
+#: PERM-1 (task 5527): the text of a reason while ``PERM_READ_GRANT_ORGS`` is on for
+#: the run's org. The reason codes and the counts stay the same. No text names a new
+#: chat, and none says that the reads of a granted system are off (the owner,
+#: 2026-12-07). ``mail`` here names a system that the run held whole: it is set to
+#: always confirm, or no tool of it says it only reads.
+PERM1_REASON_TEXT: dict[str, str] = {
+    "mail": ("This chat read mail, so this system is not in this message. An admin set it "
+             "to ask before each tool, or none of its tools says it only reads. Say so in "
+             "one sentence."),
+    "asks_each_call": ("This chat read mail, so each tool of this system that can change data "
+                       "asks the member's approval. A tool that says it only reads runs with "
+                       "no approval."),
+}
 
 
 #: API-4: the header of the line of a T1 template. Metorite wrote that text.
@@ -367,12 +396,16 @@ def unanswered_text(detail: Unanswered) -> str:
     return " ".join(parts)
 
 
-def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None) -> str:
+def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None,
+                *, reads_granted: bool = False) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line. CSY-13: *detail* gives the
     ``unreachable`` line the time and the last chat tool call. With no
-    *detail*, the bytes are those of CSY-5."""
+    *detail*, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
+    the text of :data:`PERM1_REASON_TEXT`. False, the default, keeps the bytes."""
     text = REASON_TEXT.get(reason)
+    if reads_granted is True and text is not None:
+        text = PERM1_REASON_TEXT.get(reason, text)
     if text is None:
         return ""
     if reason == "unreachable" and detail is not None:
@@ -394,6 +427,8 @@ def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = 
     lines += [text for _name, text in sorted(notes, key=lambda b: b[0]) if text]
     if briefs:
         lines.append(STANDING_RULE)
+    if any(str(name).startswith(API_BRIEF_PREFIX) for name, _text in briefs):
+        lines.append(RECORDS_RULE)
     return "\n".join(lines)
 
 
