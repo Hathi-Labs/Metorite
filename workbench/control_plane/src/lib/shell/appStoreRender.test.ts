@@ -51,6 +51,7 @@ vi.mock("./packageManifest", async (orig) => {
 import AppLauncher from "./AppLauncher";
 import AppStoreSections from "./AppStoreSections";
 import { STORE_WORDS } from "./appStore";
+import { productName } from "@/lib/brand";
 import StoreLink, { STORE_LINK_LABEL } from "@/app/studio/components/StoreLink";
 
 const ok = (data: unknown): Res => ({ data, loading: false, refreshing: false, error: null, refresh: () => {} });
@@ -97,7 +98,7 @@ describe("All apps with the store flag on", () => {
     expect(html).toContain(STORE_WORDS.installed);
     expect(html).toMatch(/data-store-card="\/projects"/);
     // A built-in app is Aroh's, and its one action is Open.
-    expect(html).toContain(">Aroh<");
+    expect(html).toContain(`>${productName()}<`);
     expect(html).toContain(">Open<");
     // The name and the purpose wrap to two lines each, and each card has one logo slot.
     expect(html).toMatch(/data-store-name="" class="line-clamp-2/);

@@ -10,9 +10,10 @@
  */
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { productName } from "@/lib/brand";
 import { openAppStore } from "@/lib/shell/appStoreFlag";
 
-export const STORE_LINK_LINE = "Ready apps from Aroh, and the apps that your team shares, are in the app store.";
+export const STORE_LINK_LINE = `Ready apps from ${productName()}, and the apps that your team shares, are in the app store.`;
 export const STORE_LINK_LABEL = "Browse the app store";
 
 export default function StoreLink() {

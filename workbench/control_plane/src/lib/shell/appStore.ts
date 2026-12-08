@@ -26,13 +26,17 @@ import type { AppMeta } from "@/app/build/apps/lib/types";
 import type { NavPane } from "@/lib/nav";
 import type { OrgPackages, PackageSummary } from "@/lib/studio/realDoor";
 import type { AppTemplate } from "@/lib/studio/templatesApi";
+import { productName } from "@/lib/brand";
 import type { PackageManifest } from "./packageManifest";
+
+/** The product name of this build (Aroh or Metorite). A screen never writes it as a literal (`test_brand_layer.py`). */
+const PRODUCT = productName();
 
 /** Who made an app. The badge of each card says it in one word. */
 export type Publisher = "aroh" | "team" | "community" | "you";
 
 export const PUBLISHER_LABEL: Record<Publisher, string> = {
-  aroh: "Aroh",
+  aroh: PRODUCT,
   team: "Team",
   community: "Community",
   you: "You",
@@ -70,14 +74,14 @@ export const CUSTOMIZE = "Customize";
 /** The words of each section. One place, so a test can read them. */
 export const STORE_WORDS = {
   title: "All apps",
-  description: "Open your apps, and find more from Aroh and your team.",
+  description: `Open your apps, and find more from ${PRODUCT} and your team.`,
   installed: "Installed",
-  aroh: "From Aroh",
+  aroh: `From ${PRODUCT}`,
   team: "From your team",
   you: "Built by you",
   community: "Community",
-  arohEmpty: "No ready apps from Aroh yet. New ones show here.",
-  arohNoStudio: "Ready apps from Aroh come with Studio. Ask an admin of your organization to give you Studio.",
+  arohEmpty: `No ready apps from ${PRODUCT} yet. New ones show here.`,
+  arohNoStudio: `Ready apps from ${PRODUCT} come with Studio. Ask an admin of your organization to give you Studio.`,
   arohNoBuild: "Ask an admin of your organization for the right to build apps, then you can use these.",
   teamEmpty: "No apps from your team yet. When a member shares an app with you, it shows here.",
   teamNoRead: "Apps that your team shares with you show in Installed, after the owner installs them for you.",
@@ -86,7 +90,7 @@ export const STORE_WORDS = {
   communitySoon: "Coming soon. Apps that other companies share will show here.",
   readFailed: "This list did not load. Check your connection, then try again.",
   orgOwnerInstalls: "Its owner installs it for your team.",
-} as const;
+};
 
 /**
  * The publisher of an installed app. A built-in app is Aroh's. An install
