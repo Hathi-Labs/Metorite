@@ -24,9 +24,12 @@ import { TaskCaptureModal, type CommitmentContext } from "./TaskCaptureModal";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
+  sendsFilesDirect,
   saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
-import { fileToSendAttachment, type SendAttachment, type ArtifactAttachmentRef } from "../lib/api";
+import {
+  fileToSendAttachment, sendEmail, type SendAttachment, type ArtifactAttachmentRef,
+} from "../lib/api";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import {
   draftSavePayload, draftText, isHtmlUnavailable, needsHtmlRead, noticeAfterSave,
@@ -648,37 +651,54 @@ export function DraftCard({
     try {
       const freshAtt = attachments.filter((a) => !filesOnDraft.current.has(attKey(a)));
       const freshArt = artifacts.filter((a) => !filesOnDraft.current.has(a.path));
-      // Persist the latest edits — Cc/Bcc included, now carried on the provider
-      // draft — then send THIS draft natively (Drafts → Sent, no duplicate).
-      // sendDraft removes it from the list. No more full-send detour for a Cc'd
-      // reply, which used to start a fresh (unthreaded) message.
-      // A save with the text at open keeps the HTML of a Gmail draft
-      // (EM-G3a-f7, D-G3a-f7-2).
-      const saved = await saveDraft(draftSavePayload({
-        accountId,
-        draftId: draft.id,
-        to: recipients(),
-        cc: ccList(),
-        bcc: bccList(),
-        subject: draft.subject || "",
-        attachments: freshAtt.length ? freshAtt : undefined,
-        artifacts: freshArt.length ? freshArt : undefined,
-      }, openedText, combinedBody(), provider));
-      // The provider ADDS the files of each save, so a retry of a failed send
-      // must not send these again.
-      freshAtt.forEach((a) => filesOnDraft.current.add(attKey(a)));
-      freshArt.forEach((a) => filesOnDraft.current.add(a.path));
-      if (noticeAfterSave(saved)) markLost();
-      // A `lost` stops the first press, and the card shows the notice. The
-      // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier
-      // autosave stops it too, because this save then answers `none`.
-      if (sendAfterPreSave(saved, textOnlyConfirmed, htmlLostRef.current) === "stop") {
-        stopSend();
-        return;
+      // Task 4965: an IMAP draft holds no file, so the card sends the mail
+      // with its files, and then the draft goes.
+      if (sendsFilesDirect(provider, attachments.length + artifacts.length)) {
+        await sendEmail({
+          accountId,
+          to: recipients(),
+          cc: ccList(),
+          bcc: bccList(),
+          subject: draft.subject || "",
+          bodyText: combinedBody(),
+          replyToMessageId: hasReplyTarget ? replyTo?.providerMessageId : undefined,
+          attachments: attachments.length ? attachments : undefined,
+          artifacts: artifacts.length ? artifacts : undefined,
+        });
+        void deleteEmail(draft.id);
+      } else {
+        // Persist the latest edits — Cc/Bcc included, now carried on the provider
+        // draft — then send THIS draft natively (Drafts → Sent, no duplicate).
+        // sendDraft removes it from the list. No more full-send detour for a Cc'd
+        // reply, which used to start a fresh (unthreaded) message.
+        // A save with the text at open keeps the HTML of a Gmail draft
+        // (EM-G3a-f7, D-G3a-f7-2).
+        const saved = await saveDraft(draftSavePayload({
+          accountId,
+          draftId: draft.id,
+          to: recipients(),
+          cc: ccList(),
+          bcc: bccList(),
+          subject: draft.subject || "",
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
+        }, openedText, combinedBody(), provider));
+        // The provider ADDS the files of each save, so a retry of a failed send
+        // must not send these again.
+        freshAtt.forEach((a) => filesOnDraft.current.add(attKey(a)));
+        freshArt.forEach((a) => filesOnDraft.current.add(a.path));
+        if (noticeAfterSave(saved)) markLost();
+        // A `lost` stops the first press, and the card shows the notice. The
+        // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier
+        // autosave stops it too, because this save then answers `none`.
+        if (sendAfterPreSave(saved, textOnlyConfirmed, htmlLostRef.current) === "stop") {
+          stopSend();
+          return;
+        }
+        // A Gmail send asks for a 409 when the gateway cannot read the HTML,
+        // until the member saw the notice. Each other send is as on main.
+        await sendDraft(accountId, draft.id, gmail ? textOnlyConfirmed : undefined);
       }
-      // A Gmail send asks for a 409 when the gateway cannot read the HTML,
-      // until the member saw the notice. Each other send is as on main.
-      await sendDraft(accountId, draft.id, gmail ? textOnlyConfirmed : undefined);
       // Surface the reply in the conversation at once + pull the real copy.
       const sentThreadId = replyTo?.threadId || draft.threadId;
       onSent?.(

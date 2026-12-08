@@ -53,6 +53,7 @@ import { useLiveRefresh } from "@/lib/liveRefresh";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   continuedBody, draftToContinue, isForwardSubject, draftToUpdate, holdPick, pickProblem, recordSave,
+  sendsFilesDirect,
   saveFailureText, sendFailureText,
   supersededDraft, NO_COMPOSER_DRAFTS, draftsAfterSend, markGone, newReplyDrafts, ownDraft,
   retireDrafts, threadWithoutComposerDrafts,
@@ -1047,7 +1048,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
           note: replyBody,
           files,
         }));
-      } else if (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0) {
+      } else if (
+        // Task 4965: an IMAP draft holds no file, so its files go direct.
+        !sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length)
+        && (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0)
+      ) {
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftIdRef.current ?? undefined,
@@ -1078,7 +1083,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
           subject: replySubject(),
           bodyText: composedReply(replyBody),
           replyToMessageId: isForward || !sameConversation ? undefined : target.providerMessageId,
+          attachments: replyAttachments.length ? replyAttachments : undefined,
+          artifacts: replyArtifacts.length ? replyArtifacts : undefined,
         });
+        // Only a direct send of files can hold a draft here (task 4965).
+        if (draftIdRef.current) {
+          sentDraftId = draftIdRef.current;
+          void deleteEmail(draftIdRef.current);
+        }
       }
     } catch (e) {
       if (isForward) {

@@ -663,6 +663,8 @@ class IMAPProvider(BaseEmailProvider):
             from email import encoders  # noqa: PLC0415
             from email.mime.base import MIMEBase  # noqa: PLC0415
             from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
+
+            from .gmail import _attachment_part
             msg = MIMEMultipart()
             msg.attach(MIMEText(body_text, "plain" if not body_html else "html"))
             for att in attachments:
@@ -670,14 +672,15 @@ class IMAPProvider(BaseEmailProvider):
                     # CE-19b: an iTIP part names its type and method.
                     part = MIMEBase("text", "calendar",
                                     method=str(att["calendar_method"]), charset="utf-8")
+                    part.set_payload(att.get("content") or b"")
+                    encoders.encode_base64(part)
+                    part.add_header(
+                        "Content-Disposition", "attachment",
+                        filename=str(att.get("filename") or "attachment"))
                 else:
-                    part = MIMEBase("application", "octet-stream")
-                part.set_payload(att.get("content") or b"")
-                encoders.encode_base64(part)
-                part.add_header(
-                    "Content-Disposition",
-                    f'attachment; filename="{att.get("filename", "attachment")}"',
-                )
+                    # Task 4965: the one builder of an attachment part, so the
+                    # type stays and a name outside ASCII survives.
+                    part = _attachment_part(att)
                 msg.attach(part)
         else:
             msg = MIMEText(body_text, "plain" if not body_html else "html")

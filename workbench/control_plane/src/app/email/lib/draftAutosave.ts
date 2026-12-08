@@ -81,6 +81,22 @@ export function holdPick(
   };
 }
 
+// ── Task 4965: a mailbox whose draft holds no file ─────────────────────
+
+/**
+ * True when a send with files must skip the draft.
+ *
+ * An IMAP draft holds no file, and the IMAP draft send mails the stored text
+ * only. So the gateway refuses a draft save with a file there, and a composer
+ * sends the files with `POST /email/send`.
+ */
+export function sendsFilesDirect(
+  provider: EmailAccount["provider"] | undefined,
+  fileCount: number,
+): boolean {
+  return provider === "imap" && fileCount > 0;
+}
+
 // ── Item 12: the wait ───────────────────────────────────────────────────
 
 /** The wait after the last edit, for each draft but one. */

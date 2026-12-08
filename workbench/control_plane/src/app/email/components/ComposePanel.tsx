@@ -21,7 +21,7 @@ import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
-  draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText,
+  draftToUpdate, holdPick, pickProblem, recordSave, saveFailureText, sendFailureText, sendsFilesDirect,
   supersededDraft,
   type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
@@ -504,7 +504,9 @@ export function ComposePanel({
       // From with an old draft also takes the draft path: that path awaits the
       // real send, so the old draft goes only after the new mailbox sent it
       // (§11.6 case 8). The direct path returns before the send runs.
-      if (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0) {
+      // Task 4965: an IMAP draft holds no file, so its files go direct.
+      const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
+      if (!direct && (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0)) {
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftIdRef.current ?? undefined,
