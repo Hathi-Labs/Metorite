@@ -595,3 +595,23 @@ export function commitText(shown: string, typed: string): string | null {
   const next = typed.replace(/\s+/g, " ").trim();
   return next === shown.trim() ? null : next;
 }
+
+// ── One item in place (ONE-4) ───────────────────────────────────────────────
+
+/** The lists whose items a file form edits, and the key that names an item of each. */
+export const ITEM_KEYS = { objects: "name", views: "id", pages: "id" } as const;
+export type ItemList = keyof typeof ITEM_KEYS;
+
+/**
+ * Put `item` in the place of the item of `list` that has the name `name` (ONE-4, the code view of a
+ * file form). The name must stay, because other parts and records name the item. A new name, an
+ * absent item or a manifest of a bad shape gives the same manifest back. The order of the list stays.
+ */
+export function replaceItem(m: unknown, list: ItemList, name: string, item: unknown): unknown {
+  const key = ITEM_KEYS[list];
+  if (!isObj(m) || !Array.isArray(m[list]) || !isObj(item) || str(item[key]) !== name) return m;
+  const items = m[list] as unknown[];
+  const at = items.findIndex((x) => isObj(x) && str(x[key]) === name);
+  if (at < 0) return m;
+  return { ...m, [list]: items.map((x, i) => (i === at ? item : x)) };
+}

@@ -227,7 +227,7 @@ class TestTheRefs:
         assert read == [] and box["calls"] == [] and box["redis"].n == {}
 
     def test_the_not_found_text_names_the_life_of_the_spill_store(self) -> None:
-        assert f"lives for {trs.TTL_S // 60} minutes in this chat" in cr.NOT_FOUND
+        assert f"lives for {cr._lifetime(trs.TTL_S)} in this chat" in cr.NOT_FOUND
         assert cr._lifetime(4 * 3600) == "4 hours" and cr._lifetime(3600) == "1 hour"
 
     def test_peek_keeps_the_owner_key_and_marks_nothing(self, box, as_run) -> None:
@@ -298,11 +298,14 @@ class TestTheCaps:
 
     async def test_more_refs_than_the_chat_keeps_get_their_own_text(
             self, box, monkeypatch) -> None:
-        # Task 5399 review: the spill store keeps 32 results of a chat until
-        # task 5429. A 33rd ref is gone for good, so the text never says
-        # "call the tool again", which would make the model loop.
+        # Task 5399 review: when the spill store keeps fewer results of a chat
+        # than MAX_REFS, a ref past that count is gone for good, so the text
+        # never says "call the tool again", which would make the model loop.
+        # CAPS-2 (task 5429) raised the cap to 256, above MAX_REFS, so the
+        # test sets a lower cap to keep this path covered.
         read: list[str] = []
         monkeypatch.setattr(trs, "peek_entry", lambda ref: read.append(ref))
+        monkeypatch.setattr(trs, "MAX_OWNER_ENTRIES", 32)
         kept = trs.MAX_OWNER_ENTRIES
         assert kept < cr.MAX_REFS
         refs = [f"tr_{i:08x}" for i in range(kept + 1)]
@@ -384,6 +387,42 @@ class TestTheOutput:
         out = await cr.compute_run("pass", [])
         assert out["ok"] is False and out["timed_out"] is True
         assert cr.STOPPED not in out["stderr"]
+
+    async def test_a_missing_package_gives_the_next_step_and_marks_the_run(
+            self, box, monkeypatch) -> None:
+        # Task 5530: the fixed line goes outside the frame, and the run mark
+        # lets the gap path of find_tools give a gap.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "Traceback (most recent call last):\nModuleNotFoundError: No module named 'qrcode'"))
+        out = await cr.compute_run("import qrcode", [])
+        assert out["ok"] is False and out["next"] == cr.MISSING_PACKAGE
+        assert cr.MISSING_PACKAGE not in out["stderr"]
+        assert cr.missed_package(ORG, "run-5530") is True
+        assert cr.missed_package(ORG, "run-other") is False
+
+    async def test_an_import_error_of_a_name_gives_no_next_step(self, box, monkeypatch) -> None:
+        # Fix round 1: only a missing module counts, not a bad name.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "ImportError: cannot import name 'X' from 'collections'"))
+        out = await cr.compute_run("from collections import X", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
+
+    async def test_another_failure_gives_no_next_step(self, box, monkeypatch) -> None:
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr="ZeroDivisionError")
+        out = await cr.compute_run("1/0", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
 
     async def test_a_run_stopped_with_no_exit_code_says_so_in_the_frame(self, box) -> None:
         # Task 5399: a kill at the memory limit gives rc 137, and the broker
@@ -652,8 +691,9 @@ class TestKeepForCompute:
 
 class TestThePerOwnerCap:
     def test_the_numbers(self) -> None:
-        assert (trs.MAX_OWNER_ENTRIES, trs.MAX_OWNER_CHARS) == (32, 8_000_000)
-        assert (trs.MAX_ENTRIES, trs.MAX_TOTAL_CHARS) == (512, 64_000_000)
+        assert (trs.MAX_OWNER_ENTRIES, trs.MAX_OWNER_CHARS) == (256, 20_000_000)
+        assert (trs.MAX_ENTRIES, trs.MAX_TOTAL_BYTES) == (8_192, 256 * 1024 * 1024)
+        assert "4 hours" in cr.NOT_FOUND
 
     def test_org_a_activity_cannot_evict_org_b(self) -> None:
         b = ("org-b", "bob@b.test", "t-9")
@@ -683,15 +723,15 @@ class TestThePerOwnerCap:
                 trs._keep(owner, "s" * 10, False, "t")
         assert (*large, keep) in trs._STORE and len(trs._STORE) <= 40
 
-    def test_the_character_cap_takes_from_the_owner_with_most_characters(
+    def test_the_byte_cap_takes_from_the_owner_with_most_bytes(
             self, monkeypatch) -> None:
-        monkeypatch.setattr(trs, "MAX_TOTAL_CHARS", 5_000)
+        monkeypatch.setattr(trs, "MAX_TOTAL_BYTES", 5_000)
         small = ("org-b", "bob@b.test", "t-9")
         keep = trs._keep(small, "y" * 50, False, "t")
         big = ("org-a", "ann@a.test", "t-1")
         for _ in range(20):
             trs._keep(big, "x" * 1000, False, "t")
-        assert (*small, keep) in trs._STORE and trs._total_chars() <= 5_000
+        assert (*small, keep) in trs._STORE and trs._STORE.bytes <= 5_000
 
 
 # ── the marker: where the member does not see it, and one real footer ────────
@@ -747,6 +787,20 @@ def test_the_rules_say_files_go_into_out() -> None:
 
     assert "out/" in addendum.COMPUTE_RULE and "out/result.csv" in addendum.COMPUTE_RULE
     assert "out/" in cr.compute_run.__doc__
+
+
+def test_the_tool_text_says_to_call_it_at_once() -> None:
+    """Task 5526: a script or a calculation over held results is one
+    ``compute_run`` call at once, with no plan before it. The model reads
+    the text that ``inspect.cleandoc`` gives (``_tool_injection._clean_doc``).
+    Mutation: drop the line -> red."""
+    import inspect
+
+    line = ("Call it at once, with no plan, when the member asks for a script "
+            "or a calculation on them.")
+    doc = " ".join(inspect.cleandoc(cr.compute_run.__doc__ or "").split())
+    assert line in doc
+    assert len(line.split()) < 20 and ";" not in line
 
 
 # ── the reach ────────────────────────────────────────────────────────────────

@@ -774,13 +774,16 @@ class Settings(FlagRegistry):
     # container or the broker: `child_env` passes no name by a pattern, and
     # `tests/unit/test_sandbox_metering.py` scans the broker for it.
     #
-    # `SANDBOX_METER_MODE` is `off` (the default) or `on`. Any other value
-    # reads as `off`. On, each sandbox step (a build, a run of a tool, a
-    # `compute_run` call) asks the Console first, and no answer, no key or a
-    # 5xx refuses the step. Off in dev, nothing changes. Off outside dev
-    # refuses each step, so production never runs an unmetered step. The one
-    # reader is `acb_skills.sandbox_meter.meter_mode`. A flip is the gate
-    # `enforcement-flip`. Fence: tests/unit/test_sandbox_metering.py.
+    # `SANDBOX_METER_MODE` is `off` (the default), `on` or `included`. Any
+    # other value reads as `off`. On, each sandbox step (a build, a run of a
+    # tool, a `compute_run` call) asks the Console first, and no answer, no
+    # key or a 5xx refuses the step. Off in dev, nothing changes. Off outside
+    # dev refuses each step. Included (task 5511, owner 2026-12-06: the
+    # sandbox is part of each subscription) runs each step in any env, calls
+    # no Console, needs no key, and logs `sandbox.meter.included`. The local
+    # caps still bind. The one reader is `acb_skills.sandbox_meter.meter_mode`.
+    # A flip is the gate `enforcement-flip`. Fence:
+    # tests/unit/test_sandbox_metering.py.
     customer_console_sandbox_key: str = ""
     sandbox_meter_mode: str = "off"
 
@@ -1073,6 +1076,14 @@ class Settings(FlagRegistry):
     # 🔴 OWNER-GATE on production: to add an agent changes what a live
     # organization pays (spec §11). Fence: tests/unit/test_narrowing_pick.py.
     narrowing_agents: str = ""
+
+    # ── The life of a dataset (WS-DATA DATA-2a, datasets.md §5.4 and §11.2) ─
+    #
+    # `DATASET_TTL_HOURS`, the hours that a dataset lives after its fetch.
+    # The sweep deletes it after that. The one reader is
+    # `gateway.datasets.bounds.set_life`, and a value below 1 reads as 1.
+    # Fence: tests/unit/test_datasets_store.py.
+    dataset_ttl_hours: int = 24
 
     # ── System 1 on the decision model (WS-48 N3, D93) ──────────────────────
     #

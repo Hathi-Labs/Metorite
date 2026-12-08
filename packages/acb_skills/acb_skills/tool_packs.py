@@ -48,6 +48,8 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
+import copy
+import inspect
 import contextlib
 import contextvars
 import functools
@@ -92,6 +94,8 @@ __all__ = [
     "RETIRED_OWNERS",
     "RETIRED_RULES_SWAPS",
     "SEAMLESS_REQUEST_TOOLS",
+    "STUDIO_CODE_OFF_NOTE",
+    "STUDIO_CODE_OFF_WORDS",
     "SURFACE",
     "SURFACE_MAX",
     "Choice",
@@ -1474,6 +1478,33 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   approves it. After a later save, plan again.
 - Never name a tool to the member. Say what it does in product words.
 """
+
+#: Task 5540. The words that Mira says to a member when the build of the
+#: ``studio-code`` pack is empty, because the member may not write code in this
+#: org (``_tool_injection._drop_studio_code_unless_writable``). They are true
+#: for each reason of the drop: the member is not on the list, code is paused,
+#: or the check failed. They name the setting, give the link of the Studio
+#: settings page and hold no internal word. Fences:
+#: ``tests/unit/test_studio_code_tools.py``
+#: (``test_the_code_off_words_hold_the_settings_link_and_no_internal_word``,
+#: ``test_an_empty_code_build_carries_the_code_off_note``) and
+#: ``tests/unit/test_load_skill_tools.py``
+#: (``test_an_empty_build_with_a_note_answers_the_note``,
+#: ``test_layer_a_puts_the_note_of_an_empty_build_in_the_persona``).
+STUDIO_CODE_OFF_WORDS = (
+    "I cannot write the code of this screen for you, because code is not turned on "
+    "for you in this workspace. An admin turns it on in [Studio settings](/studio/settings), "
+    "under Who can write code."
+)
+
+#: Task 5540. The note to the model for the same case. Layer (a) adds it to the
+#: persona, and a load of the pack answers it (``LoadSkillTools._admit_pack``).
+STUDIO_CODE_OFF_NOTE = (
+    "CODE IS NOT ON. This member cannot change the code files of a Studio app in this "
+    "workspace now. When the member asks for code, say these words, with the link: \""
+    + STUDIO_CODE_OFF_WORDS + "\" Then offer to build the screen with blocks. Never say "
+    "that the code files are not available with no next step."
+)
 
 #: The words of the ``studio-code`` pack (G16a). Each names the code of a
 #: custom screen or the code files of a Studio app. "custom app" and its files
@@ -6375,6 +6406,34 @@ def _token_room(
     return tuple(gone)
 
 
+def clean_descriptions(tools: Sequence[Any]) -> list[Any]:
+    """*tools* with each MAF ``description`` passed through
+    :func:`inspect.cleandoc` (task 5510).
+
+    MAF takes the description of a ``FunctionTool`` from the raw ``__doc__``.
+    Python 3.13 strips the indent of a docstring, and 3.12 keeps it, so on
+    3.12 the same tool sent about 890 more schema tokens and turn 4 of
+    ``stu_cap`` passed :data:`FIND_SCHEMA_TOKENS`. This is the one place that
+    makes the text the same on each version. A tool with no text description,
+    or whose description cannot be set, stays as it is. A changed tool is a
+    shallow copy, and the input is never changed."""
+    out = list(tools)
+    for i, item in enumerate(out):
+        text = getattr(item, "description", None)
+        if not isinstance(text, str) or not text:
+            continue
+        clean = inspect.cleandoc(text)
+        if clean == text:
+            continue
+        try:  # a copy, so a module-level tool that other agents share keeps its text
+            clone = copy.copy(item)
+            clone.description = clean
+        except (AttributeError, TypeError):  # a frozen tool keeps its text
+            continue
+        out[i] = clone
+    return out
+
+
 def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
     """*tools* as MAF ``FunctionTool`` objects, the shape of the agent's own
     list. When MAF has no ``normalize_tools``, nothing comes back, so the
@@ -6384,7 +6443,7 @@ def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
     except ImportError:
         _log.warning("tool_packs.load_refused", reason="normalize_tools")
         return ()
-    return tuple(normalize_tools(list(tools)))
+    return tuple(clean_descriptions(normalize_tools(list(tools))))
 
 
 def run_lock(record: Any) -> asyncio.Lock:
@@ -6519,7 +6578,11 @@ class LoadSkillTools(FunctionMiddleware):
             slug, ctx, frozenset(tool_name(t) for t in live) | frozenset(names))
         tools = tuple(getattr(build, "tools", None) or ())
         if build is None or not tools:
-            return _refused(slug, "unavailable", _unavailable(run, slug))
+            # Task 5540: an empty build that knows its reason answers that
+            # reason (``PackBuild.empty_note``), so the member gets a next step.
+            note = str(getattr(build, "empty_note", "") or "")
+            return _refused(slug, "unavailable",
+                            f"Not loaded. {note}" if note else _unavailable(run, slug))
         # RX-1: the build awaited, so a tool of a spare pack may have started.
         # Task 1747: a build can finish with no suspension (a held pack returns
         # at once), and MAF starts each call of a step as its own task. So this
@@ -6881,9 +6944,13 @@ QUERY_MAX = 200
 
 _FIND_DESCRIPTION = (
     "Find single tools that this chat does not hold yet. Use it when the "
-    "member asks for work that the tools that you hold cannot do. Pass a short "
+    "member asks for work that the tools that you hold cannot do. For a tool or "
+    "script that your tools cannot make, call this once, then do what its "
+    "answer says. Pass a short "
     "query that says what the tool must do. The best tools join from your next "
-    "step, and the answer gives their names and the rules of their pack. You "
+    "step, and the answer gives their names and the rules of their pack. When "
+    "no tool fits, the answer may give the next step to build a new tool. A "
+    "build may install packages from PyPI after the member approves it. You "
     "can find tools of these packs:\n{catalog}"
 )
 
@@ -6974,6 +7041,10 @@ SchemaMeasure = Callable[[Sequence[Any]], int]
 #: ``orchestrator.tool_gap_path.make_gap_hook()``, so this module imports no
 #: gateway code.
 GapHook = Callable[[str, Sequence[Any]], Awaitable[str | None]]
+
+#: Task 5530: a gap id in a sentence of the gap hook. Only the ``no_match``
+#: sentence holds one (``agent_sandbox.md`` §12.4 decision 12).
+_GAP_ID = re.compile(r"\bgap_id\b[^\n]*?\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-")
 
 #: The longest wait for the gap hook, in seconds. Past it the answer is
 #: :data:`FIND_NONE` alone.
@@ -7207,11 +7278,18 @@ class FindTools(FunctionMiddleware):
     byte. The hook has :data:`FIND_GAP_TIMEOUT_S` seconds. A text answer
     follows :data:`FIND_NONE` after a blank line. None, a timeout or a fault
     gives :data:`FIND_NONE`, and a fault logs its class only.
+
+    Task 5530 (§12.4 decision 12): with *build_ask* set too, ONE search of the
+    run whose *build_ask* says yes runs the hook BEFORE step 3. A sentence
+    answers the search, and no tool joins. No sentence gives step 3 as before.
+    When that call gave a gap id, a timeout or a fault, the hook never runs
+    again in the run. Else a later empty rank runs it as before.
     """
 
     def __init__(
         self, *, candidates: FindCandidates, run_key: str, record: PackRun,
         build: PackBuilder, measure: SchemaMeasure, on_gap: GapHook | None = None,
+        build_ask: Callable[[Sequence[Any]], bool] | None = None,
     ) -> None:
         from acb_skills import tool_search
 
@@ -7221,6 +7299,18 @@ class FindTools(FunctionMiddleware):
         self._build = build
         self._measure = measure
         self._on_gap = on_gap
+        #: Task 5530: ``tool_gap_path.make_build_ask()``. When it says yes
+        #: for the live list, ONE search of the run asks the gap hook BEFORE
+        #: the rank. None: the rank of today.
+        self._build_ask = build_ask
+        #: True after one search of the run took the build-ask path.
+        self.build_asked = False
+        #: True when the early hook of the build-ask path gave a gap id, a
+        #: timeout or a fault. Then the hook never runs again in this run: no
+        #: second gap row and no second model call (fix round 2).
+        self.gap_spent = False
+        #: True when the last hook call ended in a timeout or a fault.
+        self._gap_failed = False
         self.tool = find_tool(candidates.packs)
         self._lock = run_lock(record)
         self._index = tool_search.build_index(dict(candidates.descriptions))
@@ -7395,6 +7485,15 @@ class FindTools(FunctionMiddleware):
         self.searches += 1
         room = FIND_TOOLS_MAX - len(self.found)
         query = _query_argument(getattr(context, "arguments", None))
+        if self._build_asks(live):
+            # Task 5530 (agent_sandbox.md §12.4 decision 12): the member
+            # asked for a new tool, so loosely related tools must not hide
+            # the gap. No sentence: the rank of today.
+            told = await self._gap_sentence(query, live)
+            self.gap_spent = self._gap_failed or bool(told and _GAP_ID.search(told))
+            if told is not None:
+                _log.info("tool_packs.find_build_ask", searches=self.searches)
+                return f"{self._none_text()}\n\n{told}"
         ranked = self.rank(query, live, run, min(FIND_LIMIT, room))
         if not ranked:
             _log.info("tool_packs.find_none", searches=self.searches)
@@ -7425,21 +7524,47 @@ class FindTools(FunctionMiddleware):
         """SBX-1a: the answer when the rank gave no tool. :data:`FIND_NONE`,
         then the sentence of the gap hook when it gives one. A cancel of the
         run passes through. Each other fault gives :data:`FIND_NONE`."""
-        # STL-7: the text of the bound tenant of the run (R5).
-        none = later_text(getattr(self.record, "org", ""), FIND_NONE, FIND_NONE_PLAIN)
-        hook = self._on_gap
-        if hook is None:
+        none = self._none_text()
+        if self.gap_spent:
             return none
+        told = await self._gap_sentence(query, live)
+        return none if told is None else f"{none}\n\n{told}"
+
+    def _none_text(self) -> str:
+        # STL-7: the text of the bound tenant of the run (R5).
+        return later_text(getattr(self.record, "org", ""), FIND_NONE, FIND_NONE_PLAIN)
+
+    def _build_asks(self, live: Sequence[Any]) -> bool:
+        """Task 5530: True once in a run, when a gap hook is set and
+        :attr:`_build_ask` says yes for *live*. A fault reads as no."""
+        if self.build_asked or self._on_gap is None or self._build_ask is None:
+            return False
+        try:
+            asks = self._build_ask(live) is True
+        except Exception as exc:  # fail closed: the rank of today
+            _log.warning("tool_packs.find_build_ask_failed", error=type(exc).__name__)
+            return False
+        self.build_asked = asks
+        return asks
+
+    async def _gap_sentence(self, query: str, live: Sequence[Any]) -> str | None:
+        """The sentence of the gap hook, or None. A cancel of the run passes
+        through. Each other fault, a timeout and an empty answer give None."""
+        hook = self._on_gap
+        self._gap_failed = False
+        if hook is None:
+            return None
         try:
             told = await asyncio.wait_for(hook(query, live), FIND_GAP_TIMEOUT_S)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # TimeoutError too: the search answers as before
             _log.warning("tool_packs.find_gap_failed", error=type(exc).__name__)
-            return none
+            self._gap_failed = True
+            return None
         if not isinstance(told, str) or not told.strip():
-            return none
-        return f"{none}\n\n{told}"
+            return None
+        return told
 
     def _answer(self, picked: Sequence[str], got: _Gathered, why: str, live: int) -> str:
         """Step 7 of the class text, after the add: the record of this run

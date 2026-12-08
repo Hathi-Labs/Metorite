@@ -30,7 +30,7 @@
 6. **It finds and forecasts.** A pack declares patterns that follow links across areas. One late supplier gives ONE finding to the owner of each affected customer order. Forecasts come last, and only with a measured hit rate.
 7. **It keeps up.** A weekly re-read, company events and conflicts between people and data give short questions to the right holder. Each certify makes a new version, with a change log in plain words.
 
-**The order (D257.7).** CI rungs 1, 2 and 4 go first. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
+**The order (D257.7, amended 2026-12-06).** CI rungs 1 and 2 go first. MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
 ---
 
@@ -386,7 +386,7 @@ Code computes each one in `compute_run`, with no model. Each forecast kind runs 
 
 Each rung ends in its demo on production, on the Fracktal pilot (D211). Each slice blocks its demo, and demo N blocks demo N+1. Tags: `ONT Rung N` and `Demo`.
 
-**The order (D257.7).** CI rungs 1, 2 and 4 (tasks 4164, 4165, 4167) block ONT-1a. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. That demo needs SEM-20 and SEM-21, so it now waits on ONT-1.
+**The order (D257.7, amended 2026-12-06).** CI rungs 1 and 2 (tasks 4164, 4165) block ONT-1a. CI rung 4 (task 4167) does not block it. MEM-12 (task 4194) blocks ONT-2b (task 5320), and PZ-56 (task 4190) blocks no ONT slice. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. That demo needs SEM-20 and SEM-21, so it now waits on ONT-1.
 
 ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
@@ -418,7 +418,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
 | ONT-2a | 5319 | Role questions with coverage, and the Questions tab | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_coverage.py` (new) | ONT-1g |
-| ONT-2b | 5320 | The role interview (§4.3). It starts with the design check of §4.3 | HIGH (model calls, fact writes) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_interview_r8.py` (new) | ONT-2a, SEM-9b |
+| ONT-2b | 5320 | The role interview (§4.3). It starts with the design check of §4.3 | HIGH (model calls, fact writes) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_interview_r8.py` (new) | ONT-2a, SEM-9b, MEM-12 |
 | ONT-2c | 5321 | The question card, and the value rule under D247 (§4.4) | HIGH (values) · AGENT-SAFE dark | `COMPANY_MODEL_VALUES_ORGS` | `test_company_model_card_r8.py` (new) | ONT-2b, SEM-23 |
 | ONT-2d | 5322 | Routing and the budget (§4.5) | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_question_budget_r8.py` (new), `test_nudge_route_r8.py` | ONT-2b, LOOP-30 |
 | ONT-2e | 5323 | The session summary and the claim-against-data row | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_conflict.py` (new) | ONT-2b, ONT-2c |

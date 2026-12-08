@@ -32,6 +32,10 @@
  * Data, Views, Pages and Code leave. A Problems line shows only when a problem exists, and it opens
  * the panel. `oneIdeLayout.ts` holds each rule. Flag off, the page is as before.
  *
+ * ONE-4 (flag on only): a click on an object, a view or a declared page opens it as a form tab, with
+ * the switch "Visual | Code" (`FileFormTab.tsx`). Visual is the form of the old Data, Views or Pages
+ * tab. Code is the JSON of that part. Both sides edit the one working copy, and the one save sends it.
+ *
  * The shell is ONE seam (D89). The page mounts no chat, no palette and no bell. Its one key
  * handler is `useIdeFoldKey` (ONE-1a, flag on only), a local key of this page that never reads K.
  * It publishes facts with `useAssistantFacts` and asks the shell to open its dock.
@@ -73,7 +77,9 @@ import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeTab, FILES_VIEW, followSelected, followSheet, initialTabs, keepFiles, openFile, openFilesView, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setPhoneView, showTab, tabFile, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, followSheet, formSide, initialTabs, keepFiles, keepForms, openFile, openFilesView, openForm, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setFormSide, setPhoneView, showTab, tabFile, tabForm, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
+import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
@@ -83,6 +89,7 @@ import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileN
 import CodeTab from "./components/CodeTab";
 import DataTab from "./components/DataTab";
 import EditBar from "./components/EditBar";
+import FileFormTab from "./components/FileFormTab";
 import FilesTab from "./components/FilesTab";
 import Explorer from "./components/Explorer";
 import PagesTab from "./components/PagesTab";
@@ -160,8 +167,11 @@ function Ide({ pkg }: { pkg: string }) {
   // ONE-1a: the open tabs of the one IDE. A file tab leaves with its file, and all leave with the branch.
   const [ideTabsPick, setIdeTabs] = useState(initialTabs);
   const filePaths = useMemo(() => sortedPaths(files.files), [files.files]);
-  const ideTabs = files.branch ? keepFiles(ideTabsPick, filePaths) : initialTabs();
+  // ONE-4: a form tab leaves with its part. The working copy names the parts, so a delete in a form closes its tab.
+  const formKeys = useMemo(() => partKeys(editor.shown), [editor.shown]);
+  const ideTabs = keepForms(files.branch ? keepFiles(ideTabsPick, filePaths) : dropFiles(ideTabsPick), formKeys);
   const ideFile = tabFile(ideTabs.active);
+  const ideForm = tabForm(ideTabs.active);
   // ONE-1a: the tabs follow the file actions of the Files tab (add, rename, delete), in this render.
   const picked = files.state.selected;
   const [seenPick, setSeenPick] = useState(picked);
@@ -170,7 +180,7 @@ function Ide({ pkg }: { pkg: string }) {
     setIdeTabs((s) => followSelected(s, seenPick, picked, filePaths));
   }
   // The tab of the Files branch leaves with the branch (a cleared draft of a member with no code right).
-  const tab = ONE_IDE ? (ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
+  const tab = ONE_IDE ? (ideForm !== null ? "form" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
   const [phoneTab, setPhoneTab] = useState<string>("editor");
   // ONE-1b: the phone switch, Chat or App. Chat is the shell sheet, so the IDE mounts no panel for it.
@@ -303,12 +313,13 @@ function Ide({ pkg }: { pkg: string }) {
   }
 
   const setObject = (name: string) => router.replace(buildHref(pkg, name));
-  const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string }) => {
+  const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string; part?: FormPart }) => {
     if (ONE_IDE) {
       // A file opens its tab. The Files branch opens the Files tab, so a draft with no files gets Add file.
-      // Each other part shows in the App.
+      // ONE-4: an object, a view or a declared page opens its form tab. Each other part shows in the App.
       if (p.file) { files.select(p.file); setIdeTabs((s) => openFile(s, p.file as string)); }
       else if (p.tab === "files") { files.select(null); setIdeTabs(openFilesView); }
+      else if (p.part) { const part = p.part; setIdeTabs((s) => openForm(s, part)); }
       else { if (p.object) setObject(p.object); setIdeTabs((s) => showTab(s, APP_TAB)); }
       if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }
       return;
@@ -361,18 +372,34 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
   const locked = editor.locked || change.undoing;
-  const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" ? (
+  // ONE-4: the form part whose code text the editor holds as a fault. Its Code side shows the fault line,
+  // so the page line stays off there, and names the part everywhere else.
+  const heldKey = editor.state.fault !== null ? heldPart(editor.state) : null;
+  const heldForm = heldKey !== null ? partOfKey(heldKey) : null;
+  const formHeldHere = ideForm !== null && heldKey === partKey(ideForm) && formSide(ideTabs, ideForm) === "code";
+  const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" && !formHeldHere ? (
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-warning">
-      The Code tab holds JSON that does not parse. Fix it there, or press Revert, before you edit here.
+      {heldForm
+        ? `The code of ${heldForm.name} holds a text that the draft cannot take. Fix it there, or press Revert, before you edit here.`
+        : "The Code tab holds JSON that does not parse. Fix it there, or press Revert, before you edit here."}
     </p>
   ) : null;
   const body = (
     <PendingTextContext.Provider value={reportPending}>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {tab === "preview" ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} /> : null}
+      {tab === "preview" ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} live={!!draft && !editor.dirty} /> : null}
       {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
+      {tab === "form" && ideForm ? (
+        <FileFormTab part={ideForm} side={formSide(ideTabs, ideForm)} onSide={(side) => setIdeTabs((s) => setFormSide(s, ideForm, side))}
+          manifest={manifest} onChange={editor.edit} onCode={editor.typeCode} onSave={editor.save} locked={locked}
+          onHold={(text, fault) => editor.hold(partKey(ideForm), text, fault)}
+          held={heldKey === partKey(ideForm) && editor.state.fault && editor.state.code !== null ? { text: editor.state.code, fault: editor.state.fault } : null}
+          otherHeld={editor.state.fault !== null && heldKey !== partKey(ideForm)}
+          saving={editor.state.saving || change.undoing} live={liveRows}
+          onObject={(name) => setIdeTabs((s) => openForm(s, { kind: "object", name }))} />
+      ) : null}
       {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} /> : null}
       {tab === "code" ? <CodeTab manifest={manifest} text={editor.codeText} editorKey={editor.codeKey} readOnly={editor.state.saving || change.undoing} fault={editor.state.fault} reveal={reveal}
         onText={editor.typeCode} onSave={editor.save} /> : null}
@@ -388,7 +415,7 @@ function Ide({ pkg }: { pkg: string }) {
           <Tabs tabs={tabList(ideTabs)} activeTab={ideTabs.active} variant="underline" chrome="inline" className="min-w-0 flex-1 px-2 pt-1"
             onTabChange={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }} />
           {ideTabs.active !== APP_TAB ? (
-            <Button variant="ghost" size="icon-xs" icon="X" aria-label={`Close ${ideFile ?? "Files"}`} title={`Close ${ideFile ?? "Files"}`}
+            <Button variant="ghost" size="icon-xs" icon="X" aria-label={`Close ${ideForm?.name ?? ideFile ?? "Files"}`} title={`Close ${ideForm?.name ?? ideFile ?? "Files"}`}
               onClick={() => { const id = ideTabs.active; setIdeTabs((s) => closeTab(s, id)); }} />
           ) : null}
         </div>
