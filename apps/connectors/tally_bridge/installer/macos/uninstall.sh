@@ -21,7 +21,7 @@ main() {
   local -a admin=()
   while getopts "a:f" opt; do
     case "$opt" in
-      a) app="${OPTARG%/}" ;;
+      a) app="$OPTARG" ;;
       f) force=1 ;;
       *) usage ;;
     esac
@@ -31,6 +31,8 @@ main() {
     app="${here%/Contents/*}"
     [ "$app" != "$here" ] || usage
   fi
+  # `rm -rf` follows a link whose path ends in a slash.
+  while [[ "$app" == */ ]]; do app="${app%/}"; done
   name="$(basename "$app")"
   case "$name" in
     "Aroh Connector.app") brand="aroh" ;;
@@ -41,10 +43,10 @@ main() {
       ;;
   esac
   bin="$app/Contents/MacOS/tally_bridge"
-  [ -d "$app" ] || {
+  if [ ! -d "$app" ] || [ -L "$app" ]; then
     echo "No app at $app" >&2
     exit 1
-  }
+  fi
 
   if [ "$(id -u)" = 0 ]; then
     user="${SUDO_USER:-}"
@@ -53,6 +55,10 @@ main() {
       exit 1
     fi
     uid="$(id -u "$user")"
+    if [ "$uid" = 0 ]; then
+      echo "Run this script as the person who uses the connector, not as root." >&2
+      exit 1
+    fi
     launchctl asuser "$uid" sudo -u "$user" -H "$bin" uninstall-macos || failed "$force"
   else
     admin=(sudo)

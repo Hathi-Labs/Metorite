@@ -24,12 +24,33 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 BRIDGE = REPO / "apps" / "connectors" / "tally_bridge"
 MACOS = BRIDGE / "installer" / "macos"
-SCRIPTS = [MACOS / "build_macos.sh", MACOS / "scripts" / "postinstall", MACOS / "uninstall.sh"]
+# Write each file as one whole path. The PR gate (scripts/affected_tests.py)
+# runs this suite for a changed file only when this text holds its path.
+SHELL_FILES = [
+    "apps/connectors/tally_bridge/installer/macos/build_macos.sh",
+    "apps/connectors/tally_bridge/installer/macos/scripts/postinstall",
+    "apps/connectors/tally_bridge/installer/macos/uninstall.sh",
+]
+OTHER_FILES = [
+    "apps/connectors/tally_bridge/installer/macos/connector_macos.spec",
+    "apps/connectors/tally_bridge/installer/macos/menubar_entry.py",
+    "apps/connectors/tally_bridge/installer/macos/requirements.plist",
+]
+SCRIPTS = [REPO / name for name in SHELL_FILES]
 sys.path.insert(0, str(BRIDGE))
 
 from tally_bridge.brand import PRODUCT_NAMES  # noqa: E402
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="runs bash scripts")
+
+
+def test_the_gate_list_names_every_package_file():
+    held = {
+        p.relative_to(REPO).as_posix()
+        for p in MACOS.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+    assert held == set(SHELL_FILES + OTHER_FILES)
 
 
 # --- The PyInstaller spec ------------------------------------------------------
@@ -75,6 +96,7 @@ def test_the_spec_makes_one_menu_bar_app_of_the_brand(tmp_path, monkeypatch, bra
     assert bundle.kwargs["bundle_identifier"] == f"com.{brand}.connector"
     info = bundle.kwargs["info_plist"]
     assert info["LSUIElement"] is True and info["LSBackgroundOnly"] is False
+    assert info["NSHighResolutionCapable"] is True
     assert info["CFBundleShortVersionString"] == "1.2.3"
     exes = {e.kwargs["name"]: e.kwargs for e in made["EXE"]}
     assert set(exes) == {"tally_bridge", "tally_bridge_tray"}
@@ -167,6 +189,8 @@ def test_the_dry_run_names_the_package_and_writes_nothing(brand):
     assert "uv run --frozen --group build pyinstaller installer/macos/connector_macos.spec" in out
     assert f"--identifier com.{brand}.connector.pkg" in out
     assert "BundleIsRelocatable -bool NO" in out
+    assert "BundleIsVersionChecked -bool NO" in out
+    assert out.index("import\\ pystray._darwin") < out.index("connector_macos.spec")
     assert not (BRIDGE / "tally_bridge" / "brand_default.txt").exists()
 
 
@@ -192,6 +216,12 @@ def test_a_real_build_runs_on_a_mac_only():
     )
     assert done.returncode == 1 and "Apple silicon" in done.stderr
     assert not (BRIDGE / "tally_bridge" / "brand_default.txt").exists()
+
+
+def test_the_build_removes_its_brand_file():
+    text = (MACOS / "build_macos.sh").read_text(encoding="utf-8")
+    trap = text.index("""trap 'rm -f "$brand_file"' EXIT""")
+    assert trap < text.index("""printf '%s' "$brand" >"$brand_file\"""")
 
 
 # --- postinstall and uninstall, with stub commands -----------------------------
@@ -336,6 +366,33 @@ def test_a_failed_uninstall_macos_keeps_the_app_unless_forced(tmp_path):
     assert done.returncode == 1 and app.exists()
     done, app, _ = _uninstall(tmp_path / "two", "-f", PROGRAM_EXIT="1")
     assert done.returncode == 0 and not app.exists()
+
+
+@posix
+def test_uninstall_under_sudo_never_runs_the_program_as_uid_0(tmp_path):
+    done, app, log = _uninstall(tmp_path, MY_UID="0", SUDO_USER="toor", USER_UID="0")
+    assert done.returncode == 1 and log == [] and app.exists()
+
+
+@posix
+@pytest.mark.parametrize("brand", sorted(PRODUCT_NAMES))
+def test_uninstall_knows_the_app_of_each_brand(tmp_path, brand):
+    _app, env = _mac(tmp_path)
+    other = tmp_path / "Elsewhere" / f"{PRODUCT_NAMES[brand]} Connector.app"
+    _exe(other / "Contents" / "MacOS" / "tally_bridge", "exit 0")
+    done = _bash(MACOS / "uninstall.sh", env, "-a", f"{other}//")
+    assert done.returncode == 0, done.stderr
+    assert not other.exists()
+    assert f"pkgutil --forget com.{brand}.connector.pkg" in _log(env)
+
+
+@posix
+def test_uninstall_refuses_a_link_to_an_app(tmp_path):
+    app, env = _mac(tmp_path)
+    link = tmp_path / "Aroh Connector.app"
+    link.symlink_to(app)
+    done = _bash(MACOS / "uninstall.sh", env, "-a", f"{link}/")
+    assert done.returncode == 1 and app.exists() and _log(env) == []
 
 
 @posix

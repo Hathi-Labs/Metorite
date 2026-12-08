@@ -64,5 +64,7 @@ BUNDLE(
         # PyInstaller sets this to True when the last program has a console, and
         # a background-only app can show no menu-bar icon.
         "LSBackgroundOnly": False,
+        # PyInstaller leaves this out for the same reason. A sharp menu-bar icon.
+        "NSHighResolutionCapable": True,
     },
 )

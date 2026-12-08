@@ -74,10 +74,13 @@ run mkdir -p "$work/root" "$work/scripts"
 
 # Only the locked versions (uv.lock, with hashes). Never the newest on PyPI.
 run uv sync --frozen --group build --python 3.12
+# PyInstaller only logs a hidden import that it cannot find, and ends well. So
+# check the menu-bar library here, before the build.
+run uv run --frozen --group build python -c "import pystray._darwin"
 run env "CONNECTOR_VERSION=$version" uv run --frozen --group build \
   pyinstaller installer/macos/connector_macos.spec --noconfirm --distpath dist --workpath build
 
-# The frozen program must start. A missing module fails here, not on a Mac.
+# The frozen command line must start. This does not start the menu-bar program.
 run "$app/Contents/MacOS/tally_bridge" version
 
 run ditto "$app" "$work/root/$app_name"

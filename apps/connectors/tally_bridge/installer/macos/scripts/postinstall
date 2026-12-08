@@ -29,4 +29,6 @@ uid="$(id -u "$user")"
 # `asuser` joins the login session of the person, so the browser and the login
 # Keychain work. `sudo -u -H` sets the user and the home folder.
 # A failure fails the install, so nobody thinks that the program runs.
+# The folder of the installer is not one that the person can read.
+cd /
 launchctl asuser "$uid" sudo -u "$user" -H "$bin" apply-macos
