@@ -54,6 +54,7 @@ from json.decoder import scanstring
 from typing import Any
 
 from acb_common.studio_manifest import held_targets, parse_uses, validate_manifest
+from acb_common.studio_paths import AGENTS_FILE, MODULES_DIR, SCREENS_DIR
 
 __all__ = [
     "AGENTS_FILE",
@@ -82,11 +83,9 @@ SKILL_FILE = "skill/SKILL.md"
 SKILL_JSON = "skill/skill.json"
 PAGE_SUFFIX = ".page.json"
 JSON_SUFFIX = ".json"
-#: The stored folders of a custom screen (G16) and a logic module (CE-3). The
-#: store keeps them (``packages_store.SCREENS_DIR`` and ``MODULES_DIR``), and
-#: ONE-3 renames no stored key (R6).
-SCREENS_DIR = "screens"
-MODULES_DIR = "modules"
+#: The stored folders of a custom screen (G16) and a logic module (CE-3) are
+#: ``SCREENS_DIR`` and ``MODULES_DIR`` of ``acb_common.studio_paths``. ONE-3
+#: renames no stored key (R6).
 #: The fixed indent of each JSON file of the folder, so a line locator works.
 JSON_INDENT = 2
 #: The lists of a manifest whose order ``app.json`` keeps (rule 1).
@@ -650,8 +649,8 @@ def join_folder(folder: Mapping[str, str], *,
     return manifest, joined.files, _placed(folder, joined, errors, manifest)
 
 
-#: STU-ONE-5. The guide of a coding agent, a code file of the table of §6.5.
-AGENTS_FILE = "AGENTS.md"
+#: STU-ONE-5. The guide of a coding agent, a code file of the table of §6.5,
+#: is ``AGENTS_FILE`` of ``acb_common.studio_paths``.
 _TSX_SUFFIX = ".tsx"
 
 

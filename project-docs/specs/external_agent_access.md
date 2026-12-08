@@ -2528,6 +2528,8 @@ Each run gets its own savepoint in every step, so one failure does not undo the 
    - **Second miss.** The fingerprint is older than one lease, and no activity came since. The sweep turns it into a recovery record ONCE, with `recovered_at` and `evidence`. It writes one system line on the run and one `system` row on the task timeline, by `system:agent-runs`.
    - Any other state writes nothing.
 
+**An early nudge (EOS-5, dark).** While `AGENT_BLOCKER_NUDGE_ORGS` holds the org, step 5 of a tick sends one bell for a quiet run that blocks open work (`agent_coordination.md` §3.3). It writes no strand.
+
 **What the sweep never does.** It never reassigns the task, and it never picks another agent. It never moves the task, and it never ends the run at either miss. It ends two kinds of run only: a run of the old archive shape, and a quiet run of a closed task (steps 1 and 2).
 
 **A member who leaves (fix round).** `pm_agent_run_strands` holds `member_email`, so the member purge (`routes/admin/members.py`) names it. It is in `_PURGE_KEEPS`: the rows are kept and counted, not deleted. A strand is part of the record of its run, the run stays, and a purge deletes no `pm_` row (D63, `test_the_purge_names_no_task_table_and_deletes_no_pm_row`). The fence is `test_crm_answer_first_fix1.py::test_every_table_keyed_by_a_member_email_is_in_the_purge`.
@@ -2587,6 +2589,13 @@ Each run gets its own savepoint in every step, so one failure does not undo the 
    - **A link counts only when it matters.** The blocked task is active (`todo` or `in_progress`), or the blocker's epic has a slice in progress. A slice in progress is another child of the blocker's parent in `in_progress`. A done slice does not count (task 2817). A plan that waits wholly in the Backlog, or whose slices are all done, raises no row. A blocked `in_progress` task always raises its row. When a member starts a blocker, it has a holder and leaves the list of its blocked tasks.
    - **Fence.** `tests/unit/test_needs_attention_r8.py`, class `TestTheBlockedGrouping`.
 3. **Dangling run.** An open run (`created`, `in_progress`, `awaiting` or `stopping`) of a closed task. `filters.task_closed_sql` decides: the task is archived, or its status is `done` or `cancelled`. The owner is the run's member. The age counts from the last activity of the run. The action is Close the run. SW-10a's sweep closes an `in_progress` one of these after its lease, and only while `agent_run_sweep_enabled` is on. It never closes the other three statuses. So this list is how a person sees and closes them.
+
+**Quiet blocking rows (EOS-5, task 5465, dark).** While `AGENT_BLOCKER_NUDGE_ORGS` holds the org, the stalled kind also lists runs with the reason `quiet_blocking`.
+
+- The run was quiet for 30 minutes, and its task blocks an open task that the reader can see. It has no recovery record.
+- The row stays after the lease ends or the connection is revoked. The recovery record then replaces it.
+- The row offers Close the run only. Resume answers 409 for it.
+- The stalled rows then carry `blocks_open` and sort by it, the most first. `agent_coordination.md` §3.3 owns the rule.
 
 **"Waiting on no one" moves to SW-9.** It needs the named waiting path of SW-9, a run that waits on another person or on a system. SW-9 is not built (§12.6). SW-11a builds the three kinds above only.
 

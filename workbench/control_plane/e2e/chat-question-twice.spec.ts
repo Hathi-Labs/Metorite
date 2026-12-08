@@ -38,8 +38,8 @@ function askFrame(a: Ask): Record<string, unknown> {
   };
 }
 
-async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean } = {}) {
-  await page.addInitScript(({ asks, frames, respondFails }) => {
+async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean; after?: string } = {}) {
+  await page.addInitScript(({ asks, frames, respondFails, after }) => {
     window.localStorage.clear();
     const w = window as unknown as Record<string, unknown>;
     const bodies: Record<string, unknown>[] = [];
@@ -89,6 +89,12 @@ async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean }
               c.enqueue(frame(frames[i]));
               await waits[i];
             }
+            // The same run writes on after the answer, as a new text segment.
+            if (after) {
+              await new Promise((r) => setTimeout(r, 400));
+              c.enqueue(frame({ type: "message_start", messageId: "m-2" }));
+              c.enqueue(frame({ type: "delta", content: after, messageId: "m-2" }));
+            }
             // Held open after the last answer, so nothing clears the cards.
           },
         });
@@ -96,7 +102,7 @@ async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean }
       }
       return orig(input, init);
     };
-  }, { asks, frames: asks.map(askFrame), respondFails: !!opts.respondFails });
+  }, { asks, frames: asks.map(askFrame), respondFails: !!opts.respondFails, after: opts.after ?? "" });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
@@ -224,5 +230,35 @@ test.describe("a typed message answers the one waiting question", () => {
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     await page.getByRole("textbox", { name: /^Message / }).fill("also tidy the old ones");
     await expect(page.locator("[data-steer-caption]")).toHaveText("Adds to the current reply");
+  });
+});
+
+// Task 5538. A member answered in time, and the same reply streamed on above
+// the folded card, so the card read as the newest thing in the chat.
+test.describe("the reply goes on below an answered card", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test("ask_user: text before the question, then the card, then the new text", async ({ page }) => {
+    await install(page, [{ kind: "user", rid: "h".repeat(32), options: ["staging", "production"], freeform: false }], {
+      after: "I will use staging.",
+    });
+    await startTurn(page);
+
+    const card = page.locator('[data-elicitation-card="open"]');
+    await expect(card).toContainText("Which place", { timeout: 15_000 });
+    await card.getByRole("button", { name: "staging" }).click();
+    await card.getByRole("button", { name: "Submit", exact: true }).click();
+
+    // The paragraph: the status line of a live reply repeats its tail.
+    const after = page.getByRole("paragraph").filter({ hasText: "I will use staging." });
+    await expect(after).toBeVisible({ timeout: 15_000 });
+    const folded = page.locator("[data-elicitation-card]");
+    await expect(folded).toHaveCount(1);
+    const top = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.y;
+    expect(await top(page.getByRole("paragraph").filter({ hasText: "Two things first." }))).toBeLessThan(await top(folded));
+    expect(await top(folded)).toBeLessThan(await top(after));
+    // The move makes a new card. Opened, it still shows the pick.
+    await page.getByRole("button", { name: /Answered/ }).click();
+    await expect(folded.locator('[aria-pressed="true"]')).toHaveText(/staging/);
   });
 });

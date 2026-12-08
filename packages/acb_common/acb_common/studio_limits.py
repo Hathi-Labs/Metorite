@@ -5,7 +5,8 @@ Spec: ``project-docs/specs/ai_studio.md`` section 19.10, rules 16 and 17.
 The numbers are PROPOSED. They stay proposals until L6 measures them.
 This module holds data only. Only the source size has an enforcement point
 today: ``MAX_DOC_BYTES`` in ``studio_manifest.py`` and ``MAX_MANIFEST_BYTES``
-in the gateway ``packages_store.py``. ``check_source_size`` has no live
+in ``studio_paths.py`` (PUB-2a). The gateway ``packages_store.py`` imports
+that cap and refuses a larger manifest. ``check_source_size`` has no live
 caller yet. The other limits wait on L1, L7, SBX-9 and B5.
 
 Two kinds hold limits. ``browser`` is a screen. ``server`` is server code.

@@ -46,6 +46,7 @@ import {
 } from "./lens";
 import type { LensArea, LensAreaRemoval, LensLane, LensLedProject, LensMoveRequest } from "./lens";
 export type { LensArea, LensAreaRemoval } from "./lens";
+import { detailText } from "@/lib/apiError";
 
 async function gatewayFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/tasks${path}`, {
@@ -55,7 +56,7 @@ async function gatewayFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const err = new Error(
-      (body as { detail?: string; error?: string }).detail ||
+      detailText((body as { detail?: unknown }).detail) ||
         (body as { error?: string }).error ||
         `Gateway error ${res.status}`
     ) as Error & { status?: number };
@@ -272,8 +273,8 @@ export async function uploadResume(
     body: fd,
   });
   if (!res.ok) {
-    const b = (await res.json().catch(() => ({}))) as { detail?: string };
-    throw new Error(b.detail || `Résumé upload failed (${res.status})`);
+    const b = (await res.json().catch(() => ({}))) as { detail?: unknown };
+    throw new Error(detailText(b.detail) || `Résumé upload failed (${res.status})`);
   }
   const raw = (await res.json()) as Raw;
   return {

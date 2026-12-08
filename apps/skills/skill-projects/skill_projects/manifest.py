@@ -1902,6 +1902,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "model": _AGENT_SESSION_REASON,
         "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+        "skip_reason": (  # EOS-7
+            "Why an agent session skips a higher ready slice of the plan. The "
+            "chat has no claim tool, and no screen sends it."
+        ),
     },
     # SW-7b. The start route keeps its other fields in FIELD_PLANNED (G23).
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
@@ -2239,6 +2243,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # AP-16 (task 4346): the member that an outside agent's question names.
         # The chat gets it with the run tools.
         "for": "G23",
+        # SW-121g (task 5459): the question kind that no stand-in may answer.
+        # The chat gets it with the run tools.
+        "giver_only": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",

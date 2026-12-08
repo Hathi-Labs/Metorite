@@ -59,6 +59,31 @@ describe("a link row", () => {
     const r = link({ status: "error", last_error: "link_source_down", detail: { name: "t", transport: "link", machine: "OFFICE-PC" } });
     expect(linkStateLine(r, NOW)).toBe("TallyPrime is closed on OFFICE-PC.");
   });
+  it("names the copy that reads use, in the viewer's clock", () => {
+    const copy = new Date(NOW - 3 * 3_600_000);
+    const clock = copy.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const r = link({
+      status: "error",
+      last_error: "link_source_down",
+      detail: { name: "t", transport: "link", machine: "OFFICE-PC", copy_at: copy.toISOString() },
+    });
+    expect(linkStateLine(r, NOW)).toBe(`TallyPrime is closed on OFFICE-PC. Reads use the copy of ${clock}.`);
+  });
+  it("adds the date when the copy is not from today", () => {
+    const r = link({
+      status: "error",
+      last_error: "link_source_down",
+      detail: { name: "t", transport: "link", machine: "OFFICE-PC", copy_at: "2026-11-20T09:00:00Z" },
+    });
+    expect(linkStateLine(r, NOW)).toMatch(/^TallyPrime is closed on OFFICE-PC\. Reads use the copy of 2\d Nov, \d\d:\d\d\.$/);
+  });
+  it("says nothing of a copy when there is none or it is not a time", () => {
+    const base = { name: "t", transport: "link", machine: "OFFICE-PC" };
+    const line = "TallyPrime is closed on OFFICE-PC.";
+    expect(linkStateLine(link({ status: "error", last_error: "link_source_down", detail: base }), NOW)).toBe(line);
+    const bad = { ...base, copy_at: "nonsense" };
+    expect(linkStateLine(link({ status: "error", last_error: "link_source_down", detail: bad }), NOW)).toBe(line);
+  });
   it("names a program that stopped calling", () => {
     const r = link({
       status: "error",
