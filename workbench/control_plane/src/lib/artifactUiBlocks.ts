@@ -40,6 +40,8 @@ export { OverflowTip } from "@/lib/studio/kit/overflowTip";
 // Money and numbers (task 5554): ₹ in lakh and crore by default. `StatTile` and `DataTable` call them for a money value.
 export { formatMoney, formatNumber } from "@/lib/studio/kit/format";
 export type { FormatOptions, MoneyValue } from "@/lib/studio/kit/format";
+// Value shapes of the store (task 5554): a link is `{ id }`, money is `{ minor, currency }`.
+export { linkId, linkIds, moneyValue, sameLink } from "@/lib/studio/kit/links";
 export {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
   Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,
@@ -77,7 +79,9 @@ export type { InputProps, InputSize, TextareaProps } from "@/components/ui/Input
 export { default as Checkbox } from "@/components/ui/Checkbox";
 export type { CheckboxProps, CheckboxSize } from "@/components/ui/Checkbox";
 // The runtime of the frame mounts the provider of these toasts (`screenRuntime.ts`).
-export { useToast } from "@/components/ui/Toast";
+// STU-CF-R3: the kit hook adds `toast(...)`, the shadcn form that Mira writes, to the methods of the app hook.
+export { useToast } from "@/lib/studio/kit/toast";
+export type { KitToastApi, ToastCall } from "@/lib/studio/kit/toast";
 export type { ToastAction, ToastApi, ToastPromiseSpec, ToastVariant } from "@/components/ui/Toast";
 export { default as Icon } from "@/components/Icon";
 export type { IconProps } from "@/components/Icon";

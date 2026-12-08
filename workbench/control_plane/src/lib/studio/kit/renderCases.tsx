@@ -111,6 +111,10 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   DataTable: () => <b.DataTable columns={COLUMNS} data={ROWS} pageSize={5} />,
   OverflowTip: () => <div style={{ width: 80 }}><b.OverflowTip>A long line of text that does not fit</b.OverflowTip></div>,
   formatMoney: () => <Probe run={() => [b.formatMoney({ minor: 125000, currency: "INR" }), b.formatMoney(12500000)]} />,
+  linkId: () => <Probe run={() => [b.linkId("p1"), b.linkId({ id: "p2" }), b.linkId([{ id: "p3" }]), b.linkId(null)]} />,
+  linkIds: () => <Probe run={() => b.linkIds([{ id: "a" }, "b", null])} />,
+  sameLink: () => <Probe run={() => [b.sameLink({ id: "a" }, "a"), b.sameLink(null, null)]} />,
+  moneyValue: () => <Probe run={() => [b.moneyValue({ minor: 125000, currency: "INR" }), b.moneyValue("1,250.5"), b.moneyValue(7), b.moneyValue(undefined)]} />,
   formatNumber: () => <Probe run={() => [b.formatNumber(1234567), b.formatNumber(42)]} />,
   // Dialog and Sheet.
   Dialog: () => (
@@ -281,7 +285,14 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   useToast: () => {
     function Hook(): ReactElement {
       const t = b.useToast();
-      return <span data-probe="">{typeof t === "object" ? "toast" : "none"}</span>;
+      // The shadcn form of Mira: `const { toast } = useToast()`. Both call forms must not throw.
+      let called = "no";
+      if (typeof t.toast === "function") {
+        t.toast("Saved");
+        t.toast({ title: "Could not save", description: "Try again", variant: "destructive" });
+        called = "called";
+      }
+      return <span data-probe="">{typeof t === "object" && typeof t.show === "function" && typeof t.promise === "function" ? `toast ${typeof t.toast} ${called}` : "none"}</span>;
     }
     return <Hook />;
   },
@@ -312,4 +323,69 @@ export const KIT_SHAPE_CASES: Record<string, () => ReactElement> = {
     <b.DataTable columns={[{ key: "total", header: "Total" }, { key: "qty", header: "Qty" }, { key: "who", header: "Who" }]} data={[{ total: { minor: 125000, currency: "INR" }, qty: 4200, who: { name: "Asha" } }]} filterable={false} />
   ),
   "StatTile: money value": () => <b.StatTile label="Claimed" value={{ minor: 1250000000, currency: "INR" }} />,
+  // STU-CF-R3: the names of shadcn and Tremor that the nine reference apps wrote.
+  "AppShell: activeNav, onNavChange and pageTitle, nav items with value and badge": () => (
+    <b.AppShell
+      title="Hiring"
+      pageTitle="Open roles"
+      nav={[{ value: "overview", title: "Overview", icon: "LayoutDashboard", badge: 3 }, { id: "board", label: "Board" }]}
+      activeNav="board"
+      onNavChange={noop}
+    >
+      <p>Body</p>
+    </b.AppShell>
+  ),
+  "AppShell: items and onNav": () => <b.AppShell items={[{ id: "a", label: "Surveys" }, { id: "b", label: "Wizard" }]} onNav={noop} />,
+  "ViewSwitcher: options, value and onChange": () => (
+    <b.ViewSwitcher value="table" onChange={noop} options={[{ id: "board", label: "Board", icon: "Kanban" }, { value: "table", title: "Table" }]} />
+  ),
+  "FilterBar: onSearch, a pick list with options, and a child control": () => (
+    <b.FilterBar
+      search="valve"
+      onSearch={noop}
+      filters={[
+        { id: "stage", label: "Stage", value: "all", onChange: noop, options: [{ label: "All stages", value: "all" }, { label: "Open", value: "open" }] },
+        { id: "status", label: "Status", value: "All", onChange: noop, options: ["All", "Draft"] },
+      ]}
+    >
+      <b.Button size="sm">Export</b.Button>
+    </b.FilterBar>
+  ),
+  "KanbanBoard: columns with cards, label and key, onCardClick": () => (
+    <b.KanbanBoard
+      columns={[{ key: "draft", label: "Draft", cards: [{ id: "s1", title: "SV-1", subtitle: "Site", meta: "2026-12-01" }] }, { id: "done", title: "Done", cards: [] }]}
+      onCardClick={noop}
+    />
+  ),
+  "KanbanBoard: cards with columnOf": () => (
+    <b.KanbanBoard columns={LANES} cards={CARDS} columnOf={(c: { column: string }) => c.column} />
+  ),
+  "DataTable: rows, label, and a cell that takes the row": () => (
+    <b.DataTable
+      rows={[{ id: "r1", room: "Hall", area: 120 }]}
+      columns={[{ key: "room", label: "Room", cell: (row: { room: string }) => <b>{row.room}</b> }, { key: "area", label: "Area" }]}
+      onRowClick={noop}
+    />
+  ),
+  "DataTable: accessorKey and a cell with row.original (TanStack)": () => (
+    <b.DataTable
+      data={[{ id: "r1", booking: "BK-1" }]}
+      columns={[{ accessorKey: "booking", header: "Booking", cell: ({ row }: { row: { original: { booking: string } } }) => <b>{row.original.booking}</b> }]}
+    />
+  ),
+  "EmptyState: actionLabel and onAction": () => <b.EmptyState icon="Inbox" title="No requests" description="Add one" actionLabel="New request" onAction={noop} />,
+  "PageHeader: subtitle": () => <b.PageHeader title="Spares" subtitle="Stock and movements" />,
+  "StatTile: hint": () => <b.StatTile label="Parts" value={12} hint="in 3 stores" />,
+  "BarChartCard: index, categories and yKey": () => (
+    <b.BarChartCard title="Spend" data={SERIES} index="month" categories={["spend"]} />
+  ),
+  "BarChartCard: categoryKey and yKey": () => <b.BarChartCard title="Spend" data={SERIES} categoryKey="month" yKey="spend" />,
+  "AreaChartCard: yKey": () => <b.AreaChartCard title="Spend" data={SERIES} xKey="month" yKey="spend" />,
+  "DonutChartCard: nameKey and valueKey": () => (
+    <b.DonutChartCard title="By vendor" data={[{ vendor: "Acme", total: 60 }, { vendor: "Zed", total: 40 }]} nameKey="vendor" valueKey="total" />
+  ),
+  "Stepper: steps with title and no id, current as a place": () => (
+    <b.Stepper steps={[{ title: "Site" }, { title: "Rooms", description: "Measure" }]} current={1} onStepClick={noop} />
+  ),
+  "RecordPanel: actions for the footer": () => <b.RecordPanel open onOpenChange={noop} title="Shipment" subtitle="BK-1" actions={<b.Button>Save</b.Button>} />,
 };
