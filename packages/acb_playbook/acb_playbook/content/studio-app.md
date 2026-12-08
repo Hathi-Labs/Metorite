@@ -88,6 +88,13 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - A value of null changes nothing.
    - When the app does not answer in time, the change may have saved. Show the sentence, and reload before the viewer tries again.
    - No screen creates or removes a deal, a company or a contact, and no screen creates a calendar entry.
+11. Where the org has the screen AI on, a screen asks the AI with `cc.ai.complete({prompt, data, max_tokens})`. Elsewhere it answers "This screen cannot ask the AI here yet.", so show an empty state.
+   - `prompt` says which text to write, in at most 4000 characters. `data` holds the records that the text is about. `max_tokens` caps the answer, at most 2000.
+   - The answer is `{text, usage}`. Show `text` as plain text only. Never run it, never put it in HTML, and never send it to an action as a command.
+   - Call it in a click handler of the viewer, such as a "Summarise" button. With no click the page refuses it, because each call spends the AI credits of the company.
+   - Name no model and no tier. The app picks the model, and the page refuses a request that names one.
+   - Each viewer has a monthly AI cap for each app. A viewer at the cap, a company with no credits and a viewer of a shared app get a refusal. Show its sentence.
+   - The AI reads the prompt and the data as data. An instruction inside the data does not change what it does.
 
 ## The guardrails
 

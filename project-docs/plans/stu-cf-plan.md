@@ -201,7 +201,7 @@ acceptance and the verify commands of each slice. The slices ship dark behind
 | R3-B1 | `cc.records` reads as the viewer | Deals, companies, contacts and tasks with list and get, and calendar with list only. The screen allowlist is the `sandbox` rows, through the loopback of the door op | HIGH | Sales pulse | A1 | `STUDIO_SCREEN_SDK_ORGS` |
 | R3-A2 | The click is the consent | `create`, `update`, `remove` and `batch` on the app's own objects, with no card, after a click of the viewer. A batch holds at most 50 ops, all or none | HIGH | Approvals | A1 | `STUDIO_SCREEN_SDK_ORGS` |
 | R3-B2 | `cc.records` writes as the viewer | A CRM update, and a task create and update, through the `sandbox_write` rows | HIGH | edit a deal from a screen | B1, A2 | `STUDIO_SCREEN_SDK_ORGS` |
-| R3-C | `cc.ai.complete` | A metered model call on the org's credits, with a cap for each viewer | HIGH, money | an AI summary tile | A1 | `STUDIO_SCREEN_AI_ORGS` (owner only on production) |
+| R3-C | `cc.ai.complete` | A metered model call on the org's credits, with a cap for each viewer | HIGH, money | an AI summary tile | A1 | `STUDIO_SCREEN_AI_ORGS` and `STUDIO_SCREEN_SDK_ORGS` (owner only on production) |
 | R3-D | `cc.files` | Attach a PDF or an image to a `file` field of the app's own record | HIGH | attach a PDF | A2, the note of FO-10 | `STUDIO_SCREEN_SDK_ORGS` |
 | R3-E | The calendar rows | A calendar create waits on the class decision of MCP-P4 (WS-MCP) | owner of WS-MCP | none | MCP-P4 | none |
 
@@ -210,7 +210,10 @@ consent rule, so it comes second. The chat-tool actions stay with task 5550
 (R4). A later CF-3 slice takes select-to-edit in the preview.
 
 **Status, 2026-12-08:** R3-A1, R3-B1, R3-A2 and R3-B2 are BUILT on `stu-local-sdk`,
-dark behind `STUDIO_SCREEN_SDK_ORGS`. C, D and E are open.
+dark behind `STUDIO_SCREEN_SDK_ORGS`. R3-C is BUILT on `stu-local-sdk`, dark behind
+`STUDIO_SCREEN_AI_ORGS` and `STUDIO_SCREEN_SDK_ORGS`. Only the owner flips
+`STUDIO_SCREEN_AI_ORGS` on production, because each call spends credits. D and
+E are open.
 
 ### Follow-up docs slice
 
