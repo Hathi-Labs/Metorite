@@ -41,6 +41,7 @@ is not a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -612,54 +613,93 @@ def _age(p: Any, form_id: str, minutes: float, *, nth: int) -> None:
 
 
 TWIN = {"first_name": "Tara", "email": "tara@retry.test", "message": "Same words"}
+#: The tables of a record that a late try reads, each with ``created_at``.
+_RECORD_TABLES = ("crm_leads", "crm_contacts", "crm_companies", "crm_deals", "crm_activities")
+
+
+def _age_row(p: Any, submission_id: str, minutes: float) -> None:
+    _exec(p, "UPDATE crm_form_submissions SET created_at = now() - make_interval(secs => :s) "
+             "WHERE id = CAST(:i AS uuid)", s=minutes * 60, i=submission_id)
+
+
+def _age_records(p: Any, org: str, minutes: float) -> None:
+    """Every record row of *org* (lead, contact, company, deal, task, note)
+    made *minutes* ago, as a real late try finds them."""
+    for table in _RECORD_TABLES:
+        _exec(p, f"UPDATE {table} SET created_at = now() - make_interval(secs => :s) "
+                 "WHERE organization_id = CAST(:o AS uuid)", s=minutes * 60, o=org)
+
+
+def _record_counts(p: Any, org: str) -> tuple[int, ...]:
+    return tuple(_n(p, t, org) for t in _RECORD_TABLES)
+
+
+@contextlib.contextmanager
+def _broken_target(monkeypatch: Any, target_id: str) -> Any:
+    """The fields read of *target_id* fails, so the door stores the post as a
+    failed write BEFORE any dedupe. The target works again on exit."""
+    from dataclasses import replace
+
+    from gateway import form_targets
+
+    real = form_targets.target_for(target_id)
+
+    async def broken(db: Any) -> Any:
+        raise RuntimeError("the target is down")
+
+    monkeypatch.setitem(form_targets._TARGETS, target_id, replace(real, fields=broken))
+    try:
+        yield
+    finally:
+        monkeypatch.setitem(form_targets._TARGETS, target_id, real)
 
 
 @_DB_GATE
 class TestTheTwinWindow:
 
-    async def test_a_late_try_on_a_lead_form_sees_the_twin_the_door_saw(self, rq, events) -> None:  # noqa: F811
-        """The twin came 5 minutes after the failed post. The try runs 45
-        minutes after the twin, so a window from now misses it."""
+    @pytest.mark.parametrize("target", ["lead", "deal"])
+    @pytest.mark.parametrize("order", ["twin_after", "twin_before"])
+    async def test_a_late_try_sees_the_twin_that_the_door_saw(
+            self, rq, deal_ns, events, monkeypatch, target, order) -> None:  # noqa: F811
+        """A real late try finds every row of the twin old: its submission,
+        its record, its contact, its company and its task.
+
+        * ``twin_after``: the failed post at -15 min, its twin 2 minutes
+          later (-13 min). The try runs now, 15 minutes after the post.
+        * ``twin_before``: the twin at -13 min, the failed post 5 minutes
+          later (-8 min). The try runs now, 8 minutes after the post, inside
+          the normal schedule of 5 tries.
+
+        A window from now misses the twin in both. The window of a retry
+        counts from the post of its row, for the submissions and for the
+        candidate deals."""
         a = rq.org_a
-        form = await _form(rq, a)
-        _break(rq, a)
-        await _failed_post(rq, form, dict(TWIN))
-        _mend(rq, a)
-        await _failed_post(rq, form, dict(TWIN))
-        _age(rq, form["id"], 50, nth=0)
-        _age(rq, form["id"], 45, nth=1)
-        acts = _n(rq, "crm_activities", a)
+        answers = dict(TWIN) if target == "lead" else dict(DEAL_ASHA)
+        form = await (_form(rq, a) if target == "lead" else _deal_form(deal_ns, a))
+        if order == "twin_before":
+            twin = await _submit(rq, form, dict(answers))
+            assert twin.status_code == 200
+            with _broken_target(monkeypatch, target):
+                await _failed_post(rq, form, dict(answers))
+            post_age, twin_age = 8, 13
+        else:
+            with _broken_target(monkeypatch, target):
+                await _failed_post(rq, form, dict(answers))
+            await _submit(rq, form, dict(answers))
+            post_age, twin_age = 15, 13
+        subs = _subs(rq, form["id"])
+        failed = next(s for s in subs if s.outcome == "retrying")
+        twin_row = next(s for s in subs if s.outcome == "created")
+        _age_records(rq, a, twin_age)
+        _age_row(rq, str(twin_row.id), twin_age)
+        _age_row(rq, str(failed.id), post_age)
+        counts = _record_counts(rq, a)
         events.clear()
         assert await _run(rq, a, 1) == "done"
-        assert [s.outcome for s in _subs(rq, form["id"])] == ["duplicate", "created"]
-        assert _n(rq, "crm_leads", a) == 1
-        assert _n(rq, "crm_activities", a) == acts, "no note and no task"
+        assert _q(rq, "SELECT outcome FROM crm_form_submissions WHERE id = CAST(:i AS uuid)",
+                  i=str(failed.id))[0].outcome == "duplicate"
+        assert _record_counts(rq, a) == counts, "no second record, note or task"
         assert events == [], "a duplicate emits nothing"
-
-    async def test_a_late_try_on_a_deal_form_makes_no_second_deal(
-            self, rq, deal_ns, monkeypatch) -> None:  # noqa: F811
-        from gateway.routes.crm import form_deal
-
-        a = rq.org_a
-        form = await _deal_form(deal_ns, a)
-        real = form_deal.link_deal_contact
-
-        async def broken(*_: Any, **__: Any) -> Any:
-            raise RuntimeError("no link")
-
-        monkeypatch.setattr(form_deal, "link_deal_contact", broken)
-        await _failed_post(rq, form, dict(DEAL_ASHA))
-        assert [s.outcome for s in _subs(rq, form["id"])] == ["retrying"]
-        monkeypatch.setattr(form_deal, "link_deal_contact", real)
-        await _failed_post(rq, form, dict(DEAL_ASHA))
-        _age(rq, form["id"], 50, nth=0)
-        _age(rq, form["id"], 45, nth=1)
-        acts = _n(rq, "crm_activities", a)
-        assert _n(rq, "crm_deals", a) == 1
-        assert await _run(rq, a, 1) == "done"
-        assert [s.outcome for s in _subs(rq, form["id"])] == ["duplicate", "created"]
-        assert _n(rq, "crm_deals", a) == 1, "no second deal"
-        assert _n(rq, "crm_activities", a) == acts, "no second task"
 
     async def test_the_door_window_still_counts_from_now(self, rq) -> None:
         """The door keeps its own window: a twin 11 minutes old is no twin."""

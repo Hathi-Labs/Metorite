@@ -1679,7 +1679,18 @@ Built as: the code splits the steps between two modules. So `forms.py` and `publ
 
 **Tenancy (R5).** The worker binds the org of the job row, the handler binds it again, and RLS binds each statement. Each statement of the handler also names the org. An id of another org reads no row, and the job completes with no write.
 
-**The twin window of a retry.** The door counts the 10 minutes of a twin from now. A try can run many minutes after the post, so a window from now can miss the twin that the door saw. So a try counts the window from the `created_at` of its row. Another submission with the same answers to the same record, made from 10 minutes before the row up to now, gives `duplicate` (`public_form._RECENT_SINCE_SQL`). The row itself never counts. The door window does not change.
+**The twin window of a retry.** The door counts the 10 minutes of a twin from now. A try can run many minutes after the post, so a window from now can miss the twin that the door saw. So a try counts the window from the `created_at` of its row. Another submission with the same answers to the same record, made from 10 minutes before the row up to now, gives `duplicate` (`public_form._RECENT_SINCE_SQL`). The row itself never counts. The deal target reads its candidate deals from the same anchor (`SubmitContext.window_since`, `form_deal._LINKED_DEALS_SQL`). The door passes no anchor, so its window does not change.
+
+**Each window of now on the write path, for a late try:**
+
+| Window | Where | A late try |
+|---|---|---|
+| The twin answers, 10 minutes | `public_form._RECENT_SQL` | Counts from the post of the row (`_RECENT_SINCE_SQL`) |
+| The candidate deals, 10 minutes | `form_deal._LINKED_DEALS_SQL` | Counts from the post of the row |
+| The lead and contact match | `form_lead`, `form_deal` | No window. The newest match wins, at any age |
+| The mail caps, 24 hours | `form_mail._COUNTS_SQL` | Counts from now. That is right, because the cap limits the sends of now |
+| The due date of the first task | `form_lead.today_utc` | Today of the try. A try runs within 1 hour, so the day moves only at midnight UTC |
+| `last_activity_at`, `occurred_at`, `closed_at` | `core.py`, `form_deal` | The time of the write. That is right, because the try makes the row now |
 
 **The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`. A lead that another post made in the meantime is a match, and never a second record.
 

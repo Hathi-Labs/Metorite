@@ -117,7 +117,9 @@ of the job row, and each statement names it too. In this order:
    savepoint. The twin window counts from the ``created_at`` of the row, not
    from now: another submission of the same answers to the same record,
    made from :data:`DUPLICATE_MINUTES` before the row up to now, gives
-   ``duplicate`` (:data:`_RECENT_SINCE_SQL`). The row itself never counts. A failure rolls the savepoint back. Before the last try it
+   ``duplicate`` (:data:`_RECENT_SINCE_SQL`). The row itself never counts.
+   The deal target reads its candidate deals from the same anchor
+   (``SubmitContext.window_since``). A failure rolls the savepoint back. Before the last try it
    gives ``again``, and the job raises. On the last try the row is
    ``failed``.
 4. A success sets the outcome and the record of the row, and calls
@@ -1217,6 +1219,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             broken=broken, owner=owner.owner, active=owner.active, recent=recent,
             deal_pipeline_id=str(form.deal_pipeline_id) if form.deal_pipeline_id else None,
             deal_stage_id=str(form.deal_stage_id) if form.deal_stage_id else None,
+            window_since=twin_of[1] if twin_of is not None else None,
         )
         async with db.begin_nested():
             made = await target.create(ctx)
