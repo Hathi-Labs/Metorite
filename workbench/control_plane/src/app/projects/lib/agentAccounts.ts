@@ -114,17 +114,40 @@ export interface RoomAdvice {
 }
 
 /**
- * The box with the most room, by the `room_for` of the server (MCAP-4). That
- * figure already counts the quota state of the box (`room_limit` "quota").
- * It does not count the account use of FLEET-8. A null room never wins, an
- * offline box never wins and a room of 0 gives no advice. A tie goes to the
- * first label, then the first connection id. Advice only: nothing starts.
+ * The account room of a machine, in percent of the limit that is left.
+ * The tighter of the 5-hour and weekly use counts, and the best live account
+ * wins. `0`: no login, no live account, signed out or a used-up limit.
+ * `null`: not known (no list, or no figure). Unknown is not "no room".
+ */
+export function accountRoom(m: Pick<AgentMachine, "accounts">): number | null {
+  if (m.accounts === null || m.accounts === undefined) return null;
+  const rooms = m.accounts
+    .filter((a) => a.live)
+    .map((a) => {
+      if (a.usage_error === "signed_out") return 0;
+      const used = [a.session_pct, a.weekly_pct].filter((p): p is number => p !== null);
+      return used.length === 0 ? null : 100 - Math.max(...used);
+    });
+  if (rooms.length === 0) return 0;
+  const known = rooms.filter((r): r is number => r !== null);
+  const best = known.length === 0 ? 0 : Math.max(...known);
+  return best > 0 ? best : rooms.includes(null) ? null : 0;
+}
+
+/**
+ * The box with the most room: the `room_for` of the server (MCAP-4, machine
+ * load and the quota state), only on a box with account room (FLEET-8).
+ * An offline box, a null room, a room of 0 and an account room of 0 never win.
+ * A tie goes to the most account room (a known figure first), then the label,
+ * then the connection id. Advice only: nothing starts.
  */
 export function bestRoomAdvice(machines: readonly AgentMachine[]): RoomAdvice | null {
   const ranked = machines
-    .filter((m) => !m.offline && typeof m.room_for === "number" && m.room_for > 0)
+    .filter((m) => !m.offline && typeof m.room_for === "number" && m.room_for > 0 && accountRoom(m) !== 0)
     .sort((a, b) => {
       if (a.room_for !== b.room_for) return (b.room_for ?? 0) - (a.room_for ?? 0);
+      const account = (accountRoom(b) ?? -1) - (accountRoom(a) ?? -1);
+      if (account !== 0) return account;
       const label = machineName(a).localeCompare(machineName(b), undefined, { sensitivity: "base" });
       return label !== 0 ? label : a.connection_id.localeCompare(b.connection_id);
     });

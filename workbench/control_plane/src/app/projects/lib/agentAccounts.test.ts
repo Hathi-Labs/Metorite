@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseAgentMachines, type AgentMachine } from "./agentMachines";
 import {
   ACCOUNT_DOUBLE_USE_TEXT,
+  accountRoom,
   accountRowView,
   bestRoomAdvice,
   doubleUseIds,
@@ -159,6 +160,35 @@ describe("bestRoomAdvice", () => {
   it("gives no advice when every room is null", () => {
     expect(bestRoomAdvice([r("a", null), r("b", null)])).toBeNull();
     expect(bestRoomAdvice([])).toBeNull();
+  });
+  it("never picks a box whose account has no room", () => {
+    const full = (id: string, over: Record<string, unknown>) => r(id, 9, { accounts: [acct(A, over)] });
+    const rest = r("z", 1, { accounts: [acct(B)] });
+    for (const spent of [
+      full("a", { session_pct: 100 }),
+      full("a", { weekly_pct: 100 }),
+      full("a", { usage_error: "signed_out", session_pct: null, weekly_pct: null }),
+      full("a", { live: false }),
+      r("a", 9, { accounts: [] }),
+    ]) {
+      expect(bestRoomAdvice([spent, rest])?.connection_id).toBe("z");
+    }
+    expect(bestRoomAdvice([full("a", { session_pct: 100 })])).toBeNull();
+  });
+  it("keeps a box whose account use is not known, and a box with a second live account", () => {
+    const spent = acct(A, { session_pct: 100 });
+    const unknown = acct(B, { provider: "codex", session_pct: null, weekly_pct: null });
+    expect(accountRoom(r("a", 1))).toBeNull();
+    expect(accountRoom(r("a", 1, { accounts: [unknown] }))).toBeNull();
+    expect(accountRoom(r("a", 1, { accounts: [spent, unknown] }))).toBeNull();
+    expect(accountRoom(r("a", 1, { accounts: [spent, acct(B)] }))).toBe(60);
+  });
+  it("breaks a tie of machine room by account room, a known figure first", () => {
+    const low = r("a", 3, { accounts: [acct(A, { session_pct: 90 })] });
+    const high = r("b", 3, { accounts: [acct(B, { session_pct: 20 })] });
+    expect(bestRoomAdvice([low, high])?.connection_id).toBe("b");
+    expect(bestRoomAdvice([r("a", 3), low])?.connection_id).toBe("a");
+    expect(bestRoomAdvice([r("a", 3), r("b", 3, { accounts: [acct(A)] })])?.connection_id).toBe("b");
   });
   it("uses the singular for room for 1", () => {
     expect(bestRoomAdvice([r("a", 1)])?.text).toBe("Most room: Box a, room for 1 more agent");

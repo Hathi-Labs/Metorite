@@ -198,7 +198,7 @@ function AccountBlock({
           className="flex min-w-0 flex-col items-start gap-1 whitespace-normal text-warning"
         >
           <Badge tone="warning" size="sm" icon="CircleAlert">
-            Same account on two machines
+            Same account on more than one machine
           </Badge>
           {ACCOUNT_DOUBLE_USE_TEXT}
         </span>
