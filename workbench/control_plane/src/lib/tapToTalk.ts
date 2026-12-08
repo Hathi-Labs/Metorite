@@ -110,8 +110,9 @@ export const SEND_WORDS = ["send message", "send it", "send now", "send", "bhej 
 
 /** The punctuation that may follow a send word. */
 const TRAIL = /[\s.,!?;:।…-]+$/u;
-/** A send word must start the transcript or follow one of these. */
-const LEAD_SEP = /[\s.,!?;:।…-]/u;
+/** A send word must start the transcript or follow one of these. Not a
+ *  hyphen: "re-send" is one word, and it does not send. */
+const LEAD_SEP = /[\s.,!?;:।…]/u;
 
 /**
  * Split a transcript into the words to put in the box and whether to send.

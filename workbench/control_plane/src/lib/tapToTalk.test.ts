@@ -123,6 +123,7 @@ describe("the send-word parser", () => {
   it("a word that only ends in send does not send", () => {
     expect(parseSendWord("the godsend")).toEqual({ text: "the godsend", send: false });
     expect(parseSendWord("we resend")).toEqual({ text: "we resend", send: false });
+    expect(parseSendWord("please re-send")).toEqual({ text: "please re-send", send: false });
   });
   it("only a send word leaves no text, so nothing is sent", () => {
     expect(parseSendWord("Send.")).toEqual({ text: "", send: true });
