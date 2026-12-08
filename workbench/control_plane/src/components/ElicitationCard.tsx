@@ -143,6 +143,11 @@ interface ElicitationCardProps {
    * picks stay: the card does not remount.
    */
   retryToken?: number;
+  /**
+   * The picks and typed text that a card starts with (task 5538). An answered
+   * card that mounts again shows what the member sent.
+   */
+  initial?: ElicitationAnswers;
 }
 
 export default function ElicitationCard({
@@ -156,9 +161,11 @@ export default function ElicitationCard({
   hint = SUBMIT_HINT,
   title: openTitle,
   retryToken = 0,
+  initial,
 }: ElicitationCardProps) {
-  const [answers, setAnswers] = useState<ElicitationAnswers>({});
-  const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
+  const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(initial ?? {}).flatMap(([h, v]) => (v.freeform ? [[h, v.freeform]] : []))));
   const uid = useId();
   const isAnswered = answered !== undefined;
   // Answered or declined: the card waits no more.
