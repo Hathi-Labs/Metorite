@@ -37,6 +37,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5558 (CRM-FORMS slice CRM-M10-UX-1c) is built (2026-12-07, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A form lead or deal gets a fallback owner when the rule members and the maker left. A CRM admin sees a bell row for a failed submission and for a form that is full today. The banners are a UI gap. See "UX-1c build notes" under CRM-M10.
 
+**Task 5569 is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** When the full write of a form lead or deal fails, the minimal write now makes no second record for a twin. See "The twin of a minimal write" under the UX-1b build notes.
+
 **Task 5557 (CRM-FORMS slice CRM-M10-UX-1b) is built (2026-12-08, in review, migration 651, dark behind `CRM_FORMS_ORGS` and `JOB_QUEUE`).** A lead or deal write that fails at the door gets the outcome `retrying` and one `crm.form_retry` job on the shared queue. The job tries the write 5 times, then sets `failed`. The admin Retry is UX-1b2 (task 5568). See "UX-1b build notes" under CRM-M10.
 
 **Task 5011 (CRM-FORMS slice CRM-M10-UX-1a) is built (2026-12-07, in review, migration 650, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** For each page load, the page of a form sends one retry key, `idem`. A post whose key is already stored for its form gets the thank-you and writes nothing. So a retry never makes a second lead. See "UX-1a build notes" under CRM-M10. UX-1b, UX-1c and UX-1d keep the rest of UX-1.
@@ -837,7 +839,7 @@ These rules close the open points of slice S3. They win over the text above wher
 
 Two posts at the same time take `pg_advisory_xact_lock` on the org plus the email key, then the phone key, in that order.
 
-**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A `failed` row gets no task in S3, because an activity needs a record. This replaces the S3 task in "Edge cases the backend owns". A failed submission insert answers 503.
+**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. A twin of the post gives `duplicate` instead (task 5569, under the UX-1b build notes). If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A `failed` row gets no task in S3, because an activity needs a record. This replaces the S3 task in "Edge cases the backend owns". A failed submission insert answers 503.
 
 **Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the owner is the fallback owner of UX-1c (see "UX-1c build notes"). With no active admin, the lead has no owner and no task.
 
@@ -1116,7 +1118,7 @@ Else a new deal goes in, with `record_kind` `deal`. The outcome is `linked` when
 
 **B10. A failed write.** The full write runs in a savepoint. When it fails, a minimal write runs in a new savepoint. It writes the contact, the deal and the task. The deal holds every answer in `description`, at most 8000 letters.
 
-The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job.
+The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job. A twin of the post gives `duplicate` before the minimal write (task 5569, under the UX-1b build notes).
 
 **Tenancy (R5).** Each statement runs in the session of the door, bound to the org of the token row. No body key names an org. The thank-you bytes are the same for each outcome. A Mirror org keeps the flat 404. The consent rows and the event `crm.form.submitted` carry `record_kind` `deal`.
 
@@ -1694,7 +1696,25 @@ Built as: the code splits the steps between two modules. So `forms.py` and `publ
 | The due date of the first task | `form_lead.today_utc` | Today of the try. A try runs within 1 hour, so the day moves only at midnight UTC |
 | `last_activity_at`, `occurred_at`, `closed_at` | `core.py`, `form_deal` | The time of the write. That is right, because the try makes the row now |
 
-**The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`. A lead that another post made in the meantime is a match, and never a second record.
+**The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`.
+
+A lead that another post made in the meantime is a match, so the full write makes no second lead. When the match of the full write fails, the minimal write matches no lead. It stops only a twin (see below). So a person who exists can then get a second record, marked `needs_fix`.
+
+**The twin of a minimal write (task 5569).** A twin is a submission of the same form with the same answers that names a record, inside the 10-minute window. The window counts from now at the door, and from the post of the row in a retry. The row of the try never counts (`public_form._TWINS_SQL`, `SubmitContext.twins`).
+
+The check needs no match of the person. It runs before the minimal write (`form_lead.minimal_twin`). A twin gives `duplicate`, with no new record, note, task, mail or event.
+
+The record of the twin must still count:
+- A lead form takes a lead that is not converted, or a contact.
+- A deal form takes a form deal that is as new as the full write asks.
+
+The minimal record still goes in, marked `needs_fix`, in each of these cases:
+- The check fails. It runs in its own savepoint, so the write goes on.
+- The post has no email and no phone. The full write never calls such a post a twin.
+- The first post stored no record, for example a `failed` or `retrying` row.
+- The record of the twin is gone, or the lead is converted.
+
+Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_crm_public_form_retry_r8.py`.
 
 **The form of now.** The retry uses the fields, the mappings and the owner rule of the form now. It does not check the stored answers again.
 - An answer whose form field is gone stays on the submission only (FX-16).
