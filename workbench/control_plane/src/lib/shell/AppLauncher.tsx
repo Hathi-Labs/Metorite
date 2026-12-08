@@ -186,7 +186,7 @@ export default function AppLauncher({
           </span>
           <span className="min-w-0">
             <span className="block text-sm font-medium text-foreground">{p.label}</span>
-            <span className="block text-xs leading-snug text-muted-foreground">
+            <span className="block break-words text-xs leading-snug text-muted-foreground">
               {p.blurb ?? p.note}
             </span>
           </span>

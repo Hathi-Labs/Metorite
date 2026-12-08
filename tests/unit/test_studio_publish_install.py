@@ -67,6 +67,8 @@ def test_the_nav_claim_carries_the_purpose_as_description() -> None:
     what a shared app is for. The purpose is cleaned and capped as a label is."""
     [claim] = studio_app.claims_of(PID, {"name": "Spares", "purpose": "  Track the\u202e spare parts.\n "})
     assert claim.payload["description"] == "Track the spare parts."
+    [lines] = studio_app.claims_of(PID, {"name": "S", "purpose": "Track parts.\nOrder more.\tFile it."})
+    assert lines.payload["description"] == "Track parts. Order more. File it."
     [long] = studio_app.claims_of(PID, {"name": "S", "purpose": "x" * 400})
     assert len(long.payload["description"]) == studio_app.MAX_PURPOSE_CHARS
     for manifest in ({"name": "S"}, {"name": "S", "purpose": "   "}, {"name": "S", "purpose": 7}):

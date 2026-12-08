@@ -265,7 +265,8 @@ export const ANSWER_WORDS = {
   packageLimit: "You hold the most apps that one member can hold. Delete an app that you do not use, then try again.",
   codeOff: "This folder holds code, and you have no code right. Ask an admin to turn code on for your group.",
   codePaused: "An admin stopped code for your organization. Ask an admin to turn it on again.",
-  network: "Studio did not answer. Check your connection, then try again. Nothing was saved.",
+  // No claim about the save: the server can have made the draft before the answer was lost.
+  network: "Studio did not answer. Check your connection, then try again.",
   failed: "Studio could not take the folder. Nothing was saved. Try again.",
 } as const;
 

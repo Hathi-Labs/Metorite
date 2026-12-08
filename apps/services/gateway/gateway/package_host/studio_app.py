@@ -246,7 +246,10 @@ def claims_of(app_id: str, manifest: Mapping[str, Any]) -> list[Contribution]:
     label = name.strip() if isinstance(name, str) and name.strip() else UNTITLED
     href = app_href(app_id)
     payload: dict[str, Any] = {"href": href, "label": label, "icon": NAV_ICON, "feature": NAV_FEATURE}
-    purpose = _clean_text(manifest.get("purpose"), MAX_PURPOSE_CHARS)
+    purpose = manifest.get("purpose")
+    if isinstance(purpose, str):  # a line break is a space, or the two words join
+        purpose = " ".join(purpose.split())
+    purpose = _clean_text(purpose, MAX_PURPOSE_CHARS)
     if purpose is not None:
         payload["description"] = purpose
     nav = Contribution(point="nav", key=href, payload=payload)
