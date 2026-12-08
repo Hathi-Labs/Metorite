@@ -14,7 +14,7 @@
 
 > **Ladder, owner 2026-12-08:** "yes, reorder the board that way". The facts system and the company memory come before more vector work. §0 and §9 follow that order.
 
-> **Names.** These names did not occur on `main` before this spec (R2): WS-MIQ, the slice prefix MIQ-n and the flags of §8. The same is true of the tables `email_attachment_texts`, `email_part_vectors`, `email_thread_digests` and `email_counterpart_rollups`.
+> **Names.** These names did not occur on `main` before this spec (R2): WS-MIQ, the slice prefix MIQ-n and the flags of §8. The same is true of the tables `email_attachment_texts`, `email_part_vectors`, `email_thread_counterparts`, `email_thread_digests` and `email_counterpart_rollups`.
 
 ---
 
@@ -112,7 +112,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 | The re-rank of hits | SEM-V7 (`semantic_model.md` §15) | Mail hits as a second caller (MIQ-6) | A second re-ranker |
 | Facts of a mail | `email_insights` (§13 of the email spec) | Nothing. MIQ-10 reads the facts | — |
 | What a thread says, in short | `email_thread_digests` (MIQ-8) | The table and its job. TS (task 924, board only) reads it on screen | Knowledge, org memory, the graph |
-| Which customer a thread is about | The graph: `kb_entities`, `kb_links` (WS-KG) | The resolve of a thread's counterpart (MIQ-9) | A mail-side customer list |
+| Which customer a thread is about | The graph: `kb_entities`, `kb_links` (WS-KG) | The resolve of a thread's counterpart, and `email_thread_counterparts`: one pointer from each thread to its `kb_entities` row (MIQ-9) | A mail-side customer list |
 | A month of one customer in one mailbox | `email_counterpart_rollups` (MIQ-10) | The table and its job | Org memory, the graph |
 | A typed event on the company timeline | `kb_facts` signals (KG-30, not built. KC-9 adds the table) | Typed signals from a rollup, with no free text | — |
 
@@ -225,7 +225,7 @@ Each number is an estimate that its slice measures and writes on its task.
 **Table `email_thread_digests`.** One row for each thread of a mailbox:
 
 - `organization_id`, `account_id`, `thread_key`, `last_message_id`, `last_message_at`
-- `counterpart_entity_id` (nullable, MIQ-9 writes it) and `counterpart_key` (the domain of the counterpart)
+- `counterpart_entity_id` and `counterpart_key`, copied from `email_thread_counterparts` (MIQ-9, §6.2) when the digest is built
 - `gist` (300 characters or fewer)
 - `state`: `open`, `waiting_on_us`, `waiting_on_them` or `closed`
 - `asks` and `promises` (3 lines or fewer each, each with the id of its mail)
@@ -251,7 +251,7 @@ The counterpart of a thread is the outside party: the sender of the first mail, 
 3. A connection entity of KG-20 (`kb_entities/graph_connections.py`), for example a Zoho Books customer with the same email address or domain.
 4. A WS-CT contact (`email_contacts`, `contacts.md`).
 
-MIQ-9 writes the match to `email_thread_digests.counterpart_entity_id`, and it writes no `kb_links` row. A thread with no match keeps the domain in `counterpart_key`. KG-23a decides each ambiguous match, and AMBIGUOUS never counts as a fact (D128.5). MIQ-9 measures the share of threads that link, on the MIQ-1 fixture and on production.
+MIQ-9 writes the match to its own table, `email_thread_counterparts`. It writes no `kb_links` row. One row for each thread of a mailbox holds `organization_id`, `account_id`, `thread_key`, `counterpart_entity_id` (nullable), `counterpart_key` (the domain) and `resolved_at`. A thread with no match keeps only the domain. The table follows R-MIQ-2 and R-MIQ-3. MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8 and MIQ-10 read this table. KG-23a decides each ambiguous match, and AMBIGUOUS never counts as a fact (D128.5). MIQ-9 measures the share of threads that link, on the MIQ-1 fixture and on production.
 
 **Needs.** KG-20 is built and dark behind `GRAPH_CONNECTION_ORGS`. MIQ-9 needs it on.
 
@@ -319,6 +319,7 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 | `EMAIL_PART_VECTORS_ORGS` | empty | yes | MIQ-4 and MIQ-5 | owner (D218.4, D247.3), after the MIQ-1 gain |
 | `COMPANY_RERANK_ORGS` | empty | yes | SEM-V7, and MIQ-6 for mail | owner (SEM-V7) |
 | `EMAIL_INDEX_JOB_ORGS` | empty | yes | MIQ-7 | owner (D218.4, D247.3), after the MIQ-1 gain |
+| `EMAIL_THREAD_COUNTERPARTS_ORGS` | empty | yes | MIQ-9 | owner (D218.4), after the linked share is on the task |
 | `EMAIL_THREAD_DIGESTS_ORGS` | empty | yes | MIQ-8 | owner, after Q-MIQ-2 |
 | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | empty | yes | MIQ-10 and MIQ-11 | owner, after Q-MIQ-2 |
 | `GRAPH_CONNECTION_ORGS` | empty | yes | KG-20, which MIQ-9 needs | owner (KG-20) |
@@ -356,7 +357,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
-| MIQ-9 | 2 | The counterpart of a thread through the graph (§6.2), and the linked share | HIGH (identity) | AGENT-SAFE dark. The `GRAPH_CONNECTION_ORGS` flip is the owner's (KG-20) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_kg_links_r8.py`, `test_mail_counterpart_link_r8.py` (new) | Each fixture thread with a known customer links to it. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
+| MIQ-9 | 2 | The counterpart of a thread through the graph (§6.2), and the linked share | HIGH (identity) | AGENT-SAFE dark. The `GRAPH_CONNECTION_ORGS` flip is the owner's (KG-20) | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_kg_links_r8.py`, `test_mail_counterpart_link_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
