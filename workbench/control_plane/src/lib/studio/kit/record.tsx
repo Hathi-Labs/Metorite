@@ -16,6 +16,9 @@ import { statusAccent } from "@/lib/statusAccent";
 import { cx, useControllable } from "./cx";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "./dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "./menu";
+import { itemOf, kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
 import "./utilities";
 
@@ -45,6 +48,8 @@ export interface RecordPanelProps {
   onTabChange?: (tab: "details" | "activity") => void;
   /** Buttons in the foot. */
   footer?: ReactNode;
+  /** The same as `footer`. */
+  actions?: ReactNode;
 }
 
 function FieldRow({ field }: { field: RecordField }): ReactElement {
@@ -69,9 +74,14 @@ function FieldRow({ field }: { field: RecordField }): ReactElement {
 }
 
 /** A panel at the side with the details of one record, like the task drawer of Projects. */
-export function RecordPanel({
-  open, onOpenChange, title, subtitle, status, fields = [], children, activity, tab, onTabChange, footer,
-}: RecordPanelProps): ReactElement {
+const RECORD_PANEL: PartSpec = {
+  known: ["open", "onOpenChange", "title", "subtitle", "status", "fields", "children", "activity", "tab", "onTabChange", "footer"],
+  aliases: { actions: "footer", description: "subtitle" },
+  hint: "Use open, onOpenChange, title, subtitle, status, fields, activity, footer and children.",
+};
+
+export function RecordPanel(raw: RecordPanelProps): ReactElement {
+  const { open, onOpenChange, title, subtitle, status, fields = [], children, activity, tab, onTabChange, footer } = kitProps("RecordPanel", raw, RECORD_PANEL);
   const [current, setCurrent] = useControllable<string>(tab, "details", onTabChange as ((t: string) => void) | undefined);
   const accent = status ? statusAccent({ color: status.tone, name: status.label }) : null;
   const details = (
@@ -137,10 +147,26 @@ export interface ViewSwitcherProps {
   /** At the right: the "New" button, or any control. */
   actions?: ReactNode;
   className?: string;
+  /** The same as `views`. A view is `{ id, label }`, and `value` works for `id`. */
+  options?: readonly ViewDef[];
+  /** The same as `onValueChange`. */
+  onChange?: (id: string) => void;
 }
 
+const VIEW_SWITCHER: PartSpec = {
+  known: ["views", "value", "defaultValue", "onValueChange", "actions", "className"],
+  aliases: {
+    options: "views", tabs: "views", items: "views",
+    onChange: "onValueChange", onSelect: "onValueChange", onTabChange: "onValueChange",
+    active: "value", selected: "value", current: "value",
+  },
+  hint: "Use views (an array of {id, label, icon?}), value, onValueChange(id) and actions.",
+};
+
 /** The view tabs of a list, with a slot at the right for the "New" button. */
-export function ViewSwitcher({ views = DEFAULT_VIEWS, value, defaultValue, onValueChange, actions, className }: ViewSwitcherProps): ReactElement {
+export function ViewSwitcher(raw: ViewSwitcherProps): ReactElement {
+  const { views: given = DEFAULT_VIEWS, value, defaultValue, onValueChange, actions, className } = kitProps("ViewSwitcher", raw, VIEW_SWITCHER);
+  const views = given.map((v) => itemOf<ViewDef>(v, ["id", "value", "key"], ["label", "title", "name"]) as ViewDef);
   const [current, setCurrent] = useControllable<string>(value, defaultValue ?? views[0]?.id ?? "", onValueChange);
   return (
     <div className={cx("flex flex-wrap items-center justify-between gap-2 border-b border-border", className)}>
@@ -158,6 +184,13 @@ export interface FilterChipDef {
   /** On when the filter is applied. */
   active?: boolean;
   count?: number;
+  /**
+   * With `options`, the filter is a pick list, not a chip: `value` is the pick and `onChange(value)` runs on a pick.
+   * An option is a text, or `{ value, label }`.
+   */
+  options?: readonly (string | { value: string; label?: string })[];
+  value?: string;
+  onChange?: (value: string) => void;
 }
 
 export interface SortOption {
@@ -174,13 +207,25 @@ export interface FilterBarProps {
   sort?: { options: SortOption[]; value: string; onChange: (id: string) => void };
   /** At the right: the "New" button, or any control. */
   actions?: ReactNode;
+  /** Any control, such as a `Select`, drawn after the filters. */
+  children?: ReactNode;
   className?: string;
+  /** The same as `onSearchChange`. */
+  onSearch?: (value: string) => void;
 }
 
+const FILTER_BAR: PartSpec = {
+  known: ["search", "onSearchChange", "searchPlaceholder", "filters", "onFilterToggle", "sort", "actions", "children", "className"],
+  aliases: {
+    onSearch: "onSearchChange", onQueryChange: "onSearchChange", query: "search", value: "search", placeholder: "searchPlaceholder",
+    onFilter: "onFilterToggle",
+  },
+  hint: "Use search, onSearchChange(text), searchPlaceholder, filters (chips {id, label, active} or pick lists {id, label, value, options, onChange}), sort, actions and children.",
+};
+
 /** A search box, filter chips, a sort menu and a slot for "New". */
-export function FilterBar({
-  search, onSearchChange, searchPlaceholder = "Search", filters = [], onFilterToggle, sort, actions, className,
-}: FilterBarProps): ReactElement {
+export function FilterBar(raw: FilterBarProps): ReactElement {
+  const { search, onSearchChange, searchPlaceholder = "Search", filters = [], onFilterToggle, sort, actions, children, className } = kitProps("FilterBar", raw, FILTER_BAR);
   const sortLabel = sort?.options.find((o) => o.id === sort.value)?.label;
   return (
     <div className={cx("flex flex-wrap items-center gap-2", className)}>
@@ -189,7 +234,21 @@ export function FilterBar({
           <Input icon="Search" value={search ?? ""} placeholder={searchPlaceholder} aria-label={searchPlaceholder} onChange={(e) => onSearchChange(e.target.value)} />
         </div>
       ) : null}
-      {filters.map((f) => (
+      {filters.filter((f) => f.options).map((f) => (
+        <Select key={f.id} value={f.value} onValueChange={(v) => f.onChange?.(v)}>
+          <SelectTrigger aria-label={f.label} className="w-40">
+            <SelectValue placeholder={f.label} />
+          </SelectTrigger>
+          <SelectContent>
+            {(f.options ?? []).map((o) => {
+              const opt = typeof o === "string" ? { value: o, label: o } : { value: o.value, label: o.label ?? o.value };
+              return <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>;
+            })}
+          </SelectContent>
+        </Select>
+      ))}
+      {children}
+      {filters.filter((f) => !f.options).map((f) => (
         <button
           key={f.id}
           type="button"

@@ -82,7 +82,9 @@ export function formatNumber(value: unknown, opts: FormatOptions = {}): string {
  * (`{ minor, currency }`) or a number in major units. A value that is neither comes back as an
  * empty string, so a blank cell stays blank.
  */
-export function formatMoney(value: unknown, opts: FormatOptions = {}): string {
+export function formatMoney(value: unknown, options: FormatOptions | string = {}): string {
+  // A text is a currency: formatMoney(1250, "INR").
+  const opts: FormatOptions = typeof options === "string" ? { currency: options } : options ?? {};
   let major: number;
   let currency = opts.currency ?? "INR";
   if (isMoney(value)) {

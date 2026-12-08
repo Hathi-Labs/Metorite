@@ -26,6 +26,8 @@ import type { ReactElement, ReactNode, RefObject } from "react";
 import { compactNumber, groupedNumber } from "@/lib/numberFormat.mjs";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./card";
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 import { cx } from "./cx";
 import { niceScale } from "./chartModel";
 import "./utilities";
@@ -79,6 +81,28 @@ interface ChartCardBase {
   height?: number;
   numberSystem?: NumberSystem;
   className?: string;
+  /** The same as `xKey`. */
+  index?: string;
+  categoryKey?: string;
+  /** The same as `series`, as keys. */
+  categories?: string[];
+  /** One series by its key: the short form of `series={[key]}`. */
+  yKey?: string;
+  dataKey?: string;
+}
+
+const CHART: PartSpec = {
+  known: ["title", "description", "actions", "data", "xKey", "series", "height", "numberSystem", "className", "yKey", "dataKey"],
+  aliases: { index: "xKey", categoryKey: "xKey", categories: "series", valueKey: "yKey" },
+  hint: "Use title, description, data (an array of rows), xKey, series (keys of a row), height and numberSystem.",
+  hints: { valueFormatter: "Not read. Numbers print by numberSystem: 'indian' (lakh) or 'international'." },
+};
+
+/** The props of a bar, line or area card, with each alias moved and `yKey` read as one series. */
+function chartProps(part: string, raw: ChartCardBase): ChartCardBase {
+  const p = kitProps(part, raw, CHART);
+  const one = p.yKey ?? p.dataKey;
+  return { ...p, data: Array.isArray(p.data) ? p.data : [], series: p.series ?? (one ? [one] : undefined) };
 }
 
 function useWidth(): [RefObject<HTMLDivElement | null>, number] {
@@ -222,7 +246,8 @@ export type BarChartCardProps = ChartCardBase;
 export type LineChartCardProps = ChartCardBase;
 export type AreaChartCardProps = ChartCardBase;
 
-export function BarChartCard(p: BarChartCardProps): ReactElement {
+export function BarChartCard(raw: BarChartCardProps): ReactElement {
+  const p = chartProps("BarChartCard", raw);
   return (
     <Shell p={p}>
       <Plot p={p} kind="bar" />
@@ -230,7 +255,8 @@ export function BarChartCard(p: BarChartCardProps): ReactElement {
   );
 }
 
-export function LineChartCard(p: LineChartCardProps): ReactElement {
+export function LineChartCard(raw: LineChartCardProps): ReactElement {
+  const p = chartProps("LineChartCard", raw);
   return (
     <Shell p={p}>
       <Plot p={p} kind="line" />
@@ -238,7 +264,8 @@ export function LineChartCard(p: LineChartCardProps): ReactElement {
   );
 }
 
-export function AreaChartCard(p: AreaChartCardProps): ReactElement {
+export function AreaChartCard(raw: AreaChartCardProps): ReactElement {
+  const p = chartProps("AreaChartCard", raw);
   return (
     <Shell p={p}>
       <Plot p={p} kind="area" />
@@ -250,8 +277,15 @@ export interface DonutChartCardProps {
   title: string;
   description?: string;
   actions?: ReactNode;
-  /** The slices. `value` is the size. */
-  data: { name: string; value: number }[];
+  /** The slices. `value` is the size and `name` the label. `nameKey` and `valueKey` name other fields of a row. */
+  data: Record<string, unknown>[];
+  nameKey?: string;
+  valueKey?: string;
+  /** The same as `nameKey`. */
+  categoryKey?: string;
+  index?: string;
+  /** The same as `valueKey`. */
+  dataKey?: string;
   /** The words under the total in the middle. Default "Total". */
   totalLabel?: string;
   numberSystem?: NumberSystem;
@@ -260,7 +294,20 @@ export interface DonutChartCardProps {
   className?: string;
 }
 
-export function DonutChartCard({ title, description, actions, data, totalLabel = "Total", numberSystem, size = 168, className }: DonutChartCardProps): ReactElement {
+const DONUT: PartSpec = {
+  known: ["title", "description", "actions", "data", "nameKey", "valueKey", "totalLabel", "numberSystem", "size", "className"],
+  aliases: { categoryKey: "nameKey", index: "nameKey", dataKey: "valueKey", yKey: "valueKey" },
+  hint: "Use title, description, data (an array of {name, value}), nameKey, valueKey, totalLabel and size.",
+  hints: { valueFormatter: "Not read. Numbers print by numberSystem: 'indian' (lakh) or 'international'." },
+};
+
+export function DonutChartCard(raw: DonutChartCardProps): ReactElement {
+  const { title, description, actions, data: rows, nameKey = "name", valueKey = "value", totalLabel = "Total", numberSystem, size = 168, className } =
+    kitProps("DonutChartCard", raw, DONUT);
+  const data = (Array.isArray(rows) ? rows : []).map((r) => ({
+    name: String(r[nameKey] ?? ""),
+    value: typeof r[valueKey] === "number" ? (r[valueKey] as number) : Number(r[valueKey]) || 0,
+  }));
   const theme = chartTheme(numberSystem);
   const sys = numberSystem ?? "indian";
   const total = data.reduce((a, d) => a + Math.max(0, d.value), 0);
