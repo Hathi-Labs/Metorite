@@ -700,8 +700,9 @@ Installed after the install. No list says whether a package of the member is
 installed, so the store has no Install action yet. The package page keeps
 Install, with its consent step.
 
-**The place of STORE-2.** The head row of the store holds the one "Build an
-app" button. STORE-2 builds it.
+**STORE-2 (built 2026-12-08, same flag).** The head row of the store holds
+the one "Build an app" button (`lib/studio/BuildAppButton.tsx`). A path that
+opens another page closes the store too. `ai_studio.md` §6.8 holds the paths.
 
 Fences: `src/lib/shell/appStore.test.ts` (the sections, the publishers and
 the flag) and `src/lib/shell/appStoreRender.test.ts` (the flag off and on,
