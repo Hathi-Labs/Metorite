@@ -451,3 +451,78 @@ def test_the_macos_launch_passes_the_allowlist_env_only(monkeypatch):
     assert tray_app.macos_launch("/c", True)(Path("/t/u.txt")) == 0
     assert "SECRET_TOKEN" not in seen["env"] and seen["env"]["HOME"] == "/Users/a"
     assert seen.get("shell") in (None, False)
+
+
+def test_the_background_click_returns_before_the_launch_ends(tmp_path):
+    import threading
+
+    gate, entered = threading.Event(), threading.Event()
+    runs = []
+
+    def opener():
+        runs.append(1)
+        entered.set()
+        gate.wait(5)
+        return None
+
+    tray = _tray_on(tmp_path, snap(), opener)
+    handler = tray_app.background_click(tray, FakeIcon())
+    assert handler() is True  # returns while the launch still waits
+    assert entered.wait(5)
+    assert handler() is False  # one click at a time
+    assert runs == [1]
+    gate.set()
+    for _ in range(200):
+        if handler():
+            break
+        threading.Event().wait(0.01)
+    else:
+        raise AssertionError("a new click did not start after the first ended")
+    gate.wait(5)
+
+
+def test_a_second_click_does_not_start_a_second_thread(tmp_path):
+    started = []
+
+    class Starter:
+        def __init__(self, target, daemon):
+            self.target, self.daemon = target, daemon
+
+        def start(self):
+            started.append(self)
+
+    handler = tray_app.background_click(_tray_on(tmp_path, snap()), FakeIcon(), Starter)
+    assert handler() is True and handler() is False
+    assert len(started) == 1 and started[0].daemon is True
+    started[0].target()  # the worker ends and frees the slot
+    assert handler() is True
+
+
+def test_an_error_in_the_worker_is_logged_and_frees_the_slot(tmp_path, caplog):
+    def boom():
+        raise RuntimeError("broken")
+
+    tray = _tray_on(tmp_path, snap(), boom)
+
+    class Now:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    handler = tray_app.background_click(tray, FakeIcon(), Now)
+    assert handler() is True
+    assert "the setup click failed" in caplog.text
+    assert handler() is True
+
+
+def test_a_failed_notify_logs_the_sentence(tmp_path, caplog):
+    class Mute(FakeIcon):
+        def notify(self, message, title=None):
+            raise RuntimeError("no notice")
+
+    tray = _tray_on(tmp_path, snap(), lambda: tray_app.SETUP_FAILED)
+    with caplog.at_level("WARNING", logger="tally_bridge.tray"):
+        assert tray_app.click_icon(tray, Mute()) == tray_app.SETUP_FAILED
+    assert tray_app.SETUP_FAILED in caplog.text

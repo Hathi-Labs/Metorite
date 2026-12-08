@@ -199,7 +199,8 @@ def refresh_icon(tray: Tray, icon: Any, make_image: Callable[[str], Any]) -> boo
 
 def click_icon(tray: Tray, icon: Any) -> str | None:
     """A click: open the setup page. A failure shows its plain sentence in
-    a notification. Returns the sentence, or None."""
+    a notification. When ``icon.notify`` fails, the person sees nothing, and
+    the sentence goes to the log only. Returns the sentence, or None."""
     note = tray.click()
     if note:
         try:
@@ -207,6 +208,41 @@ def click_icon(tray: Tray, icon: Any) -> str | None:
         except Exception:
             log.warning("%s", note)
     return note
+
+
+def background_click(
+    tray: Tray, icon: Any, starter: Callable[..., Any] | None = None
+) -> Callable[[], bool]:
+    """The menu callback of "Open setup". The macOS back end runs a menu
+    callback on the main thread, and ``setup-link`` can take 60 seconds. So
+    the callback starts :func:`click_icon` on a daemon thread and returns at
+    once. One click runs at a time: a click while one runs does nothing.
+    The callback returns True when it started a click. A worker error goes
+    to the log, and the icon stays alive."""
+    import threading
+
+    make = starter or threading.Thread
+    busy = threading.Lock()
+
+    def work() -> None:
+        try:
+            click_icon(tray, icon)
+        except Exception:
+            log.exception("the setup click failed")
+        finally:
+            busy.release()
+
+    def handler() -> bool:
+        if not busy.acquire(blocking=False):
+            return False
+        try:
+            make(target=work, daemon=True).start()
+        except BaseException:
+            busy.release()
+            raise
+        return True
+
+    return handler
 
 
 def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cover - macOS only
@@ -218,15 +254,18 @@ def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cove
 
     tray = Tray(status_path, lambda: open_setup_page(launch))
     stop = threading.Event()
+    on_click = None
     icon = pystray.Icon(
         "tally_bridge",
         _image(tray.state),
         title(tray.state, tray.closed),
         menu=pystray.Menu(
-            pystray.MenuItem("Open setup", lambda *_: click_icon(tray, icon), default=True),
+            pystray.MenuItem("Open setup", lambda *_: on_click(), default=True),
             pystray.MenuItem("Quit", lambda *_: (stop.set(), icon.stop())),
         ),
     )
+
+    on_click = background_click(tray, icon)
 
     def poll() -> None:
         while not stop.wait(POLL_S):
@@ -338,6 +377,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
 
 __all__ = [
     "Tray",
+    "background_click",
     "click_icon",
     "elevated_launch",
     "macos_launch",
