@@ -2742,7 +2742,7 @@ Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer
 
 **The stand-in. SW-121a (task 5037) BUILT it except the create and revoke bell (task 5456), dark, 2026-12-06, not merged.** The owner answered Q24a to Q24h with each recommendation (answer `8e5baab5`).
 
-- **The record.** A member names an admin who may answer for them. The table `pm_answer_stand_ins` (migration 652, FORCE RLS) holds the record. The routes `/projects/answer-stand-ins` are its one writer. The session names the giver, never the body. An agent connection gets 403.
+- **The record.** A member names an admin who may answer for them. The table `pm_answer_stand_ins` (migration 653, FORCE RLS) holds the record. The routes `/projects/answer-stand-ins` are its one writer. The session names the giver, never the body. An agent connection gets 403.
 - **The answer.** A stand-in answers an addressed question when four tests pass. The record is active, and the session holds the role `owner` or `admin`. The stand-in can open the task, and is not the run's member. The stamp is `answered_as: stand_in`, with `on_behalf_of` and `stand_in_id`. The addressee gets one bell for each such answer. No chain: only a record of the addressee counts.
 - **The refusals.** A stand-in who is the run's member gets 403 `answer_own_run`. A question that the asker marks `giver_only` gets 403 `answer_giver_only` for a stand-in. Each other stand-in test that fails gives 403 `answer_addressee_only`. A stand-in who is no longer an active member of the org gets that 403 too.
 - **`giver_only` from an agent.** Agents cannot set `giver_only` yet. `ask_on_task` and the edge do not pass it. Until the edge half lands, the mark binds only a question that was posted through the gateway route.

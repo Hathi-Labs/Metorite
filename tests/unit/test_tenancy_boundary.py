@@ -220,7 +220,7 @@ EXPECTED_SCOPED = {
     # `(organization_id, data_set_id)`.
     "data_sets",
     "data_set_rows",
-    # WS-MCP SW-121a (2026-12-06, task 5037): migration 652, the stand-in
+    # WS-MCP SW-121a (2026-12-06, task 5037): migration 653, the stand-in
     # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
     "pm_answer_stand_ins",
 }
