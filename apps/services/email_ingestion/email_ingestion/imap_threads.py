@@ -35,11 +35,13 @@ _ID = re.compile(r"<([^<>\s]+)>")
 #: first, so the first one and the newest ones stay.
 MAX_REFS = 50
 
-#: The tables whose rows follow a thread (§25.4). Each one keys on
-#: ``(account_id, thread_id)`` (with ``organization_id`` for the
-#: assignments, which the tenant binds).
-SIDE_TABLES = ("email_thread_status", "email_ai_drafts",
-               "email_thread_assignments")
+#: The tables whose rows follow a thread (§25.4), each with the column that
+#: names its newest row. Each one keys on ``(account_id, thread_id)`` (with
+#: ``organization_id`` for the assignments, which the tenant binds). When
+#: two old threads join one new thread, the newest row moves (review P1).
+SIDE_TABLES = {"email_thread_status": "last_message_at",
+               "email_ai_drafts": "created_at",
+               "email_thread_assignments": "assigned_at"}
 
 
 def imap_threading_on(org: str | None = None) -> bool:
@@ -141,38 +143,45 @@ async def carry_side_rows(db: Any, account_id: str, old: str, new: str) -> None:
         await carry_many(db, account_id, {old: new})
 
 
-async def carry_many(db: Any, account_id: str, moves: dict[str, str]) -> None:
+async def carry_many(db: Any, account_id: str,
+                     moves: dict[str, str]) -> list[str]:
     """:func:`carry_side_rows` for many threads, in a fixed count of
     statements. *moves* maps each old thread to its new one. For each table,
-    one old thread moves into a new one that has no row (the first old in
-    sorted order), and each other row of an old thread with no mail left is
-    deleted. A thread that still holds a mail keeps its rows."""
+    the NEWEST row of the old threads of one new thread moves into it when
+    the new thread has none. Each other row of an old thread with no mail
+    left is deleted. A thread that still holds a mail keeps its rows.
+    Returns each deleted row as ``{"table": ..., "row": ...}`` JSON, so the
+    job can keep a copy (review P1)."""
     moves = {o: n for o, n in moves.items() if o and n and o != n}
     if not moves:
-        return
+        return []
     olds = sorted(moves)
     news = [moves[o] for o in olds]
-    for table in SIDE_TABLES:
+    deleted: list[str] = []
+    for table, newest in SIDE_TABLES.items():
         await db.execute(text(
             f"UPDATE {table} t SET thread_id = v.new "
-            "FROM (SELECT DISTINCT ON (new) old, new FROM unnest("
+            "FROM (SELECT DISTINCT ON (u.new) u.old, u.new FROM unnest("
             "CAST(:olds AS text[]), CAST(:news AS text[])) AS u(old, new) "
-            f" WHERE EXISTS (SELECT 1 FROM {table} y WHERE y.account_id = :aid "
-            "   AND y.thread_id = u.old) "
-            " ORDER BY new, old) v "
+            f" JOIN {table} y ON y.account_id = :aid AND y.thread_id = u.old "
+            f" ORDER BY u.new, y.{newest} DESC NULLS LAST, u.old) v "
             "WHERE t.account_id = :aid AND t.thread_id = v.old "
             "AND NOT EXISTS (SELECT 1 FROM email_messages m "
             "  WHERE m.account_id = :aid AND m.thread_id = v.old) "
             f"AND NOT EXISTS (SELECT 1 FROM {table} x "
             "  WHERE x.account_id = :aid AND x.thread_id = v.new)"),
             {"aid": account_id, "olds": olds, "news": news})
-        await db.execute(text(
+        rows = (await db.execute(text(
             f"DELETE FROM {table} t "
             "WHERE t.account_id = :aid "
             "AND t.thread_id = ANY(CAST(:olds AS text[])) "
             "AND NOT EXISTS (SELECT 1 FROM email_messages m "
-            "  WHERE m.account_id = :aid AND m.thread_id = t.thread_id)"),
-            {"aid": account_id, "olds": olds})
+            "  WHERE m.account_id = :aid AND m.thread_id = t.thread_id) "
+            f"RETURNING json_build_object('table', '{table}', 'row', "
+            "row_to_json(t))::text AS j"),
+            {"aid": account_id, "olds": olds})).fetchall()
+        deleted += [str(x.j) for x in rows]
+    return deleted
 
 
 async def remap_task_origins(db: Any, ids: list[str], keys: list[str]) -> None:
@@ -242,23 +251,29 @@ async def count_unread(db: Any, account_id: str) -> int:
 
 
 async def store_refs(db: Any, account_id: str, batch: list[tuple[str, str]],
-                     got: dict[str, tuple[str | None, list[str]]]) -> int:
+                     got: dict[str, tuple[str | None, list[str]]]) -> tuple[int, int]:
     """Write the references of each mail of *batch*. A mail whose answer is
     missing, or names another Message-ID (a new UIDVALIDITY), gets an empty
     array, so it keeps its own thread and the run moves on. Returns the
-    count with at least one reference."""
-    with_refs = 0
+    count with at least one reference, and the count with no answer, which
+    the job prints (review P2). Each id goes through ``storable``, so a byte
+    that Postgres refuses never stops a batch (task 5528)."""
+    from acb_common.pg_text import storable
+
+    with_refs = missing = 0
     for pid, imid in batch:
         own, refs = got.get(pid, (None, []))
         if own is None or own != own_ref(imid):
+            missing += 1
             refs = []
+        refs = [x for x in (storable(r, replacement="") for r in refs) if x]
         with_refs += bool(refs)
         await db.execute(text(
             "UPDATE email_messages SET thread_refs = CAST(:refs AS text[]) "
             "WHERE account_id = :aid AND provider_message_id = :pid "
             "AND thread_refs IS NULL"),
             {"aid": account_id, "pid": pid, "refs": list(refs)})
-    return with_refs
+    return with_refs, missing
 
 
 _ALL_READ = """SELECT id, internet_message_id, thread_id, thread_refs, received_at
@@ -319,11 +334,31 @@ async def join_threads(db: Any, account_id: str, *, apply: bool) -> dict[str, in
     rows = (await db.execute(text(_ALL_READ), {"aid": account_id})).fetchall()
     changes = plan_threads(rows)
     old_of = {str(r.id): r.thread_id for r in rows}
-    out = {"mails": len(rows), "moved": len(changes),
-           "threads_before": len({r.thread_id for r in rows}),
-           "threads_after": len({changes.get(str(r.id), r.thread_id) for r in rows})}
-    if not apply or not changes:
+    out: dict[str, Any] = {
+        "mails": len(rows), "moved": len(changes),
+        "threads_before": len({r.thread_id for r in rows}),
+        "threads_after": len({changes.get(str(r.id), r.thread_id) for r in rows}),
+        "side_rows_deleted": 0, "deleted_rows": []}
+    if not changes:
         return out
+    if not apply:
+        # The dry run writes the join in a savepoint and rolls it back, so
+        # it counts the side rows that a run would delete (review P1).
+        nested = await db.begin_nested()
+        try:
+            deleted = await _write_join(db, account_id, changes, old_of)
+        finally:
+            await nested.rollback()
+        out["side_rows_deleted"] = len(deleted)
+        return out
+    deleted = await _write_join(db, account_id, changes, old_of)
+    out["side_rows_deleted"] = len(deleted)
+    out["deleted_rows"] = deleted
+    return out
+
+
+async def _write_join(db: Any, account_id: str, changes: dict[str, str],
+                      old_of: dict[str, Any]) -> list[str]:
     ids = sorted(changes)
     await db.execute(text(
         "UPDATE email_messages m SET thread_id = v.k, updated_at = now() "
@@ -335,6 +370,6 @@ async def join_threads(db: Any, account_id: str, *, apply: bool) -> dict[str, in
         old = old_of.get(rid)
         if old:
             moves.setdefault(old, changes[rid])
-    await carry_many(db, account_id, moves)
+    deleted = await carry_many(db, account_id, moves)
     await remap_task_origins(db, ids, [changes[i] for i in ids])
-    return out
+    return deleted

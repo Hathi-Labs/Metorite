@@ -25231,6 +25231,8 @@ The effects for the member:
 3. **A parent that arrives late.** After the insert, the stored mails whose thread is the normalised own id of the new mail move to the thread of the new mail. The status row, the AI draft, the assignment and the task origins of the old thread move with them (25.4). The pull reads the thread ids only, through `idx_email_messages_thread`. It does not scan `thread_refs`, so it does not see a stored reply that joined a thread of before (`<A>`). The job of 25.3 joins that case, and it can run again at any time.
 4. **A stored thread does not change at a re-sync.** Under the flag, the update of a stored IMAP row keeps its `thread_id`. Only the rule of point 3 and the re-thread job (25.3) change it. So a re-sync never splits a thread that the job joined.
 
+5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft names its last reference, which is the parent of the draft (`drafting.py`).
+
 `thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 657, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
 
 **The flag.** `EMAIL_IMAP_THREADING_ORGS` is a reloadable `*_ORGS` list, and `*` lists each org. Its default is empty. Empty means that points 2 to 4 do not run, and `thread_id` is the id of before. The one reader is `imap_threads.imap_threading_on`. A flip is an enforcement-flip (`work_plan.md` §6 D4).
@@ -25239,20 +25241,22 @@ The effects for the member:
 
 `scripts/rethread_imap_mail.py` repairs the mail that is already stored. It is a dry run by default, and `--apply` writes. It refuses an org that the flag does not list, because a re-sync with the flag off writes the old ids back. It reads no body, and it prints no address and no subject.
 
-1. **Read the headers.** For each IMAP mailbox of the org, it takes the rows with `thread_refs` NULL and a Message-ID, in batches. It asks the server for `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]` of each UID, so the mail stays unread. It writes `thread_refs` only when the Message-ID of the answer matches the stored `internet_message_id`. Otherwise (a UID that is gone, or a new UIDVALIDITY), it writes an empty array, and the mail keeps its own thread. `--max-mails` bounds one run. A run that stops resumes at the next NULL row.
+1. **Read the headers.** For each IMAP mailbox of the org, it takes the rows with `thread_refs` NULL and a Message-ID, in batches. It asks the server for `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]` of each UID, so the mail stays unread. It writes `thread_refs` only when the Message-ID of the answer matches the stored `internet_message_id`. Otherwise (a UID that is gone, or a new UIDVALIDITY), it writes an empty array, and the mail keeps its own thread. The job prints that count as `no_answer`. Each id goes through `storable`, so a byte that Postgres refuses never stops a batch (task 5528). `--max-mails` bounds one run. A run that stops resumes at the next NULL row.
 2. **Join the threads.** The job joins a mailbox only when it has no NULL row left. In memory, for one mailbox at a time, the job joins each mail to each of its references (union-find). The key of a group is `own_key` of its oldest mail: the first reference of that mail, else its own id, normalised, with NO lookup. The oldest is the least `(received_at, id)`. Each row whose key changes moves, with the side rows of 25.4.
 
    The job normalises the key of almost each thread of before (`<A>` becomes `a`). So on the largest tenant it rewrites about 56,000 rows and their side rows, one time.
 
-A second run with no new mail changes nothing. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
+A second run with no new mail changes nothing. **Run the job a second time after the first `--apply`.** A mail that the sync stores during the run takes the thread of before, and the second run joins it.
+
+`--apply` needs `--backup <file>`. The job appends each side row that it deletes (25.4) to that file, as one JSON line. The dry run writes the join in a savepoint and rolls it back, so it prints `side_rows_deleted` before anything is lost. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
 
 ### 25.4 The rows that follow a thread
 
 When the last mail of a thread moves to another thread:
 
-- **`email_thread_status`.** If the target thread has no status row, the row of the old thread takes the new key. Otherwise the old row is deleted. The kept row names a `last_message_id` that is not the latest mail of the joined thread, so `_maybe_classify_threads` determines it again, under its own floor and its own Auto-run rule. The job sends no label and calls no model.
-- **`email_ai_drafts`.** The same rule: it moves when the target has none, else the old draft is deleted.
-- **`email_thread_assignments`.** The same rule.
+- **`email_thread_status`.** If the target thread has no status row, the NEWEST row of the old threads (by `last_message_at`) takes the new key. Each other old row is deleted, and the job keeps a copy (25.3). The kept row names a `last_message_id` that is not the latest mail of the joined thread, so `_maybe_classify_threads` determines it again, under its own floor and its own Auto-run rule. The job sends no label and calls no model.
+- **`email_ai_drafts`.** The same rule, newest by `created_at`.
+- **`email_thread_assignments`.** The same rule, newest by `assigned_at`.
 - **`pm_tasks.origin`.** A task made from a mail holds `origin.email_id` (the row id) and `origin.thread_id`. Each moved mail sets `origin.thread_id` of its tasks to the new key, so the digest and the task card still find the thread.
 - **Not moved, on purpose.** `email_executed_rules`, `email_rule_patterns` and `email_rule_guidance` hold `thread_id` next to `message_id`, as the record of where a run or a pattern came from. Each reader joins on `message_id`. `snoozed_until` is a column of each message, so a joined thread can be snoozed in part. That is the same as for an Outlook thread.
 
@@ -25278,7 +25282,7 @@ A skip in the R8 file is a fail.
 ### 25.6 After the merge (metorite-78)
 
 1. Put the org of the largest IMAP tenant in `EMAIL_IMAP_THREADING_ORGS` (an enforcement-flip, owner approval).
-2. On the box: `uv run python scripts/rethread_imap_mail.py --org <uuid>` (dry run), then with `--apply`, then again until it reads no NULL row.
+2. On the box: `uv run python scripts/rethread_imap_mail.py --org <uuid>` (dry run). Read `side_rows_deleted` and `no_answer`. Then run it with `--apply --backup <file>` until the line reads `unread_after=0 ... join=done`, and then one more time. The one UPDATE of a mailbox holds row locks on its mail for a few seconds, and the sync of that mailbox waits.
 3. Check that the mails per thread of the IMAP mail rise above 1.0 (the query of 25.1).
 
 ### 25.7 Known limits

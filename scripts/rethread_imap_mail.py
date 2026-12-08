@@ -18,6 +18,12 @@ For each IMAP mailbox of the org, in two steps:
 2. **Join the threads.** When a mailbox has no NULL row left, it joins each
    mail to its references and moves each row whose thread changes, with the
    status row, the AI draft, the assignment and the task origins (§25.4).
+   When two old threads join, the newest side row moves, and each other one
+   is deleted. ``--backup`` keeps a copy of each deleted row. The dry run
+   counts them (``side_rows_deleted``).
+
+Run it a second time after the first ``--apply``. Mail that the sync stored
+during the run took the thread of before, and the second run joins it.
 
 What it never does: it runs no rule, it calls no model, it writes no label at
 the server, and it prints no address and no subject. It refuses an org that
@@ -29,8 +35,8 @@ nothing. It prints what a run would read and, for a mailbox with every header
 read, what the join would move::
 
     uv run python scripts/rethread_imap_mail.py --org <uuid>
-    uv run python scripts/rethread_imap_mail.py --org <uuid> --apply
-    uv run python scripts/rethread_imap_mail.py --org <uuid> --apply --max-mails 20000
+    uv run python scripts/rethread_imap_mail.py --org <uuid> --apply --backup rethread.jsonl
+    uv run python scripts/rethread_imap_mail.py --org <uuid> --apply --backup rethread.jsonl --max-mails 20000
 
 Run it on the box with ``DATABASE_URL`` of the tenant database. A second run
 with no new mail changes nothing. Report the counts in the same message as the
@@ -77,7 +83,7 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
     from acb_common.db import tenant_session
     from email_ingestion import imap_threads
 
-    out: dict[str, Any] = {"read": 0, "with_refs": 0}
+    out: dict[str, Any] = {"read": 0, "with_refs": 0, "no_answer": 0}
     async with tenant_session(org) as db:
         out["unread"] = await imap_threads.count_unread(db, aid)
     while apply and out["read"] < max_mails:
@@ -88,7 +94,9 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
             break
         got = await fetch(org, aid, [pid for pid, _ in batch])
         async with tenant_session(org) as db:
-            out["with_refs"] += await imap_threads.store_refs(db, aid, batch, got)
+            refs, missing = await imap_threads.store_refs(db, aid, batch, got)
+        out["with_refs"] += refs
+        out["no_answer"] += missing
         out["read"] += len(batch)
     async with tenant_session(org) as db:
         out["unread_after"] = await imap_threads.count_unread(db, aid)
@@ -100,8 +108,16 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
     return out
 
 
+def _keep(path: str | None, rows: list[str]) -> None:
+    """Append the deleted side rows to *path*, one JSON object a line."""
+    if rows and path:
+        with open(path, "a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(row + "\n")
+
+
 async def run_org(org: str, *, apply: bool, max_mails: int,
-                  fetch: Any = _fetch) -> dict[str, Any]:
+                  fetch: Any = _fetch, backup: str | None = None) -> dict[str, Any]:
     """Each IMAP mailbox of *org*. Refuses an org outside the flag."""
     from acb_common.db import tenant_session
     from email_ingestion.imap_threads import imap_threading_on
@@ -116,6 +132,7 @@ async def run_org(org: str, *, apply: bool, max_mails: int,
     left = max_mails
     for aid in aids:
         got = await run_mailbox(org, aid, apply=apply, max_mails=left, fetch=fetch)
+        _keep(backup, got.pop("deleted_rows", []))
         left = max(0, left - got["read"])
         lines.append(f"{aid} org={org} " + " ".join(
             f"{k}={v}" for k, v in got.items()))
@@ -130,8 +147,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="read the headers and write (the default is a dry run)")
     ap.add_argument("--max-mails", type=int, default=100_000,
                     help="the most headers that one run reads")
+    ap.add_argument("--backup",
+                    help="a file that keeps each side row the join deletes "
+                         "(JSON lines). Required with --apply")
     args = ap.parse_args(argv)
-    got = asyncio.run(run_org(args.org, apply=args.apply, max_mails=args.max_mails))
+    if args.apply and not args.backup:
+        print("Pass --backup <file> with --apply.")
+        return 2
+    got = asyncio.run(run_org(args.org, apply=args.apply, max_mails=args.max_mails,
+                              backup=args.backup))
     if got.get("refused"):
         print(f"REFUSED: {got['refused']}")
         return 2

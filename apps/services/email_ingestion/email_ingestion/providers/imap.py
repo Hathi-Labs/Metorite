@@ -66,7 +66,7 @@ from ..addresses import (
     parse_sender,
     raw_header_values,
 )
-from ..imap_threads import own_ref, reference_ids
+from ..imap_threads import MAX_REFS, own_ref, reference_ids
 from .base import (
     Attachment,
     BaseEmailProvider,
@@ -690,14 +690,11 @@ class IMAPProvider(BaseEmailProvider):
         msg["Subject"] = subject
         if cc:
             msg["Cc"] = ", ".join(cc)
-        # Thread the reply via In-Reply-To/References. For IMAP a message's
-        # ``thread_id`` is its own RFC Message-ID, and the provider id of a
-        # message is its UID. ``POST /email/send`` names the UID, so only a
-        # value that is a Message-ID goes into the headers (task 4965).
-        ref = _reply_header_id(reply_to_message_id, thread_id)
-        if ref:
-            msg["In-Reply-To"] = ref
-            msg["References"] = ref
+        # Thread the reply via In-Reply-To/References (tasks 4965, 5648).
+        irt, refs = await self._reply_headers(reply_to_message_id, thread_id)
+        if irt:
+            msg["In-Reply-To"] = irt
+            msg["References"] = refs
 
         def _send() -> str:
             # SSRF: a saved public host can later resolve to a private address.
@@ -762,10 +759,10 @@ class IMAPProvider(BaseEmailProvider):
         if bcc:
             msg["Bcc"] = ", ".join(a for a in bcc if a)
         msg["Subject"] = subject
-        ref = _reply_header_id(reply_to_message_id, thread_id)
-        if ref:
-            msg["In-Reply-To"] = ref
-            msg["References"] = ref
+        irt, refs = await self._reply_headers(reply_to_message_id, thread_id)
+        if irt:
+            msg["In-Reply-To"] = irt
+            msg["References"] = refs
 
         imap = await self._get_imap()
 
@@ -1060,6 +1057,37 @@ class IMAPProvider(BaseEmailProvider):
         connects again when the server dropped the connection."""
         imap = await self._get_imap()
         return await asyncio.to_thread(step, imap, *args)
+
+    async def _reply_headers(
+        self, reply_to_message_id: str | None, thread_id: str | None,
+    ) -> tuple[str | None, str | None]:
+        """``(In-Reply-To, References)`` of a reply, or ``(None, None)``.
+
+        Task 5648 (review P1): under D-EM-76 a ``thread_id`` is the key of a
+        conversation, lower case and with no brackets, and never the
+        Message-ID of the mail that the member answers. So when the reply
+        names a UID, the headers come from that mail at the server: its own
+        Message-ID, with its case, and its References with that id at the
+        end. When the read fails, the rule of task 4965 applies. A key then
+        goes out with brackets: it is the root id in lower case, which
+        threads when the root id has no capital, and which matches nothing
+        (as no header) when it has one."""
+        pid = str(reply_to_message_id or "")
+        _box, uid = split_imap_message_id(pid)
+        if uid.isdigit():
+            try:
+                own, refs = (await self.fetch_thread_headers([pid])).get(
+                    pid, (None, []))
+            except Exception:
+                _log.warning("imap.reply_headers_unread", exc_info=True)
+                own, refs = None, []
+            if own:
+                chain = [r for r in refs if r != own] + [own]
+                if len(chain) > MAX_REFS:
+                    chain = chain[:1] + chain[-(MAX_REFS - 1):]
+                return own, " ".join(chain)
+        ref = _reply_header_id(reply_to_message_id, thread_id)
+        return ref, ref
 
     async def fetch_thread_headers(
         self, provider_message_ids: list[str],

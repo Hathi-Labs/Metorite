@@ -187,3 +187,41 @@ def test_the_script_is_a_dry_run_by_default_and_refuses_outside_the_flag() -> No
     assert '"--apply", action="store_true"' in src
     assert "imap_threading_on(org)" in src
     assert "ignore" not in src.lower()
+
+
+# ── Review P1: a reply names the mail it answers, never the thread key ──────
+
+
+def _provider(answer: dict | Exception):
+    from email_ingestion.providers.imap import IMAPProvider
+
+    p = IMAPProvider.__new__(IMAPProvider)
+
+    async def _fetch(pids):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    p.fetch_thread_headers = _fetch
+    return p
+
+
+async def test_a_reply_takes_the_headers_of_the_answered_mail() -> None:
+    p = _provider({"17": ("<CAKx+AbC@mail.example>", ["<Root@x>", "<Mid@x>"])})
+    irt, refs = await p._reply_headers("17", "root@x")
+    assert irt == "<CAKx+AbC@mail.example>"  # the case of the server
+    assert refs == "<Root@x> <Mid@x> <CAKx+AbC@mail.example>"
+
+
+async def test_a_failed_read_falls_back_to_the_rule_of_task_4965() -> None:
+    p = _provider(RuntimeError("server down"))
+    assert await p._reply_headers("17", "<A@x>") == ("<A@x>", "<A@x>")
+    assert await p._reply_headers("17", None) == (None, None)
+    # A draft names its parent by its last reference (drafting.py).
+    assert await p._reply_headers("<P@X>", "root@x") == ("<P@X>", "<P@X>")
+
+
+async def test_the_draft_send_names_the_parent_not_the_key() -> None:
+    src = (ROOT / "apps/services/gateway/gateway/routes/email/automation/"
+           "drafting.py").read_text(encoding="utf-8")
+    assert 'drow.thread_refs[-1] if getattr(drow, "thread_refs", None)' in src

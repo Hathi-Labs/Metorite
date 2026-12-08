@@ -267,6 +267,7 @@ async def test_the_job_joins_once_and_stays_in_its_tenant(
             got = await rethread.run_org(promoted.org_b, apply=True,
                                          max_mails=100, fetch=_fake_fetch)
         assert "moved=5" in got["lines"][0], got
+        assert "no_answer=1" in got["lines"][0], "mail 5 named another id"
         assert _threads(m) == {"1": "a@x", "2": "a@x", "3": "a@x",
                                "4": "z@x", "5": "e@x"}
         assert _status_rows(m) == {"a@x": "3"}
@@ -282,3 +283,66 @@ async def test_the_job_joins_once_and_stays_in_its_tenant(
                 {"a": other.aid}).scalar_one() == 0
     finally:
         _drop(m, other)
+
+
+async def test_two_side_rows_on_one_target_keep_the_newest(
+        promoted, app_engine, monkeypatch, tmp_path):  # noqa: F811
+    """Review P1: two old threads with a status row each join one thread.
+    The row of the newest message moves, and the other one is deleted, kept
+    in the backup file, and counted by the dry run first."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, promoted.org_b)
+    m = _box(promoted, promoted.org_b)
+    try:
+        _legacy(m, [("1", "<A@x>", 1), ("2", "<B@x>", 2)])
+        _status(m, "<A@x>", "1")
+        _status(m, "<B@x>", "2")
+        with m.admin.begin() as c:  # the headers are read already
+            c.execute(text("UPDATE email_messages SET thread_refs = CASE "
+                           "provider_message_id WHEN '2' THEN ARRAY['<A@x>'] "
+                           "ELSE ARRAY[]::text[] END WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": m.aid})
+
+        async def fetch(org, aid, pids):
+            raise AssertionError("no header read is due")
+
+        async with _as_member(m):
+            dry = await rethread.run_org(promoted.org_b, apply=False,
+                                         max_mails=100, fetch=fetch)
+        assert "side_rows_deleted=1" in dry["lines"][0], dry
+        assert _status_rows(m) == {"<A@x>": "1", "<B@x>": "2"}, "dry run wrote"
+        backup = tmp_path / "kept.jsonl"
+        async with _as_member(m):
+            got = await rethread.run_org(promoted.org_b, apply=True, max_mails=100,
+                                         fetch=fetch, backup=str(backup))
+        assert "side_rows_deleted=1" in got["lines"][0], got
+        assert _status_rows(m) == {"a@x": "2"}, "the newest row moved"
+        kept = backup.read_text(encoding="utf-8").splitlines()
+        assert len(kept) == 1 and '"email_thread_status"' in kept[0]
+        assert '"<A@x>"' in kept[0]
+    finally:
+        _drop(m)
+
+
+async def test_a_reference_that_postgres_refuses_does_not_stop_a_batch(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Review P2 (task 5528): a lone surrogate in References is dropped."""
+    from email_ingestion import imap_threads
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        _legacy(m, [("1", "<A@x>", 1)])
+        async with _as_member(m), tenant_session(m.org) as db:
+            n = await imap_threads.store_refs(
+                db, m.aid, [("1", "<A@x>")],
+                {"1": ("<A@x>", ["<R\udcff@x>", "<Q@x>"])})
+            await db.commit()
+        assert n == (1, 0)
+        with m.admin.connect() as c:
+            refs = c.execute(text(
+                "SELECT thread_refs FROM email_messages WHERE account_id = "
+                "CAST(:a AS uuid)"), {"a": m.aid}).scalar_one()
+        assert refs == ["<R@x>", "<Q@x>"]
+    finally:
+        _drop(m)

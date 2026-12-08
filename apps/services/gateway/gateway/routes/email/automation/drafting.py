@@ -4553,7 +4553,8 @@ async def send_draft_endpoint(
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
-            " bcc_addresses, body_text, thread_id, internet_message_id"
+            " bcc_addresses, body_text, thread_id, internet_message_id,"
+            " thread_refs"
             " FROM email_messages WHERE id = :id AND account_id = :aid"
             " AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
@@ -4608,7 +4609,12 @@ async def send_draft_endpoint(
                     to=to, subject=drow.subject or "",
                     body_text=send_text, body_html=send_html,
                     cc=cc or None, bcc=bcc or None,
-                    reply_to_message_id=drow.thread_id or None,
+                    # Task 5648: an IMAP draft keeps the id of the mail it
+                    # answers as its last reference. A thread key of D-EM-76
+                    # is no Message-ID, so it never names the parent.
+                    reply_to_message_id=(
+                        drow.thread_refs[-1] if getattr(drow, "thread_refs", None)
+                        else drow.thread_id) or None,
                     thread_id=drow.thread_id or None)
                 try:  # task 4100: the draft's own Message-ID
                     await trash_checked(provider, drow.provider_message_id,
