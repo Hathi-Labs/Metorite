@@ -39,9 +39,9 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
-import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent";
+import AppInstallBar from "@/components/studio/AppInstallBar";
+import { RunAsConsent } from "@/components/studio/InstallConsent";
 import { runAsConsentOn } from "@/lib/studio/installConsent";
-import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { tableBlock } from "@/lib/studio/blocks";
@@ -142,6 +142,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // The owner's actions of the top bar. A viewer gets none (J2a).
   const ownerBar = controls.owner ? (
     <>
+      <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -173,7 +174,6 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
     return (
       <Shell title={detail.data.name} actions={ownerBar}>
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-        {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
         <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
@@ -198,8 +198,6 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       </>
     }>
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-      <PackageLifetimeBar pkg={pkg} />
-      {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>

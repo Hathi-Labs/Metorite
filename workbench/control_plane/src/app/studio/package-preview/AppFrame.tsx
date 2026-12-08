@@ -37,8 +37,7 @@ import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
-import InstallConsent from "@/components/studio/InstallConsent";
-import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
+import AppInstallBar from "@/components/studio/AppInstallBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -765,6 +764,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
+      <AppInstallBar pkg={pkg} purpose={detail.purpose} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -773,14 +773,12 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
   // The floor view keeps "New <Object>" and drops the end-date bar. With no part left, no toolbar row.
-  const toolbarShown = parts.lifetime || adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
+  const toolbarShown = adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
   const toolbar = (
     <>
       {floorPick ? (
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
-      {parts.lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
-      {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}

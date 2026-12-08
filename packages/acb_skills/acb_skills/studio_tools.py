@@ -7286,6 +7286,41 @@ _CONSENT_EMPTY: dict[str, str] = {
 }
 #: The keys whose section shows a count for each part, as the screen folds them.
 _CONSENT_FOLDED = frozenset({"shapes"})
+
+#: The install card says the terms in six plain rows (STU-UX-1, task 5592), as the install
+#: dialog does (``installConsent.ts`` ``plainSummaryOf``). ``CONSENT_LABELS`` stays as it is,
+#: because the approve card of another holder shares it and reads the raw terms.
+#: ``test_studio_install_tool.py`` holds these four tables equal to the ones of the screen.
+INSTALL_LABELS: dict[str, str] = {
+    "reads": "Records it reads",
+    "writes": "Records it changes",
+    "links": "Records of other apps it reads",
+    "sends": "What it sends",
+    "connections": "Accounts it connects to",
+    "viewers": "Who sees it",
+    "knowledge": "Knowledge it reads",
+    "hooks": "Parts it adds to other apps",
+    "runtime": "Extra code",
+    "sensitive_fields": "Private fields",
+    "unclassified": "Other parts",
+    "shapes": "Rules and layout",
+    "run_as": "Who it runs as",
+}
+_INSTALL_EMPTY: dict[str, str] = {
+    "sensitive_fields": "No field of this app is marked private.",
+    "run_as": "Each person uses it with their own access.",
+}
+_PLAIN_LABELS: dict[str, str] = {
+    "does": "What it does", "reads": "What it reads", "changes": "What it changes",
+    "sees": "Who sees it", "sends": "What it sends", "runs": "Where it runs",
+}
+_PLAIN_OPS: dict[str, str] = {
+    "list": "look through", "get": "open", "create": "add", "update": "edit", "delete": "remove",
+    "aggregate": "count", "tree": "look through", "history": "see the history of",
+    "render": "make a document from", "runs": "see the runs of",
+}
+_PLAIN_RUNS = "In each person's browser, with their own access."
+_PLAIN_SHAPES = "The exact rules, fields and layout are part of what you approve."
 _HEX64 = r"[0-9a-f]{64}"
 
 _INS_NO_ID = ("The package id must be a UUID. Use the package_id that studio_package_get or "
@@ -7447,6 +7482,137 @@ def _consent_rows(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
     return rows, dropped
 
 
+def _pname(value: Any) -> str:
+    """``ticket_reply`` gives ``ticket reply`` (``installConsent.ts`` ``humanName``)."""
+    return re.sub(r"[_-]+", " ", str(value)).strip()
+
+
+def _pop(op: str) -> str:
+    return _PLAIN_OPS.get(op, _pname(op))
+
+
+def _plist(value: Any) -> list[str]:
+    return [x for x in value if isinstance(x, str) and x] if isinstance(value, list) else []
+
+
+def _pnames(value: Any) -> str:
+    return ", ".join(_pname(x) for x in _plist(value))
+
+
+def _pobjects(value: Any) -> list[str]:
+    return [r["object"] for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
+        if isinstance(value, list) else []
+
+
+def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """The six plain rows of the install card: key, label, lines. It is the twin of
+    ``plainSummaryOf`` in ``installConsent.ts`` (without the purpose line, which the card
+    does not read), and the two fences hold one case, the Support desk."""
+    def get(key: str) -> dict[str, Any]:
+        found = consent.get(key)
+        return found if isinstance(found, dict) else {}
+
+    reads, writes = _pobjects(consent.get("reads")), _pobjects(consent.get("writes"))
+    works = [_pname(o) for o in dict.fromkeys([*reads, *writes])]
+    does: list[str] = []
+    if works:
+        does.append(f"Works with these records: {', '.join(works)}.")
+    odd = [_pname(k) for k, v in get("unclassified").items() if not _consent_empty(v)]
+    if odd:
+        does.append(f"Has parts that this screen cannot describe: {', '.join(odd)}.")
+    if not does:
+        does.append("This app holds no records of its own.")
+
+    read_lines: list[str] = []
+    if reads:
+        read_lines.append(f"Records: {', '.join(_pname(o) for o in reads)}.")
+    if _pnames(consent.get("links")):
+        read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
+    if _pnames(consent.get("knowledge")):
+        read_lines.append(f"Knowledge: {_pnames(consent.get('knowledge'))}.")
+
+    changes: list[str] = []
+    for row in consent.get("writes") if isinstance(consent.get("writes"), list) else []:
+        if isinstance(row, dict) and isinstance(row.get("object"), str):
+            ops = ", ".join(_pop(o) for o in _plist(row.get("ops")))
+            changes.append(f"{_pname(row['object'])[:1].upper()}{_pname(row['object'])[1:]}: {ops or 'change'}.")
+    if not _consent_empty(get("hooks")):
+        changes.append("Adds parts to the shell or to other apps.")
+
+    viewers = get("viewers")
+    sees: list[str] = []
+    if _pnames(viewers.get("open")):
+        sees.append(f"Everyone who opens the app sees: {_pnames(viewers.get('open'))}.")
+    if _pnames(viewers.get("restricted")):
+        sees.append(f"Only some roles see: {_pnames(viewers.get('restricted'))}.")
+    if not sees:
+        sees.append("Everyone who opens the app.")
+    sensitive = [f"{_pname(r['object'])} {_pname(r['field'])}"
+                 for r in (consent.get("sensitive_fields") or [])
+                 if isinstance(r, dict) and isinstance(r.get("object"), str)
+                 and isinstance(r.get("field"), str)]
+    if sensitive:
+        sees.append(f"Marked private: {', '.join(sensitive)}.")
+
+    sends = get("sends")
+    out: list[str] = []
+    for key, text in (("integrations", "Sends through"), ("mcp_tools", "Calls tools of other services"),
+                      ("workflows", "Starts workflows")):
+        if _pnames(sends.get(key)):
+            out.append(f"{text}: {_pnames(sends.get(key))}.")
+    if _plist(sends.get("app_workflows")):
+        out.append("Runs workflows of its own.")
+    for key, text in (("logic", "Runs logic"), ("door_ops", "Uses actions of other apps"),
+                      ("unknown", "Uses actions that this screen cannot describe")):
+        if _pnames(sends.get(key)):
+            out.append(f"{text}: {_pnames(sends.get(key))}.")
+    connections = get("connections")
+    sent = set(_plist(sends.get("integrations")))
+    connected = [c for c in [*_plist(connections.get("providers")),
+                             *_plist(connections.get("mcp_servers"))] if c not in sent]
+    if connected:
+        out.append(f"Connects to: {', '.join(_pname(c) for c in connected)}.")
+    needs = connections.get("needs") if isinstance(connections.get("needs"), list) else []
+    shared = [_pname(n["name"]) for n in needs
+              if isinstance(n, dict) and n.get("as") == "org" and isinstance(n.get("name"), str)]
+    if shared:
+        out.append(f"Uses one shared account for: {', '.join(shared)}.")
+    if _pnames(connections.get("unknown")):
+        out.append(f"Has connection items that this screen cannot describe: {_pnames(connections.get('unknown'))}.")
+
+    runtime = get("runtime")
+    kind = runtime.get("kind") if isinstance(runtime.get("kind"), str) else "none"
+    named = consent.get("run_as") if isinstance(consent.get("run_as"), str) and consent.get("run_as") else None
+    runs = ["In each person's browser." if named else _PLAIN_RUNS]
+    if named:
+        runs.append(f"A run uses the access of {named}, not of the person who starts it.")
+    if kind != "none":
+        runs.append(f"Part of it runs as {_pname(kind)} code on a server.")
+
+    def row(key: str, lines: list[str], empty: str = "Nothing.") -> tuple[str, str, list[str]]:
+        return key, _PLAIN_LABELS[key], lines or [empty]
+
+    return [row("does", does), row("reads", read_lines),
+            row("changes", changes, "Nothing. It does not change records."), row("sees", sees),
+            row("sends", out, "Nothing leaves this app."), row("runs", runs)]
+
+
+def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+    """The terms of the install card in plain words: one row for each line of the six rows,
+    then the one line of the rules and layout. Each line is inside « » (:func:`_shown_count`),
+    because a name of the manifest is data. The hash still binds every part of the answer."""
+    rows: list[tuple[str, str]] = []
+    dropped = 0
+    for _key, label, lines in _plain_rows(consent):
+        for line in lines:
+            shown, n = _shown_count(line)
+            dropped += n
+            rows.append(("terms", f"{label}: {shown}"))
+    if not _consent_empty(consent.get("shapes")):
+        rows.append(("terms", f"{INSTALL_LABELS['shapes']}: {_shown_count(_PLAIN_SHAPES)[0]}"))
+    return rows, dropped
+
+
 def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
     """The consent answer, checked, or None for a shape that this tool cannot
     read. The scope of the answer must be the scope that this call sent."""
@@ -7493,7 +7659,7 @@ def _install_rows(pid: str, name: str, scope: str,
         shown, n = _shown_count(line)
         dropped += n
         rows.append(("widens", f"Adds: {shown}"))
-    terms, n_terms = _consent_rows(read["consent"])
+    terms, n_terms = _plain_terms(read["consent"])
     rows.extend(terms)
     # The whole hash, so the member can match it with the audit row of the install.
     rows.append(("hash", f"Terms hash: {read['consent_hash']}"))

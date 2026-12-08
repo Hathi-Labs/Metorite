@@ -12,7 +12,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { InstallConsentView, RunAsConsent, RunAsConsentView } from "@/components/studio/InstallConsent";
+import { InstallConsentView, InstallDialogBody, RunAsConsent, RunAsConsentView } from "@/components/studio/InstallConsent";
 import {
   type ConsentAnswer, INITIAL_RUN_AS_VIEW, INITIAL_VIEW, type InstallView, type RunAsView,
 } from "@/lib/studio/installConsent";
@@ -32,25 +32,44 @@ const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
   consent_hash: "a".repeat(64), widens: null, ...over,
 });
 const view = (over: Partial<InstallView> = {}): InstallView => ({ ...INITIAL_VIEW, phase: "ready", answer: answer(), ...over });
-const draw = (v: InstallView, scope = "org") =>
-  renderToStaticMarkup(createElement(InstallConsentView, { view: v, scope, onInstall: () => {} }));
+/** The view with its dialog open (`open`), or only the button (`open: false`). */
+const drawButton = (v: InstallView, scope = "org") =>
+  renderToStaticMarkup(createElement(InstallConsentView, { view: v, scope, onInstall: () => {}, open: false }));
+/** The body of the dialog. A portal draws nothing on the server, so the fence draws the body on its own. */
+const draw = (v: InstallView) =>
+  renderToStaticMarkup(createElement(InstallDialogBody, { view: v, onInstall: () => {}, onClose: () => {} }));
 
 describe("InstallConsent", () => {
   it("draws nothing while it loads, and when the member may not install", () => {
-    expect(draw(INITIAL_VIEW)).toBe("");
-    expect(draw(view({ phase: "hidden", answer: null }))).toBe("");
+    expect(drawButton(INITIAL_VIEW)).toBe("");
+    expect(drawButton(view({ phase: "hidden", answer: null }))).toBe("");
   });
 
-  it("draws every row of the answer", () => {
+  it("draws one button and no dialog while the dialog is shut", () => {
+    const html = drawButton(view());
+    expect(html).toContain("Install for the team");
+    expect(html).not.toContain("data-install-dialog");
+    expect(html).not.toContain("What it reads");
+  });
+
+  it("opens on the plain summary, in six rows", () => {
+    const html = draw(view());
+    for (const label of ["What it does", "What it reads", "What it changes", "Who sees it", "What it sends", "Where it runs"]) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain("In each person&#x27;s browser, with their own access.");
+    expect(html).toContain("orders");
+    expect(html).toContain("invoices");
+  });
+
+  it("draws every key of the answer in the detail, behind Show the detail", () => {
     const html = draw(view());
     for (const key of ["reads", "writes", "sends", "viewers", "runtime", "sensitive_fields", "run_as"]) {
       expect(html).toContain(`data-consent-row="${key}"`);
     }
-    expect(html).toContain("orders");
-    expect(html).toContain("slack.post");
-    expect(html).toContain("invoices");
-    // The empty state of the sensitive fields.
-    expect(html).toContain("No field of this app is marked sensitive.");
+    expect(html).toContain("Show the detail");
+    expect(html).toContain("No field of this app is marked private.");
+    expect(html).toContain("Each person uses it with their own access.");
   });
 
   it("draws a key that it does not know", () => {
@@ -62,54 +81,36 @@ describe("InstallConsent", () => {
     expect(html).toContain("vault");
   });
 
-  describe("the shapes row", () => {
-    const shapes = {
-      app: { name: '"shop"', icon: '"box"' },
-      action_sets: { a: '{"x":1}', b: '{"x":2}', c: '{"x":3}' },
-      fields: { "contact.title": '{"hot":null,"lines":null}' },
-      brand_new_bit: ["p", "q"],
-      mode: "strict",
-      nothing: null,
+  it("draws no snake_case id, no raw JSON and no banned term, even for the Support desk", () => {
+    const a = answer();
+    a.consent = {
+      reads: [{ object: "ticket_reply", ops: ["list"] }], writes: [{ object: "ticket_reply", ops: ["create"] }],
+      sends: { integrations: [], door_ops: ["ticket_reply.create"] },
+      viewers: { roles: ["agent"], restricted: [], open: ["ticket_reply"] },
+      runtime: { kind: "none", packages: {} },
+      sensitive_fields: [{ object: "ticket", field: "customer_email" }],
+      shapes: { app: { name: '"Desk"' }, action_sets: { a: "{}" }, view_sources: { t: "{}" } },
+      run_as: null,
     };
-    const drawShapes = () => {
-      const a = answer();
-      a.consent = { ...a.consent, shapes };
-      const html = draw(view({ answer: a }));
-      const row = html.slice(html.indexOf('data-consent-row="shapes"'));
-      return row.slice(0, row.indexOf("</dd>"));
-    };
-    const split = (row: string) => {
-      const at = row.indexOf("<section");
-      return { shown: row.slice(0, at), fold: row.slice(at) };
-    };
-    it("shows a count for each part and no raw JSON by default", () => {
-      const { shown } = split(drawShapes());
-      expect(shown).toContain("Action sets: 3");
-      expect(shown).toContain("Fields: 1");
-      expect(shown).toContain("App: 2");
-      expect(shown).not.toContain("hot");
-      expect(shown).not.toContain("&quot;");
-      expect(shown).not.toContain("Nothing");
-    });
-    it("shows a part that it does not know, a list by its count and a scalar by its value", () => {
-      const { shown } = split(drawShapes());
-      expect(shown).toContain("Brand new bit: 2");
-      expect(shown).toContain("Mode: strict");
-    });
-    it("folds the raw detail, closed, in the shared disclosure", () => {
-      const { fold } = split(drawShapes());
-      expect(fold).toContain('aria-expanded="false"');
-      expect(fold).toContain("Show the detail");
-      expect(fold).toContain("hidden");
-      expect(fold).toContain("contact.title");
-      expect(fold).toContain("whitespace-pre-wrap");
-      expect(fold).not.toContain("line-clamp");
-    });
+    const html = draw(view({ answer: a }));
+    const text = html.replace(/<[^>]+>/g, " ");
+    expect(text).not.toMatch(/[a-z]+_[a-z]+/);
+    for (const banned of ["ops:", "Kind", "Action sets", "View sources", "&quot;"]) expect(text).not.toContain(banned);
+    expect(text).toContain("ticket reply");
+  });
+
+  it("gives the rules and layout one line and no count", () => {
+    const a = answer();
+    a.consent = { ...a.consent, shapes: { action_sets: { a: "{}", b: "{}" }, fields: { "x.y": "{}" } } };
+    const row = draw(view({ answer: a })).split('data-consent-row="shapes"')[1];
+    expect(row).toContain("The exact rules, fields and layout are part of what you approve.");
+    expect(row).not.toMatch(/Action sets|Fields: \d/);
   });
 
   it("offers Install for a first install", () => {
     const html = draw(view());
-    expect(html).toContain("Install");
+    expect(drawButton(view())).toContain("Install for the team");
+    expect(html).toContain(">Install<");
     expect(html).not.toContain("New</");
     expect(html).not.toContain("The new version asks for more");
   });
@@ -124,8 +125,8 @@ describe("InstallConsent", () => {
 
   it("shows no button when the scope holds this version", () => {
     const html = draw(view({ answer: answer({ installed_version: 2, widens: [] }) }));
-    expect(html).toContain("Version 2 is installed.");
-    expect(html).not.toMatch(/Install<|Update<|Approve/);
+    expect(drawButton(view({ answer: answer({ installed_version: 2, widens: [] }) }))).toContain("Installed ✓");
+    expect(html).not.toMatch(/>Install<|Update<|Approve/);
   });
 
   it("shows the note after a 409, the wait of a 202 and an error line", () => {
@@ -146,34 +147,37 @@ describe("InstallConsent", () => {
     expect(html).not.toContain("`");
   });
 
-  it("keeps the card with a message when the app is gone", () => {
-    const html = draw(view({ phase: "gone", answer: null }));
+  it("says so, with no button, when the app is gone", () => {
+    const html = drawButton(view({ phase: "gone", answer: null }));
     expect(html).toContain("This app is no longer available to install.");
-    expect(html).toContain("Install for your organization");
+    expect(html).not.toContain("<button");
   });
 
   it("names the group in a group scope", () => {
-    expect(draw(view(), "group:ops")).toContain("Install for the group ops");
+    expect(drawButton(view(), "group:ops")).toContain("Install for the group ops");
   });
 });
 
 describe("the mount", () => {
   const read = (name: string) => readFileSync(new URL(`../../app/studio/package-preview/${name}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  it("draws for the owner only", () => {
+  it("draws for the owner only, in the owner part of the app bar", () => {
     expect(previewControls("owner", []).owner).toBe(true);
     expect(previewControls("viewer", []).owner).toBe(false);
-    expect(read("AppFrame.tsx")).toMatch(/controls\.owner \? <InstallConsent pkg=\{pkg\} scope="org" \/> : null/);
-    const page = read("page.tsx");
-    const mounts = page.match(/<InstallConsent /g) ?? [];
-    const gated = page.match(/controls\.owner \? <InstallConsent pkg=\{pkg\} scope="org" \/> : null/g) ?? [];
-    expect(mounts.length).toBeGreaterThan(0);
-    expect(gated.length).toBe(mounts.length);
+    for (const file of ["AppFrame.tsx", "page.tsx"]) {
+      const src = read(file);
+      const bar = src.slice(src.indexOf("controls.owner ? ("), src.indexOf("<DeletePackageButton"));
+      expect(bar, file).toContain("<AppInstallBar pkg={pkg}");
+      expect(src.match(/<AppInstallBar /g)?.length, file).toBe(1);
+      expect(src, file).not.toContain("<InstallConsent");
+      expect(src, file).not.toContain("<PackageLifetimeBar");
+    }
   });
 });
 
 describe("the source", () => {
   const src = readFileSync(new URL("./InstallConsent.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  it("uses the shared Button and Badge, and no raw control", () => {
+  it("uses the shared Button, Badge and Modal, and no raw control", () => {
+    expect(src).toContain('import Modal from "@/components/ui/Modal"');
     expect(src).toContain('import Button from "@/components/ui/Button"');
     expect(src).toContain('import Badge from "@/components/ui/Badge"');
     expect(src).not.toMatch(/<button/);

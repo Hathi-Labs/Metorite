@@ -143,39 +143,69 @@ export interface ConsentSection {
   key: string;
   label: string;
   lines: ConsentLine[];
-  /** The full text of the lines, for a row that shows a short summary and folds the rest. */
-  detail?: string;
 }
 
-/** Headings for the keys that the gateway sends today. A key that is not here uses its own name. */
+/** Headings of the detail, for the keys that the gateway sends today. A key that is not here uses its own name. */
 const LABELS: Record<string, string> = {
-  reads: "Reads",
-  writes: "Writes",
-  links: "Reads from other apps",
-  sends: "Sends",
-  connections: "Connections",
+  reads: "Records it reads",
+  writes: "Records it changes",
+  links: "Records of other apps it reads",
+  sends: "What it sends",
+  connections: "Accounts it connects to",
   viewers: "Who sees it",
   knowledge: "Knowledge it reads",
-  hooks: "Hooks",
-  runtime: "Runtime",
-  sensitive_fields: "Sensitive fields",
+  hooks: "Parts it adds to other apps",
+  runtime: "Extra code",
+  sensitive_fields: "Private fields",
   unclassified: "Other parts",
-  shapes: "Rules and shapes",
-  run_as: "Runs as",
+  shapes: "Rules and layout",
+  run_as: "Who it runs as",
 };
 
 /** What a section says when the answer holds nothing for it. */
 const EMPTY: Record<string, string> = {
-  sensitive_fields: "No field of this app is marked sensitive.",
-  run_as: "No member is named. A run uses the member who starts it.",
+  sensitive_fields: "No field of this app is marked private.",
+  run_as: "Each person uses it with their own access.",
 };
 export const EMPTY_LINE = "None";
+
+/** The one line of the rules and layout. The hash of the terms binds the exact text, and the server checks it. */
+export const SHAPES_LINE = "The exact rules, fields and layout are part of what you approve.";
 
 /** "sensitive_fields" gives "Sensitive fields". */
 export function humanKey(key: string): string {
   const words = key.replace(/[_-]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
 }
+
+/** The name of a thing of the app in words: "ticket_reply" gives "ticket reply". */
+export const humanName = (name: string): string => name.replace(/[_-]+/g, " ").trim();
+const sentenceCase = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+
+/** What an operation does, in words. */
+const OP_WORDS: Record<string, string> = {
+  list: "look through",
+  get: "open",
+  create: "add",
+  update: "edit",
+  delete: "remove",
+  aggregate: "count",
+  tree: "look through",
+  history: "see the history of",
+  render: "make a document from",
+  runs: "see the runs of",
+};
+const opWord = (op: string): string => OP_WORDS[op] ?? humanName(op);
+
+/** Words for the inner keys of the answer that a person would not read as they are. */
+const KEY_WORDS: Record<string, string> = {
+  kind: "Type", packages: "Libraries", as: "Account", name: "Name", ops: "Allowed", roles: "Roles", open: "Open to everyone",
+  restricted: "Some roles only", access: "Access", providers: "Services", mcp_servers: "Tool servers", needs: "Needs",
+  unknown: "Not understood", contributes: "Adds", extends: "Builds on", slots: "Slots", overrides: "Replaces",
+  integrations: "Sends through", mcp_tools: "Tools of other services", workflows: "Workflows", logic: "Logic",
+  door_ops: "Actions of other apps", app_workflows: "Its own workflows", scopes: "Permissions",
+};
+const wordKey = (k: string): string => KEY_WORDS[k] ?? humanKey(k);
 
 export const labelOf = (key: string): string => LABELS[key] ?? humanKey(key);
 export const emptyLineOf = (key: string): string => EMPTY[key] ?? EMPTY_LINE;
@@ -192,18 +222,20 @@ function inline(v: unknown): string {
   if (Array.isArray(v)) return v.filter((x) => !isEmpty(x)).map(inline).join(", ");
   if (isObject(v)) {
     return Object.entries(v).filter(([, x]) => !isEmpty(x))
-      .map(([k, x]) => `${k}: ${isObject(x) ? `(${inline(x)})` : inline(x)}`).join(", ");
+      .map(([k, x]) => `${KEY_WORDS[k] ?? humanName(k)}: ${isObject(x) ? `(${inline(x)})` : inline(x)}`).join(", ");
   }
-  return String(v);
+  return humanName(String(v));
 }
 
-/** A row of a list. A row that names itself (`object` or `name`) leads with that name. */
+/** A row of a list. A row that names itself (`object` or `name`) leads with that name, and its operations read as words. */
 function rowLine(row: unknown): ConsentLine {
   if (!isObject(row)) return { lead: null, text: inline(row) };
   const lead = typeof row.object === "string" ? "object" : typeof row.name === "string" ? "name" : null;
   if (!lead) return { lead: null, text: inline(row) };
-  const rest = Object.fromEntries(Object.entries(row).filter(([k]) => k !== lead));
-  return { lead: row[lead] as string, text: inline(rest) };
+  const { [lead]: name, ops, ...rest } = row;
+  const opsText = Array.isArray(ops) ? ops.filter((o): o is string => typeof o === "string").map(opWord).join(", ") : "";
+  const more = inline(rest);
+  return { lead: humanName(name as string), text: [opsText, more].filter(Boolean).join(", ") };
 }
 
 /** The lines of one value of the answer. An empty value gives no line. */
@@ -211,34 +243,133 @@ export function linesOf(v: unknown): ConsentLine[] {
   if (isEmpty(v)) return [];
   if (Array.isArray(v)) return v.filter((x) => !isEmpty(x)).map(rowLine);
   if (isObject(v)) {
-    return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => ({ lead: humanKey(k), text: inline(x) }));
+    return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => ({ lead: wordKey(k), text: inline(x) }));
   }
-  return [{ lead: null, text: String(v) }];
+  return [{ lead: null, text: humanName(String(v)) }];
 }
 
-/** Keys whose row is a short summary with the full text folded. */
-const FOLDED = new Set(["shapes"]);
-
-/** One short line for each part of a value: a count and a name for a map or a list, the value for a scalar. */
-function summaryOf(v: unknown): ConsentLine[] {
-  if (!isObject(v)) return linesOf(v);
-  return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => {
-    const n = Array.isArray(x) ? x.filter((y) => !isEmpty(y)).length
-      : isObject(x) ? Object.entries(x).filter(([, y]) => !isEmpty(y)).length : null;
-    return { lead: null, text: `${humanKey(k)}: ${n === null ? String(x) : n}` };
-  });
-}
-
-/** The sections of the screen: one for each key of the answer, in the order of the answer. */
+/** The sections of the detail: one for each key of the answer, in the order of the answer. */
 export function sectionsOf(consent: Record<string, unknown>): ConsentSection[] {
   return Object.entries(consent).map(([key, value]) => {
-    const lines = linesOf(value);
-    if (!FOLDED.has(key) || lines.length === 0) return { key, label: labelOf(key), lines };
-    return {
-      key, label: labelOf(key), lines: summaryOf(value),
-      detail: lines.map((l) => `${l.lead ? `${l.lead} ` : ""}${l.text}`).join("\n"),
-    };
+    // The exact rules and layout are raw JSON. They bind through the hash, and one line says so.
+    if (key === "shapes") {
+      return { key, label: labelOf(key), lines: isEmpty(value) ? [] : [{ lead: null, text: SHAPES_LINE }] };
+    }
+    return { key, label: labelOf(key), lines: linesOf(value) };
   });
+}
+
+// ── The plain summary ──────────────────────────────────────────────────────
+
+export type PlainKey = "does" | "reads" | "changes" | "sees" | "sends" | "runs";
+
+export interface PlainRow {
+  key: PlainKey;
+  label: string;
+  lines: string[];
+}
+
+export const PLAIN_LABELS: Record<string, string> = {
+  does: "What it does",
+  reads: "What it reads",
+  changes: "What it changes",
+  sees: "Who sees it",
+  sends: "What it sends",
+  runs: "Where it runs",
+};
+export const RUNS_LINE = "In each person's browser, with their own access.";
+export const NOTHING_LINE = "Nothing.";
+
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : []);
+const names = (v: unknown): string => list(v).map(humanName).join(", ");
+const objectsOf = (v: unknown): string[] => (Array.isArray(v)
+  ? v.flatMap((r) => (isObject(r) && typeof r.object === "string" ? [r.object] : [])) : []);
+
+/**
+ * The six rows of the install dialog, in plain words. It walks the same answer as `sectionsOf`, so a
+ * part that this summary does not name still shows in the detail. The Python twin is `_plain_rows` in
+ * `acb_skills/studio_tools.py`, and both read the same case in their fences. `purpose` is the line
+ * that the app states for itself, when the page has it.
+ */
+export function plainSummaryOf(consent: Record<string, unknown>, purpose?: string | null): PlainRow[] {
+  const get = (k: string): Record<string, unknown> => (isObject(consent[k]) ? (consent[k] as Record<string, unknown>) : {});
+  const reads = objectsOf(consent.reads);
+  const writes = objectsOf(consent.writes);
+  const works = [...new Set([...reads, ...writes])].map(humanName);
+
+  const does: string[] = [];
+  if (purpose?.trim()) does.push(purpose.trim());
+  if (works.length > 0) does.push(`Works with these records: ${works.join(", ")}.`);
+  const odd = Object.entries(get("unclassified")).filter(([, x]) => !isEmpty(x)).map(([k]) => humanName(k));
+  if (odd.length > 0) does.push(`Has parts that this screen cannot describe: ${odd.join(", ")}.`);
+  if (does.length === 0) does.push("This app holds no records of its own.");
+
+  const readLines: string[] = [];
+  if (reads.length > 0) readLines.push(`Records: ${reads.map(humanName).join(", ")}.`);
+  const links = names(consent.links);
+  if (links) readLines.push(`Records of other apps: ${links}.`);
+  const knowledge = names(consent.knowledge);
+  if (knowledge) readLines.push(`Knowledge: ${knowledge}.`);
+
+  const changeLines = (Array.isArray(consent.writes) ? consent.writes : []).flatMap((r) => {
+    if (!isObject(r) || typeof r.object !== "string") return [];
+    const ops = list(r.ops).map(opWord).join(", ");
+    return [`${sentenceCase(humanName(r.object))}: ${ops || "change"}.`];
+  });
+  const hooks = get("hooks");
+  if (!isEmpty(hooks)) changeLines.push("Adds parts to the shell or to other apps.");
+
+  const viewers = get("viewers");
+  const seesLines: string[] = [];
+  const open = names(viewers.open);
+  const restricted = names(viewers.restricted);
+  if (open) seesLines.push(`Everyone who opens the app sees: ${open}.`);
+  if (restricted) seesLines.push(`Only some roles see: ${restricted}.`);
+  if (seesLines.length === 0) seesLines.push("Everyone who opens the app.");
+  const sensitive = (Array.isArray(consent.sensitive_fields) ? consent.sensitive_fields : []).flatMap((r) =>
+    (isObject(r) && typeof r.object === "string" && typeof r.field === "string"
+      ? [`${humanName(r.object)} ${humanName(r.field)}`] : []));
+  if (sensitive.length > 0) seesLines.push(`Marked private: ${sensitive.join(", ")}.`);
+
+  const sends = get("sends");
+  const sendLines: string[] = [];
+  const through = names(sends.integrations);
+  if (through) sendLines.push(`Sends through: ${through}.`);
+  const tools = names(sends.mcp_tools);
+  if (tools) sendLines.push(`Calls tools of other services: ${tools}.`);
+  const flows = names(sends.workflows);
+  if (flows) sendLines.push(`Starts workflows: ${flows}.`);
+  if (list(sends.app_workflows).length > 0) sendLines.push("Runs workflows of its own.");
+  const logic = names(sends.logic);
+  if (logic) sendLines.push(`Runs logic: ${logic}.`);
+  const doors = names(sends.door_ops);
+  if (doors) sendLines.push(`Uses actions of other apps: ${doors}.`);
+  const unknown = names(sends.unknown);
+  if (unknown) sendLines.push(`Uses actions that this screen cannot describe: ${unknown}.`);
+  const connections = get("connections");
+  const sent = new Set(list(sends.integrations));
+  const connected = [...list(connections.providers), ...list(connections.mcp_servers)].filter((c) => !sent.has(c));
+  if (connected.length > 0) sendLines.push(`Connects to: ${connected.map(humanName).join(", ")}.`);
+  const needs = Array.isArray(connections.needs) ? connections.needs.filter(isObject) : [];
+  const shared = needs.filter((n) => n.as === "org" && typeof n.name === "string").map((n) => humanName(n.name as string));
+  if (shared.length > 0) sendLines.push(`Uses one shared account for: ${shared.join(", ")}.`);
+  const unreadable = names(connections.unknown);
+  if (unreadable) sendLines.push(`Has connection items that this screen cannot describe: ${unreadable}.`);
+
+  const runtime = get("runtime");
+  const kind = typeof runtime.kind === "string" ? runtime.kind : "none";
+  const runLines: string[] = [];
+  const named = typeof consent.run_as === "string" && consent.run_as ? consent.run_as : null;
+  runLines.push(named ? "In each person's browser." : RUNS_LINE);
+  if (named) runLines.push(`A run uses the access of ${named}, not of the person who starts it.`);
+  if (kind !== "none") runLines.push(`Part of it runs as ${humanName(kind)} code on a server.`);
+
+  const row = (key: PlainKey, lines: string[], empty = NOTHING_LINE): PlainRow =>
+    ({ key, label: PLAIN_LABELS[key], lines: lines.length > 0 ? lines : [empty] });
+  return [
+    row("does", does), row("reads", readLines), row("changes", changeLines, "Nothing. It does not change records."),
+    row("sees", seesLines), row("sends", sendLines, "Nothing leaves this app."), row("runs", runLines),
+  ];
 }
 
 export type InstallAction =
@@ -256,7 +387,15 @@ export function actionOf(a: ConsentAnswer): InstallAction {
 
 /** The title of the screen for a scope: `org` or `group:<slug>`. */
 export function scopeTitle(scope: string): string {
-  return scope === "org" ? "Install for your organization" : `Install for the group ${scope.replace(/^group:/, "")}`;
+  return scope === "org" ? "Install for the team" : `Install for the group ${scope.replace(/^group:/, "")}`;
+}
+
+/** The words of the button in the app bar. It opens the dialog, and the dialog holds the action. */
+export function triggerLabel(a: ConsentAnswer, scope: string): string {
+  const action = actionOf(a);
+  if (action.kind === "done") return "Installed ✓";
+  if (action.kind === "install") return scopeTitle(scope);
+  return action.kind === "approve" ? "Review the update" : "Update for the team";
 }
 
 // ── The flow ───────────────────────────────────────────────────────────────

@@ -181,8 +181,93 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     the install screen. Mutation: add a key to ``consent()`` -> red."""
     for manifest in ({}, _manifest(3)):
         assert set(consent(manifest, run_as="ann@x.test")) == set(st.CONSENT_LABELS)
-    assert _ts_table("LABELS") == st.CONSENT_LABELS
-    assert _ts_table("EMPTY") == st._CONSENT_EMPTY
+        assert set(consent(manifest, run_as="ann@x.test")) == set(st.INSTALL_LABELS)
+    # STU-UX-1: the install screen and the install card say the labels in plain words. The
+    # approve card keeps CONSENT_LABELS and the raw terms.
+    assert _ts_table("LABELS") == st.INSTALL_LABELS
+    assert _ts_table("EMPTY") == st._INSTALL_EMPTY
+    assert _ts_table("PLAIN_LABELS") == st._PLAIN_LABELS
+    assert _ts_table("OP_WORDS") == st._PLAIN_OPS
+
+
+#: The Support desk of the owner, the one case that the screen fence (``installConsent.test.ts``,
+#: ``SUPPORT_DESK``) and this fence both hold. It has an object that is called ``ticket_reply``.
+SUPPORT_DESK: dict[str, Any] = {
+    "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
+    "writes": [{"object": "ticket", "ops": ["create", "update"]},
+               {"object": "ticket_reply", "ops": ["create"]}],
+    "links": [],
+    "sends": {"integrations": ["gmail"], "mcp_tools": [], "workflows": [], "logic": [],
+              "door_ops": [], "unknown": [], "app_workflows": []},
+    "connections": {"providers": ["gmail"], "mcp_servers": [],
+                    "needs": [{"name": "gmail", "as": "member", "scopes": None}], "unknown": []},
+    "viewers": {"roles": ["agent", "admin"], "restricted": [], "open": ["ticket", "ticket_reply"],
+                "access": {}},
+    "knowledge": [],
+    "hooks": {"extends": None, "contributes": [], "slots": [], "needs": [], "overrides": []},
+    "runtime": {"kind": "none", "packages": {}},
+    "sensitive_fields": [{"object": "ticket", "field": "customer_email"}],
+    "unclassified": {},
+    "shapes": {"app": {"name": '"Support desk"'}, "action_sets": {"a": "{}"},
+               "fields": {"ticket.subject": "{}"}, "view_sources": {"t": "{}"}},
+    "run_as": None,
+}
+SUPPORT_DESK_ROWS = {
+    "does": ["Works with these records: ticket, ticket reply."],
+    "reads": ["Records: ticket, ticket reply."],
+    "changes": ["Ticket: add, edit.", "Ticket reply: add."],
+    "sees": ["Everyone who opens the app sees: ticket, ticket reply.",
+             "Marked private: ticket customer email."],
+    "sends": ["Sends through: gmail."],
+    "runs": ["In each person's browser, with their own access."],
+}
+
+
+def test_the_plain_rows_are_those_of_the_screen() -> None:
+    """STU-UX-1. ``_plain_rows`` is the twin of ``plainSummaryOf``: the same case gives the same
+    sentences in ``installConsent.test.ts``. Mutation: change a sentence on one side -> red."""
+    rows = st._plain_rows(SUPPORT_DESK)
+    assert [label for _k, label, _l in rows] == [
+        "What it does", "What it reads", "What it changes", "Who sees it", "What it sends",
+        "Where it runs"]
+    assert {k: lines for k, _label, lines in rows} == SUPPORT_DESK_ROWS
+
+
+def test_the_plain_rows_hold_no_snake_case_id_and_no_banned_term() -> None:
+    terms, _ = st._plain_terms(SUPPORT_DESK)
+    text = "\n".join(t for _k, t in terms)
+    assert not re.search(r"[a-z]+_[a-z]+", text)
+    for banned in ("ops:", "Kind", "Action sets", "View sources", "ticket_reply"):
+        assert banned not in text
+    assert "Records it changes" not in text and "Rules and layout: «" in text
+
+
+def test_a_named_member_and_a_runtime_read_as_true_sentences() -> None:
+    rows = {k: lines for k, _l, lines in st._plain_rows(
+        {**SUPPORT_DESK, "run_as": "ann@x.test", "runtime": {"kind": "python", "packages": {}}})}
+    assert rows["runs"] == [
+        "In each person's browser.",
+        "A run uses the access of ann@x.test, not of the person who starts it.",
+        "Part of it runs as python code on a server."]
+
+
+def test_no_part_drops_out_of_the_plain_rows() -> None:
+    wide = {k: lines for k, _l, lines in st._plain_rows({
+        **SUPPORT_DESK,
+        "hooks": {"extends": "crm", "contributes": [], "slots": [], "needs": [], "overrides": []},
+        "unclassified": {"brand_new": "{}"},
+        "viewers": {"roles": [], "restricted": ["ticket"], "open": [], "access": {}},
+        "connections": {"providers": ["xero"], "mcp_servers": [],
+                        "needs": [{"name": "xero", "as": "org", "scopes": None}], "unknown": []}})}
+    assert "Adds parts to the shell or to other apps." in wide["changes"]
+    assert "Has parts that this screen cannot describe: brand new." in wide["does"]
+    assert wide["sees"][0] == "Only some roles see: ticket."
+    assert "Connects to: xero." in wide["sends"]
+    assert "Uses one shared account for: xero." in wide["sends"]
+    quiet = {k: lines for k, _l, lines in st._plain_rows(
+        {"reads": [{"object": "visit", "ops": ["list"]}], "sends": {}, "viewers": {}})}
+    assert quiet["changes"] == ["Nothing. It does not change records."]
+    assert quiet["sends"] == ["Nothing leaves this app."]
 
 
 def test_the_lines_of_a_section_are_those_of_the_screen() -> None:
@@ -265,10 +350,11 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
     assert "Scope: the whole organization" in rows
     assert "Version: install version 2" in rows
     assert f"Terms hash: {world.gw.read['consent_hash']}" in rows
-    assert "Reads: «visit ops: list»" in rows
-    assert "Sensitive fields: No field of this app is marked sensitive." in rows
-    assert "Runs as: No member is named. A run uses the member who starts it." in rows
-    for label in st.CONSENT_LABELS.values():
+    assert "What it reads: «Records: visit.»" in rows
+    assert "What it changes: «Nothing. It does not change records.»" in rows
+    assert "Where it runs: «In each person's browser, with their own access.»" in rows
+    assert "Rules and layout: «The exact rules, fields and layout are part of what you approve.»" in rows
+    for label in st._PLAIN_LABELS.values():
         assert any(r.startswith(f"{label}: ") for r in rows), label
 
 
@@ -285,7 +371,7 @@ async def test_a_move_shows_the_versions_and_what_the_live_version_adds(world: _
     assert "Scope: the group «ops»" in rows
     assert "Version: move from version 1 to version 2" in rows
     assert "Adds: «Writes `note`: create, delete, update»" in rows
-    assert "Runs as: «ann@par9b.test»" in rows
+    assert "Where it runs: «A run uses the access of ann@par9b.test, not of the person who starts it.»" in rows
     assert world.card.shown[0]["title"] == "Install the app «Site visits» for the group «ops»?"
 
 
