@@ -177,8 +177,8 @@ def _check_bc(s: Settings) -> None:
 def _check_offered(s: Settings) -> None:
     """CONN-2 (§3.8.16.2, CONN-D4 and CONN-D5): the kind must be one that this
     system offers, and macOS has no Windows sign-in. On a dev box or a CI
-    runner (``catalog.DEV``), each kind of ``KINDS`` stays valid, because the
-    catalog does not hold the BC row yet (BC-OP-4b adds it)."""
+    runner (``catalog.DEV``), each kind of ``KINDS`` stays valid, because DEV
+    offers every kind, so the tests run on Linux."""
     system = catalog.this_system()
     unset = s.kind == catalog.UNSET  # "not chosen yet" is valid on each system
     if system != catalog.DEV and not unset and s.kind not in catalog.offered(system):

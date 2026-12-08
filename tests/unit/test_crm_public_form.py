@@ -972,6 +972,17 @@ def test_no_form_module_names_a_cookie_or_the_product() -> None:
             assert word not in src.replace("metorite:crm-form-ft", ""), (name, word)
 
 
+def test_the_door_has_no_test_mode() -> None:
+    """CRM-M10-UX-4 (task 5014), criterion 11. The door is anonymous, so a test
+    key at the door is a key that any outsider can send. The door reads none,
+    and a post that sends one is a normal post (``test_crm_public_form_r8.py``
+    and ``test_crm_form_test_r8.py`` hold the rows). The member route
+    ``POST /crm/forms/{id}/test`` is the one test. Mutation: read a test key
+    in ``public_form.py`` -> red."""
+    src = (_ROOT / "apps/services/gateway/gateway/routes/crm/public_form.py").read_text(encoding="utf-8")
+    assert "is_test" not in src and "\"test\"" not in src
+
+
 def test_no_request_value_names_the_org() -> None:
     """R5: the surface takes the org from the door row only."""
     src = (_ROOT / "apps/services/gateway/gateway/routes/crm/public_form.py").read_text(encoding="utf-8")
