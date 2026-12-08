@@ -1104,7 +1104,7 @@ const TEST_TEXT: Record<string, string> = {
   // LNK-4b part (d): the Test of a local connector reads its last poll. It calls nothing.
   link_source_down: "The program polls, but TallyPrime is closed. Open TallyPrime on that machine.",
   link_no_poll: "The program has not polled in the last minute. Check that it runs on that machine.",
-  link_revoked: "This connector was revoked. Pair it again.",
+  link_revoked: "The program is not paired, or its pairing ended. Pair it again from the program on that machine.",
   link_off: "Local connectors are not on for this organization.",
 };
 
