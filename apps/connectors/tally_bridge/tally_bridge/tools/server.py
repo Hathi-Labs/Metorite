@@ -54,7 +54,13 @@ from tally_bridge.tools.common import (
     guarded,
     pick_company,
 )
-from tally_bridge.tools.fromcopy import copy_ages, source_of, tally_or_copy
+from tally_bridge.tools.fromcopy import (
+    balance_gap,
+    closing_on_copy,
+    copy_ages,
+    source_of,
+    tally_or_copy,
+)
 from tally_bridge.tools.reports import register_report_tools
 
 FIND_LIMIT = 50
@@ -193,7 +199,7 @@ def build_read_server(
             if held is not None and time.monotonic() - held[0] < LEDGER_CACHE_S:
                 ledgers = held[1]
             else:
-                # The names and groups only (TLR-11). The list with balances
+                # The names, groups and openings only (TLR-11, TLY-4b). The list with balances
                 # (R03b) hung a real TallyPrime for 300 s in run 5, and R03
                 # sent 1.79 MB with most balances empty. The bridge keeps the
                 # names for LEDGER_CACHE_S, and asks each balance below.
@@ -226,6 +232,13 @@ def build_read_server(
                 closing, balances_note = await _closing_balances(
                     reader, settings, shown[:BALANCE_LOOKUPS], name, today, balances_end
                 )
+            else:
+                # Opening plus the copied entries (TLY-4b). No opening: not given.
+                balances_note = balance_gap(snap)
+                for led in shown if balances_note is None else []:
+                    got = closing_on_copy(snap, led, guarded=True)
+                    if got is not None:
+                        closing[led.name] = _amount(got)
             rows = [
                 {
                     "name": led.name,

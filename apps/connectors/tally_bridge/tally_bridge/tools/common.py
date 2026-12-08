@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from mcp.types import CallToolResult
@@ -59,12 +60,14 @@ __all__ = [
     "answer",
     "day",
     "day_range",
+    "from_signed",
     "fy_start",
     "guarded",
     "iso",
     "pick_company",
     "refuse",
     "short",
+    "signed",
     "timeout_sentence",
 ]
 
@@ -81,6 +84,19 @@ def amount(a: Amount) -> dict[str, Any]:
 def fy_start(d: date) -> date:
     """The first day of the Indian financial year (1 April) that holds d."""
     return date(d.year if d.month >= 4 else d.year - 1, 4, 1)
+
+
+def signed(a: Amount) -> Decimal:
+    """Credit is plus and debit is minus, for a sum only. Never answered bare."""
+    if a.side is None:
+        return Decimal(0)
+    return a.value if a.side == "Cr" else -a.value
+
+
+def from_signed(total: Decimal) -> Amount:
+    if total == 0:
+        return Amount(Decimal(0), None)
+    return Amount(abs(total), "Cr" if total > 0 else "Dr")
 
 
 def timeout_sentence(deadline_s: float) -> str:

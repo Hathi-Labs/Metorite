@@ -86,6 +86,7 @@ import { keepStorage, readStorageKept, withRemovalMeter } from "./lib/storage";
 import { isSearchActive } from "./lib/searchFilters";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { tasksLink } from "@/app/projects/lib/tasksRedirect";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /** D99: the chat bar's one assistant replaces this app's chat scene. */
 const ONE_ASSISTANT = shellChatOn();
@@ -945,7 +946,7 @@ export default function EmailPage() {
   // reveal or focus in the panes can shift the email layout (owner report,
   // 2026-10-10).
   return (
-    <div className="flex h-full w-full flex-col bg-background overflow-clip select-none">
+    <div className="flex h-full w-full flex-col bg-background overflow-clip select-none" {...(DESIGN_REFRESH ? { "data-design-refresh": "email" } : {})}>
       {/* The reader of `?email=<id>`. `useSearchParams` needs a Suspense
           boundary, and this one holds only the reader, so the page still
           renders on the server. */}
@@ -1413,13 +1414,14 @@ export default function EmailPage() {
         {(!isMobile || mobileView === "inbox") && <QuickFilters />}
 
         {/* ── Content: email list + detail ── */}
-        <div className="flex-1 flex min-w-0 overflow-hidden">
+        <div className="flex-1 flex min-w-0 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-panes": isMobile ? "phone" : "desk" } : {})}>
           {/* DESKTOP: email list pane */}
           {!isMobile && (
             <div
               className={`flex-shrink-0 border-r border-border transition-all duration-200 overflow-hidden ${
                 listOpen ? "w-96" : "w-0"
               }`}
+              {...(DESIGN_REFRESH ? { "data-rf-mail-pane": listOpen ? "list" : "list-off" } : {})}
             >
               {listOpen && (
                 <EmailList
@@ -1469,7 +1471,7 @@ export default function EmailPage() {
 
           {/* DESKTOP: email detail pane */}
           {!isMobile && (
-            <div className="flex-1 min-w-0 overflow-hidden">
+            <div className="flex-1 min-w-0 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-pane": "reader" } : {})}>
               <EmailDetail email={selectedEmail} />
             </div>
           )}
