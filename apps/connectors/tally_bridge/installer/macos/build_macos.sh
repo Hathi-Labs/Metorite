@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Build the macOS package of the connector (CONN-3b, task 5630).
+#
+#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh
+#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -n   # print the steps only
+#
+# Needs: an Apple silicon Mac and uv. pkgbuild and productbuild come with macOS.
+# Output: dist/<Brand>Connector-<version>-arm64.pkg.
+# The package is unsigned. Signing waits for the Apple Developer ID.
+# -b sets the default brand of the words of the program. The BRAND key of the
+# settings file still wins on the machine.
+set -euo pipefail
+
+usage() {
+  echo "usage: build_macos.sh -v <X.Y.Z> -b <aroh|metorite> [-n]" >&2
+  exit 2
+}
+
+version=""
+brand=""
+dry=0
+while getopts "v:b:n" opt; do
+  case "$opt" in
+    v) version="$OPTARG" ;;
+    b) brand="$OPTARG" ;;
+    n) dry=1 ;;
+    *) usage ;;
+  esac
+done
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+# The same names as PRODUCT_NAMES of tally_bridge/brand.py (the test checks).
+case "$brand" in
+  aroh) product="Aroh" ;;
+  metorite) product="Metorite" ;;
+  *) usage ;;
+esac
+
+if [ "$dry" = 0 ] && { [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; }; then
+  echo "Build on an Apple silicon Mac. To print the steps on another system, add -n." >&2
+  exit 1
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+app_name="$product Connector.app"
+app="dist/$app_name"
+work="build/macos"
+pkg="dist/${product}Connector-$version-arm64.pkg"
+brand_file="tally_bridge/brand_default.txt"
+
+# Print one step, then run it. With -n, print it only.
+run() {
+  printf '+'
+  printf ' %q' "$@"
+  printf '\n'
+  if [ "$dry" = 0 ]; then "$@"; fi
+}
+
+# The postinstall names the app of this brand.
+render_postinstall() {
+  sed "s/@APP_NAME@/$app_name/g" installer/macos/scripts/postinstall >"$work/scripts/postinstall"
+  chmod 755 "$work/scripts/postinstall"
+}
+
+# The spec packs this file next to tally_bridge/brand.py. The build removes it
+# again, so the repo never holds it.
+if [ "$dry" = 0 ]; then
+  trap 'rm -f "$brand_file"' EXIT
+  printf '%s' "$brand" >"$brand_file"
+fi
+
+run rm -rf "$app" "$pkg" "$work"
+run mkdir -p "$work/root" "$work/scripts"
+
+# Only the locked versions (uv.lock, with hashes). Never the newest on PyPI.
+run uv sync --frozen --group build --python 3.12
+run env "CONNECTOR_VERSION=$version" uv run --frozen --group build \
+  pyinstaller installer/macos/connector_macos.spec --noconfirm --distpath dist --workpath build
+
+# The frozen program must start. A missing module fails here, not on a Mac.
+run "$app/Contents/MacOS/tally_bridge" version
+
+run ditto "$app" "$work/root/$app_name"
+run render_postinstall
+
+# A relocatable bundle lets the installer update a copy in another folder in
+# place of /Applications. A version check refuses an older test build.
+run pkgbuild --analyze --root "$work/root" "$work/component.plist"
+run plutil -replace 0.BundleIsRelocatable -bool NO "$work/component.plist"
+run plutil -replace 0.BundleIsVersionChecked -bool NO "$work/component.plist"
+
+run pkgbuild --root "$work/root" --component-plist "$work/component.plist" \
+  --install-location /Applications --ownership recommended \
+  --scripts "$work/scripts" --identifier "com.$brand.connector.pkg" --version "$version" \
+  "$work/component.pkg"
+run productbuild --product installer/macos/requirements.plist \
+  --package "$work/component.pkg" "$pkg"
+
+echo "Built $pkg"

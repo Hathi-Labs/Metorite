@@ -1,0 +1,32 @@
+#!/bin/bash
+# postinstall of the macOS package (CONN-3b, task 5630). The installer runs it
+# as root. It runs `apply-macos` as the person at the screen, NEVER as root:
+# the program keeps its data, its Keychain key and its LaunchAgent in that
+# person's account (spec §3.8.16, CONN-D5 and CONN-D7). `apply-macos` writes the
+# LaunchAgent and opens the setup page once.
+#
+# build_macos.sh replaces @APP_NAME@. $2 is the install folder, $3 the volume.
+set -euo pipefail
+
+app_name="@APP_NAME@"
+bin="${2:-/Applications}/$app_name/Contents/MacOS/tally_bridge"
+
+finish_later() {
+  echo "$1 To finish, sign in and run:"
+  echo "  \"$bin\" apply-macos"
+  exit 0
+}
+
+[ "${3:-/}" = "/" ] || finish_later "This is not the startup disk."
+
+user="$(stat -f %Su /dev/console)"
+case "$user" in
+  "" | root | loginwindow | _mbsetupuser) finish_later "No person is signed in at the screen." ;;
+esac
+uid="$(id -u "$user")"
+[ "$uid" != 0 ] || finish_later "The account at the screen is an administrator root account."
+
+# `asuser` joins the login session of the person, so the browser and the login
+# Keychain work. `sudo -u -H` sets the user and the home folder.
+# A failure fails the install, so nobody thinks that the program runs.
+launchctl asuser "$uid" sudo -u "$user" -H "$bin" apply-macos
