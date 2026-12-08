@@ -1178,3 +1178,13 @@ describe("STU-CF-R3: the write body that the server takes", () => {
     for (const ok of ["object:visit.list", "object:visit.create", "mcp:x.y", "find", "close_visit"]) expect(door.vet!(ok), ok).toBeNull();
   });
 });
+
+describe("createLivePreviewDoor keeps the sample viewer (task 5554, round 4)", () => {
+  it("passes the base door's me, so a preview's My views read the sample viewer", async () => {
+    const { createLivePreviewDoor } = await import("./realDoor");
+    const base = { scope: "sample:x", sample: true, me: { email: "meera@example.com", name: "Meera Iyer" },
+      read: async () => [], run: async () => ({ ok: false, message: "no" }) };
+    const door = createLivePreviewDoor({ base, packageId: "00000000-0000-4000-8000-000000000001", actions: [] } as never);
+    expect((door as { me?: unknown }).me).toEqual({ email: "meera@example.com", name: "Meera Iyer" });
+  });
+});

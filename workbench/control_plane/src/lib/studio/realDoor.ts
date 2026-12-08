@@ -590,6 +590,9 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     scope: `${base.scope}:live`,
     sample: true,
     vet: base.vet,
+    // Round 4 (task 5554): the preview's viewer is the sample viewer of its base door, never the signed-in
+    // member. Without it every "My …" view of a preview read the session's address and showed nothing.
+    me: base.me,
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
