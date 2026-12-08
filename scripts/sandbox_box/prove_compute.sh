@@ -204,7 +204,10 @@ prove() {
     echo "FAIL (c) interfaces '$(val net_ifaces "$out")', metadata '$(val net_metadata "$out")', dns '$(val net_dns "$out")'; want only lo and two refused connects" >&2; fail=1
   fi
 
-  diff_out="$(docker diff "$name")"
+  # `--init` makes Docker add its own mount point for docker-init in the
+  # container layer before the process starts. Those three exact lines are
+  # not a write by the container, so (d) drops them and nothing else.
+  diff_out="$(docker diff "$name" | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init' || true)"
   # A non-root write to / can refuse with EACCES on a writable root too, so
   # the refusal counts only with EROFS (30) or an "ro" root mount.
   local rw ro=0

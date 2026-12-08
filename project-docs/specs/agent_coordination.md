@@ -1976,12 +1976,14 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-9c (task 5160) is built: one index for that read. FLEET-9b (task 5157) is built: the Machines panel shows that read. FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. FLEET-18 (task 5102, the topology recipes) is built, dark behind the same two flags, 2026-12-05. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
+**FLEET-8 (task 5089) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-06, not merged.** Migration 652 adds `accounts` and `accounts_at` to the machine record. The fences of F2, F3 and F4 are built.
+
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
 **The nouns.**
 
 - A **machine** is the machine record of §3.12.19. It adds no second table.
-- An **account** is one provider login that a machine holds. Metorite knows it only by a masked name.
+- An **account** is one provider login that a machine holds. Metorite knows it only by its 12-hex hub id. The owner decided this key on 2026-12-06 (answer 79b874eb): never an address. The switch record of FLEET-9 still holds `a***@domain` until a later slice moves it to the hub id.
 - The **outside orchestrator** is a coding agent that a person runs, such as Claude Code or Antigravity. It holds the reach to each machine.
 
 **The rules (D252).**
@@ -1989,9 +1991,9 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | # | Rule | Fence |
 |---|---|---|
 | F1 | The outside orchestrator holds the reach to each machine. It does the connection, the handshake and the logging. Metorite gives tools and skills (D237.5, D186.6) | Advisory (R7) |
-| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) for the record. The rest is advisory |
-| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) |
-| F4 | For an account, Metorite stores only five things: the masked name, the provider, the plan, the use and the reset time. The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8): it fails on any other account field |
+| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8) for the record. The rest is advisory |
+| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8). `tests/unit/test_box_health_send.py` proves that the reporter sends no hub address and no token |
+| F4 | For an account, Metorite stores only these things: the hub id, the provider, the plan, the live mark, the use, the reset time and a closed word for a usage error (`agent_oauth.BOX_ACCOUNT_KEYS`). The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (built, FLEET-8): it fails on a field name with `token`, `secret`, `credential`, `password`, `key` or `email` in a column, the body model, the edge schemas or the read. `member_email` is the one allowed field |
 | F5 | Signing in stays the job of a person. A switch goes only to an account that is already signed in on that machine | A test in the switch repository (planned, FLEET-7). Advisory here |
 | F6 | A switch is proven by a test call before a lane wakes. Auto-switch is off by default, and a machine gets it only after each switch runs the test call | Tests in the switch repository (planned, FLEET-7 and FLEET-14). Advisory here |
 | F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | `tests/unit/test_agent_account_switch_r8.py` and `TestTheSwitchRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` |
@@ -2012,7 +2014,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-5 | 5086 | 3 | HIGH | Port the switch fixes into the account module, set auto-switch off by default, merge and redeploy | claude-hub |
 | FLEET-6 | 5087 | 3 | STANDARD | Keep the account core a separate package with no CloudCLI code | claude-hub |
 | FLEET-7 | 5088 | 3 | HIGH | `hub status --json`, `hub switch` and `hub verify`, only for accounts already signed in on the box | claude-hub |
-| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
+| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field. Built, dark behind `AGENT_BOX_HEALTH_ORGS`: `accounts` on `report_box_health`, at most 8 items, each id once, at most one live. `agent_oauth.box_accounts_ok` is the one rule of the route and the edge. A report without `accounts` keeps the stored list. `list_agent_machines` returns `accounts` (null when older than 30 minutes) and `accounts_at`. `box_health.sh` and `machine_health_report.py` read `hub status --json`. Migration 652. Fences: `test_agent_box_health_r8.py`, `test_agent_box_health_no_secret.py`, `test_box_health_send.py` | Metorite |
 | FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch`. Built: four nullable columns on the job, `switch_box`, `switch_from`, `switch_to` and `switch_test`. `GET /agent-machines` shows `last_switch` on a machine of the same organization and member when `switch_box` equals `host_label` after trim and lower case | Metorite |
 | FLEET-9b | 5157 | 3 | STANDARD | The Machines panel shows `last_switch`: the time, both masked names, the state and the test call. Built, display only. It shows no history, account use or reset time (FLEET-11). Fence: `MachinesPanel.test.ts` | Metorite |
 | FLEET-9c | 5160 | 3 | HIGH | One partial index for the `last_switch` read: `pm_agent_runs_switch_box` on `(organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)` where `switch_box IS NOT NULL`. The migration is a plain build with `lock_timeout` 5s. The task text asked for `CONCURRENTLY`. The build follows the owner decision of SW-107b (2026-11-23) for this table and this fence instead, because the table is small. The label fence takes this one statement word for word. The owner allowed that exemption (task 5160, 2026-12-05). Fence: `test_agent_switch_index_r8.py` | Metorite |

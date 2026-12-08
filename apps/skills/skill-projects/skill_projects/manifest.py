@@ -2475,6 +2475,7 @@ UI_EXEMPT: dict[str, str] = {
         "The run's member answers an agent's request on the task card only "
         "(EA3-40, D-OP-13). The chat lists the request and links the card."
     ),
+    "agentRunsApi.takeQuestion": _TAKE_QUESTION_REASON,
     "projectsApi.setViewState": (
         "The member's own overlay on a saved view (WS-27ae). " + _UI_STATE_REASON
     ),
