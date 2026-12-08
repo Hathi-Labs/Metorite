@@ -35,6 +35,7 @@ from tally_bridge.tools.common import (
     amount,
     day,
     day_range,
+    fit_rows,
     from_signed,
     fy_start,
     guarded,
@@ -56,6 +57,24 @@ Day = Annotated[str, Field(description="YYYY-MM-DD.")]
 # The one sign rule lives in tools/common.py, for the local copy too (TLY-4b).
 _signed = signed
 _from_signed = from_signed
+
+
+#: CONN-7d. The parties that ``outstanding`` lists with their totals.
+TOP_PARTIES = 25
+
+
+def _party_totals(bills: list[Any]) -> tuple[int, list[dict[str, Any]]]:
+    """The count of parties, and the TOP_PARTIES largest by amount, each
+    with its net total and its count of bills."""
+    sums: dict[str, Decimal] = {}
+    counts: dict[str, int] = {}
+    for b in bills:
+        sums[b.party] = sums.get(b.party, Decimal(0)) + _signed(b.amount)
+        counts[b.party] = counts.get(b.party, 0) + 1
+    top = sorted(sums, key=lambda p: (-abs(sums[p]), p))[:TOP_PARTIES]
+    return len(sums), [
+        {"party": p, "bill_count": counts[p], **amount(_from_signed(sums[p]))} for p in top
+    ]
 
 
 def _rows(items: list[Any], cap: int) -> tuple[list[Any], bool]:
@@ -319,26 +338,32 @@ def _ledgers(
             ]
             total = _from_signed(sum((_signed(b.amount) for b in found), Decimal(0)))
             bills, cut = _rows(found, cap)
-            return {
+            body: dict[str, Any] = {
                 "company": name,
                 "side": side,
                 "as_of": on.isoformat(),
                 "row_count": len(bills),
                 "truncated": cut,
+                # Every bill, also the ones that the answer leaves out.
                 "total": amount(total),
-                "bills": [
-                    {
-                        "date": iso(b.on),
-                        "ref": b.ref,
-                        "party": b.party,
-                        "due": iso(b.due),
-                        "age_days": _age(b.due or b.on, on),
-                        "overdue_days": b.overdue_days,
-                        **amount(b.amount),
-                    }
-                    for b in bills
-                ],
             }
+            if party is None:
+                # CONN-7d: all parties. The largest parties first, so the
+                # answer is useful when the bills do not fit.
+                body["party_count"], body["parties"] = _party_totals(found)
+            rows = [
+                {
+                    "date": iso(b.on),
+                    "ref": b.ref,
+                    "party": b.party,
+                    "due": iso(b.due),
+                    "age_days": _age(b.due or b.on, on),
+                    "overdue_days": b.overdue_days,
+                    **amount(b.amount),
+                }
+                for b in bills
+            ]
+            return fit_rows(body, "bills", rows, cut)
 
         return await guarded(settings, "outstanding", work, company=company)
 

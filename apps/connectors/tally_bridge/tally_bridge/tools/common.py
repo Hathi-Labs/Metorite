@@ -118,6 +118,32 @@ def answer(payload: dict[str, Any]) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=text)])
 
 
+def fit_rows(body: dict[str, Any], key: str, rows: list[Any], cut: bool = False) -> dict[str, Any]:
+    """CONN-7d. Put under *key* the most leading *rows* that keep the answer
+    within MAX_ANSWER_BYTES, and set ``row_count`` and ``truncated``. *cut*
+    is True when the caller already left rows out. The rest of *body* stays
+    whole, so a total in it still covers every row."""
+
+    def place(n: int) -> int:
+        body["row_count"] = n
+        body["truncated"] = cut or n < len(rows)
+        body[key] = rows[:n]
+        text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        return len(text.encode("utf-8"))
+
+    if place(len(rows)) <= MAX_ANSWER_BYTES:
+        return body
+    lo, hi = 0, len(rows)  # place(lo) fits or lo is 0, place(hi) does not
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if place(mid) <= MAX_ANSWER_BYTES:
+            lo = mid
+        else:
+            hi = mid
+    place(lo)
+    return body
+
+
 def refuse(sentence: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=sentence)], isError=True)
 
