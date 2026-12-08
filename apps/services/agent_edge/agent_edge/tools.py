@@ -3463,6 +3463,11 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121g (task 5459). The kinds of question that only the addressee answers,
+#: and the ``content`` key that holds the mark. ``agent_runs.GIVER_ONLY_KINDS``
+#: and ``GIVER_ONLY_KEY`` hold the same, and a pin test compares them.
+GIVER_ONLY_KINDS: tuple[str, ...] = ("flag_flip", "production", "money", "identity")
+GIVER_ONLY_KEY = "giver_only"
 #: SW-121d (``agent_coordination.md`` §5.13.8, "What the agent reads"). The
 #: values of the stamp ``content.answered_as``: the right by which a person
 #: answered (``agent_runs.answer_right``). A pin test compares them with the
@@ -3490,6 +3495,8 @@ _OPTION_SCHEMA = _object({
 })
 _OPTIONS_OR_NULL: dict[str, Any] = {"anyOf": [
     {"type": "array", "items": _OPTION_SCHEMA}, {"type": "null"}]}
+_GIVER_ONLY_SCHEMA: dict[str, Any] = {"anyOf": [
+    {"type": "string", "enum": list(GIVER_ONLY_KINDS)}, {"type": "null"}]}
 _QUESTION_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "body": _UNTRUSTED_OR_NULL,
     "options": _OPTIONS_OR_NULL, "allow_multiple": {"type": "boolean"},
@@ -3497,6 +3504,8 @@ _QUESTION_SCHEMA = _object({
     # SW-123. The member that the question waits on (AP-16), or null for the
     # run's own member. An address, never free text.
     "for": _SHAPED_OR_NULL,
+    # SW-121g. The kind of a question that only the addressee answers, or null.
+    "giver_only": _GIVER_ONLY_SCHEMA,
 })
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
@@ -3612,6 +3621,7 @@ _RUN_ACTIVITY_SCHEMA = _object({
     "in_reply_to": _NULLABLE_STRING,
     # SW-123. The member that a question waits on (AP-16), or null.
     "for": _SHAPED_OR_NULL,
+    "giver_only": _GIVER_ONLY_SCHEMA,
     "created_at": _NULLABLE_STRING,
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
@@ -3678,6 +3688,7 @@ def _question(row: Any) -> dict[str, Any] | None:
         "allow_multiple": _bool(meta.get("allow_multiple")),
         "created_at": _str_or_none(row.get("created_at")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
 
 
@@ -3758,6 +3769,11 @@ def _plan(raw: Any) -> list[dict[str, Any]] | None:
 def _member_of(value: Any) -> str | dict[str, str] | None:
     """A member address by :func:`assignee`, or ``None``."""
     return assignee(value) if isinstance(value, str) else None
+
+
+def _giver_only_of(value: Any) -> str | None:
+    """SW-121g. A kind of :data:`GIVER_ONLY_KINDS`, or ``None`` for any other value."""
+    return value if isinstance(value, str) and value in GIVER_ONLY_KINDS else None
 
 
 def _answered_as(value: Any) -> str | None:
@@ -3889,6 +3905,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "parameters": _parameters(content.get("parameters")),
         "in_reply_to": _id(row.get("in_reply_to")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
         "created_at": _str_or_none(row.get("created_at")),
         "resume": kind == "prompt" and content.get("resume") is True,
         # EA-6g: the member's answer to an archive request says whether the
@@ -12580,6 +12597,22 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-121g (task 5459). The input that marks a question for the addressee only.
+ASK_GIVER_ONLY_INPUT = "giver_only"
+#: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
+TEXT_GIVER_ONLY_NEEDS_FOR = (
+    "giver_only needs for. Name the person in for, or send no giver_only."
+    " The tool asked nothing.")
+#: SW-121g. The rule of ``giver_only`` in the ``ask_on_task`` text. The gateway
+#: keeps the mark always. A stand-in is refused only for an organization that
+#: has the stand-in arm on, so the edge sends the mark with no check of the flag.
+ASK_GIVER_ONLY_RULE = (
+    " Set giver_only when the answer is a flag flip, a production act, money or"
+    " identity. The value is flag_flip, production, money or identity. It needs"
+    " for. Where the organization keeps an addressed question for the person in"
+    " for, a stand-in may not answer it. Read answered_as and on_behalf_of of"
+    " each answer. "
+)
 #: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
 #: of a question, in the words of ``agent_runs.question_audience`` and
 #: ``agent_runs._comment``. It names the flag, because the audience depends on
@@ -12761,6 +12794,14 @@ _ASK_INPUT: dict[str, Any] = {
                 " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
+        ASK_GIVER_ONLY_INPUT: {
+            "type": "string", "enum": list(GIVER_ONLY_KINDS),
+            "description": (
+                "Mark a question whose answer is a flag flip, a production act,"
+                " money or identity. It needs for. Where the organization keeps an"
+                " addressed question for the person in for, a stand-in may not"
+                " answer it."),
+        },
     },
     "required": ["task_id", "question", "idempotency_key"],
     "additionalProperties": False,
@@ -12785,6 +12826,13 @@ async def _question_images(ctx: Context, task_id: str, ids: list[str]) -> None:
             raise ToolError(TEXT_ATTACHMENT_NOT_ON_TASK)
         if str(row.get("mime") or "").split(";")[0].strip().lower() not in RASTER_MIMES:
             raise ToolError(TEXT_ATTACHMENT_NOT_IMAGE)
+
+
+def _check_giver_only(args: dict[str, Any]) -> None:
+    """SW-121g. ``giver_only`` needs ``for``. The edge refuses the call BEFORE
+    the run starts, so no empty run stays open (the gateway says 422 too)."""
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None and not args.get(ASK_FOR_INPUT):
+        raise ToolError(TEXT_GIVER_ONLY_NEEDS_FOR)
 
 
 def _refused(error: ToolError) -> bool:
@@ -12814,6 +12862,7 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     task. A run that the start found open (``created`` false) stays as it
     is, and so does each run after a busy or a cap answer (:func:`_refused`)."""
     _check_options(args.get("options"))
+    _check_giver_only(args)
     key = str(args["idempotency_key"])
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
@@ -12830,7 +12879,7 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                                "idempotency_key": key}
     # AP-16: `for` names the person that the question is for. With no `for`,
     # the body is as it was.
-    for name in ("options", "allow_multiple", ASK_FOR_INPUT):
+    for name in ("options", "allow_multiple", ASK_FOR_INPUT, ASK_GIVER_ONLY_INPUT):
         if name in args:
             payload[name] = args[name]
     _add_images(payload, args)
@@ -12874,7 +12923,7 @@ ASK_ON_TASK = Tool(
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once."
-        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
+        + ASK_FOR_RULE + ASK_GIVER_ONLY_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
@@ -12885,7 +12934,7 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            ASK_FOR_INPUT: "for", ASK_GIVER_ONLY_INPUT: "giver_only", "agent_label": "agent_label", "host": "host",
             "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
@@ -16426,6 +16475,7 @@ __all__ = [
     "APP_WRITE_TIMEOUT_S",
     "ARCHIVE_REQUEST_ROUTE",
     "ASK_FOR_KEY",
+    "ASK_GIVER_ONLY_INPUT",
     "ASK_ON_TASK",
     "ASSIGNEES_ROUTE",
     "ASSIGNEE_PERSONAL_CODE",
@@ -16550,6 +16600,8 @@ __all__ = [
     "GET_TASK_CONTEXT",
     "GET_TASK_KEYS",
     "GET_TASK_TIMELINE",
+    "GIVER_ONLY_KEY",
+    "GIVER_ONLY_KINDS",
     "GUIDANCE_KEY",
     "GUIDANCE_KEYS",
     "GUIDANCE_LEVELS",

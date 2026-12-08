@@ -166,6 +166,8 @@ CONTENT_PASSED: dict[str, str] = {
     "resume": "resume",
     "archived": "archived",
     agent_runs.ASK_FOR_KEY: "for",
+    # SW-121g (task 5459): the mark of a question for the addressee only.
+    agent_runs.GIVER_ONLY_KEY: "giver_only",
     "system": "author",
     # SW-121d (task 5040): who answered, and for whom (a stand-in, SW-121a).
     filters.ANSWERED_AS_KEY: "answered_as",
@@ -194,7 +196,6 @@ CONTENT_DROPPED: dict[str, str] = {
     "question": "The question that a person took (type addressed). It is the open one.",
     # SW-121a (task 5037).
     "stand_in_id": "The record of a stand-in answer. on_behalf_of names the addressee.",
-    "giver_only": "The server rule reads it. The edge key waits for the ask_on_task half.",
 }
 
 
