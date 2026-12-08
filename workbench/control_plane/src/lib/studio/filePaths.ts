@@ -60,6 +60,45 @@ export function isModulePath(path: string): boolean {
 }
 
 /**
+ * The sentence for the first rule that one path breaks alone, or null when it passes. The twin of
+ * `_check_one_path` in the store: the rules of {@link checkFilePaths} that read one path, in their
+ * order. The rules that compare two paths stay in {@link checkFilePaths}.
+ */
+function onePathRefusal(path: string): string | null {
+  if (!path) return "Each path must be text that is not empty.";
+  if ([...path].length > MAX_FILE_PATH_CHARS) return `A path is longer than ${MAX_FILE_PATH_CHARS} characters.`;
+  if (path.startsWith("/")) return "A path is relative. Remove the first /.";
+  if (/[\\:]/.test(path) || [...path].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
+    return "A path holds a \\, a : or a control character. Use / only.";
+  }
+  const segments = path.split("/");
+  if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
+  // CE-3c: `modules` in any case takes the module rule. `isModulePath` keeps the exact case.
+  if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path)) return MODULE_PATH_TEXT;
+  for (const segment of segments) {
+    const refused = segmentRefusal(segment);
+    if (refused) return refused;
+  }
+  const name = segments[segments.length - 1];
+  const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
+  if ((!ext || name.length === ext.length) && !isModulePath(path) && path !== AGENTS_FILE) {
+    return "Each file is a .ts or a .tsx file with a name.";
+  }
+  return null;
+}
+
+/**
+ * True when `path` alone passes each path rule of a draft file, and it is a `.ts` or `.tsx` file
+ * outside `modules/` in any case (L1b-2 D9). A module file and `AGENTS.md` are not. The twin of
+ * `is_source_file` in the store, which the approve reads. `isScreenSource` of `draftScreens.ts`
+ * narrows it for a compile map. `tests/fixtures/studio_screen_source_cases.json` pins both twins.
+ */
+export function isSourceFile(path: unknown): boolean {
+  if (typeof path !== "string" || onePathRefusal(path) !== null) return false;
+  return path.split("/")[0].toLowerCase() !== MODULES_DIR && path !== AGENTS_FILE;
+}
+
+/**
  * The sentence for the first path rule that `paths` breaks, or null when they pass. The paths are
  * the keys of the files map, in order. The refusal names the rule, never the path.
  */
@@ -67,25 +106,9 @@ export function checkFilePaths(paths: readonly string[]): string | null {
   const foldedFiles = new Set<string>();
   const folders = new Map<string, string>(); // the folded folder prefix -> the prefix as sent
   for (const path of paths) {
-    if (!path) return "Each path must be text that is not empty.";
-    if ([...path].length > MAX_FILE_PATH_CHARS) return `A path is longer than ${MAX_FILE_PATH_CHARS} characters.`;
-    if (path.startsWith("/")) return "A path is relative. Remove the first /.";
-    if (/[\\:]/.test(path) || [...path].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
-      return "A path holds a \\, a : or a control character. Use / only.";
-    }
+    const refused = onePathRefusal(path);
+    if (refused) return refused;
     const segments = path.split("/");
-    if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
-    // CE-3c: `modules` in any case takes the module rule. `isModulePath` keeps the exact case.
-    if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path)) return MODULE_PATH_TEXT;
-    for (const segment of segments) {
-      const refused = segmentRefusal(segment);
-      if (refused) return refused;
-    }
-    const name = segments[segments.length - 1];
-    const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-    if ((!ext || name.length === ext.length) && !isModulePath(path) && path !== AGENTS_FILE) {
-      return "Each file is a .ts or a .tsx file with a name.";
-    }
     const key = path.toLowerCase();
     if (foldedFiles.has(key)) return "Two paths differ only in case. Rename one of them.";
     foldedFiles.add(key);

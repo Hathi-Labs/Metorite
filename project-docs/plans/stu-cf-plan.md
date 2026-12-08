@@ -108,7 +108,7 @@ volume and gives a cost estimate". Each wall below is a fact on main.
 | # | Wall | Where | Effect |
 |---|---|---|---|
 | W1 | No code tools | `ORCH/_tool_injection.py:4735` (`_drop_studio_code_unless_writable`), `GW/studio/code_right.py:312` (`code_refusal`). The writers list defaults to empty (`code_right.py:131`) | Mira had only the manifest tools of the `studio` and `studio-more` packs (`tool_packs.py:2333, 2352`) |
-| W2 | Screen versions cannot be approved | `GW/studio/packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`) | Any TS or TSX file waits, unless both `STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS` hold the org (`flag_registry.py:2034, 2047`). Both are empty |
+| W2 | Screen versions cannot be approved | `GW/studio/packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`) | Any TS or TSX file waits, unless both `STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS` hold the org (`flag_registry.py:2034, 2047`). Both are empty. The shape that Mira writes, `screens/<Name>.tsx`, waited even with both flags on. L1b-2 D9 (task 5543, 2026-12-07) lifts that part |
 | W3 | No self-approval | `packages_store.py:2757` (`SELF_APPROVAL`), raised at `:2961` and `:3035` | A solo builder can never install |
 | W4 | The client flags are off | `NEXT_PUBLIC_STUDIO_CODE_SCREENS` (`CodeScreenCell.tsx:34-37`), `NEXT_PUBLIC_STUDIO_FILES`, `NEXT_PUBLIC_STUDIO_ONE_IDE` (`CP/app/studio/build/page.tsx:112, 117`) | No Files tab, no screen preview, and no one IDE |
 | W5 | No server logic | CE-4b only lists module actions (`STUDIO_MODULE_ACTIONS_ORGS`, `flag_registry.py:2126`). CE-4d waits on the owner | An STL must be read in the browser, in a screen |

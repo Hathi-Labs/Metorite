@@ -42,6 +42,10 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
    does. A reject that holds its locks makes the self install wait, then ask.
 8. Review P2-2: a second holder reads the files of a self-approved version,
    and the approval of its org account needs their ``files_sha256``.
+9. L1b-2 D9 (``ai_studio_rows/L1.md``): an app of the Mira shape
+   (``screens/App.tsx`` and a helper file) self installs with the code flags
+   on, and a viewer reads each TS file outside ``modules/``, under the hash
+   that the self approval names.
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ import json
 import threading
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -226,6 +231,51 @@ def test_r8_the_owner_installs_a_pending_screen_version(
     assert [a["op"] for a in new] == ["package.review", "package.install"]
     assert (new[0]["source"], new[0]["files_sha256"], new[0]["requested_by"]) == (
         "self", _sha(SCREEN), ana.email)
+
+
+# ── L1b-2 D9. A Mira-shape app, from publish to the viewer (task 5543) ─────
+#
+# The fixture is the one file that ``screenFiles.test.ts`` compiles with node
+# esbuild, so the files that this viewer read gives are the files that the
+# client cell compiles. Mutation: put back the ``screens/<name>/`` rule of
+# L1b D3 in ``packages_store.is_screen_source`` -> the install gets 409
+# ``SCREEN_REVIEW_WAITS`` and this case fails.
+
+MIRA_FIXTURE = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"
+                / "lib" / "studio" / "__fixtures__" / "miraScreen.json")
+
+
+def test_r8_l1b2_a_mira_shape_app_self_installs_and_reaches_a_viewer(
+        world, app_engine, self_on, code_on) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    fixture = json.loads(MIRA_FIXTURE.read_text(encoding="utf-8"))
+    files = fixture["files"]
+    ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a)
+    outsider = _user("bob", world.b)
+
+    async def go() -> Any:
+        pid = await _modules_package(world, ana, files)
+        before = await _call(bob, packages.get_screen_files, package_id=pid)
+        installed = await _read_and_install(ana, pid)
+        seen = await _call(bob, packages.get_screen_files, package_id=pid)
+        other = await _call(outsider, packages.get_screen_files, package_id=pid)
+        return pid, before, installed, seen, other
+
+    pid, before, (status, got), seen, other = _run(world, go)
+    assert isinstance(before, HTTPException) and before.status_code == 404, "no install yet"
+    assert status == 201, got
+    held = {**files, **MODULES}
+    after = _state(world, pid)
+    assert after["states"] == [(1, "approved")] and after["org"] == [(1,)]
+    assert after["audits"][-2]["files_sha256"] == _sha(held), "the hash covers each file"
+    assert not isinstance(seen, HTTPException), seen.detail
+    assert set(seen) == {"files", "files_sha256"}
+    # Each TS file outside modules/, and never a module file or AGENTS.md.
+    assert seen["files"] == {k: v for k, v in files.items() if k != "AGENTS.md"}
+    assert seen["files_sha256"] == _sha(held)
+    assert all(store.is_screen_source(p) for p in seen["files"])
+    assert isinstance(other, HTTPException) and other.status_code == 404, "another org"
 
 
 # ── 2. A missing or another hash, or no version ────────────────────────────

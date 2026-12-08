@@ -188,7 +188,7 @@ def test_a_tool_version_takes_no_self_move() -> None:
     (SCREEN_PATHS, False, False),
     (SCREEN_PATHS, True, False),
     (SCREEN_PATHS, False, True),
-    (["lib/util.ts"], True, True),
+    (["screens/App.tsx", "screens/App.js"], True, True),
 ])
 def test_a_code_version_needs_the_code_flags_of_an_approve(
         paths: list[str], code_approval: bool, code_screens: bool) -> None:
@@ -323,18 +323,58 @@ def test_an_account_of_a_version_another_holder_approved_needs_no_hash() -> None
     (MODULE_PATHS, False, False, "ACCOUNT_CODE_APPROVAL_OFF"),
     (SCREEN_PATHS, False, True, "ACCOUNT_CODE_APPROVAL_OFF"),
     (SCREEN_PATHS, True, False, "ACCOUNT_CODE_SCREENS_OFF"),
-    (["lib/util.ts"], True, True, "ACCOUNT_CODE_OUTSIDE"),
+    (["screens/App.tsx", "screens/App.js"], True, True, "ACCOUNT_CODE_OUTSIDE"),
 ])
 def test_an_account_with_a_code_setting_off_names_the_setting(
         paths: list[str], code_approval: bool, code_screens: bool, text: str) -> None:
     """Review round 2. The version is approved, so the text never says that it
-    needs an approval before other people get it."""
+    needs an approval before other people get it. PR A review P3: the
+    settings are operator settings, so the text never tells an org admin to
+    turn one on. It names what is off and a step that the reader can take."""
     db = _FilesDb(state="approved", paths=paths, sha=SHA, source="self")
     with pytest.raises(store.ApprovalConflict) as exc:
         _account(db, SHA, code_approval=code_approval, code_screens=code_screens)
-    assert str(exc.value) == getattr(store, text) and exc.value.current == "approved"
-    assert "before other people" not in str(exc.value)
+    said = str(exc.value)
+    assert said == getattr(store, text) and exc.value.current == "approved"
+    assert "before other people" not in said
+    assert "Turn on" not in said and "turn on" not in said
+    assert "not on" in said or "is not a module file" in said
+    assert "publish" in said, "a step that the reader can take"
     assert db.writes() == []
+
+
+def test_modules_and_agents_md_with_screens_off_name_a_true_cause() -> None:
+    """Fix round P2 (L1b-2 D9): a version of module files and ``AGENTS.md``
+    with Studio code approval on and Studio code screens off. Which versions
+    pass does not change: it waits. Each text names ``AGENTS.md`` as a file
+    that needs Studio code screens, and never says that the version holds
+    screen files only."""
+    paths = [*MODULE_PATHS, "AGENTS.md"]
+    assert store._review_waits(paths, True, False)
+    assert not store._review_waits(paths, True, True), "both flags still open it"
+    db = _FilesDb(state="approved", paths=paths, sha=SHA, source="self")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _account(db, SHA, code_approval=True, code_screens=False)
+    said = str(exc.value)
+    assert said == store.ACCOUNT_CODE_SCREENS_OFF
+    assert "screen files or AGENTS.md" in said and "Studio code screens" in said
+    assert not said.startswith("This version holds screen files,")
+    waits = store.SCREEN_REVIEW_WAITS
+    assert "screens or AGENTS.md needs Studio code approval and Studio code screens" in waits
+    pending = _FilesDb(state="auto", paths=paths, sha=SHA)
+    with pytest.raises(store.ApprovalConflict) as asked:
+        _self(pending, sha=SHA, code_approval=True, code_screens=False)
+    assert str(asked.value) == waits and pending.writes() == []
+
+
+def test_an_account_of_the_mira_shape_needs_no_outside_refusal() -> None:
+    """L1b-2 D9: a helper file beside ``screens/App.tsx`` is a screen file,
+    so the account of a self-approved Mira-shape version passes with the
+    hash and both code flags."""
+    db = _FilesDb(state="approved", paths=["screens/App.tsx", "lib/helpers.ts", "AGENTS.md"],
+                  sha=SHA, source="self")
+    got = _account(db, SHA, code_approval=True, code_screens=True)
+    assert got is not None and got.files_sha256 == SHA
 
 
 def test_the_account_audit_row_names_the_hash_it_read() -> None:
