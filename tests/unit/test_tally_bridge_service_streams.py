@@ -35,12 +35,16 @@ CHILD = textwrap.dedent(
     result = {}
 
     def probe():
-        end = time.monotonic() + 20
-        while time.monotonic() < end and "code" not in result:
-            try:
-                result["code"] = httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code
-            except httpx.HTTPError:
-                time.sleep(0.2)
+        # A cold Windows runner imports the server slowly. No proxy of the
+        # environment may take the loopback call.
+        end = time.monotonic() + 60
+        with httpx.Client(trust_env=False, timeout=2) as client:
+            while time.monotonic() < end and "code" not in result:
+                try:
+                    result["code"] = client.get(f"http://127.0.0.1:{port}/health").status_code
+                except httpx.HTTPError as exc:
+                    result["last"] = type(exc).__name__
+                    time.sleep(0.2)
         stop.set()
 
     threading.Thread(target=probe, daemon=True).start()
@@ -50,7 +54,7 @@ CHILD = textwrap.dedent(
     )
     code = cli._serve(args, stop=stop, need_secret=False)
     import os
-    os.write(1, f"serve={code} health={result.get('code')}\\n".encode())
+    os.write(1, f"serve={code} health={result.get('code')} last={result.get('last')}\\n".encode())
     """
 )
 
@@ -80,14 +84,15 @@ def test_the_server_starts_and_answers_health_with_no_stdout_and_no_stderr(tmp_p
         [sys.executable, str(script), str(port)],
         env=env,
         capture_output=True,
-        timeout=60,
+        timeout=120,
         check=False,
     )
     out = done.stdout.decode("utf-8", "replace")
-    assert done.returncode == 0, (out, done.stderr.decode("utf-8", "replace"))
-    assert "serve=0 health=200" in out
+    log_file = log_dir / cli.BRIDGE_LOG
+    text = log_file.read_text(encoding="utf-8") if log_file.exists() else "(no bridge.log)"
+    assert done.returncode == 0, (out, done.stderr.decode("utf-8", "replace"), text)
+    assert "serve=0 health=200" in out, (out, text)
     # The log went to the file, not to a None stream.
-    text = (log_dir / cli.BRIDGE_LOG).read_text(encoding="utf-8")
     assert "uvicorn" in text or "tally_bridge" in text
 
 
