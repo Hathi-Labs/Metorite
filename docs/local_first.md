@@ -323,9 +323,11 @@ bash scripts/dev_up.sh --model --profile studio
 Without VS Code, use the CLI: `npx @devcontainers/cli up --workspace-folder .`
 and then `npx @devcontainers/cli exec --workspace-folder . bash`.
 
-The container sets four variables. `DEV_UP_IN_CONTAINER=1` copies the schema
+The container sets these variables. `DEV_UP_IN_CONTAINER=1` copies the schema
 files into the database container with `docker cp`, because a host path is not
-a path inside the container. `DEV_UP_DB_HOST=host.docker.internal` is the name
+a path inside the container.
+
+`DEV_UP_DB_HOST=host.docker.internal` is the name
 of the host, where the database port is published. `DEV_UP_SLOT=40` fixes the
 ports: the app on 3440, the gateway on 8440 and the model on 8490. The file
 `.devcontainer/devcontainer.json` forwards those three ports to your browser.
