@@ -27,6 +27,17 @@ lists every org, and the default is empty. It acts only where
 `gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_STAND_INS_ORGS` lets a stand-in, an admin that the addressee
+chose, answer an addressed agent question for the addressee
+(`agent_coordination.md` §5.13.8, SW-121a). `*` lists every org, and the
+default is empty. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names
+the org. Empty means the routes `/projects/answer-stand-ins` answer 404 and
+no stand-in answers. Its one reader is
+`gateway.routes.projects.filters.answer_stand_ins_on`.
+
+A reload applies a change to `AGENT_ANSWER_STAND_INS_ORGS`. Its flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list
@@ -1024,11 +1035,37 @@ this order for each org:
 4. Run `scripts/mcp_seal_urls.py --org <id> --strip --apply`. It writes the mask-only meta.
 
 Each run without `--apply` is a dry run that only counts. The strip changes
-only a row whose blob seals the URL. It counts the others as `not_sealed`.
-It seals the full OAuth `resource` of a row in the blob, and keeps only its
-mask in the meta. It clears the URL of the old `mcp_servers` row too. After
-step 4, a row with `not_sealed` or `unreadable` still holds its URL in clear
-until an admin saves it again.
+only a row whose blob seals the URL. It skips each other row and counts it
+by its kind. `not_sealed`: the blob seals no URL. `unreadable`: the blob does
+not open. `mismatch`: the meta URL is not the sealed URL or its mask.
+
+The strip seals the full OAuth `resource` of a row in the blob, and keeps
+only its mask in the meta. It clears the URL of the old `mcp_servers` row
+too.
+
+After step 4, a skipped row still holds its full URL in the meta. Repair it
+by its kind:
+
+- A header row: an admin saves it again. The save writes the mask-only meta.
+- An OAuth row with `not_sealed` or `unreadable`: the admin gives a new
+  consent, then you do step 4 again. A new consent seals the URL, but
+  `meta.url` stays full until the strip runs again.
+- An OAuth row with `mismatch`: an admin saves it, then you do step 4 again.
+  A new consent does not repair it, because the consent keeps the meta URL.
+- A save alone never repairs an OAuth row. A save never changes the plain
+  `resource`. A save of an OAuth row whose blob does not open keeps the full
+  `meta.url`.
+
+Two kinds of old `mcp_servers` row keep their URL after step 4:
+
+- A row that the move never moves: a name that fails `NAME_RE`, or a
+  transport that is not HTTP. If the registry holds no server of that name,
+  no step clears its URL.
+- The old row of a server that the strip skipped. The next read of the MCP
+  servers of the org clears its URL. With both flags on, the move clears the
+  URL of each old row whose name the registry holds.
+
+Release 3 will drop the `mcp_servers` table. It is not built.
 
 Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), and so does

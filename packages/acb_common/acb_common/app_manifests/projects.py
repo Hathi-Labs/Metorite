@@ -264,6 +264,11 @@ _FOCUS_LOG = (
     "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
     "the tools, and the door adds nothing before then."
 )
+_STAND_IN = (
+    "SW-121a (task 5037): who may answer for a member is an identity write of "
+    "that member. SW-121c (task 5039) adds the chat tools. Until then the "
+    "panel of SW-121b is the door, and the routes refuse an agent caller."
+)
 _JOB_REPORT = (
     "The typed tool report_job of §9 serves this route (SW-116). Only a "
     "signed agent reports an external job under its run, through its hook. "
@@ -547,6 +552,10 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
         Route("PATCH", "/projects/my/focus-sessions/{session_id}", "", "X", reason=_FOCUS_LOG),
         Route("GET", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
+        Route("GET", "/projects/answer-stand-ins", "", "X", reason=_STAND_IN),
+        Route("GET", "/projects/answer-stand-ins/candidates", "", "X", reason=_STAND_IN),
+        Route("POST", "/projects/answer-stand-ins", "", "X", reason=_STAND_IN),
+        Route("DELETE", "/projects/answer-stand-ins/{record_id}", "", "X", reason=_STAND_IN),
         # ── calendar.py · search.py · export.py · delta.py ──
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
