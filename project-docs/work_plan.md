@@ -225,6 +225,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: after CI rungs 1, 2 and 4, in the place of CI rung 3 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · not started | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
+| WS-DIR | **Compass (founder direction)**: the founder sets the destination of the company (IPO, sale, lifestyle or growth), sees each month where it stands and why, and changes course on the record (owner ask, 2026-12-08, D262) | 🟢 active · not started | `specs/company_direction.md` · base `specs/people_intelligence.md` §4 (tier A), `specs/company_model.md`, `specs/proactive_loop.md` | Metorite: project "Compass (Founder Direction)", epic 5708, DIR-0 = task 5709, demos 5714, 5721, 5728, 5731, 5733, 5735, 5738 · rung 1 waits on PPL-A4 (3876) and PPL-A5 (3877) · pilot Fracktal Works |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
@@ -7188,6 +7189,21 @@ The question that the owner approved also says that an update comes "by an admin
 **It amends `app_marketplace.md` §1.2 items 1, 3, 4 and 7, §3 and §5.1** (`app_store.md` §13). It opens the third-party publisher of D207.3 for free apps only. A paid app still needs an owner decision. This decision flips no flag.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
+### D262 — Compass: the founder's destination is the root of the plan, the founder is the first user, and a plan changes only through a founder decision (DECIDED, owner in chat, 2026-12-08)
+
+Owner words in chat, 2026-12-08: "whatever you think is sound and ultimately will be a product that will be loved by all SMEs and MSMEs in India ... realistically achievable ... plan it out and put it up on Metorite". Owning spec: **`specs/company_direction.md`**. Board: **WS-DIR**, epic 5708, DIR-0 task 5709.
+
+1. The founder is the first user. The team comes at rung 7.
+2. The destination is a Goal with the period `horizon`, above the year. It is private to the founder and the named co-owners.
+3. Plan values (targets, assumptions and plan versions) live in the tier A store. Definitions stay in the company model.
+4. A re-plan is a `pm_decisions` row for the founder. Nothing changes the plan without a founder answer.
+5. The pilot is Fracktal Works.
+6. Aroh never picks a valuation multiple. The founder or an advisor enters it.
+
+**It amends `people_intelligence.md` §4.2** (the period `horizon`, and a destination above the three levels of the tree). It adds one row to `building_blocks.md` §10.1. This decision flips no flag.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D262 entries merge. **Re-check this number at merge:** open branches hold D260 and D261.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
