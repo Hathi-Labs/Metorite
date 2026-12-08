@@ -79,9 +79,13 @@ export function screenName(path: string): string {
 }
 
 /**
- * The files and the entry of one compile. A folder screen compiles its own folder with the entry `index.tsx`,
- * as `CodeScreenCell` does (`screenFiles.ts`), so the check holds the bundle that the member sees. A flat
- * screen compiles the map of the draft (`compileMap`).
+ * The files and the entry of one compile. A folder screen compiles its own folder with the entry `index.tsx`
+ * (STU-CF-R2, and the outside kit of STU-STORE-3). A flat screen compiles the map of the draft (`compileMap`).
+ *
+ * STU-LAND (task 5554): `CodeScreenCell` compiles the whole map of the draft with the path as the entry
+ * (`screenFiles.screenSource`, L1b-2 D9). So a folder screen that passes this check also draws in the cell.
+ * A folder screen that imports a file outside its folder fails this check and still draws in the cell. The
+ * check is the stricter of the two, and `draftScreens.test.ts` holds that direction.
  */
 export function screenSource(files: Readonly<Record<string, string>>, entry: string): { files: ScreenFiles; entry: string } {
   const folder = entry.match(/^screens\/([^/]+)\/index\.tsx$/);

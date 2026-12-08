@@ -41,6 +41,7 @@ import {
 } from "./draftScreens";
 import { rootPainted } from "./rootPainted";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
+import { screenSource as cellSource } from "./screenFiles";
 
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const OK = "export default function S() { return null; }\n";
@@ -83,6 +84,27 @@ describe("the folder screen of a code view (STU-CF-R2)", () => {
     const flat = screenSource(FOLDER, "screens/Visits.tsx");
     expect(flat.entry).toBe("screens/Visits.tsx");
     expect(Object.keys(flat.files).some(isUnderModules)).toBe(false);
+  });
+
+  // STU-LAND (task 5554): the cell of the app compiles the whole map (L1b-2 D9). A folder screen that the
+  // check compiles also compiles in the cell, and the check is the stricter one. Mutation: compile the
+  // cell with no helper of the folder -> the first compile of the cell fails -> red.
+  it("a folder screen that the check compiles also compiles in the cell of the app", async () => {
+    const draft = {
+      "screens/calc/index.tsx": 'import { k } from "./util";\nexport default function S() { return k; }\n',
+      "screens/calc/util.ts": "export const k = null;\n",
+      "lib/rate.ts": "export const r = 2;\n",
+    };
+    const check = screenSource(draft, "screens/calc/index.tsx");
+    const cell = cellSource(draft, "calc");
+    expect(cell?.entry).toBe("screens/calc/index.tsx");
+    expect((await compileWithEsbuild(node, check.files, check.entry)).ok).toBe(true);
+    expect((await compileWithEsbuild(node, cell!.files, cell!.entry)).ok).toBe(true);
+    const wide = { ...draft, "screens/calc/index.tsx": 'import { r } from "../../lib/rate";\nexport default function S() { return r; }\n' };
+    const strict = screenSource(wide, "screens/calc/index.tsx");
+    expect((await compileWithEsbuild(node, strict.files, strict.entry)).ok).toBe(false);
+    const drawn = cellSource(wide, "calc");
+    expect((await compileWithEsbuild(node, drawn!.files, drawn!.entry)).ok).toBe(true);
   });
 
   it("gives a check body for the path of the draft", () => {
