@@ -930,6 +930,27 @@ class TestDevContainer:
     def test_in_a_container_the_files_go_in_by_copy_and_not_by_bind_mount(self):
         assert "dk cp" in BODY and 'IN_CONTAINER" = 1' in BODY
 
-    def test_the_demo_seed_accepts_the_host_name_of_the_container_and_no_remote_host(self):
-        text = (ROOT / "scripts" / "demo_seed" / "seed_demo.py").read_text(encoding="utf-8")
-        assert '("127.0.0.1", "localhost", "host.docker.internal")' in text
+    def test_the_demo_seed_accepts_the_host_name_of_the_container_and_no_remote_host(self, monkeypatch):
+        # Behaviour, not text: host.docker.internal passes only with DEV_UP_IN_CONTAINER=1, and a remote host never.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("seed_demo_t", ROOT / "scripts" / "demo_seed" / "seed_demo.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def verdict(dsn: str, in_container: bool) -> bool:
+            monkeypatch.setattr(mod, "DSN", dsn)
+            monkeypatch.setattr(mod, "GATEWAY", "http://127.0.0.1:8440")
+            if in_container:
+                monkeypatch.setenv("DEV_UP_IN_CONTAINER", "1")
+            else:
+                monkeypatch.delenv("DEV_UP_IN_CONTAINER", raising=False)
+            try:
+                mod.refuse_non_local()
+                return True
+            except SystemExit:
+                return False
+
+        assert verdict("postgresql://acb:acb@127.0.0.1:6440/acb_dev", False)
+        assert verdict("postgresql://acb:acb@host.docker.internal:6440/acb_dev", True)
+        assert not verdict("postgresql://acb:acb@host.docker.internal:6440/acb_dev", False)
+        assert not verdict("postgresql://acb:acb@db.example.com:5432/acb", True)
