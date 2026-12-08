@@ -49,6 +49,8 @@ the timeline.
 * E5. ``G/plan_order.py`` ``skipped_slice`` raises. ``test_a_failed_plan_read_never_refuses_the_claim``.
 * E6. ``G/tasks.py`` ``claim_task`` warns only when it added the key.
   ``test_a_claim_of_a_slice_already_assigned_to_me_warns``.
+* E9. ``G/plan_order.py`` ``_Budget`` sets no ``statement_timeout`` and no
+  deadline. ``test_a_slow_plan_read_gives_no_warning``.
 * E8. ``G/tasks.py`` ``claim_task`` records no reason for a claim that changed
   nothing. ``test_a_second_claim_can_say_why``.
 * E7. ``G/plan_order.py`` ``skipped_slice`` takes the engine's ``ready`` with no
@@ -59,6 +61,7 @@ from __future__ import annotations
 import json
 from typing import Any
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 
@@ -434,8 +437,18 @@ class TestAClaimOutOfPlanOrder:
 
     pytestmark = _DB_GATE
 
+    @pytest.fixture(autouse=True)
+    def _no_clock(self, monkeypatch):
+        """A loaded CI runner must not turn a warning off by the time limit of
+        the read. ``test_a_slow_plan_read_gives_no_warning`` proves the limit."""
+        from gateway.routes.projects import plan_order
+
+        monkeypatch.setattr(plan_order, "SKIP_READ_MS", 60_000)
+
     @staticmethod
     def _diamond(live, label: str) -> tuple[str, str]:
+        # A new name on each try: CI reruns a failed test once, in one database.
+        label = f"{label} {uuid4().hex[:6]}"
         epic = _epic(live, label)
         x = _slice(live, epic, f"{label} x", 300, mine=False)
         y = _slice(live, epic, f"{label} y", 30, mine=False)
@@ -459,7 +472,7 @@ class TestAClaimOutOfPlanOrder:
         assert result["isError"] is False, result
         body = result["structuredContent"]
         assert body["warning"].count(f"task {number}") == 1
-        assert "eos7 second x" not in json.dumps(body)  # a title never leaves in the warning
+        assert "eos7 second" not in body["warning"]  # a title never leaves in the warning
 
     async def test_a_claim_of_the_top_slice_warns_nothing(self, live):
         x, _ = self._diamond(live, "eos7 top")
@@ -574,3 +587,20 @@ class TestAClaimOutOfPlanOrder:
         rows = [r for r in _activities(live, y, "system")
                 if (r.meta or {}).get("kind") == "claim_skip_reason"]
         assert [r.body for r in rows] == ["Claim out of plan order. Reason: x waits on me."]
+
+    async def test_a_slow_plan_read_gives_no_warning(self, live, monkeypatch):
+        from gateway.routes.projects import plan_order
+        from sqlalchemy import text
+
+        real = plan_order.compute_plan
+
+        async def slow(db, *args, **kwargs):
+            await db.execute(text("SELECT pg_sleep(5)"))
+            return await real(db, *args, **kwargs)
+
+        _, y = self._diamond(live, "eos7 slow")
+        monkeypatch.setattr(plan_order, "SKIP_READ_MS", 500)
+        monkeypatch.setattr(plan_order, "compute_plan", slow)
+        result = await self._claim(live, y)
+        assert result["isError"] is False, result
+        assert "warning" not in result["structuredContent"], result
