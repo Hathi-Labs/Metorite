@@ -1631,6 +1631,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 | A new migration in `infra/postgres/` | BC-OP-4a | `DROP CONSTRAINT IF EXISTS connector_pairing_connector_kind_known`, then `ADD CONSTRAINT` with `('tally', 'business-central')` (`582_connector_pairing.sql:104-105`). Expand only (R6). The number is the highest on `main` plus one, taken at build time (R1). The highest is 651 on 2026-12-08. The slice also regenerates `infra/postgres/schema.generated.sql` |
 | `apps/services/gateway/gateway/outbound_guard.py` | BC-OP-4a | Gate site 1. `client_for` (`:614`) raises `OutboundRefused` for a `link` row of the kind `business-central` when `bc_connector_allowed` is false, beside the check of `link_connector_allowed` (`:636`) |
 | `apps/services/orchestrator/orchestrator/_maf_mcp.py` | BC-OP-4a | `McpServer` (`:298`) gets `connector_kind`, so `client_for` can read the kind. `StoredServer.connector` (`connections/mcp.py:317`) already holds it |
+| `apps/services/orchestrator/orchestrator/_tool_injection.py` | BC-OP-4a | `_maf_servers` (`:8871-8894`) is the one place that builds an `McpServer`. It copies `srv.connector.get("kind")` into `connector_kind`. A missed copy leaves the kind empty, and `client_for` then fails open on the chat path. `outbound_guard` gets one helper that reads the kind from either shape (`McpServer.connector_kind` or `StoredServer.connector["kind"]`) |
 | `apps/services/gateway/gateway/connections/mcp.py` | BC-OP-4a | Gate site 2: `_link_pass` (`:1438`, the run read) drops a `business-central` row of an org off the flag, beside `:1456`. Gate site 3: `_link_meta_pass` (`:1509`, the meta read of the Studio catalog) does the same, beside `:1529`. `LINK_SOURCE_DOWN` (`:1253`) stays the one code. A later word fix: the docstring of `_link_code` (`:1258-1260`) says "Tally up" |
 | `apps/services/gateway/gateway/routes/integrations_connectors.py` | BC-OP-4a | Gate site 4: the lookup (`_lookup_in`, after `find_pending` at `:179`) and the approve (`_approve_in`, after `find_pending` at `:259`) refuse a `business-central` record for an org off the flag. `require_link_connectors` (`:90`) stays the gate of `LINK_CONNECTOR_ORGS` |
 | `apps/services/gateway/gateway/routes/integrations_connections.py` | BC-OP-4a | `connector_kind` in `_LINK_DETAIL_KEYS` (`:526`) |
@@ -1858,7 +1859,7 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 | BC-OP-1 | 5604 | LOW | This section | `integrations_console.md`, `INDEX.md` | The spec audit passes the seven points of `work_plan.md` §1 | `ste-lint.mjs` | None |
 | BC-OP-2 | 5605 | HIGH | The reader: URLs, paging, timeouts, retries, errors, the mode detect, the sign-in modes, TLS and the credential stores. The `bc_enabled` rule of `validate`. The fake BC server and the SYNTHETIC fixtures | `tally_bridge/bc/reader/`, `tally_bridge/bc/credentials.py`, `tests/unit/bc_fake_server.py`, `apps/connectors/tally_bridge/fixtures/bc/`, the BC-OP-2 rows of the shared files | Each rule of §3.8.15.2 to §3.8.15.4 has a passing case against the fake. A pin that does not match sends no `Authorization` header. No log line, body or file outside `bc.bin` holds the key. A filter for the customer `O'Brien & Co` reaches the fake as `'O''Brien & Co'`, URL-encoded, and finds that row. `validate` refuses the BC kind while `bc_enabled` is off | `test_bc_fake_server.py`, `test_bc_reader.py`, `test_bc_reader_auth.py`, `test_bc_credentials.py`, `test_bc_settings.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-3 | 5606 | HIGH | The read tools of §3.8.15.5, and the move of BC-D8 | `tally_bridge/bc/tools/`, `tally_bridge/bc/tools/guard.py`, `tally_bridge/tools/base.py`, `tools/common.py`, `tools/server.py` | Each tool answers its shape against the fake. The tools refuse a company off the allow-list. `tools/list` is 5,000 bytes or less. Each Tally tool test still passes. The fence of BC-D8 fails on a `pick_company`, `day_range` or `CALL_CODE` in `bc/tools/` | `test_bc_tools.py`, `test_tally_bridge_tools.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
-| BC-OP-4a | 5607 | HIGH | The Metorite side: the migration, `CONNECTOR_KINDS`, the flag, the four gate sites and the console words | The BC-OP-4a rows of the shared files | The approve writes a `business-central` row for an org on `BC_CONNECTOR_ORGS`. An org off it, with a stored BC row, gets no BC row in the run read, none in the meta read, and `OutboundRefused` at `client_for`. A refused lookup or approve answers 404, calls no `record_miss` and keeps the record. The R8 suite proves that each value of `CONNECTOR_KINDS` passes the CHECK, and that an unknown kind fails. The console shows "Business Central (on-premises)". Captures in light and dark mode | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_list.py`, `test_flag_registry.py`, the three vitest files | `BC_CONNECTOR_ORGS` |
+| BC-OP-4a | 5607 | HIGH | The Metorite side: the migration, `CONNECTOR_KINDS`, the flag, the four gate sites and the console words | The BC-OP-4a rows of the shared files | The approve writes a `business-central` row for an org on `BC_CONNECTOR_ORGS`. An org off it, with a stored BC row, gets no BC row in the run read, none in the meta read, and `OutboundRefused` at `client_for`. An `McpServer` that `_maf_servers` builds from a BC `StoredServer` also gets `OutboundRefused` at `client_for` for such an org. A refused lookup or approve answers 404, calls no `record_miss` and keeps the record. The R8 suite proves that each value of `CONNECTOR_KINDS` passes the CHECK, and that an unknown kind fails. The console shows "Business Central (on-premises)". Captures in light and dark mode | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_list.py`, `test_flag_registry.py`, the three vitest files | `BC_CONNECTOR_ORGS` |
 | BC-OP-4b | 5609 | HIGH | The program side: the `kind` setting, `_serve`, the setup steps with Test connection, and the tray | `tally_bridge/setup/bc_routes.py`, the BC-OP-4b rows of the shared files | A program with `kind = business-central` pairs against the fake link and sends that kind. Its poll sends the BC state in `tally`. The setup steps of §3.8.15.6 pass against the fake BC. No setup answer holds the key | `test_bc_setup.py`, `test_tally_bridge_link.py`, `test_tally_bridge_tray.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-5 | 5608 | STANDARD | The recorder, its scrub and its replay, and the recorded suite. It captures each fact of §3.8.15.8 | `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/recorded/` | The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file through the fake. Each BC tool answers its shape against each recorded fixture, and the suite skips with a reason while none exists | `test_bc_fixtures.py`, `test_bc_recorded.py` | None |
 
@@ -1868,23 +1869,23 @@ The commands of BC-OP-2.
 
 ```bash
 timeout 900 uv run pytest -n 2 tests/unit/test_bc_fake_server.py tests/unit/test_bc_reader.py tests/unit/test_bc_reader_auth.py tests/unit/test_bc_credentials.py tests/unit/test_bc_settings.py tests/unit/test_tally_bridge_fences.py
-uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
+timeout 300 uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
 ```
 
 The commands of BC-OP-3.
 
 ```bash
 timeout 900 uv run pytest -n 2 tests/unit/test_bc_tools.py tests/unit/test_tally_bridge_tools.py tests/unit/test_tally_bridge_reports.py tests/unit/test_tally_bridge_fences.py
-uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
+timeout 300 uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
 ```
 
 The commands of BC-OP-4a.
 
 ```bash
-timeout 900 uv run pytest -n 2 tests/unit/test_connector_pairing.py tests/unit/test_connector_link_transport.py tests/unit/test_connector_list.py tests/unit/test_flag_registry.py
+timeout 900 uv run pytest -n 2 tests/unit/test_connector_pairing.py tests/unit/test_connector_link_transport.py tests/unit/test_connector_link_injection.py tests/unit/test_connector_list.py tests/unit/test_flag_registry.py
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest -n 2 tests/unit/test_connector_pairing_r8.py
-uv run ruff check apps/services/gateway packages/acb_auth packages/acb_common apps/services/orchestrator/orchestrator/_maf_mcp.py
+timeout 300 uv run ruff check apps/services/gateway packages/acb_auth packages/acb_common apps/services/orchestrator/orchestrator/_maf_mcp.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations/lib/connectorPairing.test.ts src/app/integrations/lib/connectorLink.test.ts src/app/integrations/components/ConnectorPairModal.test.tsx
 ```
 
@@ -1892,14 +1893,14 @@ The commands of BC-OP-4b.
 
 ```bash
 timeout 900 uv run pytest -n 2 tests/unit/test_bc_setup.py tests/unit/test_tally_bridge_link.py tests/unit/test_tally_bridge_tray.py tests/unit/test_tally_bridge_fences.py
-uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
+timeout 300 uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
 ```
 
 The commands of BC-OP-5.
 
 ```bash
 timeout 900 uv run pytest -n 2 tests/unit/test_bc_fixtures.py tests/unit/test_bc_recorded.py
-uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
+timeout 300 uv run ruff check apps/connectors/tally_bridge tests/unit/test_bc_*.py
 ```
 
 **The ladder (D211).** Rung BC-1: at Bjain, a member asks the chat for the balance of a customer, and the answer equals the customer card in BC. It needs BC-OP-2 to BC-OP-5, a recorded fixture, and the flip of both org flags for Bjain's org (§3.8.15.7). Its demo task is 5610.
