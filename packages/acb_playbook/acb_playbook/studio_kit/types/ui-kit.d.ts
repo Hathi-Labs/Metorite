@@ -191,6 +191,7 @@ export interface CalendarMonthProps {
     onEventClick?: (event: CalendarEventData) => void;
     onDayClick?: (day: string) => void;
     today?: string | Date;
+    date?: string | Date;
     weekStartsOn?: 0 | 1;
     maxPerDay?: number;
     className?: string;
@@ -223,6 +224,7 @@ export interface ChartCardBase {
     categories?: string[];
     yKey?: string;
     dataKey?: string;
+    stacked?: boolean;
 }
 
 export interface ChartSeries {
@@ -667,9 +669,10 @@ export interface MoneyValue {
 
 export type NumberSystem = "indian" | "international";
 
-export declare function OverflowTip(props: {
-    children: ReactNode;
+export declare function OverflowTip(raw: {
+    children?: ReactNode;
     className?: string;
+    text?: ReactNode;
 }): ReactElement;
 
 export declare function PageHeader(raw: PageHeaderProps): ReactElement;
@@ -707,7 +710,8 @@ export declare function RecordPanel(raw: RecordPanelProps): ReactElement;
 
 export interface RecordPanelProps {
     open: boolean;
-    onOpenChange: (open: boolean) => void;
+    onOpenChange?: (open: boolean) => void;
+    onClose?: () => void;
     title: string;
     subtitle?: string;
     status?: {
@@ -1004,15 +1008,15 @@ export type TextareaProps = Omit<React.TextareaHTMLAttributes<HTMLTextAreaElemen
     ref?: React.Ref<HTMLTextAreaElement>;
 };
 
-export declare function Timeline(props: TimelineProps): ReactElement;
+export declare function Timeline(raw: TimelineProps): ReactElement;
 
 export interface TimelineItem {
     id: string | number;
     icon?: string;
     tone?: string;
-    who: string;
-    what: ReactNode;
-    when: string;
+    who?: string;
+    what?: ReactNode;
+    when?: string;
     detail?: ReactNode;
 }
 
