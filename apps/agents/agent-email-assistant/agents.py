@@ -10163,7 +10163,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     except GatewayError as exc:
         if exc.status != 409:
             raise
-        return await _send_refusal(draft_id, draft, files_version)
+        return await _send_refusal(draft_id, draft, files_version, exc)
     # Task 3594: the draft went. The route answers no provider id, so the
     # record names the draft's own id.
     await _note_sent(f"draft:{draft_id}", [a for v in lists.values() for a in v])
@@ -10595,9 +10595,23 @@ def _card_expect(
     return expect, files_version
 
 
-async def _send_refusal(draft_id: str, draft: dict[str, Any], files_version: str) -> str:
+#: Task 5642 (review P2-c): the start of the gateway's 409 when another send of
+#: the same draft holds its lock (``drafting.DRAFT_SENDING_DETAIL``). The words
+#: are the gateway's: ``tests/unit/test_late_card_send.py`` holds them equal.
+_DRAFT_SENDING_PREFIX = "This draft is sending now."
+#: What the model reads then. The draft did not change, and only the first
+#: send can go.
+_DRAFT_SENDING = "This draft is being sent now. Nothing else was sent."
+
+
+async def _send_refusal(draft_id: str, draft: dict[str, Any], files_version: str,
+                        exc: Any = None) -> str:
     """The answer of ``send_draft`` to a 409: the HRD-7 words with the flag
-    on, the text of before with it off. Nothing was sent."""
+    on, the text of before with it off. Nothing was sent. A 409 of a draft that
+    another send holds says so (task 5642), and never "the draft changed"."""
+    said = str(getattr(exc, "detail", "") or "")
+    if said.startswith(_DRAFT_SENDING_PREFIX):
+        return _DRAFT_SENDING
     if files_version:
         return await _send_changed_text(draft_id, draft, _SEND_CHANGED_ACT)
     return _SEND_CHANGED_OFF
