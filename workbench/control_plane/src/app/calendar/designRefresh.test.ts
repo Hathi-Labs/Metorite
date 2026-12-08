@@ -11,6 +11,10 @@
  *    apps keep their look, also with the flag on.
  * 3. The rules spell no colour and set no accent token. They read the
  *    `--rf-*` palette and the accent only.
+ * 4. The block sits after the THEME-1f floor, and each size is 12 px or more
+ *    at compact density (0.92). The date and the rail title sit on a
+ *    `text-xs` element, so their rules double the mark to tie the floor.
+ *    The later rule wins a tie.
  *
  * Mutation: drop a `DESIGN_REFRESH ?` gate, or the page mark from a selector -> red.
  */
@@ -122,6 +126,34 @@ describe("the Calendar page refresh (AROH-8 stage 8c)", () => {
     for (const m of bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       if (!/\[data-rf-cal-(col|hour|event)\]|\[data-rf-cal-event=/.test(m[1])) continue;
       expect(m[2], m[1]).not.toMatch(/\b(height|font-size|line-height|padding[\w-]*|margin[\w-]*|border-width|top)\s*:/);
+    }
+  });
+
+  it("sits after the THEME-1f floor", () => {
+    const css = read("../globals.css");
+    const floor = css.indexOf("font-size: max(12px, var(--text-caption))");
+    expect(floor).toBeGreaterThan(-1);
+    expect(css.indexOf(HEAD)).toBeGreaterThan(floor);
+  });
+
+  it("keeps each size at 12 px or more at compact density", () => {
+    const body = calendarBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const sizes = [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(sizes.length).toBeGreaterThan(5);
+    for (const v of sizes) {
+      if (v.startsWith("max(12px,")) continue;
+      const rem = v.match(/^([\d.]+)rem$/);
+      expect(rem, v).not.toBeNull();
+      expect(Number(rem![1]) * 16 * 0.92, v).toBeGreaterThanOrEqual(12);
+    }
+  });
+
+  it("gives the date and the rail title a rule as specific as the floor", () => {
+    // The floor is (0,4,1). A doubled mark makes these (0,4,1) too, and the
+    // block comes after the floor, so these sizes win.
+    const sel = selectors(calendarBlock());
+    for (const mark of ["data-rf-cal-date", "data-rf-cal-title"]) {
+      expect(sel, mark).toContain(`html[data-refresh] [data-design-refresh="calendar"] [${mark}][${mark}]`);
     }
   });
 });

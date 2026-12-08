@@ -3991,7 +3991,11 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
    The grid keeps its geometry. JS sets the hour height and the top and the
    height of each block, so no rule here changes a size that JS measures. A
    block keeps its fill, its type and its state bar. An external event keeps its look.
-   The now line keeps the accent. */
+   The now line keeps the accent.
+
+   This block sits after the THEME-1f floor, and no size here goes below
+   12 px at compact density. A rule on a `text-xs` element doubles its mark.
+   Then it is as specific as the floor, and it wins because it comes later. */
 html[data-refresh] [data-design-refresh="calendar"] {
   background: var(--rf-canvas);
 }
@@ -4002,7 +4006,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-app-bar] h1 {
   font-weight: 600;
   color: var(--rf-ink);
 }
-html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-date] {
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-date][data-rf-cal-date] {
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--rf-ink);
@@ -4013,7 +4017,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-modes] {
   background: color-mix(in srgb, var(--rf-card-line) 45%, transparent);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode] {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode="on"] {
   --tw-shadow: var(--rf-card-shadow);
@@ -4021,13 +4025,13 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode="on"] {
   color: var(--rf-ink);
 }
 
-/* The week head: the day name is the quiet ink. The date is 16 px bold ink.
+/* The week head: the day name is 12 px in the quiet ink. The date is 16 px bold ink.
    Today keeps the accent. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] {
   border-left-color: var(--rf-card-line);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] > div:first-child {
-  font-size: 0.6875rem;
+  font-size: max(12px, 0.75rem);
   letter-spacing: 0.04em;
   color: var(--rf-ink-3);
 }
@@ -4046,7 +4050,7 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div {
 }
 /* The label only: the row keeps its inline HOUR_PX height. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div > span {
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-col] {
   border-left-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
@@ -4076,13 +4080,13 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail] {
   background: var(--rf-card);
   box-shadow: var(--rf-card-shadow);
 }
-html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-title] {
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-title][data-rf-cal-title] {
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--rf-ink);
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] > div:first-child .text-\[11px\] {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
 }
 /* A rail card: the Projects card. The 8b radius, a 1 px sage line, the warm
    shadow, and a 15 px ink title. The hover lift keeps its look. */
