@@ -15,6 +15,8 @@ import "./utilities";
 import { filesFrom } from "./fileDropModel";
 import { formatMoney, isMoney } from "./format";
 import type { MoneyValue } from "./format";
+import { itemOf, kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 
 export interface AppNavItem {
   id: string;
@@ -26,8 +28,12 @@ export interface AppNavItem {
 }
 
 export interface AppShellProps {
-  /** The pages of the app, as a list at the left. */
-  nav: AppNavItem[];
+  /** The pages of the app, as a list at the left. Each is `{ id, label, icon?, meta? }`. `value` for `id`, and `badge` for `meta`, work too. */
+  nav?: AppNavItem[];
+  /** The same as `nav`. */
+  items?: AppNavItem[];
+  /** The label of the top bar. Default: the label of the active page. */
+  pageTitle?: string;
   /** The name of the app, above the list. */
   title?: string;
   /** Buttons at the right of the top bar. */
@@ -35,12 +41,34 @@ export interface AppShellProps {
   /** The page now shown. Leave it out to let the shell keep it. */
   active?: string;
   onNavigate?: (id: string) => void;
+  /** The same as `active`. */
+  activeNav?: string;
+  /** The same as `onNavigate`. */
+  onNav?: (id: string) => void;
+  /** The same as `onNavigate`. */
+  onNavChange?: (id: string) => void;
   /** The page. A function gets the id of the active page. */
   children?: ReactNode | ((active: string) => ReactNode);
   className?: string;
 }
 
-export function AppShell({ nav, title, actions, active, onNavigate, children, className }: AppShellProps): ReactElement {
+const APP_SHELL: PartSpec = {
+  known: ["nav", "title", "pageTitle", "actions", "active", "onNavigate", "children", "className"],
+  aliases: {
+    items: "nav", navItems: "nav",
+    activeNav: "active", value: "active", selected: "active",
+    onNav: "onNavigate", onNavChange: "onNavigate", onSelect: "onNavigate", onChange: "onNavigate", onValueChange: "onNavigate",
+  },
+  hint: "Use nav (an array of {id, label, icon?, meta?}), title, actions, active and onNavigate(id).",
+};
+
+export function AppShell(raw: AppShellProps): ReactElement {
+  const { nav: given, items, title, pageTitle, actions, active, onNavigate, children, className } = kitProps("AppShell", raw, APP_SHELL);
+  const nav = (given ?? items ?? []).map((n) => {
+    const item = itemOf<AppNavItem>(n, ["id", "value", "key"], ["label", "title", "name"]);
+    const o = n as unknown as Record<string, unknown>;
+    return { ...item, id: item.id ?? "", label: item.label ?? "", meta: item.meta ?? (o?.badge as ReactNode) ?? (o?.count as ReactNode) };
+  });
   const [current, setCurrent] = useControllable<string>(active, nav[0]?.id ?? "", onNavigate);
   const page = nav.find((n) => n.id === current);
   return (
@@ -66,7 +94,7 @@ export function AppShell({ nav, title, actions, active, onNavigate, children, cl
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-4 py-2">
-          <span className="truncate text-sm font-medium text-foreground">{page?.label ?? title}</span>
+          <span className="truncate text-sm font-medium text-foreground">{pageTitle ?? page?.label ?? title}</span>
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         </header>
         <main className="min-w-0 flex-1 p-4 @[40rem]:p-6">{typeof children === "function" ? children(current) : children}</main>
@@ -79,11 +107,20 @@ export function AppShell({ nav, title, actions, active, onNavigate, children, cl
 export interface PageHeaderProps {
   title: string;
   description?: string;
+  /** The same as `description`. */
+  subtitle?: string;
   actions?: ReactNode;
   className?: string;
 }
 
-export function PageHeader({ title, description, actions, className }: PageHeaderProps): ReactElement {
+const PAGE_HEADER: PartSpec = {
+  known: ["title", "description", "actions", "className"],
+  aliases: { subtitle: "description", message: "description" },
+  hint: "Use title, description, actions and className.",
+};
+
+export function PageHeader(raw: PageHeaderProps): ReactElement {
+  const { title, description, actions, className } = kitProps("PageHeader", raw, PAGE_HEADER);
   return (
     <div className={cx("mb-4 flex flex-wrap items-start justify-between gap-3", className)}>
       <div className="min-w-0">
@@ -108,6 +145,9 @@ export interface KitStatTileProps {
   icon?: string;
   /** False when a rise is bad, such as a cost. Default: a rise is good. */
   good?: boolean;
+  /** A quiet line under the value, such as "of 12 parts". */
+  hint?: string;
+  className?: string;
 }
 
 /** The sign of a change: a number as it is, text such as "+12%" or "-3%" by its first mark. Null for none. */
@@ -118,12 +158,19 @@ export function deltaSign(delta: string | number | undefined): 1 | -1 | 0 | null
   return n > 0 ? 1 : -1;
 }
 
-export function StatTile({ label, value, delta, deltaLabel, unit, icon, good = true }: KitStatTileProps): ReactElement {
+const STAT_TILE: PartSpec = {
+  known: ["label", "value", "delta", "deltaLabel", "unit", "icon", "good", "hint", "className"],
+  aliases: { description: "hint", helper: "hint", subtitle: "hint", change: "delta" },
+  hint: "Use label, value (text, number or money), delta, deltaLabel, unit, icon, good and hint.",
+};
+
+export function StatTile(raw: KitStatTileProps): ReactElement {
+  const { label, value, delta, deltaLabel, unit, icon, good = true, hint, className } = kitProps("StatTile", raw, STAT_TILE);
   const sign = deltaSign(delta);
   const tone = sign === 0 || sign === null ? "text-muted-foreground" : (sign > 0) === good ? "text-success" : "text-destructive";
   const text = typeof delta === "number" ? String(Math.abs(delta)) : String(delta ?? "").replace(/^[+\-−▲▼\s]+/, "");
   return (
-    <div className="min-w-0 rounded-xl border border-border bg-card p-3">
+    <div className={cx("min-w-0 rounded-xl border border-border bg-card p-3", className)}>
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         {icon ? <Icon name={icon} size={13} /> : null}
         <span className="truncate">{label}</span>
@@ -132,6 +179,7 @@ export function StatTile({ label, value, delta, deltaLabel, unit, icon, good = t
         {isMoney(value) ? formatMoney(value) : (value as string | number)}
         {unit ? <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span> : null}
       </div>
+      {hint ? <div className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</div> : null}
       {sign !== null ? (
         <div className={cx("mt-0.5 flex items-center gap-1 text-xs", tone)}>
           {sign === 1 ? <Icon name="ArrowUp" size={12} /> : sign === -1 ? <Icon name="ArrowDown" size={12} /> : null}
@@ -149,10 +197,21 @@ export interface KitEmptyStateProps {
   description?: string;
   /** A button that fixes the cause. */
   action?: ReactNode;
+  /** The words of a button, with `onAction`: the short form of `action`. */
+  actionLabel?: string;
+  onAction?: () => void;
   className?: string;
 }
 
-export function EmptyState({ icon = "Inbox", title, description, action, className }: KitEmptyStateProps): ReactElement {
+const EMPTY_STATE: PartSpec = {
+  known: ["icon", "title", "description", "action", "actionLabel", "onAction", "className"],
+  aliases: { subtitle: "description", message: "description", body: "description" },
+  hint: "Use icon, title, description, action (a node) or actionLabel with onAction.",
+};
+
+export function EmptyState(raw: KitEmptyStateProps): ReactElement {
+  const { icon = "Inbox", title, description, action: node, actionLabel, onAction, className } = kitProps("EmptyState", raw, EMPTY_STATE);
+  const action = node ?? (actionLabel ? <Button variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button> : null);
   return (
     <div className={cx("flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center", className)}>
       <div className="flex h-10 w-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">

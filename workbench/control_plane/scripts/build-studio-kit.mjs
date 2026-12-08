@@ -13,6 +13,7 @@
  *   types/cc.d.ts       the `window.cc` of a custom screen (`lib/studio/screenRuntime.ts`)
  *   types/ui-kit.d.ts   the types of `@cc/ui/blocks` (`lib/artifactUiBlocks.ts`)
  *   mock/door.ts        a copy of `lib/studio/outsideKit/mockDoor.ts`
+ *   mock/writeBody.ts   a copy of `lib/studio/outsideKit/writeBody.ts`, which the mock door imports
  *   screen_imports.json the imports of a screen, from `lib/studio/screenCompile.ts`, and the
  *                       devDependencies of the kit `package.json` (STU-STORE-3, task 5574)
  *   check/screen-compile.mjs  the compile of `npm run check`: `outsideKit/screenCheck.ts`,
@@ -43,6 +44,7 @@ const SRC = path.join(ROOT, "src");
 const BLOCKS = path.join(SRC, "lib", "artifactUiBlocks.ts");
 const RUNTIME = path.join(SRC, "lib", "studio", "screenRuntime.ts");
 const MOCK = path.join(SRC, "lib", "studio", "outsideKit", "mockDoor.ts");
+const WRITE_BODY = path.join(SRC, "lib", "studio", "outsideKit", "writeBody.ts");
 const COMPILE = path.join(SRC, "lib", "studio", "screenCompile.ts");
 const CHECK = path.join(SRC, "lib", "studio", "outsideKit", "screenCheck.ts");
 
@@ -276,6 +278,11 @@ export function mockDoor() {
   return `${HEADER("src/lib/studio/outsideKit/mockDoor.ts")}\n${readFileSync(MOCK, "utf-8").replace(/\r\n/g, "\n")}`;
 }
 
+/** `mock/writeBody.ts`: a copy of the write normaliser that the mock door imports (STU-CF-R3). */
+export function mockWriteBody() {
+  return `${HEADER("src/lib/studio/outsideKit/writeBody.ts")}\n${readFileSync(WRITE_BODY, "utf-8").replace(/\r\n/g, "\n")}`;
+}
+
 // ─── the imports of a screen and the kit compile (STU-STORE-3, task 5574) ───
 
 /** The exports of `screenCompile.ts`, run in a sandbox of node. The ONE policy, never a copy. */
@@ -413,6 +420,7 @@ export function kitFiles() {
     "types/cc.d.ts": ccTypes(prog),
     "types/ui-kit.d.ts": uiKitTypes(prog),
     "mock/door.ts": mockDoor(),
+    "mock/writeBody.ts": mockWriteBody(),
     "screen_imports.json": screenImports(),
     "check/screen-compile.mjs": screenCompileCheck(),
   };

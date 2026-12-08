@@ -52,10 +52,11 @@ describe("the mock door", () => {
     expect(rows).toEqual([{ id: "v1", status: "Closed" }, { id: "s3", title: "New" }]);
   });
 
-  it("refuses a flat write, a gone record and an unknown action", async () => {
+  it("takes a flat write as the real door does (STU-CF-R3), and refuses a gone record and an unknown action", async () => {
     const door = createMockDoor({ visit: VISITS });
-    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
-    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(false);
+    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(true);
+    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(true);
+    expect((await door.read({ action: "object:visit.get", args: { id: "v1" } }))[0]).toMatchObject({ status: "Closed" });
     expect(await door.run("object:visit.update", { id: "nope", data: {} })).toEqual({ ok: false, message: "That record is gone." });
     expect(await door.run("object:visit.delete", { id: "nope" })).toEqual({ ok: false, message: "That record is gone." });
     expect(await door.run("object:customer.create", { data: {} })).toEqual({ ok: false, message: MOCK_REFUSAL });
@@ -128,10 +129,12 @@ describe("the mock door", () => {
     await expect(list({ page_size: "+100" })).rejects.toThrow(MOCK_PAGE_REASON);
   });
 
-  it("imports nothing, so the copy in the kit runs alone", async () => {
+  it("imports only ./writeBody, which the kit ships beside it", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(new URL("./mockDoor.ts", import.meta.url), "utf-8");
-    expect(src).not.toMatch(/^import /m);
+    expect(src.match(/^import .*$/gm)).toEqual(['import { writeBody } from "./writeBody";']);
+    const body = readFileSync(new URL("./writeBody.ts", import.meta.url), "utf-8");
+    expect(body).not.toMatch(/^import /m);
     expect(src).not.toMatch(/\bfetch\(/);
   });
 });

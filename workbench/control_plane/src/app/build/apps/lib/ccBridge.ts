@@ -1346,6 +1346,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
+      // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
+      const unknown = opts.door.vet?.(source.action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       return reads.run(async () => {
         let rows: Row[];
         try {
@@ -1361,6 +1364,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     "door.run": async (args, gone) => {
       const { action, args: body } = runArgs(args);
+      // STU-CF-R3 (task 5554): an invented action fails loud, before the member is asked.
+      const unknown = opts.door.vet?.(action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       return card(action, body, gone);
     },
     // STU-CF-R3 A2. The writes of an object of the app: direct after a click, else the card.

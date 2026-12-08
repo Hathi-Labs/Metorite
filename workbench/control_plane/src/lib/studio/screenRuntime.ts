@@ -33,6 +33,8 @@ import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
+import { readResult } from "@/lib/studio/readResult";
 
 /** STU-CF-R3 A1. Who views the screen. No key holds an org id or a tenant id. */
 interface ScreenViewer {
@@ -202,14 +204,29 @@ function reportRender(painted: boolean, note?: string): void {
   }
 }
 
-/** After the first commit, one frame later: report whether `#root` holds a painted screen. */
+/** How long the beacon waits for an animation frame before it reports anyway. */
+const BEACON_FALLBACK_MS = 500;
+
+/**
+ * After the first commit, one frame later: report whether `#root` holds a painted screen. A frame that the
+ * browser does not draw (off screen, or in a hidden tab) gets no animation frame, so a timer reports too.
+ * The first of the two reports, once. `rootPainted` reads the DOM only, so it needs no drawn frame.
+ */
 function RenderBeacon(): null {
   React.useEffect(() => {
-    const id = requestAnimationFrame(() => {
+    let done = false;
+    const report = () => {
+      if (done) return;
+      done = true;
       const root = document.getElementById("root");
       reportRender(!!root && rootPainted(root), root && rootPainted(root) ? undefined : "The screen drew nothing.");
-    });
-    return () => cancelAnimationFrame(id);
+    };
+    const id = requestAnimationFrame(report);
+    const timer = setTimeout(report, BEACON_FALLBACK_MS);
+    return () => {
+      cancelAnimationFrame(id);
+      clearTimeout(timer);
+    };
   }, []);
   return null;
 }
@@ -220,6 +237,16 @@ function refusedWords(err: unknown): string {
   if (e && typeof e.reason === "string" && e.reason) return e.reason;
   if (e && typeof e.message === "string" && e.message) return e.message;
   return "The change did not run.";
+}
+
+/**
+ * STU-CF-R3. A refusal of an action that the app does not know (`doorVet.ts`) is a fault of the screen, not of the
+ * member. The frame writes it with `console.error`, so the render check of the draft fails the screen.
+ * Any other refusal stays quiet: a decline, a busy door and a read-only app are not faults of the code.
+ */
+function logUnknownAction(err: unknown): void {
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  if (typeof reason === "string" && reason.startsWith(UNKNOWN_ACTION)) console.error(reason);
 }
 
 /** The answer of a spend, as an `ActionResult`. A screen reads `ok`, `message` and `data` only. */
@@ -243,14 +270,22 @@ export function frameDoor(): StudioDataDoor {
   return {
     scope: "screen:frame",
     async read(source: StudioSource): Promise<Row[]> {
-      const rows = await sdk().door.read(source);
+      let rows: unknown;
+      try {
+        rows = await sdk().door.read(source);
+      } catch (err) {
+        logUnknownAction(err);
+        throw err;
+      }
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
-      return rows as Row[];
+      // The rows also answer `ok`, `rows` and `records`, the shape a model often writes for a read (task 5554).
+      return readResult(rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
+        logUnknownAction(err);
         return { ok: false, message: refusedWords(err) };
       }
     },

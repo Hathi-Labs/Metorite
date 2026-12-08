@@ -183,6 +183,13 @@ export interface StudioDataDoor {
    * real door has one. With none, each of those methods of a screen gets one fixed refusal.
    */
   sdk?: ScreenSdkHost;
+  /**
+   * STU-CF-R3. The sentence of an action that this door does not know (`doorVet.ts`), or null. The
+   * dispatcher of a screen asks it before a read and before a write. A sentence refuses the call with
+   * the sentence as its reason, and the frame writes it with `console.error`, so the render check of
+   * the draft fails a screen that invents an action. Optional: a door with none vets nothing.
+   */
+  vet?(action: string): string | null;
 }
 
 /** STU-CF-R3 A1. Who views a screen. It holds no org id, no tenant id and no user id. */

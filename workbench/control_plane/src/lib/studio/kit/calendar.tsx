@@ -11,6 +11,8 @@ import { statusAccent } from "@/lib/statusAccent";
 import { dayParts, eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
 import type { CalendarEventData, DayNumber } from "./calendarModel";
 import { cx, useControllable } from "./cx";
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 import "./utilities";
 
 export type { CalendarEventData } from "./calendarModel";
@@ -44,9 +46,16 @@ const text = (n: DayNumber): string => {
   return `${p.y}-${String(p.m + 1).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
 };
 
-export function CalendarMonth({
-  events, month, defaultMonth, onMonthChange, onEventClick, onDayClick, today, weekStartsOn = 1, maxPerDay = 3, className,
-}: CalendarMonthProps): ReactElement {
+const CALENDAR: PartSpec = {
+  known: ["events", "month", "defaultMonth", "onMonthChange", "onEventClick", "onDayClick", "today", "weekStartsOn", "maxPerDay", "className"],
+  aliases: { items: "events", onSelectEvent: "onEventClick", onEventSelect: "onEventClick", onSelectDay: "onDayClick" },
+  hint: "Use events (an array of {id, title, date}), month, onMonthChange, onEventClick(event), onDayClick(day) and today.",
+};
+
+export function CalendarMonth(raw: CalendarMonthProps): ReactElement {
+  const { events: eventsIn, month, defaultMonth, onMonthChange, onEventClick, onDayClick, today, weekStartsOn = 1, maxPerDay = 3, className } =
+    kitProps("CalendarMonth", raw, CALENDAR);
+  const events = Array.isArray(eventsIn) ? eventsIn : [];
   const now = today === undefined ? toDay(new Date()) : toDay(today);
   const nowParts = dayParts(now);
   const asDate = month instanceof Date;

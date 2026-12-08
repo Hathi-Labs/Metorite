@@ -76,9 +76,12 @@
  * each call rejects with the sentence of an org with no credits, of a viewer at the monthly cap, or
  * of a call that the AI refused.
  *
- * This file imports nothing, so the copy in the kit runs alone.
+ * A write takes the shape of a bare row too, as the real door does (`writeBody.ts` beside it, STU-CF-R3).
+ * This file imports only `./writeBody`, which the kit ships beside it.
  * Fence: `mockDoor.test.ts` beside it.
  */
+
+import { writeBody } from "./writeBody";
 
 export type MockRow = Record<string, unknown>;
 
@@ -191,8 +194,9 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
       if (m?.[2] === "get") return rows.filter((r) => r.id === source.args?.id).map(copy);
       return [];
     },
-    async run(action: string, args?: Record<string, unknown>): Promise<MockResult> {
+    async run(action: string, given?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
+      const args = writeBody(String(action), given);
       if (!m) return { ok: false, message: MOCK_REFUSAL };
       try {
         applyWrite(stores, m[1], m[2], args?.id, args?.data);

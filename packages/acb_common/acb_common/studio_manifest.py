@@ -169,6 +169,12 @@ MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`
 
+#: STU-CF-R3. The sample rows that an object may carry for the preview of the Studio IDE: at most this
+#: many rows for each object, and at most this many bytes of JSON for each object. The live door never
+#: reads them, and publish never writes them to the object store.
+MAX_SAMPLE_ROWS = 8
+MAX_SAMPLE_BYTES = 8 * 1024
+
 #: A key that v1 refuses, and the slice that lifts the refusal.
 # `rules` is an object key since C6 (a list beside `fields`). `state_machine` and `states`
 # stay refused, so a rule has one spelling. A formula is a rule of kind `formula` (C7a),
@@ -444,6 +450,10 @@ class ObjectDef(_Strict):
     #: D22b-1. The object holds the comments of the object that it names.
     #: `_check_notes` holds the rules, with `studio_fields.notes_problem`.
     notes_of: str | None = Field(default=None, pattern=rf"^{_NAME}$")
+    #: STU-CF-R3. The rows that the preview of the Studio IDE shows for this object. A row holds field
+    #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
+    #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
+    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
 
 
 class ActionDef(_Strict):
@@ -1040,11 +1050,14 @@ def _scan(
             here = [*loc, k]
             lk = str(k).lower()
             in_object = k == "rules" and len(loc) == 2 and loc[0] == "objects"
+            # STU-CF-R3: a key of a sample row is a field key of its object, such as `colour`. `_check_samples`
+            # holds it to the declared fields, so this scan skips the key and the style names of its value.
+            in_sample = len(loc) == 4 and loc[0] == "objects" and loc[2] == "samples"
             if (isinstance(k, str) and k in RESERVED_KEYS and key not in _DATA_KEYS
                     and not in_object):
                 out.append(_err(_path(here), _reserved(k, RESERVED_KEYS[k], "Key ")))
                 continue
-            if lk in _COLOR_KEYS:
+            if lk in _COLOR_KEYS and not in_sample:
                 out.append(
                     _err(
                         _path(here),
@@ -1053,7 +1066,7 @@ def _scan(
                     )
                 )
                 continue
-            sub_key = key if key in _DATA_KEYS else lk
+            sub_key = "" if in_sample else key if key in _DATA_KEYS else lk
             _scan(v, here, out, sub_key, secret or is_secret_key(k), depth + 1)
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -1921,6 +1934,27 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
     _check_notes(m, parsed, out)
+    _check_samples(m, out)
+
+
+def _check_samples(m: Manifest, out: list[ManifestError]) -> None:
+    """STU-CF-R3. A sample row names fields of its own object, never `id`, and the rows of one object
+    fit :data:`MAX_SAMPLE_BYTES`. The value rules are the preview's: a row that fails them is dropped there."""
+    for oi, o in enumerate(m.objects):
+        if not o.samples:
+            continue
+        base = f"$.objects[{oi}].samples"
+        keys = {f.key for f in o.fields}
+        for si, row in enumerate(o.samples):
+            for k in row:
+                if k == "id":
+                    out.append(_err(f"{base}[{si}].id", "A sample row has no `id`. The preview gives each row its own id."))
+                elif k not in keys:
+                    out.append(_err(f"{base}[{si}].{_short(k)}",
+                                    "A sample row names only fields of its object." + _got(k)))
+        size = len(json.dumps(o.samples, ensure_ascii=False).encode("utf-8"))
+        if size > MAX_SAMPLE_BYTES:
+            out.append(_err(base, f"The sample rows of one object hold at most {MAX_SAMPLE_BYTES // 1024} KiB. Shorten them."))
 
 
 def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
