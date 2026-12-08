@@ -1,0 +1,7 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"id": "f0000000-0000-4000-8000-000000000001", "displayName": "SYNTHETIC Trading Ltd", "currencyCode": "INR"}
+  ]
+}

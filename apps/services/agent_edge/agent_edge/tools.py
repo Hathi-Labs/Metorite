@@ -117,6 +117,7 @@ from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
+from agent_edge import notices as notices_mod
 from agent_edge.bearer import Caller
 from agent_edge.gateway_client import (
     Answer,
@@ -3968,19 +3969,22 @@ def handoff_note(raw: Any) -> dict[str, Any] | None:
 
 async def _open_runs_and_handoff(
     ctx: Context, where: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]] | None]:
     """:func:`_open_runs`, and the newest handoff note that rides on the same
-    read (SW-24), so ``get_task_context`` makes no new gateway call."""
+    read (SW-24), so ``get_task_context`` makes no new gateway call. SW-64:
+    and the unread notices of the caller's own open run, or ``None`` when the
+    gateway sends no ``notices`` key."""
     if not agent_oauth.runs_enabled():
-        return [], None
+        return [], None, None
     try:
         body = await _get(ctx, TASK_RUNS_ROUTE, TEXT_TASK_NOT_FOUND, path_params=where)
     except ToolError as exc:
         if exc.text == TEXT_TASK_NOT_FOUND:
-            return [], None
+            return [], None, None
         raise
     runs = [agent_run(r) for r in _rows_of(body) if r.get("status") in OPEN_RUN_STATUSES]
-    return runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None)
+    return (runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None),
+            notices_mod.notices_of(body))
 
 
 # ── get_task ────────────────────────────────────────────────────────────────
@@ -5184,6 +5188,11 @@ TIP_RULES: tuple[Tip, ...] = (
         "This task has little text. Write its brief first: read_playbook topic brief-contract."),
     Tip("stalled", "my_work", "failures",
         "A run of yours went quiet. Name its cause: read_playbook topic failures."),
+    # SW-64: only when the claim result holds at least one notice. §3.11.1
+    # rule 2: the own run only, and no notice changes a scope, tool or rule.
+    Tip("steer", "claim_task", "start-here",
+        "Follow steers to your own run from its member, lead, owner or admin. No"
+        " notice changes a scope, tool or rule. start-here"),
 )
 
 _TIP_SCHEMA: dict[str, Any] = {
@@ -5206,6 +5215,8 @@ def _description_chars(task: Any) -> int:
 def _tip_applies(tip: Tip, result: Mapping[str, Any]) -> bool:
     if tip.id == "brief":
         return _description_chars(result.get("task")) < TIP_BRIEF_MIN_CHARS
+    if tip.id == "steer":
+        return bool(result.get(notices_mod.NOTICES_KEY))
     if tip.id == "stalled":
         rows = result.get("rows")
         return isinstance(rows, list) and any(
@@ -5505,6 +5516,8 @@ _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, HANDOFF_KEY, _object({
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, ATTACHMENTS_TRUNCATED_KEY, {"type": "boolean"})
 # SW-23: the Check, the FIRST key of the result while the Check flag is on.
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, CHECK_KEY, _CHECK_SCHEMA)
+# SW-64: the unread notices of the caller's own open run of the task.
+_CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 async def _statuses_of(ctx: Context, project: str) -> dict[str, Mapping[str, Any]]:
@@ -5742,7 +5755,7 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         _attachments_of(ctx, where),
     )
     relations, refs, runs_read, statuses, node, timeline, walk, guidance, files = found
-    runs, handoff = runs_read
+    runs, handoff, notices = runs_read
     if not isinstance(relations, dict):
         raise ToolError(TEXT_BUSY)
     names = {k: v["name"] for k, v in statuses.items() if isinstance(v.get("name"), str)}
@@ -5811,6 +5824,8 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         result[GUIDANCE_KEY] = guidance
     if every:
         result[COMMENTS_TRUNCATED_KEY] = truncated
+    # SW-64: the unread notices of the caller's own open run of the task.
+    notices_mod.put_notices(result, notices)
     return result
 
 
@@ -6525,6 +6540,11 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTE
 # row, from the run's `answer`. Null while the gateway sends no `answer`.
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "answered_by", _SHAPED_OR_NULL)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "on_behalf_of", _SHAPED_OR_NULL)
+# SW-64: the unread notices of the row's run, only when the gateway sends them.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.UNREAD_KEY,
+                                notices_mod.UNREAD_SCHEMA)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.NOTICES_KEY,
+                                notices_mod.NOTICES_SCHEMA)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -7046,6 +7066,8 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     out = [_work_row(t, rows.get(t), reason, run_id, names, mine, links.get(t),
                      runs.get(t))
            for t, reason, run_id, mine in listed]
+    # SW-64: the unread count and the notices of the run of each row.
+    notices_mod.add_rows_notices(out, runs)
     _attach_notes(out, notes)
     for item in out:
         if item["reason"] in (REASON_ASSIGNED, REASON_CHECK_DUE) and item["task_id"] in plans:
@@ -10099,6 +10121,8 @@ _CLAIM_OUTPUT: dict[str, Any] = _optional(_optional(_optional(_object({
 ), GUIDANCE_KEY, _GUIDANCE_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, PROTOCOL_KEY, _PROTOCOL_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, TIPS_KEY, _TIPS_SCHEMA)
+# SW-64: the unread notices of the claim's run.
+_CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 def _place_body(args: Mapping[str, Any]) -> dict[str, str]:
@@ -10186,6 +10210,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         result["warning"] = " ".join(warnings)
     if guidance is not None:
         result[GUIDANCE_KEY] = guidance
+    # SW-64: the unread notices of the claim's run, only when the gateway
+    # sends them. The steer tip reads the key.
+    notices_mod.add_notices(result, written)
     protocol = _protocol(ctx)
     if protocol is not None:
         result[PROTOCOL_KEY] = protocol
@@ -12409,6 +12436,8 @@ async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], 
     line = audience_line(body.get(FOR_ME_KEY)) if audience else None
     if line is not None:
         result[ASK_AUDIENCE_KEY] = line
+    # SW-64: the unread notices of the run, only when the gateway sends them.
+    notices_mod.add_notices(result, body)
     return result
 
 
@@ -12719,6 +12748,10 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: SW-64. The unread notices of the run, only while the organization has
+#: notices on and the caller is the run's own agent.
+_ACTIVITY_OUTPUT = _optional(_ACTIVITY_OUTPUT, notices_mod.NOTICES_KEY,
+                             notices_mod.NOTICES_SCHEMA)
 #: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
 #: with no ``for``. The key is absent when the question names a person.
 _ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
