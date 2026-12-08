@@ -13,23 +13,16 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import re
 import ssl
 
+from tally_bridge.settings import normal_pin
+
 TLS_CHOICES = ("verify", "pin", "plain")
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+__all__ = ["TLS_CHOICES", "PinMismatch", "context_for", "fingerprint", "normal_pin"]
 
 
 class PinMismatch(ssl.SSLError):
     """The leaf certificate of the server is not the pinned one."""
-
-
-def normal_pin(text: str) -> str:
-    """A SHA-256 fingerprint as 64 lower-case hex characters, with no colons."""
-    pin = text.replace(":", "").strip().lower()
-    if not _SHA256.match(pin):
-        raise ValueError("A pin is the SHA-256 of the certificate: 64 hex characters.")
-    return pin
 
 
 def fingerprint(der: bytes) -> str:

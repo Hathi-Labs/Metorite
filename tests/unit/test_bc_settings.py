@@ -8,6 +8,7 @@ it is off. §3.8.15.2 gives the checks of ``bc_url`` and ``bc_instance``, and
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -148,11 +149,25 @@ def test_pin_needs_a_sha256():
     Settings(bc_tls="pin", bc_cert_sha256=PIN).validate()
 
 
-def test_a_pin_with_colons_or_upper_case_is_stored_as_64_lower_hex():
+def test_a_pin_with_colons_or_upper_case_is_stored_as_64_lower_hex(tmp_path):
     raw = ":".join(["AB"] * 32)
-    s = Settings(bc_tls="pin", bc_cert_sha256=raw).validate()
+    s = settings_from_mapping({"BC_TLS": "pin", "BC_CERT_SHA256": raw})
     assert s.bc_cert_sha256 == "ab" * 32
-    assert Settings(bc_cert_sha256="CD" * 32).validate().bc_cert_sha256 == "cd" * 32
+    env = EnvSettingsStore({"TALLY_BRIDGE_BC_CERT_SHA256": "CD" * 32}).load()
+    assert env.bc_cert_sha256 == "cd" * 32
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"BC_TLS": "pin", "BC_CERT_SHA256": raw}), encoding="utf-8"
+    )
+    assert FileSettingsStore(tmp_path / "settings.json").load().bc_cert_sha256 == "ab" * 32
+
+
+def test_validate_only_checks_the_pin_and_changes_nothing():
+    s = Settings(bc_cert_sha256="AB" * 32)
+    with pytest.raises(SettingsError, match="BC_CERT_SHA256"):
+        s.validate()
+    assert s.bc_cert_sha256 == "AB" * 32
+    with pytest.raises(SettingsError):
+        settings_from_mapping({"BC_CERT_SHA256": "zz"})
 
 
 def test_the_bc_settings_round_trip(tmp_path):

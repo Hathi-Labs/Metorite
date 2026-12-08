@@ -22,7 +22,6 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from tally_bridge import brand
-from tally_bridge.bc.reader.tls import normal_pin
 
 # Metorite stops waiting for one tool call at 30 seconds (brief section 3).
 METORITE_CALL_LIMIT_S = 30.0
@@ -129,6 +128,17 @@ _BC_INSTANCE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
+def normal_pin(text: str) -> str:
+    """A SHA-256 fingerprint as 64 lower-case hex characters, with no colons.
+
+    The one home of the pin form. ``bc/reader/tls.py`` imports it from here,
+    so the settings import nothing of the reader. Raises ValueError."""
+    pin = text.replace(":", "").strip().lower()
+    if not _SHA256_HEX.match(pin):
+        raise ValueError("A pin is the SHA-256 of the certificate: 64 hex characters.")
+    return pin
+
+
 def _check_bc(s: Settings) -> None:
     """BC-OP-2: the kind, and the settings of the BC reader (§3.8.15.2,
     §3.8.15.3 and §3.8.15.7). The loopback check of TALLY_URL stays for Tally."""
@@ -143,17 +153,11 @@ def _check_bc(s: Settings) -> None:
         raise SettingsError("BC_AUTH must be basic or windows.")
     if s.bc_tls not in ("verify", "pin", "plain"):
         raise SettingsError("BC_TLS must be verify, pin or plain.")
-    if s.bc_cert_sha256:
-        try:
-            pin = normal_pin(s.bc_cert_sha256)
-        except ValueError as exc:
-            raise SettingsError(
-                "BC_CERT_SHA256 must be the SHA-256 of the certificate: 64 hex characters."
-            ) from exc
-        # Settings is frozen. The stored form is 64 lower-case hex characters.
-        object.__setattr__(s, "bc_cert_sha256", pin)
-    if s.bc_tls == "pin" and not _SHA256_HEX.match(s.bc_cert_sha256):
-        raise SettingsError("BC_TLS pin needs BC_CERT_SHA256: 64 hex characters.")
+    if s.bc_cert_sha256 and not _SHA256_HEX.match(s.bc_cert_sha256):
+        # The loaders store the normal form (``normal_pin``). validate only checks.
+        raise SettingsError("BC_CERT_SHA256 must be 64 lower-case hex characters, with no colons.")
+    if s.bc_tls == "pin" and not s.bc_cert_sha256:
+        raise SettingsError("BC_TLS pin needs BC_CERT_SHA256: 64 lower-case hex characters.")
     if s.bc_mode not in ("", "api", "odata"):
         raise SettingsError("BC_MODE must be api or odata.")
     if s.bc_instance and not _BC_INSTANCE.match(s.bc_instance):
@@ -295,6 +299,9 @@ def settings_from_mapping(values: Mapping[str, str]) -> Settings:
                 kwargs[attr] = tuple(p.strip() for p in raw.split("|") if p.strip())
             elif kind is bool:
                 kwargs[attr] = _on_off(raw)
+            elif attr == "bc_cert_sha256":
+                # BC-OP-2: AB:CD:.. or upper case is stored as 64 lower-case hex.
+                kwargs[attr] = normal_pin(raw)
             else:
                 kwargs[attr] = kind(raw)
         except ValueError as exc:

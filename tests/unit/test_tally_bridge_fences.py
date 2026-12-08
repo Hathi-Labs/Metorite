@@ -198,3 +198,11 @@ def test_each_bc_fixture_that_we_wrote_is_synthetic():
         if f.is_file() and f.suffix == ".json" and "SYNTHETIC" not in f.name
     ]
     assert not names, names
+
+
+def test_the_settings_import_nothing_of_bc():
+    """The settings sit under the BC reader. ``bc/reader/tls.py`` imports
+    ``normal_pin`` from the settings, never the other way, so no import cycle
+    can form when a reader module imports the settings."""
+    bad = {m for m in _imports(PKG / "settings.py") if m.startswith("tally_bridge.bc")}
+    assert not bad, bad
