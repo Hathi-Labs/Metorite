@@ -24,12 +24,18 @@ on:
     paths:
       - "apps/connectors/tally_bridge/**"
       - "tests/unit/test_tally_bridge_*.py"
+      # BC-OP-2: the Business Central reader of the same program.
+      - "tests/unit/test_bc_*.py"
+      - "tests/unit/bc_fake_server.py"
       - ".github/workflows/tally-bridge-windows.yml"
   push:
     branches: [main]
     paths:
       - "apps/connectors/tally_bridge/**"
       - "tests/unit/test_tally_bridge_*.py"
+      # BC-OP-2: the Business Central reader of the same program.
+      - "tests/unit/test_bc_*.py"
+      - "tests/unit/bc_fake_server.py"
       - ".github/workflows/tally-bridge-windows.yml"
   workflow_dispatch:
 
@@ -57,6 +63,9 @@ jobs:
         shell: pwsh
         run: |
           $files = Get-ChildItem tests/unit/test_tally_bridge_*.py | ForEach-Object { $_.FullName }
+          # BC-OP-2: the BC reader tests. The NTLM acceptor of the fake BC
+          # server runs on Linux only, so those cases skip here with a reason.
+          $files += Get-ChildItem tests/unit/test_bc_*.py | ForEach-Object { $_.FullName }
           uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
             pytest -p no:cacheprovider -o timeout_method=thread -rs @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -69,3 +78,51 @@ jobs:
             tests/unit/test_tally_bridge_windows.py -k real_dpapi 2>&1 | Out-String
           Write-Output $out
           if ($out -notmatch '1 passed') { Write-Error "The real DPAPI test did not pass."; exit 1 }
+
+      - name: The BC truststore and bc.bin DPAPI cases must pass, not skip
+        shell: pwsh
+        run: |
+          $out = uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
+            pytest -p no:cacheprovider -o timeout_method=thread -rs `
+            tests/unit/test_bc_reader_auth.py::test_verify_runs_the_windows_store_on_windows `
+            tests/unit/test_bc_credentials.py::test_real_dpapi_round_trip_of_bc_bin 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { Write-Error "The BC Windows cases failed (exit $code)."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }
+
+  # CONN-7f (task 5701): build main 5ff367dd25 passed every test above, and
+  # its installed service crashed at every start on a real PC. This job builds
+  # the real installer, installs it, and reads /health of the service.
+  installed-service:
+    name: "Tally bridge installed service (Windows)"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup 6 when the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) { Write-Host "Inno Setup 6 is on the runner: $iscc"; exit 0 }
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe is not at $iscc after the install" }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & apps/connectors/tally_bridge/installer/build.ps1 -Version 0.0.1 -Brand aroh
+          if (-not $?) { throw "build.ps1 failed" }
+
+      - name: Install it, start the service and read /health
+        shell: pwsh
+        run: |
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/TallyBridgeSetup-0.0.1.exe
+          if (-not $?) { throw "smoke.ps1 failed" }

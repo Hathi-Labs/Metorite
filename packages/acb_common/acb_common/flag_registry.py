@@ -209,6 +209,23 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: the notice channel (WS-MCP SW-64, task 5462,
+    #    agent_coordination.md §3.11.1) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the run's member, the app lead of the task (with
+    # APP_LEAD_RUNS_ORGS on) and an owner or admin who sees the run may post a
+    # steer or a pause through `POST /projects/agent-runs/{run_id}/notices`.
+    # The run's own agent then gets the unread notices on the results of
+    # post_agent_activity, claim_task, my_work, get_task_context and
+    # ask_on_task. Off, the route answers 404, and no answer carries
+    # `notices` or `unread_notices`. The one reader is
+    # `gateway.routes.projects.filters.agent_notices_allowed`. Only the gateway
+    # reads it: the edge passes on what the gateway sends. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_notices_r8.py.
+    agent_notices_orgs: str = ""
+
     # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
     #    software_factory.md §5.3) ───────────────────────────────────────────
     #
@@ -491,6 +508,25 @@ class FlagRegistry(BaseSettings):
     # `workflow_unattended_orgs`. If the org leaves that list, a yes resumes
     # nothing and no expiry ends the run, until the org is on it again.
     auto_park_orgs: str = ""
+
+    # ── Local connectors: the Business Central kind (BC-OP-4a, task 5607) ──
+    #
+    # BC_CONNECTOR_ORGS (integrations_console.md §3.8.15.7): a comma list of
+    # organization ids, or `*` for each one. Empty means off, the default.
+    # Off for an org, a `business-central` row does not run. No chat and no
+    # agent gets it as a tool: `outbound_guard.client_for` refuses it, and the
+    # run read and the meta read drop it. The run read does not check its
+    # health. The lookup and the approve of such a pairing answer 404. The
+    # console still lists the row.
+    # The Tally kind does not change. `LINK_CONNECTOR_ORGS` stays the gate of
+    # every kind. The one reader is
+    # `acb_auth.connector_pairing.bc_connector_allowed`, and each request
+    # asks it, so a SIGHUP reload applies a change. The edge does not read it.
+    # A flip sends the books of a customer's ERP to the model vendors, so
+    # only the owner flips it (§3.8.15.7). Fences:
+    # tests/unit/test_connector_pairing.py,
+    # tests/unit/test_connector_link_transport.py.
+    bc_connector_orgs: str = ""
 
     brief_orgs: str = ""
 
@@ -2606,6 +2642,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    bc_connector_orgs
     calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs

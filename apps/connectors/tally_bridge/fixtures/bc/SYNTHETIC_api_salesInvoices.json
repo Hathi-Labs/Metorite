@@ -1,0 +1,9 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"number": "SI-0001", "invoiceDate": "2026-04-03", "customerNumber": "C00010", "customerName": "O'Brien & Co", "status": "Open", "totalAmountExcludingTax": 100, "totalAmountIncludingTax": 118, "currencyCode": "", "dueDate": "2026-06-01", "remainingAmount": 18},
+    {"number": "SI-0002", "invoiceDate": "2026-05-10", "customerNumber": "C00020", "customerName": "O'Brien", "status": "Paid", "totalAmountExcludingTax": 250.5, "totalAmountIncludingTax": 295.59, "currencyCode": "", "dueDate": "2026-07-01", "remainingAmount": 0},
+    {"number": "SI-0003", "invoiceDate": "2026-09-01", "customerNumber": "C00010", "customerName": "O'Brien & Co", "status": "Draft", "totalAmountExcludingTax": 40, "totalAmountIncludingTax": 47.2, "currencyCode": "", "dueDate": "2026-08-01", "remainingAmount": 47.2}
+  ]
+}

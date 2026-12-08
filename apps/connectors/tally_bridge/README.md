@@ -16,9 +16,16 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
 | Module | Job | It may import |
 |---|---|---|
 | `tally_bridge/reader/` | Talks to TallyPrime over HTTP | `settings` only |
-| `tally_bridge/tools/` | The MCP tools | `reader`, `settings` |
+| `tally_bridge/tools/` | The MCP tools of Tally. `tools/base.py` holds the helpers of every kind, and imports no reader (BC-D8) | `reader`, `settings` |
 | `tally_bridge/transport/` | How Metorite reaches the tools (address mode now, link mode in rung 2) | `tools`, `reader`, `setup`, `settings`, `secret_store` |
 | `tally_bridge/setup/` | The setup page on 127.0.0.1 (brief §6.7) | `reader`, `settings`, `secret_store` |
+| `tally_bridge/bc/reader/` | Reads Business Central on-premises over HTTP (BC-OP-2, `integrations_console.md` §3.8.15) | `settings` only |
+| `tally_bridge/bc/tools/` | The ten `bc_` read tools (BC-OP-3, §3.8.15.5). `guard.py` maps each BC error to one sentence | `bc/reader/`, `settings`, `tools/base.py` |
+| `tally_bridge/bc/credentials.py` | The stores of the BC user and its key or password: `bc.bin` (DPAPI) on Windows, `--dev-bc-file` (DEV ONLY) on a dev box | `transport/link/store.py` (`Blob` only) |
+
+The BC kind is dark. The setting `BC_ENABLED` is off, and `validate` refuses
+`KIND=business-central` while it is off. The program does not serve the BC
+tools yet. The BC setup steps and `_serve` of the BC kind come in BC-OP-4b.
 
 `settings.py` and `secret_store.py` each hold a store interface. A dev box
 reads the environment. Step 4 of the build order adds the Windows stores
@@ -333,6 +340,9 @@ link comes back by itself, after a wait that grows to 60 s.
 
 ## Fixtures
 
+- `fixtures/bc/`: the Business Central answers that we wrote by hand
+  (BC-OP-2). Each file name starts with `SYNTHETIC_`. The fake BC server of
+  the tests serves them.
 - `fixtures/synthetic/`: answers that we wrote by hand. Each file name starts
   with `SYNTHETIC_`, and each first line says SYNTHETIC. A match against one is
   never a pass of brief tests 6, 7 or 8.
