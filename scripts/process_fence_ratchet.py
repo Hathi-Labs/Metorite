@@ -10,7 +10,7 @@ Usage::
     python3 scripts/process_fence_ratchet.py classify --log LOG --base REF \\
         [--base-cmd CMD] [--timeout SECONDS] [--fences PATH]
 
-It reads the ``FAILED tests/<file>.py::<id>`` lines of LOG (a pytest output, or a
+It reads the ``FAILED tests/<file>.py::<id>`` and ``ERROR tests/<file>.py[::<id>]`` lines of LOG (a pytest output, or a
 GitHub job log with a time stamp before each line). It keeps the ids from the
 files that ``tests/fences.json`` lists as process. Then it runs those files on
 REF in a throwaway worktree and prints one line for each id, sorted::
@@ -19,8 +19,11 @@ REF in a throwaway worktree and prints one line for each id, sorted::
     OLD<TAB><id>    the id fails on REF too
     ?<TAB><id>      the run on REF gave no verdict
 
-The run on REF gives a verdict only when pytest exits 0 or 1. A timeout, a
-collection error, a missing REF or any other exit code gives ``?`` for every id.
+The run on REF uses ``--continue-on-collection-errors``, so a file that does not
+collect there is an ERROR id, and the run still exits 1. A collection error on
+REF makes each id of that file OLD. The run on REF gives a verdict only when
+pytest exits 0 or 1. A timeout, a missing REF or any other exit code gives
+``?`` for every id.
 A failed file that REF does not hold is not run: its ids are NEW.
 ``--base-cmd`` replaces the run on REF for a test: bash runs CMD with the ids on
 stdin, and CMD prints the ids that fail on REF. A non-zero exit gives ``?``.
@@ -43,10 +46,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-# A GitHub job log puts a time stamp before each line, so the match is not anchored.
-_LOG_FAILED = re.compile(r"FAILED (tests/[^\s:]+\.py::\S+)")
-# A local pytest run prints the summary line at the start of the line.
-_RUN_FAILED = re.compile(r"^FAILED (tests/\S+?::\S+)", re.MULTILINE)
+# A pytest summary line: FAILED for a test, ERROR for a setup error (with an id)
+# or a collection error (the file only). The line starts the line, or follows the
+# time stamp that a GitHub job log puts before each line. The head log and the
+# base run use this one pattern, so the two sides stay symmetric.
+_SUMMARY = re.compile(
+    r"^(?:[^\n]*?\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:FAILED|ERROR) (tests/[^\s:]+\.py(?:::\S+)?)(?=\s|$)",
+    re.MULTILINE)
 # The base run in flight, so a kill of this script stops it too.
 _RUNNING: list[subprocess.Popen] = []
 
@@ -68,7 +74,7 @@ def process_files(fences: Path) -> set[str] | None:
 
 def failed_ids(log_text: str, proc: set[str] | None) -> list[str]:
     """The failed process-fence ids of a log, sorted, each once."""
-    ids = {m.group(1) for m in _LOG_FAILED.finditer(log_text)}
+    ids = {m.group(1) for m in _SUMMARY.finditer(log_text)}
     return sorted(t for t in ids if proc is None or t.split("::")[0] in proc)
 
 
@@ -116,7 +122,8 @@ def _base_by_run(ref: str, ids: list[str], timeout: int) -> set[str] | None:
             return set()
         try:
             # Its own process group, so a timeout stops pytest too, not only uv.
-            proc = subprocess.Popen(["uv", "run", "pytest", "-q", "-p", "no:cacheprovider", *files],
+            proc = subprocess.Popen(["uv", "run", "pytest", "-q", "-p", "no:cacheprovider",
+                                     "--continue-on-collection-errors", *files],
                                     cwd=wt, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, encoding="utf-8", errors="replace", start_new_session=True)
         except OSError:
@@ -130,7 +137,7 @@ def _base_by_run(ref: str, ids: list[str], timeout: int) -> set[str] | None:
             return None
         if proc.returncode not in (0, 1):
             return None
-        return set(_RUN_FAILED.findall(out))
+        return set(failed_ids(out, None))
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(wt)], capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -141,7 +148,8 @@ def classify(ids: list[str], base_failed: set[str] | None) -> list[tuple[str, st
     """An id is NEW only when the base gave a verdict and the id passed there."""
     if base_failed is None:
         return [("?", t) for t in ids]
-    return [("OLD" if t in base_failed else "NEW", t) for t in ids]
+    # A collection error on the base fails every test of that file there.
+    return [("OLD" if t in base_failed or t.split("::")[0] in base_failed else "NEW", t) for t in ids]
 
 
 def main(argv: list[str]) -> int:

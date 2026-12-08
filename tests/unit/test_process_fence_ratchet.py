@@ -189,6 +189,55 @@ def test_a_passing_run_is_silent(tmp_path):
     assert "::warning::" not in res.stdout and "::error::" not in res.stdout
 
 
+def test_error_lines_count_as_failed_ids_on_both_sides():
+    """Task 5640 review P1. A collection error prints ERROR with the file only,
+    and a setup error prints ERROR with the id. Neither has a FAILED line."""
+    log = ("2026-12-08T04:37:32.7Z ERROR tests/unit/test_pf.py - ModuleNotFoundError: x\n"
+           "ERROR tests/unit/test_pf.py::test_s - RuntimeError\n"
+           "  assert 'FAILED tests/unit/test_pf.py::text_in_a_message' in msg\n")
+    assert pfr.failed_ids(log, {"tests/unit/test_pf.py"}) == [
+        "tests/unit/test_pf.py", "tests/unit/test_pf.py::test_s"]
+
+
+def test_a_base_error_makes_the_head_failure_old():
+    # A setup ERROR on the base, a FAILED on the head: the same id, OLD (review P3).
+    assert pfr.classify([_PF], {_PF}) == [("OLD", _PF)]
+    # A collection error on the base fails each test of that file there.
+    assert pfr.classify([_PF], {"tests/unit/test_pf.py"}) == [("OLD", _PF)]
+    # The head does not collect a file that the base runs clean: NEW.
+    assert pfr.classify(["tests/unit/test_pf.py"], set()) == [("NEW", "tests/unit/test_pf.py")]
+
+
+@_posix
+def test_a_head_collection_error_that_the_base_does_not_have_blocks(tmp_path):
+    res = _advisory(tmp_path, out="ERROR tests/unit/test_pf.py - ModuleNotFoundError", rc=1, base_cmd="true")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "::error::NEW process fence failure: tests/unit/test_pf.py passes" in res.stdout
+
+
+@_posix
+def test_a_collection_error_on_both_sides_is_old(tmp_path):
+    res = _advisory(tmp_path, out="ERROR tests/unit/test_pf.py - ModuleNotFoundError", rc=1, base_cmd="cat")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "::warning::OLD process fence failure: tests/unit/test_pf.py fails" in res.stdout
+    assert "::error::" not in res.stdout
+
+
+def test_fences_run_goes_on_past_a_collection_error(monkeypatch):
+    """Without the flag pytest stops at a collection error with exit code 2 and
+    runs nothing, so the other fences print no FAILED line."""
+    import fences
+    got: list[list[str]] = []
+    monkeypatch.setattr(fences.subprocess, "call", lambda args: got.append(args) or 1)
+    assert fences.main(["run", "process"]) == 1
+    assert "--continue-on-collection-errors" in got[0]
+
+
+def test_the_base_run_goes_on_past_a_collection_error_too():
+    text = _HELPER.read_text(encoding="utf-8")
+    assert '"--continue-on-collection-errors"' in text
+
+
 # ── The Lint job wiring ────────────────────────────────────────────────────
 
 def test_lint_runs_the_ratchet_against_the_first_parent_of_the_merge_ref():
