@@ -31,7 +31,7 @@ async def test_a_failing_move_ask_logs_class_and_id_only(monkeypatch) -> None:
     monkeypatch.setattr(pending_ask, "durable_asks_enabled", lambda: True)
     monkeypatch.setattr(pending_ask, "read_ask", lambda org, rid: {"actor_email": "a@x.test", "thread_id": "t"})
 
-    async def resend(thread_id: str, row: Any, answer: str) -> Any:
+    async def resend(thread_id: str, row: Any, answer: str, *, organization_id) -> Any:
         return SimpleNamespace()
 
     def boom(*_a: Any, **_k: Any) -> None:

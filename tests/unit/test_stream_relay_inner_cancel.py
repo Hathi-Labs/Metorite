@@ -102,8 +102,9 @@ async def test_a_new_run_gets_no_error_of_the_run_before(relay) -> None:
         yield _started("run-a")
         # The executor's finally clears the flag of A. Another process
         # starts B on the same thread: reset, and B's own start.
-        await stream_relay.mark_inactive(_TID)
-        await stream_relay.mark_active(_TID, reset=True, actor=_ACTOR, source="chat")
+        await stream_relay.mark_inactive(_TID, organization_id=_ORG)
+        await stream_relay.mark_active(_TID, reset=True, actor=_ACTOR, source="chat",
+                                       organization_id=_ORG)
         await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "run-b"},
                                       organization_id=_ORG)
         raise asyncio.CancelledError  # from inside A, not a caller
@@ -190,12 +191,12 @@ def _inner_cancel_run(monkeypatch: pytest.MonkeyPatch, *, stop: bool = False,
 
     order = [] if order is None else order
 
-    async def _push(_tid: str, line: str) -> str:
+    async def _push(_tid: str, line: str, *, organization_id: str | None) -> str:
         frame = json.loads(line.split("data:", 1)[1])
         order.append(f"push:{frame.get('type')}")
         return "1-0"
 
-    async def _inactive(_tid: str) -> None:
+    async def _inactive(_tid: str, *, organization_id: str | None) -> None:
         order.append("inactive")
 
     async def _quiet(*_a: Any, **_k: Any) -> None:

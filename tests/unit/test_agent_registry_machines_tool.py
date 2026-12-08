@@ -226,5 +226,6 @@ def test_the_parity_row_is_covered() -> None:
     row = "GET /api/agent-machines"
     assert cp.COVERED[row] == "agent_registry_machines"
     assert row not in cp.DEBT and row not in cp.EXEMPT
-    assert cp.DEBT_CEILING["agents"] == 5
+    # PAR-10b-2b (task 4835) then took the ceiling from 5 to 1.
+    assert cp.DEBT_CEILING["agents"] == 1
     assert 4491 in cp.WAVES["P-6"][2]

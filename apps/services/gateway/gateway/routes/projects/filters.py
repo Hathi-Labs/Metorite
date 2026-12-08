@@ -1698,6 +1698,19 @@ def answerer_sql(prompt: str, run: str, addressee_only: str) -> str:
     )
 
 
+def answer_giver_sql(prompt: str) -> str:
+    """SW-121a rule 7 (FM 15). The addressee, in lower case, for whom a
+    stand-in wrote the answer alias *prompt*, or NULL. The addressee may take
+    back the answer of a stand-in, beside the stand-in that wrote it
+    (:func:`answer_taker_sql`). Only a row that the rule bound has it, so the
+    stamp decides here too, never the flag of today alone."""
+    return (
+        f"(CASE WHEN {rule_bound_sql(prompt)}"
+        f" AND ({prompt}.content ->> '{ANSWERED_AS_KEY}') = 'stand_in'"
+        f" THEN lower(nullif({prompt}.content ->> '{ON_BEHALF_OF_KEY}', '')) END)"
+    )
+
+
 def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
     """SW-121 rule 7 (FM 15). The address, in lower case, of the person who
     may take back the answer alias *prompt*, or NULL.
@@ -1707,7 +1720,8 @@ def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
       wrote it (SW-43). An answer of anybody else has no taker.
     * On, a row that the rule bound: the person who wrote it, when the stamp
       is ``addressee`` or ``stand_in``. The run's member has no such right.
-      SW-121a adds the addressee for the answer of a stand-in.
+      SW-121a: the addressee may also take back the answer of a stand-in
+      (:func:`answer_giver_sql`).
 
     The guard is the one of :func:`answerer_sql`, so the stamp decides here
     too, never the flag of today alone.
@@ -1818,6 +1832,26 @@ def answer_addressee_only(organization_id: str | None) -> bool:
         return False
     org = str(organization_id or "").strip().lower()
     raw = str(getattr(get_settings(), "agent_answer_addressee_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def answer_stand_ins_on(organization_id: str | None) -> bool:
+    """True when ``AGENT_ANSWER_STAND_INS_ORGS`` holds the org, or holds ``*``,
+    and :func:`answer_addressee_only` holds it too. Default OFF (WS-MCP
+    SW-121a, ``agent_coordination.md`` §5.13.8, D249).
+
+    The one reader of the flag. On, the routes of ``answer_stand_ins.py``
+    answer, and ``agent_runs.answer_right`` has its ``stand_in`` arm, with
+    ``answer_own_run`` and ``answer_giver_only``. Off, the routes answer 404,
+    and no record gives a right. The org comes from the session or the run's
+    row, never from request input (R5). It reads ``get_settings()`` on each
+    call, so a flag reload applies a change with no restart.
+    """
+    if not answer_addressee_only(organization_id):
+        return False
+    org = str(organization_id or "").strip().lower()
+    raw = str(getattr(get_settings(), "agent_answer_stand_ins_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 

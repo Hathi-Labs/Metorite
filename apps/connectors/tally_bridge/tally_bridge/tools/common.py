@@ -18,6 +18,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -93,6 +94,19 @@ def short(*texts: str | None) -> None:
 def fy_start(d: date) -> date:
     """The first day of the Indian financial year (1 April) that holds d."""
     return date(d.year if d.month >= 4 else d.year - 1, 4, 1)
+
+
+def signed(a: Amount) -> Decimal:
+    """Credit is plus and debit is minus, for a sum only. Never answered bare."""
+    if a.side is None:
+        return Decimal(0)
+    return a.value if a.side == "Cr" else -a.value
+
+
+def from_signed(total: Decimal) -> Amount:
+    if total == 0:
+        return Amount(Decimal(0), None)
+    return Amount(abs(total), "Cr" if total > 0 else "Dr")
 
 
 def iso(d: date | None) -> str | None:
