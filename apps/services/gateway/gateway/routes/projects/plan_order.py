@@ -32,6 +32,7 @@ input order for their tasks.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -232,6 +233,85 @@ async def order_for(db: Any, user: UserContext, task_ids: Sequence[str]) -> tupl
     labels: dict[str, dict[str, Any]] = {}
     plans = await plan_tasks(db, vis, task_ids, labels)
     return reorder(list(dict.fromkeys(task_ids)), plans), plans, labels
+
+
+_log = logging.getLogger(__name__)
+
+#: EOS-7. The time that the skip read may take, in milliseconds. It is the
+#: ``statement_timeout`` of each query of the read. A claim never waits longer.
+SKIP_READ_MS = 2000
+
+#: The ready slices of an epic that a claim may have skipped: the open ones
+#: that no open run holds and that no other member holds. ``:me`` is the
+#: claimer, in lower case.
+_SKIP_CANDIDATES_SQL = """
+SELECT t.id, t.task_number, t.importance, t.leveraged, t.due_at
+  FROM pm_tasks t
+ WHERE t.id = ANY(CAST(:ids AS uuid[]))
+   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs r
+                    WHERE r.task_id = t.id AND r.status = ANY(:open))
+   AND NOT EXISTS (SELECT 1 FROM pm_task_assignees a
+                    WHERE a.task_id = t.id AND lower(a.assignee) <> :me)
+"""
+
+
+async def skipped_slice(db: Any, vis: Any, task_id: str, me: str) -> dict[str, Any] | None:
+    """EOS-7. The higher ready slice of the same epic that a claim of *task_id*
+    skips, as ``{"task_id", "number"}``, or ``None``. The caller has checked
+    the flag. A warning only (``agent_coordination.md`` §3.10 rule 3): any
+    failure or timeout gives ``None`` and the claim goes on. The read runs in
+    a savepoint, so a failure leaves the claim's transaction alive. It reads
+    the order of :func:`reorder` through :class:`TaskPlan` and holds no rule
+    of its own. The title of the slice never leaves (R5, untrusted text).
+    """
+    from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
+
+    begin_nested = getattr(db, "begin_nested", None)
+    if begin_nested is None:  # pragma: no cover — only the fakes lack it
+        return None
+    prior = None
+    try:
+        prior = (await db.execute(
+            text("SELECT current_setting('statement_timeout')"))).scalar()
+        async with begin_nested():
+            await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                             {"ms": str(SKIP_READ_MS)})
+            mine = (await plan_tasks(db, vis, [task_id])).get(task_id)
+            if mine is None:
+                return None
+            result = await compute_plan(db, vis, mine.epic_id)
+            if result.get("cycle"):
+                return None
+            ready = [i for i in result["ready"] if i != task_id][:MAX_TASKS]
+            if not ready:
+                return None
+            rows = (await db.execute(text(_SKIP_CANDIDATES_SQL), {
+                "ids": ready, "open": list(AGENT_RUN_OPEN_STATUSES), "me": me,
+            })).fetchall()
+            best: tuple[tuple[Any, ...], str, Any] | None = None
+            for r in rows:
+                rid = str(r.id)
+                plan = TaskPlan(
+                    epic_id=mine.epic_id, blocked=False,
+                    slack_mins=result["slack"].get(rid), blocked_by=(),
+                    blocked_by_hidden=0, rank=_rank(r))
+                key = plan.key(rid)
+                if best is None or key < best[0]:
+                    best = (key, rid, r.task_number)
+            if best is None or best[0] >= mine.key(task_id):
+                return None
+            return {"task_id": best[1], "number": best[2]}
+    except Exception:  # a warning never refuses a claim
+        _log.warning("the skip read of a claim failed", exc_info=True)
+        return None
+    finally:
+        # The local setting outlives a released savepoint, so put it back.
+        if prior is not None:
+            try:
+                await db.execute(text("SELECT set_config('statement_timeout', :v, true)"),
+                                 {"v": str(prior)})
+            except Exception:
+                _log.warning("the statement_timeout reset failed", exc_info=True)
 
 
 @router.get("/plan/order")
