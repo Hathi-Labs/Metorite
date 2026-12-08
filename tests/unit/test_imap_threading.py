@@ -225,3 +225,12 @@ async def test_the_draft_send_names_the_parent_not_the_key() -> None:
     src = (ROOT / "apps/services/gateway/gateway/routes/email/automation/"
            "drafting.py").read_text(encoding="utf-8")
     assert 'drow.thread_refs[-1] if getattr(drow, "thread_refs", None)' in src
+    # Verify D3: the IMAP draft update names the parent of the old draft.
+    assert "reply_to_message_id=(refs[-1] if refs else None)" in src
+
+
+def test_thread_refs_is_not_counted_by_the_storage_meter() -> None:
+    from email_ingestion import storage
+
+    assert "thread_refs" in storage.MESSAGE_DERIVED_COLUMNS
+    assert "thread_refs" not in storage.MESSAGE_COLUMNS

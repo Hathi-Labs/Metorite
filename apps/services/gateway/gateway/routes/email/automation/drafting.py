@@ -3539,8 +3539,23 @@ async def _update_provider_draft(
                 detail="This mailbox cannot change a draft without its text.",
             ) from None
         # No in-place update primitive → fresh draft, drop the old.
+        # Task 5648 (verify D3): the old draft names its parent as its last
+        # reference. A thread key of D-EM-76 is no Message-ID, so the new
+        # draft names that parent, not the key.
+        # A failed read never stops the save: the draft then threads by the
+        # rule of task 4965.
+        try:
+            refs = (await db.execute(text(
+                "SELECT thread_refs FROM email_messages WHERE id = :id "
+                "AND account_id = :aid"), {"id": local_id, "aid": account_id},
+            )).scalar_one_or_none()
+        except Exception:
+            refs = None
+        if not isinstance(refs, list):
+            refs = None
         provider_id = await provider.create_draft(
             to=to, subject=subject, body_text=body,
+            reply_to_message_id=(refs[-1] if refs else None),
             thread_id=thread_id or None, cc=cc, bcc=bcc,
             attachments=attachments or None, exact_to=True,
         )

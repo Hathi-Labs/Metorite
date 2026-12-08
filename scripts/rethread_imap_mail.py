@@ -28,10 +28,11 @@ during the run took the thread of before, and the second run joins it.
 What it never does: it runs no rule, it calls no model, it writes no label at
 the server, and it prints no address and no subject. It refuses an org that
 ``EMAIL_IMAP_THREADING_ORGS`` does not list, because a re-sync with the flag
-off writes the threads of before back.
+off writes the threads of before back. The flag is one-way after this job.
 
-The default is a dry run. It reads nothing from the server and writes
-nothing. It prints what a run would read and, for a mailbox with every header
+The default is a dry run. It reads nothing from the server and keeps
+nothing: it writes the join in a savepoint and rolls it back, so it holds the
+row locks of a mailbox for a few seconds. It prints what a run would read and, for a mailbox with every header
 read, what the join would move::
 
     uv run python scripts/rethread_imap_mail.py --org <uuid>
@@ -46,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import os
 import sys
 from typing import Any
 
@@ -76,7 +79,7 @@ async def _fetch(org: str, aid: str, pids: list[str]) -> dict[str, Any]:
 
 
 async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
-                      fetch: Any = _fetch) -> dict[str, Any]:
+                      fetch: Any = _fetch, keep: Any = None) -> dict[str, Any]:
     """Read the headers of up to *max_mails* mails of one mailbox, then join
     its threads when no NULL row is left. *fetch* is the header read, so a
     test can stand in for the server."""
@@ -103,21 +106,29 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
         if out["unread_after"]:
             out["join"] = "waits for the headers"
         else:
-            out.update(await imap_threads.join_threads(db, aid, apply=apply))
+            out.update(await imap_threads.join_threads(
+                db, aid, apply=apply, keep=keep))
             out["join"] = "done" if apply else "planned"
     return out
 
 
-def _keep(path: str | None, rows: list[str]) -> None:
-    """Append the deleted side rows to *path*, one JSON object a line."""
-    if rows and path:
-        with open(path, "a", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(row + "\n")
+def _keeper(fh: Any) -> Any:
+    """A writer of the deleted side rows to the open file *fh*, one JSON
+    object a line. The join calls it BEFORE its commit, and it syncs the
+    file to disk, so a row is never deleted without its copy (review P2)."""
+    def keep(rows: list[str]) -> None:
+        if fh is None or not rows:
+            return
+        for row in rows:
+            fh.write(row + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return keep
 
 
 async def run_org(org: str, *, apply: bool, max_mails: int,
-                  fetch: Any = _fetch, backup: str | None = None) -> dict[str, Any]:
+                  fetch: Any = _fetch, backup: Any = None) -> dict[str, Any]:
+    """*backup* is an open file for the deleted side rows."""
     """Each IMAP mailbox of *org*. Refuses an org outside the flag."""
     from acb_common.db import tenant_session
     from email_ingestion.imap_threads import imap_threading_on
@@ -131,8 +142,8 @@ async def run_org(org: str, *, apply: bool, max_mails: int,
     lines = []
     left = max_mails
     for aid in aids:
-        got = await run_mailbox(org, aid, apply=apply, max_mails=left, fetch=fetch)
-        _keep(backup, got.pop("deleted_rows", []))
+        got = await run_mailbox(org, aid, apply=apply, max_mails=left,
+                                fetch=fetch, keep=_keeper(backup))
         left = max(0, left - got["read"])
         lines.append(f"{aid} org={org} " + " ".join(
             f"{k}={v}" for k, v in got.items()))
@@ -154,8 +165,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply and not args.backup:
         print("Pass --backup <file> with --apply.")
         return 2
-    got = asyncio.run(run_org(args.org, apply=args.apply, max_mails=args.max_mails,
-                              backup=args.backup))
+    # The file opens before any write, so a path that cannot take a write
+    # stops the run before the first join (review P2).
+    with contextlib.ExitStack() as stack:
+        fh = (stack.enter_context(open(args.backup, "a", encoding="utf-8"))
+              if args.apply else None)
+        got = asyncio.run(run_org(args.org, apply=args.apply,
+                                  max_mails=args.max_mails, backup=fh))
     if got.get("refused"):
         print(f"REFUSED: {got['refused']}")
         return 2

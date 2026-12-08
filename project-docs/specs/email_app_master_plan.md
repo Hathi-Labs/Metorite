@@ -25231,7 +25231,7 @@ The effects for the member:
 3. **A parent that arrives late.** After the insert, the stored mails whose thread is the normalised own id of the new mail move to the thread of the new mail. The status row, the AI draft, the assignment and the task origins of the old thread move with them (25.4). The pull reads the thread ids only, through `idx_email_messages_thread`. It does not scan `thread_refs`, so it does not see a stored reply that joined a thread of before (`<A>`). The job of 25.3 joins that case, and it can run again at any time.
 4. **A stored thread does not change at a re-sync.** Under the flag, the update of a stored IMAP row keeps its `thread_id`. Only the rule of point 3 and the re-thread job (25.3) change it. So a re-sync never splits a thread that the job joined.
 
-5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft names its last reference, which is the parent of the draft (`drafting.py`).
+5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft, and the new draft that replaces an edited IMAP draft, name the last reference of the old draft, which is its parent (`drafting.py`).
 
 `thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 657, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
 
@@ -25248,7 +25248,7 @@ The effects for the member:
 
 A second run with no new mail changes nothing. **Run the job a second time after the first `--apply`.** A mail that the sync stores during the run takes the thread of before, and the second run joins it.
 
-`--apply` needs `--backup <file>`. The job appends each side row that it deletes (25.4) to that file, as one JSON line. The dry run writes the join in a savepoint and rolls it back, so it prints `side_rows_deleted` before anything is lost. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
+`--apply` needs `--backup <file>`. The file opens before the first write. The job appends each side row that it deletes (25.4) to that file, as one JSON line, and syncs it to disk BEFORE the commit of the join. So a copy that fails rolls the join back. The dry run writes the join in a savepoint and rolls it back, so it prints `side_rows_deleted` before anything is lost. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
 
 ### 25.4 The rows that follow a thread
 
@@ -25289,6 +25289,7 @@ A skip in the R8 file is a fail.
 
 - A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
 - A mail with no Message-ID and no reference keeps a thread of its own.
+- **`thread_refs` is not in the storage meter.** It is in `storage.MESSAGE_DERIVED_COLUMNS`, as `fts` is, because the job fills it with no choice by the member.
 - **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
 - A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
 - Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.

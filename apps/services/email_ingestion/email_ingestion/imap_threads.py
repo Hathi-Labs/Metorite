@@ -164,10 +164,12 @@ async def carry_many(db: Any, account_id: str,
             "FROM (SELECT DISTINCT ON (u.new) u.old, u.new FROM unnest("
             "CAST(:olds AS text[]), CAST(:news AS text[])) AS u(old, new) "
             f" JOIN {table} y ON y.account_id = :aid AND y.thread_id = u.old "
+            # Review P3: an old thread that still holds a mail keeps its
+            # row, so it never wins the choice of the row that moves.
+            " WHERE NOT EXISTS (SELECT 1 FROM email_messages m "
+            "  WHERE m.account_id = :aid AND m.thread_id = u.old) "
             f" ORDER BY u.new, y.{newest} DESC NULLS LAST, u.old) v "
             "WHERE t.account_id = :aid AND t.thread_id = v.old "
-            "AND NOT EXISTS (SELECT 1 FROM email_messages m "
-            "  WHERE m.account_id = :aid AND m.thread_id = v.old) "
             f"AND NOT EXISTS (SELECT 1 FROM {table} x "
             "  WHERE x.account_id = :aid AND x.thread_id = v.new)"),
             {"aid": account_id, "olds": olds, "news": news})
@@ -328,9 +330,16 @@ def plan_threads(rows: list[Any]) -> dict[str, str]:
     return changes
 
 
-async def join_threads(db: Any, account_id: str, *, apply: bool) -> dict[str, int]:
+async def join_threads(db: Any, account_id: str, *, apply: bool,
+                       keep: Any = None) -> dict[str, Any]:
     """Plan, and with *apply* write, the threads of the stored mail of one
-    mailbox. A second run with no new mail changes nothing."""
+    mailbox. A second run with no new mail changes nothing.
+
+    The dry run writes the join in a savepoint and rolls it back: it keeps
+    nothing, but it takes the row locks of the mailbox for a few seconds.
+    With *apply*, *keep* gets the deleted side rows BEFORE the caller
+    commits (review P2), so a failed write of the copy rolls the join
+    back."""
     rows = (await db.execute(text(_ALL_READ), {"aid": account_id})).fetchall()
     changes = plan_threads(rows)
     old_of = {str(r.id): r.thread_id for r in rows}
@@ -338,7 +347,7 @@ async def join_threads(db: Any, account_id: str, *, apply: bool) -> dict[str, in
         "mails": len(rows), "moved": len(changes),
         "threads_before": len({r.thread_id for r in rows}),
         "threads_after": len({changes.get(str(r.id), r.thread_id) for r in rows}),
-        "side_rows_deleted": 0, "deleted_rows": []}
+        "side_rows_deleted": 0}
     if not changes:
         return out
     if not apply:
@@ -353,7 +362,8 @@ async def join_threads(db: Any, account_id: str, *, apply: bool) -> dict[str, in
         return out
     deleted = await _write_join(db, account_id, changes, old_of)
     out["side_rows_deleted"] = len(deleted)
-    out["deleted_rows"] = deleted
+    if keep is not None:
+        keep(deleted)
     return out
 
 

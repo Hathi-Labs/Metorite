@@ -154,6 +154,22 @@ async def test_a_conversation_with_a_late_parent_is_one_thread(
         _drop(m)
 
 
+async def test_a_reply_takes_the_thread_of_its_stored_reference(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Rule 2 (verify D2): D names only B, and B is stored in the thread of
+    A. So D joins the thread of A, not a thread of its own."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, promoted.org_b)
+    m = _box(promoted, promoted.org_b)
+    try:
+        await _put(m, _msg("1", "<A@x>", [], 1))
+        await _put(m, _msg("2", "<B@x>", ["<A@x>"], 2))
+        await _put(m, _msg("4", "<D@x>", ["<B@x>"], 4))
+        assert _threads(m) == {"1": "a@x", "2": "a@x", "4": "a@x"}
+    finally:
+        _drop(m)
+
+
 async def test_a_re_sync_keeps_the_thread(promoted, app_engine, monkeypatch):  # noqa: F811
     _assert_non_priv(app_engine)
     _flag(monkeypatch, promoted.org_b)
@@ -311,10 +327,22 @@ async def test_two_side_rows_on_one_target_keep_the_newest(
                                          max_mails=100, fetch=fetch)
         assert "side_rows_deleted=1" in dry["lines"][0], dry
         assert _status_rows(m) == {"<A@x>": "1", "<B@x>": "2"}, "dry run wrote"
+        # A copy that cannot be written rolls the join back (review P2).
+        class _Full:
+            def write(self, _row):
+                raise OSError("disk full")
+
+        with pytest.raises(OSError):
+            async with _as_member(m):
+                await rethread.run_org(promoted.org_b, apply=True, max_mails=100,
+                                       fetch=fetch, backup=_Full())
+        assert _status_rows(m) == {"<A@x>": "1", "<B@x>": "2"}, "no row lost"
+        assert set(_threads(m).values()) == {"<A@x>", "<B@x>"}
         backup = tmp_path / "kept.jsonl"
-        async with _as_member(m):
-            got = await rethread.run_org(promoted.org_b, apply=True, max_mails=100,
-                                         fetch=fetch, backup=str(backup))
+        with backup.open("a", encoding="utf-8") as fh:
+            async with _as_member(m):
+                got = await rethread.run_org(promoted.org_b, apply=True,
+                                             max_mails=100, fetch=fetch, backup=fh)
         assert "side_rows_deleted=1" in got["lines"][0], got
         assert _status_rows(m) == {"a@x": "2"}, "the newest row moved"
         kept = backup.read_text(encoding="utf-8").splitlines()

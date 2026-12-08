@@ -782,8 +782,9 @@ flag does not list.
 
 Its one reader is `email_ingestion.imap_threads.imap_threading_on`. Each
 write of a mail asks it, so a reload applies to the next one. A flip stays
-OWNER-GATE (`enforcement-flip`). An empty flag after a flip leaves the joined
-threads as they are.
+OWNER-GATE (`enforcement-flip`). The flag is one-way after the re-thread job:
+with the flag empty again, a re-sync of a stored mail writes the thread of
+before back, and the joined threads split.
 
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
