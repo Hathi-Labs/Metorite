@@ -1557,25 +1557,27 @@ export const REPORT_CARD_CHART_MAX = 240;
  * The note of what a cut left out, such as "+5 more rows". Every cut draws
  * one: a read says what it left out (owner rule, review of #1065).
  */
-function MoreNote({ notes }: { notes: string[] }) {
+function MoreNote({ notes, className = "" }: { notes: string[]; className?: string }) {
   const words = notes.filter(Boolean);
   if (!words.length) return null;
   return (
-    <p data-report-more="" className="text-muted-foreground" style={{ fontSize: TYPE.caption }}>
+    <p data-report-more="" className={`text-muted-foreground ${className}`} style={{ fontSize: TYPE.caption }}>
       {words.join(" · ")}
     </p>
   );
 }
 
 /** One visual, by the template that draws its kind, or the note. */
-function ReportVisualBlock({ visual, minWidth, heading = "", card = false }: {
+function ReportVisualBlock({ visual, minWidth, heading = "", card = false, canOpen = false }: {
   visual: ReportVisual;
   minWidth?: string;
   /** The section's heading. A chart title that only repeats it draws once. */
   heading?: string;
   card?: boolean;
+  /** The chat can open the full report, so a cut table says so. */
+  canOpen?: boolean;
 }) {
-  const mapped = mapVisual(visual);
+  const mapped = mapVisual(visual, { card, canOpen });
   if (!mapped) {
     return (
       <p role="note" data-report-visual-missing="" className="flex items-center gap-1.5 text-muted-foreground"
@@ -1610,22 +1612,28 @@ function ReportVisualBlock({ visual, minWidth, heading = "", card = false }: {
         return <Timeline data={mapped.data} />;
     }
   })();
+  // A table's note sits ABOVE it: below the table's tall scroll box a member
+  // had to scroll to learn that rows were cut.
+  const lead = mapped.template === "dataGrid";
+  const more = <MoreNote notes={mapped.more} className={lead ? "mb-1" : ""} />;
   // In a narrow chat column a chart drew as a thumbnail. With a least
   // width it keeps a readable size, and the column scrolls it sideways.
   if (minWidth) {
     return (
       <div data-report-visual={visual.kind} data-template={mapped.template} className="min-w-0">
+        {lead && more}
         <div className="min-w-0 overflow-x-auto">
           <div style={{ minWidth }}>{drawn}</div>
         </div>
-        <MoreNote notes={mapped.more} />
+        {!lead && more}
       </div>
     );
   }
   return (
     <div data-report-visual={visual.kind} data-template={mapped.template} className="min-w-0">
+      {lead && more}
       {drawn}
-      <MoreNote notes={mapped.more} />
+      {!lead && more}
     </div>
   );
 }
@@ -1736,13 +1744,15 @@ export interface ReportViewProps {
   /** `full` draws the whole report. `card` draws the chat card's short form,
    *  under the card's own header, which carries the title. */
   variant?: "full" | "card";
+  /** The card's chat can open the full report (`reportCardActions`). */
+  canOpen?: boolean;
 }
 
 /**
  * THE report renderer. The chat card, the side panel, the file viewer and
  * `/artifacts` all draw a report through it, so the four cannot disagree.
  */
-export function ReportView({ report, pdfUrl = null, variant = "full" }: ReportViewProps) {
+export function ReportView({ report, pdfUrl = null, variant = "full", canOpen = false }: ReportViewProps) {
   const card = variant === "card";
   // The card's header carries the title alone: in a narrow chat column an
   // aside there took the title's room. So the period is in the meta line.
@@ -1792,7 +1802,7 @@ export function ReportView({ report, pdfUrl = null, variant = "full" }: ReportVi
             {summary}
           </p>
         )}
-        {lead && <ReportVisualBlock visual={lead} minWidth="18rem" heading={leadSection?.heading ?? ""} card />}
+        {lead && <ReportVisualBlock visual={lead} minWidth="18rem" heading={leadSection?.heading ?? ""} card canOpen={canOpen} />}
         {heads.length > 0 && (
           <div data-report-contents="">
             <div className="mb-1 font-medium text-muted-foreground">In this report</div>
@@ -1895,7 +1905,7 @@ function ReportTemplate({ data }: { data: Data }) {
         actions={open || pdfUrl ? <ReportCardActions onOpen={open} pdf={pdfUrl ? pdf : null} pdfName={pdfName} /> : undefined} />
       <TemplateBody>
         <PdfError error={pdf.error} />
-        <ReportView report={report} variant="card" />
+        <ReportView report={report} variant="card" canOpen={open !== null} />
       </TemplateBody>
     </div>
   );

@@ -2366,6 +2366,11 @@ field changes between the spec and the file.
   tells the model to name the PDF in words and to paste no link, as slice A
   (#1063) does for every file. The result keeps `download_url`.
 - `make_document` says the same in its docstring and its note.
+- **A long table in the chat card (CAPS-4, task 5431, owner option A).** The
+  card draws 50 rows and 15 columns. A note above the table counts the other
+  rows, and it names the full report when the chat can open it. The full view
+  and the report file keep 500 rows. `make_report` saves no Excel file, so
+  the note names none. Fence: `src/components/reportView.test.ts`.
 
 #### 14.10.6 Reach and guidance
 
