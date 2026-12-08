@@ -8,6 +8,8 @@
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
+    python -m tally_bridge apply-macos      # CONN-3a: the LaunchAgent, then the setup page
+    python -m tally_bridge uninstall-macos  # CONN-3a: undo every change on macOS
     python -m tally_bridge pair --domain <domain>   # link mode (TLY-2): see linkcli.py
     python -m tally_bridge confirm-link --company "<name>"
     python -m tally_bridge unlink
@@ -66,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
             "delete-copy",
             "apply-windows",
             "uninstall-windows",
+            "apply-macos",
+            "uninstall-macos",
             "pair",
             "confirm-link",
             "unlink",
@@ -116,6 +120,12 @@ def main(argv: list[str] | None = None) -> int:
         help="The product stores of a customer's machine: the settings, the DPAPI hashes"
         " and the DPAPI copy key under %%ProgramData%%\\TallyBridge (TLY-5)",
     )
+    parser.add_argument(
+        "--macos",
+        action="store_true",
+        help="The product stores of a Mac: the settings, and the hashes and the copy key"
+        " with their key in the login Keychain, under ~/Library/Application Support (CONN-3a)",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "record-requests":
@@ -128,6 +138,10 @@ def main(argv: list[str] | None = None) -> int:
         return _apply_windows(args)
     if args.command == "uninstall-windows":
         return _uninstall_windows(args)
+    if args.command == "apply-macos":
+        return _apply_macos(args)
+    if args.command == "uninstall-macos":
+        return _uninstall_macos(args)
     if args.command in ("pair", "confirm-link", "unlink"):
         return _link_command(args)
     if args.command == "tray":
@@ -186,6 +200,8 @@ def _record(args: argparse.Namespace) -> int:
 
 
 def _stores(args: argparse.Namespace) -> tuple[SettingsStore, SecretStore]:
+    if getattr(args, "macos", False):
+        return _macos_stores()
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -204,11 +220,22 @@ def _stores(args: argparse.Namespace) -> tuple[SettingsStore, SecretStore]:
     return settings, secrets
 
 
+def _macos_stores() -> tuple[SettingsStore, SecretStore]:
+    """CONN-3a: the product stores of a Mac, in the data folder of the person."""
+    from tally_bridge.macos import stores
+
+    return FileSettingsStore(stores.data_dir() / "settings.json"), stores.secret_store()
+
+
 def _copy_store(args: argparse.Namespace, settings: Settings) -> CopyStore | None:
     """The local copy, or None when COPY_DIR is empty. Step 4 adds the DPAPI
     key on Windows. Until then the copy needs the DEV ONLY key file."""
     if not settings.copy_dir:
         return None
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return CopyStore(settings.copy_dir, macos_stores.key_provider())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -402,6 +429,53 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     if copy_dir:
         CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
     print("Removed the sign-in task, the firewall rule, the stored secrets and the local copy.")
+    return 0
+
+
+def _apply_macos(args: argparse.Namespace, runner: Any = None, opener: Any = None) -> int:
+    """CONN-3a: the steps after the install on a Mac. The ``.pkg`` runs it as
+    the person, never as root. It writes and loads the LaunchAgent, then it
+    opens the setup page once, in the browser of that person.
+
+    The browser gets the address through the system, not through a command
+    line of this program, so no other process sees the setup key in ``ps``."""
+    import webbrowser
+
+    from tally_bridge.macos import launchagent
+
+    args.macos = True
+    if launchagent.install(runner or launchagent.run) != 0:
+        print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
+        return 1
+    settings_store, secrets = _stores(args)
+    key = new_token()
+    secrets.set_setup_secret_sha256(token_sha256(key))
+    port = settings_store.load().bind_port
+    if not _wait_up(f"http://127.0.0.1:{port}/health"):
+        print("The connector did not start. Run setup-link --macos later.", file=sys.stderr)
+        return 1
+    (opener or webbrowser.open)(f"http://127.0.0.1:{port}/setup?k={key}")
+    print("Applied. The setup page is open in your browser.")
+    return 0
+
+
+def _uninstall_macos(args: argparse.Namespace, runner: Any = None) -> int:
+    """CONN-3a: undo every change on a Mac. It revokes the link while the
+    link is up, then it unloads the LaunchAgent and removes the plist, the
+    Keychain item, the data folder and the local copy."""
+    from tally_bridge.macos import launchagent
+
+    args.macos = True
+    settings_store, _secrets = _stores(args)
+    _unlink_quietly(args, settings_store)
+    try:
+        copy_dir = settings_store.load().copy_dir
+    except SettingsError:
+        copy_dir = ""
+    launchagent.uninstall(runner or launchagent.run)
+    if copy_dir:
+        CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
+    print("Removed the LaunchAgent, the Keychain item, the data folder and the local copy.")
     return 0
 
 

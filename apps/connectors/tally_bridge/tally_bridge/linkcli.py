@@ -37,7 +37,12 @@ log = logging.getLogger("tally_bridge.link")
 
 
 def link_store(args: argparse.Namespace) -> LinkStore | None:
-    """The DPAPI blob on Windows, the DEV ONLY file on a dev box, or None."""
+    """The DPAPI blob on Windows, the Keychain blob on macOS (CONN-3a), the
+    DEV ONLY file on a dev box, or None."""
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return BlobLinkStore(macos_stores.link_file())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
