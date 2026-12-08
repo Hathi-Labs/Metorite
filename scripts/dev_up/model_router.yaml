@@ -1,0 +1,40 @@
+# The tier map of the LOCAL model router (task 5594, DEVX-LOCAL), for a
+# developer with a GEMINI_API_KEY. scripts/dev_up/run_model_router.py serves it
+# on 127.0.0.1 for one dev stack. The gateway asks for a tier name, and this
+# file names the model behind it.
+#
+# No key is in this file. The runner reads GEMINI_API_KEY from
+# ~/.metorite/secrets/llm.env and gives it to each model as its api_key, in a
+# temp copy of this file. The key goes into no environment (D58.2).
+# Fence: tests/unit/test_dev_model.py.
+model_list:
+  - model_name: tier-fast
+    litellm_params: {model: gemini/gemini-3.5-flash}
+  - model_name: tier1
+    litellm_params: {model: gemini/gemini-3.5-flash}
+  - model_name: tier1-fast
+    litellm_params: {model: gemini/gemini-3.5-flash}
+  - model_name: tier-balanced
+    litellm_params: {model: gemini/gemini-4-hydrogen}
+  - model_name: tier-powerful
+    litellm_params: {model: gemini/gemini-4-hydrogen}
+  - model_name: tier2
+    litellm_params: {model: gemini/gemini-4-hydrogen}
+  - model_name: tier3
+    litellm_params: {model: gemini/gemini-4-hydrogen}
+  - model_name: tier-image
+    litellm_params: {model: gemini/gemini-3.1-flash-image}
+    model_info: {mode: image_generation}
+  - model_name: tier-image-pro
+    litellm_params: {model: gemini/gemini-3-pro-image}
+    model_info: {mode: image_generation}
+  # Any other name the code asks for.
+  - model_name: "*"
+    litellm_params: {model: gemini/gemini-4-hydrogen}
+# The router answers only a caller that sends the master key of THIS stack
+# (dev_up.sh makes it from the random token of the stack). On a shared box,
+# no other user or lane can spend your key through the port.
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true

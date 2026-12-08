@@ -18,6 +18,8 @@
  * Pure. Fence (R7): `cardReplay.test.ts`.
  */
 
+import type { CardKept } from "./cardSlots";
+
 /** One entry of the log. `moved`: the run sent an event after it. */
 export interface CardLogEntry {
   name: string;
@@ -42,6 +44,8 @@ export interface CardRedraw {
   answer?: string;
   /** The member declined the card. */
   declined?: boolean;
+  /** Task 5538: the place and the picks of the answer. */
+  kept?: CardKept;
 }
 
 const KIND_OF: Record<string, CardKind> = {
@@ -79,6 +83,8 @@ export function planCardRedraw(log: readonly CardLogEntry[]): CardRedraw[] {
       card.waiting = false;
       if (typeof v.answer === "string") card.answer = v.answer;
       if (v.declined === true) card.declined = true;
+      const kept = (e.value as { kept?: CardKept }).kept;
+      if (kept) card.kept = kept;
     }
   }
   return [...out.values()];
