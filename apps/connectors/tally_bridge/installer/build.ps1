@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
 #   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0 -Brand aroh
 #
-# Needs: uv, and Inno Setup 6 (ISCC.exe). Output: dist\TallyBridgeSetup-<version>.exe.
+# Needs: uv, and Inno Setup 6 (ISCC.exe). Output: dist\<Brand>ConnectorSetup-<version>.exe.
 # The build is unsigned. Signing waits for the owner's certificate.
 # -Brand (AROH-3d, task 4272) sets the default brand of the words of the
 # bridge. The BRAND key of the settings file still wins on the office PC.
@@ -31,8 +31,11 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 }
 
 $env:TALLY_BRIDGE_VERSION = $Version
+# CONN-D1: the file name takes the product name of tally_bridge\brand.py.
+$product = @{ aroh = "Aroh"; metorite = "Metorite" }[$Brand]
+$env:CONNECTOR_PRODUCT = $product
 $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not installed: $iscc" }
 & $iscc installer\tally_bridge.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (ISCC exit $LASTEXITCODE)" }
-Write-Host "Built dist\TallyBridgeSetup-$Version.exe"
+Write-Host "Built dist\${product}ConnectorSetup-$Version.exe"

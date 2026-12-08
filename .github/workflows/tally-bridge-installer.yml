@@ -1,17 +1,21 @@
-# Metorite — build the Windows installer of the Tally bridge (task 5221).
+# Metorite — build the installers of the connector, Windows and macOS
+# (task 5221, CONN-4 task 5631, integrations_console.md §3.8.16 CONN-D11).
 #
-# A person starts this job by hand (workflow_dispatch). It runs
-# apps/connectors/tally_bridge/installer/build.ps1 on a GitHub-hosted Windows
-# runner, and keeps dist/TallyBridgeSetup-<version>.exe as a private run
-# artifact for 7 days. Download it with:
+# A person starts this job by hand (workflow_dispatch). One run makes:
 #
-#   gh run download <run id> -n tally-bridge-installer
+#   connector-windows    <Brand>ConnectorSetup-<version>.exe and its .sha256
+#   connector-macos      <Brand>Connector-<version>-arm64.pkg and its .sha256
+#   connector-checksums  SHA256SUMS.txt, the two sums in one file
 #
-# ⚠️ The build is UNSIGNED. Signing waits for the owner's certificate
-# (brief §10 question 8). Do not copy the exe to a public place.
+# Each is a private run artifact for 7 days. Download one with:
 #
-# It runs on a GitHub-hosted runner only (windows-latest). It never runs on
-# the box (test_box_runner_routing.py).
+#   gh run download <run id> -n connector-windows
+#
+# ⚠️ The builds are UNSIGNED. Signing waits for the certificates
+# (spec §3.8.16.7). Do not copy a build to a public place.
+#
+# It runs on GitHub-hosted runners only. It never runs on the box
+# (test_box_runner_routing.py). Fence: tests/unit/test_tally_bridge_installer.py.
 
 name: tally-bridge-installer
 
@@ -36,8 +40,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-installer:
-    name: "Tally bridge installer (Windows, unsigned)"
+  windows:
+    name: "Connector installer (Windows, unsigned)"
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -87,13 +91,15 @@ jobs:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
         run: |
-          $exe = "apps/connectors/tally_bridge/dist/TallyBridgeSetup-$env:BRIDGE_VERSION.exe"
+          $product = @{ aroh = "Aroh"; metorite = "Metorite" }[$env:BRIDGE_BRAND]
+          $exe = "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-$env:BRIDGE_VERSION.exe"
           if (-not (Test-Path $exe)) { throw "No installer at $exe" }
           $item = Get-Item $exe
           $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-          "$sha  $($item.Name)" | Out-File -Encoding ascii "$exe.sha256"
+          # LF, not CRLF: the checksums job reads this file with sha256sum -c.
+          [IO.File]::WriteAllText("$($item.FullName).sha256", "$sha  $($item.Name)`n")
           @(
-            "### Tally bridge installer (unsigned)",
+            "### Connector installer, Windows (unsigned)",
             "",
             "| File | Brand | Bytes | SHA-256 |",
             "|---|---|---|---|",
@@ -103,9 +109,107 @@ jobs:
       - name: Keep the installer for 7 days
         uses: actions/upload-artifact@v4
         with:
-          name: tally-bridge-installer
+          name: connector-windows
           path: |
-            apps/connectors/tally_bridge/dist/TallyBridgeSetup-${{ steps.ver.outputs.version }}.exe
-            apps/connectors/tally_bridge/dist/TallyBridgeSetup-${{ steps.ver.outputs.version }}.exe.sha256
+            apps/connectors/tally_bridge/dist/*ConnectorSetup-${{ steps.ver.outputs.version }}.exe
+            apps/connectors/tally_bridge/dist/*ConnectorSetup-${{ steps.ver.outputs.version }}.exe.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    name: "Connector package (macOS arm64, unsigned)"
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Find the version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if [ -z "$v" ]; then
+            v="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' apps/connectors/tally_bridge/pyproject.toml | head -n 1)"
+          fi
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "The version '$v' is not X.Y.Z"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build the package
+        shell: bash
+        env:
+          BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
+          BRIDGE_BRAND: ${{ inputs.brand }}
+        run: bash apps/connectors/tally_bridge/installer/macos/build_macos.sh -v "$BRIDGE_VERSION" -b "$BRIDGE_BRAND"
+
+      - name: Check the app and the package, then record the SHA-256
+        shell: bash
+        env:
+          BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
+          BRIDGE_BRAND: ${{ inputs.brand }}
+        run: |
+          set -euo pipefail
+          case "$BRIDGE_BRAND" in aroh) product=Aroh ;; *) product=Metorite ;; esac
+          cd apps/connectors/tally_bridge/dist
+          app="$product Connector.app"
+          pkg="${product}Connector-${BRIDGE_VERSION}-arm64.pkg"
+          [ "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true ]
+          lipo -archs "$app/Contents/MacOS/tally_bridge_tray" | grep -qx arm64
+          # To a file first: `grep -q` on a pipe can end pkgutil with SIGPIPE.
+          pkgutil --payload-files "$pkg" > payload.txt
+          grep -q "Contents/MacOS/tally_bridge_tray" payload.txt
+          shasum -a 256 "$pkg" > "$pkg.sha256"
+          {
+            echo "### Connector package, macOS arm64 (unsigned)"
+            echo
+            echo "| File | Brand | Bytes | SHA-256 |"
+            echo "|---|---|---|---|"
+            echo "| $pkg | $BRIDGE_BRAND | $(stat -f %z "$pkg") | \`$(cut -d ' ' -f 1 "$pkg.sha256")\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the package for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: connector-macos
+          path: |
+            apps/connectors/tally_bridge/dist/*Connector-${{ steps.ver.outputs.version }}-arm64.pkg
+            apps/connectors/tally_bridge/dist/*Connector-${{ steps.ver.outputs.version }}-arm64.pkg.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  checksums:
+    name: "One SHA256SUMS.txt for both"
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download both builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: connector-*
+          path: builds
+          merge-multiple: true
+
+      - name: Check each sum, then join them
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd builds
+          cat ./*.sha256 > SHA256SUMS.txt
+          [ "$(wc -l < SHA256SUMS.txt)" -eq 2 ]
+          sha256sum --strict -c SHA256SUMS.txt
+          { echo "### SHA256SUMS.txt"; echo; echo '```'; cat SHA256SUMS.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the sums for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: connector-checksums
+          path: builds/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error

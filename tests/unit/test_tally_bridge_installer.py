@@ -19,6 +19,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
@@ -29,6 +30,13 @@ from tally_bridge import __main__ as cli  # noqa: E402
 from tally_bridge.windows import service  # noqa: E402
 
 ISS = (INSTALLER / "tally_bridge.iss").read_text(encoding="utf-8")
+# Each path as one string: the PR gate (scripts/affected_tests.py) runs this
+# suite for a changed file only when this text holds its path.
+WORKFLOW = ".github/workflows/tally-bridge-installer.yml"
+BUILD_FILES = (
+    "apps/connectors/tally_bridge/installer/build.ps1",
+    "apps/connectors/tally_bridge/installer/tally_bridge.iss",
+)
 
 
 def _section(name: str) -> list[str]:
@@ -325,3 +333,65 @@ def test_the_build_installs_only_the_locked_versions():
     assert project["dependency-groups"]["build"] == ["pyinstaller>=6,<7"]
     lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert '\nname = "pyinstaller"\n' in lock and '\nname = "pywin32"\n' in lock
+
+
+# --- CONN-4: one workflow builds both installers ---------------------------------
+
+
+def _workflow() -> dict:
+    return yaml.safe_load((REPO / WORKFLOW).read_text(encoding="utf-8"))
+
+
+def _scripts(job: dict) -> str:
+    return "\n".join(step.get("run", "") for step in job["steps"])
+
+
+def _artifact(job: dict) -> dict:
+    (step,) = [
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    return step["with"]
+
+
+def test_one_hand_started_workflow_builds_for_both_systems():
+    flow = _workflow()
+    # YAML reads the key `on` as True.
+    assert list(flow[True]) == ["workflow_dispatch"]
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "version"}
+    jobs = flow["jobs"]
+    assert {name: job["runs-on"] for name, job in jobs.items()} == {
+        "windows": "windows-latest",
+        "macos": "macos-14",
+        "checksums": "ubuntu-latest",
+    }
+    assert "installer/build.ps1" in _scripts(jobs["windows"])
+    assert "installer/macos/build_macos.sh" in _scripts(jobs["macos"])
+
+
+def test_each_build_has_a_sum_and_one_file_holds_both():
+    jobs = _workflow()["jobs"]
+    for name in ("windows", "macos"):
+        assert ".sha256" in _scripts(jobs[name]) and "GITHUB_STEP_SUMMARY" in _scripts(jobs[name])
+        assert _artifact(jobs[name])["name"] == f"connector-{name}"
+        assert ".sha256" in _artifact(jobs[name])["path"]
+    # A CRLF sum file breaks `sha256sum -c` on the Linux runner.
+    windows = _scripts(jobs["windows"])
+    assert "WriteAllText" in windows and "Out-File" not in windows
+    sums = jobs["checksums"]
+    assert sorted(sums["needs"]) == ["macos", "windows"]
+    assert "sha256sum --strict -c SHA256SUMS.txt" in _scripts(sums)
+    assert _artifact(sums)["path"].endswith("SHA256SUMS.txt")
+    for job in jobs.values():
+        assert _artifact(job)["retention-days"] == 7
+
+
+def test_the_installer_file_names_take_the_product_name():
+    from tally_bridge.brand import PRODUCT_NAMES
+
+    build, iss = ((REPO / path).read_text(encoding="utf-8") for path in BUILD_FILES)
+    assert "OutputBaseFilename={#Product}ConnectorSetup-{#AppVersion}\n" in iss
+    assert '#define Product GetEnv("CONNECTOR_PRODUCT")' in iss
+    assert "$env:CONNECTOR_PRODUCT = $product" in build
+    table = "; ".join(f'{key} = "{PRODUCT_NAMES[key]}"' for key in sorted(PRODUCT_NAMES))
+    for text in (build, _scripts(_workflow()["jobs"]["windows"])):
+        assert "@{ " + table + " }" in text
