@@ -40,6 +40,7 @@ from gateway.routes.studio import logo, packages
 from gateway.studio import logo_store
 from PIL import Image
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -221,7 +222,7 @@ def test_r8_org_b_cannot_write_a_row_for_a_package_of_org_a(world) -> None:
             await logo_store.put_logo(db, ZED, package_id=world.pid, stamp="0123456789ab",
                                       png_256=b"x", png_64=b"x", source="generated")
 
-    with pytest.raises(Exception):  # the composite key names org B and a package of org A
+    with pytest.raises(SQLAlchemyError):  # the composite key names org B and a package of org A
         _run(world, go)
     assert _admin(world, "SELECT count(*) FROM studio_package_logos")[0][0] == 0
 

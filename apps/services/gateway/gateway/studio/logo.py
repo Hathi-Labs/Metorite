@@ -15,7 +15,7 @@ import hashlib
 import io
 from dataclasses import dataclass
 
-__all__ = ["LogoImages", "LogoRefused", "MAX_UPLOAD_BYTES", "logo_prompt", "make_logo"]
+__all__ = ["MAX_UPLOAD_BYTES", "LogoImages", "LogoRefused", "logo_prompt", "make_logo"]
 
 #: The most bytes of an uploaded or generated image.
 MAX_UPLOAD_BYTES = 4_000_000

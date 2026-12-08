@@ -457,7 +457,7 @@ async def image_on_router(prompt: str, *, source: str | None = None) -> bytes:
         raise RoutedRefusal(502, "The picture service returned no image.")
     try:
         return base64.b64decode(b64, validate=False)
-    except Exception:  # noqa: BLE001 - a bad payload is a refusal, never a crash
+    except Exception:  # a bad payload is a refusal, never a crash
         raise RoutedRefusal(502, "The picture service returned an unreadable image.") from None
 
 
@@ -474,11 +474,11 @@ async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str
         async with httpx.AsyncClient(timeout=180.0) as client:
             response = await client.post(f"{base}/v1/images/generations",
                                          headers=headers, json=payload)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
     try:
         body = response.json()
-    except Exception:  # noqa: BLE001
+    except Exception:
         body = {}
     return response.status_code, body if isinstance(body, dict) else {}
 
