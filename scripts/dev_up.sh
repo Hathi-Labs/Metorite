@@ -74,7 +74,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${DEV_UP_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-# In the dev container (docs/local_first.md section 6), Postgres and Redis run as
+# In the dev container (docs/local_first.md section 7), Postgres and Redis run as
 # SIBLING containers on the host Docker. The app reaches them at DEV_UP_DB_HOST
 # (host.docker.internal there), and not at 127.0.0.1. DEV_UP_BIND is the host
 # address that the two ports bind to. Both keep their old value on a plain host.
@@ -488,7 +488,10 @@ start_gateway() {
   say "  starting the gateway"
   launch gateway "$REPO" gateway_env uv run uvicorn gateway.main:app \
     --host 127.0.0.1 --port "$GW_PORT" "${reload[@]}"
-  wait_http "http://127.0.0.1:$GW_PORT/health" 240 \
+  # The first start in the dev container builds the Python environment, so it waits longer (task 5638).
+  local gw_wait=240
+  [ "$IN_CONTAINER" = 1 ] && gw_wait=600
+  wait_http "http://127.0.0.1:$GW_PORT/health" "$gw_wait" \
     || { tail -30 "$STATE_DIR/gateway.log" >&2; fail "the gateway did not answer /health. Log: $STATE_DIR/gateway.log"; }
   set_state GW_SIG "$(gw_sig)"
 }

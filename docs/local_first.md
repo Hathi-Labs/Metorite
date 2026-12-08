@@ -290,6 +290,7 @@ local development**. You never need them, and you must not copy them here.
 |---|---|
 | Open psql on it | `bash scripts/dev_up.sh --psql` |
 | Run one query | `bash scripts/dev_up.sh --psql -c "select count(*) from pm_tasks"` |
+| List the tables | `bash scripts/dev_up.sh --psql -c "\dt"` |
 | Print its connection string | `bash scripts/dev_up.sh --env` (the `DEV_UP_DB_URL` line) |
 | Seed it again | `bash scripts/dev_up.sh --reset` (a fresh database, the same options) |
 | Remove it | `bash scripts/dev_up.sh --down` |
@@ -302,7 +303,7 @@ tenant isolation with `bash scripts/dev_up.sh --check`.
 
 ## 7. Dev container
 
-A dev container gives you the tools of §1.1 in one image. It holds `uv`, Node 20,
+A dev container gives you the tools of §1.1 in one image. It holds `uv`, Node 22,
 git, `curl`, the `psql` client, the Docker CLI and the Playwright Chromium of
 the proof robot. You install only Docker and an editor. Postgres and Redis do
 not run inside it. They run as sibling containers on the Docker of your
@@ -315,6 +316,8 @@ machine, through the mounted Docker socket.
    one file, `~/.metorite/secrets/llm.env`, read only. Other files in the
    folder stay out of the container. The container does not start without it.
 3. Open the repo in VS Code, then run **Dev Containers: Reopen in Container**.
+   Use a plain clone for the container, not a worktree. The `.git` file of a
+   worktree names a host path, and the container cannot read that path.
 4. In the terminal of the container, run:
 
 ```bash
@@ -323,6 +326,14 @@ bash scripts/dev_up.sh --model --profile studio
 
 Without VS Code, use the CLI: `npx @devcontainers/cli up --workspace-folder .`
 and then `npx @devcontainers/cli exec --workspace-folder . bash`.
+
+The first start builds the Python environment, so the gateway can take up to
+10 minutes to answer. Later starts take about 1 minute.
+
+**On Windows, start VS Code or the CLI from the Start menu, PowerShell or cmd.
+Do not start it from Git Bash.** The key mount reads `HOME` on Linux and macOS,
+and `USERPROFILE` on Windows. Git Bash sets both, so the paths of the two homes join.
+Then the container does not start, and the error shows a doubled home path.
 
 The container sets these variables. `DEV_UP_IN_CONTAINER=1` copies the schema
 files into the database container with `docker cp`, because a host path is not
