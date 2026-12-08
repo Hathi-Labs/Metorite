@@ -39,6 +39,7 @@ import { AttachmentList } from "./AttachmentList";
 import { getSignatureText, seededBody, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import { LabelMenu } from "./LabelMenu";
 import { LabelChip } from "./LabelChip";
@@ -1550,7 +1551,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       >
         {/* Subject + status badges */}
         <div className="flex items-start gap-2 mb-4">
-          <h2 className="flex-1 select-text text-foreground text-lg font-semibold">
+          <h2 className="flex-1 select-text text-foreground text-lg font-semibold" {...(DESIGN_REFRESH ? { "data-rf-mail-subject": "" } : {})}>
             {email.subject}
           </h2>
           <div className="flex items-center gap-1 flex-shrink-0 mt-1">
@@ -1625,7 +1626,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             {initials(email.from.name)}
           </ContactTrigger>
           <div className="flex-1 min-w-0 select-text">
-            <div className="flex items-baseline gap-2 flex-wrap">
+            <div className="flex items-baseline gap-2 flex-wrap" {...(DESIGN_REFRESH ? { "data-rf-mail-from": "" } : {})}>
               <ContactTrigger
                 contact={email.from}
                 accountId={email.accountId}
@@ -1647,7 +1648,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
               accountId={email.accountId}
               className="mt-0.5"
             />
-            <div className="text-xs text-muted-foreground">
+            <div className="text-xs text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
               {fullDateLabel(email.receivedAt)}
             </div>
           </div>

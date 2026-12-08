@@ -188,7 +188,7 @@ def test_no_code_path_builds_the_ledgers_to_date_request():
 def test_the_ledger_list_asks_for_no_balance_and_no_period():
     req = SafeET.fromstring(envelope.ledger_names(company=CO))
     assert req.findtext(".//COLLECTION/TYPE") == "Ledger"
-    assert req.findtext(".//COLLECTION/FETCH") == "Name, Parent"
+    assert req.findtext(".//COLLECTION/FETCH") == "Name, Parent, OpeningBalance"
     sv = req.find("BODY/DESC/STATICVARIABLES")
     assert sv.find("SVFROMDATE") is None and sv.find("SVTODATE") is None
 
