@@ -250,6 +250,8 @@ def test_the_build_removes_its_default_files():
     trap = text.index("""trap 'rm -f "$brand_file" "$link_file"' EXIT""")
     assert trap < text.index("""printf '%s' "$brand" >"$brand_file\"""")
     assert trap < text.index("""printf '%s' "$link_url" >"$link_file\"""")
+    # A file that a killed build left must not go into a build with no link.
+    assert '  rm -f "$link_file"\n  if [ -n "$link_url" ]' in text
     assert f'link_file="tally_bridge/{LINK_DEFAULT_FILE}"' in text
 
 

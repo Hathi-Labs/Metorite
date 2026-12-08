@@ -427,6 +427,9 @@ def test_each_smoke_run_installs_a_file_that_the_build_makes():
         assert "TallyBridgeSetup" not in (REPO / name).read_text(encoding="utf-8"), name
     manual = (REPO / WORKFLOW).read_text(encoding="utf-8")
     assert 'smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-' in manual
+    # The step that installs reads the brand, so it can name the file.
+    smoke = manual[manual.index("- name: Install it") : manual.index("smoke.ps1 -Setup")]
+    assert "BRIDGE_BRAND: ${{ inputs.brand }}" in smoke
     pr = (REPO / WINDOWS_PR_WORKFLOW).read_text(encoding="utf-8")
     assert "build.ps1 -Version 0.0.1 -Brand aroh" in pr
     assert "dist/ArohConnectorSetup-0.0.1.exe" in pr
