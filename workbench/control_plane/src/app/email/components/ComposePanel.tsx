@@ -26,6 +26,7 @@ import {
   supersededDraft,
   type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 
 interface ComposePanelProps {
   open: boolean;
@@ -495,6 +496,11 @@ export function ComposePanel({
     // that runs settles first: a first save gives its draft id, and no older
     // text lands after this save (EM-G3c-2 review round 2). A save of an
     // ended session still runs (EM-G3c-3 item 1).
+    // Task 4965: an IMAP draft holds no file, so a mail with files goes out
+    // with `sendWithFiles`, which waits for the server. It saves no draft of
+    // its own, so the pending save runs first.
+    const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
+    if (direct) await settleSaves(autosave);
     await autosave.drain(sessionRef.current);
     const toArr = to.split(",").map((s) => s.trim()).filter(Boolean);
     const ccArr = cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -512,15 +518,36 @@ export function ComposePanel({
       const session = sessionRef.current;
       const { freshAtt, freshArt, removed } = filesForSave(
         draftFilesRef.current, { id: draftIdRef.current, session }, attachments, artifacts);
-      if (removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
-      if (removed === "replace" && draftIdRef.current) {
+      if (!direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!direct && removed === "replace" && draftIdRef.current) {
         staleDraftsRef.current.push(draftIdRef.current);
         draftIdRef.current = null;
         draftHasFileRef.current = false;
       }
-      // Task 4965: an IMAP draft holds no file, so its files go direct.
-      const direct = sendsFilesDirect(fromAccount?.provider, attachments.length + artifacts.length);
-      if (!direct && (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0)) {
+      if (direct) {
+        await sendWithFiles(
+          {
+            accountId: fromId,
+            to: toArr,
+            cc: ccArr.length ? ccArr : undefined,
+            subject,
+            bodyText: combinedBody(),
+            replyToMessageId: replyTarget,
+            attachments: attachments.length ? attachments : undefined,
+            artifacts: artifacts.length ? artifacts : undefined,
+          },
+          {
+            autosave,
+            session,
+            live: () => ({ session: sessionRef.current, draftId: draftIdRef.current }),
+            last: () => lastSaveRef.current,
+            stale: staleDraftsRef.current,
+          },
+          deleteEmail,
+        );
+        // A window that the member opened during the send stays open.
+        if (sessionRef.current === session) onClose();
+      } else if (draftIdRef.current || hasAttachments || staleDraftsRef.current.length > 0) {
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftIdRef.current ?? undefined,

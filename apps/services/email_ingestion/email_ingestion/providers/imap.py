@@ -690,9 +690,10 @@ class IMAPProvider(BaseEmailProvider):
         if cc:
             msg["Cc"] = ", ".join(cc)
         # Thread the reply via In-Reply-To/References. For IMAP a message's
-        # ``thread_id`` is its own RFC Message-ID, so the reply target's
-        # thread_id is exactly the header value we need to reference.
-        ref = reply_to_message_id or thread_id
+        # ``thread_id`` is its own RFC Message-ID, and the provider id of a
+        # message is its UID. ``POST /email/send`` names the UID, so only a
+        # value that is a Message-ID goes into the headers (task 4965).
+        ref = _reply_header_id(reply_to_message_id, thread_id)
         if ref:
             msg["In-Reply-To"] = ref
             msg["References"] = ref
@@ -760,9 +761,10 @@ class IMAPProvider(BaseEmailProvider):
         if bcc:
             msg["Bcc"] = ", ".join(a for a in bcc if a)
         msg["Subject"] = subject
-        if reply_to_message_id:
-            msg["In-Reply-To"] = reply_to_message_id
-            msg["References"] = reply_to_message_id
+        ref = _reply_header_id(reply_to_message_id, thread_id)
+        if ref:
+            msg["In-Reply-To"] = ref
+            msg["References"] = ref
 
         imap = await self._get_imap()
 
@@ -1458,6 +1460,22 @@ def _message_id_key(value: Any) -> str:
     if m:
         return m.group(1)
     return "" if "<" in text or ">" in text else text
+
+
+def _reply_header_id(*values: str | None) -> str | None:
+    """The first value that is an RFC Message-ID, as ``<id>``, else None.
+
+    A provider id of IMAP is a UID, or ``<mailbox>:<uid>``. Neither is a
+    Message-ID, so neither goes into ``In-Reply-To`` or ``References``
+    (task 4965). A value with ``<...>`` is a Message-ID. A bare value is one
+    only with an ``@``, and never when it ends as ``:<uid>`` does."""
+    for value in values:
+        key = _message_id_key(value)
+        if not key:
+            continue
+        if "<" in str(value) or ("@" in key and not re.search(r":\d+$", key)):
+            return f"<{key}>"
+    return None
 
 
 def _message_id_at(imap: Any, uid: str) -> set[str]:

@@ -96,7 +96,7 @@ describe("a failed call says words", () => {
 
   it.each([
     [412, { error: "precondition_failed", message: "This draft changed." }, "This draft changed."],
-    [409, { error: "draft_locked" }, "draft_locked"],
+    [409, { error: "draft_locked" }, "Couldn't save the draft (status 409)"],
     [409, { reason: "html_unavailable" }, "Couldn't save the draft (status 409)"],
   ])("reads a %s object detail", async (status, detail, words) => {
     answer(status, { detail });

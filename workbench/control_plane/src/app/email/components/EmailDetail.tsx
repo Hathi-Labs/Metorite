@@ -60,6 +60,7 @@ import {
   retireDrafts, threadWithoutComposerDrafts,
   type ComposerDrafts, type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 
 interface EmailDetailProps {
   email: Email | null;
@@ -1021,6 +1022,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The send starts here, after the early returns and before the drain, so
     // the Send button shows it while the drain waits (EM-T10 item 7).
     sendingRef.current = true;
+    // Task 4965: an IMAP draft holds no file, so a reply with files goes out
+    // with `sendWithFiles`, which waits for the server.
+    const direct = !isForward
+      && sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length);
     setSending(true);
     setOfferNoFiles(false);
     setForwardUnsure(false);
@@ -1031,6 +1036,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // that runs settles first: a first save gives its draft id, and no older
       // text without Cc lands after this save (EM-G3c-2 review round 2). A
       // save of a reply that the member closed still runs (EM-G3c-3 item 1).
+      // A direct send saves no draft of its own, so the pending save runs
+      // first: after a failure, the draft holds the last text and Bcc.
+      if (direct) await settleSaves(autosave);
       await autosave.drain(replySessionRef.current);
       // Native draft-send now carries Cc/Bcc AND attachments (all stored on the
       // provider draft), so whenever there's a draft OR attachments we save the
@@ -1043,8 +1051,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
       const { freshAtt, freshArt, removed } = filesForSave(
         draftFilesRef.current, { id: draftIdRef.current, session },
         replyAttachments, replyArtifacts);
-      if (!isForward && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
-      if (!isForward && removed === "replace" && draftIdRef.current) {
+      if (!isForward && !direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!isForward && !direct && removed === "replace" && draftIdRef.current) {
         staleDraftsRef.current.push(draftIdRef.current);
         draftIdRef.current = null;
         replyHasFileRef.current = false;
@@ -1062,11 +1070,32 @@ export function EmailDetail({ email }: EmailDetailProps) {
           note: replyBody,
           files,
         }));
-      } else if (
-        // Task 4965: an IMAP draft holds no file, so its files go direct.
-        !sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length)
-        && (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0)
-      ) {
+      } else if (direct) {
+        await sendWithFiles(
+          {
+            accountId: fromId,
+            to: toArr,
+            cc: ccArr.length ? ccArr : undefined,
+            bcc: bccArr.length ? bccArr : undefined,
+            subject: replySubject(),
+            bodyText: composedReply(replyBody),
+            replyToMessageId: sameConversation ? target.providerMessageId : undefined,
+            attachments: replyAttachments.length ? replyAttachments : undefined,
+            artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          },
+          {
+            autosave,
+            session,
+            live: () => ({ session: replySessionRef.current, draftId: draftIdRef.current }),
+            last: () => lastSaveRef.current,
+            stale,
+          },
+          (id) => {
+            setComposerDrafts((d) => markGone(d, [id]));
+            void deleteEmail(id);
+          },
+        );
+      } else if (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0) {
         const saved = await saveDraft({
           accountId: fromId,
           draftId: draftIdRef.current ?? undefined,
@@ -1104,14 +1133,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
           subject: replySubject(),
           bodyText: composedReply(replyBody),
           replyToMessageId: isForward || !sameConversation ? undefined : target.providerMessageId,
-          attachments: replyAttachments.length ? replyAttachments : undefined,
-          artifacts: replyArtifacts.length ? replyArtifacts : undefined,
         });
-        // Only a direct send of files can hold a draft here (task 4965).
-        if (draftIdRef.current) {
-          sentDraftId = draftIdRef.current;
-          void deleteEmail(draftIdRef.current);
-        }
       }
     } catch (e) {
       if (isForward) {

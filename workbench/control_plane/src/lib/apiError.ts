@@ -106,15 +106,12 @@ export function readJsonBody(
  * `{error, message, fields}` so a client can draw the fields as inputs. Read
  * as a string it was "", and the member saw a generic 422 instead of the
  * names of the fields to fill in.
- *
- * An object with no `message` gives its `error` text (task 4965).
  */
 export function detailText(detail: unknown): string {
   if (typeof detail === "string") return detail.trim();
   if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-    const { message, error } = detail as { message?: unknown; error?: unknown };
-    if (typeof message === "string" && message.trim()) return message.trim();
-    return typeof error === "string" ? error.trim() : "";
+    const message = (detail as { message?: unknown }).message;
+    return typeof message === "string" ? message.trim() : "";
   }
   if (Array.isArray(detail)) {
     const parts = detail

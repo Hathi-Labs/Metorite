@@ -29,8 +29,9 @@ import {
   saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
 import {
-  fileToSendAttachment, sendEmail, type SendAttachment, type ArtifactAttachmentRef,
+  fileToSendAttachment, listThread, type SendAttachment, type ArtifactAttachmentRef,
 } from "../lib/api";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import {
   draftSavePayload, draftText, isHtmlUnavailable, needsHtmlRead, noticeAfterSave,
@@ -632,27 +633,53 @@ export function DraftCard({
     // that runs settles first, so no older text lands after this save
     // (EM-G3c-2 review round 2). The key gives each draft its own card, so
     // the card has one session, 0 (EM-G3c-3 item 1).
+    // Task 4965: an IMAP draft holds no file, so the card sends the mail with
+    // its files and `sendWithFiles`. That send saves no draft of its own, so
+    // the pending save runs first.
+    const direct = sendsFilesDirect(provider, attachments.length + artifacts.length);
+    if (direct) await settleSaves(autosave);
     await autosave.drain(0);
     try {
       // The provider ADDS the files of each save, so a retry of a failed send
       // sends only the files that the draft does not hold (task 4965).
       const { freshAtt, freshArt, removed } = filesForSave(
         draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts);
-      // Task 4965: an IMAP draft holds no file, so the card sends the mail
-      // with its files, and then the draft goes.
-      if (sendsFilesDirect(provider, attachments.length + artifacts.length)) {
-        await sendEmail({
-          accountId,
-          to: recipients(),
-          cc: ccList(),
-          bcc: bccList(),
-          subject: draft.subject || "",
-          bodyText: combinedBody(),
-          replyToMessageId: hasReplyTarget ? replyTo?.providerMessageId : undefined,
-          attachments: attachments.length ? attachments : undefined,
-          artifacts: artifacts.length ? artifacts : undefined,
-        });
-        void deleteEmail(draft.id);
+      if (direct) {
+        // In the Drafts folder the card has no reply target, so the mail
+        // that the draft answers comes from its thread.
+        let answered = hasReplyTarget ? replyTo?.providerMessageId : undefined;
+        if (!hasReplyTarget && draft.threadId) {
+          const thread = await listThread(accountId, draft.threadId).catch(() => []);
+          answered = thread
+            .filter((m) => !isDraft(m))
+            .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))[0]
+            ?.providerMessageId;
+        }
+        await sendWithFiles(
+          {
+            accountId,
+            to: recipients(),
+            cc: ccList(),
+            bcc: bccList(),
+            subject: draft.subject || "",
+            bodyText: combinedBody(),
+            replyToMessageId: answered,
+            attachments: attachments.length ? attachments : undefined,
+            artifacts: artifacts.length ? artifacts : undefined,
+          },
+          {
+            autosave,
+            session: 0,
+            live: () => ({ session: 0, draftId: draft.id }),
+            last: () => null,
+            stale: [],
+          },
+          (id) => {
+            // The card hides at once, so no second press sends again.
+            onDismiss?.();
+            void deleteEmail(id);
+          },
+        );
       } else {
         // The card keeps its one draft, so it cannot replace it.
         if (removed !== "no") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
