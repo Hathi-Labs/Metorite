@@ -4689,6 +4689,17 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [
   font-size: max(12px, 0.75rem);
 }
 
+/* THEME-1n (task 5452): the warning buttons of the day banners and of the
+   startup ritual. `text-warning` on `bg-warning/20` read 3.91 and 4.18 : 1 in
+   light. The letters and the icon take the heading ink, and the tint keeps the
+   warning colour. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn] {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn="sheet"] {
+  font-size: max(12px, 0.75rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
    `chat/page.tsx` sets `data-design-refresh="chat"` on its page root and
    `data-chat-sessions` on its list of conversations. `AgentChat.tsx` and
