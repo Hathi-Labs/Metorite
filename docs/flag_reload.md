@@ -1507,6 +1507,7 @@ OWNER-GATE (`enforcement-flip`).
 (`ai_studio.md` §14 Group R3, row R3-C, task 5549). For each listed org, a
 screen makes one model call as the viewer, after a click. Each viewer has a
 monthly token cap for each app. `*` lists every org, and the default is empty.
+
 Empty means `POST /studio/apps/{id}/screen/ai` answers 404 and no model call
 runs. Its one reader is `gateway.routes.studio.flags.screen_ai_allowed`, and
 each request asks it. It also needs `STUDIO_ORGS` and `STUDIO_SCREEN_SDK_ORGS`.
