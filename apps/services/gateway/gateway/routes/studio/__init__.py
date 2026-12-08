@@ -13,7 +13,8 @@ routes (``logo.py``) in the same way. STU-J7a adds the admin
 routes of the code right (``code_settings.py``) in the same way. STU-CF-R3 adds the
 viewer of a custom screen (``screen_sdk.py``) and the direct writes of a screen
 (``screen_writes.py``, R3-A2) and ``cc.ai.complete`` of a screen
-(``screen_ai.py``, R3-C) in the same way. Each route is gated on
+(``screen_ai.py``, R3-C) and ``cc.files.upload`` of a screen (``screen_files.py``,
+R3-D) in the same way. Each route is gated on
 ``STUDIO_ORGS`` (default OFF), and on the ``studio`` feature (J1).
 """
 
@@ -25,6 +26,7 @@ from gateway.routes.studio import invoke as _invoke  # noqa: F401
 from gateway.routes.studio import logo as _logo  # noqa: F401
 from gateway.routes.studio import packages as _packages  # noqa: F401
 from gateway.routes.studio import screen_ai as _screen_ai  # noqa: F401
+from gateway.routes.studio import screen_files as _screen_files  # noqa: F401
 from gateway.routes.studio import screen_sdk as _screen_sdk  # noqa: F401
 from gateway.routes.studio import screen_writes as _screen_writes  # noqa: F401
 from gateway.routes.studio import skills as _skills  # noqa: F401
