@@ -14,7 +14,8 @@ as the browser of the author does. Nothing here compiles.
 The cards, as the code asks them:
 
 * ``studio_plan`` shows one card.
-* ``studio_file_save`` shows no card (STU-CF-R2, owner decision Q5). The plan card is the one approval.
+* ``studio_file_save`` shows no card (STU-CF-R2, owner decision Q5) for an org on
+  ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554), which this eval runs. The plan card is the one approval.
 * ``studio_save`` (the manifest) shows a card only in a chat that read outside
   mail. No turn here calls it. ``test_studio_build_trajectory.py`` holds a
   clear-chat build with a manifest save.
@@ -53,6 +54,7 @@ from tests.unit.test_studio_code_tools import (  # noqa: F401 - pytest fixtures
     _sha,
     builder,
     card,
+    code_first,  # STU-LAND: autouse, the org of the run is on STUDIO_CODE_FIRST_ORGS
     gw,
     mark,
 )
