@@ -188,6 +188,7 @@ An agent builds no slice of these epics before its spec is written, except the s
 | `AGENTS.md` | This folder's guide + spec index |
 | `agent_repo_compatibility.md` | Agent-repo contract |
 | `specs/backup_and_restore.md` | BO-23 operations + restore runbook |
+| `ux_ledger.md` | The UX ledger (task 5593, STU-UX-2, 2026-12-08). Each owner complaint about a screen, the UX rule that now catches it, and a fixture. The rubric is `workbench/control_plane/UX_RUBRIC.md`. Fence: `workbench/control_plane/src/lib/theme/uxLint.test.ts` |
 
 ## REFERENCE — background; may be stale, verify before relying
 

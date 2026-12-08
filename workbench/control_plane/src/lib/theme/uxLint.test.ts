@@ -1,0 +1,318 @@
+/**
+ * The UX lint (task 5593, STU-UX-2): the fence of each rule of `UX_RUBRIC.md`,
+ * of the fixtures, and of `project-docs/ux_ledger.md`.
+ *
+ * The rules live in `e2e/visual/uxRules.ts`, beside the rig that runs them on
+ * each capture. This test lives under `src/` because the vitest include is
+ * `src/**`. A test under `e2e/` would never run in CI.
+ *
+ * Each `describe` block below is the fence that the rubric names. Rename one
+ * and the rubric test below fails, so the two cannot drift.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import {
+  UX_RULES,
+  decideAppFirst,
+  decideCut,
+  findRawId,
+  lintBlocks,
+  lintHtml,
+  lintSnapshot,
+  parseHtml,
+  textOf,
+  type UxBlock,
+  type UxFinding,
+} from "../../../e2e/visual/uxRules";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CP = path.resolve(HERE, "../../..");
+const REPO = path.resolve(CP, "../..");
+const FIXTURES = path.join(CP, "e2e/visual/ux-fixtures");
+
+const read = (p: string) => fs.readFileSync(p, { encoding: "utf-8" });
+const fixture = (name: string) => read(path.join(FIXTURES, name));
+const rulesOf = (f: UxFinding[]) => [...new Set(f.map((x) => x.rule))].sort();
+const only = (rule: string, html: string) => lintHtml(html, UX_RULES.filter((r) => r.id === rule));
+
+describe("the snapshot parser", () => {
+  it("reads tags, attributes, entities and void elements", () => {
+    const root = parseHtml('<div class="a" data-x=1><p>One &amp; two<br>three</p><img src=x.png></div>');
+    const div = root.children[0] as { tag: string; attrs: Record<string, string> };
+    expect(div.tag).toBe("div");
+    expect(div.attrs).toEqual({ class: "a", "data-x": "1" });
+    expect(textOf(root)).toBe("One & two three");
+  });
+
+  it("drops comments, scripts, styles and hidden parts from the text", () => {
+    const root = parseHtml('<!-- x_y --><script>a_b()</script><style>.c_d{}</style><p hidden>e_f</p><p aria-hidden="true">g_h</p><p>ok</p>');
+    expect(textOf(root)).toBe("ok");
+  });
+});
+
+describe("the install card of 2026-12-08", () => {
+  const html = fixture("install-card.html");
+
+  it("holds the four strings of the owner's capture", () => {
+    const text = textOf(parseHtml(html));
+    for (const s of ["ticket ops: aggregate, get, history, list", "Kind browser", "Action sets: 10", "Open ticket, ticket_reply"])
+      expect(text).toContain(s);
+  });
+
+  it("fails the lint on U1, U2, U3, U4 and U8", () => {
+    expect(rulesOf(lintHtml(html))).toEqual(["U1", "U2", "U3", "U4", "U8"]);
+  });
+
+  it("passes the lint when fixed as STU-UX-1 fixes it", () => {
+    expect(lintHtml(fixture("install-card-fixed.html"))).toEqual([]);
+  });
+});
+
+describe("U1", () => {
+  it("flags a snake_case key, a dotted id and a colon id", () => {
+    expect(findRawId("Open ticket, ticket_reply")).toBe("ticket_reply");
+    expect(findRawId("Runs object:x.list now")).toBe("object:x.list");
+    expect(findRawId("Reads ticket.list")).toBe("ticket.list");
+    expect(findRawId("Shared with group:sales")).toBe("group:sales");
+  });
+
+  it("passes an email, a URL, a domain, a file name, a version and e.g.", () => {
+    for (const ok of [
+      "Mail ops_team@example.com today",
+      "See https://example.com/a_b/c.d for more",
+      "Open www.metorite.com/help",
+      "Sign in at metorite.com",
+      "Upload my_report.pdf or data_2026.csv",
+      "Version 1.2.3 and v2.0.1",
+      "Add a field, e.g. a date. Then save, i.e. press Enter.",
+      "What time is it? 10:30 a.m. here.",
+    ])
+      expect(findRawId(ok), ok).toBeNull();
+  });
+
+  it("passes raw ids inside a code view, an editor or an opt-out", () => {
+    expect(only("U1", "<pre>ticket_reply</pre><code>object:x.list</code>")).toEqual([]);
+    expect(only("U1", '<div class="cm-editor"><span>ticket_reply</span></div>')).toEqual([]);
+    expect(only("U1", "<div data-ux-ignore><span>ticket_reply</span></div>")).toEqual([]);
+    expect(only("U1", "<p>ticket_reply</p>")).toHaveLength(1);
+  });
+});
+
+describe("U2", () => {
+  it("flags each raw term", () => {
+    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "The manifest says", "«ticket»"])
+      expect(only("U2", `<p>${bad}</p>`), bad).toHaveLength(1);
+  });
+
+  it("passes ordinary prose", () => {
+    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources"])
+      expect(only("U2", `<p>${ok}</p>`), ok).toEqual([]);
+  });
+});
+
+describe("U3", () => {
+  it("flags 3 rows that say None", () => {
+    expect(only("U3", "<dl><dd>None</dd><dd>None yet</dd><dd>Hooks: None</dd></dl>")).toHaveLength(1);
+  });
+
+  it("passes 2 such rows, and a row that only starts with None", () => {
+    expect(only("U3", "<ul><li>None</li><li>None yet</li><li>3 tasks</li></ul>")).toEqual([]);
+    expect(only("U3", "<ul><li>None of these</li><li>None left here</li><li>None at all ok</li></ul>")).toEqual([]);
+  });
+});
+
+describe("U4", () => {
+  const b = (kind: UxBlock["kind"], order: number, top?: number): UxBlock => ({ kind, order, top, label: kind });
+
+  it("decides on the layout when it has one", () => {
+    expect(decideAppFirst([b("admin", 1, 100), b("app", 2, 500)], 900)).toMatch(/above/);
+    expect(decideAppFirst([b("app", 1, 100), b("admin", 2, 500)], 900)).toBeNull();
+    expect(decideAppFirst([b("admin", 1, 100), b("app", 2, 1200)], 900)).toMatch(/below the first viewport/);
+  });
+
+  it("decides on the document order with no layout", () => {
+    expect(decideAppFirst([b("admin", 1), b("app", 2)])).toMatch(/before/);
+    expect(decideAppFirst([b("app", 1), b("admin", 2)])).toBeNull();
+  });
+
+  it("passes a page with no app block, or with no admin block", () => {
+    expect(decideAppFirst([b("admin", 1), b("admin", 2)])).toBeNull();
+    expect(decideAppFirst([b("app", 1)])).toBeNull();
+  });
+
+  it("reads the data-ux marks before the heading words", () => {
+    const marked = '<section data-ux="admin"><h2>Tickets</h2></section><section data-ux="app"><h2>Settings of the view</h2></section>';
+    expect(only("U4", marked)).toHaveLength(1);
+    const heading = "<section><h2>App settings</h2></section><section><h2>Open tickets</h2></section>";
+    expect(only("U4", heading)).toHaveLength(1);
+    expect(only("U4", `<div data-ux-page="admin">${heading}</div>`)).toEqual([]);
+  });
+
+  it("uses the boxes of a browser snapshot", () => {
+    const root = parseHtml('<section data-ux="app"><h2>Tickets</h2></section><section data-ux="admin"><h2>About</h2></section>');
+    const [app, admin] = root.children as { box?: { x: number; y: number; width: number; height: number } }[];
+    app.box = { x: 0, y: 700, width: 100, height: 100 };
+    admin.box = { x: 0, y: 80, width: 100, height: 100 };
+    expect(lintSnapshot({ root, viewport: { width: 1440, height: 900 } }, UX_RULES.filter((r) => r.id === "U4"))).toHaveLength(1);
+  });
+});
+
+describe("U5", () => {
+  it("decides on data", () => {
+    expect(decideCut({ text: "Customer Supp…", layoutCut: false, inkCut: true, allowed: false })).toBe(true);
+    expect(decideCut({ text: "Customer Support", layoutCut: true, inkCut: false, allowed: false })).toBe(true);
+    expect(decideCut({ text: "Customer Support", layoutCut: true, inkCut: false, allowed: true })).toBe(false);
+    expect(decideCut({ text: "Customer Support", layoutCut: false, inkCut: false, allowed: false })).toBe(false);
+    expect(decideCut({ text: "Billing Supp…", layoutCut: false, inkCut: true, allowed: false })).toBe(true);
+  });
+
+  it("passes progress words, a dialog label and a sentence", () => {
+    for (const t of ["Loading…", "Saving the file...", "Save as…", "More…", "This is a long sentence that ends in a cut and is not a name…"])
+      expect(decideCut({ text: t, layoutCut: false, inkCut: true, allowed: false }), t).toBe(false);
+  });
+
+  it("passes a cut in a table cell, a row or an allowed rail", () => {
+    expect(only("U5", "<table><tr><td>Customer Supp…</td></tr></table>")).toEqual([]);
+    expect(only("U5", '<div role="row"><span>Customer Supp…</span></div>')).toEqual([]);
+    expect(only("U5", '<nav data-ux-truncate="ok"><span>Customer Supp…</span></nav>')).toEqual([]);
+  });
+});
+
+describe("U6", () => {
+  it("flags an error with no next step", () => {
+    expect(only("U6", "<p>Could not save the task.</p>")).toHaveLength(1);
+    expect(only("U6", '<div role="alert">The request failed.</div>')).toHaveLength(1);
+  });
+
+  it("passes an error that names what to do, in words or with a control", () => {
+    expect(only("U6", "<p>Could not save the task. Try again.</p>")).toEqual([]);
+    expect(only("U6", '<div role="alert">The request failed.<button>Retry</button></div>')).toEqual([]);
+    expect(only("U6", '<div><p>Something went wrong.</p><a href="/x">Open the log</a></div>')).toEqual([]);
+  });
+});
+
+describe("U7", () => {
+  const p = (label: string, extra = "") => `<button data-variant="primary"${extra}>${label}</button>`;
+
+  it("flags two primary buttons in one view", () => {
+    expect(only("U7", p("Save") + p("Publish"))).toHaveLength(1);
+  });
+
+  it("passes one primary, a pressed toggle, and a dialog with its own primary", () => {
+    expect(only("U7", p("Save") + '<button data-variant="secondary">Cancel</button>')).toEqual([]);
+    expect(only("U7", p("Save") + p("Grid", ' aria-pressed="true"'))).toEqual([]);
+    expect(only("U7", p("New") + `<div role="dialog">${p("Create")}</div>`)).toEqual([]);
+  });
+});
+
+describe("U8", () => {
+  it("flags a count of internal parts", () => {
+    for (const bad of ["3 parts", "Has 10 fields", "Action sets: 10", "Objects: 4"])
+      expect(only("U8", `<p>${bad}</p>`), bad).toHaveLength(1);
+  });
+
+  it("passes plain counts and a count with names", () => {
+    for (const ok of ["3 tickets", "10 fields: Name, Email and 8 more", "42 tasks"])
+      expect(only("U8", `<p>${ok}</p>`), ok).toEqual([]);
+  });
+});
+
+describe("U9", () => {
+  it("flags two Recommended marks in one choice, and one label that says it twice", () => {
+    expect(only("U9", fixture("recommended-twice.html"))).toHaveLength(1);
+    expect(only("U9", "<p>Blank (Recommended) (Recommended)</p>")).toHaveLength(1);
+  });
+
+  it("passes one mark in each of two choices", () => {
+    const html = '<fieldset><label>A (Recommended)</label><label>B</label></fieldset><fieldset><label>C (Recommended)</label></fieldset>';
+    expect(only("U9", html)).toEqual([]);
+  });
+});
+
+describe("U10", () => {
+  it("flags 3 receipts bunched after the reply", () => {
+    expect(only("U10", fixture("receipts-bunched.html"))).toHaveLength(1);
+  });
+
+  it("passes receipts beside their steps", () => {
+    const html = '<div><p>Step one.</p><div data-ux="receipt">Changed the form</div><p>Step two.</p><div data-ux="receipt">Saved</div><div data-ux="receipt">Opened the view</div></div>';
+    expect(only("U10", html)).toEqual([]);
+  });
+});
+
+describe("U11", () => {
+  it("flags a receipt that names a tool", () => {
+    expect(only("U11", "<li>Used studio patch</li>")).toHaveLength(1);
+    expect(only("U11", "<li>Called ticket list</li>")).toHaveLength(1);
+  });
+
+  it("passes a receipt that says what happened", () => {
+    for (const ok of ["Used the calendar", "Changed the ticket form", "Used your template"])
+      expect(only("U11", `<li>${ok}</li>`), ok).toEqual([]);
+  });
+});
+
+describe("the UX_LINT switch", () => {
+  const f = (rank: UxFinding["rank"]): UxFinding => ({ rule: "U1", rank, message: "", evidence: "", where: "" });
+
+  it("warns by default, and fails on P0 or P1 only with UX_LINT=fail", () => {
+    expect(lintBlocks([f("P1")], undefined)).toBe(false);
+    expect(lintBlocks([f("P1")], "warn")).toBe(false);
+    expect(lintBlocks([f("P1")], "fail")).toBe(true);
+    expect(lintBlocks([f("P0")], "FAIL")).toBe(true);
+    expect(lintBlocks([f("P2"), f("P3")], "fail")).toBe(false);
+  });
+});
+
+describe("the rubric", () => {
+  const rubric = read(path.join(CP, "UX_RUBRIC.md"));
+  const rows = new Map(
+    [...rubric.matchAll(/^\| (U\d+|J\d+) \|(.*)\|$/gm)].map((m) => [m[1], m[2].split("|").map((c) => c.trim())]),
+  );
+  const thisFile = read(fileURLToPath(import.meta.url));
+
+  it("has a row for each rule, with the same rank, and names its describe block", () => {
+    for (const r of UX_RULES) {
+      const row = rows.get(r.id);
+      expect(row, `UX_RUBRIC.md has no row for ${r.id}`).toBeDefined();
+      expect(row![2], r.id).toBe(r.rank);
+      expect(row![3], r.id).toBe(`\`uxLint.test.ts\` › ${r.id}`);
+      expect(thisFile).toContain(`describe("${r.id}", `);
+    }
+  });
+
+  it("names no rule that the lint does not have, and marks each judgement line advisory", () => {
+    const ids = new Set(UX_RULES.map((r) => r.id));
+    for (const [id, row] of rows) {
+      if (id.startsWith("U")) expect(ids.has(id), id).toBe(true);
+      else expect(row[3], id).toBe("advisory");
+      expect(row[2], id).toMatch(/^P[0-3]$/);
+    }
+  });
+});
+
+describe("the UX ledger", () => {
+  const ledger = read(path.join(REPO, "project-docs/ux_ledger.md"));
+  const rows = [...ledger.matchAll(/^\| (\d{4}-\d{2}-\d{2}) \|([^|]+)\|([^|]+)\| `([^`]+)` \|$/gm)].map((m) => ({
+    date: m[1],
+    rules: m[3].split(",").map((s) => s.trim()),
+    fixture: m[4],
+  }));
+
+  it("has the six seeded rows", () => {
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("names a fixture that exists, and the lint reports each named rule on it", () => {
+    for (const row of rows) {
+      const file = path.join(CP, row.fixture);
+      expect(fs.existsSync(file), `${row.fixture} does not exist`).toBe(true);
+      const found = rulesOf(lintHtml(read(file)));
+      for (const rule of row.rules) expect(found, `${row.fixture} must fail on ${rule}`).toContain(rule);
+    }
+  });
+});
