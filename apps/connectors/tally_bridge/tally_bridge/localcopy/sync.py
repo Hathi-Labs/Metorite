@@ -117,6 +117,12 @@ async def sync_company(
     now = now or datetime.now(UTC)
     first, last = copy_window(today)
     old = None if full else store.load(company)
+    if old is not None and old.window_start is None:
+        # A copy from before TLY-4b. Its vouchers carry no cancelled or optional
+        # flag, and a copy of changes never reads them again, because their
+        # AlterID did not change. So a cancelled voucher would move a balance.
+        # Every copy since TLY-4b writes window_start, so make a first copy now.
+        old = None
 
     ledgers = records.ledgers(await _heavy(reader, envelope.ledger_names(company=company)))
     books_from = await _books_from(reader, company, old.books_from if old else None)

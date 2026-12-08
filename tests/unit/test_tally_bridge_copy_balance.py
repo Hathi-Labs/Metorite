@@ -31,9 +31,12 @@ from test_tally_bridge_copy import (  # noqa: E402
     G2,
     TODAY,
     Books,
+    _bounds,
     _call,
     _err,
+    _formula,
     _ok,
+    _since_requests,
 )
 
 
@@ -321,3 +324,35 @@ def test_the_cancelled_flags_survive_a_save_and_a_load():
     assert v.cancelled and not v.optional
     back = store_mod._voucher_in(store_mod._voucher_out(v))
     assert back.cancelled and not back.optional
+
+
+def test_a_copy_from_before_tly4b_is_copied_again_in_full(store):
+    """A copy from before TLY-4b holds no cancelled or optional flag. A copy of
+    changes never reads those vouchers again, so the next run makes a first
+    copy: every month from AlterID 0, and no AlterID page."""
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    snap = asyncio.run(sync_company(books, store, CO, today=TODAY))
+    data = json.loads(store_mod.to_json(snap))
+    for key in ("books_from", "window_start"):
+        data.pop(key, None)
+    for v in data["vouchers"]:
+        v.pop("cancelled", None)
+        v.pop("optional", None)
+    store.save(store_mod.from_json(json.dumps(data).encode("utf-8")))
+    assert store.load(CO).window_start is None
+    books.sent.clear()
+    again = asyncio.run(sync_company(books, store, CO, today=TODAY))
+    bounds = [_bounds(_formula(r)) for r in _since_requests(books)]
+    assert bounds and all(after == 0 and upto is None for _, _, after, upto in bounds)
+    assert again.window_start is not None
+
+
+def test_a_copy_since_tly4b_copies_only_the_changes(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    books.sent.clear()
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    bounds = [_bounds(_formula(r)) for r in _since_requests(books)]
+    assert bounds and all(upto is not None for _, _, _, upto in bounds)
