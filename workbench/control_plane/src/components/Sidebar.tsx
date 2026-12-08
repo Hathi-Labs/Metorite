@@ -24,6 +24,7 @@ import { shellBarOn } from "@/lib/shell/registry";
 import ThemeToggle from "@/components/ThemeToggle";
 import { AccountFoot, SidebarAccountFooter, useAccounts } from "@/components/AccountSwitcher";
 import AppLauncher from "@/lib/shell/AppLauncher";
+import { listenForAppStore } from "@/lib/shell/appStoreFlag";
 import {
   ADD_APPS_HINT,
   CHAT_PANE_HREF,
@@ -143,6 +144,12 @@ export default function Sidebar() {
     setLauncherHint(hint);
     setLauncherOpen(true);
   };
+  // STORE-1: a page (the Studio library) asks the one launcher to open as
+  // the store. It opens only while the store flag is on (`appStoreFlag.ts`).
+  useEffect(() => listenForAppStore(() => {
+    setLauncherHint(undefined);
+    setLauncherOpen(true);
+  }), []);
   // The member's stars (owner, 2026-10-11): each category lists only the
   // apps they starred. While the first read is out, with no browser copy,
   // the skeleton holds the place (`useShellPending`). A failed read, or a

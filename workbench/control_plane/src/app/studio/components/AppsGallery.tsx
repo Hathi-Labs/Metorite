@@ -82,10 +82,14 @@ const HINTS = [
 
 type Filter = LibraryFilter;
 
+/** STORE-1 (task 5573): a name of two lines at most, which breaks a long word. */
+const NAME_WRAP = "line-clamp-2 break-words";
+
 // ─── App card ─────────────────────────────────────────────────────────────
 
 function AppCard({
   app,
+  wrapNames,
   onOpen,
   onWorkshop,
   onTogglePin,
@@ -94,6 +98,8 @@ function AppCard({
   onDeleted,
 }: {
   app: AppMeta;
+  /** STORE-1: the name wraps to two lines, and a cut name loses no word. */
+  wrapNames?: boolean;
   onOpen: () => void;
   onWorkshop: () => void;
   onTogglePin: () => void;
@@ -132,7 +138,7 @@ function AppCard({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-6">
-            <h3 title={app.name} className="max-w-full text-sm font-semibold text-foreground truncate">
+            <h3 title={wrapNames ? undefined : app.name} className={`max-w-full text-sm font-semibold text-foreground ${wrapNames ? NAME_WRAP : "truncate"}`}>
               {app.name}
             </h3>
             {app.pinned && (
@@ -241,7 +247,7 @@ function AppCard({
 // ─── Package card ─────────────────────────────────────────────────────────
 
 /** A Studio package. The whole card is a link to the app page. */
-function PackageCard({ card, onOpen, onDeleted }: { card: PackageCardData; onOpen: () => void; onDeleted: () => void }) {
+function PackageCard({ card, wrapNames, onOpen, onDeleted }: { card: PackageCardData; wrapNames?: boolean; onOpen: () => void; onDeleted: () => void }) {
   // The list of packages is the member's own, so each card may offer Delete.
   const remove = usePackageDelete(card.id, onDeleted);
   const live = card.state === "live";
@@ -255,7 +261,7 @@ function PackageCard({ card, onOpen, onDeleted }: { card: PackageCardData; onOpe
             <Icon name="Boxes" className="w-4 h-4 text-primary" />
           </div>
           <div className="min-w-0 flex-1 pr-8">
-            <h3 className="text-sm font-semibold text-foreground truncate">{card.name}</h3>
+            <h3 className={`text-sm font-semibold text-foreground ${wrapNames ? NAME_WRAP : "truncate"}`}>{card.name}</h3>
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
               <Icon name="Clock" className="w-3 h-3 shrink-0" />
               <span>{changedWords(card.changedAt)}</span>
@@ -334,7 +340,7 @@ function OrgPackageCard({ card }: { card: OrgCard }) {
 
 // ─── Page ─────────────────────────────────────────────────────────────────
 
-export default function AppsGallery() {
+export default function AppsGallery({ wrapNames = false }: { wrapNames?: boolean } = {}) {
   const router = useRouter();
   const { isMobile } = useViewMode();
   const { data: session } = useSession();
@@ -715,7 +721,7 @@ export default function AppsGallery() {
           {!loading && !showMembers && !(error && total === 0) && visible.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
               {visible.map((item) => item.kind === "package" ? (
-                <PackageCard key={item.key} card={item} onOpen={() => router.push(item.href)} onDeleted={() => {
+                <PackageCard key={item.key} card={item} wrapNames={wrapNames} onOpen={() => router.push(item.href)} onDeleted={() => {
                   setPackages((prev) => prev.filter((p) => p.id !== item.id));
                   void readOrg();
                 }} />
@@ -723,6 +729,7 @@ export default function AppsGallery() {
                 <AppCard
                   key={item.key}
                   app={item.app}
+                  wrapNames={wrapNames}
                   onOpen={() => router.push(`/build/apps/${item.app.slug}`)}
                   onWorkshop={() =>
                     router.push(`/build/apps/${item.app.slug}/edit`)

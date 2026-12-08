@@ -70,6 +70,7 @@ const AssistantDock = dynamic(() => import("@/lib/shell/AssistantDock"), { ssr: 
 // WS-OB GD-4: the guide runner's one host. It is a shell part, so no app mounts it.
 const GuideHost = dynamic(() => import("@/lib/shell/GuideHost"), { ssr: false });
 import AppLauncher from "@/lib/shell/AppLauncher";
+import { listenForAppStore } from "@/lib/shell/appStoreFlag";
 import { GUIDE_MENU_EVENT } from "@/lib/shell/guide";
 import {
   ADD_APPS_HINT,
@@ -596,6 +597,12 @@ function MobileBottomNavInner({
   const [chatOn] = useState(() => shellChatOn());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
+  // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
+  useEffect(() => listenForAppStore(() => {
+    close();
+    setLauncherHint(undefined);
+    setLauncherOpen(true);
+  }), [close]);
   // The member's stars (owner, 2026-10-11), the same model as the desktop
   // sidebar: each category lists only the apps they starred.
   const shell = useShellPrefs();

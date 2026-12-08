@@ -23,6 +23,7 @@ describe("ReadyApps", () => {
     expect(src).toContain('role="alert"');
   });
   it("sits in the Studio library page, in the Apps view", () => {
-    expect(page).toContain("view.showApps && <ReadyApps");
+    // STORE-1: with NEXT_PUBLIC_STUDIO_STORE on, the store link takes its place.
+    expect(page).toContain("view.showApps && (store ? <StoreLink /> : <ReadyApps");
   });
 });
