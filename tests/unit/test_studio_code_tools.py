@@ -369,12 +369,15 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     libs = _vendor_specs()
     assert len(libs) == 13 and "three" in libs and "recharts" in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
-    assert len(tp.PACKS["studio-code"].rules.split()) <= 1050, "the rules keep to 1050 words (900 plus the build-flow rules of STU-CF-R3)"
+    assert len(tp.PACKS["studio-code"].rules.split()) <= 1100, "the rules keep to 1100 words (900, the build-flow rules of STU-CF-R3, and the kit signatures of round 3)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
     assert 'door.read({action: "object:<o>.list"})' in rules
-    assert 'door.run("object:<o>.create", row)' in rules
+    # Round 2 (task 5554): the server takes {data} for a create and {id, data} for an update, and refuses a bare row.
+    assert 'door.run("object:<o>.create", {data: row})' in rules
+    assert 'door.run("object:<o>.update", {id, data: changes})' in rules
+    assert "Never invent an action name" in rules and "res.ok" in rules
     # The house pattern, and no ceiling (owner, 2026-12-07).
     for line in ("HOUSE PATTERN FIRST", "AppShell, the left sidebar", "is a KanbanBoard. A record opens in a",
                  "NO CEILING", "The kit is where you start, not a limit",
