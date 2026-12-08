@@ -22,6 +22,8 @@ import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { statusAccent } from "@/lib/statusAccent";
 
 import { cx } from "./cx";
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 import { columnIds, holdKey, indexAt } from "./kanbanModel";
 import type { KanbanDrop, KanbanHold } from "./kanbanModel";
 import { Avatar, AvatarFallback, Badge } from "./parts";
@@ -38,6 +40,11 @@ export interface KanbanColumnDef<T = unknown> {
    * screen groups the cards by lane already. The board reads the lane of a card from where it sits.
    */
   items?: T[];
+  /** The same as `items`. */
+  cards?: T[];
+  /** The same as `id`, `title` and `tone`: a column may use `key`, `label` or `name`. */
+  key?: string;
+  label?: string;
 }
 
 /** What the default card reads. A screen with other fields passes `renderCard`. */
@@ -70,6 +77,12 @@ export interface KanbanBoardProps<T> {
   getId?: (item: T) => string | number;
   /** A click or Enter on a card that is not lifted. */
   onItemClick?: (item: T) => void;
+  /** The same, but it gets the ID of the card, not the card. */
+  onCardClick?: (id: string | number) => void;
+  /** The same as `onMove`. */
+  onCardMove?: (itemId: string | number, toColumn: string, index: number) => void;
+  /** The same as `items`. */
+  cards?: T[];
   /** The text of an empty lane. */
   emptyLabel?: string;
   className?: string;
@@ -145,19 +158,24 @@ export function boardCards<T>(
   return { items: [...all], columnOf: (it) => columnOf?.(it) ?? lane.get(it) ?? "" };
 }
 
-export function KanbanBoard<T>({
-  columns: columnsIn,
-  items: itemsIn,
-  columnOf: columnOfIn,
-  renderCard,
-  onMove: onMoveIn,
-  onMoveItem,
-  getId = (item) => (item as unknown as KanbanCardData).id,
-  onItemClick,
-  emptyLabel = "No cards",
-  className,
-}: KanbanBoardProps<T>): ReactElement {
-  const columns = Array.isArray(columnsIn) ? columnsIn : [];
+const KANBAN: PartSpec = {
+  known: ["columns", "items", "columnOf", "renderCard", "onMove", "onMoveItem", "getId", "onItemClick", "onCardClick", "emptyLabel", "className"],
+  aliases: { cards: "items", onCardMove: "onMove", onMoveCard: "onMove" },
+  hint: "Use columns (an array of {id, title, items}), items with columnOf, renderCard, onMove(id, toColumn, index) and onItemClick(item).",
+  hints: { lanes: "Use columns (an array of {id, title, items}).", stages: "Use columns (an array of {id, title, items}).", data: "Use items with columnOf, or columns that hold their own items." },
+};
+
+export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
+  const {
+    columns: columnsIn, items: itemsIn, columnOf: columnOfIn, renderCard, onMove: onMoveIn, onMoveItem,
+    getId = (item: T) => (item as unknown as KanbanCardData).id, onItemClick: onItemClickIn, onCardClick, emptyLabel = "No cards", className,
+  } = kitProps("KanbanBoard", raw, KANBAN);
+  const onItemClick = onItemClickIn ?? (onCardClick ? (item: T) => onCardClick(getId(item)) : undefined);
+  const columns = (Array.isArray(columnsIn) ? columnsIn : []).map((c) => {
+    const o = c as KanbanColumnDef<T>;
+    const id = String(o.id ?? o.key ?? o.label ?? o.title ?? "");
+    return { ...o, id, title: o.title ?? o.label ?? id, items: o.items ?? o.cards };
+  });
   const { items, columnOf } = boardCards(columns, itemsIn, columnOfIn);
   const onMove = onMoveIn ?? onMoveItem ?? (() => undefined);
   const keys = items.map((it) => String(getId(it)));

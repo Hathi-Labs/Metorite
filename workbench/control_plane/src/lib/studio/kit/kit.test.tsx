@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import path from "node:path";
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import * as blocks from "@cc/ui/blocks";
 import { COLOUR_LITERAL } from "../frameRuntime";
@@ -25,6 +25,9 @@ import { columnIds, holdKey, indexAt } from "./kanbanModel";
 import { cellKind } from "./dataTableModel";
 import { formatMoney, formatNumber } from "./format";
 import { boardCards } from "./kanban";
+import { resetKitPropReports } from "./kitProps";
+import { ToastProvider } from "@/components/ui/Toast";
+import { createElement } from "react";
 
 const {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Card, CardContent, CardHeader, CardTitle, DataTable, Dialog, DialogContent,
@@ -520,5 +523,97 @@ describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 
     expect(html).toContain("min-w-[16rem]");
     expect(html).toContain("max-w-full");
     expect(html).toContain("Due 6 Nov 2026");
+  });
+});
+
+describe("the prop names of Mira (STU-CF-R3, task 5554)", () => {
+  const draw = (node: React.ReactElement) => renderToStaticMarkup(createElement(ToastProvider, null, node));
+
+  it("useToast returns toast(), and it takes a text and an object", () => {
+    function Hook() {
+      const { toast, show, promise } = blocks.useToast();
+      toast("Saved");
+      toast({ title: "No", description: "Try again", variant: "destructive" });
+      toast({ description: "Only a description" });
+      return createElement("span", null, [typeof toast, typeof show, typeof promise].join(","));
+    }
+    expect(draw(createElement(Hook))).toContain("function,function,function");
+  });
+
+  it("logs an unknown prop once for each part and name, and names the fix", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const Board = blocks.KanbanBoard as unknown as (p: Record<string, unknown>) => React.ReactElement;
+      draw(createElement(Board, { lanes: [], "data-x": 1, "aria-label": "b", className: "c" }));
+      draw(createElement(Board, { lanes: [] }));
+      draw(createElement(blocks.DataTable, { columns: [], data: [], bogus: 1 } as never));
+      const lines = spy.mock.calls.map((c) => String(c[0]));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toBe('KanbanBoard: unknown prop "lanes". Use columns (an array of {id, title, items}).');
+      expect(lines[1]).toContain('DataTable: unknown prop "bogus"');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not log for an alias, for className, children, style, id, aria-* and data-*", () => {
+    resetKitPropReports();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      draw(createElement(blocks.ViewSwitcher, { options: [{ id: "a", label: "A" }], onChange: () => undefined, value: "a", className: "x", id: "v", "data-k": "1", "aria-label": "views" } as never));
+      draw(createElement(blocks.DataTable, { rows: [], columns: [], style: {}, "data-k": "1" } as never));
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("shows the options of a ViewSwitcher, the rows of a DataTable and the cards of a board", () => {
+    const views = draw(createElement(blocks.ViewSwitcher, { options: [{ id: "x", label: "By status" }, { id: "y", label: "List" }] } as never));
+    expect(views).toContain("By status");
+    expect(views).toContain("List");
+    expect(views).not.toContain("Calendar");
+    const table = draw(createElement(blocks.DataTable, { rows: [{ n: "Hall" }], columns: [{ key: "n", label: "Room" }] } as never));
+    expect(table).toContain("Hall");
+    expect(table).toContain("Room");
+    const board = draw(createElement(blocks.KanbanBoard, { columns: [{ id: "a", title: "Draft", cards: [{ id: 1, title: "SV-1" }] }] } as never));
+    expect(board).toContain("SV-1");
+  });
+
+  it("calls onNav and onNavChange as onNavigate, and shows badge as meta", () => {
+    const html = draw(createElement(blocks.AppShell, { nav: [{ value: "a", title: "Surveys", badge: 5 }], activeNav: "a", onNav: () => undefined, pageTitle: "All surveys" } as never));
+    expect(html).toContain("Surveys");
+    expect(html).toContain("All surveys");
+    expect(html).toContain(">5<");
+  });
+});
+
+describe("the data helpers (STU-CF-R3)", () => {
+  const { linkId, linkIds, sameLink, moneyValue } = blocks;
+  it("linkId reads each shape of a link", () => {
+    expect([linkId("u1"), linkId({ id: "u2" }), linkId([{ id: "u3" }, { id: "u4" }]), linkId(null), linkId(undefined), linkId([]), linkId("")]).toEqual(["u1", "u2", "u3", null, null, null, null]);
+  });
+  it("linkIds returns every id", () => {
+    expect(linkIds([{ id: "a" }, "b", null])).toEqual(["a", "b"]);
+    expect(linkIds({ id: "c" })).toEqual(["c"]);
+    expect(linkIds(null)).toEqual([]);
+  });
+  it("sameLink matches two shapes, and never two empty links", () => {
+    expect(sameLink({ id: "a" }, "a")).toBe(true);
+    expect(sameLink([{ id: "a" }], { id: "a" })).toBe(true);
+    expect(sameLink({ id: "a" }, { id: "b" })).toBe(false);
+    expect(sameLink(null, null)).toBe(false);
+  });
+  it("moneyValue gives major units, and formatMoney takes the same inputs", () => {
+    expect(moneyValue({ minor: 125050, currency: "INR" })).toBe(1250.5);
+    expect(moneyValue({ minor: 500, currency: "JPY" })).toBe(500);
+    expect(moneyValue(12)).toBe(12);
+    expect(moneyValue("1,250.5")).toBe(1250.5);
+    expect(moneyValue("abc")).toBe(0);
+    expect(moneyValue(null)).toBe(0);
+    expect(formatMoney("1250")).toBe(formatMoney(1250));
+    expect(formatMoney({ minor: 125000, currency: "INR" })).toBe(formatMoney(1250));
+    expect(formatMoney(1250, "INR")).toBe(formatMoney(1250));
   });
 });

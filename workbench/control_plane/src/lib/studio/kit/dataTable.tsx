@@ -15,6 +15,8 @@ import { Input } from "@/components/ui/Input";
 import type { Row } from "@/lib/studio/dataDoor";
 
 import { cx } from "./cx";
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
 import { cellKind, filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import type { CellKind, SortState } from "./dataTableModel";
 import { formatMoney, isMoney } from "./format";
@@ -25,10 +27,17 @@ export interface DataTableColumn {
   /** The field of the row. `accessorKey` is the same, as in TanStack Table. */
   key?: string;
   accessorKey?: string;
-  /** The words of the header. The key when left out. */
+  /** The words of the header. The key when left out. `label` and `title` work too. */
   header?: string;
-  /** Draw the cell yourself. `value` is the field, `row` is the whole row. */
-  cell?: (cell: { value: unknown; row: Row }) => ReactNode;
+  label?: string;
+  title?: string;
+  /** The same as `key`. */
+  field?: string;
+  /**
+   * Draw the cell yourself. The argument is `{ value, row }`: `value` is the field, `row` is the whole row.
+   * It also holds each field of the row, so `(row) => row.name` works. `({ row }) => row.original.name` works too.
+   */
+  cell?: (cell: any) => ReactNode;
   /** The header sorts the rows. On by default. */
   sortable?: boolean;
   /** Numbers and money align right by themselves. Say `left` to turn that off. */
@@ -56,10 +65,25 @@ export interface DataTableProps {
   emptyText?: string;
   onRowClick?: (row: Row) => void;
   className?: string;
+  /** The same as `data`. */
+  rows?: Row[];
+  /** The same as `filterable`. */
+  searchable?: boolean;
+}
+
+const DATA_TABLE: PartSpec = {
+  known: ["columns", "data", "pageSize", "filterable", "searchPlaceholder", "emptyText", "onRowClick", "className"],
+  aliases: { rows: "data", items: "data", records: "data", searchable: "filterable", onRowSelect: "onRowClick", onRowPress: "onRowClick" },
+  hint: "Use columns (an array of {key, header, cell?}), data (an array of rows), pageSize, filterable, emptyText and onRowClick(row).",
+};
+
+/** The argument of `cell`: the row's fields, the kit's `{ value, row }`, and the TanStack `row.original` and `getValue()`. */
+function cellArg(value: unknown, row: Row): Record<string, unknown> {
+  return { ...row, value, row: { ...row, original: row }, getValue: () => value };
 }
 
 function keyOf(c: DataTableColumn): string {
-  return c.key ?? c.accessorKey ?? "";
+  return c.key ?? c.accessorKey ?? c.field ?? "";
 }
 
 function shown(value: unknown): ReactNode {
@@ -80,16 +104,11 @@ function label(value: object): string {
 
 const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
 
-export function DataTable({
-  columns,
-  data,
-  pageSize = 10,
-  filterable = true,
-  searchPlaceholder = "Filter rows",
-  emptyText = "No rows to show.",
-  onRowClick,
-  className,
-}: DataTableProps): ReactElement {
+export function DataTable(raw: DataTableProps): ReactElement {
+  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable = true, searchPlaceholder = "Filter rows", emptyText = "No rows to show.", onRowClick, className } =
+    kitProps("DataTable", raw, DATA_TABLE);
+  const columns = Array.isArray(columnsIn) ? columnsIn : [];
+  const data = Array.isArray(dataIn) ? dataIn : [];
   const [sort, setSort] = useState<SortState | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
@@ -128,7 +147,7 @@ export function DataTable({
                 const right = (c.align ?? (kinds[ci] === "number" || kinds[ci] === "money" ? "right" : "left")) === "right";
                 const canSort = c.sortable !== false && key !== "";
                 const active = sort?.key === key ? sort.dir : null;
-                const label = c.header ?? key;
+                const label = c.header ?? c.label ?? c.title ?? key;
                 return (
                   <TableHead
                     key={key || label}
@@ -176,10 +195,10 @@ export function DataTable({
                     const kind: CellKind = kinds[ci];
                     const right = (c.align ?? (kind === "number" || kind === "money" ? "right" : "left")) === "right";
                     const one = c.nowrap === true || (c.truncate !== true && (kind === "number" || kind === "money" || kind === "id" || kind === "date"));
-                    const content = c.cell ? c.cell({ value, row }) : shown(value);
+                    const content = c.cell ? c.cell(cellArg(value, row)) : shown(value);
                     return (
                       <TableCell
-                        key={key || c.header}
+                        key={key || c.header || c.label}
                         style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
                         className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap")}
                       >

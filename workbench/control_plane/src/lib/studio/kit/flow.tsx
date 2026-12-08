@@ -4,6 +4,9 @@
  */
 import type { ReactElement, ReactNode } from "react";
 
+import { kitProps } from "./kitProps";
+import type { PartSpec } from "./kitProps";
+
 import Icon from "@/components/Icon";
 import { statusAccent } from "@/lib/statusAccent";
 
@@ -61,16 +64,30 @@ export interface StepDef {
 }
 
 export interface StepperProps {
-  steps: StepDef[];
-  /** The id of the step now shown. Earlier steps read as done. */
-  current: string;
-  /** A click on a done step. Leave it out for a read-only stepper. */
-  onStepClick?: (id: string) => void;
+  /** The steps. Each is `{ id, label, description? }`. `title` works for `label`, and a step with no `id` takes its place (0, 1, 2). */
+  steps: (StepDef | { id?: string; label?: string; title?: string; description?: string })[];
+  /** The id of the step now shown, or its place in the list (a number). Earlier steps read as done. */
+  current: string | number;
+  /** A click on a done step. It gets the id, or the place when `current` is a number. Leave it out for a read-only stepper. */
+  onStepClick?: (id: any) => void;
   className?: string;
 }
 
-export function Stepper({ steps, current, onStepClick, className }: StepperProps): ReactElement {
-  const at = Math.max(0, steps.findIndex((s) => s.id === current));
+const STEPPER: PartSpec = {
+  known: ["steps", "current", "onStepClick", "className"],
+  aliases: { activeStep: "current", active: "current", onStepChange: "onStepClick", onChange: "onStepClick" },
+  hint: "Use steps (an array of {id, label, description?}), current (an id or a place) and onStepClick.",
+};
+
+export function Stepper(raw: StepperProps): ReactElement {
+  const { steps: given, current, onStepClick: click, className } = kitProps("Stepper", raw, STEPPER);
+  const byPlace = typeof current === "number";
+  const steps = (Array.isArray(given) ? given : []).map((s, i) => {
+    const o = s as { id?: string; label?: string; title?: string; description?: string };
+    return { id: o.id ?? String(i), label: o.label ?? o.title ?? o.id ?? String(i + 1), description: o.description };
+  });
+  const at = Math.max(0, byPlace ? current : steps.findIndex((s) => s.id === current));
+  const onStepClick = click && ((id: string) => click(byPlace ? steps.findIndex((s) => s.id === id) : id));
   return (
     <ol className={cx("flex flex-col gap-3 sm:flex-row sm:items-start", className)} aria-label="Steps">
       {steps.map((s, i) => {

@@ -369,6 +369,14 @@ export const RENDER_WAIT_MS = 8_000;
 export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";
 
 /**
+ * The box of the hidden frames of the render check (task 5554, round 2). It stays INSIDE the window, behind
+ * the page and transparent. Chrome does not draw a cross-origin frame that is off screen, and a sandboxed
+ * frame is cross-origin. So a frame at -10000px got no animation frame, never reported its paint, and every
+ * screen read as blank. A screen with a canvas, such as 3D, needs a real size to draw.
+ */
+export const CHECK_FRAME_BOX = "pointer-events-none fixed bottom-0 right-0 -z-10 h-[480px] w-[720px] overflow-hidden opacity-0";
+
+/**
  * The body of a result that holds the verdict of the first paint (STU-CF-R3). `painted` true keeps a body that
  * compiled as `ok` and sets `rendered`. `painted` false makes it not `ok` and adds one line with the reason. A body
  * that did not compile stays as it is.

@@ -33,7 +33,7 @@ import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
 import * as AppCheckbox from "@/components/ui/Checkbox";
 import * as AppInput from "@/components/ui/Input";
-import * as AppToast from "@/components/ui/Toast";
+import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
@@ -146,7 +146,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Input).toBe(AppInput.Input);
     expect(blocks.Textarea).toBe(AppInput.Textarea);
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
-    expect(blocks.useToast).toBe(AppToast.useToast);
+    // The kit hook wraps the app hook and adds `toast()` (STU-CF-R3, task 5554).
+    expect(blocks.useToast).toBe(KitToast.useToast);
     // The first 13 names are the app parts. The rest are the shadcn-named parts of
     // `lib/studio/kit/` (STU-CF-R1), listed in `kit/kit.test.tsx`.
     const own = [
