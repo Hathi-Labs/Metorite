@@ -21,9 +21,9 @@ ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 sys.path.insert(0, str(ROOT))
 
 from tally_bridge.reader import records  # noqa: E402
-from tally_bridge.reader.parse import parse_answer  # noqa: E402
+from tally_bridge.reader.parse import TallyRefused, parse_answer  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
-from tally_bridge.tools import build_read_server  # noqa: E402
+from tally_bridge.tools import build_read_server, reports  # noqa: E402
 
 SYNTHETIC = ROOT / "fixtures" / "synthetic"
 ONE = Settings(allowed_companies=("Alpha Co",))
@@ -105,3 +105,52 @@ def test_types_under_walks_every_depth_and_stops_at_a_loop():
     loop = {"A": "B", "B": "A", "C": "A"}
     assert records.types_under(loop, "A") == {"a", "b", "c"}
     assert records.types_under({}, "Sales") == {"sales"}
+
+
+class SlowTypes(Reader):
+    """A Tally whose type list does not come in time (Opus review P1)."""
+
+    async def post(self, envelope: bytes):
+        if SafeET.fromstring(envelope).find("HEADER/ID").text == "BridgeVoucherTypes":
+            self.ids.append("BridgeVoucherTypes")
+            await asyncio.sleep(60)
+        return await super().post(envelope)
+
+
+class RefusedTypes(Reader):
+    async def post(self, envelope: bytes):
+        if SafeET.fromstring(envelope).find("HEADER/ID").text == "BridgeVoucherTypes":
+            raise TallyRefused("synthetic refusal")
+        return await super().post(envelope)
+
+
+def test_a_slow_type_list_keeps_the_rows_and_says_why(monkeypatch):
+    monkeypatch.setattr(reports, "TYPES_TIMEOUT_S", 0.2)
+    reader = SlowTypes()
+    body = _list(reader, voucher_type="Tax Invoice")
+    assert [v["type"] for v in body["vouchers"]] == ["Tax Invoice"]
+    assert body["types_note"] == reports.TYPES_NOTE
+    # The type list goes first, so a slow one never costs the voucher read.
+    assert reader.ids.index("BridgeVoucherTypes") < reader.ids.index("BridgeVouchersInRange")
+
+
+def test_a_refused_type_list_falls_back_to_the_exact_name():
+    body = _list(RefusedTypes(), voucher_type="Sales")
+    assert body["vouchers"] == []
+    assert body["types_note"] == reports.TYPES_NOTE
+
+
+def test_a_full_type_list_adds_no_note():
+    assert "types_note" not in _list(Reader(), voucher_type="Sales")
+
+
+def test_an_answer_from_the_local_copy_says_that_only_the_exact_name_matched():
+    body: dict = {}
+    reports._type_fields(body, {"sales"}, [], "", from_copy=True)
+    assert body == {"types": [], "types_note": reports.COPY_TYPES_NOTE}
+    live: dict = {}
+    reports._type_fields(live, {"sales"}, [], "", from_copy=False)
+    assert live == {"types": []}
+    untyped: dict = {}
+    reports._type_fields(untyped, None, [], "", from_copy=True)
+    assert untyped == {}
