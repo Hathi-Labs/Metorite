@@ -7188,6 +7188,14 @@ The question that the owner approved also says that an update comes "by an admin
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
 
+### D260 — A process fence that a PR turns red blocks pr-check (DECIDED, owner, 2026-12-08)
+
+D260 (2026-12-08, owner, task 5619 option A, answer `c037c8f7`). A process fence that passes on the PR base and fails on the PR head blocks `pr-check`. An old failure stays advisory. The base is the first parent of the merge commit that CI tests. The rule fails open when the base run gives no verdict.
+
+Why: PR 3885 and PR 3953 turned main red on 2026-12-08, because the Lint job only gave a warning. Owning spec: **`specs/engineering_practice.md`** §7a. Task 5640.
+
+Fence: `tests/unit/test_process_fence_ratchet.py`. `tests/unit/test_decision_ids.py` fails when two D260 entries merge. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

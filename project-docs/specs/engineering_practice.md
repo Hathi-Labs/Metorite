@@ -697,6 +697,15 @@ them. A real bug in the PR caused 9. Each red run cost about 30 minutes.
   money, and the deploy and CI path.
 - The PROCESS fences are advisory. They guard naming, docs, registries, the
   design system and source-string pins. CI shows a warning and goes on.
+- **The process-fence ratchet.** The owner chose it on 2026-12-08 (D260,
+  task 5619, option A). A process fence that passes on the PR base and fails
+  on the PR is NEW. A NEW failure blocks `pr-check`, with no `harden` label. An OLD
+  failure fails on the base too, and stays a warning. The base is the first
+  parent of the merge commit that CI tests. When the base run gives no verdict, the ratchet
+  fails open: CI shows a warning and goes on.
+- `scripts/process_fence_ratchet.py` holds the ratchet, and `premerge.sh`
+  step 0c prints the same verdicts. Fence:
+  `tests/unit/test_process_fence_ratchet.py`.
 - STE lint is advisory. The hook reports an error and goes on. The
   hardening pass sets `STE_LINT_BLOCK=1`, and then it blocks.
 - The agent loop is implement, then verify (`/next-ticket` step 1d). The
