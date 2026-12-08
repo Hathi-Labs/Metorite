@@ -112,7 +112,7 @@ approves.
 
 ### 6. Connected
 
-The card shows **Connected to** and the name of the company that approved.
+The card shows the heading **Connected**, then "to" and the name of the company that approved.
 
 1. Make sure that this is your company.
 2. Under "Is this your company? Type its name to confirm.", type the name
