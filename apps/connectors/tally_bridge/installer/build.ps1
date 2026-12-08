@@ -33,9 +33,8 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $env:TALLY_BRIDGE_VERSION = $Version
 # CONN-D1: the file name takes the product name of tally_bridge\brand.py.
 $product = @{ aroh = "Aroh"; metorite = "Metorite" }[$Brand]
-$env:CONNECTOR_PRODUCT = $product
 $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not installed: $iscc" }
-& $iscc installer\tally_bridge.iss
+& $iscc "/DSetupBase=${product}ConnectorSetup" installer\tally_bridge.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (ISCC exit $LASTEXITCODE)" }
 Write-Host "Built dist\${product}ConnectorSetup-$Version.exe"

@@ -118,7 +118,8 @@ jobs:
 
   macos:
     name: "Connector package (macOS arm64, unsigned)"
-    runs-on: macos-14
+    # Apple silicon. GitHub retired macos-14 on 2026-11-02.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
