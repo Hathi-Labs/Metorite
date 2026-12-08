@@ -1100,6 +1100,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_record_delete",
             "studio_app_read",
             "studio_workflow_read",
+            "studio_logo",
         ),
         "owner": "studio-builder",
         "core": False,

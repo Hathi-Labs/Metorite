@@ -744,7 +744,8 @@ STUDIO_MORE_TOOLS = ("studio_skill_list", "studio_skill_save", "studio_skill_sta
                      "studio_delete_package", "studio_template_list",
                      "studio_create_from_template", "studio_package_get",
                      "studio_record_list", "studio_record_create", "studio_record_update",
-                     "studio_record_delete", "studio_app_read", "studio_workflow_read")
+                     "studio_record_delete", "studio_app_read", "studio_workflow_read",
+                     "studio_logo")
 #: The rule lines that both Studio rules blocks hold. Each other rule is in one
 #: block only.
 STUDIO_SHARED_RULES = frozenset({
@@ -806,9 +807,10 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     assert tuple(sf.SKILL_FAMILIES["studio-look"]["tools"]) == LOOK_TOOLS  # LOOK-4c-1
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
-    assert len(family["tools"]) == 10 and len(more["tools"]) == 13
+    # STU-LOGO (task 5588) added studio_logo to studio-more: 13 to 14, and 23 to 24.
+    assert len(family["tools"]) == 10 and len(more["tools"]) == 14
     assert not set(family["tools"]) & set(more["tools"])
-    assert len(set(family["tools"]) | set(more["tools"])) == 23 <= tp.MAX_PACK_TOOLS == 35
+    assert len(set(family["tools"]) | set(more["tools"])) == 24 <= tp.MAX_PACK_TOOLS == 35
 
 
 def test_the_studio_owner_is_in_no_registry_list() -> None:
