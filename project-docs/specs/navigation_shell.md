@@ -14,6 +14,10 @@ live.
 own layout, with the app's side navigation. The member reads "Projects
 dashboard" and "CRM dashboard" (§4.6.9b). It rides `APP_HOME_ORGS`.
 
+**BUILT 2026-12-08, dark (STORE-1, task 5573):** All apps is the one app
+store while `NEXT_PUBLIC_STUDIO_STORE` is on (§3.2d). The flag is off on every
+box until the owner approves.
+
 **BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
 crosses the phone width. `AppShell` renders the page through one portal at
 one place in the React tree. Only the chrome around the page changes. Before
@@ -643,6 +647,65 @@ floor, the slot, the stray count and the cap. It also holds the one poll,
 the hidden tab and the write limit. `e2e/sidebar-row-counts.spec.ts` holds
 the browser cases. The `totals` and `capped` tests are in
 `test_shell_needs.py` and `test_shell_needs_r8.py`.
+
+### 3.2d The app store (STORE-1, task 5573)
+
+🔨 **BUILT 2026-12-08, dark behind `NEXT_PUBLIC_STUDIO_STORE`** (a build-time
+flag, default off). The owner preview and the flag flip wait for the owner.
+With the flag off, All apps and `/studio` draw what they drew before.
+
+**The interaction.** A member opens All apps or Add apps. The one launcher
+shows the app store. The member reads the apps they hold, then the apps from
+Aroh, from their team and from themselves, and opens one or starts from one.
+
+All apps stays the ONE launcher. It becomes the app store, and no second
+store or launcher exists. A page asks the shell to open it with
+`openAppStore()` in `src/lib/shell/appStoreFlag.ts`. The Studio library uses
+it for its "Browse the app store" row. The desktop sidebar and the phone bar
+listen, and the shell mounts only one of them.
+
+**Sections, in order.**
+
+1. **Installed.** The apps that the member holds, by team, with the star of
+   §3.2b. It reads the `launcherGroups` of §3.2 and the install panes.
+2. **From Aroh.** The templates of `GET /studio/templates`. Task 5554
+   replaces them with apps that Mira built.
+3. **From your team.** The live App Workshop apps of other members that
+   `GET /apps` gives this member. An admin also sees the live Studio packages
+   of other members, from `GET /studio/packages?scope=org`.
+4. **Built by you.** The Studio packages of the member (`GET
+   /studio/packages`) and their own App Workshop apps.
+5. **Community.** "Coming soon", with no card and no data.
+
+**The card.** A card has an icon, a name that wraps to two lines and one
+description line. `OverflowTip` shows a cut line whole. The card also has a
+publisher badge (Aroh, Team, Community or You) and one main action.
+
+The actions are Open, Continue
+building for a draft, and "Use as a starting point". The last one is the
+`from-template` route that `/studio` used. A team app of the App Workshop
+also has "Customize", which copies it through `POST /apps/{slug}/fork`.
+`AppStoreCard.tsx` is the one card frame.
+
+**Rights.** The store reads only routes that the member may call. It reads
+the Studio routes only for a member who holds `studio`, and `GET /apps` only
+for a member who holds `build.apps`. "Use as a starting point" shows only to
+a member who holds both. A member without a right reads one line that says
+why. The store adds no route and widens no read.
+
+**Gaps in STORE-1.** No route lists the Studio packages that another member
+shared with a group, unless that member installed them. Those apps show in
+Installed after the install. No list says whether a package of the member is
+installed, so the store has no Install action yet. The package page keeps
+Install, with its consent step.
+
+**The place of STORE-2.** The head row of the store holds the one "Build an
+app" button. STORE-2 builds it.
+
+Fences: `src/lib/shell/appStore.test.ts` (the sections, the publishers and
+the flag) and `src/lib/shell/appStoreRender.test.ts` (the flag off and on,
+loading, error, empty, the rights and the long names).
+`src/lib/publicFlags.test.ts` lists the flag.
 
 ### 3.3 The account menu
 

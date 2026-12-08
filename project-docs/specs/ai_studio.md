@@ -928,6 +928,17 @@ Take the lowest open rung first (D211). ONE-4, ONE-7 and ONE-8 are in no demo, a
 
 Fence: advisory. The order of the board in Metorite holds the pause (D118).
 
+### 6.8 The app store (STU-STORE, task 5573)
+
+All apps becomes the one app store. `navigation_shell.md` §3.2d holds the shape, the sections, the card and the rights.
+
+| Slice | What it does | Tier | State |
+|---|---|---|---|
+| STORE-1 | All apps shows Installed, From Aroh, From your team, Built by you and Community. `/studio` loses its "Start from a ready app" list and gets a "Browse the app store" row. Its grid keeps the apps and drafts of the member, and their names wrap to two lines | STANDARD, UI | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/shell/appStore.test.ts` and `src/lib/shell/appStoreRender.test.ts` |
+| STORE-2 | One "Build an app" entry, in the store and beside the Studio build bar, with three paths: describe it to Mira, build with a coding agent, and upload an app folder | STANDARD, UI. HIGH if it adds a route | Not built |
+
+With the flag off, `/studio` keeps `ReadyApps` (STU-K1b) and draws its grid as before.
+
 ---
 
 ## 7. The skill creator
