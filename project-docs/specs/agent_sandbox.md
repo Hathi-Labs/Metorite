@@ -2,8 +2,14 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. Task 5530 (2026-12-07) adds §12.4 decision
-  12: a member's typed build ask gives a gap id. The box side of `aroh-sandbox-1` is scripted
+- **Status:** ACTIVE, 2026-10-27. Task 5546 (2026-12-08) adds seven packages
+  to the image (§6.9) and the route for a missing package (§12.4 decision 12).
+  It is built and not merged, and no box holds the new image yet.
+  Task 5530 (2026-12-07) adds §12.4 decision
+  12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
+  §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
+  `sbx-p3`, and it is not merged. Task 5563 (2026-12-07) adds the OSV rule to
+  a build round. It is built on branch `sbx-p4`, and it is not merged. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
   (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
   (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
@@ -1718,7 +1724,7 @@ after SBX-5, so it is a later slice.
 
 ### 6.9 Building blocks for the model (D187)
 
-**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 24
+**The image.** `apps/services/orchestrator/sandbox/requirements.in` names 31
 packages. `requirements.txt` beside it pins each one with a hash.
 
 | Set | Packages |
@@ -1728,6 +1734,7 @@ packages. `requirements.txt` beside it pins each one with a hash.
 | Analysis and charts | scipy, seaborn, networkx |
 | HTML, XML and templates | beautifulsoup4, lxml, jinja2 |
 | The data toolkit | duckdb. Only `sandbox/data_engine.py` imports it |
+| Codes, 3D files, math, charts and models (task 5546) | segno, qrcode, python-barcode, trimesh, sympy, plotly, scikit-learn |
 
 **Nothing installs at run time** (`requirements.in:16`). A build may install
 any wheel that its lock pins with a hash, through the egress proxy (§5.5,
@@ -1951,7 +1958,7 @@ runs code.
 | Share a tool with named people, a group or the org (D187) | Its owner asks, and a holder of `studio:publish` approves one version | The approver reads the five files, the scopes, the package list and the last 5 runs |
 | Run an installed tool (D187) | Each member that the install reaches | That member's own access and cards. A shared tool shares code, never authority |
 | Add a repair version (D187) | A member whose run of an installed tool failed (§6.7, level b) | The rules of §6.7. The version runs for that member only |
-| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10) |
+| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10). One exception (STU-CF-1a, owner "yes go", 2026-12-07): in the org install the owner approves their own version that is not a tool, behind `STUDIO_SELF_INSTALL_ORGS` |
 | Disable a tool | Its owner, or a holder of `studio:publish` (D187) | Each install goes to `paused`. Running steps finish, and no new step starts |
 | Revoke a tool (§12.7 decision 9) | A holder of `studio:publish` (D187) | Each non-private install is removed (PKG-8e), and the package is paused. SBX-6 builds no archive writer. The no-match path of `find_tools` never returns it again (§12.1 decision 6) |
 
@@ -3146,6 +3153,16 @@ merge commit names the Opus diff-reviewer review of the store digest.
 - ✅ SBX-4b2 (task 4049) is merged dark (2026-11-28, PR 2972, `c53cf6fde`).
   Done-when 28 to 36 and 36a to 36g pass. The owner preview of rung 6b is
   task 4230, and its P3 follow-ups are task 4222.
+- 🔨 Task 5539 (SBX-6f-P3, 2026-12-07) is built on branch `sbx-p3`, and it is
+  not merged. It changes decisions 5 and 6: the host adds the hashes of the
+  lock. A build round applies the licence and age rules at the resolve. A
+  failed round names a plain reason. The card of a marked chat names the
+  install from PyPI only when the call can install, and it keeps the mail
+  warning. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
+- 🔨 Task 5563 (SBX-6f-P4, 2026-12-07) is built on branch `sbx-p4`, and it is
+  not merged. A build round asks OSV at the resolve, before the grant.
+  `STUDIO_FAILED` and `RUN_FAILED` name a plain reason, as `FAILED` does.
+  Fence: `tests/unit/test_user_tool_lock_resolve.py`.
 
 **Depends on.**
 
@@ -3352,7 +3369,8 @@ the safe opener and follows no link. It refuses a package when:
 - `write_scopes` is not empty,
 - `smoke.json` holds no `input` that is valid under `input_schema`,
 - `SKILL.md` has no `name` and `description` front matter,
-- a lock line is not `<name>==<version>` with a `--hash=sha256:<64 hex>`,
+- a lock line is not `<name>==<version>`, with no, one or more
+  `--hash=sha256:<64 hex>` options (task 5539),
 - the lock has more than 20 lines.
 
 An empty lock is valid: the tool then uses the image packages only. Each
@@ -3360,7 +3378,81 @@ refusal has one fixed code, and the model hears that code only.
 
 **6. The install.** The step engine runs pip, never the model. The command is
 `pip install --require-hashes --only-binary :all: --no-deps --target
-/workspace/.run/site -r /workspace/.run/pkg/requirements.lock`.
+/workspace/.run/site -r /workspace/.run/install.lock`.
+
+**The host adds the hashes (task 5539, 2026-12-07).** A model in a sandbox
+with no network cannot know the SHA-256 of a wheel. So it left the lock
+empty, or it wrote a hash that it made up. Proof 3 on production showed the
+first case: no grant, no install, and a smoke run that failed on `import`.
+
+- The model writes one `<name>==<version>` line for each package, and one
+  for each indirect package, because of `--no-deps`.
+- Before the grant, the host reads the lock of the checked copy, never
+  `pkg/` again. It asks the JSON API of PyPI for each pin, through
+  `user_tool_pkgcheck.resolve_lock`. That module is the ONE PyPI client,
+  with its limits, its hosts and its stub in the tests.
+- The host keeps each `bdist_wheel` file of that exact release that is not
+  yanked. It writes the SHA-256 of each one as a `--hash=sha256:` option of
+  the line. pip then takes the wheel that fits the platform. The lock that
+  pip reads stays fully hashed.
+- **A hash of the model.** A line with a hash stays valid. The host keeps
+  that hash only when PyPI lists it as such a wheel of the release. Any
+  other hash refuses the round with `lock_resolve_hash_unknown`.
+- **Fail closed.** These fail the round: a yanked release, a release with no
+  wheel, and a release with more than 200 wheels. A bad name, a name twice
+  and each fault of PyPI fail it too. The code is `lock_resolve_<reason>`, with no grant and no pip.
+  The build model reads a fixed hint, and the chat reads a plain reason.
+- **The rules of a build round (fix round 2).** A build round applies the
+  licence and age rules of the persist check at the resolve, before the
+  grant. They read the same JSON answer of PyPI. Task 5563 adds the OSV rule.
+  `resolve_lock(rules=True)` does this.
+  - The licence rule is `_check_licence`, the one rule of the persist check.
+    A release outside the list fails the round with
+    `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
+    list stays MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and MPL-2.0.
+    The build model reads the package name and that list, so it can choose
+    another package. The chat reads a fixed reason with no package name.
+    Proof 3 showed the need: `qrcode` (a proprietary classifier) and
+    `pillow` (`MIT-CMU`) passed a full install and smoke run, and then the
+    persist refused them.
+  - The age rule keeps only the wheels that are at least 14 days old. A
+    release with no such wheel fails the round with `lock_resolve_young`.
+    So the stored set passes the persist check, and a new package never
+    runs in the smoke step.
+  - **The OSV rule (task 5563).** After the age rule, each line asks OSV
+    through `_check_osv`, the one OSV call of the persist check. It uses
+    the same client, limits and deadline, and the normalised name.
+    `api.osv.dev` is a gateway egress host already (SBX-G8). An advisory
+    refuses the round with `lock_resolve_advisory_high`,
+    `lock_resolve_advisory_no_severity` or `lock_resolve_advisory_unscored`.
+    Each other OSV refusal fails the round with `lock_resolve_osv_fault`.
+    The build model reads the package name and a fixed hint. The chat reads
+    a fixed reason with no package name. So an advisory never waits for a
+    full install and smoke run. A stored run asks no OSV.
+  - The five files with the resolved lock must pass the files check of the
+    store (`packages_store.check_files`, 256 KiB). A package that fits only
+    with the model's pins fails the round with
+    `lock_resolve_files_too_large`, before the install.
+  - `_LOCK_RULE` names the allowed licences and the age rule. It tells the
+    model to prefer a pure-Python package with few dependencies.
+- **The path.** The host writes `<tool-data>/install.lock` through the safe
+  opener under `host_files`. It writes it after the grant, because the grant
+  restarts the container and so ends each process of the session. A later
+  session command revokes the grant first. `pkg/` keeps its five files, and
+  the clean of the next round deletes `install.lock`.
+- **The stored tool.** The checked copy keeps the lock that pip read
+  (`CheckedCopy.installed_lock`). The persist and the Studio merge store it
+  as `requirements.lock` (`files_to_keep`). The package check of the host
+  reads each hash of each line, so each wheel must pass the age rule. The
+  persist check does not change.
+- **A stored run** confirms each stored hash with PyPI again, and installs
+  that same set. It applies no licence rule and no age rule at the resolve
+  (`rules=False`). So a stored tool keeps working when PyPI adds a wheel to
+  the release later, because the run never takes that wheel.
+- The resolved lock holds at most 64 KiB, so a version fits the 256 KiB of
+  `app_versions.files`. A larger lock fails with `lock_resolve_too_large`.
+- An inline build (§12.8 decision 4) still refuses a lock with any line, and
+  it never resolves.
 
 - `--no-deps` makes the lock hold each indirect package too (§19.5 of
   `ai_studio.md`).
@@ -3568,8 +3660,16 @@ reserved at agent registration.
   - The hook records each such gap by org, run and gap id, from the run
     binding (`user_tool_build.mark_asked_gap`). `build_tool` reads the record
     and then shows the card. A fault of the read also shows the card.
+  - **A missing package (task 5546, 2026-12-08).** The text of `compute_run`
+    names each module of the image, from `studio_runtime.SANDBOX_MODULES`.
+    For another package, it tells the model to run the code and to follow the
+    `next` field. `MISSING_PACKAGE` names the build only when `build_tool` is
+    in the tools. The model calls `find_tools` with the module name only, and
+    then `build_tool` with the gap id and `pypi` true. **Open limit:** a
+    query that ranks a tool gives no gap id, because the `compute` reason acts
+    only after an empty rank.
   - With `build_tool` in the request and no inline build, the `no_match`
-    sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
+    sentence is `SAY_BUILD_CARD`. It names `build_tool`, the card and `pypi`. Each
     `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,
     and the model sends the member to no other agent.
   - An inline build uses the packages of the image only. A call with `pypi`
@@ -5553,6 +5653,13 @@ SBX-6 owns these rules:
    version. Another holder approves it (PKG-Q10). That is the two-person rule.
    A move back to an earlier version waits for a later slice. `rollback` makes
    a new version, and an install stays on its approved one.
+   **Amended 2026-12-07** (STU-CF-1a, owner "yes go" on epic 5541). The
+   two-person rule has one exception. In the org install, the owner approves
+   their own version, while `STUDIO_SELF_INSTALL_ORGS` holds the org. A tool
+   version keeps the rule. A code version needs the same code flags as an
+   approve by another holder. Then the group install and the share with
+   people pass too, because the version is `approved`. A share outside the
+   org still needs a second holder. `package_host.md` §6.2 holds the risk.
 9. **Disable and revoke.** Disable is the J3 pause route over
    `pause_package`. SBX-6 fences only that a paused package or install refuses
    a step. Revoke is the PKG-8e uninstall of each non-private install, plus the
@@ -7502,6 +7609,12 @@ here, and each needs its own check before anyone acts on it.
   pending version: the files, the scopes, the packages and the last 5 runs.
   An archived package shows nothing. The read shows each file of a version
   (G8.md decision 5). The refusal of an approve of a TS version stays.
+- 2026-12-07: STU-CF-1a (task 5543) built dark, with no migration. The 409
+  of SBX-6c above holds until a holder approves the live version. With
+  `STUDIO_SELF_INSTALL_ORGS` on, that holder can be the owner, in the org
+  install only (`package_host.md` §6.2). The owner decided it on epic 5541,
+  in the words "yes go". A version approved this way opens the group install
+  and the share with people inside the org. A tool version gets no self move.
 - 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
   audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
   SBX-20c, the owner call O4 about outside content.

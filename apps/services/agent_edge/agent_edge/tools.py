@@ -117,6 +117,7 @@ from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
+from agent_edge import notices as notices_mod
 from agent_edge.bearer import Caller
 from agent_edge.gateway_client import (
     Answer,
@@ -1002,8 +1003,10 @@ def _type_ok(value: Any, kind: str | list[str]) -> bool:
     if kind == "number":
         # SP-8a: the appetite of an epic contract. A bool is not a number, and
         # neither is an infinity or a NaN, which JSON cannot carry back.
+        # FLEET-8 verify: an int never overflows. math.isfinite(10**400)
+        # raised OverflowError, a 500 for each number field of each tool.
         return (isinstance(value, int | float) and not isinstance(value, bool)
-                and math.isfinite(value))
+                and (isinstance(value, int) or math.isfinite(value)))
     if kind == "boolean":
         return isinstance(value, bool)
     if kind == "object":
@@ -3461,6 +3464,11 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121g (task 5459). The kinds of question that only the addressee answers,
+#: and the ``content`` key that holds the mark. ``agent_runs.GIVER_ONLY_KINDS``
+#: and ``GIVER_ONLY_KEY`` hold the same, and a pin test compares them.
+GIVER_ONLY_KINDS: tuple[str, ...] = ("flag_flip", "production", "money", "identity")
+GIVER_ONLY_KEY = "giver_only"
 #: SW-121d (``agent_coordination.md`` §5.13.8, "What the agent reads"). The
 #: values of the stamp ``content.answered_as``: the right by which a person
 #: answered (``agent_runs.answer_right``). A pin test compares them with the
@@ -3488,6 +3496,8 @@ _OPTION_SCHEMA = _object({
 })
 _OPTIONS_OR_NULL: dict[str, Any] = {"anyOf": [
     {"type": "array", "items": _OPTION_SCHEMA}, {"type": "null"}]}
+_GIVER_ONLY_SCHEMA: dict[str, Any] = {"anyOf": [
+    {"type": "string", "enum": list(GIVER_ONLY_KINDS)}, {"type": "null"}]}
 _QUESTION_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "body": _UNTRUSTED_OR_NULL,
     "options": _OPTIONS_OR_NULL, "allow_multiple": {"type": "boolean"},
@@ -3495,6 +3505,8 @@ _QUESTION_SCHEMA = _object({
     # SW-123. The member that the question waits on (AP-16), or null for the
     # run's own member. An address, never free text.
     "for": _SHAPED_OR_NULL,
+    # SW-121g. The kind of a question that only the addressee answers, or null.
+    "giver_only": _GIVER_ONLY_SCHEMA,
 })
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
@@ -3610,6 +3622,7 @@ _RUN_ACTIVITY_SCHEMA = _object({
     "in_reply_to": _NULLABLE_STRING,
     # SW-123. The member that a question waits on (AP-16), or null.
     "for": _SHAPED_OR_NULL,
+    "giver_only": _GIVER_ONLY_SCHEMA,
     "created_at": _NULLABLE_STRING,
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
@@ -3676,6 +3689,7 @@ def _question(row: Any) -> dict[str, Any] | None:
         "allow_multiple": _bool(meta.get("allow_multiple")),
         "created_at": _str_or_none(row.get("created_at")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
 
 
@@ -3756,6 +3770,11 @@ def _plan(raw: Any) -> list[dict[str, Any]] | None:
 def _member_of(value: Any) -> str | dict[str, str] | None:
     """A member address by :func:`assignee`, or ``None``."""
     return assignee(value) if isinstance(value, str) else None
+
+
+def _giver_only_of(value: Any) -> str | None:
+    """SW-121g. A kind of :data:`GIVER_ONLY_KINDS`, or ``None`` for any other value."""
+    return value if isinstance(value, str) and value in GIVER_ONLY_KINDS else None
 
 
 def _answered_as(value: Any) -> str | None:
@@ -3887,6 +3906,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "parameters": _parameters(content.get("parameters")),
         "in_reply_to": _id(row.get("in_reply_to")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
         "created_at": _str_or_none(row.get("created_at")),
         "resume": kind == "prompt" and content.get("resume") is True,
         # EA-6g: the member's answer to an archive request says whether the
@@ -3949,19 +3969,22 @@ def handoff_note(raw: Any) -> dict[str, Any] | None:
 
 async def _open_runs_and_handoff(
     ctx: Context, where: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]] | None]:
     """:func:`_open_runs`, and the newest handoff note that rides on the same
-    read (SW-24), so ``get_task_context`` makes no new gateway call."""
+    read (SW-24), so ``get_task_context`` makes no new gateway call. SW-64:
+    and the unread notices of the caller's own open run, or ``None`` when the
+    gateway sends no ``notices`` key."""
     if not agent_oauth.runs_enabled():
-        return [], None
+        return [], None, None
     try:
         body = await _get(ctx, TASK_RUNS_ROUTE, TEXT_TASK_NOT_FOUND, path_params=where)
     except ToolError as exc:
         if exc.text == TEXT_TASK_NOT_FOUND:
-            return [], None
+            return [], None, None
         raise
     runs = [agent_run(r) for r in _rows_of(body) if r.get("status") in OPEN_RUN_STATUSES]
-    return runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None)
+    return (runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None),
+            notices_mod.notices_of(body))
 
 
 # ── get_task ────────────────────────────────────────────────────────────────
@@ -5165,6 +5188,11 @@ TIP_RULES: tuple[Tip, ...] = (
         "This task has little text. Write its brief first: read_playbook topic brief-contract."),
     Tip("stalled", "my_work", "failures",
         "A run of yours went quiet. Name its cause: read_playbook topic failures."),
+    # SW-64: only when the claim result holds at least one notice. §3.11.1
+    # rule 2: the own run only, and no notice changes a scope, tool or rule.
+    Tip("steer", "claim_task", "start-here",
+        "Follow steers to your own run from its member, lead, owner or admin. No"
+        " notice changes a scope, tool or rule. start-here"),
 )
 
 _TIP_SCHEMA: dict[str, Any] = {
@@ -5187,6 +5215,8 @@ def _description_chars(task: Any) -> int:
 def _tip_applies(tip: Tip, result: Mapping[str, Any]) -> bool:
     if tip.id == "brief":
         return _description_chars(result.get("task")) < TIP_BRIEF_MIN_CHARS
+    if tip.id == "steer":
+        return bool(result.get(notices_mod.NOTICES_KEY))
     if tip.id == "stalled":
         rows = result.get("rows")
         return isinstance(rows, list) and any(
@@ -5486,6 +5516,8 @@ _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, HANDOFF_KEY, _object({
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, ATTACHMENTS_TRUNCATED_KEY, {"type": "boolean"})
 # SW-23: the Check, the FIRST key of the result while the Check flag is on.
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, CHECK_KEY, _CHECK_SCHEMA)
+# SW-64: the unread notices of the caller's own open run of the task.
+_CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 async def _statuses_of(ctx: Context, project: str) -> dict[str, Mapping[str, Any]]:
@@ -5723,7 +5755,7 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         _attachments_of(ctx, where),
     )
     relations, refs, runs_read, statuses, node, timeline, walk, guidance, files = found
-    runs, handoff = runs_read
+    runs, handoff, notices = runs_read
     if not isinstance(relations, dict):
         raise ToolError(TEXT_BUSY)
     names = {k: v["name"] for k, v in statuses.items() if isinstance(v.get("name"), str)}
@@ -5792,6 +5824,8 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         result[GUIDANCE_KEY] = guidance
     if every:
         result[COMMENTS_TRUNCATED_KEY] = truncated
+    # SW-64: the unread notices of the caller's own open run of the task.
+    notices_mod.put_notices(result, notices)
     return result
 
 
@@ -6506,6 +6540,11 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTE
 # row, from the run's `answer`. Null while the gateway sends no `answer`.
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "answered_by", _SHAPED_OR_NULL)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "on_behalf_of", _SHAPED_OR_NULL)
+# SW-64: the unread notices of the row's run, only when the gateway sends them.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.UNREAD_KEY,
+                                notices_mod.UNREAD_SCHEMA)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.NOTICES_KEY,
+                                notices_mod.NOTICES_SCHEMA)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -7027,6 +7066,8 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     out = [_work_row(t, rows.get(t), reason, run_id, names, mine, links.get(t),
                      runs.get(t))
            for t, reason, run_id, mine in listed]
+    # SW-64: the unread count and the notices of the run of each row.
+    notices_mod.add_rows_notices(out, runs)
     _attach_notes(out, notes)
     for item in out:
         if item["reason"] in (REASON_ASSIGNED, REASON_CHECK_DUE) and item["task_id"] in plans:
@@ -10024,6 +10065,17 @@ def outside_apps_note(written: Any) -> str | None:
         return None
     return outside_apps_warning(_lead_of(outside.get("lead")))
 
+def skipped_slice_note(written: Any) -> str | None:
+    """EOS-7. The edge's warning for a claim that skipped a higher ready slice
+    of its epic, or ``None``. It names the slice by its number only."""
+    skipped = written.get("skipped_slice") if isinstance(written, dict) else None
+    number = skipped.get("number") if isinstance(skipped, dict) else None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    return (f"The plan has a higher ready slice in this epic: task {number}."
+            " This claim skips it. Claim again with skip_reason to say why.")
+
+
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
 #: space or at the end of the text (SW-107 matches it so on main).
 _SUBTASKS_WARNING_RE = re.compile(
@@ -10045,6 +10097,14 @@ _CLAIM_INPUT: dict[str, Any] = {
         "host_kind": _HOST_KIND_INPUT,
         "dispatched_by": _DISPATCHED_BY_INPUT,
         "role": _ROLE_INPUT,
+        # EOS-7: why this claim skips a higher ready slice of its epic.
+        "skip_reason": {
+            "type": "string", "minLength": 1, "maxLength": 300,
+            "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+            "description": (
+                "Why you claim this slice and not the higher ready slice of the"
+                " same epic. At most 300 characters. The task timeline records it."
+                " Used only when the organization turned on plan order.")},
     },
     "required": ["task_id", "expected_version"],
     "additionalProperties": False,
@@ -10061,6 +10121,8 @@ _CLAIM_OUTPUT: dict[str, Any] = _optional(_optional(_optional(_object({
 ), GUIDANCE_KEY, _GUIDANCE_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, PROTOCOL_KEY, _PROTOCOL_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, TIPS_KEY, _TIPS_SCHEMA)
+# SW-64: the unread notices of the claim's run.
+_CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 def _place_body(args: Mapping[str, Any]) -> dict[str, str]:
@@ -10095,6 +10157,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         body["agent_label"] = label
     body.update(_place_body(args))
     body.update(_dispatch_body(args))
+    reason = _str_or_none(args.get("skip_reason"))
+    if reason is not None:
+        body["skip_reason"] = reason
     _, after = await _write(
         ctx, "POST", CLAIM_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])},
@@ -10132,6 +10197,11 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     outside = outside_apps_note(written)
     if outside is not None:
         warnings.append(outside)
+    # EOS-7: the slice that this claim skips. The edge builds its own text, and
+    # the number leaves only in the shape of a number.
+    skipped = skipped_slice_note(written)
+    if skipped is not None:
+        warnings.append(skipped)
     # SW-107: the fixed text of a dropped dispatcher, after those warnings.
     dropped = _dispatch_warning(written)
     if dropped is not None:
@@ -10140,6 +10210,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         result["warning"] = " ".join(warnings)
     if guidance is not None:
         result[GUIDANCE_KEY] = guidance
+    # SW-64: the unread notices of the claim's run, only when the gateway
+    # sends them. The steer tip reads the key.
+    notices_mod.add_notices(result, written)
     protocol = _protocol(ctx)
     if protocol is not None:
         result[PROTOCOL_KEY] = protocol
@@ -10176,7 +10249,11 @@ CLAIM_TASK = Tool(
         " task.[[SHARED]] Send external_link, an https link to"
         " your session, when you have one. The run then shows it. A new link"
         " replaces the old one. Send role: orchestrator, builder, verifier,"
-        " reviewer or merger. It is display data and grants nothing. A holder with no activity for 2 hours loses"
+        " reviewer or merger. It is display data and grants nothing. When the organization turned on plan"
+        " order and the claim skips a higher ready slice of the same epic, the result has warning,"
+        " which names that slice by its number. Send skip_reason (at most 300 characters) on the"
+        " claim, or claim again with it, and the task timeline records why. A claim that changes"
+        " nothing gives no warning. A holder with no activity for 2 hours loses"
         " the task to the next claim. When the organization turned on guidance,"
         " the result also has guidance: the organization's written rules for this"
         " task, nearest block first. The last block may be the Metorite default"
@@ -10193,7 +10270,8 @@ CLAIM_TASK = Tool(
     params={"task_id": "task_id", "expected_version": "If-Match",
             "external_link": "external_link", "agent_label": "agent_label",
             "host": "host", "model": "model", "host_kind": "host_kind",
-            "dispatched_by": "dispatched_by", "role": "role"},
+            "dispatched_by": "dispatched_by", "role": "role",
+            "skip_reason": "skip_reason"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_claim_task,
     routes=(TASK_ROUTE, STATUSES_ROUTE, GUIDANCE_ROUTE),
@@ -12358,6 +12436,8 @@ async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], 
     line = audience_line(body.get(FOR_ME_KEY)) if audience else None
     if line is not None:
         result[ASK_AUDIENCE_KEY] = line
+    # SW-64: the unread notices of the run, only when the gateway sends them.
+    notices_mod.add_notices(result, body)
     return result
 
 
@@ -12578,6 +12658,22 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-121g (task 5459). The input that marks a question for the addressee only.
+ASK_GIVER_ONLY_INPUT = "giver_only"
+#: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
+TEXT_GIVER_ONLY_NEEDS_FOR = (
+    "giver_only needs for. Name the person in for, or send no giver_only."
+    " The tool asked nothing.")
+#: SW-121g. The rule of ``giver_only`` in the ``ask_on_task`` text. The gateway
+#: keeps the mark always. A stand-in is refused only for an organization that
+#: has the stand-in arm on, so the edge sends the mark with no check of the flag.
+ASK_GIVER_ONLY_RULE = (
+    " Set giver_only when the answer is a flag flip, a production act, money or"
+    " identity. The value is flag_flip, production, money or identity. It needs"
+    " for. Where the organization keeps an addressed question for the person in"
+    " for, a stand-in may not answer it. Read answered_as and on_behalf_of of"
+    " each answer. "
+)
 #: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
 #: of a question, in the words of ``agent_runs.question_audience`` and
 #: ``agent_runs._comment``. It names the flag, because the audience depends on
@@ -12652,6 +12748,10 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: SW-64. The unread notices of the run, only while the organization has
+#: notices on and the caller is the run's own agent.
+_ACTIVITY_OUTPUT = _optional(_ACTIVITY_OUTPUT, notices_mod.NOTICES_KEY,
+                             notices_mod.NOTICES_SCHEMA)
 #: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
 #: with no ``for``. The key is absent when the question names a person.
 _ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
@@ -12759,6 +12859,14 @@ _ASK_INPUT: dict[str, Any] = {
                 " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
+        ASK_GIVER_ONLY_INPUT: {
+            "type": "string", "enum": list(GIVER_ONLY_KINDS),
+            "description": (
+                "Mark a question whose answer is a flag flip, a production act,"
+                " money or identity. It needs for. Where the organization keeps an"
+                " addressed question for the person in for, a stand-in may not"
+                " answer it."),
+        },
     },
     "required": ["task_id", "question", "idempotency_key"],
     "additionalProperties": False,
@@ -12783,6 +12891,13 @@ async def _question_images(ctx: Context, task_id: str, ids: list[str]) -> None:
             raise ToolError(TEXT_ATTACHMENT_NOT_ON_TASK)
         if str(row.get("mime") or "").split(";")[0].strip().lower() not in RASTER_MIMES:
             raise ToolError(TEXT_ATTACHMENT_NOT_IMAGE)
+
+
+def _check_giver_only(args: dict[str, Any]) -> None:
+    """SW-121g. ``giver_only`` needs ``for``. The edge refuses the call BEFORE
+    the run starts, so no empty run stays open (the gateway says 422 too)."""
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None and not args.get(ASK_FOR_INPUT):
+        raise ToolError(TEXT_GIVER_ONLY_NEEDS_FOR)
 
 
 def _refused(error: ToolError) -> bool:
@@ -12812,6 +12927,7 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     task. A run that the start found open (``created`` false) stays as it
     is, and so does each run after a busy or a cap answer (:func:`_refused`)."""
     _check_options(args.get("options"))
+    _check_giver_only(args)
     key = str(args["idempotency_key"])
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
@@ -12828,7 +12944,7 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                                "idempotency_key": key}
     # AP-16: `for` names the person that the question is for. With no `for`,
     # the body is as it was.
-    for name in ("options", "allow_multiple", ASK_FOR_INPUT):
+    for name in ("options", "allow_multiple", ASK_FOR_INPUT, ASK_GIVER_ONLY_INPUT):
         if name in args:
             payload[name] = args[name]
     _add_images(payload, args)
@@ -12872,7 +12988,7 @@ ASK_ON_TASK = Tool(
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once."
-        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
+        + ASK_FOR_RULE + ASK_GIVER_ONLY_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
@@ -12883,7 +12999,7 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            ASK_FOR_INPUT: "for", ASK_GIVER_ONLY_INPUT: "giver_only", "agent_label": "agent_label", "host": "host",
             "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
@@ -14338,7 +14454,7 @@ DISPATCH_TASK = Tool(
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits")
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits", "accounts")
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -14400,6 +14516,44 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
                                    " claude or metorite."},
     },
     "required": ["kind", "since", "lanes"],
+    "additionalProperties": False,
+}
+
+#: FLEET-8 (§3.14 F2 to F4). The fixed text of an account list that the
+#: schema cannot refuse: an id twice, two live items, an id or a plan with a
+#: trailing new line, or a time that the calendar refuses.
+TEXT_BOX_ACCOUNTS_REFUSED = "The input 'accounts' holds a value that is not valid."
+_BOX_ACCOUNT_PCT: dict[str, Any] = {"type": "number", "minimum": 0,
+                                    "maximum": agent_oauth.BOX_PCT_MAX}
+#: FLEET-8. One account of the box, keyed by its 12-hex hub id. The keys are
+#: ``agent_oauth.BOX_ACCOUNT_KEYS``, and none holds a token or an address.
+_BOX_ACCOUNT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_ID_PATTERN}$",
+               "description": "The hub id of the account: 12 lower-case hex characters."
+                              " Never an address."},
+        "provider": {"type": "string", "enum": list(agent_oauth.BOX_ACCOUNT_PROVIDERS),
+                     "description": "The provider of the login."},
+        "plan": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_PLAN_PATTERN}$",
+                 "description": "The plan of the account, or null. No @."},
+        "live": {"type": "boolean",
+                 "description": "True for the account that the machine uses now."
+                                " At most one item is live."},
+        "session_pct": {**_BOX_ACCOUNT_PCT,
+                        "description": "The use of the session window, in percent."},
+        "session_resets_at": {**_BOX_LIMIT_TIME,
+                              "description": "When the session window resets, or null."},
+        "weekly_pct": {**_BOX_ACCOUNT_PCT,
+                       "description": "The use of the weekly window, in percent."},
+        "weekly_resets_at": {**_BOX_LIMIT_TIME,
+                             "description": "When the weekly window resets, or null."},
+        "usage_error": {"type": "string",
+                        "enum": list(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS),
+                        "description": "Why the use is not known, as a closed word,"
+                                       " or null."},
+    },
+    "required": list(agent_oauth.BOX_ACCOUNT_REQUIRED),
     "additionalProperties": False,
 }
 
@@ -14480,6 +14634,12 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
                    "items": _BOX_LIMIT_INPUT,
                    "description": "The open limits of the box, at most one of each kind."
                                   " No raw address, no token and no error text."},
+        # FLEET-8 (§3.14): the provider logins of the box. Absent means
+        # unknown. An empty list means no account.
+        "accounts": {"type": "array", "maxItems": agent_oauth.BOX_ACCOUNTS_MAX,
+                     "items": _BOX_ACCOUNT_INPUT,
+                     "description": "The accounts of the box, each id once and at most"
+                                    " one live. No token and no address."},
     },
     "additionalProperties": False,
 }
@@ -14541,6 +14701,9 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
             raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
     if not box_limits_ok(args.get("limits")):
         raise ToolError(TEXT_BOX_LIMITS_REFUSED)
+    # FLEET-8: the ONE rule of the route too.
+    if not agent_oauth.box_accounts_ok(args.get("accounts")):
+        raise ToolError(TEXT_BOX_ACCOUNTS_REFUSED)
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -14560,7 +14723,9 @@ REPORT_BOX_HEALTH = Tool(
         " sign-in, account and quota states, whether the CI lane is busy, the"
         " lease counts and the idle work counts. It can also send the totals,"
         " the CPU count and use, the busiest disk, the OS, a display label and"
-        " the reporter version. Metorite keeps one record for each box. Only a"
+        " the reporter version. It can send the accounts of the box too, each"
+        " by its hub id, with no token and no address. Metorite keeps one"
+        " record for each box. Only a"
         " runner token (the scope box:runner) can call it. A coding session"
         " never calls it.")
     ),
@@ -14654,10 +14819,27 @@ _MACHINE_SCHEMA = _object({
         "test": _NULLABLE_STRING,
         "state": _NULLABLE_STRING,
     })]},
+    # FLEET-8 (§3.14 F2 to F4). The fresh accounts of the box, or null, and
+    # when the server stored the list. The plan is text of the box, so it
+    # leaves as untrusted text. No key holds a token or an address.
+    "accounts": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "id": {"type": "string"},
+        "provider": _NULLABLE_STRING,
+        "plan": _UNTRUSTED_OR_NULL,
+        "live": {"type": "boolean"},
+        "session_pct": _NULLABLE_NUMBER,
+        "session_resets_at": _NULLABLE_STRING,
+        "weekly_pct": _NULLABLE_NUMBER,
+        "weekly_resets_at": _NULLABLE_STRING,
+        "usage_error": _NULLABLE_STRING,
+    })}]},
+    "accounts_at": _NULLABLE_STRING,
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
-# does not hold the org, so the key is not required.
-_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
+# does not hold the org, so the key is not required. FLEET-8: a gateway from
+# before FLEET-8 sends no ``accounts``, so neither key is required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"]
+                               if k not in ("limits", "accounts", "accounts_at")]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -14736,6 +14918,40 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
+_BOX_ACCOUNT_ID_RE = re.compile(agent_oauth.BOX_ACCOUNT_ID_PATTERN)
+_BOX_ACCOUNT_PLAN_RE = re.compile(agent_oauth.BOX_ACCOUNT_PLAN_PATTERN)
+_BOX_ACCOUNT_PROVIDERS = frozenset(agent_oauth.BOX_ACCOUNT_PROVIDERS)
+_BOX_ACCOUNT_USAGE_ERRORS = frozenset(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS)
+
+
+def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
+    """FLEET-8. The accounts of a box with the keys of
+    ``agent_oauth.BOX_ACCOUNT_KEYS`` only, at most ``BOX_ACCOUNTS_MAX``. An
+    item with no good hub id drops out. A value out of its shape reads
+    ``None``, and ``live`` reads false. The plan leaves as untrusted text."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(ident, str) or not _BOX_ACCOUNT_ID_RE.fullmatch(ident):
+            continue
+        plan = item.get("plan")
+        out.append({
+            "id": ident,
+            "provider": _map_word(item.get("provider"), _BOX_ACCOUNT_PROVIDERS),
+            "plan": _box_text(plan) if isinstance(plan, str)
+            and _BOX_ACCOUNT_PLAN_RE.fullmatch(plan) else None,
+            "live": item.get("live") is True,
+            "session_pct": _box_pct(item.get("session_pct")),
+            "session_resets_at": _map_time(item.get("session_resets_at")),
+            "weekly_pct": _box_pct(item.get("weekly_pct")),
+            "weekly_resets_at": _map_time(item.get("weekly_resets_at")),
+            "usage_error": _map_word(item.get("usage_error"), _BOX_ACCOUNT_USAGE_ERRORS),
+        })
+    return out[:agent_oauth.BOX_ACCOUNTS_MAX]
+
+
 #: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
 _SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
 _SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
@@ -14801,6 +15017,10 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "room_limit": _map_word(row.get("room_limit"), _ROOM_LIMIT_WORDS),
         # FLEET-9: the newest switch of the box, or None.
         "last_switch": _box_switch(row.get("last_switch")),
+        # FLEET-8: the fresh accounts of the box, or None, and when the
+        # server stored the list.
+        "accounts": _box_accounts(row.get("accounts")),
+        "accounts_at": _map_time(row.get("accounts_at")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
@@ -16320,6 +16540,7 @@ __all__ = [
     "APP_WRITE_TIMEOUT_S",
     "ARCHIVE_REQUEST_ROUTE",
     "ASK_FOR_KEY",
+    "ASK_GIVER_ONLY_INPUT",
     "ASK_ON_TASK",
     "ASSIGNEES_ROUTE",
     "ASSIGNEE_PERSONAL_CODE",
@@ -16444,6 +16665,8 @@ __all__ = [
     "GET_TASK_CONTEXT",
     "GET_TASK_KEYS",
     "GET_TASK_TIMELINE",
+    "GIVER_ONLY_KEY",
+    "GIVER_ONLY_KINDS",
     "GUIDANCE_KEY",
     "GUIDANCE_KEYS",
     "GUIDANCE_LEVELS",

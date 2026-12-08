@@ -404,6 +404,75 @@ _HISTORY_CUT = text(
 )
 
 
+# -- The session budget of the history run (task 5595) -----------------------
+#
+# A history run reads tens of thousands of old mails over hours, and no
+# member waits on it. So it is the lowest rank of background work, and it
+# never takes a connection that a chat or a request needs:
+#
+# * One share runs in this process at a time, for all mailboxes and all
+#   organizations (``HISTORY_RUNS_PER_PROCESS``). A second mailbox skips its
+#   share and comes back after ``SYNC_RESUME_SECS``. Its sweep still runs.
+#   The lane lives in memory. The deploy runs ONE gateway process (the
+#   unit ``acb-gateway`` starts uvicorn with no ``--workers``), so one lane
+#   is one run for the box. A second process would add a second lane.
+# * Each session of the share opens one at a time, and none is open across
+#   a provider call. So the run holds ONE connection at most.
+# * Before each session it waits, with no session open, while
+#   ``acb_common.db.pool_pressure`` says the pool is busy. After
+#   ``HISTORY_YIELD_SECS`` of pressure the share stops, and the loop comes
+#   back later.
+# * Its old mail is not new mail, so it does not run the new-mail pipeline
+#   (D-EM-74: no automatic path acts on history).
+#
+# Fence: ``tests/unit/test_email_history_pool_r8.py`` (R8).
+
+#: History shares that may run at the same time in one process.
+HISTORY_RUNS_PER_PROCESS = 1
+
+#: The longest wait of a history share for a quiet pool, before it stops.
+HISTORY_YIELD_SECS = 30.0
+
+#: How often that wait reads the pool again.
+HISTORY_YIELD_POLL_SECS = 0.5
+
+#: The mailboxes whose history share runs now, in this process.
+_history_lane: set[str] = set()
+
+
+def _enter_history_lane(account_id: str) -> bool:
+    """Take a place in the history lane, or return False when it is full.
+
+    No ``await`` runs between the check and the add, so two loops cannot both
+    take the last place. A mailbox that already holds a place gets False
+    too. A second share of that mailbox must not run, and its early return
+    must not free the place of the share that runs."""
+    key = _lock_key(account_id)
+    if key in _history_lane or len(_history_lane) >= HISTORY_RUNS_PER_PROCESS:
+        return False
+    _history_lane.add(key)
+    return True
+
+
+def _leave_history_lane(account_id: str) -> None:
+    _history_lane.discard(_lock_key(account_id))
+
+
+async def _history_may_open(account_id: str) -> bool:
+    """Wait for a quiet pool before a session of the history run, with NO
+    session open. False when the pool stayed busy for ``HISTORY_YIELD_SECS``.
+    """
+    from acb_common.db import wait_for_quiet_pool
+
+    reason = await wait_for_quiet_pool(
+        HISTORY_YIELD_SECS, poll=HISTORY_YIELD_POLL_SECS)
+    if reason is None:
+        return True
+    logger.info("sync.history_yielded account=%s reason=%s waited=%s",
+                account_id, reason, HISTORY_YIELD_SECS)
+    return False
+
+
 def _runs_history(row: Any, *, deep: bool | None, first_import: bool) -> bool:
     """True when this cycle runs a share of the history run (WS-17 HIST-2):
     a cycle with no member act, after the first import, in the phase
@@ -1411,8 +1480,15 @@ async def _import_in_batches(
     or ``_IMPORT_RATE_LIMITED`` when a rate limit stopped a first import
     (EM-G4b-f3). A rate limit still returns its error, and the cycle decides
     with ``_rate_limit_is_soft`` whether the error stays. A deep sync gets no
-    fourth value, because it has no resume point and its error must show."""
+    fourth value, because it has no resume point and its error must show.
+
+    A history share first takes the history lane (task 5595). When another
+    mailbox holds it, this share reads nothing and returns
+    ``_IMPORT_PAUSED``, so the loop comes back soon."""
     tally: dict[str, Any] = {"written": 0, "limit": False, "paused": False}
+    if history and not _enter_history_lane(account_id):
+        logger.info("sync.history_waits account=%s reason=lane", account_id)
+        return 0, None, False, _IMPORT_PAUSED
     try:
         await _run_import(org, account_id, provider, row, floor=floor,
                           progress=progress, tally=tally, history=history)
@@ -1424,6 +1500,10 @@ async def _import_in_batches(
                 if (progress or history) and isinstance(exc, ProviderRateLimited)
                 else None)
         return tally["written"], str(exc), tally["limit"], stop
+    finally:
+        # Every exit leaves the lane, a cancel included.
+        if history:
+            _leave_history_lane(account_id)
     _count_skips(tally.get("skipped", 0))
     return (tally["written"], None, tally["limit"],
             _IMPORT_PAUSED if tally["paused"] else None)
@@ -1463,12 +1543,19 @@ def _estimate_writer(
     """The ``on_estimate`` of an import with progress. A resume counts only
     the mail below the point that it reached, so the total adds ``base``.
     ``statement`` is ``_IMPORT_ESTIMATE``, or ``_HISTORY_ESTIMATE`` for the
-    history run (WS-17 HIST-2)."""
+    history run (WS-17 HIST-2).
+
+    The history run waits for a quiet pool first (task 5595). When the pool
+    stays busy, it writes no estimate in this share, and the next share
+    writes one."""
+    history = statement is _HISTORY_ESTIMATE
 
     async def on_estimate(estimate: int | None) -> None:
         total = None if estimate is None else base + estimate
         if total is None:
             logger.info("sync.import_estimate_unknown account=%s", account_id)
+        if history and not await _history_may_open(account_id):
+            return
         async with tenant_session(org) as db:
             await db.execute(statement, {"id": account_id, "estimate": total})
 
@@ -1510,13 +1597,20 @@ async def _reconcile_snapshot(
                                 getattr(row, "db_now", None))
 
 
-async def _end_history(org: str, account_id: str, count: int, *, limit: bool) -> None:
+async def _end_history(org: str, account_id: str, count: int, *, limit: bool) -> bool:
     """The end of a history run at the date, or at the storage limit (WS-17
-    HIST-2). The limit writes ``import_since = import_reached_at`` too."""
+    HIST-2). The limit writes ``import_since = import_reached_at`` too.
+
+    It waits for a quiet pool first (task 5595). When the pool stays busy,
+    it writes nothing and returns False. The next share reads no new mail
+    and writes the end then."""
+    if not await _history_may_open(account_id):
+        return False
     async with tenant_session(org) as db:
         await db.execute(_HISTORY_CUT if limit else _HISTORY_DONE, {"id": account_id})
     logger.info("sync.history_done account=%s count=%d limit=%s",
                 account_id, count, limit)
+    return True
 
 
 async def _run_import(
@@ -1591,7 +1685,11 @@ async def _run_import(
     finds no row, the batch rolls back and the run ends, so Stop wins. At the
     date it writes ``done``. At the storage limit it writes ``done`` and
     ``import_since = import_reached_at``. It marks no calendar invite, runs
-    no reconcile, and never writes ``initial_sync_done``."""
+    no reconcile, and never writes ``initial_sync_done``.
+
+    Before each session of the history run, ``_history_may_open`` waits for
+    a quiet pool with no session open (task 5595). When the pool stays busy,
+    the share stops as a pause, and the loop comes back later."""
     snapshot: list[tuple[str, str, Any]] | None = (
         [] if not progress and not history
         and getattr(provider, "import_full_snapshot", False)
@@ -1621,6 +1719,13 @@ async def _run_import(
         async for batch in batches:
             pids = [m.provider_message_id for m in batch if m.provider_message_id]
             skips: list[str] = []
+            if history and not await _history_may_open(account_id):
+                # Task 5595: the pool stayed busy, so the share stops. The
+                # batch in hand stays unwritten. The next share reads it
+                # again from ``import_reached_at``, and the upsert makes
+                # the overlap harmless.
+                tally["paused"] = True
+                break
             try:
                 async with tenant_session(org) as db:
                     await meter.before_write(db, pids)
@@ -1664,8 +1769,10 @@ async def _run_import(
         return
     if snapshot is not None:
         await _reconcile_snapshot(org, account_id, provider, row, snapshot, tally)
-    if history and not tally.get("ended"):
-        await _end_history(org, account_id, count, limit=tally["limit"])
+    if history and not tally.get("ended") and not await _end_history(
+            org, account_id, count, limit=tally["limit"]):
+        tally["paused"] = True
+        return
     if progress:
         end = _IMPORT_LIMIT if tally["limit"] else _IMPORT_DONE
         async with tenant_session(org) as db:
@@ -2313,7 +2420,10 @@ async def _sync_cycle(
                 mark_invites=mail_invites.wanted(org), skips=sweep_skips)
         skip_stats["skipped"] = skip_stats.get("skipped", 0) + len(sweep_skips)
         persisted_count = imported + len(_storable(sync_result.messages))
-        changed_count = imported + changed
+        # Task 5595: the mail of a history share is not new mail (D-EM-74),
+        # so it does not start the new-mail pipeline of the loop. That
+        # pipeline ran after each share and took about ten sessions.
+        changed_count = (0 if history_run else imported) + changed
 
         # Revive label-learning on the scheduler path (email item 2.1): the
         # gateway-registered hook learns FROM-classification patterns from

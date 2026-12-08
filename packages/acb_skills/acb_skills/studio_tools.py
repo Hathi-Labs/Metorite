@@ -7777,6 +7777,12 @@ def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
     if widens is not None and not (isinstance(widens, list)
                                    and all(isinstance(w, str) for w in widens)):
         return None
+    # STU-CF-1a: the hash of the files of the live version, or null. An older
+    # gateway leaves it out.
+    files = data.get("files_sha256")
+    if files is not None and not (isinstance(files, str)
+                                  and re.fullmatch(_HEX64, files, re.ASCII)):
+        return None
     return data
 
 
@@ -7811,6 +7817,9 @@ def _install_rows(pid: str, name: str, scope: str,
     rows.extend(terms)
     # The whole hash, so the member can match it with the audit row of the install.
     rows.append(("hash", f"Terms hash: {read['consent_hash']}"))
+    # STU-CF-1a: the hash of the code files that the install sends back.
+    if isinstance(read.get("files_sha256"), str):
+        rows.append(("hash", f"Files hash: {read['files_sha256']}"))
     return rows, dropped + n_terms
 
 
@@ -7876,7 +7885,8 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
     if scope == "org":
         title = f"Install the app {_title_name(name)} for the whole organization?"
         detail = (f"Version {version}. Each member of the organization gets the app. A version "
-                  "with no approval is sent for an approval, and nothing installs yet.")
+                  "with no approval installs now only where your organization lets you approve "
+                  "your own version. Else it is sent for an approval, and nothing installs yet.")
     else:
         title = (f"Install the app {_title_name(name)} for the group "
                  f"{_shown(scope.removeprefix('group:'))}?")
@@ -7885,7 +7895,11 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
     decision = await _decide(title, detail, context)
     if decision != "approved":
         return _pkg_not_done("Nothing was installed.", decision, context, rows), {}
-    return None, {"scope": scope, "version": version, "consent_hash": read["consent_hash"]}
+    body: dict[str, Any] = {"scope": scope, "version": version,
+                            "consent_hash": read["consent_hash"]}
+    if isinstance(read.get("files_sha256"), str):
+        body["files_sha256"] = read["files_sha256"]
+    return None, body
 
 
 def _installed(reply: _Reply, pid: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -7918,10 +7932,11 @@ async def studio_install_package(package_id: str, scope: str) -> dict[str, Any]:
     reads the install terms first, and it ALWAYS shows one card with them, in
     every chat, and waits (decision: approved, revised, stopped or no_card).
     Only approved installs. An org install of a version with no approval asks
-    another holder of studio:publish to approve it and installs nothing. Then
-    install again after the approval. Only the owner of the app installs, with
-    studio:publish. The server checks each right, and a refusal gives its own
-    text. Your own private install comes with each publish.
+    another holder of studio:publish to approve it and installs nothing, unless
+    your organization lets the owner approve it. Then install again after the
+    approval. Only the owner of the app installs, with studio:publish. The
+    server checks each right, and a refusal gives its own text. Your own
+    private install comes with each publish.
     """
     pid = _skill_path(package_id)
     if pid is None:

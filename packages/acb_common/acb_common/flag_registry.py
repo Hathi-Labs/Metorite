@@ -59,6 +59,40 @@ class FlagRegistry(BaseSettings):
     # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_addressee_r8.py.
     agent_answer_addressee_orgs: str = ""
 
+    # ── Who may answer for the addressee (WS-MCP SW-121a, D249, Q24) ─────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. It acts only where `agent_answer_addressee_orgs` (and so
+    # `agent_questions_orgs`) also names the org. On, the stand-in routes
+    # `/projects/answer-stand-ins` answer, an active stand-in of the addressee
+    # answers an addressed question (`answered_as: stand_in`), a stand-in who
+    # is the run's member gets 403 `answer_own_run`, and a question that the
+    # asker marks `giver_only` refuses a stand-in (403 `answer_giver_only`).
+    # An agent sets `giver_only` through `ask_on_task` and the edge. SW-121g
+    # (task 5459) builds that half. The key is live in the tool, and this flag
+    # keeps its effect dark. The mark binds only
+    # where the org keeps addressed questions for the addressee.
+    # Off, the routes answer 404 and no stand-in has a right. The one reader
+    # is `gateway.routes.projects.filters.answer_stand_ins_on`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_stand_ins_r8.py.
+    agent_answer_stand_ins_orgs: str = ""
+
+    # ── Agents: an early nudge for a quiet blocking run (EOS-5, task 5465,
+    #    agent_coordination.md §3.3) ──────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the sweep of SW-10a sends ONE bell after 30 minutes of
+    # quiet when the run's task blocks an open task, and Needs attention lists
+    # such a run as a stalled row with the reason `quiet_blocking` and sorts
+    # the stalled rows by the open tasks they block. Off, the sweep and the
+    # wire do not change. The sweep also needs AGENT_RUN_SWEEP_ENABLED. The
+    # one reader is `gateway.routes.projects.filters.blocker_nudge_allowed`.
+    # A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fences: tests/unit/test_agent_run_sweep_r8.py,
+    # tests/unit/test_needs_attention_r8.py.
+    agent_blocker_nudge_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -174,6 +208,23 @@ class FlagRegistry(BaseSettings):
     # review-round read (software_factory.md §5.3). Off, it answers the same
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
+
+    # ── Agents: the notice channel (WS-MCP SW-64, task 5462,
+    #    agent_coordination.md §3.11.1) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the run's member, the app lead of the task (with
+    # APP_LEAD_RUNS_ORGS on) and an owner or admin who sees the run may post a
+    # steer or a pause through `POST /projects/agent-runs/{run_id}/notices`.
+    # The run's own agent then gets the unread notices on the results of
+    # post_agent_activity, claim_task, my_work, get_task_context and
+    # ask_on_task. Off, the route answers 404, and no answer carries
+    # `notices` or `unread_notices`. The one reader is
+    # `gateway.routes.projects.filters.agent_notices_allowed`. Only the gateway
+    # reads it: the edge passes on what the gateway sends. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_notices_r8.py.
+    agent_notices_orgs: str = ""
 
     # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
     #    software_factory.md §5.3) ───────────────────────────────────────────
@@ -457,6 +508,25 @@ class FlagRegistry(BaseSettings):
     # `workflow_unattended_orgs`. If the org leaves that list, a yes resumes
     # nothing and no expiry ends the run, until the org is on it again.
     auto_park_orgs: str = ""
+
+    # ── Local connectors: the Business Central kind (BC-OP-4a, task 5607) ──
+    #
+    # BC_CONNECTOR_ORGS (integrations_console.md §3.8.15.7): a comma list of
+    # organization ids, or `*` for each one. Empty means off, the default.
+    # Off for an org, a `business-central` row does not run. No chat and no
+    # agent gets it as a tool: `outbound_guard.client_for` refuses it, and the
+    # run read and the meta read drop it. The run read does not check its
+    # health. The lookup and the approve of such a pairing answer 404. The
+    # console still lists the row.
+    # The Tally kind does not change. `LINK_CONNECTOR_ORGS` stays the gate of
+    # every kind. The one reader is
+    # `acb_auth.connector_pairing.bc_connector_allowed`, and each request
+    # asks it, so a SIGHUP reload applies a change. The edge does not read it.
+    # A flip sends the books of a customer's ERP to the model vendors, so
+    # only the owner flips it (§3.8.15.7). Fences:
+    # tests/unit/test_connector_pairing.py,
+    # tests/unit/test_connector_link_transport.py.
+    bc_connector_orgs: str = ""
 
     brief_orgs: str = ""
 
@@ -2025,16 +2095,6 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
 
-    # Task 5540: STUDIO_CODE_ADMINS_ORGS lists the org ids where an owner or an
-    # admin of the org writes code in Studio by default, also with an empty
-    # list of writers. The list read shows "Admins (default)", and an admin
-    # may remove it. `*` opens every org. Empty opens none, and the code right
-    # is as before. Reader: `gateway.routes.studio.flags.code_admins_allowed`,
-    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
-    # (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/J7.md.
-    studio_code_admins_orgs: str = ""
-
     # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
     # the owner may ask, and another holder of studio:publish may approve, a
     # version whose files are all module files (`modules/<name>/<file>`). The
@@ -2045,6 +2105,17 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
+
+    # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
+    # member who holds feature:studio writes code in Studio, until an admin
+    # restricts code to named people in Studio settings. The pause switch
+    # still stops all code. `*` opens every org. Empty opens none, and the
+    # code right is as before: the list decides, and an empty list is
+    # nobody. Reader: `gateway.routes.studio.flags.code_open_allowed`, which
+    # also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/J7.md.
+    studio_code_open_orgs: str = ""
 
     # STU-L1b (task 4877): STUDIO_CODE_SCREENS_ORGS lists the org ids where a
     # viewer reads the screen files of an approved installed version
@@ -2203,6 +2274,19 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.studio.flags.search_allowed`. A SIGHUP reload applies a
     # change (docs/flag_reload.md). Spec: ai_studio.md section 14 C5.
     studio_search_orgs: str = ""
+
+    # STU-CF-1a (task 5543): STUDIO_SELF_INSTALL_ORGS lists the org ids where
+    # the owner of a Studio package, with studio:publish, approves their own
+    # `auto` or `pending` version in the org install. The install must carry
+    # the version and the `files_sha256` of the consent read. A tool version
+    # takes no self move, and a code version still needs
+    # STUDIO_CODE_APPROVAL_ORGS and STUDIO_CODE_SCREENS_ORGS. An agent or a
+    # sandbox call is refused. `*` opens every org. Empty opens none, and the
+    # org install asks another holder for the approval, as before. Reader:
+    # `gateway.routes.studio.flags.self_install_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: package_host.md section 6.2, PKG-Q10.
+    studio_self_install_orgs: str = ""
 
     # TOF-1d: STUDIO_SKILL_OFFER_ORGS lists the org ids where the chat draws
     # the card "Save this as a skill?" after a finished turn (STU-F6a). `*`
@@ -2544,6 +2628,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    bc_connector_orgs
     calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs

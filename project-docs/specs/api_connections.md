@@ -2147,6 +2147,14 @@ side of the fetch. The code is `routes/api_connections.fetch_for`.
   `_resolve`. The org and the member come from the run binding.
 - **The egress.** Each page goes through `api_egress.fetch`, the one seam. The
   projection of 5396 and the secret fields go before a row is written.
+- **The column types (DATA-3a, task 5415).** `datasets/fetch.columns_of`
+  reads `Projection.types` first. An untyped field falls back to the summary
+  rule, then to `text`. The Zoho Books ops type their dates, flags and money
+  fields. A money column keeps a currency field in its row, so a query can
+  group by currency, and the file total refuses a mix. A base-currency
+  (`bcy_*`) field is money only where the row has no currency field.
+  Otherwise it is a number. The answer of `data_fetch` keeps its form:
+  `columns` is `{name: type}`.
 - **The wire cap.** The fetch asks the guard for its own wire cap a page,
   through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64
   KiB stays for `api_read`, because the model reads that answer.
@@ -2207,6 +2215,11 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
    never reaches the chat. The chat gets the rows as `columns` and `rows`,
    and the size check measures that form. A get op has no projection, so it
    keeps the full record.
+   `Projection.types` (DATA-3a, task 5415) is optional. It gives a column
+   type of `template.COLUMN_TYPES` to a kept field, for the columns of a
+   dataset (§2.15). The validator refuses an unknown type, and a type on a
+   field that the projection does not keep. A type changes no request, so
+   `connect.ops_hash` does not read it.
 4. **The projection never keeps a secret field.** The validator refuses it
    with the rule `projection`. An org template takes no projection.
 5. **The invoice page is 200.** Zoho's reference gives 200 as the largest

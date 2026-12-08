@@ -15,6 +15,7 @@ import { ContextMenu } from "@/components/ContextMenu";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { PriorityChip, TaskMeta } from "@/components/TaskMeta";
 import { priorityChip, taskMeta, type MetaChip } from "@/lib/taskCard";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 
 // ── Unscheduled rail ─────────────────────────────────────────────────────────
@@ -79,9 +80,9 @@ export function UnscheduledRail({
     );
   });
   return (
-    <aside className="hidden w-64 shrink-0 flex-col border-l border-border bg-card md:flex">
+    <aside className="hidden w-64 shrink-0 flex-col border-l border-border bg-card md:flex" {...(DESIGN_REFRESH ? { "data-rf-cal-rail": "tasks" } : {})}>
       <div className="border-b border-border px-3 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-title": "" } : {})}>
           <Icon name="CalendarPlus" className="h-3.5 w-3.5 text-primary" />
           Unscheduled
           {tasks.length > 0 && (

@@ -1,5 +1,9 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
+
+> **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. The card opens on the preview, and "Edit text" opens a toolbar and the text box. A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
+
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
 
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).
@@ -19226,7 +19230,7 @@ text.
 
 #### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
 
-**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
+**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 Task 5595 BUILT 2026-12-08 on branch `mail-pool-5595`, not merged: the session budget of the history run, below. 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
 
 Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
 
@@ -19390,6 +19394,33 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
   - H2b-M7 drops `automatic=True` from the sync hook. `test_the_sync_hook_marks_its_runs_automatic` fails.
   - H2b-M8 gives `extend_window` the old check that builds the text again. `test_a_flag_reload_between_two_builds_answers_no_500` fails.
 
+**The session budget of the history run (task 5595, rung 0, BUILT 2026-12-08, branch `mail-pool-5595`, not merged).** On 2026-12-07 production logged `EMAXCONNSESSION` 41 times between 07:00 and 12:59 UTC. In that window, the first history run read 55,843 mails. The session pooler allows 15 clients (`TestThePoolCeilingFitsThePoolerInFront`).
+
+A temporary repro ran the real loop on the scratch database. One fake IMAP mailbox held 20,000 mails, and a member read came 10 times a second. The repro counted connections with the pool events and with `pg_stat_activity`. On `main` (commit `28362a147c`) it measured these facts:
+
+- One run holds ONE pooled connection at a time. No session is open across a provider call. The longest open transaction was 0.26 s. The pool peak was 2: the run and the member read.
+- The batch sessions held a connection for 30.7 s of the 62.6 s run, in 201 checkouts. The longest member read was 41 ms, with no failure.
+- Each share wrote rows, so `changed` was more than 0. So the loop ran the new-mail pipeline after each of the 41 shares. Each automatic consumer skips history (HIST-2b), so the pipeline found nothing. It still took about 6 sessions in each cycle.
+- A second repro ran 3 mailboxes of 5,000 mails, with 6 member reads every 2 seconds. The 3 runs held 3 batch connections and 3 pipeline connections at once. The pool reached its ceiling of 9.
+
+With the fix, the one-mailbox run took 53.5 s, and the pipeline ran once. The classify pass held a connection for 2.4 s, not 5.4 s. The three-mailbox run held one batch connection and one pipeline connection at most.
+
+So the run alone cannot explain `EMAXCONNSESSION`. A `QueuePool` never opens more than its ceiling, and the run used one connection of it. The pooler counts each client, and an idle connection in a pool is a client too. After a burst, the gateway pool keeps its 7 connections open. A raised `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` fills the 15 alone.
+
+The other clients are outside the two pools of the gateway. They are the pool of Mem0 (1 to 5) and the edge (1). They are also the bare `psycopg.connect` calls of `key_store`, `org_settings` and `model_config`. A migration, a backup and a `psql` add one each. The fix gives the run fewer sessions. It does not raise a pool size.
+
+1. **One share in a process.** `scheduler.HISTORY_RUNS_PER_PROCESS` is 1, for all mailboxes and all organizations. A second mailbox skips its share and logs `sync.history_waits`. It comes back after `SYNC_RESUME_SECS` (60 s), and its sweep still runs. A mailbox that holds the place gets no second place. Each exit of the share leaves the lane, an error and a cancel too.
+2. **One lane for the box.** The lane is in memory. The unit `acb-gateway` starts one uvicorn process, so one lane is one run for the box. A second process adds a second lane.
+3. **It waits for a quiet pool.** Before each session of the share, `_history_may_open` calls `acb_common.db.wait_for_quiet_pool`. No session is open during the wait. `pool_pressure` gives the reason, or None:
+   - `refused`: the pooler refused a connect in the last 15 s (`db_busy`).
+   - `gate`: each background slot is held.
+   - `pool`: `background_slots()` or more connections are out.
+4. **It stops when the pool stays busy.** After `HISTORY_YIELD_SECS` (30 s) of pressure, the share stops as a pause and logs `sync.history_yielded`. The batch in hand stays unwritten, and the next share reads it again.
+5. **Old mail is not new mail.** A history share adds nothing to `changed`. So the loop runs the new-mail pipeline only on its own clock (`PIPELINE_IDLE_SECS`, 1800 s). `changed` drives only `_pipeline_due`.
+6. **History mail loses nothing.** The write threads each mail, and `synced` still counts it. `_backfill_and_embed` runs in each cycle for the bodies and the search vectors. The steps of the pipeline skip history through `history_sql` (HIST-2b).
+
+No setting, no flag and no migration. `DB_POOL_SIZE` and `DB_BACKGROUND_MAX` do not change. The one engine and the one background gate stay. `pool_pressure` reads them and adds no second gate.
+
 **Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8). `tests/unit/test_email_history_consumers_r8.py` holds the consumers of HIST-2b (R8).
 
 | Rule | Test |
@@ -19443,6 +19474,10 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | No DEBT row of the mail history, and each row names its tool | `test_the_parity_table_has_no_debt_row_of_the_mail_history` and `tests/unit/test_chat_parity.py` (HIST-3b) |
 | A plain request loads a pack that holds each mode | `tests/unit/test_pack_requests.py` (HIST-3b) |
 | The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |
+| Two history runs hold one connection at most, and a member read gets a session while one runs (task 5595) | `test_two_history_runs_hold_one_connection_and_a_request_gets_one` (R8, `test_email_history_pool_r8.py`) |
+| The lane of the history run holds one share, refuses the same mailbox, and each exit leaves it (task 5595) | `test_the_history_lane_holds_one_share_and_refuses_the_same_mailbox` and `test_a_history_share_leaves_the_lane_on_an_error_or_a_cancel` (`test_db_background_lane.py`) |
+| A history share takes no connection while the pool is busy, and its old mail starts no new-mail pipeline (task 5595) | `test_a_history_share_takes_no_connection_while_the_pool_is_busy` (R8) |
+| `pool_pressure` names each reason, and the wait returns the reason when it runs out (task 5595) | `test_pool_pressure_names_each_reason` and `test_wait_for_quiet_pool_waits_then_gives_the_reason` (`test_db_background_lane.py`) |
 
 #### 14.4.6 The sync banner
 
@@ -22414,9 +22449,13 @@ text part and the HTML part of the mail.
     (`<https://x.test>`) is this case.
   - This binds every chat, by construction. The words of a link, and the text beside it, do
     not change the clickable text. A long address, such as a file in a drive, shows whole.
-- **The text part rule.** The text part is the Markdown as written, and it never loses a
-  character. Only the bidi controls U+202A to U+202E and U+2066 to U+2069 go, from both
-  parts. A held run and a draft send or hold this same text.
+- **The text part rule** (changed by task 5536, owner 2026-12-07). A body with no real
+  structure keeps its text as written, and it never loses a character. A body with real
+  structure gets a text part with no Markdown marks. A list item starts with a bullet or its
+  number. A link shows its words and its address. A strikethrough keeps its `~~` marks, so a
+  struck word never reads as kept. Only the bidi controls U+202A to U+202E and U+2066 to
+  U+2069 go, from both parts. A held run sends this text part. A draft holds the Markdown
+  as written (task 5537 gives a draft its HTML).
 - **The HTML rule.** A body gets HTML only when it holds real structure. A block structure is
   a heading, a list, a table, a quote, a code block or a rule. An inline structure is inline
   code, a `[words](address)` link, or bold, italics or strikethrough with its marks at word
@@ -22463,7 +22502,13 @@ text part and the HTML part of the mail.
 
 - A capture of a sent mail in Gmail and in Outlook web. It needs a real mailbox, and outbound
   mail is off on the dev stack. A golden test holds the HTML of a fixed sample instead.
-- A formatted preview on the card, and a toolbar. Epic 2640 owns both.
+- ~~A formatted preview on the card, and a toolbar.~~ Task 5536 adds both. The card opens
+  on the mail as `POST /email/markdown/preview` draws it, with the send converter. "Edit
+  text" opens a toolbar (bold, italic, list, numbered list, link) and the text box. The
+  toolbar adds marks to the text, and it never writes the whole body again. A held card
+  previews the text part.
+- Task 5536 fixed the IMAP and SMTP send and draft: a mail with HTML goes as
+  `multipart/alternative`. Before, the text went under `text/html` and the HTML was lost.
 - A draft that keeps its formatting. A draft holds text only until the composer holds HTML.
   The composer shows no note about it. Only the answer of the tool says it.
 - The tool text of `edit_draft` and of `draft_reply` does not change. `draft_reply` has no

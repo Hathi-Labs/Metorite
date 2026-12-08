@@ -186,7 +186,7 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   const el = document.getElementById("root");
   if (!el) throw new Error("The frame has no root.");
   if (typeof Screen !== "function" && (typeof Screen !== "object" || Screen === null)) {
-    throw new Error("The file index.tsx has no default export of a component.");
+    throw new Error("The screen file has no default export of a component.");
   }
   const screen = createElement(Screen, { door: frameDoor() });
   ReactDOMClient.createRoot(el).render(

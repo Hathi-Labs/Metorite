@@ -182,18 +182,18 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
 | WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
-| WS-STU | **AI Studio**: skills, workflows and apps that a company builds | 🟢 active · started 2026-10-31 (D141) · Stage 1 in M1, Stage 2 in M2 (D146) | `specs/ai_studio.md` | Metorite: project "AI Studio", epic 491 · D127, D139, D141, D146, D193, D202 · Stage 1 merged except A1 and E1 (this PR), F2b and F2c · Stage 2 in build: A3, A4, B2a, C1, G1b and G2 merged, C2a in the gates · next C1b, C6, C7, B1c and B2b, then D2, D3, D11, G3 and F2b · epic 491 holds the plan · finish line of Stage 2: K3 |
+| WS-STU | **AI Studio**: skills, workflows and apps that a company builds | 🟢 active · started 2026-10-31 (D141) · Stage 1 in M1, Stage 2 in M2 (D146) | `specs/ai_studio.md` · `specs/app_store.md` (D259) | Metorite: project "AI Studio", epic 491 · D127, D139, D141, D146, D193, D202 · Stage 1 merged except A1 and E1 (this PR), F2b and F2c · Stage 2 in build: A3, A4, B2a, C1, G1b and G2 merged, C2a in the gates · next C1b, C6, C7, B1c and B2b, then D2, D3, D11, G3 and F2b · epic 491 holds the plan · finish line of Stage 2: K3 |
 | WS-PKG | **Package host**: every app is a package, and Metorite reshapes itself around the organization and the person | 🟢 active · started 2026-11-01 (D147) · M1 | `specs/package_host.md` | Metorite: project "Package Host", epic 1234 · D89, D127, D136, D141, D146, D147 · Studio H1, H2, J2, J3 and M1 run on this registry · the spec header holds the state of each slice · next PKG-14b (task 2321) |
 | WS-WEB | **Web research**: search, read any page or file, crawl, browse and research jobs for Mira, on open-source parts | 🟢 active · started 2026-11-01 (D148) · M1 | `specs/web_research.md` | Metorite: project "Agent Tooling", epic 1235 · D85, D117, D139, D148 · WS-43 CA-4 (task 1032) calls this service · gates WEB-Q1 (SearXNG) for WEB-5 · 2026-11-01: WEB-1 built (fetch guard). WEB-10 built (goal record, `goal_records`, no caller yet). WEB-2 built dark behind `WEB_RESEARCH_ORGS` (local HTML reader). 2026-11-04: WEB-3 built dark (file readers, type refusal, CTX-1 spill). 2026-11-05: WEB-4 built dark (search provider list). WEB-6 built (web worker container). 2026-11-06: WEB-7 built dark (`fetch_page` render through the worker, task 1265). Docling and scanned PDF split to WEB-7b (task 1837). Next WEB-7b, WEB-8, or WEB-5 (waits on WEB-Q1) |
 | WS-CIV | **CI velocity**: each PR runs the tests its diff can affect, and `main` runs the full suite in batches after the merge. No merge queue (D-2026-10-16 stays) | 🟢 active · started 2026-11-04 (D176) | `specs/ci_velocity.md` | Metorite: project "Developer Workflow", epic 1628, slices CIV-1 to CIV-9 = tasks 1629 to 1637 · CIV-1 (outside contributors need approval) done 2026-11-04 · CIV-4 is HIGH (deploy path) · CIV-13 (task 1721, D178, HIGH): the home box starts the 21:30 release, built 2026-11-05 · CIV-21 (task 2210, D194, HIGH): production releases three times a day, at 05:30, 13:30 and 21:30 UTC, built 2026-11-07 |
 | WS-ALN | **Project alignment**: Metorite knows the project of each task, checks work against the project's accepted rules, and asks a person and the lead when work deviates | 🟢 active · started 2026-11-02 (D160) · M2 | `specs/project_alignment.md` | Metorite: project "Projects/Tasks App", epic 1368 · reports to WS-PT · D75, D100, D104, D140, D160 and workflows G5 · the owner answered ALN-Q1 to ALN-Q5 on 2026-11-06 (D192, `project_alignment.md` §14) · ALN-0 is this spec · ALN-1 (durable trigger) built dark: `ALIGN_JOBS_ORGS` empty, the handler a stub · ALN-2a built (migration 332, backend and chat tools, dark behind `DECISIONS_ORGS`) · ALN-4 (pin: migration 339, routes and chat tools, no UI) built dark behind `AUTHORITY_PINS_ORGS` · ALN-5a (project rules: rows on the SW-31a store, migration 343, routes, no UI, no chat tool) built dark behind `PROJECT_RULES_ORGS` · next ALN-2b, ALN-4b, AUTO-7b and ALN-5b, then ALN-6, ALN-7 |
 | WS-AUTO | **Proactive agent**: Mira acts for each person without being asked, within limits that the person sees | 🟢 active · started 2026-11-02 (D161) · M2 | `specs/proactive_agent.md` | Metorite: project "Automations", epic 807 · D103, D124, D131, D161 and workflows G5 · AUTO-2 first slice, AUTO-3 (D131) and AUTO-7a are merged · AUTO-7b is built, dark behind `AUTO_PARK_ORGS`, in review (task 1411) · the owner answered AUTO-Q1 on 2026-11-06 (D192, `proactive_agent.md` §12) · H-328 parts (a) and (b) are merged, and part (c) is open · AUTO-8a is built, dark behind `HEADLESS_TURN_ORGS`, with no production caller (task 1392) · AUTO-8b-1 is merged (task 2194) · next AUTO-8b-2a (task 3080), with 8b-2b to 8b-2d (tasks 3081 to 3083) after it, then AUTO-6, then AUTO-1, AUTO-4, AUTO-5, AUTO-9, AUTO-10 |
 | WS-PJP | **Plan with Metorite**: the AI plans projects with the member. It finds the critical path, the critical chain and its buffer, the constraint and the risks, proposes the stages that fit the work, and shows three or more changes on one card | 🟢 active · started 2026-11-02 (D168) · M2 | `specs/project_planning.md` | Metorite: project "Projects/Tasks App", epic 1476 · reports to WS-PT · D99, D145, D168 · PJP-0 is this spec · next PJP-1 (pills and swatches), PJP-2 (no hand-off to projects-assistant) and PJP-4 in parallel · PJP-2 needs the owner's `TOOL_PACKS` line before its release |
-| WS-AP | **Waiting**: one list of every agent, approval and person that waits on a member, and of every person the member waits on | 🟢 active · started 2026-11-06 · M2 | `specs/waiting_on_me.md` | Metorite: project "Proactive Intelligence", epic 1615 · D12, D87, D103, D124, D171 and ALN-Q5 · AP-0 is this spec (task 1855) · owner, 2026-11-06: accepted AP-Q1 to AP-Q8, and at 10:33 UTC answered AP-Q10: a person of the circle only (AP-16) · AP-1a (task 1616) merged dark as `bf0ece44b` (PR 1797). AP-1b: the owner answered on 2026-11-06 18:29, the run's member only (task 1616, answer `3e4757b2`), and the spec row of 2026-12-01 holds D1 to D10 · AP-8a (task 1858) merged dark as `f9b7969e2` (PR 1829), migration 359 · AP-8b is NO-GO until the spec answers B4 to B6 of §8 · AP-2a (task 1617) merged dark as `779a453f99` (PR 1844): `/waiting` as a `preview` pane. Its `/approvals` part waits on AP-Q12, and AP-Q13 closed on 2026-12-01 and AP-Q14 is open (spec §13). AP-2b is task 2000 and AP-2c is task 2001 · AP-15 (task 1875) routes a wait that no person owns |
+| WS-AP | **Waiting**: one list of every agent, approval and person that waits on a member, and of every person the member waits on | 🟢 active · started 2026-11-06 · M2 | `specs/waiting_on_me.md` | Metorite: project "Proactive Intelligence", epic 1615 · D12, D87, D103, D124, D171 and ALN-Q5 · AP-0 is this spec (task 1855) · owner, 2026-11-06: accepted AP-Q1 to AP-Q8, and at 10:33 UTC answered AP-Q10: a person of the circle only (AP-16) · AP-1a (task 1616) merged dark. AP-1b: the owner chose the run's member only (2026-11-06, task 1616), and the spec holds D1 to D10 · AP-8a (task 1858) merged dark, migration 359 · AP-8b is NO-GO until the spec answers B4 to B6 of §8 · AP-2a (task 1617) merged dark: `/waiting` as a `preview` pane. Its `/approvals` part waits on AP-Q12, and AP-Q13 closed on 2026-12-01 and AP-Q14 is open (spec §13). AP-2b is task 2000 and AP-2c is task 2001 · AP-15 (task 1875) routes a wait that no person owns |
 | WS-MDC | **My Day command centre**: capture, plan, start, focus and close the day from My Day, joined with Calendar and Projects | 🟢 active · started 2026-11-07 · M2 | `specs/my_day_command_centre.md` | Metorite: project "Calendar App", epic 1946 · D12, D89, D101, D170, D171 and D188 (D-MD-1 to D-MD-9) · CC-0 is this spec (task 1967) · next CC-1 (task 1968), CC-2 (task 1969) and CC-4 (task 1971) in parallel · CC-11 (task 1973) waits on PR 1789 |
 | WS-CO | **Chat organization**: topics, picking up a chat, one search, and the full-screen chat | 🟢 active · started 2026-11-02 (D162, D163) · M1 | `specs/chat_organization.md` · `specs/artifact_management.md` §6.0 | CO-0 built (PR 1607). CO-11, the pin, built and dark behind `CHAT_PIN_ORGS` (task 3510). Epic task 3495, with the ladder in §11.1. Next: rung 1, CO-10 (task 3509), an owner flip. §15 to §20 (task 3491) stay PROPOSED |
 | WS-PLN | **Seat plans**: seat tiers with an AI allowance, mixed tiers, individual mode, the upgrade to a team, and global sales from day 1 | 🟡 gated · started 2026-11-01 (D152) · M2 | `specs/seat_plans.md` | Metorite: project "Billing & Accounts", epic 1273 · D19, D49, D66, D67, D108, D123, D152 · gates PLN-Q6, PLN-Q7, task 524 · next PLN-6, PLN-20, PLN-42, PLN-1 |
-| WS-UX | **UX System**: the one look, the action contract and the motion vocabulary | 🟢 active · M1 | `workbench/control_plane/DESIGN_SYSTEM.md` (§4b, §11, §12) · `specs/glass_look.md` (phase GL, D143) | Metorite: epic 492, sub-epic UX-D, task 1125 (GL) · UI-G1 is built · **GL (owner, 2026-10-31): Aroh's glass look, LIVE in production since 2026-10-31 05:38 UTC behind `NEXT_PUBLIC_UI_LOOK` (GL-9 done on the owner's word, with no staging). GL-0 to GL-4 built (gate and tokens, primitives, shell, chat). GL-10 (cards, rail, chat edge), GL-11 (2026-11-01: desktop proportions, raised chat cards, the full-height sidebar with hover to expand) and GL-12 (2026-11-01: the Ask bar at the foot, no top bar, Needs you beside its sidebar row) are built. **GL-Z1 is built, 2026-10-31 (D149): glass is the only look, and the Design switch and the gate are gone.** Next GL-Z2 (fold each `glass:` class into a plain class, then delete the classic token blocks), then GL-5 and GL-6** · then UXD-1 to UXD-3 (the silent failures), then UXD-5 and UXD-6 (D119.3) |
+| WS-UX | **UX System**: the one look, the action contract and the motion vocabulary | 🟢 active · M1 | `workbench/control_plane/DESIGN_SYSTEM.md` (§4b, §11, §12) · `specs/glass_look.md` (phase GL, D143) | Metorite: epic 492, sub-epic UX-D, task 1125 (GL) · UI-G1 is built · **GL (owner, 2026-10-31): Aroh's glass look, LIVE in production since 2026-10-31 05:38 UTC behind `NEXT_PUBLIC_UI_LOOK` (GL-9 done on the owner's word, with no staging). GL-0 to GL-4 built (gate and tokens, primitives, shell, chat). GL-10, GL-11 and GL-12 are built (`specs/glass_look.md`). **GL-Z1 is built, 2026-10-31 (D149): glass is the only look, and the Design switch and the gate are gone.** Next GL-Z2 (fold each `glass:` class into a plain class, then delete the classic token blocks), then GL-5 and GL-6** · then UXD-1 to UXD-3 (the silent failures), then UXD-5 and UXD-6 (D119.3) |
 | WS-WH | **Writing Help** | ⏸ after Phase 2 · M4 | none yet | Metorite: epic 493 · next WA-1 |
 | WS-CHAT | **AI chat**: Mira, the one assistant | 🟢 active · M1 | `specs/one_assistant_context.md` · `specs/chat_first_surface.md` · `specs/chat_failure_modes.md` (the hardening ladder, epic 2978, HRD-0 to HRD-19) | Metorite: project AI Chat Interface, epic 470 · a parallel session owns it · next #469 with BR-5, #471, WS-58, SUB-1 (the sub-agent policy for OA-9) |
 | WS-PRE | **Preview apps**: Notes, Meetings, Dashboard | ⏸ after Phase 2 · M4 | `specs/note_taker_app.md` · `specs/meeting_bot_platform_plan.md` | Metorite: epic 494 · next E-28, E-25 |
@@ -224,12 +224,13 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
 | WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: after CI rungs 1, 2 and 4, in the place of CI rung 3 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
+| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · not started | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
 | WS-FO | **Front office apps** (D241) | 🟢 active · M2 | `specs/front_office_apps.md` | epic 4425 · task 4414 |
-| WS-DATA | **Datasets**: rows never pass through the model. The platform fetches every page of a connection into a short-lived dataset, queries it with the one grammar, and writes the file (owner ask, 2026-12-06) | 🟢 active · M1 | `specs/datasets.md` · `specs/api_connections.md` §2.15 · `specs/one_assistant_context.md` §7.2 | Metorite: epic 5398 (DATA-0). The slices are its subtasks, with one `Demo` task for each rung · builds on 5396 (API-10c-P) and 5399 (SBX-PROD-6a′) · flag `DATASETS_ORGS`, default empty · DATA-2a, 2b, 2c, 2d, 2e and the texts of 2f are built dark · next the measurement of 2f (task 5532), DATA-2g, DATA-1a |
+| WS-DATA | **Datasets**: rows never pass through the model. The platform fetches every page of a connection into a short-lived dataset, queries it with the one grammar, and writes the file (owner ask, 2026-12-06) | 🟢 active · M1 | `specs/datasets.md` · `specs/api_connections.md` §2.15 · `specs/one_assistant_context.md` §7.2 | Metorite: epic 5398 (DATA-0). The slices are its subtasks, with one `Demo` task for each rung · builds on 5396 (API-10c-P) and 5399 (SBX-PROD-6a′) · flag `DATASETS_ORGS`, default empty · DATA-2a, 2b, 2c, 2d, 2e, 2g and the texts of 2f are built dark · next the measurement of 2f (task 5532), DATA-1a |
 
 ### 2.2 Earlier rows (WS-0 to WS-67)
 
@@ -6025,7 +6026,7 @@ AI Studio."                                               (chat, 2026-11-08)
 3. **A sandbox per organization and per person (choice 3).**
    - No org shares a run with another org. Metorite stores a package layer once only when its hash is the same. The layer counts against the cap of each org that uses it.
    - Each org owns its secrets, connectors, credits and caps. An admin stops all code of the org with one switch.
-   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks.
+   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks. **Amended by D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts it.
    - A holder of `studio:publish` approves each version and each package list.
    - Code reads and writes with the rights of the viewer, never of the author.
    - A restricted field never enters a sandbox, unless a reviewer approves it.
@@ -7151,6 +7152,43 @@ The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person ce
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D257 entries merge. `tests/unit/test_cohesion_map.py` checks the new map row. The fences of each row of `company_model.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
 
+### D258 — Each member who can use AI Studio may write code, and an admin may restrict code to named people (DECIDED, owner, 2026-12-07)
+
+Owner words in chat, 17:05 UTC, relayed by metorite-78 on 2026-12-07. Task 5540. Owning spec: **`specs/ai_studio_rows/J7.md`** (J7-OPEN). Board: **WS-STU**.
+
+```text
+"I don't want any unnecessary limitations, just to prevent people from building
+small applications for their own workflows that connect with the rest of
+Metorite, depending on their access control level."
+```
+
+**It amends D202 item 3, the line "Writing code is off by default". It reopens no other decision.**
+
+1. **The default.** Each member who holds `feature:studio` may write code. No list is needed.
+2. **The restriction is optional.** An admin turns it on in Studio settings, then names people and groups (D12 grants). While it is off, the settings page says "Everyone who can use AI Studio".
+3. **An org with a list keeps it.** An org whose stored list names a person or a group stays restricted. A save that removes the last name never opens the org.
+4. **What stays.** The pause switch of the org stops all code. A private draft stays private. The sharing and approval rules do not change: tasks 5543 and 5550 own them. A second holder of `studio:publish` still approves a version before another member runs it.
+5. **Dark first.** `STUDIO_CODE_OPEN_ORGS` holds the new default, and it is empty by default. Empty means the rule of D202 item 3. The flip is the gate `enforcement-flip`. The admins default of task 5540 (`STUDIO_CODE_ADMINS_ORGS`, never set) is withdrawn.
+
+Fence: `tests/unit/test_studio_code_right.py` (the D258 section) and `tests/unit/test_studio_code_right_r8.py` (R8). `tests/unit/test_studio_code_approval_r8.py::test_r8_an_open_org_still_needs_a_second_holder_to_approve` holds item 4. `tests/unit/test_decision_ids.py` fails when two D258 entries merge. **Re-check this number at merge.**
+
+### D259 — Apps ship from GitHub through a checked catalog, and an organization may load a repository of its own (DECIDED, owner, 2026-12-08)
+
+Owner words in chat, 2026-12-08, recorded on task 5575: "approved, go ahead with all four". Owning spec: **`specs/app_store.md`**. Board: **WS-STU**. Epic STU-PUB, task 5575.
+
+```text
+Q1: one `aroh-apps` repo for Aroh apps; a repo for each app is accepted for community.
+Q2: the catalog lives in the Operator Console, staged in HathiLabs, then promoted.
+Q3: Install is a managed copy with updates; "Use as a starting point" is a private fork with none.
+Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warning, and the same containment for every source.
+```
+
+The question that the owner approved also says that an update comes "by an admin or by auto-update" (task 5575).
+
+**It amends `app_marketplace.md` §1.2 items 1, 3, 4 and 7, §3 and §5.1** (`app_store.md` §13). It opens the third-party publisher of D207.3 for free apps only. A paid app still needs an owner decision. This decision flips no flag.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D259 entries merge. The fences of `app_store.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7433,6 +7471,29 @@ and one thing that cannot be written until a second person exists.
 > SW-121e and SW-121f, because the owner answered Q24g with (d). The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
+>
+> **WS-MCP — `AGENT_ANSWER_STAND_INS_ORGS`, who may answer for the addressee.**
+> *(Registered 2026-12-06 with SW-121a, task 5037, D249. Gate id `enforcement-flip`.)*
+> With the flag on, an admin that the addressee chose (a stand-in) may answer an
+> agent question that names the addressee in `for`. The stand-in routes
+> `/projects/answer-stand-ins` answer only with the flag on. It acts only where
+> `AGENT_ANSWER_ADDRESSEE_ORGS` also names the org. It changes who may answer,
+> so the flip is an owner act. The flip waits for the flip of
+> `AGENT_ANSWER_ADDRESSEE_ORGS`, for SW-121b, for the create and revoke bell
+> (task 5456) and for the merge of SW-121g (task 5459), which builds the edge half of `giver_only`. The owner approves the flip
+> after a preview (D218 step 4). `specs/agent_coordination.md` §5.13.8 is the
+> authority. No plan-guard rule names this flag, so this text is the only fence.
+>
+> **WS-MCP — `AGENT_NOTICES_ORGS`, a steer reaches a running agent.**
+> *(Registered 2026-12-08 with SW-64, task 5462. Gate id `enforcement-flip`.)*
+> With the flag on, a person may send a steer or a pause to a running agent
+> through `POST /projects/agent-runs/{run_id}/notices`. The run's own agent
+> then reads the notice on five results.
+>
+> `AGENT_NOTICES_ORGS` changes who may direct an agent, so the flip is an
+> owner act. The owner approves the flip after a preview (D218 step 4).
+> `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
+> rule names this flag, so this text is the only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

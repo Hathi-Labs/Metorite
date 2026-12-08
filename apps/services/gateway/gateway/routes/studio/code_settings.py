@@ -37,13 +37,14 @@ holder of ``feature:studio`` asks it for themself, and it answers the one gate
 Each write answers the stored ``updated_by`` and ``updated_at``, so a client
 can send that time as the next ``If-Match``.
 
-Task 5540, dark behind ``STUDIO_CODE_ADMINS_ORGS``
-(``flags.code_admins_allowed``). For a listed org, each answer also holds
-``admins_default``: True while the owners and the admins write code by
-default, False after an admin removed that row. ``PUT`` then takes an
-optional ``admins_default`` beside ``writers``. For an org off the list, the
-answer has no such key, and a body with it is 422, as each other unknown key
-is today.
+Task 5540 (D258), dark behind ``STUDIO_CODE_OPEN_ORGS``
+(``flags.code_open_allowed``). For a listed org, each answer also holds
+``restricted``: False while each holder of ``feature:studio`` writes code,
+True while only the list writes code. ``PUT`` then takes an optional
+``restricted`` (true or false) beside ``writers``. A ``PUT`` without it keeps
+the current value and stores it, so a remove of the last name never opens
+the org. For an org off the list, the answer has no such key, and a body
+with it is 422 at any value, as each other unknown key is today.
 
 The list and the switch are two writes, so a pause never races an edit of
 the list. A write that changes the value writes ONE ``acb_audit`` line after
@@ -102,8 +103,8 @@ class _WritersBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     writers: list[str] = Field(max_length=code_right.MAX_WRITERS)
-    #: Task 5540. Only for an org on ``STUDIO_CODE_ADMINS_ORGS``.
-    admins_default: bool | None = None
+    #: Task 5540 (D258). Only for an org on ``STUDIO_CODE_OPEN_ORGS``.
+    restricted: bool | None = None
 
 
 def _refused(status: int, code: str, message: str) -> HTTPException:
@@ -123,7 +124,7 @@ def _admin_gate(user: UserContext) -> None:
 def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None,
             org: str | None = None) -> dict[str, Any]:
     """The body of an answer. *org* is the org of the session (R5). For an org
-    on ``STUDIO_CODE_ADMINS_ORGS`` it adds ``admins_default`` (task 5540)."""
+    on ``STUDIO_CODE_OPEN_ORGS`` it adds ``restricted`` (task 5540, D258)."""
     out: dict[str, Any] = {
         "writers": list(setting.writers),
         "paused": setting.paused,
@@ -132,8 +133,8 @@ def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None,
         "updated_by": setting.updated_by,
         "updated_at": setting.updated_at,
     }
-    if org and flags.code_admins_allowed(org):
-        out["admins_default"] = not setting.admins_removed
+    if org and flags.code_open_allowed(org):
+        out["restricted"] = setting.is_restricted
     if changed is not None:
         out["changed"] = changed
     return out
@@ -158,18 +159,19 @@ async def _read_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-def _writers(raw: bytes, *, admins_open: bool = False) -> tuple[list[str], bool | None]:
+def _writers(raw: bytes, *, open_org: bool = False) -> tuple[list[str], bool | None]:
     """The subjects of the body, each through the one D12 grammar, and the
-    ``admins_default`` of the body (task 5540). A body of another shape, an
-    empty subject, a bad email and ``org`` are 422. With *admins_open* False
-    (the org is off ``STUDIO_CODE_ADMINS_ORGS``), a body that sends
-    ``admins_default`` is 422 too, as before the flag."""
+    ``restricted`` of the body (task 5540, D258). A body of another shape, an
+    empty subject, a bad email and ``org`` are 422. With *open_org* False
+    (the org is off ``STUDIO_CODE_OPEN_ORGS``), a body that sends
+    ``restricted`` is 422, as before the flag. With it True, only true or
+    false is taken, and a null is 422."""
     try:
         body = _WritersBody.model_validate(json.loads(raw))
     except (ValueError, RecursionError, ValidationError):
         raise _refused(422, BAD_BODY, BAD_BODY_TEXT) from None
-    # The key counts whatever its value, so a null is 422 too, as before the flag.
-    if "admins_default" in body.model_fields_set and not admins_open:
+    # The key counts whatever its value, so a null is 422 too.
+    if "restricted" in body.model_fields_set and (not open_org or body.restricted is None):
         raise _refused(422, BAD_BODY, BAD_BODY_TEXT)
     out: list[str] = []
     for subject in body.writers:
@@ -183,7 +185,7 @@ def _writers(raw: bytes, *, admins_open: bool = False) -> tuple[list[str], bool 
             raise _refused(422, BAD_SUBJECT, "The code right names a group:<slug> or "
                                              "an email address, never org.")
         out.append(folded)
-    return out, body.admins_default
+    return out, body.restricted
 
 
 def _audit(user: UserContext, action: str, old: code_right.CodeSetting,
@@ -266,11 +268,12 @@ async def put_code_writers(request: Request,
     _admin_gate(user)
     # A direct call (a test) gets the Header sentinel, so only a str counts.
     expected = parse_precondition(if_match) if isinstance(if_match, str) else None
-    writers, admins_default = _writers(
-        await _read_body(request), admins_open=flags.code_admins_allowed(_org(user)))
+    open_org = flags.code_open_allowed(_org(user))
+    writers, restricted = _writers(await _read_body(request), open_org=open_org)
     return await _store_write(user, "studio.code_right.writers", lambda db: (
         code_right.save_writers(db, writers=writers, by=str(user.email or ""),
-                                if_match=expected, admins_default=admins_default)))
+                                if_match=expected, restricted=restricted,
+                                open_org=open_org)))
 
 
 @router.post("/settings/code/pause")

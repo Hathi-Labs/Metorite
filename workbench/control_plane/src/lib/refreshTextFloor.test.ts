@@ -12,7 +12,7 @@
  *    surface it sits on, in light and dark. The values come from the brand
  *    layer, not from this file.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -74,7 +74,7 @@ describe("THEME-1f: small text under the refresh", () => {
 
   it("the floor skips a size variant, a fixed-height pill and a leading-none line, and the dim skips a hover colour", () => {
     const [floor, dim] = RULES.split("}");
-    for (const c of ['[class*=":text-"]', '[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
+    for (const c of ['[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
     expect(dim).toContain('[class*="hover:text-"]');
   });
 
@@ -99,5 +99,133 @@ describe("THEME-1f: small text under the refresh", () => {
       expect(ratio, `${bg} dark`).not.toBeNull();
       expect(ratio!, `${bg} dark`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
+  });
+
+  it("THEME-1l: the floor skips a SIZE variant by name and does not skip a colour variant (task 5450)", () => {
+    const [floor] = RULES.split("}");
+    // A bare `:text-` match would skip `hover:text-foreground` and leave it at 10.5 px.
+    expect(floor).not.toContain('[class*=":text-"]');
+    for (const n of ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "caption", "footnote", "label", "subhead", "callout", "body", "headline", "title", "largetitle"]) {
+      expect(floor, n).toContain(`[class*=":text-${n}"]`);
+    }
+    for (const d of "0123456789") expect(floor, d).toContain(`[class*=":text-[${d}"]`);
+    // No colour name sits in the skip list.
+    for (const colour of ["foreground", "primary", "muted", "accent", "destructive"]) expect(floor).not.toContain(`:text-${colour}`);
+  });
+});
+
+/**
+ * THEME-1k (task 5449): the active rail row. The row paints the accent fill
+ * with `--primary-foreground`, and every rail link sets the sidebar ink. The
+ * label and icon sit in the link, so without this rule they kept the sidebar
+ * ink on the fill (2.73 : 1 in Aroh light).
+ */
+describe("THEME-1k: the active rail row takes the row's ink", () => {
+  const RULE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent a {";
+
+  /** The body of the block that starts with `head`. */
+  function body(head: string): string {
+    const at = CSS.indexOf(head);
+    expect(at, head).toBeGreaterThan(-1);
+    return CSS.slice(at + head.length, CSS.indexOf("}", at));
+  }
+
+  it("the rule exists, starts with html[data-refresh], and makes the link inherit the row's colour", () => {
+    expect(body(RULE).trim()).toBe("color: inherit;");
+  });
+
+  it("the rule comes after the rail link rule, which it must beat", () => {
+    const link = CSS.indexOf("aside[data-design-refresh] nav a {");
+    expect(link).toBeGreaterThan(-1);
+    expect(CSS.indexOf(RULE)).toBeGreaterThan(link);
+  });
+
+  it("the row paints --primary with --primary-foreground, which the link now inherits", () => {
+    const row = body("aside[data-design-refresh] .glass\\:bg-sidebar-accent {");
+    expect(row).toContain("background-color: var(--primary)");
+    expect(row).toContain("color: var(--primary-foreground)");
+  });
+
+  it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
+    const light = tokens(`html[data-look="glass"]${AROH}.light`);
+    const dark = tokens(`html[data-look="glass"]${AROH}`);
+    for (const [mode, t] of [["light", light], ["dark", dark]] as const) {
+      const ratio = contrast(t["--primary-foreground"], t["--primary"]);
+      expect(ratio, mode).not.toBeNull();
+      expect(ratio!, mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});
+
+/**
+ * Task 5639: the note of the active rail row. The THEME-1f dim rule painted the
+ * second ink on the accent fill, because it is the more specific of the two.
+ */
+describe("the note of the active rail row takes the accent ink (task 5639)", () => {
+  const css = readFileSync(fileURLToPath(new URL("../app/globals.css", import.meta.url)), "utf8");
+  const NOTE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent .text-muted-foreground\\/60 {";
+
+  /** [classes and attributes, elements] of one selector with no id. */
+  const weight = (selector: string): [number, number] => {
+    // `:is()` and `:not()` weigh as their heaviest part: one class or attribute here.
+    const flat = selector.replace(/:(is|not)\(((?:[^()\\]|\\.)*)\)/g, ".x").replace(/\\./g, "_");
+    return [flat.match(/\.[\w-]+|\[[^\]]*\]/g)?.length ?? 0, flat.match(/(^|\s)[a-z]+/g)?.length ?? 0];
+  };
+
+  it("sets the accent ink", () => {
+    const at = css.indexOf(NOTE);
+    expect(at).toBeGreaterThan(-1);
+    expect(css.slice(at, css.indexOf("}", at))).toContain("color: var(--primary-foreground);");
+  });
+
+  it("is more specific than the dim rule", () => {
+    const dim = css.split("\n").find((l) => l.startsWith("html[data-refresh] :is(main, aside") && l.includes("muted-foreground\\/60"))!;
+    const [a, b] = weight(NOTE.slice(0, -2));
+    const [c, d] = weight(dim.slice(0, -2));
+    expect(a > c || (a === c && b > d), `${a},${b} against ${c},${d}`).toBe(true);
+  });
+});
+
+describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (task 5171)", () => {
+  const AT = CSS.indexOf("THEME-1g (task 5171)");
+  const BLOCK = CSS.slice(CSS.indexOf("*/", AT) + 2, CSS.indexOf("/* The Ask bar is plain under the refresh", AT));
+
+  it("the rules exist and each selector starts with html[data-refresh]", () => {
+    expect(AT).toBeGreaterThan(-1);
+    const heads = BLOCK.split("{")
+      .slice(0, -1)
+      .map((part) => part.split("}").pop()!.trim())
+      .filter(Boolean);
+    expect(heads.length).toBe(2);
+    for (const h of heads) expect(h.startsWith("html[data-refresh]"), h).toBe(true);
+  });
+
+  it("the floor is max(12px, 0.8125rem), which is the footnote token, so it never shrinks a footnote", () => {
+    expect(CSS).toMatch(/--text-footnote:\s*0\.8125rem;/);
+    expect(BLOCK.match(/font-size: max\(12px, 0\.8125rem\);/g)?.length).toBe(2);
+  });
+
+  it("the glass variant rule asks for the glass look", () => {
+    expect(BLOCK).toContain('html[data-refresh][data-look="glass"] :is(main, aside, [data-app-bar="desktop"]) [class*="glass:text-footnote"]');
+  });
+
+  it("no class string pairs a footnote size with a larger size variant, which the unlayered rule would shrink", () => {
+    const root = join(fileURLToPath(new URL("..", import.meta.url)));
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.tsx$/.test(name) && !/\.test\./.test(name)) files.push(full);
+      }
+    };
+    walk(root);
+    const bad: string[] = [];
+    for (const file of files) {
+      for (const m of readFileSync(file, "utf8").matchAll(/"([^"\n]*(?:glass:text-footnote|text-\[0\.8125rem\])[^"\n]*)"/g)) {
+        if (/(?:^|\s)(?:sm|md|lg|xl|2xl):text-(?:xs|sm|base|lg|xl|\[)/.test(m[1])) bad.push(`${file}: ${m[1]}`);
+      }
+    }
+    expect(bad).toEqual([]);
   });
 });

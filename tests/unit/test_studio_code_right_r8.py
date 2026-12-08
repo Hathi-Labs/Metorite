@@ -646,33 +646,101 @@ def test_r8_put_with_the_read_time_or_no_header_writes(world) -> None:
     assert _stored(world, world.a)["writers"] == [_email("out")]
 
 
-# ── Task 5540: the admins write code by default (dark) ─────────────────────
+# ── Task 5540, D258: code opens to each holder of Studio (dark) ────────────
 
 
-def test_r8_the_flag_gives_code_to_the_admin_and_a_removal_takes_it(
-        world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``_ADMIN_SQL`` on the real role tables, as the app role. Flag off: as
-    before. Flag on: the admin of org A passes with an empty list, a member
-    does not, and org B never sees the admin of org A. A PUT that removes the
-    default takes the right away again."""
-    monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", "")
-    assert _run(world, lambda: _gate(world.a, "admin")) == "code_off"
-    monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", "*")
+_HOLDERS = ("admin", "ana", "gus", "out")
+
+
+def test_r8_the_open_flag_gives_code_to_each_studio_holder(
+        world, app_engine, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """On the real resolver, as the app role. Flag off: as before. Flag on
+    for org A: each active holder of the feature passes with no row, a
+    suspended member and a member with a deny do not. A pause answers
+    ``code_paused``. The flag of org B alone leaves org A as before."""
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", "")
+    off = _run(world, lambda: _answers(world))
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.b)
+    other = _run(world, lambda: _answers(world))
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+    on = _run(world, lambda: _answers(world))
+    mine = _run(world, lambda: _route("get_my_code_right", UserContext(
+        email=_email("out"), role=UserRole.EMPLOYEE,
+        access=build_access(["feature:studio"]), organization_id=world.a)))
+    read = _run(world, lambda: _route("get_code_setting", _admin(world.a)))
+
+    async def paused() -> Any:
+        await _route("post_code_pause", _admin(world.a))
+        return await _answers(world)
+
+    stopped = _run(world, paused)
+    assert off == {key: "code_off" for key in PEOPLE}
+    assert other == off, "the flag of org B opens nothing in org A"
+    assert on == {**{k: None for k in _HOLDERS}, "gone": "code_off", "nostudio": "code_off"}
+    assert mine == {"writable": True, "code": None}
+    assert read["restricted"] is False and read["writers"] == []
+    # The pause wrote the row, and it keeps the absent key (no new byte).
+    assert "restricted" not in _stored(world, world.a)
+    assert stopped == {key: "code_paused" for key in PEOPLE}
+    assert _stored(world, world.b) is None, "org B has no row"
+
+
+def test_r8_a_restricted_org_reads_the_list(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flag on. Restricted with an empty list is nobody. A save without the
+    key keeps the restriction. Opening again lets each holder in."""
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
 
     async def go() -> Any:
-        before = await _answers(world)
-        read = await _route("get_code_setting", _admin(world.a))
-        other = await _gate(world.b, member=_email("admin"))
-        put = await _route("put_code_writers", _admin(world.a),
-                           {"writers": [], "admins_default": False})
-        return before, read, other, put, await _gate(world.a, "admin")
+        out: dict[str, Any] = {}
+        out["put"] = await _route("put_code_writers", _admin(world.a),
+                                  {"writers": [], "restricted": True})
+        out["nobody"] = await _answers(world)
+        await _route("put_code_writers", _admin(world.a), {"writers": [_email("ana")]})
+        out["listed"] = await _answers(world)
+        out["stored"] = _stored(world, world.a)
+        await _route("put_code_writers", _admin(world.a), {"writers": []})
+        out["emptied"] = await _answers(world)
+        out["reopen"] = await _route("put_code_writers", _admin(world.a),
+                                     {"writers": [], "restricted": False})
+        out["open"] = await _answers(world)
+        return out
 
-    before, read, other, put, after = _run(world, go)
-    assert before["admin"] is None
-    assert {k: v for k, v in before.items() if k != "admin"} == {
-        k: "code_off" for k in PEOPLE if k != "admin"}
-    assert read["admins_default"] is True
-    assert other == "code_off"
-    assert put["admins_default"] is False
-    assert _stored(world, world.a)["admins_removed"] is True
-    assert after == "code_off"
+    got = _run(world, go)
+    assert got["put"]["restricted"] is True
+    assert got["nobody"] == {key: "code_off" for key in PEOPLE}
+    assert got["listed"] == {key: (None if key == "ana" else "code_off") for key in PEOPLE}
+    assert got["stored"] == {"writers": [_email("ana")], "paused_at": None,
+                             "paused_by": None, "restricted": True}
+    assert got["emptied"] == {key: "code_off" for key in PEOPLE}, \
+        "removing the last name never opens the org"
+    assert got["reopen"]["restricted"] is False
+    assert got["open"] == {**{k: None for k in _HOLDERS}, "gone": "code_off",
+                           "nostudio": "code_off"}
+
+
+def test_r8_a_list_from_before_the_flag_stays_restricted(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list that an admin saved with the flag off has no key. With the flag
+    on, its names keep the restriction. The flag off answers no key and
+    refuses one in a body."""
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", "")
+
+    async def before() -> Any:
+        saved = await _route("put_code_writers", _admin(world.a),
+                             {"writers": [f"group:{GROUP}"]})
+        try:
+            refused = await _route("put_code_writers", _admin(world.a),
+                                   {"writers": [], "restricted": False})
+        except HTTPException as exc:
+            refused = exc
+        return saved, refused
+
+    saved, refused = _run(world, before)
+    assert "restricted" not in saved
+    assert isinstance(refused, HTTPException) and refused.status_code == 422
+    assert _stored(world, world.a) == {"writers": [f"group:{GROUP}"], "paused_at": None,
+                                       "paused_by": None}
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+    on = _run(world, lambda: _answers(world))
+    assert on == {key: (None if key == "gus" else "code_off") for key in PEOPLE}

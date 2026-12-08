@@ -289,6 +289,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # integrations_console.md §3.8.15.7 BC-OP-4a: the orgs whose admins may
+    # approve and use the Business Central kind of a local connector. It
+    # opens a path to a customer's ERP data, so only the owner writes it.
+    "BC_CONNECTOR_ORGS",
     # WS-LNK LNK-5: LINK_DOWNLOAD_ON opens the public download of the program
     # on the agent edge, and CONNECTOR_DIST_DIR names the folder that holds the
     # files. A wrong folder serves files to the public, so only the owner
@@ -499,6 +503,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-121: AGENT_ANSWER_ADDRESSEE_ORGS lets only the addressee answer
     # an addressed agent question, so only the owner writes it.
     "AGENT_ANSWER_ADDRESSEE_ORGS",
+    # WS-MCP SW-121a: AGENT_ANSWER_STAND_INS_ORGS lets an admin answer an
+    # addressed agent question for the addressee, so only the owner writes it.
+    "AGENT_ANSWER_STAND_INS_ORGS",
     # WS-MCP SW-48: APP_LEAD_RUNS_ORGS lets the app lead Release and Resume a
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
@@ -538,10 +545,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
+    # WS-MCP SW-64: AGENT_NOTICES_ORGS lets a person write to a running agent
+    # of the org. It widens who may write to a run, so only the owner writes it.
+    "AGENT_NOTICES_ORGS",
     # WS-MCP SW-77a: AGENT_BOX_HEALTH_ORGS opens the box heartbeat for an org.
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
+    # org and changes its Needs attention list, so only the owner writes it.
+    "AGENT_BLOCKER_NUDGE_ORGS",
     # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
@@ -696,6 +709,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5593: the UX lint of the visual rig (warn, fail or off).
+    "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
     # Do not name that key in this file: only the proof module and the
     # settings may name it (test_studio_direct_proof.py).
@@ -703,6 +718,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-D2b-1: scripts/dev_seed_studio.py reads the gateway token of a local
     # dev_up.sh stack. It never runs on a box.
     "DEV_UP_GATEWAY_TOKEN",
+    # Task 5638: scripts/demo_seed/seed_demo.py lets host.docker.internal pass its local-only
+    # guard only inside the dev container, which sets this to 1. It holds no secret.
+    "DEV_UP_IN_CONTAINER",
     # WS-49 BH-6: the scripts of the root copy (root_lib_files.txt) are in
     # the scan now. These are their own variables and the BH-6 deploy steps.
     "ACK", "DROPIN", "EXPIRES", "EXPIRY_WHY", "HEALTH_TRIES", "NAME",
@@ -723,6 +741,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
+    # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
+    # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
+    # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
+    # tool may point it elsewhere.
+    "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

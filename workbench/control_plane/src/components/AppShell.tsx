@@ -61,6 +61,7 @@ import { ShellBell, ShellBellHost } from "@/lib/shell/ShellBell";
 import { AgentPill, RunSignalsHost } from "@/lib/shell/RunSignals";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { AssistantWorkArea } from "@/lib/shell/ChatBar";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
 import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
@@ -694,6 +695,7 @@ function MobileBottomNavInner({
             <Link
               href={home.href}
               onClick={close}
+              {...(DESIGN_REFRESH && isActive(pathname, home.href) ? { "data-drawer-row": "active" } : {})}
               className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                 isActive(pathname, home.href)
                   ? "bg-primary/10 text-primary"
@@ -731,6 +733,7 @@ function MobileBottomNavInner({
                     href={p.href}
                     onClick={close}
                     aria-label={rowName(p.label, appNeeds[p.href], b?.label, floor)}
+                    {...(DESIGN_REFRESH && active ? { "data-drawer-row": "active" } : {})}
                     className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                       active
                         ? "bg-primary/10 text-primary"

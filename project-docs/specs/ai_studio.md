@@ -53,6 +53,7 @@ Every company has work that no general product covers. A 3D-printer maker tracks
 5. **No cross-company marketplace in this spec.** Templates are first-party. Sharing between organizations needs its own spec.
    A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
    **Amended by D207 (2026-11-11) for stages 1 and 2:** `app_marketplace.md` owns the App Store. A template with a listing file is a listed app.
+   **D259 (2026-12-08)** also lifts it for community apps and for "Load from GitHub" (`app_store.md` §13).
 6. **No agent creator.** A member builds a skill that Mira loads, not a second assistant (D125, D141).
 7. **No member-authored code on the box.** A member's logic module (B5) runs only on the off-box sandbox (D127.2, D130). A custom screen (L1) compiles and runs only in the browser of the member and of the viewer (D202.4). First-party logic (B4) is reviewed repo code, like any gateway route.
 8. **No general ledger.** Accounting stays in Tally and Zoho Books. A Studio app posts to them through connectors.
@@ -561,7 +562,7 @@ The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT
 
 "Build it" and "New app" make a draft package first. They then open the IDE, and open the dock with the brief in the box. A library card and the app page have an "Open in Studio IDE" link.
 
-**Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right names (J7) edits a code file, and each other member reads it.
+**Files** will be the tree of the folder that the server splits from the draft (ONE-3, §6.5). Today it is the tree of the draft files, with the manifest model under "Settings" (STU-CF-R2). A member adds, renames and deletes a file in the tree. Only a member that the code right admits (J7) edits a code file, and each other member reads it. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it.
 
 **The middle pane** draws `components/studio/StudioAppFrame.tsx` with the draft (ONE-2). The rows are SAMPLE rows from the `sampleRows` module, and a door refuses every write. The page says "Sample data. Nothing is saved." The switch sets the frame to the desktop width or to 390 px.
 
@@ -639,7 +640,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 - **Named drafts (G18).** A branch. A member tries a change away from the main draft, then merges it with a diff and a conflict view.
 - **GitHub sync (G19).** An optional two-way sync with a folder in the repository of the org. A push makes a draft revision and never publishes. The token stays in `integration_connections`, and no git process runs on a sandbox dir.
 
-**Who writes code.** Every Studio member builds with blocks. Only a member that the code right names (J7) writes files, and each other member sees the files read only. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
+**Who writes code.** Every Studio member builds with blocks. Only a member that the code right admits (J7) writes files, and each other member sees the files read only. For an org on `STUDIO_CODE_OPEN_ORGS` (D258), the code right admits each Studio member until an admin restricts it to named people. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
 
 ### 6.4 The engine under the builder
 
@@ -667,6 +668,7 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | `workflows/<name>.json` | One workflow (§3.3) |
 | `skill/SKILL.md` | The skill, in the format of F8 |
 | `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
+| `listing.json` | The facts of a release (`app_store.md` §4). PUB-2a adds it to the draft store |
 | `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, code first (STU-STORE-3) and the rules of this folder |
 
 The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
@@ -675,7 +677,7 @@ The join reads only these paths. Each other path stays in the stored draft as it
 
 **The server joins and splits, in one place (D255).** The one join is `join_folder()` in `packages/acb_common/acb_common/studio_folder.py` (new with ONE-3). It sits beside the one validator, `validate_manifest()` of `acb_common/studio_manifest.py`. Its exact inverse, `split_folder()`, sits in the same module.
 
-- The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. Each other path goes into the draft manifest.
+- The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. So does `listing.json` (`app_store.md` §4). Each other path goes into the draft manifest.
 - The split takes the stored draft and gives the folder.
 - A split and then a join give the same `manifest_hash`.
 - A joined manifest may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
@@ -851,7 +853,7 @@ The engine builds two shapes of package. **An app** has its own pages in the app
 A member with no code skill builds with the engine. The code stays out of the way.
 
 - **Chat and the plan card first.** The member says what the app must do. Mira asks at most five questions (§6.2) and shows the plan card in plain words.
-- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right names (J7) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
+- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right admits (J7, and D258 for an org on `STUDIO_CODE_OPEN_ORGS`) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
 - **A preview, always.** Each change shows in the preview on sample rows (G4), and a screen reloads on save (G9).
 - **Tests run by themselves.** Before the review card shows, the engine runs the tests of G10. These are the smoke test of each module, the render test of each screen and the dry run of each workflow. A failed test goes back to the repair loop, not to the member.
 - **Versions and one-step undo.** Each save is a revision (G17). Each publish is a version (A4). One step undoes the last change (G5).
@@ -1705,7 +1707,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a, L1b, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a, L1b, L1b-2, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a to L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 5076, 4884). L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
@@ -2280,7 +2282,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 3 | Each org owns its secrets, connectors, credits and caps | D4, `connections/store.py`, D19.3 | `tests/unit/test_tenant_coverage.py` for each table. The rest is advisory |
 | 4 | One admin switch stops all code of the org: each screen within 10 s, and each server run before it starts | J7 | New with J7: `test_the_org_code_switch_stops_each_code_path` |
 | | **Each person** | | |
-| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7 | New with J7: `test_the_code_right_is_off_by_default` |
+| 5 | Writing code is off by default. An admin turns it on for a group (`group:<slug>`, D12) in Studio settings. **D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts code to named people. The pause switch still stops all code. The code right is a Studio setting, not a permission: the access model gives a permission to a role or a person only (D180.4), and Studio adds no permission past `feature:studio` and `studio:publish` (D180.5). The owner confirmed the label on task 2326 (D202) | J7, D258 | `test_studio_code_right.py::test_the_code_right_is_off_by_default` (the flag off) and `test_studio_code_right.py::test_the_open_flag_lets_each_studio_holder_write_code` (the flag on) |
 | 6 | Every Studio member still builds with blocks | D180.1 | `tests/unit/test_studio_route_gate.py`. New with J7: a member without the code right saves a manifest |
 | 7 | A holder of `studio:publish` approves each version with code, and each package list, before it reaches anybody but its author | D180.3, D187.2, B8 | New with SBX-6 and B8: `tests/unit/test_studio_code_approval_r8.py` |
 | 8 | Code reads and writes with the rights of the viewer, never of the author | §9 item 2, D187.2 | `tests/unit/test_studio_action_door_r8.py` for the door. New with L1: `test_a_screen_call_runs_as_the_viewer` |

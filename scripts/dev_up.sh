@@ -7,6 +7,7 @@
 #   bash scripts/dev_up.sh --check          health, then the tenant-isolation check
 #   bash scripts/dev_up.sh --logs [gateway|web|migrate|seed|restore]
 #   bash scripts/dev_up.sh --env            the URLs and DSNs, as export lines
+#   bash scripts/dev_up.sh --psql [args]    open psql on the local database (owner role)
 #   bash scripts/dev_up.sh --stop           stop the gateway and the web app
 #   bash scripts/dev_up.sh --down           stop, then remove the containers and the data
 #   bash scripts/dev_up.sh --reset          --down, then a fresh start (the same data)
@@ -14,6 +15,17 @@
 #   DEV_UP_ORGS_ON="GUIDE_ORGS" bash scripts/dev_up.sh   a per-org dark switch on, for a preview
 #   DEV_UP_TOOL_PACKS="studio" bash scripts/dev_up.sh    chat tool packs on, for every org of the stack
 #   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh            the build_tool demo, for the demo org only
+#
+#   LOCAL FIRST (task 5594, docs/local_first.md). Both options stay on for the
+#   stack until you turn them off:
+#     --model            a real AI model: the local router on the model port, with
+#                        YOUR key from ~/.metorite/secrets/llm.env (DEV_MODEL_KEY_FILE).
+#                        --no-model turns it off. The key never goes on argv or in a log.
+#     --profile <name>   the switches of a feature for the orgs of this stack, from
+#                        scripts/dev_up/profiles/<name>.env (studio). --profile none clears.
+#   bash scripts/dev_up.sh --restart gateway|web|model   one process again, fast.
+#     On Windows the gateway starts with no auto-reload (the reload hangs there),
+#     so a Python edit needs --restart gateway. DEV_UP_RELOAD=1 keeps the reload.
 #
 #   bash scripts/dev_up.sh --data prod --as <email>   production's copy (LD-8b)
 #     --data demo|prod  the data of the stack. demo is the default. A switch needs --reset.
@@ -62,6 +74,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${DEV_UP_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+# In the dev container (docs/local_first.md section 7), Postgres and Redis run as
+# SIBLING containers on the host Docker. The app reaches them at DEV_UP_DB_HOST
+# (host.docker.internal there), and not at 127.0.0.1. DEV_UP_BIND is the host
+# address that the two ports bind to. Both keep their old value on a plain host.
+DB_HOST="${DEV_UP_DB_HOST:-127.0.0.1}"
+DB_BIND="${DEV_UP_BIND:-127.0.0.1}"
+IN_CONTAINER="${DEV_UP_IN_CONTAINER:-0}"
 STATE_DIR="$REPO/.dev_up"
 STATE="$STATE_DIR/state"
 FLAGS_FILE="${DEV_UP_FLAGS_FILE:-$SCRIPT_DIR/dev_up/prod_flags.env}"
@@ -77,6 +96,15 @@ REDIS_IMAGE="redis:7-alpine"
 # each copy, named by its UTC time, with these five files.
 PROD_COPY_BASE="${PROD_COPY_DIR:-${HOME:-}/.metorite/prod-copy}"
 COPY_FILES=(staging.dump roles.txt extensions.txt flags.env SHA256SUMS)
+# The local model router (task 5594). The version carries the Gemini 4 patch of
+# task 5552 (scripts/dev_up/run_model_router.py). LiteLLM has no wheels for
+# Python 3.14, so the router runs on 3.12.
+LITELLM_VERSION="1.103.0"
+MODEL_PYTHON="3.12"
+PROFILE_DIR="${DEV_UP_PROFILE_DIR:-$SCRIPT_DIR/dev_up/profiles}"
+# A profile never turns these on: they run work with no person watching, reach
+# the web, or spend credits. HELD covers the outbound ones.
+PROFILE_DENY='(WORKFLOW_UNATTENDED|WEB_RESEARCH|USER_TOOL|SANDBOX|SKILL_TESTS|RESIDENCY|CREDIT|BILLING)'
 
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 
@@ -267,8 +295,8 @@ gateway_env() {
   orgs_on
   printf '%s\n' \
     "ACB_ENV=dev" \
-    "DATABASE_URL=postgresql+psycopg://acb_app:acb_app@127.0.0.1:$DB_PORT/acb_dev" \
-    "REDIS_URL=redis://127.0.0.1:$REDIS_PORT/0" \
+    "DATABASE_URL=postgresql+psycopg://acb_app:acb_app@$DB_HOST:$DB_PORT/acb_dev" \
+    "REDIS_URL=redis://$DB_HOST:$REDIS_PORT/0" \
     "GATEWAY_INTERNAL_TOKEN=$TOKEN" \
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
@@ -279,6 +307,8 @@ gateway_env() {
   tool_packs_env
   studio_key_env
   tool_build_env
+  profile_env root
+  model_url_env
 }
 
 # DEV_SIGNED_IN_EMAIL: the member that src/lib/gateway.ts signs in as when the
@@ -293,14 +323,229 @@ web_env() {
     "DEV_SIGNED_IN_EMAIL=$ME" \
     "NEXT_TELEMETRY_DISABLED=1"
   studio_key_env
+  profile_env workbench
+  web_model_env
+}
+
+# ── Local first: the profiles and the model router (task 5594) ─────────────
+# Fence: tests/unit/test_dev_model.py.
+
+# check_profiles: each name of PROFILES has a file in scripts/dev_up/profiles.
+check_profiles() {
+  local p
+  for p in ${PROFILES//,/ }; do
+    [[ "$p" =~ ^[a-z0-9_-]+$ ]] || fail "--profile takes a name such as studio, not '$p'"
+    [ -f "$PROFILE_DIR/$p.env" ] || fail "no profile '$p'. The profiles: $(cd "$PROFILE_DIR" && ls ./*.env 2>/dev/null | sed 's|^\./||; s|\.env$||' | tr '\n' ' ')"
+  done
+}
+
+# profile_env <root|workbench>: the switches of the profiles in PROFILES for
+# one scope. Only three shapes pass: a *_ORGS name set to *, TOOL_PACKS (and
+# then TOOL_PACKS_ORGS=*), and a NEXT_PUBLIC_ name set to 1. A held name, or a
+# name with KEY, SECRET, TOKEN or PASSWORD, is refused, so a profile can never
+# turn on an outbound path or carry a secret.
+profile_env() {
+  local scope="$1" p line name value
+  for p in ${PROFILES//,/ }; do
+    [ -f "$PROFILE_DIR/$p.env" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      case "$line" in "$scope":*) ;; *) continue ;; esac
+      line="${line#"$scope":}"
+      name="${line%%=*}"; value="${line#*=}"
+      if [[ "$name" =~ $HELD ]] || [[ "$name" =~ $PROFILE_DENY ]] \
+         || [[ "$name" =~ (KEY|SECRET|TOKEN|PASSWORD|PASSWD|DSN|URL) ]]; then
+        printf 'dev_up: profile %s skips %s (a held or secret name)\n' "$p" "$name" >&2
+        continue
+      fi
+      if [ "$scope" = root ] && [[ "$name" =~ ^[A-Z0-9_]+_ORGS$ ]] && [ "$value" = "*" ]; then
+        printf '%s=*\n' "$name"
+      elif [ "$scope" = root ] && [ "$name" = TOOL_PACKS ] && [[ "$value" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]]; then
+        printf '%s\n' "TOOL_PACKS=$value" "TOOL_PACKS_ORGS=*"
+      elif [ "$scope" = workbench ] && [[ "$name" =~ ^NEXT_PUBLIC_[A-Z0-9_]+$ ]] && [ "$value" = 1 ]; then
+        printf '%s=1\n' "$name"
+      else
+        printf 'dev_up: profile %s skips %s (not a shape that a profile may set)\n' "$p" "$line" >&2
+      fi
+    done < "$PROFILE_DIR/$p.env"
+  done
+}
+
+# The key file of the developer. Only its PATH reaches the router. The router
+# reads the key itself, so the key is never on argv and never in this script.
+key_file() { printf '%s' "${DEV_MODEL_KEY_FILE:-${HOME:-}/.metorite/secrets/llm.env}"; }
+
+check_model_key() {
+  local f
+  f="$(key_file)"
+  [ -f "$f" ] || fail "--model needs your key file $f. Copy the example there, with: cp $SCRIPT_DIR/dev_up/llm.env.example $f
+         Then put your own key in the file with an editor, and run: chmod 600 $f. Never paste the key on a command line."
+  grep -qE "^[[:space:]]*(export[[:space:]]+)?(GEMINI|ANTHROPIC)_API_KEY=[\"']?[^[:space:]\"']" "$f" \
+    || fail "$f holds no GEMINI_API_KEY= line and no ANTHROPIC_API_KEY= line"
+}
+
+# model_master_key: the key that the router of THIS stack asks for. It comes
+# from the random TOKEN of the stack, so no other user or lane on a shared box
+# can spend the developer's model key through the port. It is not the model key.
+model_master_key() { printf 'sk-dev-%s' "${TOKEN#dev-}"; }
+
+# model_url_env: the gateway and its agents reach the router of THIS stack,
+# with its master key (LITELLM_MASTER_KEY is the name that they send).
+model_url_env() {
+  [ "$MODEL" = 1 ] || return 0
+  printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT" "LITELLM_MASTER_KEY=$(model_master_key)"
+}
+
+# web_model_env: the model routes of the web app (chat suggestions, compact,
+# the litellm mode of /api/agent/chat) call the router direct, at a base that
+# ends in /v1. Without it they fall back to :8080 and fail with no message.
+web_model_env() {
+  [ "$MODEL" = 1 ] || return 0
+  printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT/v1" "LITELLM_MASTER_KEY=$(model_master_key)"
+}
+
+model_env() {
+  local f
+  f="$(key_file)"
+  [ "$WIN" = 1 ] && f="$(cygpath -w "$f" 2>/dev/null || printf '%s' "$f")"
+  base_env
+  printf '%s\n' \
+    "DEV_MODEL_KEY_FILE=$f" \
+    "DEV_MODEL_PORT=$MODEL_PORT" \
+    "LITELLM_MASTER_KEY=$(model_master_key)" \
+    "LITELLM_LOCAL_MODEL_COST_MAP=True" \
+    "LITELLM_TELEMETRY=False"
+}
+
+start_model() {
+  if wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 0 2>/dev/null; then
+    say "  model router already running"
+    return 0
+  fi
+  port_busy "$MODEL_PORT" && fail "port $MODEL_PORT (the model router) is in use by another process"
+  check_model_key
+  say "  starting the model router on :$MODEL_PORT (the first start installs LiteLLM, about 60 s)"
+  launch model "$REPO" model_env uv run --no-project --python "$MODEL_PYTHON" \
+    --with "litellm[proxy]==$LITELLM_VERSION" python scripts/dev_up/run_model_router.py
+  # The first start downloads Python 3.12 and LiteLLM, so the limit is 600 s.
+  # A router that exits early (a bad key file, no download) fails at once.
+  local pid waited=0
+  read -r pid _ < "$STATE_DIR/model.pid" || true
+  until wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 0; do
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      tail -30 "$STATE_DIR/model.log" >&2
+      rm -f "$STATE_DIR/model.pid"
+      fail "the model router stopped. Log: $STATE_DIR/model.log"
+    fi
+    [ "$waited" -ge 600 ] && { tail -30 "$STATE_DIR/model.log" >&2; fail "the model router did not answer. Log: $STATE_DIR/model.log"; }
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+# sync_model: the router runs when MODEL is 1, and stops when it is not. A
+# router of this stack (its pid file) stops even when the state says no model,
+# so a start that failed after the router came up leaves no orphan.
+sync_model() {
+  if [ "$MODEL" = 1 ]; then
+    start_model
+  elif [ -f "$STATE_DIR/model.pid" ]; then
+    stop_one model "$MODEL_PORT"
+  fi
+}
+
+# resolve_opts: --model and --profile stay with the stack (the state file)
+# until --no-model or --profile none.
+resolve_opts() {
+  if [ -n "$MODEL_ARG" ]; then MODEL="$MODEL_ARG"; else MODEL="$(val MODEL)"; MODEL="${MODEL:-0}"; fi
+  if [ -n "$PROFILE_ARG" ]; then PROFILES="$PROFILE_ARG"; else PROFILES="$(val PROFILE)"; fi
+  [ "$PROFILES" = none ] && PROFILES=""
+  check_profiles
+}
+
+save_opts() { set_state MODEL "$MODEL"; set_state PROFILE "${PROFILES:-none}"; }
+
+# The settings that a running process took when it started. A change of
+# --model or --profile restarts the process that it touches.
+gw_sig()  { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
+web_sig() { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
+
+# The gateway. On Windows, uvicorn's reload sends CTRL_C_EVENT to the worker
+# and then waits on it with no time limit. A worker that Git Bash started in
+# the background has no console, so the event never comes and the reload
+# hangs ("Reloading..." and no new worker). So Windows starts with no reload,
+# and --restart gateway is the fast path. Elsewhere the reload stays, and
+# --timeout-graceful-shutdown ends a worker that an open stream holds.
+gateway_reload_args() {
+  if [ "$WIN" = 1 ] && [ "${DEV_UP_RELOAD:-0}" != 1 ]; then return 0; fi
+  printf '%s\n' --reload --reload-dir apps/services --reload-dir packages --timeout-graceful-shutdown 5
+}
+
+start_gateway() {
+  port_busy "$GW_PORT" && fail "port $GW_PORT is in use by another process"
+  local -a reload
+  mapfile -t reload < <(gateway_reload_args)
+  say "  starting the gateway"
+  launch gateway "$REPO" gateway_env uv run uvicorn gateway.main:app \
+    --host 127.0.0.1 --port "$GW_PORT" "${reload[@]}"
+  # The first start in the dev container builds the Python environment, so it waits longer (task 5638).
+  local gw_wait=240
+  [ "$IN_CONTAINER" = 1 ] && gw_wait=600
+  wait_http "http://127.0.0.1:$GW_PORT/health" "$gw_wait" \
+    || { tail -30 "$STATE_DIR/gateway.log" >&2; fail "the gateway did not answer /health. Log: $STATE_DIR/gateway.log"; }
+  set_state GW_SIG "$(gw_sig)"
+}
+
+start_web() {
+  local web_dir="$REPO/workbench/control_plane"
+  port_busy "$WEB_PORT" && fail "port $WEB_PORT is in use by another process"
+  if [ ! -f "$web_dir/node_modules/next/dist/bin/next" ]; then
+    # npm ci, not npm install: it never rewrites package-lock.json.
+    say "  installing the web app's packages (npm ci, about 90 s)"
+    ( cd "$web_dir" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
+      || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
+  fi
+  build_screen_runtime "$web_dir"
+  say "  starting the web app"
+  launch web "$web_dir" web_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$WEB_PORT"
+  wait_http "http://127.0.0.1:$WEB_PORT/api/health" 240 \
+    || { tail -30 "$STATE_DIR/web.log" >&2; fail "the web app did not answer. Log: $STATE_DIR/web.log"; }
+  set_state WEB_SIG "$(web_sig)"
+}
+
+# cmd_restart <gateway|web|model>: one process down and up again, with the
+# settings of the stack. A Python edit on Windows needs --restart gateway.
+cmd_restart() {
+  load_state || fail "no dev stack in this worktree. Start one: bash scripts/dev_up.sh"
+  # The settings of the stack, as cmd_up and cmd_print_env read them: the data
+  # mode, and on --data prod the member and the switches of the copy.
+  set_mode
+  check_tool_build
+  resolve_opts
+  if [ "$DATA" = prod ]; then
+    AS="$(val AS)"
+    [ -n "$AS" ] || fail "this --data prod stack names no member. Start it again: bash scripts/dev_up.sh --data prod --as <email>"
+    ME="$AS"
+    pick_copy
+  fi
+  local which="$1" t0=$SECONDS
+  case "$which" in
+    gateway) sync_model; stop_one gateway "$GW_PORT"; start_gateway ;;
+    web)     stop_one web "$WEB_PORT"; start_web ;;
+    model)   [ "$MODEL" = 1 ] || fail "this stack runs no model router. Start one: bash scripts/dev_up.sh --model"
+             stop_one model "$MODEL_PORT"; start_model ;;
+    *) fail "--restart takes gateway, web or model, not '$which'" ;;
+  esac
+  save_opts
+  say "restarted the $which in $((SECONDS - t0)) s"
 }
 
 # The demo seed only. --data prod never calls it, because the seed does not run.
 seed_env() {
   base_env
   printf '%s\n' \
-    "DEMO_DATABASE_URL=postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev" \
-    "DEMO_APP_DATABASE_URL=postgresql://acb_app:acb_app@127.0.0.1:$DB_PORT/acb_dev" \
+    "DEMO_DATABASE_URL=postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev" \
+    "DEMO_APP_DATABASE_URL=postgresql://acb_app:acb_app@$DB_HOST:$DB_PORT/acb_dev" \
     "DEMO_GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
     "DEMO_GATEWAY_TOKEN=$TOKEN" \
     "DEMO_SIGNED_IN_EMAIL=$ME"
@@ -309,9 +554,9 @@ seed_env() {
 # ── Ports and state ─────────────────────────────────────────────────────────
 # A slot from 0 to 49 comes from the worktree path. Each slot owns four ports,
 # clear of the ones this repo already uses (5432-5436, 3001-3002, 3101, 8000,
-# 8010-8011, 8080).
+# 8010-8011, 8080). The model router of --model takes 8450 + slot.
 
-ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); }
+ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); MODEL_PORT=$((8450 + $1)); }
 
 # listener_pid <port>: the PID that listens on it, or nothing. awk reads ALL
 # its input: an early `exit` breaks the pipe, and under pipefail the broken
@@ -343,6 +588,8 @@ load_state() {
 new_state() {
   local slot tries=0
   slot=$(( $(printf '%s' "$REPO" | cksum | cut -d' ' -f1) % 50 ))
+  # The dev container pins the first slot, so its forwarded ports are known.
+  case "${DEV_UP_SLOT:-}" in ""|*[!0-9]*) ;; *) slot=$(( DEV_UP_SLOT % 50 )) ;; esac
   while :; do
     ports_for "$slot"
     if ! port_busy "$DB_PORT" && ! port_busy "$REDIS_PORT" \
@@ -685,9 +932,21 @@ $(printf '%s\n' "$others" | sed 's/^/           /')
   fi
 }
 
+# copy_into_pg: the dev container has no host path to mount, so the schema files
+# and the migration scripts go into the database container with docker cp.
+copy_into_pg() {
+  [ "$IN_CONTAINER" = 1 ] || return 0
+  dk exec "$NAME-pg" mkdir -p /app >/dev/null
+  dk cp "$REPO/infra" "$NAME-pg:/app/" >/dev/null
+  dk cp "$REPO/scripts" "$NAME-pg:/app/" >/dev/null
+}
+
 start_containers() {
   local mount_root="$REPO" image
-  local -a pg_args=()
+  local -a pg_args=() mounts=()
+  # In the dev container the host path of the repo is not a path here, so the
+  # files go in with docker cp (copy_into_pg) and not with a bind mount.
+  [ "$IN_CONTAINER" = 1 ] || mounts=(-v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro")
   [ "$WIN" = 1 ] && mount_root="$(cd "$REPO" && pwd -W)"
   # --data prod: an IVFFlat index (lists = 100) on about 9,500 vector(1536)
   # rows needs 65 MB, and the default is 64 MB. Production's nightly verify
@@ -719,8 +978,8 @@ start_containers() {
       box_stack_cap
       dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" "${ram[@]}" \
         -e POSTGRES_USER=acb -e POSTGRES_PASSWORD=acb -e POSTGRES_DB=acb_dev \
-        -v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro" \
-        -p "127.0.0.1:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
+        "${mounts[@]}" \
+        -p "$DB_BIND:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
     fi
   fi
   if [ "$(dk inspect -f '{{.State.Running}}' "$NAME-redis" 2>/dev/null || true)" != true ]; then
@@ -728,14 +987,17 @@ start_containers() {
       dk start "$NAME-redis" >/dev/null
     else
       dk run -d --name "$NAME-redis" --label "metorite.dev_up=$REPO" \
-        -p "127.0.0.1:$REDIS_PORT:6379" "$REDIS_IMAGE" >/dev/null
+        -p "$DB_BIND:$REDIS_PORT:6379" "$REDIS_IMAGE" >/dev/null
     fi
   fi
   local i
   # Over TCP: the image's first-start server listens on the socket only, and
   # it stops again before the real server starts.
   for i in $(seq 1 60); do
-    dk exec "$NAME-pg" pg_isready -h 127.0.0.1 -U acb -d acb_dev >/dev/null 2>&1 && return 0
+    if dk exec "$NAME-pg" pg_isready -h 127.0.0.1 -U acb -d acb_dev >/dev/null 2>&1; then
+      copy_into_pg
+      return 0
+    fi
     sleep 1
   done
   fail "Postgres in $NAME-pg did not become ready"
@@ -853,6 +1115,8 @@ cmd_up() {
   load_state && had_state=1
   set_mode
   check_tool_build
+  resolve_opts
+  [ "$MODEL" = 1 ] && check_model_key
   if [ "$DATA" = prod ]; then
     check_as_format
     pick_copy
@@ -871,7 +1135,7 @@ cmd_up() {
   if [ "$DB_ONLY" = 1 ]; then
     say ""
     say "Database only. No gateway and no web app started."
-    say "  Database  postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev   (owner. The app role is acb_app.)"
+    say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The app role is acb_app.)"
     return 0
   fi
 
@@ -887,15 +1151,18 @@ cmd_up() {
     set_state AS "$ME"
   fi
 
+  sync_model
+
   if wait_http "http://127.0.0.1:$GW_PORT/health" 0 2>/dev/null; then
-    say "  gateway already running"
+    if [ "$(val GW_SIG)" != "$(gw_sig)" ]; then
+      say "  the gateway runs with other settings ($(val GW_SIG)), so it starts again"
+      stop_one gateway "$GW_PORT"
+      start_gateway
+    else
+      say "  gateway already running"
+    fi
   else
-    port_busy "$GW_PORT" && fail "port $GW_PORT is in use by another process"
-    say "  starting the gateway"
-    launch gateway "$REPO" gateway_env uv run uvicorn gateway.main:app \
-      --host 127.0.0.1 --port "$GW_PORT" --reload --reload-dir apps/services --reload-dir packages
-    wait_http "http://127.0.0.1:$GW_PORT/health" 240 \
-      || { tail -30 "$STATE_DIR/gateway.log" >&2; fail "the gateway did not answer /health. Log: $STATE_DIR/gateway.log"; }
+    start_gateway
   fi
 
   # The demo seed only: a copy holds real organizations.
@@ -909,23 +1176,18 @@ cmd_up() {
     { grep -E "isolation" "$STATE_DIR/seed.log" || true; } | sed 's/^ */  /'
   fi
 
-  local web_dir="$REPO/workbench/control_plane"
   if wait_http "http://127.0.0.1:$WEB_PORT/api/health" 0 2>/dev/null; then
-    say "  web app already running"
-  else
-    port_busy "$WEB_PORT" && fail "port $WEB_PORT is in use by another process"
-    if [ ! -f "$web_dir/node_modules/next/dist/bin/next" ]; then
-      # npm ci, not npm install: it never rewrites package-lock.json.
-      say "  installing the web app's packages (npm ci, about 90 s)"
-      ( cd "$web_dir" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
-        || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
+    if [ "$(val WEB_SIG)" != "$(web_sig)" ]; then
+      say "  the web app runs with another profile ($(val WEB_SIG)), so it starts again"
+      stop_one web "$WEB_PORT"
+      start_web
+    else
+      say "  web app already running"
     fi
-    build_screen_runtime "$web_dir"
-    say "  starting the web app"
-    launch web "$web_dir" web_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$WEB_PORT"
-    wait_http "http://127.0.0.1:$WEB_PORT/api/health" 240 \
-      || { tail -30 "$STATE_DIR/web.log" >&2; fail "the web app did not answer. Log: $STATE_DIR/web.log"; }
+  else
+    start_web
   fi
+  save_opts
 
   say ""
   say "Ready."
@@ -934,13 +1196,26 @@ cmd_up() {
   else
     say "  App       http://127.0.0.1:$WEB_PORT   signed in as $ME (Kite & Co. Interiors)"
   fi
-  say "  Gateway   http://127.0.0.1:$GW_PORT    Python edits reload by themselves"
-  say "  Database  postgresql://acb:acb@127.0.0.1:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
+  if [ "$WIN" = 1 ] && [ "${DEV_UP_RELOAD:-0}" != 1 ]; then
+    say "  Gateway   http://127.0.0.1:$GW_PORT    after a Python edit: bash scripts/dev_up.sh --restart gateway"
+  else
+    say "  Gateway   http://127.0.0.1:$GW_PORT    Python edits reload by themselves"
+  fi
+  if [ "$MODEL" = 1 ]; then
+    say "  Model     http://127.0.0.1:$MODEL_PORT    your key, from $(key_file)"
+  fi
+  [ -n "$PROFILES" ] && say "  Profile   $PROFILES"
+  say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
   say "  Logs      bash scripts/dev_up.sh --logs gateway|web"
   say "  Stop      bash scripts/dev_up.sh --stop    (--down also removes the data)"
   say ""
-  say "This stack has no keys. Mail sync, sending, WhatsApp, CRM sync and model calls do not"
-  say "work here. Test those on staging. A change to uv.lock or package.json needs --stop, then start."
+  if [ "$MODEL" = 1 ]; then
+    say "Mira answers with your own key. Mail sync, sending, WhatsApp and CRM sync do not work here."
+  else
+    say "This stack has no keys. Mail sync, sending, WhatsApp, CRM sync and model calls do not"
+    say "work here. For a real model: bash scripts/dev_up.sh --model (docs/local_first.md)."
+  fi
+  say "A change to uv.lock or package.json needs --stop, then start."
   if [ "$DATA" = prod ]; then
     local newest
     newest="$(newest_copy)"
@@ -957,13 +1232,15 @@ cmd_stop() {
   load_state || { say "no dev stack in this worktree"; return 0; }
   stop_one web "$WEB_PORT"
   stop_one gateway "$GW_PORT"
-  say "stopped the gateway and the web app (slot $SLOT). The database and Redis keep running."
+  stop_one model "$MODEL_PORT"
+  say "stopped the gateway, the web app and the model router (slot $SLOT). The database and Redis keep running."
 }
 
 cmd_down() {
   load_state || { say "no dev stack in this worktree"; return 0; }
   stop_one web "$WEB_PORT"
   stop_one gateway "$GW_PORT"
+  stop_one model "$MODEL_PORT"
   dk rm -f "$NAME-pg" "$NAME-redis" >/dev/null 2>&1 || true
   rm -rf "$STATE_DIR"
   say "removed the dev stack of this worktree (slot $SLOT), data included"
@@ -981,6 +1258,14 @@ cmd_status() {
   say "  gateway: $s   http://127.0.0.1:$GW_PORT"
   wait_http "http://127.0.0.1:$WEB_PORT/api/health" 0 && s=up || s=down
   say "  web:     $s   http://127.0.0.1:$WEB_PORT"
+  if [ "$(val MODEL)" = 1 ]; then
+    wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 0 && s=up || s=down
+    say "  model:   $s   http://127.0.0.1:$MODEL_PORT"
+  fi
+  local prof
+  prof="$(val PROFILE)"
+  [ -n "$prof" ] && [ "$prof" != none ] && say "  profile: $prof"
+  return 0
 }
 
 cmd_check() {
@@ -1000,6 +1285,20 @@ cmd_check() {
   ( cd "$REPO" && env -i "${envs[@]}" uv run python scripts/demo_seed/seed_demo.py --check )
 }
 
+# cmd_psql: open psql on the local database, as the owner (acb). Extra words
+# after --psql go to psql, for example -c "select 1". It reads the local seeded
+# database only. No production data and no production credential is here.
+cmd_psql() {
+  load_state || fail "no stack yet. Start one: bash scripts/dev_up.sh"
+  need_tools
+  [ "$(dk inspect -f '{{.State.Running}}' "$NAME-pg" 2>/dev/null || true)" = true ]     || fail "the database container $NAME-pg is not running. Start it: bash scripts/dev_up.sh"
+  if [ -t 0 ] && [ -t 1 ]; then
+    dk exec -it "$NAME-pg" psql -U acb -d acb_dev "$@"
+  else
+    dk exec -i "$NAME-pg" psql -U acb -d acb_dev "$@"
+  fi
+}
+
 cmd_env() {
   load_state || fail "no dev stack in this worktree"
   # Not DATABASE_URL: tests/conftest.py reads that name, and a suite that
@@ -1007,8 +1306,9 @@ cmd_env() {
   printf 'export DEV_UP_APP_URL=http://127.0.0.1:%s\n' "$WEB_PORT"
   printf 'export DEV_UP_GATEWAY_URL=http://127.0.0.1:%s\n' "$GW_PORT"
   printf 'export DEV_UP_GATEWAY_TOKEN=%s\n' "$TOKEN"
-  printf 'export DEV_UP_DB_URL=postgresql://acb:acb@127.0.0.1:%s/acb_dev\n' "$DB_PORT"
-  printf 'export DEV_UP_APP_DB_URL=postgresql://acb_app:acb_app@127.0.0.1:%s/acb_dev\n' "$DB_PORT"
+  printf 'export DEV_UP_DB_URL=postgresql://acb:acb@%s:%s/acb_dev\n' "$DB_HOST" "$DB_PORT"
+  printf 'export DEV_UP_APP_DB_URL=postgresql://acb_app:acb_app@%s:%s/acb_dev\n' "$DB_HOST" "$DB_PORT"
+  printf 'export DEV_UP_MODEL_URL=http://127.0.0.1:%s\n' "$MODEL_PORT"
 }
 
 cmd_logs() {
@@ -1023,6 +1323,7 @@ cmd_print_env() {
   load_state 2>/dev/null || { SLOT=0; ports_for 0; TOKEN=dev-preview; NAME=metorite-dev-preview; }
   set_mode
   check_tool_build
+  resolve_opts
   if [ "$DATA" = prod ]; then
     [ -n "$AS" ] || AS="$(val AS)"
     [ -n "$AS" ] || fail "--data prod needs --as <email>, the member to sign in as"
@@ -1031,6 +1332,7 @@ cmd_print_env() {
     pick_copy
   fi
   say "[gateway]"; gateway_env | grep -vE '^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|PROGRAMDATA|USERNAME|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|USER|LANG|TMPDIR)='
+  say "[model]";   [ "$MODEL" = 1 ] && model_env | grep -E '^(DEV_MODEL_|LITELLM_)'
   say "[web]";     web_env | grep -vE '^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|PROGRAMDATA|USERNAME|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|USER|LANG|TMPDIR)='
 }
 
@@ -1075,17 +1377,26 @@ cmd_refresh_flags() {
 # One command, and the options of the data mode in any position.
 
 CMD=""; LOGS_WHICH=""; DATA_ARG=""; COPY_ARG=""; AS=""; DB_ONLY=0; DATA=demo; COPY=""; COPY_CHECKED=0
+PSQL_ARGS=(); MODEL_ARG=""; PROFILE_ARG=""; MODEL=0; PROFILES=""; RESTART_WHICH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --data)    [ $# -ge 2 ] || fail "--data needs demo or prod"; DATA_ARG="$2"; shift 2 ;;
     --copy)    [ $# -ge 2 ] || fail "--copy needs a folder"; COPY_ARG="$2"; shift 2 ;;
     --as)      [ $# -ge 2 ] || fail "--as needs an email address"; AS="$2"; shift 2 ;;
     --db-only) DB_ONLY=1; shift ;;
+    --model)   MODEL_ARG=1; shift ;;
+    --no-model) MODEL_ARG=0; shift ;;
+    --profile) [ $# -ge 2 ] || fail "--profile needs a name, such as studio, or none"; PROFILE_ARG="$2"; shift 2 ;;
     *)
       [ -z "$CMD" ] || fail "unknown option '$1'. Try --help."
       CMD="$1"; shift
       if { [ "$CMD" = --logs ] || [ "$CMD" = logs ]; } && [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
         LOGS_WHICH="$1"; shift
+      fi
+      if [ "$CMD" = --psql ] || [ "$CMD" = psql ]; then PSQL_ARGS=("$@"); shift $#; fi
+      if { [ "$CMD" = --restart ] || [ "$CMD" = restart ]; }; then
+        [ $# -gt 0 ] || fail "--restart needs gateway, web or model"
+        RESTART_WHICH="$1"; shift
       fi
       ;;
   esac
@@ -1097,13 +1408,19 @@ case "${CMD:-up}" in
   --stop|stop)      cmd_stop ;;
   --down|down)      cmd_down ;;
   # A reset keeps the data mode of the stack, unless --data names another.
-  --reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"; cmd_down; cmd_up ;;
+  # A reset also keeps --model and --profile, unless the command names others.
+  --reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"
+                    [ -n "$MODEL_ARG" ] || MODEL_ARG="$(val MODEL)"
+                    [ -n "$PROFILE_ARG" ] || PROFILE_ARG="$(val PROFILE)"
+                    cmd_down; cmd_up ;;
   --status|status)  cmd_status ;;
   --check|check)    cmd_check ;;
   --env|env)        cmd_env ;;
+  --psql|psql)      cmd_psql "${PSQL_ARGS[@]}" ;;
   --logs|logs)      cmd_logs "${LOGS_WHICH:-gateway}" ;;
+  --restart|restart) cmd_restart "$RESTART_WHICH" ;;
   --print-env)      cmd_print_env ;;
   --refresh-flags)  cmd_refresh_flags ;;
-  -h|--help|help)   sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)   sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) fail "unknown option '$CMD'. Try --help." ;;
 esac

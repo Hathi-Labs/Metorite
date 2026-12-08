@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timezone
 from typing import Any, NamedTuple
 from uuid import uuid4
 
+import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import honorifics, member_actions
 from acb_common.brand import branded
@@ -28,6 +29,7 @@ from email_ingestion.providers.base import (
     trash_checked,
 )
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
+from email_ingestion.providers.imap import IMAPProvider
 from fastapi import BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from gateway.routes.email.automation.assistant import (
@@ -74,6 +76,7 @@ from gateway.routes.email.core import (
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
 from gateway.routes.email.memory_purge import writable_memory_scope
+from gateway.routes.email.provider_errors import gmail_draft_error
 from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import (
     SignatureForms,
@@ -3442,6 +3445,39 @@ def _mail_too_large() -> Iterator[None]:
             status_code=413, detail=MAIL_TOO_LARGE_DETAIL) from exc
 
 
+@contextmanager
+def _gmail_refused(provider: Any, *, route: str, updating: bool) -> Iterator[None]:
+    """Answer words when Gmail refuses a draft write (task 4965).
+
+    Before this, a Gmail 4xx reached the member as a bare 500. The map is
+    ``provider_errors.gmail_draft_error``. Only a Gmail mailbox is mapped,
+    and a 5xx passes through as before. The raise comes before the local row
+    write."""
+    try:
+        yield
+    except httpx.HTTPStatusError as exc:
+        mapped = (gmail_draft_error(exc, route=route, updating=updating)
+                  if _is_gmail(provider) else None)
+        if mapped is None:
+            raise
+        raise mapped from exc
+
+
+#: The answer of a draft save with a file on a mailbox whose draft holds none.
+DRAFT_NO_FILES_DETAIL = (
+    "A draft of this mailbox cannot hold a file, so nothing was saved or sent.")
+
+
+def _refuse_files_no_draft_holds(provider: Any, files: list[dict[str, Any]]) -> None:
+    """Answer 422 for a file on an IMAP draft (task 4965).
+
+    IMAP ``create_draft`` drops the files, and the IMAP draft send mails the
+    stored text only. So a save that took a file would lose it. The composers
+    send those files with ``POST /email/send``."""
+    if files and isinstance(provider, IMAPProvider):
+        raise HTTPException(status_code=422, detail=DRAFT_NO_FILES_DETAIL)
+
+
 async def _fetch_message_dict(db: Any, message_id: str) -> dict[str, Any]:
     """Return one stored message in the API (snake_case) shape, or {}."""
     row = (await db.execute(text(
@@ -3485,7 +3521,8 @@ async def _update_provider_draft(
     the provider id that the draft has now."""
     try:
         with (_draft_changed_upstream(), _file_not_attached(),
-              _mail_too_large()):
+              _mail_too_large(),
+              _gmail_refused(provider, route="draft_update", updating=True)):
             provider_id = await provider.update_draft(
                 provider_message_id, to=to or None,
                 subject=subject or None,
@@ -4062,6 +4099,7 @@ async def upsert_draft(
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
             atts = _resolve_draft_attachments(req.attachments, req.artifacts, user.email)
+            _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
             # save with ``keep_html`` sends HTML (D-G3a-f7-5).
@@ -4124,7 +4162,8 @@ async def upsert_draft(
                         to = [frm["email"]]
                 # The member typed this To, so the reply keeps each address.
                 # Outlook's createReply sets only the sender (EM-T10 item 6).
-                with _file_not_attached(), _mail_too_large():
+                with (_file_not_attached(), _mail_too_large(),
+                      _gmail_refused(provider, route="draft_create", updating=False)):
                     provider_id = await provider.create_draft(
                         to=to, subject=subject, body_text=body,
                         reply_to_message_id=rrow.provider_message_id,
@@ -4132,7 +4171,8 @@ async def upsert_draft(
                         attachments=atts or None, exact_to=True,
                     )
             else:
-                with _file_not_attached(), _mail_too_large():
+                with (_file_not_attached(), _mail_too_large(),
+                      _gmail_refused(provider, route="draft_create", updating=False)):
                     provider_id = await provider.create_draft(
                         to=to, subject=subject, body_text=body, cc=cc, bcc=bcc,
                         attachments=atts or None, exact_to=True,
@@ -4606,13 +4646,15 @@ async def send_draft_endpoint(
                     with _draft_changed_upstream(), _mail_too_large():
                         # No ``attachments``: Outlook keeps the files of its
                         # draft, and Gmail reads them back from its draft.
-                        signed_id = await provider.update_draft(
-                            drow.provider_message_id, to=send_to,
-                            cc=send_cc, bcc=send_bcc,
-                            subject=drow.subject or None,
-                            body_text=send_text, body_html=send_html,
-                            thread_id=drow.thread_id or None,
-                        ) or drow.provider_message_id
+                        with _gmail_refused(
+                                provider, route="draft_sign", updating=True):
+                            signed_id = await provider.update_draft(
+                                drow.provider_message_id, to=send_to,
+                                cc=send_cc, bcc=send_bcc,
+                                subject=drow.subject or None,
+                                body_text=send_text, body_html=send_html,
+                                thread_id=drow.thread_id or None,
+                            ) or drow.provider_message_id
                         # Gmail gives the draft a new message id at each
                         # update, so the send takes the id that the update
                         # returns (EM-G3a E-A1). The row moves to it, and the
@@ -4716,11 +4758,14 @@ async def save_draft(
             # One draft per conversation: the card's save updates the draft
             # that the chat already wrote (owner, 2026-10-22). The From of the
             # copy is the mailbox that saves it (MB-14, EM-T8e-1 round 1).
-            wrote = await _upsert_reply_draft(
-                db, sess.provider, req.account_id,
-                thread_id=row.thread_id or None,
-                reply_to_provider_id=sess.provider_message_id,
-                owner_email=(await resolve_self(db, req.account_id)).address,
-                to=reply_to or [to_email], subject=re_subject, body=body,
-            )
+            # Task 4965: only a create can escape. A failed update makes a
+            # fresh draft inside the helper.
+            with _gmail_refused(sess.provider, route="draft_save", updating=False):
+                wrote = await _upsert_reply_draft(
+                    db, sess.provider, req.account_id,
+                    thread_id=row.thread_id or None,
+                    reply_to_provider_id=sess.provider_message_id,
+                    owner_email=(await resolve_self(db, req.account_id)).address,
+                    to=reply_to or [to_email], subject=re_subject, body=body,
+                )
         return {"created": True, "id": wrote.local_id, "kept_draft": wrote.kept_draft}

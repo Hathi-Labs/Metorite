@@ -434,7 +434,7 @@ def test_a_version_stores_source_and_no_bundle(world, app_engine, flags_on) -> N
     # The viewer read answers exactly the two keys, and each file is a screen path.
     assert not isinstance(seen, HTTPException), seen.detail
     assert set(seen) == {"files", "files_sha256"}
-    assert seen["files"] == SCREEN and all(store.is_screen_path(p) for p in seen["files"])
+    assert seen["files"] == SCREEN and all(store.is_screen_source(p) for p in seen["files"])
 
 
 # ── STU-L1c D8. A screen call runs as the viewer (rule 8) ──────────────────

@@ -213,8 +213,9 @@ _NAME = NAME_PATTERN
 #: the same shape.
 LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
-#: L1b D1. The name of one custom screen: the `screen` of a `code` view, and the
-#: folder `screens/<name>/` of the files of a version. The gateway store reads it.
+#: L1b D1. The name of one custom screen: the `screen` of a `code` view. It names
+#: the file `screens/<Name>.tsx` of the files of a version, with the case of the
+#: letters ignored, or the old folder `screens/<name>/` (L1b-2 D9).
 SCREEN_NAME = _DASHED
 _OPS = "|".join(OBJECT_OPS)
 
@@ -632,8 +633,8 @@ class ViewDef(_Strict):
     #: STU task 4849. A button on each row of a table view. `actions` stays a
     #: list of action ids, so this key is new and optional.
     row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
-    #: L1b D1. The custom screen of a `code` view: the folder `screens/<name>/` of the
-    #: files of the version. `_check_view` needs it on a `code` view and refuses it on each other.
+    #: L1b D1. The custom screen of a `code` view: the file `screens/<Name>.tsx` of the
+    #: files of the version (L1b-2 D9). `_check_view` needs it on a `code` view and refuses it on each other.
     screen: str | None = Field(default=None, pattern=rf"^{SCREEN_NAME}$")
     #: STU-LY-5a: the steps of a form of an object. Each field of the form sits in one step.
     #: None is a form with no steps. `_check_form_steps` allows them on such a form only.
@@ -1281,7 +1282,7 @@ def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
             out.append(_err(f"{p}.screen", "A screen sits on a code view. Remove it, or use a code view."))
         return
     if v.screen is None:
-        out.append(_err(f"{p}.screen", "A code view names its screen, the folder screens/<name>/ of the files."))
+        out.append(_err(f"{p}.screen", "A code view names its screen, the file screens/<Name>.tsx of the files."))
     for key, bad in (("source", v.source is not None), ("object", v.object is not None),
                      ("fields", bool(v.fields))):
         if bad:

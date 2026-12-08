@@ -189,6 +189,20 @@ aborts the member's write. The gate needs the worker on and the org in
 new producer on a request path. `project_alignment.md` §5 holds the design, and
 `test_align_trigger.py` is the fence.
 
+**A producer on a public write.** `routes/crm/public_form.py::_queue_retry`
+(CRM-FORMS UX-1b) enqueues `crm.form_retry` at the public form door, when a
+lead or deal write fails. It runs in its own savepoint of the door
+transaction, only when `worker.worker_enabled()` is true. The payload holds
+the submission id only, and the dedupe key is `form_retry:<id>`.
+
+The handler,
+`routes/crm/form_retry.py`, is a detached kind with `idempotent=True`. It
+runs `hold`, the write and `complete` in one session, so a lost lease writes
+nothing. It puts a fixed reason or an error class in `last_error`, never the
+text of an error, because that text can hold a visitor answer.
+`crm_conversational.md` "UX-1b build notes" holds the design, and
+`test_crm_public_form_retry_r8.py` is the fence.
+
 ## 5a. The detached mode (BR-1b-a, built)
 
 The adversarial review of BR-1a recorded this contract. BR-1b-a built it.

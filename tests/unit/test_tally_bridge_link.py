@@ -162,6 +162,49 @@ def test_pairing_shows_the_user_code_and_returns_the_company_after_the_approval(
     assert CREDENTIAL not in repr(paired)
 
 
+BC = {"kind": "business-central", "bc_enabled": True, "bc_url": "https://bc.example:7048",
+      "bc_instance": "BC230"}
+
+
+def test_the_pairing_start_sends_the_kind_of_the_api():
+    """CONN-2: the pairing start sends the kind that the caller names. With no
+    kind, it is ``p.KIND``, Tally."""
+    link = FakeLink()
+    api = LinkApi("https://link.test", transport=httpx.ASGITransport(app=link.app()),
+                  kind="business-central")
+    asyncio.run(pair(api, "example.com", "PC", "0.1.0", lambda c: None, Sleeps()))
+    assert [s["kind"] for s in link.starts] == ["business-central"]
+
+
+def test_serve_and_pair_take_the_kind_from_the_settings(tmp_path, monkeypatch):
+    """CONN-2 (BC-D2): the controller of ``serve`` and the ``pair`` command
+    build their LinkApi with ``settings.kind``, not the constant."""
+    from tally_bridge.settings import LiveSettings
+
+    args = argparse.Namespace(windows=False, dev_link_file=str(tmp_path / "link.json"))
+    live = LiveSettings(Settings(link_url="https://link.test", **BC))
+
+    async def up() -> bool:
+        return True
+
+    ctl = linkcli.link_controller(args, live, up, None)
+    assert ctl._api_factory("https://link.test")._kind == "business-central"
+    assert ctl._tally_up is up
+
+    made: list[str] = []
+    link = FakeLink()
+
+    def fake_api(url, transport=None, kind=p.KIND):
+        made.append(kind)
+        return LinkApi(url, transport=httpx.ASGITransport(app=link.app()), kind=kind)
+
+    monkeypatch.setattr(linkcli, "LinkApi", fake_api)
+    store = DevFileLinkStore(tmp_path / "pair.json")
+    assert linkcli.do_pair(_args(domain="example.com"), live.current, store, None,
+                           sleep=Sleeps()) == 0
+    assert made == ["business-central"] and link.starts[0]["kind"] == "business-central"
+
+
 @pytest.mark.parametrize(("outcome", "error"), [("expired_token", p.PairExpired),
                                                  ("access_denied", p.PairDenied)])
 def test_pairing_ends_on_expiry_or_refusal(outcome, error):

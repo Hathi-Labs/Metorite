@@ -51,6 +51,21 @@ field. None of them were visible in the code.
    "No tests found", which reads as a broken rig file.
 3. **Read the captures.** Open the PNGs. Look at them. The point of the rig is
    that a person or a model sees the surface.
+3a. **Read the UX lint.** The rig runs the UX lint on each capture. It prints
+   the findings and writes `<capture>.ux.txt` and `<capture>.ux.json` beside
+   the PNG. The lint checks the words, the order and the weight of the
+   screen. It finds raw ids, internal terms and cut names. It finds an admin
+   card above the app, an error with no next step, and two main buttons.
+   `UX_LINT=warn` is the default.
+   `UX_LINT=fail` fails the run on a P0 or P1 finding, and `UX_LINT=off` skips
+   the lint. The rules are in `workbench/control_plane/UX_RUBRIC.md`.
+3b. **Score the captures against the rubric.** A reviewer who did NOT build
+   the change does this step. Read each row of `UX_RUBRIC.md`, the lint rows
+   and the judgement rows. Give each finding the rank of its row. A P0 or a P1
+   finding blocks the change. Write the count on the "UX review:" line of the
+   PR body. For example: "UX review: P0 0, P1 0, P2 2, P3 1 (by the
+   verifier)". Add each new owner complaint to `project-docs/ux_ledger.md`,
+   with a fixture.
 4. **Walk it with the keyboard.** Press Tab through the surface, and capture
    each stop. Each stop must show the focus ring, and the order must follow the
    page. Escape must close what opened. Clicks cannot show you this.
@@ -106,6 +121,7 @@ and each function says which trap it exists for.
 | `readPaint(locator, prop)` | The computed colour of an element |
 | `underAccents(page, accents, fn)` | Runs `fn` under each accent, and returns the results |
 | `watchErrors(page)` | Collects console and page errors |
+| `lintPage(page)` | Runs the UX lint on the page as it is now (`uxLint.ts`) |
 
 ## The eight contexts
 

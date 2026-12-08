@@ -522,8 +522,15 @@ def _mcp_can_connect(srv: Any, user: UserContext, oauth_on: bool) -> bool:
     return bool(srv.oauth) or not srv.header_names
 
 
-#: The keys of ``provider_meta.connector`` that a link row sends to the console.
-_LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
+#: The detail key of the console, and the key of ``provider_meta.connector``
+#: that a link row sends under it. BC-OP-4a (BC-D3): ``connector_kind`` holds
+#: ``connector.kind``, so it does not clash with the row field ``kind``.
+_LINK_DETAIL_KEYS = (
+    ("machine", "machine"),
+    ("version", "version"),
+    ("notice_accepted_at", "notice_accepted_at"),
+    ("connector_kind", "kind"),
+)
 
 
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
@@ -552,9 +559,27 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
         if srv.transport == mcp_registry.LINK_TRANSPORT:
             # LNK-4: the facts the console draws on the row of a local
             # connector. Display facts only, never a credential (§3.8.3).
-            for key in _LINK_DETAIL_KEYS:
-                if srv.connector.get(key):
-                    detail[key] = srv.connector[key]
+            for key, source in _LINK_DETAIL_KEYS:
+                if srv.connector.get(source):
+                    detail[key] = srv.connector[source]
+        status = _mcp_status(srv)
+        last_error = (store.safe_error_code(srv.last_error)
+                      if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
+                      else None)
+        last_sync_at: str | None = None
+        if (srv.transport == mcp_registry.LINK_TRANSPORT
+                and status == "connected" and srv.connection_id):
+            # LNK-4c (§3.8.6): the live state of a local connector, from its
+            # health key. One read for each link row, and none when the org
+            # is off ``LINK_CONNECTOR_ORGS``. A fault keeps the stored row.
+            view = await mcp_registry.link_view(org, srv)
+            if view is not None:
+                if view.code:
+                    status, last_error = "error", view.code
+                if view.polled_at is not None:
+                    last_sync_at = _iso(view.polled_at)
+                if view.copy_at:
+                    detail["copy_at"] = view.copy_at
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -563,11 +588,10 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             owning_app="integrations",
             scope="org",
             owner=None,
-            status=_mcp_status(srv),
+            status=status,
+            last_sync_at=last_sync_at,
             # IN-8b: the safe code of a row that needs an admin, never a token.
-            last_error=(store.safe_error_code(srv.last_error)
-                        if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
-                        else None),
+            last_error=last_error,
             setup_href=_SETUP_HREF["integrations"],
             can_disconnect=_can_manage(user),
             detail=detail,
@@ -1020,6 +1044,8 @@ async def run_stored_mcp_test(
         return McpTestOut(ok=False, error="request_failed")
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
+    if srv.transport == mcp_registry.LINK_TRANSPORT:
+        return await _link_test(org, srv)
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")
@@ -1051,6 +1077,30 @@ async def run_stored_mcp_test(
         return McpTestOut(ok=False, error=code)
     await _record_test(org, srv, ok=True)
     return McpTestOut(ok=True, tools=tools)
+
+
+async def _link_test(org: str, srv: Any) -> McpTestOut:
+    """LNK-4b part (d) (§3.8.6): the Test of a ``link`` row makes no call.
+
+    It reads the row and its health key, through ``mcp_registry.link_view``.
+    An org off ``LINK_CONNECTOR_ORGS`` answers ``link_off`` with no Redis
+    read. A row in ``needs_reconnect`` answers ``link_revoked``. A Redis fault
+    answers ``link_no_poll``, because the run read also drops the row then and
+    no fresh poll is proven. A fresh poll with the source up answers ok with
+    no tool count."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    if not connector_pairing.link_connector_allowed(org):
+        return McpTestOut(ok=False, error="link_off")
+    if getattr(srv, "status", None) == store.STATUS_NEEDS_RECONNECT:
+        return McpTestOut(ok=False, error=mcp_registry.LINK_REVOKED)
+    view = await mcp_registry.link_view(org, srv) if srv.connection_id else None
+    if view is None:
+        return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
+    if view.code:
+        return McpTestOut(ok=False, error=view.code)
+    return McpTestOut(ok=True)
 
 
 async def _record_test(org: str, srv: Any, *, ok: bool, code: str | None = None) -> None:

@@ -1111,6 +1111,9 @@ def clean_reply_form(form: dict | None) -> dict | None:
         # Task 1526, item 11: the draft write had an unknown outcome, so the
         # card shows its Send and Save stopped. A form with none is as before.
         **({"draft_unsaved": True} if form.get("draft_unsaved") is True else {}),
+        # Task 5536: a held run sends the text part alone. The card then
+        # previews the text part, so it shows the mail that goes out.
+        **({"held": True} if form.get("held") is True else {}),
         "note": _clip_line(form.get("note")),
         # A notice names addresses, so it is never cut: an over-long one fails.
         "notices": [_whole_line(n) for n in notices if str(n or "").strip()],
@@ -1199,6 +1202,8 @@ def _clean_new_mail_form(form: dict) -> dict:
         "notices": [_whole_line(n) for n in notices if str(n or "").strip()],
         "files": [_whole_line(f) for f in files if str(f or "").strip()],
     }
+    if form.get("held") is True:
+        out["held"] = True  # task 5536: the card previews the text part
     if isinstance(form.get("classes"), dict) and form["classes"]:
         out["classes"] = _reply_classes(form["classes"])
     if isinstance(form.get("ticked"), dict):

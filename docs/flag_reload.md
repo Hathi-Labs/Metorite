@@ -27,6 +27,27 @@ lists every org, and the default is empty. It acts only where
 `gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_STAND_INS_ORGS` lets a stand-in, an admin that the addressee
+chose, answer an addressed agent question for the addressee
+(`agent_coordination.md` §5.13.8, SW-121a). `*` lists every org, and the
+default is empty. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names
+the org. Empty means the routes `/projects/answer-stand-ins` answer 404 and
+no stand-in answers. Its one reader is
+`gateway.routes.projects.filters.answer_stand_ins_on`.
+
+A reload applies a change to `AGENT_ANSWER_STAND_INS_ORGS`. Its flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`AGENT_BLOCKER_NUDGE_ORGS` turns on the early nudge of EOS-5
+(`agent_coordination.md` §3.3, task 5465). For a listed org, the sweep of
+SW-10a sends one bell after 30 minutes of quiet when the task of the run
+blocks an open task. Needs attention then lists such a run as a stalled row,
+and it sorts the stalled rows by the open tasks they block. `*` lists every
+org, and the default is empty. Empty means the sweep and the list do not
+change. The sweep also needs `AGENT_RUN_SWEEP_ENABLED`. Its one reader is
+`gateway.routes.projects.filters.blocker_nudge_allowed`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list
@@ -98,6 +119,19 @@ three limit columns to NULL, and each field is absent or null. The route still
 needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
+(`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
+lead and an owner or admin may post a steer or a pause through
+`POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
+the unread notices on five tool results. `*` lists every org, and the default
+is empty. Empty means the route answers 404, and no answer carries `notices`
+or `unread_notices`.
+
+The one reader of `AGENT_NOTICES_ORGS` is
+`gateway.routes.projects.filters.agent_notices_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
@@ -214,6 +248,22 @@ every answer, prompt and tool list stays as before PZ-54. The offer also
 needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`BC_CONNECTOR_ORGS` opens the Business Central kind of a local connector
+(`integrations_console.md` §3.8.15.7, BC-OP-4a). Off for an org, a
+`business-central` row does not run. No chat and no agent gets it as a tool,
+because `outbound_guard.client_for` refuses it and the run read and the meta
+read drop it. The run read does not check its health. An admin cannot look
+up or approve a `business-central` pairing, and both routes answer 404. The
+console still lists the row. The Tally kind does not change. `*` lists every
+org, and the default is empty.
+
+Its one reader is `acb_auth.connector_pairing.bc_connector_allowed`. Each
+request asks it, so a reload applies at once in the gateway. The edge does not
+read it, because the pairing start accepts each kind before it knows the org.
+`LINK_CONNECTOR_ORGS` must also hold the org. Only the owner flips it
+(`--owner-approved`), because a pairing sends the books of a customer's ERP to
+the model vendors.
 
 `CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
 (`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
@@ -1024,11 +1074,37 @@ this order for each org:
 4. Run `scripts/mcp_seal_urls.py --org <id> --strip --apply`. It writes the mask-only meta.
 
 Each run without `--apply` is a dry run that only counts. The strip changes
-only a row whose blob seals the URL. It counts the others as `not_sealed`.
-It seals the full OAuth `resource` of a row in the blob, and keeps only its
-mask in the meta. It clears the URL of the old `mcp_servers` row too. After
-step 4, a row with `not_sealed` or `unreadable` still holds its URL in clear
-until an admin saves it again.
+only a row whose blob seals the URL. It skips each other row and counts it
+by its kind. `not_sealed`: the blob seals no URL. `unreadable`: the blob does
+not open. `mismatch`: the meta URL is not the sealed URL or its mask.
+
+The strip seals the full OAuth `resource` of a row in the blob, and keeps
+only its mask in the meta. It clears the URL of the old `mcp_servers` row
+too.
+
+After step 4, a skipped row still holds its full URL in the meta. Repair it
+by its kind:
+
+- A header row: an admin saves it again. The save writes the mask-only meta.
+- An OAuth row with `not_sealed` or `unreadable`: the admin gives a new
+  consent, then you do step 4 again. A new consent seals the URL, but
+  `meta.url` stays full until the strip runs again.
+- An OAuth row with `mismatch`: an admin saves it, then you do step 4 again.
+  A new consent does not repair it, because the consent keeps the meta URL.
+- A save alone never repairs an OAuth row. A save never changes the plain
+  `resource`. A save of an OAuth row whose blob does not open keeps the full
+  `meta.url`.
+
+Two kinds of old `mcp_servers` row keep their URL after step 4:
+
+- A row that the move never moves: a name that fails `NAME_RE`, or a
+  transport that is not HTTP. If the registry holds no server of that name,
+  no step clears its URL.
+- The old row of a server that the strip skipped. The next read of the MCP
+  servers of the org clears its URL. With both flags on, the move clears the
+  URL of each old row whose name the registry holds.
+
+Release 3 will drop the `mcp_servers` table. It is not built.
 
 Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), and so does
@@ -1299,18 +1375,6 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
-`STUDIO_CODE_ADMINS_ORGS` gives code in Studio to the admins of an org by
-default (`ai_studio_rows/J7.md`, task 5540). For each listed org, an owner or
-an admin of the org may write code, also with an empty list. The list in
-Studio settings shows "Admins (default)", and an admin may remove it. `*`
-lists every org, and the default is empty. Empty means the code right is as
-before.
-
-The one reader of `STUDIO_CODE_ADMINS_ORGS` is
-`gateway.routes.studio.flags.code_admins_allowed`, and each gate call asks it.
-It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
-OWNER-GATE (`enforcement-flip`).
-
 `STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
 (`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
 the approval of a version whose files are all module files. Another holder of
@@ -1323,6 +1387,18 @@ modules keeps the 409 of today. Its one reader is
 `gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
+can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
+org, each member who holds `feature:studio` may write code, until an admin
+restricts code to named people in Studio settings. The pause switch still
+stops all code. `*` lists every org, and the default is empty. Empty means the
+code right is as before: the list decides, and an empty list is nobody.
+
+The one reader of `STUDIO_CODE_OPEN_ORGS` is
+`gateway.routes.studio.flags.code_open_allowed`, and each gate call asks it.
+It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
 (`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen
@@ -1499,6 +1575,23 @@ member owns or has installed. `*` lists every org, and the default is empty.
 Its one reader is `gateway.routes.studio.flags.search_allowed`, and each search
 asks it. The source also needs `STUDIO_ORGS`. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SELF_INSTALL_ORGS` opens the solo org install of a Studio app
+(`package_host.md` §6.2, PKG-Q10, STU-CF-1a). For each listed org, the owner
+of a package who holds `studio:publish` can install their own `auto` or
+`pending` version for the whole org. The install must send the version and
+the `files_sha256` of the consent read. The version then becomes `approved`,
+with one `package.review` audit row that holds `source: self`.
+
+A tool version takes no self move. A code version still needs
+`STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS`. An agent or a
+sandbox call gets 403.
+
+`*` lists every org, and the default is empty. Empty means that the org
+install asks another holder of `studio:publish` for the approval, as before.
+Its one reader is `gateway.routes.studio.flags.self_install_allowed`. The route
+also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SKILL_OFFER_ORGS` opens the card "Save this as a skill?" in the chat
 (`ai_studio.md` §14 TOF-1d). For each listed org, a finished turn that passes
