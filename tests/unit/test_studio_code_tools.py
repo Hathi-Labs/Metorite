@@ -790,7 +790,7 @@ async def test_a_stale_based_on_writes_nothing(gw: Gateway, card: Card) -> None:
     gw.files = {"screens/App.tsx": APP + "// another tab\n"}
     out = await st.studio_file_save(PID, old, [_write(text="x\n")])
     assert out["ok"] is False and out["code"] == "draft_changed" and out["status"] == 409
-    assert "changed by another writer after your read" in out["errors"][0]["message"]
+    assert "changed after your read" in out["errors"][0]["message"]
     assert gw.puts() == []
     # The store refuses a save that lands after the read with the same answer.
     gw.force_put = (409, {"detail": {"code": "draft_changed", "message": "changed"}})
@@ -812,6 +812,19 @@ async def test_a_stale_based_on_after_own_saves_applies_once_by_itself(gw: Gatew
         assert set(gw.files) == {"screens/A.tsx", "screens/B.tsx"}
         assert out["based_on"] == _sha(gw.files)
         assert len(gw.puts()) == 2
+
+
+async def test_a_based_on_that_this_run_never_saw_gets_the_fresh_one_and_no_blame(gw: Gateway) -> None:
+    """STU-CF-R4. A hash of another thing (the manifest hash of studio_save) is no stale read. The answer says
+    so, holds the fresh files based_on, and never asks the member."""
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-r4-wrong")
+        gw.files = {"screens/App.tsx": APP}
+        out = await st.studio_file_save(PID, "ab" * 32, [_write("screens/B.tsx", "b\n")])
+        assert out["ok"] is False and out["code"] == "draft_changed" and out["based_on"] == _sha(gw.files)
+        message = out["errors"][0]["message"]
+        assert "hash of the manifest" in message and "Do not ask the member" in message
+        assert "refresh" not in message.lower() and gw.puts() == []
 
 
 async def test_a_stale_based_on_after_another_writer_gives_the_fresh_hash_and_the_paths(

@@ -34,6 +34,7 @@ import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/stud
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
+import { useMe } from "@/lib/studio/screenMe";
 
 interface ScreenSdk {
   door: {
@@ -127,6 +128,8 @@ function sdk(): ScreenSdk {
 export function frameDoor(): StudioDataDoor {
   return {
     scope: "screen:frame",
+    // STU-CF-R4: the viewer. A screen that reads `door.me` gets what `useMe()` gives, and never a name that is made up.
+    me: useMe(),
     async read(source: StudioSource): Promise<Row[]> {
       let rows: unknown;
       try {

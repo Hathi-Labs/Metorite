@@ -43,7 +43,7 @@ export type { FormatOptions, MoneyValue } from "@/lib/studio/kit/format";
 // Value shapes of the store (task 5554): a link is `{ id }`, money is `{ minor, currency }`.
 export { linkId, linkIds, moneyValue, sameLink } from "@/lib/studio/kit/links";
 // STU-CF-R4 (task 5554): totals that name the unit. `moneyValue` gives RUPEES, `moneyMinor` gives PAISE, `sumMoney` adds in paise.
-export { moneyMinor, sumMoney } from "@/lib/studio/money";
+export { moneyMinor, sumMoney } from "@/lib/studio/kit/money";
 // STU-CF-R4: the signed-in member of the screen, `{ email, name }`. It reads `cc.me` of the frame.
 export { useMe } from "@/lib/studio/screenMe";
 export type { ScreenMe } from "@/lib/studio/screenMe";

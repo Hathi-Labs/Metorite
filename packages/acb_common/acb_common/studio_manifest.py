@@ -1968,15 +1968,18 @@ def _check_sample_values(name: str, specs: list[FieldSpec], rows: list[dict[str,
             if f.lines is not None:
                 continue
             if f.type == "file":
+                # No valid sample of a file exists, so a required file field is never a fault of a sample row.
                 if f.key in row and value is not None:
                     out.append(_err(path, f"{where}: a file field takes no sample value. Leave `{f.key}` out."))
-                elif f.required:
-                    out.append(_err(path, f"{where}: this required file field cannot hold a sample. Make it not required."))
                 continue
+            # The order of `studio_fields.validate_record`, and of `validateRecord` in `fieldCheck.ts`: a blank
+            # required value fails, a missing value (None) is skipped, and any other value meets its type.
             if is_blank(value):
                 if f.required:
                     out.append(_err(path, f"{where}: this field is required. Give it a value."))
-                continue
+                    continue
+                if value is None:
+                    continue
             try:
                 check_value(f, value)
             except FieldError as e:

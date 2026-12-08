@@ -8,10 +8,10 @@
  *     sumMoney(claims.map((c) => c.amount))             // { minor: 969000, currency: "INR" }
  *     formatMoney(sumMoney(values))                     // "₹9,690.00"
  *
- * Pure of React. The kit exports them from `@cc/ui/blocks`, next to `moneyValue` and `formatMoney`.
+ * Pure of React, and a file of the kit folder (a new file, so no edit of another kit file). The kit exports them from `@cc/ui/blocks`, next to `moneyValue` and `formatMoney`.
  */
-import { minorDigits } from "./fieldCheck";
-import { isMoney, type MoneyValue } from "./kit/format";
+import { minorDigits } from "../fieldCheck";
+import { isMoney, type MoneyValue } from "./format";
 
 const DEFAULT_CURRENCY = "INR";
 

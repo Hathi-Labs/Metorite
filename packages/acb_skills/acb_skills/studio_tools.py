@@ -10952,10 +10952,16 @@ _FILES_STALE = ("The files changed after your read, so nothing was saved. Read t
 #: STU-CF-R4 (task 5554). The answer for a save whose based_on is old because ANOTHER writer changed the
 #: files. The answer holds the fresh based_on and the changed paths, so the model retries by itself. It
 #: never tells the model to ask the member to refresh.
-_FILES_MOVED_BY_OTHER = ("The files were changed by another writer after your read, so nothing was "
-                         "saved. This answer holds the fresh based_on and the changed paths. Read "
+_FILES_MOVED_BY_OTHER = ("The files were changed after your read, and not by your own saves of this "
+                         "turn, so nothing was saved. This answer holds the fresh based_on and the changed paths. Read "
                          "those files with studio_files, then send your change again with the fresh "
                          "based_on. Do not ask the member.")
+#: STU-CF-R4. The answer when the based_on is none that this run read or wrote: a hash of another thing,
+#: such as the manifest hash of studio_save, or one of an old session. Also no word to the member.
+_FILES_WRONG_BASED_ON = ("The based_on is not the hash of the draft files now, so nothing was saved. "
+                         "The based_on of studio_save is the hash of the manifest, a different value. "
+                         "This answer holds the fresh files based_on. Send your change again with it. "
+                         "Do not ask the member.")
 _FILES_NO_CHANGES = (f"Send changes: a list of 1 to {MAX_FILE_CHANGES} changes, each with a "
                      "path and an op. Nothing was saved.")
 _FILES_BAD_CHANGE = "Change {n} is not valid: {why} Nothing was saved."
@@ -11184,9 +11190,14 @@ def _changed_paths(want: str, draft: _Draft) -> list[str]:
 
 
 def _moved_by_other(pid: str, want: str, draft: _Draft) -> dict[str, Any]:
-    """The refusal for a stale based_on after ANOTHER writer: the fresh based_on and the changed paths."""
-    return _refusal(_FILES_MOVED_BY_OTHER, status=409, code=_DRAFT_CHANGED, package_id=pid,
-                    based_on=draft.based_on, changed_paths=_changed_paths(want, draft))
+    """The refusal for a stale based_on that THIS run cannot trace to its own saves: the fresh based_on and
+    the changed paths. A *want* that the run never read or wrote (a manifest hash, an old session) gets the
+    plainer sentence, because no writer is known to have changed anything."""
+    key = _run_key()
+    known = not key or want == EMPTY_DRAFT or want in (_SEEN.get(key) or {})
+    return _refusal(_FILES_MOVED_BY_OTHER if known else _FILES_WRONG_BASED_ON, status=409,
+                    code=_DRAFT_CHANGED, package_id=pid, based_on=draft.based_on,
+                    changed_paths=_changed_paths(want, draft))
 
 
 async def _read_draft(pid: str) -> _Draft | dict[str, Any]:
@@ -11407,7 +11418,8 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
                for key in ("text", "find", "replace"))
 
 
-async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
+async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
+                      retry: bool = True) -> dict[str, Any]:
     """Read the files, compare the hash, apply the changes, show the card,
     then send the PUT with the hash of the read. Raise
     :class:`_Refused` when the network fails. The plan check (G16b decision
@@ -11454,6 +11466,9 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
         # A writer landed between the read and the PUT. Read again, and name what moved since our read.
         fresh = await _read_draft(pid)
         if isinstance(fresh, _Draft):
+            if retry and _own_saves_only(draft.based_on, fresh.based_on):
+                # Two saves of this run met at the lock. The other one is ours, so apply once more on its result.
+                return await _save_files(pid, fresh.based_on, changes, retry=False)
             return _moved_by_other(pid, draft.based_on, fresh)
     if not reply.ok:
         return _files_fail(reply, package_id=pid)

@@ -5,8 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { formatMoney, isMoney } from "./kit/format";
-import { moneyValue } from "./kit/links";
+import { formatMoney, isMoney } from "./format";
+import { moneyValue } from "./links";
 import { moneyMinor, sumMoney } from "./money";
 
 const inr = (minor: number) => ({ minor, currency: "INR" });

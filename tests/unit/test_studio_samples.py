@@ -136,3 +136,14 @@ def test_good_typed_samples_pass():
                {"key": "name", "type": "text"}, {"key": "phone", "type": "phone"},
                {"key": "fee", "type": "money"}, {"key": "on", "type": "date"})
     assert validate_manifest(m) == []
+
+
+def test_the_blank_rules_are_those_of_the_store_and_the_preview():
+    """STU-CF-R4. `validate_record` skips None, fails a blank required value, and checks any other value, so
+    an empty phone fails here as it fails in the preview. A required file field is no fault of a sample row.
+    Mutation: skip every blank value -> the empty phone passes the save -> red."""
+    m = _typed([{"name": "A", "phone": ""}, {"name": "B"}, {"name": "C", "phone": None}],
+               {"key": "name", "type": "text"}, {"key": "phone", "type": "phone"},
+               {"key": "receipt", "type": "file", "required": True})
+    msgs = _messages(m)
+    assert len(msgs) == 1 and "row 1, phone" in msgs[0], msgs
