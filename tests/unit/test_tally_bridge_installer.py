@@ -19,7 +19,6 @@ import tomllib
 from pathlib import Path
 
 import pytest
-import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
@@ -339,6 +338,9 @@ def test_the_build_installs_only_the_locked_versions():
 
 
 def _workflow() -> dict:
+    # The Windows bridge job of pr-check installs no YAML library. The Linux
+    # shards run these cases.
+    yaml = pytest.importorskip("yaml")
     return yaml.safe_load((REPO / WORKFLOW).read_text(encoding="utf-8"))
 
 
