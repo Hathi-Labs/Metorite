@@ -3559,135 +3559,6 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   color: var(--rf-ink-2);
 }
 
-/* ── DESIGN REFRESH, stage 8c: the My Email page (AROH-8, task 4947) ──────
-   `email/page.tsx` sets `data-design-refresh="email"` on its page root, and
-   marks the panes. `EmailList.tsx` marks the list and each row.
-   `EmailDetail.tsx` and `ConversationView.tsx` mark the subject, the sender,
-   the time and each card of a thread. `AccountSidebar.tsx`,
-   `EmailToolbar.tsx` and `QuickFilters.tsx` mark their roots. All of them
-   only when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
-   `html[data-refresh]` and the My Email page mark.
-   Fence: email/designRefresh.test.ts.
-
-   The feel is the 8b feel: a warm parchment canvas, and the list and the
-   reading pane are the only light. The mail body is a sandboxed iframe, so
-   no rule here reaches the HTML of the sender. The list is not virtual, and
-   no JS sets the height of a row, so the rows can take larger type. */
-html[data-refresh] [data-design-refresh="email"],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-rail] {
-  background: var(--rf-canvas);
-}
-
-/* The bars over the panes sit on the canvas, with no band and no rule. The
-   selection bar keeps its accent tint, because it shows a state. */
-html[data-refresh] [data-design-refresh="email"] [data-email-list-header],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-toolbar="actions"],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-filters] {
-  background: transparent;
-  border-bottom-color: transparent;
-}
-html[data-refresh] [data-design-refresh="email"] [data-email-list-header] h2 {
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--rf-ink);
-}
-
-/* The two panes on a desktop: the list and the reading pane are warm cards
-   with a sage line and the warm shadow. A closed list takes no card. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-panes="desk"] {
-  padding: 0.25rem 0.75rem 0.75rem;
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="reader"] {
-  border: 1px solid var(--rf-card-line);
-  border-radius: calc(var(--radius) * 2);
-  background: var(--rf-card);
-  box-shadow: var(--rf-card-shadow);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"] {
-  margin-right: 0.75rem;
-}
-
-/* A row of the list: 15 px sender and subject, 13 px meta, and a soft line
-   under it. An unread row is bold ink. A read row is the body ink, so the
-   weight still carries the state, with the accent bar. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] {
-  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-sender],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-subject] {
-  font-size: 0.9375rem;
-  line-height: 1.4;
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="unread"] [data-rf-mail-sender],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="unread"] [data-rf-mail-subject] {
-  font-weight: 700;
-  color: var(--rf-ink);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-sender] {
-  font-weight: 500;
-  color: var(--rf-ink-2);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-subject] {
-  color: var(--rf-ink-2);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-time],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-snippet] {
-  font-size: 0.8125rem;
-}
-/* The time of a read row is the quiet ink. An unread time keeps the accent. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-time],
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-snippet] {
-  color: var(--rf-ink-3);
-}
-/* The open row takes a soft fill of the accent. Hover is the ink at 5 %. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-open="on"] {
-  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-open="off"]:hover {
-  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
-}
-
-/* The reading pane: a 20 px bold subject, a bold sender in the ink, and the
-   time in the quiet ink. The sender keeps the accent on hover. */
-html[data-refresh] [data-design-refresh="email"] h2[data-rf-mail-subject] {
-  font-size: 1.25rem;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  color: var(--rf-ink);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-from] > :first-child {
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-from] > :first-child:not(:hover) {
-  color: var(--rf-ink);
-}
-html[data-refresh] [data-design-refresh="email"] [data-email-thread] [data-rf-mail-time] {
-  font-size: 0.8125rem;
-  color: var(--rf-ink-3);
-}
-
-/* A card of a thread: the warm card with a sage line. A closed card is a
-   step toward the canvas. Its sender is bold ink, and its snippet is 13 px. */
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] {
-  border-color: var(--rf-card-line);
-  background: var(--rf-card);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message="closed"] {
-  background: color-mix(in srgb, var(--rf-canvas) 45%, var(--rf-card));
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf-mail-sender] {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--rf-ink);
-}
-html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf-mail-snippet] {
-  font-size: 0.8125rem;
-  color: var(--rf-ink-3);
-}
-
 /* ── DESIGN REFRESH, stage 8b: the shell and My Day (AROH-8, task 4947) ──
    `layout.tsx` sets `data-refresh` on <html>, `MyDayPage.tsx` sets
    `data-design-refresh` on its page root and `rf-home` on its column, and
@@ -4104,6 +3975,139 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
+}
+
+/* ── DESIGN REFRESH, stage 8c: the My Email page (AROH-8, task 4947) ──────
+   `email/page.tsx` sets `data-design-refresh="email"` on its page root, and
+   marks the panes. `EmailList.tsx` marks the list and each row.
+   `EmailDetail.tsx` and `ConversationView.tsx` mark the subject, the sender,
+   the time and each card of a thread. `AccountSidebar.tsx`,
+   `EmailToolbar.tsx` and `QuickFilters.tsx` mark their roots. All of them
+   only when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
+   `html[data-refresh]` and the My Email page mark.
+   Fence: email/designRefresh.test.ts.
+
+   The feel is the 8b feel: a warm parchment canvas, and the list and the
+   reading pane are the only light. The mail body is a sandboxed iframe, so
+   no rule here reaches the HTML of the sender. The list is not virtual, and
+   no JS sets the height of a row, so the rows can take larger type.
+
+   This block sits after the THEME-1f floor. A size rule here has the same
+   specificity as the floor, so the later rule wins. Each size stays 12 px
+   or more at compact density, so a 13 px size is `max(12px, 0.8125rem)`. */
+html[data-refresh] [data-design-refresh="email"],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-rail] {
+  background: var(--rf-canvas);
+}
+
+/* The bars over the panes sit on the canvas, with no band and no rule. The
+   selection bar keeps its accent tint, because it shows a state. */
+html[data-refresh] [data-design-refresh="email"] [data-email-list-header],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-toolbar="actions"],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-filters] {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+html[data-refresh] [data-design-refresh="email"] [data-email-list-header] h2 {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
+/* The two panes on a desktop: the list and the reading pane are warm cards
+   with a sage line and the warm shadow. A closed list takes no card. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-panes="desk"] {
+  padding: 0.25rem 0.75rem 0.75rem;
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="reader"] {
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-pane="list"] {
+  margin-right: 0.75rem;
+}
+
+/* A row of the list: 15 px sender and subject, 13 px meta, and a soft line
+   under it. An unread row is bold ink. A read row is the body ink, so the
+   weight still carries the state, with the accent bar. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-sender],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-subject] {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="unread"] [data-rf-mail-sender],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="unread"] [data-rf-mail-subject] {
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-sender] {
+  font-weight: 500;
+  color: var(--rf-ink-2);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-subject] {
+  color: var(--rf-ink-2);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-time],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-snippet] {
+  font-size: max(12px, 0.8125rem);
+}
+/* The time of a read row is the quiet ink. An unread time keeps the accent. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row="read"] [data-rf-mail-time],
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-row] [data-rf-mail-snippet] {
+  color: var(--rf-ink-3);
+}
+/* The open row takes a soft fill of the accent. Hover is the ink at 5 %. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-open="on"] {
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-open="off"]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+
+/* The reading pane: a 20 px bold subject, a bold sender in the ink, and the
+   time in the quiet ink. The sender keeps the accent on hover. */
+html[data-refresh] [data-design-refresh="email"] h2[data-rf-mail-subject] {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-from] > :first-child {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-from] > :first-child:not(:hover) {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="email"] [data-email-thread] [data-rf-mail-time] {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
+}
+
+/* A card of a thread: the warm card with a sage line. A closed card is a
+   step toward the canvas. Its sender is bold ink, and its snippet is 13 px. */
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message="closed"] {
+  background: color-mix(in srgb, var(--rf-canvas) 45%, var(--rf-card));
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf-mail-sender] {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf-mail-snippet] {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────

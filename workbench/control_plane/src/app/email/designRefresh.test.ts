@@ -13,6 +13,8 @@
  *    `--rf-*` palette and the accent only.
  * 4. No rule reaches the mail body or the composer. The body is the HTML of
  *    the sender in a sandboxed iframe, and the iframe sets its own height.
+ * 5. The block sits after the THEME-1f floor, so a size rule of equal
+ *    specificity wins. Each size is 12 px or more at compact density (0.92).
  *
  * Mutation: drop a `DESIGN_REFRESH ?` gate, or the page mark from a selector -> red.
  */
@@ -130,6 +132,25 @@ describe("the My Email page refresh (AROH-8 stage 8c)", () => {
     // The body is the sender's HTML in an iframe that sets its own height.
     for (const s of selectors(emailBlock())) {
       expect(s, s).not.toMatch(/iframe|data-email-body|data-email-composer|data-rf-mail-body/);
+    }
+  });
+
+  it("sits after the THEME-1f floor, so its sizes win over the floor", () => {
+    const css = read("../globals.css");
+    const floor = css.indexOf("font-size: max(12px, var(--text-caption))");
+    expect(floor).toBeGreaterThan(-1);
+    expect(css.indexOf(HEAD)).toBeGreaterThan(floor);
+  });
+
+  it("keeps each size at 12 px or more at compact density", () => {
+    const body = emailBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const sizes = [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(sizes.length).toBeGreaterThan(5);
+    for (const v of sizes) {
+      if (v.startsWith("max(12px,")) continue;
+      const rem = v.match(/^([\d.]+)rem$/);
+      expect(rem, v).not.toBeNull();
+      expect(Number(rem![1]) * 16 * 0.92, v).toBeGreaterThanOrEqual(12);
     }
   });
 });
