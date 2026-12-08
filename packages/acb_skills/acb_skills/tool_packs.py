@@ -1185,12 +1185,6 @@ _STUDIO_MORE_RULES = """STUDIO SKILL, RECORD AND WORKFLOW TOOLS. You hold more t
   the member is active again for 30 days. Each works only when the app page
   offers it. In a chat that read outside mail, each shows ONE card. Only
   approved changes the app. For the other decisions, nothing changed: say so.
-- APP LOGO. studio_logo makes the logo of an app: send the package id and, if the member
-  asks for a look, a short hint. Make it ONCE, after the member approved the plan and the
-  app is saved. The house style is flat, geometric, a rounded square, no text and the
-  colours of the brand. Make it again only when the member asks for a new one, because
-  each picture is charged. A logo does not change the hash of the draft, so the plan
-  card and the next save still count.
 - READY APPS. studio_template_list lists the ready apps: id, name and purpose.
   studio_create_from_template makes one for the member: it creates the app
   and publishes it, for the member only. Send the template id only. It always shows one
@@ -1602,6 +1596,26 @@ _STUDIO_LOOK_WORDS = (
     "look of my app", "look of my studio app", "check the look", "check how my app looks",
     "how my studio app looks", "layout report", "first screen of my studio app",
     "app looks good",
+)
+
+#: The rules of the ``studio-logo`` pack (WS-STU STU-LOGO, task 5588). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_LOGO_RULES = """STUDIO LOGO TOOL. You hold studio_logo, the tool that makes the logo of a Studio app. Use it yourself.
+- Call it with the package id, and with a short hint when the member asks for a look.
+- Make the logo ONCE, after the member approved the plan and the app is saved. Make it again
+  only when the member asks for a new one, because each picture is charged.
+- The house style is flat, geometric, a rounded square, no text and the colours of the brand.
+  Put a wish of the member in the hint. Never put a name, a number or a word to draw in it.
+- A logo does not change the hash of the draft, so the plan card and the next save still count.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-logo`` pack (STU-LOGO). Each names the logo of a Studio app. A bare
+#: "logo" is out: the settings pack holds the logo of the organization.
+_STUDIO_LOGO_WORDS = (
+    "logo for my studio app", "logo of my studio app", "logo for my app", "logo of my app",
+    "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
@@ -2528,6 +2542,16 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOOK_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
+    # WS-STU STU-LOGO (task 5588): the one tool of the logo of an app. As ``studio-look``: no
+    # surface and NOT in FOLLOWS, so a Studio turn holds no new tool and it stays off until the
+    # owner adds a TOOL_PACKS line. It sits before ``studio-share``.
+    "studio-logo": Pack(
+        slug="studio-logo",
+        when="Load to make or replace the logo of a Studio app.",
+        rules=_STUDIO_LOGO_RULES,
+        words=_STUDIO_LOGO_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
     # ``studio-workflows``: no surface, so a plain Studio turn holds no new tool,
     # and NOT in FOLLOWS, so it stays off until the owner adds a TOOL_PACKS line.
@@ -2787,6 +2811,8 @@ FOLLOWS: dict[str, str] = {
     # code right of the member and the plan card still gate each file save.
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
+    # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }
 
 

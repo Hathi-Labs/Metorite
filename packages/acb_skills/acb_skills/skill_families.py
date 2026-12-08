@@ -1100,7 +1100,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_record_delete",
             "studio_app_read",
             "studio_workflow_read",
-            "studio_logo",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1312,6 +1311,30 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_check_look",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU STU-LOGO (task 5588): the tool that makes the logo of an app with the picture tier of
+    # the Console. A pack of the same owner, after studio-look and before studio-share. It has no
+    # surface, and it is NOT in tool_packs.FOLLOWS: a Studio turn holds no new tool, and the
+    # 110-tool budget of the turn stays as measured. Only the owner's pack list turns it on.
+    # Fence: test_studio_logo_tool.py.
+    "studio-logo": {
+        "label": "AI Studio app logo",
+        "summary": (
+            "Make the logo of a Studio app with the picture service."
+        ),
+        "description": (
+            "A tool pack: the one tool that makes the logo of an app of the member, once, "
+            "with the picture tier of the Console. It replaces the old logo, and each picture "
+            "is charged. A run loads a pack only where tool packs are on, so until then this "
+            "switch has no effect."
+        ),
+        "tools": (
+            "studio_logo",
         ),
         "owner": "studio-builder",
         "core": False,

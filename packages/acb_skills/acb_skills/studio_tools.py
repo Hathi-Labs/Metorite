@@ -11437,7 +11437,7 @@ async def studio_logo(package_id: str, hint: str = "") -> dict[str, Any]:
                    manifest_hash=_tag(data.get("manifest_hash"), 80), note=_LOGO_DONE)
 
 
-#: The one tool of the logo, in the pack ``studio-more``.
+#: The one tool of the dark pack ``studio-logo`` (STU-LOGO).
 STUDIO_LOGO_TOOLS = (studio_logo,)
 
 

@@ -70,10 +70,34 @@ def test_a_network_failure_says_the_logo_may_exist(sent: list[Any]) -> None:
     assert "may have been made" in _run(package_id=PID)["errors"][0]["message"]
 
 
-def test_the_tool_is_a_write_in_the_studio_more_pack() -> None:
+def test_the_tool_is_a_write_in_the_dark_studio_logo_pack_only() -> None:
+    from acb_skills import tool_packs as tp
+
     assert st.studio_logo in st.STUDIO_LOGO_TOOLS
     assert st.studio_logo.__tool_risk__["read_only"] is False
-    assert "studio_logo" in sf.SKILL_FAMILIES["studio-more"]["tools"]
-    from acb_skills import tool_packs
+    owners = [slug for slug, fam in sf.SKILL_FAMILIES.items() if "studio_logo" in fam["tools"]]
+    assert owners == ["studio-logo"]
+    assert sf.SKILL_FAMILIES["studio-logo"]["owner"] == "studio-builder"
+    # A Studio turn is at its tool budget, so the pack follows no pack and has no surface.
+    assert "studio-logo" not in tp.FOLLOWS
+    assert "studio-logo" not in tp.with_followers({"studio", "studio-more"})
+    assert tp.PACKS["studio-logo"].surface_slugs == ()
+    order = list(tp.PACKS)
+    at = order.index("studio-logo")
+    assert order[at - 1:at + 2] == ["studio-look", "studio-logo", "studio-share"]
 
-    assert "APP LOGO. studio_logo" in tool_packs._STUDIO_MORE_RULES
+
+@pytest.mark.parametrize("words", [
+    "make a logo for my studio app", "give the app logo a new look", "regenerate the logo",
+])
+def test_the_words_load_the_pack(words: str) -> None:
+    from acb_skills import tool_packs as tp
+
+    assert tp.matched_layer("studio-logo", words) == "words", words
+
+
+@pytest.mark.parametrize("words", ["change the logo of my organization", "send the logo by email"])
+def test_the_settings_logo_words_do_not_load_the_pack(words: str) -> None:
+    from acb_skills import tool_packs as tp
+
+    assert tp.matched_layer("studio-logo", words) is None, words
