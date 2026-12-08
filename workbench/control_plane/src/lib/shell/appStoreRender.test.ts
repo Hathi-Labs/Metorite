@@ -99,8 +99,10 @@ describe("All apps with the store flag on", () => {
     // A built-in app is Aroh's, and its one action is Open.
     expect(html).toContain(">Aroh<");
     expect(html).toContain(">Open<");
-    // The name wraps to two lines.
-    expect(html).toContain("line-clamp-2");
+    // The name and the purpose wrap to two lines each, and each card has one logo slot.
+    expect(html).toMatch(/data-store-name="" class="line-clamp-2/);
+    expect(html).toMatch(/data-store-purpose="" class="line-clamp-2/);
+    expect(html.match(/data-store-logo/g)?.length).toBe(html.match(/data-store-card=/g)?.length);
   });
 
   it("keeps the one launcher: the store sections load through the launcher, never a second dialog", () => {

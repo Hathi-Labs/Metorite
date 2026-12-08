@@ -677,9 +677,10 @@ listen, and the shell mounts only one of them.
    /studio/packages`) and their own App Workshop apps.
 5. **Community.** "Coming soon", with no card and no data.
 
-**The card.** A card has an icon, a name that wraps to two lines and one
-description line. `OverflowTip` shows a cut line whole. The card also has a
-publisher badge (Aroh, Team, Community or You) and one main action.
+**The card.** A card has a logo, a name that wraps to two lines and the
+purpose of the app in two lines. It also has a publisher badge (Aroh, Team,
+Community or You) and one main action. `StoreCardLogo` in `AppStoreCard.tsx`
+is the one logo slot. It draws the icon until task 5588 gives `PackageLogo`.
 
 The actions are Open, Continue
 building for a draft, and "Use as a starting point". The last one is the
