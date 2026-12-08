@@ -247,7 +247,7 @@ SCREEN_IMPORTS_FILE = STUDIO_KIT_DIR / "screen_imports.json"
 #: The line of the topic ``studio-app`` that the build replaces with the libraries.
 LIBRARIES_MARKER = "<!-- studio-kit:libraries -->"
 #: The command of the kit: the types, then the compile of each screen, as Studio compiles it.
-STUDIO_CHECK_SCRIPT = "tsc -p . && node check/screen-compile.mjs"
+STUDIO_CHECK_SCRIPT = "node check/screen-compile.mjs && tsc -p ."
 #: The example apps of the kit, each one a draft as the store keeps it: ``manifest.json`` and
 #: ``screens/``. The build splits each one into a folder with ``split_folder``, as ``studio_pull`` does.
 #: Task 5554 replaces them with the reference apps that Mira builds.
@@ -391,7 +391,7 @@ def _studio_readme(version: int) -> str:
         "Unzip the files into an empty folder. The folder is one Studio app.",
         "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
         "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
-        "Run npm install, then npm run check. It checks the types of your screens, then compiles each screen as Studio does.",
+        "Run npm install, then npm run check. It compiles each screen as Studio does, then checks the types of your screens.",
         "examples/ holds full apps. Copy one to the root of the folder to start from it.",
         "mock/door.ts and samples/ serve a local preview and the tests. Studio does not take package.json.",
         "The kit holds no token. Studio makes the sample rows of the real app.",

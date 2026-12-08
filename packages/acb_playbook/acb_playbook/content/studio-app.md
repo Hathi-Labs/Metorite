@@ -111,7 +111,7 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 
 ## Check your work
 
-1. Run `npm install`, then `npm run check`. It checks the types of each screen, then it compiles each screen as Studio does. Each problem prints as `file:line:column message`.
+1. Run `npm install`, then `npm run check`. It compiles each screen as Studio does, with the same import list, then it checks the types of each screen. Each problem prints as `file:line:column message`. The compile runs first, so a refused import shows the words of Studio.
 2. Check each JSON file against its schema.
 3. Run the unit tests of each screen on the mock door.
 
@@ -120,6 +120,6 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 The Metorite MCP server gives three tools for this folder. Send only the paths of the folder table, not the files of this kit.
 
 1. Call `studio_check` with the whole folder. It joins the files and runs the validator of Studio. It also checks the imports of each screen. Each problem names its file and its line. Fix each one, then check again.
-2. Call `studio_push` with `new_name` and the whole folder. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.
+2. Call `studio_push` with `new_name`, the whole folder and a new `idempotency_key`. Send a new key for each push, and the same key again only when you send the same push again. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.
 3. Give the member `studio_url`. The member opens the draft in Studio, looks at each screen, and publishes the app there. Then the member installs it or shares it.
 4. Coming: an upload of this folder as a zip in Studio, with **Upload an app folder**.
