@@ -86,7 +86,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 1. Rung 1, MIQ-1 and MIQ-5a: a mail question set and its baseline. Also email search that finds a mail by meaning.
 2. Rung 2, MIQ-9, MIQ-2, MIQ-3 and MIQ-1b: the customer of each thread, and the text of each file. Then the check with the member.
 3. Rung 3, MIQ-8, MIQ-10 and MIQ-11: a digest of each thread and a monthly rollup of each customer. Then the chat read.
-4. Later, MIQ-4 to MIQ-7: the parts of long mails and files with vectors, and one hybrid read that returns the file, the page and the quote. Then the re-rank of mail hits, and an index job after an import. Each one starts only when MIQ-1 shows that search is the weak point.
+4. Later, MIQ-4 to MIQ-7: parts of long mails and files with vectors. One hybrid read returns the file, the page and the quote. Then the re-rank of mail hits, and an index job after an import. Each one starts only when MIQ-1 shows that search is the weak point.
 
 **Non-goals.**
 
