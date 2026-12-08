@@ -545,6 +545,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
+    # WS-MCP SW-64: AGENT_NOTICES_ORGS lets a person write to a running agent
+    # of the org. It widens who may write to a run, so only the owner writes it.
+    "AGENT_NOTICES_ORGS",
     # WS-MCP SW-77a: AGENT_BOX_HEALTH_ORGS opens the box heartbeat for an org.
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.

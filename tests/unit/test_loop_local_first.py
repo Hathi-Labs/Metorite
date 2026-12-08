@@ -130,7 +130,10 @@ def test_a_low_or_standard_slice_hands_over_and_a_high_slice_merges_itself():
     # The session never ends at the hand-over.
     assert "end the session" not in hand
     high = land[land.index("**HIGH: merge it yourself**") :]
-    assert "bash scripts/premerge.sh > <log> 2>&1 && gh pr merge <n> --squash" in high
+    # Task 5619: the merge is a second command, after the merger reads the process-fence
+    # block of the log. Exit 1 still stops the merge.
+    assert "bash scripts/premerge.sh > <log> 2>&1" in high and "On exit 1, do not merge." in high
+    assert "READ BEFORE gh pr merge" in high and "Then run `gh pr merge <n> --squash`." in high
     assert "**A stacked slice**" in high
     # The batch watch binds after a bot merge until the automatic revert is on.
     assert "until `AUTO_REVERT_MODE=on`" in land
