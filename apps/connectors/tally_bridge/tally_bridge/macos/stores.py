@@ -18,6 +18,7 @@ from pathlib import Path
 from tally_bridge.macos import macos_product_name
 from tally_bridge.macos.keychain import KeychainProtector
 from tally_bridge.protected import (
+    BC_FILE,
     COPY_KEY_FILE,
     LINK_FILE,
     SECRETS_FILE,
@@ -28,10 +29,12 @@ from tally_bridge.protected import (
 )
 
 __all__ = [
+    "BC_FILE",
     "COPY_KEY_FILE",
     "DATA_MODE",
     "LINK_FILE",
     "SECRETS_FILE",
+    "bc_file",
     "data_dir",
     "data_path",
     "folder_name",
@@ -107,4 +110,16 @@ def link_file(
     """The link state, with the Keychain protector."""
     return ProtectedBlobFile(
         data_dir(home, brand) / LINK_FILE, protector or KeychainProtector(brand=brand)
+    )
+
+
+def bc_file(
+    home: str | os.PathLike[str] | None = None,
+    protector: Protector | None = None,
+    brand: str | None = None,
+) -> ProtectedBlobFile:
+    """BC-OP-2 on macOS (CONN-D5): the BC credential, ``bc.bin``, with the
+    Keychain protector. An uninstall removes it with the data folder."""
+    return ProtectedBlobFile(
+        data_dir(home, brand) / BC_FILE, protector or KeychainProtector(brand=brand)
     )

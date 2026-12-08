@@ -674,3 +674,61 @@ def test_uninstall_goes_on_when_the_keychain_is_locked(mac_home, monkeypatch, ca
     assert "Traceback" not in err
     for value in ring.items.values():
         assert value not in err
+
+
+# --- The BC credential on macOS (CONN-D5) --------------------------------------------
+
+BC_SECRET = "bc-web-service-key-plain-0123456789"
+
+
+def test_a_bc_credential_reads_back_through_the_macos_store(mac_home):
+    from tally_bridge import linkcli
+    from tally_bridge.bc.credentials import BcCredential, BlobBcStore
+
+    home, ring = mac_home
+    store = linkcli.bc_store(_args())
+    assert isinstance(store, BlobBcStore)
+    store.save(BcCredential(user="reader", secret=BC_SECRET))
+    path = stores.data_path(home) / protected.BC_FILE
+    assert path.is_file() and stat.S_IMODE(path.stat().st_mode) == 0o600
+    again = linkcli.bc_store(_args()).load()
+    assert again is not None and again.secret == BC_SECRET and again.user == "reader"
+    b64, raw = _stored_key(ring)
+    data = path.read_bytes()
+    for needle in (BC_SECRET.encode(), b'"secret"', raw, b64.encode()):
+        assert needle not in data
+
+
+def test_a_bc_blob_from_another_keychain_reads_as_no_credential(mac_home):
+    from tally_bridge import linkcli
+    from tally_bridge.bc.credentials import BcCredential
+
+    _home, ring = mac_home
+    linkcli.bc_store(_args()).save(BcCredential(user="reader", secret=BC_SECRET))
+    ring.items.clear()
+    assert linkcli.bc_store(_args()).load() is None
+
+
+def test_uninstall_macos_removes_the_bc_credential(mac_home, monkeypatch):
+    from tally_bridge import __main__ as entry
+    from tally_bridge import linkcli
+    from tally_bridge.bc.credentials import BcCredential
+
+    home, ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    entry._apply_macos(_args(), runner=FakeRunner(), opener=lambda url: None)
+    linkcli.bc_store(_args()).save(BcCredential(user="reader", secret=BC_SECRET))
+    path = stores.data_path(home) / protected.BC_FILE
+    assert path.is_file()
+    assert entry._uninstall_macos(_args(), runner=FakeRunner()) == 0
+    assert not path.exists()
+    assert not stores.data_path(home).exists()
+    assert ring.items == {}
+
+
+def test_the_macos_bc_store_takes_no_windows_name():
+    src = (ROOT / "tally_bridge" / "linkcli.py").read_text(encoding="utf-8")
+    body = src.split("def bc_store", 1)[1].split("\ndef ", 1)[0]
+    mac = body.split('getattr(args, "macos", False)', 1)[1].split("if getattr", 1)[0]
+    assert "windows" not in mac.lower() and "Dpapi" not in mac
+    assert "bc_file" in mac

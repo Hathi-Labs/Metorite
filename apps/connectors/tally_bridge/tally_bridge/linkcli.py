@@ -59,9 +59,14 @@ def link_store(args: argparse.Namespace) -> LinkStore | None:
 
 def bc_store(args: argparse.Namespace) -> BcStore | None:
     """BC-OP-2: the store of the BC credential. The DPAPI blob ``bc.bin`` on
-    Windows, the DEV ONLY file on a dev box, or None."""
+    Windows, the Keychain blob ``bc.bin`` on macOS (CONN-D5), the DEV ONLY
+    file on a dev box, or None."""
     from tally_bridge.bc.credentials import BlobBcStore, DevFileBcStore
 
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return BlobBcStore(macos_stores.bc_file())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
