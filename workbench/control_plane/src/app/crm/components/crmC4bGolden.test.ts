@@ -203,8 +203,11 @@ if (OUT) {
         expect(golden.length).toBeGreaterThan(200);
         // Compared without glass-look classes (D143): they apply only under
         // <html data-look="glass">, so the classic markup must equal the golden.
-        expect(classicMarkup(draw(surface, OFF), { collapseSpaces: true })).toBe(classicMarkup(golden, { collapseSpaces: true }));
-        expect(classicMarkup(draw(surface, null), { collapseSpaces: true })).toBe(classicMarkup(golden, { collapseSpaces: true }));
+        // Task 5593 added `data-variant` to the shared Button for the UX lint.
+        // It is a mark and no look, so the compare drops it.
+        const bare = (html: string) => classicMarkup(html.replace(/ data-variant="[^"]*"/g, ""), { collapseSpaces: true });
+        expect(bare(draw(surface, OFF))).toBe(bare(golden));
+        expect(bare(draw(surface, null))).toBe(bare(golden));
       });
     }
 

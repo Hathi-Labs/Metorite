@@ -28,6 +28,7 @@ import {
 } from "../lib/draftAutosave";
 import { fileToSendAttachment, type SendAttachment, type ArtifactAttachmentRef } from "../lib/api";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import {
   draftSavePayload, draftText, isHtmlUnavailable, needsHtmlRead, noticeAfterSave,
   noticeWords, sendAfterPreSave, showsFormattingNotice,
@@ -201,6 +202,7 @@ export function ConversationView({
             className={`border border-border rounded-lg overflow-hidden ${
               isOpen ? "" : "bg-secondary/20"
             }`}
+            {...(DESIGN_REFRESH ? { "data-rf-mail-message": isOpen ? "open" : "closed" } : {})}
           >
             {/* The row toggles the message; the avatar and name inside it open
                 the sender's contact card instead. A div (not a button) so those
@@ -226,7 +228,7 @@ export function ConversationView({
                 {initials(m.from.name)}
               </ContactTrigger>
               <div className="flex-1 min-w-0">
-                <div className="text-xs font-medium text-foreground truncate flex items-center gap-1">
+                <div className="text-xs font-medium text-foreground truncate flex items-center gap-1" {...(DESIGN_REFRESH ? { "data-rf-mail-sender": "" } : {})}>
                   <ContactTrigger
                     contact={m.from}
                     accountId={m.accountId}
@@ -239,7 +241,7 @@ export function ConversationView({
                   )}
                 </div>
                 {!isOpen && (
-                  <div className="text-[11px] text-muted-foreground truncate">
+                  <div className="text-[11px] text-muted-foreground truncate" {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}>
                     {m.snippet}
                   </div>
                 )}
@@ -247,7 +249,7 @@ export function ConversationView({
               {m.hasAttachments && (
                 <AppIcon name="Paperclip" size={11} className="text-muted-foreground flex-shrink-0" />
               )}
-              <span className="text-[10px] text-muted-foreground whitespace-nowrap flex-shrink-0">
+              <span className="text-[10px] text-muted-foreground whitespace-nowrap flex-shrink-0" {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
                 {fullDateLabel(m.receivedAt)}
               </span>
               <AppIcon name="ChevronDown"

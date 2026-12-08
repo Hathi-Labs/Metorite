@@ -484,8 +484,11 @@ class TestTheDataMode:
         assert "--data takes demo or prod" in res.stderr
 
     def test_a_reset_keeps_the_mode_of_the_stack(self):
-        assert ('--reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"; '
-                'cmd_down; cmd_up ;;') in BODY
+        # Task 5594: the reset also keeps --model and --profile, so the arm
+        # spans several lines. The data mode is read before cmd_down.
+        reset = BODY[BODY.index("--reset|reset)"):]
+        reset = reset[:reset.index("cmd_down; cmd_up ;;")]
+        assert '[ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"' in reset
 
 
 class TestTheProductionCopy:
@@ -686,7 +689,9 @@ class TestTheRestore:
         # After the restore branch, so it runs on every start, not only once.
         assert prod.index("\n  fi\n") < prod.index('pg_sql -c "DELETE FROM push_subscriptions"')
         up = _fn("cmd_up")
-        assert up.index("build_prod_database") < up.index("launch gateway")
+        # Task 5594: the launch moved into start_gateway, which cmd_up calls.
+        assert "launch gateway" in _fn("start_gateway")
+        assert up.index("build_prod_database") < up.index("start_gateway")
 
     def test_the_app_role_is_granted_then_the_branch_migrations_run(self):
         prod = _fn("build_prod_database")
@@ -697,7 +702,7 @@ class TestTheRestore:
 
     def test_the_member_is_checked_as_the_superuser_before_the_gateway(self):
         up = _fn("cmd_up")
-        assert up.index("check_as") < up.index("launch gateway")
+        assert up.index("check_as") < up.index("start_gateway")
         members = BODY[BODY.index('MEMBERS_SQL="'): BODY.index('ORDER BY 1"')]
         assert "u.status = 'active' AND m.status = 'active'" in members
         assert "$AS" not in members, "the email must never become SQL"
