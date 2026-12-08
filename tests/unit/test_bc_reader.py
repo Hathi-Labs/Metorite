@@ -213,6 +213,11 @@ HERE = "http://127.0.0.1:{port}"
         HERE + "/BC230/" + RES + "%2F",  # an encoded slash at the end
         "http://[::1/x",  # a host that does not parse
         "http://[zz]/BC230/x",  # a bracket host that is not IPv6
+        HERE + "/BC230\\..\\OTHER/" + RES,  # a raw \, which IIS reads as /
+        HERE + "/BC230/" + RES.replace("/customers", "\\customers"),  # a raw \ in the resource
+        "\\\\127.0.0.1:{port}/BC230/" + RES,  # a raw \\ in front
+        pytest.param(HERE + "/BC230/" + RES + "\x00", id="nul-only-httpx-refuses"),
+        pytest.param(HERE + "/BC230/" + "a" * 70_000, id="long-only-httpx-refuses"),
     ],
 )
 async def test_a_next_link_to_another_resource_is_refused(fake, link):
@@ -221,6 +226,142 @@ async def test_a_next_link_to_another_resource_is_refused(fake, link):
     with pytest.raises(BcUnreadable):
         await _client(fake.url).api_rows(FIRST, "customers")
     assert len(fake.seen) == 1  # the reader never followed it
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("http://127.0.0.1:7048/BC230/" + RES + "\x00", id="nul"),
+        pytest.param("http://127.0.0.1:7048/BC230/" + "a" * 70_000, id="long"),
+    ],
+)
+def test_a_link_that_only_httpx_refuses_is_bc_unreadable(link):
+    """urllib parses these links, and the scheme, the host and the port match.
+    Only ``httpx.URL`` raises, with ``httpx.InvalidURL``, which is not a
+    ValueError. So the catch of InvalidURL is what refuses them."""
+    assert not issubclass(httpx.InvalidURL, ValueError)
+    with pytest.raises(httpx.InvalidURL):
+        httpx.URL(link)
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES
+    with pytest.raises(BcUnreadable):
+        reader._same_place(start, start, link)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://127.0.0.1:7048/BC230\\OTHER/" + RES,
+        "http://127.0.0.1:7048/BC230/" + RES.replace("/customers", "\\customers"),
+    ],
+)
+def test_a_raw_backslash_in_the_path_of_a_link_is_refused(link):
+    """IIS reads a \\ as a /. A backslash in the query stays allowed."""
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES
+    with pytest.raises(BcUnreadable):
+        reader._same_place(start, start, link)
+    ok = start + "?$filter=contains(displayName,'a\\b')&$skiptoken=100"
+    assert reader._same_place(start, start, ok) == ok
+
+
+async def test_a_next_link_to_the_page_just_read_is_refused(fake):
+    """A link that equals the URL just read would read the same page again."""
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}?$top=201"
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 1
+
+
+def test_a_link_equal_to_the_current_url_is_refused_but_a_new_query_is_not():
+    reader = _client("http://127.0.0.1:7048")
+    start = "http://127.0.0.1:7048/BC230/" + RES + "?$top=201"
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, start, start)
+    later = start + "&$skiptoken=100"
+    assert reader._same_place(start, later, later + "0") == later + "0"
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, later, later)
+
+
+PAGE_1 = "http://127.0.0.1:7048/BC230/" + RES + "?$top=201"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param(PAGE_1, id="exact"),
+        pytest.param(PAGE_1.replace("?$top", "?%24top"), id="encoded-dollar"),
+        pytest.param(PAGE_1 + "#x", id="fragment"),
+        pytest.param(PAGE_1 + "&", id="trailing-ampersand"),
+        pytest.param(PAGE_1.replace("/BC230/", "/bc230/"), id="instance-case"),
+        pytest.param("customers?$top=201", id="relative"),
+    ],
+)
+def test_each_form_of_a_page_already_read_is_refused(link):
+    reader = _client("http://127.0.0.1:7048")
+    start = PAGE_1
+    read = {bc_client.canonical_url(start)}
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(start, start, link, read)
+
+
+def test_a_loop_from_a_to_b_and_back_to_a_is_refused():
+    reader = _client("http://127.0.0.1:7048")
+    a = PAGE_1
+    b = PAGE_1 + "&$skiptoken=100"
+    read = {bc_client.canonical_url(a)}
+    assert reader._same_place(a, a, b, read) == b
+    read.add(bc_client.canonical_url(b))
+    with pytest.raises(BcUnreadable, match="same page"):
+        reader._same_place(a, b, a, read)
+    # A new page C still passes.
+    c = PAGE_1 + "&$skiptoken=200"
+    assert reader._same_place(a, b, c, read) == c
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("?%24top=201", id="encoded-dollar"),
+        pytest.param("?$top=201#x", id="fragment"),
+        pytest.param("?$top=201&", id="trailing-ampersand"),
+    ],
+)
+async def test_a_next_link_to_page_1_in_another_form_is_refused_live(fake, link):
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}" + link
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 1
+
+
+async def test_a_next_link_loop_through_a_second_page_is_refused_live(fake):
+    """Page 1 links to B, and B links to B again: the read stops after B."""
+    fake.extra_customers = 300
+    fake.next_link_to = fake.url + f"/BC230/{RES}?$top=201&$skiptoken=100"
+    with pytest.raises(BcUnreadable, match="same page"):
+        await _client(fake.url).api_rows(FIRST, "customers")
+    assert len(fake.seen) == 2
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the fake BC server on Windows answers 404 to page 1 of a %5C company name; the raw-backslash refusal is pure string logic, and Linux runs it",
+)
+async def test_a_raw_backslash_name_whose_next_link_holds_the_backslash_is_refused(fake):
+    """Page 1 sends the name with each \\ encoded as %5C. The raw nextLink
+    holds the \\, which IIS reads as a /. The canonical paths are equal, so
+    only the check of the raw \\ refuses the link."""
+    name = "x\\..\\..\\..\\OTHER\\ODataV4\\Q"
+    fake.extra_ledger = {name: [{"Entry_No": n} for n in range(3)]}
+    fake.max_page = 1
+    fake.raw_next_link = True
+    with pytest.raises(BcUnreadable, match="another place"):
+        await _client(fake.url).odata_rows(name, "CustomerLedgerEntries")
+    assert len(fake.seen) == 1
+    assert "%5C" in fake.seen[0].raw_path
 
 
 @pytest.mark.parametrize("name", ["x/../../../OTHER/ODataV4/Q", "x/../../OTHER"])
@@ -270,11 +411,13 @@ def test_same_place_compares_bytes_with_ascii_case_only(first, link, ok):
     instance = first.split("/")[1]
     reader = _client(SAME_PLACE, bc_instance=instance)
     start = SAME_PLACE + first
+    # The page just read has a query, so no link here is that page itself.
+    current = start + "?$top=201"
     if ok:
-        assert reader._same_place(start, start, link)
+        assert reader._same_place(start, current, link)
     else:
         with pytest.raises(BcUnreadable):
-            reader._same_place(start, start, link)
+            reader._same_place(start, current, link)
 
 
 def test_the_canonical_path_of_a_raw_and_an_encoded_name_is_equal():
@@ -503,7 +646,7 @@ async def test_a_404_on_an_odata_service_is_bc_page_missing(fake):
 
 async def test_a_404_on_an_api_path_is_bc_not_found(fake):
     with pytest.raises(BcNotFound):
-        await _client(fake.url).api_rows(FIRST, "trialBalances")
+        await _client(fake.url).api_rows(FIRST, "agedAccountsReceivables")
 
 
 async def test_an_answer_that_does_not_parse_is_bc_unreadable(fake):
