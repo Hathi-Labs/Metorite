@@ -8,15 +8,17 @@
  *     />
  */
 import { useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import type { Row } from "@/lib/studio/dataDoor";
 
 import { cx } from "./cx";
-import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
-import type { SortState } from "./dataTableModel";
+import { cellKind, filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
+import type { CellKind, SortState } from "./dataTableModel";
+import { formatMoney, formatNumber, isMoney } from "./format";
+import { OverflowTip } from "./overflowTip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
 
 export interface DataTableColumn {
@@ -29,7 +31,16 @@ export interface DataTableColumn {
   cell?: (cell: { value: unknown; row: Row }) => ReactNode;
   /** The header sorts the rows. On by default. */
   sortable?: boolean;
+  /** Numbers and money align right by themselves. Say `left` to turn that off. */
   align?: "left" | "right";
+  /** The width of the column: a number in pixels, or a CSS length such as `12rem`. */
+  width?: number | string;
+  /** The least width of the column. Past the sum of these, the table scrolls inside its box. */
+  minWidth?: number | string;
+  /** One line with an ellipsis, and the whole text in a tooltip. The widest it grows is `width` (default 20rem). */
+  truncate?: boolean;
+  /** No wrap. Ids, dates, numbers and money never wrap by themselves, so this is for the rest. */
+  nowrap?: boolean;
 }
 
 export interface DataTableProps {
@@ -53,9 +64,22 @@ function keyOf(c: DataTableColumn): string {
 
 function shown(value: unknown): ReactNode {
   if (value === null || value === undefined || value === "") return "";
-  if (typeof value === "object") return JSON.stringify(value);
+  if (isMoney(value)) return formatMoney(value);
+  if (typeof value === "number") return formatNumber(value, { compact: false });
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (Array.isArray(value)) return value.map((v) => (typeof v === "object" && v !== null ? label(v) : String(v))).join(", ");
+  if (typeof value === "object") return label(value);
   return String(value);
 }
+
+/** A readable text for an object that is no money: its name, label, title, email or id. JSON is the last choice. */
+function label(value: object): string {
+  const o = value as Record<string, unknown>;
+  for (const k of ["name", "label", "title", "email", "id"]) if (typeof o[k] === "string" && o[k]) return o[k] as string;
+  return JSON.stringify(value);
+}
+
+const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
 
 export function DataTable({
   columns,
@@ -72,6 +96,8 @@ export function DataTable({
   const [page, setPage] = useState(0);
 
   const keys = columns.map(keyOf).filter(Boolean);
+  const kinds = columns.map((c) => cellKind(data.map((r) => (keyOf(c) ? r[keyOf(c)] : undefined))));
+  const widthOf = (c: DataTableColumn): CSSProperties => ({ width: px(c.width), minWidth: px(c.minWidth) });
   const rows = sortRows(filterRows(data, keys, query), sort);
   const pages = pageCount(rows.length, pageSize);
   const at = Math.min(page, pages - 1);
@@ -98,8 +124,9 @@ export function DataTable({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              {columns.map((c) => {
+              {columns.map((c, ci) => {
                 const key = keyOf(c);
+                const right = (c.align ?? (kinds[ci] === "number" || kinds[ci] === "money" ? "right" : "left")) === "right";
                 const canSort = c.sortable !== false && key !== "";
                 const active = sort?.key === key ? sort.dir : null;
                 const label = c.header ?? key;
@@ -107,7 +134,8 @@ export function DataTable({
                   <TableHead
                     key={key || label}
                     aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : undefined}
-                    className={c.align === "right" ? "text-right" : undefined}
+                    style={widthOf(c)}
+                    className={right ? "text-right" : undefined}
                   >
                     {canSort ? (
                       <Button
@@ -143,12 +171,20 @@ export function DataTable({
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   className={onRowClick ? "cursor-pointer" : undefined}
                 >
-                  {columns.map((c) => {
+                  {columns.map((c, ci) => {
                     const key = keyOf(c);
                     const value = key ? row[key] : undefined;
+                    const kind: CellKind = kinds[ci];
+                    const right = (c.align ?? (kind === "number" || kind === "money" ? "right" : "left")) === "right";
+                    const one = c.nowrap === true || (c.truncate !== true && (kind === "number" || kind === "money" || kind === "id" || kind === "date"));
+                    const content = c.cell ? c.cell({ value, row }) : shown(value);
                     return (
-                      <TableCell key={key || c.header} className={c.align === "right" ? "text-right tabular-nums" : undefined}>
-                        {c.cell ? c.cell({ value, row }) : shown(value)}
+                      <TableCell
+                        key={key || c.header}
+                        style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
+                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap")}
+                      >
+                        {c.truncate ? <OverflowTip>{content}</OverflowTip> : content}
                       </TableCell>
                     );
                   })}

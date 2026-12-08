@@ -2,12 +2,16 @@
 import type { HTMLAttributes, ReactElement, TdHTMLAttributes, ThHTMLAttributes } from "react";
 
 import { cx } from "./cx";
+import { OverflowTip } from "./overflowTip";
 
 export type KitTableProps = HTMLAttributes<HTMLTableElement>;
 export type KitSectionProps = HTMLAttributes<HTMLTableSectionElement>;
 export type KitRowProps = HTMLAttributes<HTMLTableRowElement>;
 export type KitHeadProps = ThHTMLAttributes<HTMLTableCellElement>;
-export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement>;
+export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
+  /** One line with an ellipsis, and the whole text in a tooltip. Set `max-w-*` in `className` to choose the width. */
+  truncate?: boolean;
+};
 export type KitCaptionProps = HTMLAttributes<HTMLTableCaptionElement>;
 
 export function Table({ className, ...rest }: KitTableProps): ReactElement {
@@ -39,8 +43,16 @@ export function TableHead({ className, ...rest }: KitHeadProps): ReactElement {
   );
 }
 
-export function TableCell({ className, ...rest }: KitCellProps): ReactElement {
-  return <td {...rest} className={cx("px-3 py-2 align-middle", className)} />;
+/** A text with no space and no more than 40 characters: an id, a date, a code. It never wraps. */
+const SHORT_WORD = /^\S{1,40}$/;
+
+export function TableCell({ className, truncate, children, ...rest }: KitCellProps): ReactElement {
+  const word = typeof children === "string" && SHORT_WORD.test(children);
+  return (
+    <td {...rest} className={cx("px-3 py-2 align-middle", (word || truncate) && "whitespace-nowrap", truncate && "max-w-[20rem]", className)}>
+      {truncate ? <OverflowTip>{children}</OverflowTip> : children}
+    </td>
+  );
 }
 
 export function TableCaption({ className, ...rest }: KitCaptionProps): ReactElement {
