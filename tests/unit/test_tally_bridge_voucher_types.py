@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import mcp.types as types
@@ -20,6 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 sys.path.insert(0, str(ROOT))
 
+from tally_bridge.localcopy.store import Snapshot  # noqa: E402
 from tally_bridge.reader import records  # noqa: E402
 from tally_bridge.reader.parse import TallyRefused, parse_answer  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
@@ -59,6 +61,30 @@ class Reader:
         return parse_answer(
             text.replace("<VOUCHERTYPENAME>Sales<", "<VOUCHERTYPENAME>Tax Invoice<").encode()
         )
+
+
+class CopyOfDayBook:
+    """A local copy that holds the vouchers of the day book."""
+
+    def load(self, company: str):
+        text = (SYNTHETIC / "SYNTHETIC_day_book.xml").read_text(encoding="utf-8")
+        root = parse_answer(
+            text.replace("<VOUCHERTYPENAME>Sales<", "<VOUCHERTYPENAME>Tax Invoice<").encode()
+        )
+        found = {v.guid or str(i): v for i, v in enumerate(records.vouchers(root))}
+        return Snapshot(company, datetime.now(UTC), vouchers=found)
+
+
+def _call(reader: Reader, copy, **args):
+    server = build_read_server(reader, ONE, copy)
+    req = types.CallToolRequest(
+        method="tools/call",
+        params=types.CallToolRequestParams(
+            name="list_vouchers",
+            arguments={"from_date": "2026-01-01", "to_date": "2026-01-31", **args},
+        ),
+    )
+    return asyncio.run(server._mcp_server.request_handlers[types.CallToolRequest](req)).root
 
 
 def _list(reader: Reader, **args):
@@ -124,14 +150,25 @@ class RefusedTypes(Reader):
         return await super().post(envelope)
 
 
-def test_a_slow_type_list_keeps_the_rows_and_says_why(monkeypatch):
+def test_a_slow_type_list_counts_as_tally_down_and_sends_no_heavy_read(monkeypatch):
     monkeypatch.setattr(reports, "TYPES_TIMEOUT_S", 0.2)
     reader = SlowTypes()
-    body = _list(reader, voucher_type="Tax Invoice")
+    result = _call(reader, None, voucher_type="Sales")
+    assert result.isError is True
+    assert "not running" in result.content[0].text
+    # Opus review: a second wait on a closed port would pass the call deadline
+    # before the local copy could answer.
+    assert "BridgeVouchersInRange" not in reader.ids
+
+
+def test_a_slow_type_list_answers_from_the_copy_at_once(monkeypatch):
+    monkeypatch.setattr(reports, "TYPES_TIMEOUT_S", 0.2)
+    reader = SlowTypes()
+    body = json.loads(_call(reader, CopyOfDayBook(), voucher_type="Tax Invoice").content[0].text)
     assert [v["type"] for v in body["vouchers"]] == ["Tax Invoice"]
-    assert body["types_note"] == reports.TYPES_NOTE
-    # The type list goes first, so a slow one never costs the voucher read.
-    assert reader.ids.index("BridgeVoucherTypes") < reader.ids.index("BridgeVouchersInRange")
+    assert body["source"]["from"] == "local_copy"
+    assert body["types_note"] == reports.COPY_TYPES_NOTE
+    assert "BridgeVouchersInRange" not in reader.ids
 
 
 def test_a_refused_type_list_falls_back_to_the_exact_name():

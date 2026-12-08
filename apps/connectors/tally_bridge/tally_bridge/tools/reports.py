@@ -378,7 +378,11 @@ def _vouchers(
             first, last = w.first, w.last
             # CONN-7e: the small type list first, with its own short limit, so
             # it never costs the rows of the heavy read below.
-            kinds, type_note = await _kinds(reader, voucher_type, name, live=not down)
+            kinds, type_note, lost = await _kinds(reader, voucher_type, name, live=not down)
+            # A type read that found Tally closed or stuck means the heavy read
+            # would wait again and pass the call deadline before the local
+            # copy answers (books.py, TLR-7). So it counts as down at once.
+            down = down or lost
             root, snap = await tally_or_copy(
                 _read_unless_down(
                     down,
@@ -539,8 +543,8 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) 
 #: CONN-7e. The limit of the type list read, in seconds. The list is small.
 TYPES_TIMEOUT_S = 5.0
 TYPES_NOTE = (
-    "TallyPrime did not send its voucher types in time, so only the exact type "
-    "name matched. A child type, such as Sales GST under Sales, may be missing."
+    "TallyPrime did not send its voucher types, so only the exact type name "
+    "matched. A child type, such as Sales GST under Sales, may be missing."
 )
 COPY_TYPES_NOTE = (
     "This answer comes from the local copy, so only the exact type name matched. "
@@ -556,30 +560,38 @@ def _type_fields(
     if kinds is None:
         return
     body["types"] = sorted({v.voucher_type for v in found})
-    note = note or (COPY_TYPES_NOTE if from_copy else "")
+    # The copy note only when the exact name alone matched: a type list that
+    # was read before Tally closed still covers the child types.
+    note = note or (COPY_TYPES_NOTE if from_copy and len(kinds) == 1 else "")
     if note:
         body["types_note"] = note
 
 
 async def _kinds(
     reader: TallyReader, voucher_type: str | None, company: str, live: bool
-) -> tuple[set[str] | None, str]:
+) -> tuple[set[str] | None, str, bool]:
     """CONN-7e. The casefolded voucher types that *voucher_type* covers: the
     type and every child type, so "Sales" also finds "Sales GST". None with
-    no type. With Tally down, or when the type list fails, the exact name
-    only, and a note that says so."""
+    no type. Returns (types, note, down).
+
+    Tally closed or stuck (no answer in TYPES_TIMEOUT_S): the exact name, and
+    down is True, so the caller goes to the local copy at once. A refusal or
+    an unreadable list: the exact name, with a note, and Tally stays live."""
     if voucher_type is None:
-        return None, ""
+        return None, "", False
     exact = {voucher_type.casefold()}
     if not live:
-        return exact, ""
+        return exact, "", False
     request = envelope.collection("BridgeVoucherTypes", company=company)
     try:
         masters = await asyncio.wait_for(reader.post(request), TYPES_TIMEOUT_S)
-    except (TimeoutError, TallyTimeout, TallyDown, TallyAnswerError) as exc:
+    except (TimeoutError, TallyTimeout, TallyDown) as exc:
         log.warning("the voucher types did not read: %s", type(exc).__name__)
-        return exact, TYPES_NOTE
-    return records.types_under(records.voucher_types(masters), voucher_type), ""
+        return exact, "", True
+    except TallyAnswerError as exc:
+        log.warning("the voucher types did not read: %s", type(exc).__name__)
+        return exact, TYPES_NOTE, False
+    return records.types_under(records.voucher_types(masters), voucher_type), "", False
 
 
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
