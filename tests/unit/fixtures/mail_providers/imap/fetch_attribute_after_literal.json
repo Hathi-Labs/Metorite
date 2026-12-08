@@ -1,0 +1,24 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_imap_import.py:167 ; tests/unit/test_email_imap_import.py:170"
+  },
+  "fetch": [
+    {
+      "literal": {
+        "head": "3 (UID 57 INTERNALDATE \"04-Nov-2026 11:30:00 +0000\" BODY[] {152}",
+        "lines": [
+          "From: Asha Rao <asha@example.com>",
+          "To: Asha Rao <asha@example.com>",
+          "Subject: Signed form",
+          "Message-ID: <imap-0057@mail.example.test>",
+          "",
+          "Invented text 57."
+        ]
+      }
+    },
+    {
+      "bytes": " FLAGS (\\Seen))"
+    }
+  ]
+}

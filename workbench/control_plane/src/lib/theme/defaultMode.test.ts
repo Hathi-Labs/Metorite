@@ -17,6 +17,7 @@ import { clearAppearanceForAccounts, reconcileAppearanceScope } from "./scope";
 import {
   MODE_ASKED_PREFIX,
   MODE_CHOICE_PAINTED_KEY,
+  MODE_FALLBACK_KEY,
   MODE_CHOICE_PREFIX,
   MODE_STORAGE_KEY,
   __newAppearanceTabForTests,
@@ -590,6 +591,9 @@ describe("flag off: the boot script is the same as before THEME-1 (review round 
     const off = themeBootScript(false);
     expect(off).not.toContain(MODE_CHOICE_PREFIX);
     expect(off).not.toContain(MODE_CHOICE_PAINTED_KEY);
+    expect(off).not.toContain(MODE_FALLBACK_KEY);
+    // The bytes of main: no brace around the removal.
+    expect(off).toContain('if(m)ls.setItem("theme",m);else ls.removeItem("theme");}catch(e){}');
   });
 
   it("it is the flag-on script with the two THEME-1 parts taken out", () => {
@@ -597,7 +601,8 @@ describe("flag off: the boot script is the same as before THEME-1 (review round 
       .split("\n")
       .filter((line) => !line.startsWith("else{"))
       .join("\n")
-      .replace(`ls.removeItem(${JSON.stringify(MODE_CHOICE_PAINTED_KEY)});`, "");
+      .replace(`ls.removeItem(${JSON.stringify(MODE_CHOICE_PAINTED_KEY)});`, "")
+      .replace(/else\{var f=ls\.getItem\([^;]*\);if\(f==="light"\)\{[^}]*\}else (ls\.removeItem\([^)]*\);)\}/, "else $1");
     expect(themeBootScript(false)).toBe(on);
   });
 
@@ -610,5 +615,69 @@ describe("flag off: the boot script is the same as before THEME-1 (review round 
     ls.setItem("cc-appearance-scope", SCOPE);
     boot(false);
     expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBe("1");
+  });
+});
+
+describe("THEME-1b: a new member who has not answered paints light on the first frame", () => {
+  const FALLBACK = `${MODE_FALLBACK_KEY}:${SCOPE}`;
+
+  it("the bind of a new member remembers the light default, and does not save it as a mode", () => {
+    bind(AFTER, true);
+    expect(ls.getItem(FALLBACK)).toBe("light");
+    expect(saved()).toBeNull();
+  });
+
+  it("the fence: the bind of an existing member remembers nothing, so it opens in dark", () => {
+    bind(BEFORE, true);
+    expect(ls.getItem(FALLBACK)).toBeNull();
+    ls.setItem("cc-appearance-scope", SCOPE);
+    boot(true);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBeNull();
+  });
+
+  it("the boot script paints the remembered light default before React", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    ls.setItem(FALLBACK, "light");
+    boot(true);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBe("light");
+    // It is still no saved mode of the account.
+    expect(saved()).toBeNull();
+  });
+
+  it("a saved mode wins over the remembered default", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    ls.setItem(FALLBACK, "light");
+    ls.setItem(`${MODE_STORAGE_KEY}:${SCOPE}`, "dark");
+    boot(true);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBe("dark");
+  });
+
+  it("a default that turns dark forgets the remembered light", () => {
+    ls.setItem(FALLBACK, "light");
+    bind(BEFORE, true);
+    expect(ls.getItem(FALLBACK)).toBeNull();
+  });
+
+  it("flag off: the boot script ignores the remembered default", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    ls.setItem(FALLBACK, "light");
+    boot(false);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBeNull();
+  });
+
+  it("a sign-out clears the remembered default with the account", () => {
+    ls.setItem(FALLBACK, "light");
+    clearAppearanceForAccounts([EMAIL]);
+    expect(ls.getItem(FALLBACK)).toBeNull();
+  });
+
+  it("the first mirror after the boot paint saves nothing, and a later choice saves", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    ls.setItem(FALLBACK, "light");
+    boot(true);
+    themeStorage.mirrorMode("light", { choiceOnly: true });
+    expect(saved()).toBeNull();
+    themeStorage.mirrorMode("dark", { choiceOnly: true });
+    expect(saved()).toBe("dark");
   });
 });

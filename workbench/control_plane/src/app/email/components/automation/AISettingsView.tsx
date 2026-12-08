@@ -8,6 +8,9 @@ import { TestTab } from "./ai-settings/TestTab";
 import { HistoryTab } from "./ai-settings/HistoryTab";
 import { SettingsTab } from "./ai-settings/SettingsTab";
 import { RulesTab, RuleEditorModalLoader } from "./ai-settings/RulesTab";
+import { MailHistorySection } from "./ai-settings/MailHistorySection";
+import type { EmailAccount } from "../../lib/types";
+import type { MailHistoryGate } from "../useMailHistory";
 
 interface AISettingsViewProps {
   accountId: string | null;
@@ -16,6 +19,14 @@ interface AISettingsViewProps {
   processPastFrom?: string | null;
   /** Called once the Rules tab opened that dialog, so the page clears the date. */
   onProcessPastOpened?: () => void;
+  /** HIST-3: opens Process past emails for a mailbox, from the section
+   *  "What your AI can read" or its dialog. */
+  onProcessPast?: (account: EmailAccount) => void;
+  /** HIST-3: the gate and the extend of the page, shared by both doors. */
+  mailHistory?: MailHistoryGate;
+  onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
+  /** HIST-3: opens the Cleaner, which holds Clean older mail. */
+  onCleanOlder?: () => void;
 }
 
 type Tab = "rules" | "test" | "history" | "settings";
@@ -166,8 +177,19 @@ export function AISettingsView({
   accountId,
   processPastFrom = null,
   onProcessPastOpened,
+  onProcessPast,
+  onCleanOlder,
+  mailHistory,
+  onExtendHistory,
 }: AISettingsViewProps) {
   const [tab, setTab] = useState<Tab>("rules");
+  // A date of Process past emails opens the Rules tab, which opens the
+  // dialog (HIST-3: the request can come while another tab shows).
+  const [pastSeen, setPastSeen] = useState<string | null>(null);
+  if (processPastFrom && processPastFrom !== pastSeen) {
+    setPastSeen(processPastFrom);
+    setTab("rules");
+  }
   // When the user picks "See history" from a rule's ⋯ menu, jump to the History
   // tab pre-filtered to that rule.
   const [historyRuleFilter, setHistoryRuleFilter] = useState("all");
@@ -252,7 +274,22 @@ export function AISettingsView({
               onViewRule={viewRule}
             />
           )}
-          {tab === "settings" && <SettingsTab accountId={accountId} />}
+          {tab === "settings" && (
+            <SettingsTab
+              accountId={accountId}
+              top={
+                onProcessPast && mailHistory && onExtendHistory ? (
+                  <MailHistorySection
+                    accountId={accountId}
+                    gate={mailHistory}
+                    onExtend={onExtendHistory}
+                    onProcessPast={onProcessPast}
+                    onCleanOlder={onCleanOlder}
+                  />
+                ) : null
+              }
+            />
+          )}
         </div>
       </div>
       {/* "View matching rule" opens the rule's editor as a modal over any tab. */}

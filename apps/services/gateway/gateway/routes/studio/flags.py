@@ -75,6 +75,21 @@ read. :func:`code_approval_allowed` is its one reader. The route passes the
 answer to the store, and the store reads no flag. A flip in production is
 the gate ``enforcement-flip``.
 
+``STUDIO_CODE_SCREENS_ORGS`` (L1b) has the same grammar and the same
+default. It opens the viewer read of the screen files of an approved
+installed version, and the screen half of the approve: a version of screen
+and module files then approves with ``STUDIO_CODE_APPROVAL_ORGS`` too.
+:func:`code_screens_allowed` is its one reader. A flip in production is the
+gate ``enforcement-flip``.
+
+``STUDIO_SELF_INSTALL_ORGS`` (STU-CF-1a) has the same grammar and the same
+default. It lets the owner of a package, with ``studio:publish``, approve
+their own version in the org install, with the version and the
+``files_sha256`` of the consent read. :func:`self_install_allowed` is its one
+reader. The route passes the answer to the store as a choice, and the store
+reads no flag. A code version still needs the two code flags. A flip in
+production is the gate ``enforcement-flip``.
+
 ``STUDIO_MODULE_ACTIONS_ORGS`` (CE-4b) has the same grammar and the same
 default. It opens ``GET /studio/actions?modules=true``: one row for each
 module of an approved version that reaches the member. With the org off the
@@ -114,6 +129,30 @@ list, the door ignores the view id, and the call stays a direct call as before.
 run of a workflow also needs ``WORKFLOW_UNATTENDED_ORGS``. A flip in
 production is the gate ``enforcement-flip``.
 
+``STUDIO_FOLDER_ORGS`` (ONE-3, ``ai_studio.md`` §6.5) has the same grammar and
+the same default. It opens ``GET`` and ``PUT /studio/packages/{id}/tree``: the
+draft as a folder, split and joined by ``acb_common.studio_folder``. With the
+org off the list, both routes answer 404 and open no session.
+:func:`folder_allowed` calls its one reader, ``agent_oauth.studio_folder_allowed``
+(STU-ONE-5), and it also needs ``STUDIO_ORGS``. The reader also hides the three
+Studio folder tools of the MCP edge. A flip in production is the gate
+``enforcement-flip``.
+
+``STUDIO_REVISIONS_ORGS`` (G17 routes, task 5293, ``ai_studio_rows/G17.md``)
+has the same grammar and the same default. It opens the three routes of the
+save history of a draft: the list, the read of one revision and the revert.
+With the org off the list, each of the three answers 404.
+:func:`revisions_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
+
+``STUDIO_CODE_OPEN_ORGS`` (task 5540, D258, ``ai_studio_rows/J7.md``) has the
+same grammar and the same default. For each listed org, each member who holds
+``feature:studio`` may write code, until an admin restricts code to named
+people. With the org off the list, the code right is as before: the list
+decides, and an empty list is nobody. :func:`code_open_allowed` is its one
+reader, and it also needs ``STUDIO_ORGS``. A flip in production is the gate
+``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -125,6 +164,7 @@ from __future__ import annotations
 import functools
 from decimal import Decimal, InvalidOperation
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 
 
@@ -278,6 +318,37 @@ def press_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def folder_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (ONE-3). Default OFF. STU-ONE-5 (§6.5 rule
+    6): it calls ``agent_oauth.studio_folder_allowed``, the one reader of the
+    setting, so the MCP edge and the four folder routes read one rule. The
+    org comes from the session, never from request input (R5)."""
+    return agent_oauth.studio_folder_allowed(organization_id)
+
+
+def revisions_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_REVISIONS_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (G17 routes, task 5293). Default OFF. The one
+    reader of the setting. The org comes from the session, never from request
+    input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_revisions_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def code_open_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_OPEN_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (task 5540, D258). Default OFF. The one
+    reader of the setting. The org comes from the session, never from request
+    input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_open_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def skill_tests_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_SKILL_TESTS_ORGS`` holds the org, or holds ``*``
     (TOF-3b F4b). Default OFF. The one reader of the setting. The org comes
@@ -331,6 +402,31 @@ def code_approval_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_approval_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def code_screens_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_SCREENS_ORGS`` holds the org, or holds ``*``
+    (L1b). Default OFF. The one reader of the setting. With it on, a viewer
+    reads the screen files of an approved installed version, and, with
+    :func:`code_approval_allowed` too, a version of screen and module files
+    may be approved. The org comes from the session, never from request
+    input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_screens_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def self_install_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SELF_INSTALL_ORGS`` holds the org, or holds ``*``
+    (STU-CF-1a). Default OFF. The one reader of the setting. With it on, the
+    owner of a package with ``studio:publish`` approves their own version in
+    the org install (``packages_store.self_approve_for_org``). The org comes
+    from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_self_install_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

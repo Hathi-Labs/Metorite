@@ -44,6 +44,7 @@ from sqlalchemy.pool import NullPool
 
 # The two-org phase-4 fixture and its DB gate. Used by name for injection.
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import member_in_tx, rows_in_org
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -613,6 +614,7 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
         conn.execute(text("INSERT INTO organization (id) VALUES "
                           "(CAST(:a AS uuid)), (CAST(:b AS uuid))"), {"a": o1, "b": o2})
         conn.execute(text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+        member_in_tx(conn, role)  # Cloud SQL: alter the table after OWNER TO (5379)
         conn.execute(text(f"GRANT USAGE ON SCHEMA {schema} TO {role}"))
         conn.execute(text(f"GRANT SELECT, REFERENCES ON organization TO {role}"))
         conn.execute(text(f"GRANT SELECT ON app_user TO {role}"))
@@ -620,14 +622,8 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
             conn.execute(text(
                 f"ALTER TABLE {table} ADD CONSTRAINT {table}_org_fk FOREIGN KEY "
                 "(organization_id) REFERENCES organization (id) ON DELETE CASCADE"))
-            conn.execute(text(f"ALTER TABLE {table} OWNER TO {role}"))
-            conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
-            conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
-            conn.execute(text(
-                f"CREATE POLICY {table}_tenant_isolation ON {table} USING "
-                "(organization_id = current_setting('app.tenant_id', true)::uuid) "
-                "WITH CHECK "
-                "(organization_id = current_setting('app.tenant_id', true)::uuid)"))
+            # The rows go in before RLS: a login that is not a superuser
+            # (Cloud SQL) could not write them with no tenant after it.
             for j, org in enumerate((o1, o2)):
                 cols, vals = "user_id, organization_id", ":u, CAST(:o AS uuid)"
                 params: dict[str, object] = {"u": f"m{i}{j}@h312b.test", "o": org}
@@ -636,20 +632,40 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
                     params["d"] = DAY_A
                 conn.execute(text(f"INSERT INTO {table} ({cols}) VALUES ({vals})"),
                              params)
+            conn.execute(text(f"ALTER TABLE {table} OWNER TO {role}"))
+            conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+            conn.execute(text(
+                f"CREATE POLICY {table}_tenant_isolation ON {table} USING "
+                "(organization_id = current_setting('app.tenant_id', true)::uuid) "
+                "WITH CHECK "
+                "(organization_id = current_setting('app.tenant_id', true)::uuid)"))
 
-        def _state() -> dict:
-            return {t: (_orgs_of(conn, t), conn.execute(text(
+        def _fks(table: str) -> int:
+            return conn.execute(text(
                 "SELECT count(*) FROM pg_constraint "
                 "WHERE conrelid = CAST(:t AS regclass) AND contype = 'f'"),
-                {"t": t}).scalar()) for t in _TABLES}
+                {"t": table}).scalar()
 
-        before = _state()
+        def _seen(table: str) -> dict:
+            # FORCE RLS binds a login that is not a superuser, so read each
+            # org with its tenant bound. A row in no org of the two is lost
+            # here, and then the state differs, as it should.
+            return {r[0]: r[1] for org in (o1, o2) for r in rows_in_org(
+                conn, org, f"SELECT user_id, organization_id::text FROM {table} "
+                "WHERE organization_id = CAST(:org AS uuid)")}
+
+        # The rows before the run are the rows the test wrote. A read with a
+        # bound tenant here would leave app.tenant_id at '' and not unset, so
+        # the run would not be "no tenant" (task 5379).
+        before = {t: ({f"m{i}{j}@h312b.test": org for j, org in enumerate((o1, o2))},
+                      _fks(t)) for i, t in enumerate(_TABLES)}
         conn.execute(text(f"SET LOCAL ROLE {role}"))
         _run(conn, _body())
         _run(conn, _body())
         conn.execute(text("RESET ROLE"))
 
-        assert _state() == before
+        assert {t: (_seen(t), _fks(t)) for t in _TABLES} == before
         assert all(fk_count == 1 for _rows, fk_count in before.values())
         assert all(len(rows) == 2 for rows, _fk in before.values())
         assert _warnings(notices) == []

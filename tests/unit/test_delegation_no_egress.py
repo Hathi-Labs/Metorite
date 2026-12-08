@@ -57,6 +57,21 @@ from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     short_tmp,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pytest.importorskip("agent_framework", reason="MAF not installed")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -157,6 +172,10 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, P-3i (task 3959): the rename says open_world as each CRM
     # write does.
     "crm_rename_records",
+    # crm-assistant, CRM-M10 S10b (task 5352): the seven writes of the web forms
+    # say open_world as each CRM write does. A publish opens a public door.
+    "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+    "crm_close_form", "crm_new_form_link", "crm_delete_form",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })

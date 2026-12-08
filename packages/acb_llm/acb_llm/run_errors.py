@@ -105,6 +105,11 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # used its credits) or `run_ceiling_exceeded`. Each other 403 stays
     # `permission`.
     "credit_cap",
+    # Task 4731 (WB-45), the browser's own: a 409 whose body names
+    # `forwarded_thread`. The thread holds a message that was forwarded on
+    # WhatsApp, so the gateway refuses each web run in it, and the card
+    # offers no Retry. Each other 409 stays `run_in_progress`.
+    "forwarded_thread",
 )
 
 #: The longest raw text a RUN_ERROR keeps. It is shown inside the fold only.

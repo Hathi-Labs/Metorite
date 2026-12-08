@@ -52,6 +52,21 @@ mark ``zb.`` here, and every other state to the CRM.
 takes the entry (gap 3). The status of a connected row carries the result card
 of IN-9 (``acb_common.connector_result_card``).
 
+**The scopes (API-10c).** The save writes the scopes of the consent
+(``credential.scopes``), and a refresh never changes them. A connected row
+whose scopes lack the scope of an op reads ``needs_reconnect`` in the status,
+so the console offers "Connect again" (``connect.missing_scopes``). Only the
+ops of the missing scopes refuse (``api_egress.ready``).
+
+**The state (FLOW-1, ``integrations_console.md`` §3.11).** The callback
+reads the granted scopes of the token answer (``auth.granted_scopes``). An
+answer with no usable ``scope`` saves the asked list and the mark
+``scopes_unconfirmed``. Each status answer carries ``attention``, ``reasons``
+and ``missing`` from ``connect.attention``, the one function. ``finishing``
+comes only from the Books status with no ``?pick``, and only for the admin
+whose pending pick it is (:func:`_finishing`). A Redis fault or a slow read
+there gives the state of the row, never a 503.
+
 **Tenancy (R5).** The org and the member come from the server-side
 ``UserContext``, never from the request. The row is read and written inside
 ``tenant_session(org)``. The Redis keys carry the org (``TenantRedis``). The
@@ -177,6 +192,9 @@ PICK_NAMESPACE = "api-connect-pick"
 #: of the member, so a new start finds the old entry and revokes its token.
 PICK_MEMBER_NAMESPACE = "api-connect-pick-member"
 PENDING_TTL_S = 600
+#: FLOW-1: the longest wait for the read of the caller's pending pick in the
+#: status route. A slower read gives the state of the row.
+FINISHING_READ_TIMEOUT_S = 0.5
 
 #: Where the callback sends the browser. The BFF passes only these shapes.
 RETURN_OK = "/integrations?api_connected=zoho_books"
@@ -249,10 +267,17 @@ class StatusOut(BaseModel):
     #: API-5: the result card (IN-9) of a connected row, from
     #: ``acb_common.connector_result_card``. ``None`` while not connected.
     card: dict[str, Any] | None = None
-    #: API-10a: True when the template now has other ops than the row
-    #: approved (§2.2). Each call then answers 409 ``operations_changed``,
-    #: until an admin connects again. The console says so on the row.
+    #: API-10a: True when the row may not run the ops of the template now
+    #: (``connect.ops_approved``, §2.2, D-API-10). Each call then answers 409
+    #: ``operations_changed``, until an admin connects again. The console
+    #: says so on the row. API-10c: a new read op of Zoho Books leaves it
+    #: False. A missing scope sets ``status`` to ``needs_reconnect``.
     operations_changed: bool = False
+    #: FLOW-1 (``integrations_console.md`` §3.11.3): the one state, its
+    #: reason codes and what is missing. Never ``None``: ``none`` with no row.
+    attention: str = connect.ATTENTION_NONE
+    reasons: list[str] = Field(default_factory=list)
+    missing: dict[str, list[dict[str, str]]] = Field(default_factory=connect.empty_missing)
 
 
 class PickIn(BaseModel):
@@ -280,17 +305,34 @@ def _failed(code: str) -> RedirectResponse:
     return RedirectResponse(f"{RETURN_FAILED}{auth.safe_code(code) or 'failed'}", status_code=302)
 
 
-def _status(row: store.Connection | None, choices: list[Choice] | None = None) -> StatusOut:
+def _row_attention(template: Any, row: store.Connection | None, *,
+                   finishing: bool = False) -> dict[str, Any]:
+    """The three keys of §3.11.3 for *row* of *template* (FLOW-1)."""
     if row is None:
-        return StatusOut(choices=choices or [])
+        return connect.attention(None, None, template, None, None, finishing=finishing).keys()
+    return connect.attention(row.status, row.last_error, template, row.provider_meta,
+                             row.scopes, finishing=finishing).keys()
+
+
+def _status(row: store.Connection | None, choices: list[Choice] | None = None, *,
+            finishing: bool = False) -> StatusOut:
+    keys = _row_attention(TEMPLATE, row, finishing=finishing)
+    if row is None:
+        return StatusOut(choices=choices or [], **keys)
     meta = row.provider_meta
-    connected = row.status == store.STATUS_CONNECTED
+    status = row.status
+    connected = status == store.STATUS_CONNECTED
+    if connected and connect.missing_scopes(TEMPLATE, row.scopes):
+        # API-10c: the consent of the row lacks the scope of an op. The
+        # console draws "Connect again" from ``needs_reconnect``. The ops of
+        # the held scopes keep running until an admin connects again.
+        status, connected = store.STATUS_NEEDS_RECONNECT, False
     return StatusOut(
         connected=connected,
         # IN-9: the one card model. Nothing uses the connection yet: the chat
         # tools of API-4 are not built, so the card names no app.
         card=result_card(PROVIDER, apps=(), templates=()) if connected else None,
-        status=row.status,
+        status=status,
         location=str(meta.get(auth.META_LOCATION) or "") or None,
         organization_id=str(meta.get(connect.META_ORGANIZATION_ID) or "") or None,
         grant=str(meta.get(connect.META_GRANT) or "") or None,
@@ -298,7 +340,8 @@ def _status(row: store.Connection | None, choices: list[Choice] | None = None) -
         connected_by=row.connected_by,
         updated_at=row.updated_at,
         choices=choices or [],
-        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(TEMPLATE),
+        operations_changed=not connect.ops_approved(TEMPLATE, meta),
+        **keys,
     )
 
 
@@ -419,6 +462,33 @@ async def _drop_pending(org: str, member: str, nonce: str, event: str) -> bool:
     return True
 
 
+async def _pending_is_mine(org: str, member: str) -> bool:
+    """True when the index of *member* points at a live pending pick of
+    *member*. The index holds the nonce only, so the member of the ENTRY is
+    compared (``connect.pending_member``). A dead index entry is False."""
+    if not member:
+        return False
+    nonce = await _peek(org, PICK_MEMBER_NAMESPACE, _member_key(member))
+    if not nonce:
+        return False
+    raw = await _peek(org, PICK_NAMESPACE, str(nonce))
+    return raw is not None and connect.pending_member(raw) == member
+
+
+async def _finishing(org: str, member: str) -> bool:
+    """FLOW-1: True when *member* has a pending pick of this org (§3.11.3).
+
+    It reads Redis under :data:`FINISHING_READ_TIMEOUT_S`. A fault or a
+    timeout logs the class only and gives False, so the status route answers
+    with the state of the row and no 503."""
+    try:
+        return await asyncio.wait_for(_pending_is_mine(org, member),
+                                      timeout=FINISHING_READ_TIMEOUT_S)
+    except Exception as exc:  # the class only, a timeout too
+        _log.warning("api.connect_finishing_unread", error=type(exc).__name__)
+        return False
+
+
 async def _start_again(org: str, member: str) -> None:
     """API-5, gap 1 of §2.11: drop the admin's own older pending pick.
 
@@ -504,7 +574,10 @@ async def _finish(org: str, member: str, credential: SourceCredential,
             old = await _old_credential_locked(db, org)
             row = await store.save_credential(
                 db, org, PROVIDER, OWNING_APP, credential,
-                connected_by=member, scopes=connect.ZOHO_BOOKS_SCOPES,
+                # API-10c: the scopes of the consent that made this
+                # credential, never the constant of the running code. A
+                # refresh never writes the column (``store.update_tokens``).
+                connected_by=member, scopes=credential.scopes,
             )
     except Exception:
         await _revoke(credential, "save_failed")
@@ -586,13 +659,17 @@ async def zoho_books_callback(
     params = {"code": code, "accounts-server": server,
               **({"location": location} if location else {})}
     try:
+        # FLOW-1: the API connect reads the granted scopes of the answer.
         credential = await _crm_connection()._source().finish_consent(
-            params=params, scopes=connect.ZOHO_BOOKS_SCOPES)
+            params=params, scopes=connect.ZOHO_BOOKS_SCOPES, read_granted_scopes=True)
     except UntrustedHost as exc:
         raise HTTPException(status_code=400, detail="untrusted_host") from exc
     except SourceError as exc:
         _log.warning("api.connect_not_finished", code=auth.safe_code(exc.code) or "error")
         return _failed(exc.code or "exchange_failed")
+    # Counts only: never a scope name of the answer, never a token.
+    _log.info("api.connect_scopes", template=TEMPLATE.id, granted=len(credential.scopes),
+              confirmed=credential.provider_meta.get(connect.META_SCOPES_UNCONFIRMED) != "1")
     try:
         host = connect.template_host(TEMPLATE, auth.meta(credential, auth.META_API_DOMAIN))
     except UntrustedHost as exc:
@@ -724,12 +801,17 @@ async def zoho_books_status(
     """The state of the org's Zoho Books connection. No token, no blob.
 
     With ``pick``, it also names the organizations of the admin's own pending
-    pick. It reads the entry and leaves it.
+    pick. It reads the entry and leaves it. FLOW-1: with no ``pick``, the
+    admin whose pending pick waits reads ``attention`` ``finishing``. Each
+    other member reads the state of the row.
     """
     org = _organization(user)
     member = _member(user)
     choices: list[Choice] = []
-    if pick:
+    finishing = False
+    if not pick:
+        finishing = await _finishing(org, member)
+    else:
         try:
             raw = await _peek(org, PICK_NAMESPACE, pick)
         except Exception as exc:  # the class only
@@ -739,7 +821,7 @@ async def zoho_books_status(
             choices = [Choice(id=i, name=n) for i, n in pending.choices]
     async with tenant_session(org) as db:
         row = await store.get(db, org, PROVIDER, OWNING_APP)
-    return _status(row, choices)
+    return _status(row, choices, finishing=finishing)
 
 
 # ── The console disconnect ──────────────────────────────────────────────────
@@ -792,11 +874,17 @@ class SalesforceStatusOut(BaseModel):
     updated_at: datetime | None = None
     card: dict[str, Any] | None = None
     operations_changed: bool = False
+    #: FLOW-1 (§3.11.3). Never ``None``. Salesforce has no pick, so it is
+    #: never ``finishing``.
+    attention: str = connect.ATTENTION_NONE
+    reasons: list[str] = Field(default_factory=list)
+    missing: dict[str, list[dict[str, str]]] = Field(default_factory=connect.empty_missing)
 
 
 def _salesforce_status(row: store.Connection | None) -> SalesforceStatusOut:
+    keys = _row_attention(SALESFORCE, row)
     if row is None:
-        return SalesforceStatusOut()
+        return SalesforceStatusOut(**keys)
     meta = row.provider_meta
     connected = row.status == store.STATUS_CONNECTED
     try:
@@ -812,7 +900,8 @@ def _salesforce_status(row: store.Connection | None) -> SalesforceStatusOut:
         grant=str(meta.get(connect.META_GRANT) or "") or None,
         connected_by=row.connected_by,
         updated_at=row.updated_at,
-        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(SALESFORCE),
+        operations_changed=not connect.ops_approved(SALESFORCE, meta),
+        **keys,
     )
 
 
@@ -1027,7 +1116,9 @@ async def _org_room(org: str, template_id: str) -> None:
 async def _org_spend(org: str, member: str) -> None:
     """One call of the limiter, in the API namespace, before the test read."""
     try:
-        await mcp_tools._spend(org, member, namespace=api_egress.API_NAMESPACE)
+        await mcp_tools._spend(org, member, namespace=api_egress.API_NAMESPACE,
+                               member_cap=api_egress.API_MEMBER_CALLS_PER_MINUTE,
+                               org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
     except mcp_tools.LiveLimited as exc:
         raise HTTPException(status_code=429, detail={"code": "rate_limit"},
                             headers={"Retry-After": str(exc.retry_after)}) from None

@@ -97,11 +97,33 @@ export interface Picker {
  * project keeps the tree that it read.
  */
 export function pickerOf(door: StudioDataDoor, to: string, target: PickTarget): Picker {
+  // ONE-2: a door of sample rows reaches no live list. A CRM or core target gets sample names.
+  if (door.sample && (isCorePick(target) || isRelatedPick(target))) return samplePicker(to, target.label);
   if (isCorePick(target)) {
     return { label: target.label, search: (q, exclude) => searchCore(target, q, exclude), failed: corePickFailed };
   }
   if (isRelatedPick(target)) return relatedPicker(target);
   return { label: target.label, search: (q, exclude) => searchRecords(door, to, target, q, exclude), failed: pickFailed };
+}
+
+/** ONE-2: the sample names that a picker of a sample door offers. */
+export const SAMPLE_PICKS = 3;
+
+/**
+ * ONE-2. The picker of a CRM or core target on a door of sample rows: fixed sample names, filtered
+ * by the typed words. It reads nothing, so the app pane of the Studio IDE shows no live record.
+ */
+export function samplePicker(to: string, label: string): Picker {
+  const names = Array.from({ length: SAMPLE_PICKS }, (_, i) => ({ id: `sample-${to}-${i + 1}`, name: `Sample ${label.toLowerCase()} ${i + 1}` }));
+  return {
+    label,
+    search: async (query, exclude) => {
+      const q = query.trim().toLowerCase();
+      const skip = new Set(exclude);
+      return names.filter((n) => !skip.has(n.id) && (!q || n.name.toLowerCase().includes(q)));
+    },
+    failed: pickFailed,
+  };
 }
 
 /** True when the title field of the target takes `contains`. */
@@ -154,12 +176,5 @@ export function pickFailed(error: unknown): string {
   return error instanceof DoorReadError && error.message ? error.message : PICK_FAILED;
 }
 
-/** The ids of a picked relation draft, one on each line. */
-export function draftIds(draft: string): string[] {
-  return draft.split("\n").map((s) => s.trim()).filter(Boolean);
-}
-
-/** The draft of a list of ids. */
-export function idsDraft(ids: readonly string[]): string {
-  return [...new Set(ids)].join("\n");
-}
+/** The ids of a picked relation draft, and the draft of a list of ids. They are pure (`relationDraft.ts`). */
+export { draftIds, idsDraft } from "./relationDraft";

@@ -229,6 +229,9 @@ async def write_bodies(
     cold row gets its text and keeps the HTML that it holds, NULL for a row
     that held none. The row decides by its own ``received_at``, so a
     candidate needs no date."""
+    # persist imports this module, so the import stays here (task 5395).
+    from email_ingestion.persist import strip_nul  # noqa: PLC0415
+
     cold_before = html_tier.cold_before()
     for b in fetched:
         await db.execute(text(
@@ -238,9 +241,10 @@ async def write_bodies(
                       has_attachments = COALESCE(:ha, has_attachments),
                       updated_at = now()
                 WHERE id = :id"""),
-            {"id": b.id, "bt": b.body_text, "bh": b.body_html,
+            {"id": b.id, "bt": strip_nul(b.body_text),
+             "bh": strip_nul(b.body_html),
              "html_cold_before": cold_before,
-             "sn": b.snippet, "ha": b.has_attachments},
+             "sn": strip_nul(b.snippet), "ha": b.has_attachments},
         )
     if fetched:
         logger.info("body_backfill.done account=%s hydrated=%d", account_id,

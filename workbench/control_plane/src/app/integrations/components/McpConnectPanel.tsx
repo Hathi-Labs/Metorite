@@ -25,6 +25,7 @@ import type { McpCatalogEntry } from "@/lib/connectors";
 import { productName } from "@/lib/brand";
 
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   NOT_CONNECTED_YET,
   REPLACED_NOT_CONNECTED,
@@ -37,7 +38,7 @@ import {
   testOutcome,
 } from "../lib/catalog";
 import { mcpBody, mcpName, tickFormSwitch, type Connection } from "../lib/connections";
-import { NAMES_UNKNOWN, addServerBlocked, replacedServer } from "../lib/honest";
+import { NAMES_UNKNOWN, addServerBlocked, replacedServer, withTakenName } from "../lib/honest";
 import type { ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { AlwaysConfirmField, Field, ReplaceServerNotice } from "./AddMcpModal";
@@ -242,7 +243,12 @@ export function McpConnectResult({
         {result.text}
       </p>
       {result.ok && card ? (
-        <ConnectResultCardView card={card} onNext={(href) => onStudio?.(href)} className="mt-0 mx-0" />
+        <ConnectResultCardView
+          card={card}
+          onNext={(href) => onStudio?.(href)}
+          className="mt-0 mx-0"
+          connection={result.rowId ? { id: result.rowId, kind: "mcp" } : null}
+        />
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         {!result.ok && result.rowId ? (
@@ -288,6 +294,7 @@ export default function McpConnectPanel({
 }) {
   const { isMobile } = useViewMode();
   const router = useRouter();
+  const grantRefusal = useGrantRefusal();
   // "Add another" opens on a name that the org does not use yet.
   const [variantId, setVariantId] = useState(() => freeVariant(entry, existingNames ?? []).id);
   const [name, setName] = useState(() => serverName(entry, freeVariant(entry, existingNames ?? [])));
@@ -303,6 +310,9 @@ export default function McpConnectPanel({
   // The name that this panel added. A second try replaces it with no question.
   const [mine, setMine] = useState<string | null>(null);
   const [agreed, setAgreed] = useState<string | null>(null);
+  // Task 5186: a name that the gateway said is taken, though the list did not hold it.
+  const [taken, setTaken] = useState<string | null>(null);
+  const names = withTakenName(existingNames, taken);
   const [result, setResult] = useState<PanelResult | null>(null);
 
   // §3.10.4 rule 1: the own app is checked before the add.
@@ -337,9 +347,17 @@ export default function McpConnectPanel({
     if (alwaysConfirm !== null) form = tickFormSwitch(form, "always_confirm", alwaysConfirm);
     setBusy(true);
     setError(null);
-    const replaced = replacedOld || (form.name !== mine && (existingNames ?? []).includes(form.name));
+    const replaced = replacedOld || (form.name !== mine && (names ?? []).includes(form.name));
+    // A second try of this panel's own add replaces it with no question. A
+    // server of the org is replaced only after the tick. Every other add is
+    // create-only (task 5186).
+    const replacing = form.name === mine || ((names ?? []).includes(form.name) && agreed === form.name);
     try {
-      await api.addMcp(mcpBody(form));
+      if ((await api.addMcpServer(mcpBody(form), { replacing })) === "taken") {
+        // The list was stale. The form now shows the replace ask, and nothing was written.
+        setTaken(form.name);
+        return;
+      }
       // A new add ends any pass of this name. Only its own Test proves it.
       onTested(form.name, false);
       setMine(form.name);
@@ -347,7 +365,8 @@ export default function McpConnectPanel({
       onChanged();
       await finish(form.name, replaced);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The request failed. Try again.");
+      // Task 5189: a grant that changed reads the access again, and says so.
+      setError(grantRefusal(err) ?? (err instanceof Error ? err.message : "The request failed. Try again."));
     } finally {
       setBusy(false);
     }
@@ -407,7 +426,8 @@ export default function McpConnectPanel({
       onChanged();
       onClose();
     } catch (err) {
-      setResult({ ...result, text: err instanceof Error ? err.message : "The server was not removed. Try again." });
+      const text = grantRefusal(err) ?? (err instanceof Error ? err.message : "The server was not removed. Try again.");
+      setResult({ ...result, text });
     } finally {
       setConfirmRemove(false);
       setBusy(false);
@@ -449,7 +469,7 @@ export default function McpConnectPanel({
             off={off}
             checking={checking}
             error={error}
-            existingNames={existingNames === null ? null : existingNames.filter((n) => n !== mine)}
+            existingNames={names === null ? null : names.filter((n) => n !== mine)}
             agreed={agreed}
             onVariant={pickVariant}
             onName={setName}

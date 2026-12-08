@@ -79,6 +79,9 @@ def _pattern_words(pattern: str) -> str:
         "^[^\\x00-\\x1f\\x7f-\\x9f]+$": "no control characters",
         r"^https://[^\s]+$": "starts with `https://`",
         r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$": "form `owner/repo#N`",
+        # FLEET-9: the box of a switch and a masked name.
+        tools._SWITCH_BOX_PATTERN: "no `@`, no control or format characters",
+        tools._SWITCH_ACCOUNT_PATTERN: "a masked name, form `a***@example.com`",
     }[pattern]
 
 

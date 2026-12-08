@@ -346,8 +346,17 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
@@ -355,7 +364,7 @@ from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_common import studio_query
+from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     AccessError,
@@ -397,10 +406,12 @@ from acb_common.studio_fields import (
     autonumber_text,
     check_can_be_hot,
     entry_bytes,
+    filled_fields,
     hot_value,
     is_blank,
     lines_problem,
     max_entry_bytes,
+    notes_parent,
     off_list_target,
     parse_field_spec,
     record_json,
@@ -837,6 +848,11 @@ _CREATE_RECORD_SQL = (
     "r.created_at, r.updated_at FROM r"
 )
 
+#: D22b-1. The database clock of the batch: the start of the transaction, the
+#: same value that ``studio_records.created_at`` takes by default. It reads no
+#: table. :func:`_fill_notes` reads it once for each batch.
+_NOW_SQL = "SELECT now()"
+
 #: C15a. The next number of one autonumber field, in ONE atomic statement: an
 #: insert that starts at 1, and on a second call an increment of the stored
 #: value, under the row lock of the conflict. It never reads then writes. The
@@ -915,8 +931,32 @@ _CHANGE_SQL = (
     "INSERT INTO studio_record_changes "
     "(object_id, record_id, op, actor, via_kind, via_id, changes) "
     "VALUES (CAST(:oid AS uuid), CAST(:rid AS uuid), :op, :actor, :via_kind, :via_id, "
-    "CAST(:changes AS jsonb))"
+    "CAST(:changes AS jsonb)) RETURNING id"
 )
+
+#: D22c-1 fix round 3. The sink of :func:`collect_change_ids`, or None.
+_CHANGE_IDS: ContextVar[list[int | None] | None] = ContextVar("studio_change_ids",
+                                                               default=None)
+
+
+@contextmanager
+def collect_change_ids() -> Iterator[list[int | None]]:
+    """D22c-1 fix round 3. Collect the history row id of each write of the
+    batches that commit in this block, one item for each write, in order. A
+    write with no history row (an update that changes no value) gives None.
+    A batch that rolls back adds nothing.
+
+    The door (``routes/studio/invoke.py``) and the logic apply step use it, so
+    the run of a record event names the change that caused it. The id never
+    comes from a payload or a request. A fake ``apply_writes`` adds nothing,
+    so its events carry no change id, and the runs read fails closed."""
+    found: list[int | None] = []
+    token = _CHANGE_IDS.set(found)
+    try:
+        yield found
+    finally:
+        _CHANGE_IDS.reset(token)
+
 
 #: C4a-2. The rows of the change history of one record. The index
 #: ``(organization_id, object_id, record_id, id)`` serves each statement below.
@@ -944,6 +984,7 @@ _CHANGES_SCOPE_START_SQL = (
     f"SELECT max(id) {_CHANGES_OF_RECORD} "
     "AND jsonb_exists_any(changes, CAST(:wkeys AS text[]))"
 )
+
 
 #: The kinds of a ``via`` (C4a-1). The CHECK ``studio_record_changes_via_kind``
 #: holds the same two.
@@ -1386,6 +1427,9 @@ async def add_field(db: Any, object_id: str, spec: Mapping[str, Any]) -> FieldSp
     fields = await _fields(db, oid)
     if field.key in {f.key for f in fields}:
         raise FieldKeyTaken("This object has a field with this key. Choose another key.")
+    if field.fill is not None:
+        # D22b-1, belt and braces: `_plan_fields` refuses it first (`FILL_ADDED`).
+        raise ObjectStoreError("A field with fill comes only with a new object.")
     if len(fields) >= MAX_FIELDS_PER_OBJECT:
         raise BudgetExceeded(f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields.")
     if field.required and (await db.execute(text(_HAS_RECORDS_SQL), {"oid": oid})).scalar_one():
@@ -1691,11 +1735,18 @@ STORE_REFUSED = "store_refused"
 ACCESS_REFUSED = "access_refused"
 #: OPM-1a. An object option that a sync cannot change: append_only turned off.
 OPTION_CHANGED = "option_changed"
+#: D22b-1. A new field with ``fill`` on an object that the rows hold already.
+FILL_ADDED = "fill_added"
 
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
     "type", "many", "options", "to", "required", "label", "lines", "min", "max", "units", "format",
-    "normal", "critical", "conversions", "system")
+    "normal", "critical", "conversions", "system", "fill")
+
+
+#: D22b-1. The one text of a filled field that a sync adds to a stored object.
+_FILL_ADDED_TEXT = ("Field `{key}` of `{name}` is new and has `fill`, but `{name}` is "
+                    "published already. A notes object must be new. Make a new object.")
 
 
 #: C15a. The parts of an autonumber field that a sync cannot change, each read
@@ -1872,6 +1923,14 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
     has_records: bool | None = None
     for raw, spec in zip(item.raw_fields, item.fields, strict=True):
         cur = old.get(spec.key)
+        if cur is None and spec.fill is not None:
+            # D22b-1: a filled field comes only with its object. Records written
+            # before it would read as notes with no author, no time and an
+            # unchecked parent. So the rule holds with records and without.
+            problems.append(SyncProblem(
+                FILL_ADDED, item.name, field=spec.key,
+                message=_FILL_ADDED_TEXT.format(key=spec.key, name=item.name)))
+            continue
         if cur is None:
             if spec.required:
                 if has_records is None:
@@ -1947,6 +2006,31 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
                 message=f"Object `{row.name}` is not in the manifest. A published object "
                 "cannot go yet."))
     return items, problems
+
+
+#: The two kinds of a sync problem that remove a published part (G17 routes).
+REMOVED_KINDS = frozenset({OBJECT_REMOVED, FIELD_REMOVED})
+
+
+async def removed_parts(db: Any, package_id: str, objects: Any) -> list[SyncProblem]:
+    """The stored objects and fields of the package *package_id* that the
+    list *objects* does not hold: the problems of kind ``object_removed`` and
+    ``field_removed`` of the plan of :func:`sync_objects`. A publish makes
+    each stored part, so each one is live. The revert of a draft revision
+    asks it (``packages_store.revert_to_revision``, G17 routes, task 5293).
+
+    It runs the one plan, :func:`_plan_sync`, so the rule of a removal stays
+    in one place. It reads only, takes no lock and writes nothing. A
+    package with no stored object answers an empty list. *objects* that is
+    not a list reads as no objects."""
+    pid = _uuid(package_id, "package_id")
+    rows = await list_objects(db, pid)
+    if not rows:
+        return []
+    if isinstance(objects, str | bytes | Mapping) or not isinstance(objects, Sequence):
+        objects = []
+    _, problems = await _plan_sync(db, rows, objects)
+    return [p for p in problems if p.kind in REMOVED_KINDS]
 
 
 def _plan_rollup_parent(item: _Item, problems: list[SyncProblem]) -> None:
@@ -2654,6 +2738,82 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
     return view, None if row is None else _record(row)
 
 
+#: The history row of the write that caused a workflow run, as the history
+#: shows it to a strict viewer (D22c-1). ``routes/workflows/record_runs.py``
+#: puts it in its WHERE on ``workflow_runs``, with the binds ``rec``,
+#: ``since`` and ``keys``. The org comes from the bound session. It lives
+#: here because only this module holds SQL
+#: on ``studio_record_changes``. It is the predicate of the history page.
+RUN_CHANGE_SHOWN_SQL = f"""EXISTS (
+                SELECT 1 FROM studio_record_changes c
+                 WHERE c.organization_id = {_BOUND_ORG}
+                   AND c.record_id = CAST(:rec AS uuid)
+                   AND c.id = workflow_runs.change_id
+                   AND (CAST(:since AS bigint) IS NULL OR c.id >= CAST(:since AS bigint))
+                   AND (c.op <> 'update'
+                        OR jsonb_exists_any(c.changes, CAST(:keys AS text[]))))"""
+
+
+@dataclass(frozen=True)
+class RecordGate:
+    """D22c-1. What a viewer reads of the runs of one record: the two cuts of
+    :func:`list_record_changes`, for a read that holds no value. A run is cut
+    by the history row of the write that caused it (fix round 3).
+
+    ``live`` is False for a deleted record, which only the owner reads.
+    ``strict`` is False for the owner and for a viewer with no hidden key and
+    no row rule: that viewer reads each run. For a strict viewer, ``shown``
+    holds the keys that the history shows, ``timers`` the timers whose fields
+    are shown, and ``since`` the id of the scope start change of a row rule,
+    or None."""
+
+    live: bool
+    strict: bool = False
+    shown: frozenset[str] = frozenset()
+    timers: frozenset[str] = frozenset()
+    since: int | None = None
+
+
+async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: str,
+                      viewer: Viewer,
+                      only: Collection[str] | None = None) -> RecordGate | None:
+    """D22c-1. The gate and the cuts of a read about one record that holds no
+    value of it, such as its runs. It is the gate of
+    :func:`list_record_changes`, with the same two cuts: the hide and the scope
+    start. *only* narrows the keys, as for the history (J2a). Answers None when
+    the viewer may not read the record. A bad id raises
+    :class:`ObjectStoreError` before the first statement.
+
+    **Strict.** A viewer with a hidden key, with *only*, or that a row rule
+    binds. The owner and each other viewer read each run.
+
+    **The hide.** The same hidden set and the same shown keys as the history
+    (``maybe_hidden``, ``hidden`` and :func:`_history_shown`). The reader
+    applies them to the history row of the run, with the predicate of
+    ``_CHANGES_PAGE_SQL``. A timer shows when its due field and its pause
+    field are shown.
+
+    **The scope start.** The change id of :func:`_scope_start`. The reader
+    shows a run only when its change id is at or after it, as the history
+    shows each row from that id on."""
+    view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
+                                   viewer=viewer)
+    if view is None or (rec is None and not view.owner):
+        return None
+    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
+    hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
+    if not hidden and only is None and not view.scope.row_bound:
+        return RecordGate(rec is not None)
+    shown = _history_shown(await _fields(db, oid), hidden)
+    if only is not None:
+        shown &= frozenset(only)
+    timers = frozenset(
+        r.name for r in view.rules if r.kind == TIMER and r.field in shown
+        and (r.pause is None or r.pause.field in shown))
+    boundary = await _scope_start(db, view, oid, rid)
+    return RecordGate(rec is not None, True, shown, timers, boundary)
+
+
 async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,
                       viewer: Viewer, updated_at: datetime) -> Record | None:
     """D13c. Lock the record *record_id* of the object *object_id* for a
@@ -3166,30 +3326,33 @@ def _q_hot_row(i: int, rid: str) -> str:
     )
 
 
+#: The jsonb column of a record, for the shared casts of ``acb_common.jsonb_casts``.
+_RECORD_DATA = "r.data"
+
+
 def _q_data(kind: str, i: int) -> str:
     """The value of a field that is not hot, read from ``data`` with the
-    bound key of condition *i*, in the SQL type of its hot column."""
+    bound key of condition *i*, in the SQL type of its hot column.
+
+    DATA-2c (``datasets.md`` §5.1): the casts are the checked forms of
+    ``acb_common.jsonb_casts``, which the dataset compiler shares. The text
+    is the same as before, byte for byte (``test_data_query_compile.py``)."""
     kref = f"CAST(:fk{i} AS text)"
     if kind == "relation":
         # The id, in the one form that `studio_fields.relation_key` gives a hot row.
         rid = f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'object' THEN r.data -> {kref} ->> 'id' END)"
         return f"(CASE WHEN {rid} ~ {_UUID_FORM} THEN CAST({rid} AS uuid)::text ELSE {rid} END)"
     if kind in ("text", "email", "select", "person"):
-        return f"(r.data ->> {kref})"
+        return jsonb_casts.text_of(_RECORD_DATA, kref)
     if kind == "number":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'number' "
-                f"THEN CAST(r.data ->> {kref} AS numeric) END)")
+        return jsonb_casts.number_of(_RECORD_DATA, kref)
     if kind == "money":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref} -> 'minor') = 'number' "
-                f"THEN CAST(r.data -> {kref} ->> 'minor' AS numeric) END)")
+        return jsonb_casts.minor_of(_RECORD_DATA, kref)
     if kind == "date":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'string' "
-                f"THEN CAST((r.data ->> {kref}) || 'T00:00:00Z' AS timestamptz) END)")
+        return jsonb_casts.date_of(_RECORD_DATA, kref)
     if kind == "datetime":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'string' "
-                f"THEN CAST(r.data ->> {kref} AS timestamptz) END)")
-    return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'boolean' "
-            f"THEN CAST(r.data ->> {kref} AS boolean) END)")
+        return jsonb_casts.datetime_of(_RECORD_DATA, kref)
+    return jsonb_casts.boolean_of(_RECORD_DATA, kref)
 
 
 #: The number ops that get the float8 test (C2c), with its NON-STRICT operator.
@@ -4239,6 +4402,8 @@ class _Batch:
         self.objects: dict[str, _Held] = {}
         self.marks: dict[tuple[str, str], _Mark] = {}
         self.index = 0
+        #: D22c-1 fix round 3. The history row id of each write, by its index.
+        self.change_ids: dict[int, int] = {}
         #: The roll-ups that read an object of this batch (C7b): the object id of
         #: the parent, its name and the rule.
         self.rollups: list[tuple[str, str, Rule]] = []
@@ -4258,6 +4423,9 @@ class _Batch:
         #: C15a. The day of the batch in the zone of the org, as YYYY-MM-DD. It
         #: is read once, under the org lock, by :func:`_batch_day`.
         self.day: str | None = None
+        #: D22b-1. The database clock of the batch, as a ``datetime`` value. It
+        #: is read once, by :func:`_fill_notes`.
+        self.now: str | None = None
         #: The sources, the deadline and the count of the lookups (C19).
         self.lookups: _Lookups = _Lookups()
 
@@ -4766,6 +4934,58 @@ async def _check_cross_relations(db: Any, batch: _Batch, deadline: float) -> Non
                     raise _no_target(key, app, name)
 
 
+# --- the parent of a note (D22b-1) ---------------------------------------------
+#
+#   4b'. `_check_note_parents` runs after the cross-package check, under the one
+#        deadline of the batch. Each new note names in `on` a record of the
+#        parent object, of this package and this org. A missing, malformed,
+#        other-package and other-org id gets one text. A parent object with
+#        `access` refuses each note, so the check fails closed.
+
+
+def _no_note_parent(parent: str) -> FieldError:
+    """D22b-1. The one text of a note whose ``on`` names no record of its
+    parent. It never holds the id."""
+    return FieldError("on", f"Field `on` names no `{parent}` record of this app.")
+
+
+async def _check_note_parents(db: Any, batch: _Batch, deadline: float) -> None:
+    """Step 4b' (D22b-1). Each note that the batch creates names a record of
+    its parent object (:func:`studio_fields.notes_parent`). An update of a
+    note never comes here, because a notes object is append-only. A batch
+    with no note runs no statement. Each other batch runs two statements for
+    each notes object: the parent object, then its records."""
+    notes = {oid: notes_parent(held.fields) for oid, held in batch.objects.items()
+             if filled_fields(held.fields)}
+    if not notes:
+        return
+    wanted: dict[str, dict[str, int]] = {}
+    for (oid, _rid), mark in sorted(batch.marks.items(), key=lambda kv: kv[1].index):
+        if oid not in notes or mark.before is not None or mark.after is None:
+            continue
+        parent = notes[oid]
+        ids = _relation_ids(FieldSpec("on", "relation"), mark.after.get("on"))
+        key = relation_key(ids[0]) if len(ids) == 1 else ""
+        if parent is None or not _plain_id(key):
+            batch.index = mark.index
+            raise _no_note_parent(parent or "parent")
+        wanted.setdefault(oid, {}).setdefault(key, mark.index)
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        for oid, ids in sorted(wanted.items()):
+            parent = str(notes[oid])
+            row = (await timed.execute(text(_OBJECT_BY_NAME_SQL), {
+                "pid": batch.pid, "name": parent})).first()
+            found: set[str] = set()
+            if row is not None and _json(row[8]) is None:
+                read = {"oid": str(row[0]), "pid": batch.pid, "ids": sorted(ids)}
+                found = {str(r[0]) for r in (await timed.execute(
+                    text(_LINE_PARENTS_SQL), read)).all()}
+            for rid, index in sorted(ids.items(), key=lambda kv: kv[1]):
+                if rid not in found:
+                    batch.index = index
+                    raise _no_note_parent(parent)
+
+
 def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
     """C8a. A write that names a key hidden from the viewer is refused: the
     viewer cannot read the value back, and a refusal of it would show it.
@@ -5040,6 +5260,44 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
     return out
 
 
+def _refuse_filled_keys(held: _Held, data: Any) -> None:
+    """D22b-1. A caller never writes a filled field (``fill``): the store fills
+    the author and the time of a note. A body that names the key is refused,
+    on a create and on an update, whatever the value. The refusal names the
+    field and shows no value. A hidden key gets no refusal of its own, as in
+    :func:`_refuse_autonumber_keys`. A2 lets no notes object take ``access``."""
+    if not isinstance(data, Mapping):
+        return
+    hidden = (held.scope.maybe_hidden()
+              if held.scope is not None and not held.scope.open else frozenset())
+    for f in filled_fields(held.fields):
+        if f.key in data and f.key not in hidden:
+            raise FieldError(
+                f.key, f"Field `{f.key}` is filled by the store, from who writes and when. "
+                "Write no value for it.")
+
+
+async def _fill_notes(db: Any, batch: _Batch, held: _Held, data: Any) -> Any:
+    """D22b-1. The record *data* of a create with each filled field: the email
+    of the session viewer for ``author``, and the database clock for
+    ``created``. It never reads a value from the body, which
+    :func:`_refuse_filled_keys` refused first."""
+    fields = filled_fields(held.fields)
+    if not fields or not isinstance(data, Mapping):
+        return data
+    out = dict(data)
+    for f in fields:
+        if f.fill == "author":
+            out[f.key] = batch.viewer.email
+        elif f.fill == "created":
+            if batch.now is None:
+                when = (await db.execute(text(_NOW_SQL))).scalar_one()
+                utc = when.astimezone(UTC).replace(tzinfo=None)
+                batch.now = utc.isoformat(timespec="microseconds") + "Z"
+            out[f.key] = batch.now
+    return out
+
+
 #: D13b-2. The one sentence of a file id that an update may not set. It is the
 #: same for each cause: a file of another org, package, object, record or field,
 #: or an id that names no file. So a refusal tells nothing of a file elsewhere.
@@ -5107,6 +5365,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     if step.op == "create":
         _refuse_hidden_write(held, step.data, create=True)
         _refuse_autonumber_keys(held, step.data)
+        _refuse_filled_keys(held, step.data)
         if linked is not None and isinstance(step.data, Mapping):
             # C13: the line takes its parent from the batch, never from its data.
             step = replace(step, data={**step.data, linked[0].via: {"id": linked[1]}})
@@ -5116,6 +5375,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = with_rollup_zero(held.plan, data)
         # C15a: the number comes in this SAVEPOINT, so a refusal below rolls it back.
         data = await _fill_autonumbers(db, batch, oid, held, data)
+        # D22b-1: the author and the time of a note come from the session and the clock.
+        data = await _fill_notes(db, batch, held, data)
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
@@ -5158,6 +5419,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         _check_line_of(held, linked[0], linked[1], mark.after)
     _refuse_hidden_write(held, changes)
     _refuse_autonumber_keys(held, changes)
+    _refuse_filled_keys(held, changes)
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
@@ -5194,10 +5456,15 @@ async def _record_change(db: Any, batch: _Batch, op: str, oid: str, rid: str,
     Its one caller is :func:`_apply_write`. A derived write of a roll-up
     parent (:func:`_derive_parent`) writes no row."""
     kind, ident = batch.via if batch.via is not None else (None, None)
-    await db.execute(text(_CHANGE_SQL), {
+    made = await db.execute(text(_CHANGE_SQL), {
         "oid": oid, "rid": rid, "op": op, "actor": batch.who, "via_kind": kind,
         "via_id": ident,
         "changes": json.dumps(dict(changes), ensure_ascii=False, allow_nan=False)})
+    # D22c-1 fix round 3: the id of the row, for the run of the event. A
+    # hermetic fake of the session may answer no row, so its write has none.
+    found = made.scalar() if hasattr(made, "scalar") else None
+    if isinstance(found, int):
+        batch.change_ids[batch.index] = found
 
 
 def _derived_moves(rule: Rule, mark: _Mark) -> bool:
@@ -5574,6 +5841,7 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     await _check_line_parents(db, batch, deadline)
     await _check_cross_relations(db, batch, deadline)
+    await _check_note_parents(db, batch, deadline)
     await _recompute_parents(db, batch, deadline)
     _check_org_caps(batch, usage, await _org_usage(db))
     keys = _check_records(batch)
@@ -5642,6 +5910,9 @@ async def _apply_batch(db: Any, who: str, pid: str, steps: list[Write],
             # The cause would carry the text that the mask hides.
             raise BatchError(batch.index, shown) from None
         raise BatchError(batch.index, exc) from exc
+    sink = _CHANGE_IDS.get()
+    if sink is not None:
+        sink.extend(batch.change_ids.get(i) for i in range(len(steps)))
     return answers
 
 
@@ -6070,7 +6341,9 @@ _TIMER_TIMEOUT_MESSAGE = "The breaches of this timer took too long to read."
 #: holds the head of the list. The due time is the hot ``v_ts``, in UTC, with
 #: microseconds. Each table names the bound org.
 _TIMER_DUE_SQL = (
-    "SELECT h.record_id::text, d.due_at FROM studio_record_hot h "
+    "SELECT h.record_id::text, d.due_at, (SELECT max(c.id) FROM studio_record_changes c "
+    f"WHERE c.{_OF_ORG} AND c.object_id = h.object_id AND c.record_id = h.record_id) "
+    "FROM studio_record_hot h "
     "CROSS JOIN LATERAL (SELECT to_char(h.v_ts AT TIME ZONE 'UTC', "
     "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS due_at) d "
     f"WHERE h.{_OF_ORG} AND h.object_id = CAST(:oid AS uuid) "
@@ -6105,6 +6378,10 @@ class TimerDue:
 
     record_id: str
     due_at: str
+    #: D22c-1 fix round 3. The last history row of the record in the snapshot
+    #: of the read, so the breach is of the state after that change. None
+    #: when the record has no history row.
+    change_id: int | None = None
 
 
 async def timer_of(db: Any, *, package_id: Any, object_name: Any,
@@ -6166,7 +6443,9 @@ async def due_timer_records(db: Any, timer: Timer, *, armed_at: datetime, workfl
     deadline = _clock() + TIMER_READ_TIMEOUT_MS / 1000
     async with _time_limit(db, deadline, _TIMER_TIMEOUT_MESSAGE) as timed:
         rows = (await timed.execute(text(_TIMER_DUE_SQL), binds)).all()
-    return [TimerDue(record_id=str(r[0]), due_at=str(r[1])) for r in rows]
+    return [TimerDue(record_id=str(r[0]), due_at=str(r[1]),
+                     change_id=r[2] if len(r) > 2 and isinstance(r[2], int) else None)
+            for r in rows]
 
 
 def timer_print(rule: Rule) -> dict[str, Any]:

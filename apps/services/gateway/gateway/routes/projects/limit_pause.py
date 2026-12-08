@@ -129,9 +129,14 @@ def paused_limit_sql(run: str = "r", *, young: bool = False) -> str:
     With *young* (the sweep only), a limit counts only while
     :data:`YOUNG_SQL` holds. So a stranded run that a limit stopped for
     good gets the ``agent_quiet`` nudge again. The display never passes it."""
+    return f"(SELECT {_WORD_SQL}{_newest_limit_sql(run, young=young)})"
+
+
+def _newest_limit_sql(run: str, *, young: bool = False) -> str:
+    """The ``FROM`` to ``LIMIT 1`` of :func:`paused_limit_sql`: the one limit
+    item ``m.lim`` that holds the open run *run*."""
     match = limit_match_sql(run, "m.lim -> 'lanes'", "h.host_label")
     return (
-        f"(SELECT {_WORD_SQL}"
         "  FROM agent_box_health h"
         "  CROSS JOIN LATERAL jsonb_array_elements(h.limits) AS m(lim)"
         f" WHERE h.organization_id = {run}.organization_id"
@@ -142,26 +147,47 @@ def paused_limit_sql(run: str = "r", *, young: bool = False) -> str:
         f"       - make_interval(secs => {int(agent_oauth.BOX_LIMIT_FRESH_S)})"
         f"   AND {match}"
         + (f"   AND {YOUNG_SQL}" if young else "")
-        + f"  ORDER BY {_RANK_SQL}, h.limits_at DESC"
-        "  LIMIT 1)"
+        + f"  ORDER BY {_RANK_SQL}, h.limits_at DESC NULLS LAST"
+        "  LIMIT 1"
     )
 
 
-#: The wire word of each task run of ``:ids``, in the bound org.
+#: FLEET-4. The reset time of ``m.lim``, for a ``subscription`` limit whose
+#: reset is still to come. Else NULL, so no surface promises a past time.
+_RESETS_SQL = (
+    "CASE WHEN m.lim ->> 'kind' = 'subscription'"
+    "  AND CAST(m.lim ->> 'resets_at' AS timestamptz) > now()"
+    " THEN m.lim ->> 'resets_at' END"
+)
+
+#: The wire word and the reset time of each task run of ``:ids`` that reads
+#: paused, in the bound org. Both come from the same limit item.
 _PAUSED_RUNS_SQL = (
-    f"SELECT r.id, {paused_limit_sql('r')} AS paused"
+    "SELECT r.id, p.paused, p.resets_at"
     "  FROM pm_agent_runs r"
+    f" CROSS JOIN LATERAL (SELECT {_WORD_SQL} AS paused, {_RESETS_SQL} AS resets_at"
+    f"{_newest_limit_sql('r')}) p"
     " WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
 )
 
 
-async def paused_of(db: Any, run_ids: list[str]) -> dict[str, str]:
-    """``{run_id: word}`` for each run of *run_ids* that reads paused. The
-    caller checked the flag and that the viewer may see each run."""
+async def paused_marks(db: Any, run_ids: list[str]) -> dict[str, tuple[str, str | None]]:
+    """``{run_id: (word, resets_at)}`` for each run of *run_ids* that reads
+    paused. One query for the list. The caller checked the flag and that the
+    viewer may see each run."""
     if not run_ids:
         return {}
     rows = (await db.execute(text(_PAUSED_RUNS_SQL), {"ids": run_ids})).fetchall()
-    return {str(r.id): str(r.paused) for r in rows if r.paused is not None}
+    return {
+        str(r.id): (str(r.paused), str(r.resets_at) if r.resets_at else None)
+        for r in rows
+        if r.paused is not None
+    }
+
+
+async def paused_of(db: Any, run_ids: list[str]) -> dict[str, str]:
+    """``{run_id: word}`` of :func:`paused_marks`, for the map."""
+    return {run: mark[0] for run, mark in (await paused_marks(db, run_ids)).items()}
 
 
 #: The task runs of one member that match one limit of one machine, newest
@@ -227,5 +253,6 @@ __all__ = [
     "limit_runs",
     "limits_on",
     "paused_limit_sql",
+    "paused_marks",
     "paused_of",
 ]

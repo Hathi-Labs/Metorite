@@ -202,6 +202,8 @@ An unmet connection makes the install `needs_setup` (`package_host.md` §5.4). I
 
 Today an organization install needs an approved version. The publisher and the owner cannot approve it (PKG-Q10). A company with one admin would then never finish an install.
 
+**Amended 2026-12-07 (owner, "yes go", epic 5541).** PKG-Q10 has one exception now, the solo org install of STU-CF-1a (`package_host.md` §6.2). The owner of a package approves their own version in the org install of their own org, behind `STUDIO_SELF_INSTALL_ORGS`. It does not cover a listing of the App Store. A bundle from another origin still needs this review or a second holder of `studio:publish`.
+
 **The owner decided this on 2026-11-30 (MKT-Q5, task 2820).** The review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file. This holds for the exact reviewed bytes only.
 
 1. `studio/packages_store.py` gains one review move, `bundle`, from `auto` to `approved`. It stays the one writer of `review_status`.

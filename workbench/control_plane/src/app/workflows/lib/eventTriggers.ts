@@ -18,9 +18,90 @@ export const EVENT_SOURCES: { value: string; label: string }[] = [
   { value: "studio", label: "Studio records" },
 ];
 
-export const KNOWN_EVENT_SOURCES = EVENT_SOURCES.map((s) => s.value);
+/**
+ * CRM-FORMS S3b (task 5009): the event `crm.form.submitted` of a CRM web form.
+ * The picker offers it only while `GET /crm/mode` answers `forms: true`, so it
+ * is not in `EVENT_SOURCES`. A stored `crm` row always shows, and never as
+ * retired (`eventSourceOptions`).
+ */
+export const CRM_SOURCE = "crm";
+export const CRM_FORM_SUBMITTED = "crm.form.submitted";
+export const CRM_EVENT_SOURCE = { value: CRM_SOURCE, label: "CRM forms" };
+export const CRM_EVENT_TYPES: { value: string; label: string }[] = [
+  { value: CRM_FORM_SUBMITTED, label: "Form submitted" },
+];
+
+/**
+ * WB-46a follow-up (task 5515): the event `channel.message` of a WhatsApp
+ * message. The gateway serves it in `event_topics` of the catalog only to an
+ * org on `WHATSAPP_CHANNEL_EVENTS_ORGS`. The picker offers it only while the
+ * catalog serves that topic, so it is not in `EVENT_SOURCES`. A stored
+ * `whatsapp` row always shows, and never as retired.
+ */
+export const WHATSAPP_SOURCE = "whatsapp";
+export const WHATSAPP_CHANNEL_MESSAGE = "channel.message";
+export const WHATSAPP_EVENT_SOURCE = { value: WHATSAPP_SOURCE, label: "WhatsApp" };
+
+export const KNOWN_EVENT_SOURCES = [
+  ...EVENT_SOURCES.map((s) => s.value),
+  CRM_SOURCE,
+  WHATSAPP_SOURCE,
+];
+
+/** True when the catalog topics hold the WhatsApp channel message. */
+export function catalogOffersWhatsapp(
+  topics: { source: string; event_type: string }[] | undefined,
+): boolean {
+  return Boolean(
+    topics?.some(
+      (t) => t.source === WHATSAPP_SOURCE && t.event_type === WHATSAPP_CHANNEL_MESSAGE,
+    ),
+  );
+}
 
 export const STUDIO_SOURCE = "studio";
+
+/**
+ * The options of the source picker of one row. "CRM forms" shows when the org
+ * takes forms, or when the row already holds it. A stored source that no list
+ * knows shows as retired, so the control never draws blank.
+ */
+export function eventSourceOptions(
+  source: string,
+  crmForms: boolean,
+  whatsapp = false,
+): { value: string; label: string }[] {
+  const out = [...EVENT_SOURCES];
+  if (crmForms || source === CRM_SOURCE) out.push(CRM_EVENT_SOURCE);
+  if (whatsapp || source === WHATSAPP_SOURCE) out.push(WHATSAPP_EVENT_SOURCE);
+  if (!KNOWN_EVENT_SOURCES.includes(source)) {
+    out.push({ value: source, label: `(retired) ${source}` });
+  }
+  return out;
+}
+
+export function isWhatsapp(t: TriggerSpec): boolean {
+  return sourceOf(t) === WHATSAPP_SOURCE;
+}
+
+export function isCrm(t: TriggerSpec): boolean {
+  return sourceOf(t) === CRM_SOURCE;
+}
+
+/** The source that owns an event type by its prefix, or "" for a provider type. */
+function typeOwner(type: string): string {
+  if (type.startsWith("studio.")) return STUDIO_SOURCE;
+  if (type.startsWith("crm.")) return CRM_SOURCE;
+  if (type === WHATSAPP_CHANNEL_MESSAGE) return WHATSAPP_SOURCE;
+  return "";
+}
+
+/** The source as an owner of typed events: Studio and CRM own theirs. */
+function sourceOwner(source: string): string {
+  return source === STUDIO_SOURCE || source === CRM_SOURCE || source === WHATSAPP_SOURCE
+    ? source
+    : "";
+}
 
 export const STUDIO_EVENT_TYPES: { value: string; label: string }[] = [
   { value: "studio.record.created", label: "Record created" },
@@ -78,8 +159,9 @@ export function removeAt(triggers: TriggerSpec[], index: number): TriggerSpec[] 
 
 /**
  * Change the source of one event trigger. A change away from Studio drops the
- * filter, because only Studio reads it. A change to Studio drops a stale
- * event type, because no other source names a Studio event.
+ * filter, because only Studio reads it. An event type that another source
+ * owns leaves, so a Studio type never stays on a CRM row, and the reverse.
+ * The CRM source takes its one type, `crm.form.submitted`.
  */
 export function setSource(
   triggers: TriggerSpec[],
@@ -91,7 +173,9 @@ export function setSource(
   const config: Record<string, unknown> = { ...t.config, source };
   const type = String(config.event_type ?? "");
   if (source !== STUDIO_SOURCE) delete config.filter;
-  if ((source === STUDIO_SOURCE) !== type.startsWith("studio.")) delete config.event_type;
+  if (typeOwner(type) !== sourceOwner(source)) delete config.event_type;
+  if (source === CRM_SOURCE) config.event_type = CRM_FORM_SUBMITTED;
+  if (source === WHATSAPP_SOURCE) config.event_type = WHATSAPP_CHANNEL_MESSAGE;
   return patchAt(triggers, index, { config });
 }
 

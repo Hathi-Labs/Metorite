@@ -11,6 +11,9 @@
  * the published app full-page, drafts (and editors) jump into the Workshop.
  */
 
+import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
+import { useConfirmedDelete } from "@/components/studio/useConfirmedDelete";
+import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
@@ -26,6 +29,7 @@ import {
   changedWords, effectiveFilter, libraryCounts, membersPill, mergeLibrary, orgCard,
   packageShows, type PackageCard as PackageCardData,
 } from "@/lib/studio/packageLibrary";
+import { canDeleteWorkshopApp, workshopDeleteCopy, workshopDeleteUrl } from "@/lib/studio/libraryDelete";
 import { buildHref } from "@/lib/studio/packageDraft";
 import { STUDIO_OFF, type OrgPackage, type PackageSummary, listOrgPackages, listPackages } from "@/lib/studio/realDoor";
 
@@ -87,6 +91,7 @@ function AppCard({
   onTogglePin,
   onToggleTemplate,
   onUseTemplate,
+  onDeleted,
 }: {
   app: AppMeta;
   onOpen: () => void;
@@ -94,79 +99,48 @@ function AppCard({
   onTogglePin: () => void;
   onToggleTemplate: () => void;
   onUseTemplate: () => void;
+  onDeleted: (archived: boolean) => void;
 }) {
   const isLive = !!app.live_version;
   const canEdit = app.role === "own" || app.role === "edit";
   const showWorkshop = !isLive || canEdit;
   const hasUsage = (app.month_calls ?? 0) > 0;
+  const isArchived = app.status === "archived";
+  const open = isLive ? onOpen : showWorkshop ? onWorkshop : undefined;
+  const remove = useConfirmedDelete(workshopDeleteUrl(app.slug), workshopDeleteCopy(app), onDeleted);
+  // Duplicate is the fork route, which needs view access only.
+  const menu: CardMenuItem[] = [
+    { label: "Open", icon: "ExternalLink", onSelect: () => open?.() },
+    { label: "Duplicate", icon: "Copy", onSelect: onUseTemplate },
+    { label: app.pinned ? "Unpin" : "Pin to sidebar", icon: app.pinned ? "PinOff" : "Pin", onSelect: onTogglePin },
+    ...(canEdit
+      ? [{ label: app.is_template ? "Remove from templates" : "Mark as template", icon: "LayoutTemplate", onSelect: onToggleTemplate }]
+      : []),
+    ...(canDeleteWorkshopApp(app) ? [{ label: "Delete", icon: "Trash2", onSelect: remove.ask, danger: true }] : []),
+  ];
   return (
+    <div className="relative flex min-w-0" data-app-card={app.slug}>
     <button
-      onClick={isLive ? onOpen : showWorkshop ? onWorkshop : undefined}
+      onClick={open}
       className="group relative text-left w-full p-3 sm:p-4 rounded-xl border tech-transition flex flex-col gap-2.5 border-border bg-card hover:border-primary/40 hover:bg-secondary/30"
     >
-      <div className="absolute top-2 right-2 flex items-center gap-0.5">
-        {canEdit && (
-          <span
-            role="button"
-            tabIndex={0}
-            title={app.is_template ? "Remove from templates gallery" : "Mark as template"}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleTemplate();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.stopPropagation();
-                onToggleTemplate();
-              }
-            }}
-            className={`p-1.5 rounded-lg tech-transition ${
-              app.is_template
-                ? "text-accent opacity-100"
-                : "text-muted-foreground reveal-on-hover hover:text-foreground"
-            }`}
-          >
-            <Icon name="LayoutTemplate" className="w-3.5 h-3.5" />
-          </span>
-        )}
-        <span
-          role="button"
-          tabIndex={0}
-          title={app.pinned ? "Unpin" : "Pin to sidebar"}
-          onClick={(e) => {
-            e.stopPropagation();
-            onTogglePin();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.stopPropagation();
-              onTogglePin();
-            }
-          }}
-          className={`p-1.5 rounded-lg tech-transition ${
-            app.pinned
-              ? "text-primary opacity-100"
-              : "text-muted-foreground reveal-on-hover hover:text-foreground"
-          }`}
-        >
-          {app.pinned ? (
-            <Icon name="Pin" className="w-3.5 h-3.5 fill-current" />
-          ) : (
-            <Icon name="PinOff" className="w-3.5 h-3.5" />
-          )}
-        </span>
-      </div>
       <div className="flex items-start gap-3">
         <div
           className={`w-9 h-9 rounded-lg border border-border flex items-center justify-center text-lg shrink-0 ${glyphGradient(app.slug)}`}
         >
           {app.icon || "▦"}
         </div>
-        <div className="min-w-0 flex-1 pr-5">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-foreground truncate">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-6">
+            <h3 title={app.name} className="max-w-full text-sm font-semibold text-foreground truncate">
               {app.name}
             </h3>
+            {app.pinned && (
+              <span title="Pinned to sidebar" className="shrink-0 text-primary">
+                <Icon name="Pin" className="w-3 h-3 fill-current" />
+                <span className="sr-only">Pinned to sidebar</span>
+              </span>
+            )}
             {app.role !== "use" && (
               <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground shrink-0">
                 {app.role === "own" ? "owner" : "editor"}
@@ -179,15 +153,19 @@ function AppCard({
             <span className="truncate">by {app.owner_email.split("@")[0]}</span>
             <span>·</span>
             <Icon name="Clock" className="w-3 h-3 shrink-0" />
-            <span>{formatRelative(app.updated_at)}</span>
+            <span className="shrink-0 whitespace-nowrap">{formatRelative(app.updated_at)}</span>
           </div>
         </div>
       </div>
       <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2 min-h-[2rem]">
         {app.description || "No description yet."}
       </p>
-      <div className="flex items-center gap-2 mt-auto pt-1">
-        {isLive ? (
+      <div data-card-footer className="flex flex-wrap items-center gap-2 mt-auto pt-1">
+        {isArchived ? (
+          <span className="text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full text-muted-foreground bg-secondary">
+            Archived
+          </span>
+        ) : isLive ? (
           <span className="text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full text-success bg-success/10">
             Live
           </span>
@@ -210,59 +188,65 @@ function AppCard({
             {formatCost(app.month_cost_usd ?? 0)}
           </span>
         )}
-        <div className="flex-1" />
-        {app.is_template && (
-          <span
-            role="link"
-            tabIndex={0}
-            title="Start a new app from this template"
-            onClick={(e) => {
-              e.stopPropagation();
-              onUseTemplate();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
+        <span className="ml-auto flex items-center gap-2">
+          {app.is_template && (
+            <span
+              role="link"
+              tabIndex={0}
+              title="Start a new app from this template"
+              onClick={(e) => {
                 e.stopPropagation();
                 onUseTemplate();
-              }
-            }}
-            className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:opacity-80 tech-transition"
-          >
-            <Icon name="GitFork" className="w-3 h-3" />
-            Use
-          </span>
-        )}
-        {showWorkshop && (
-          <span
-            role="link"
-            tabIndex={0}
-            onClick={(e) => {
-              e.stopPropagation();
-              onWorkshop();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.stopPropagation();
+                  onUseTemplate();
+                }
+              }}
+              className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:opacity-80 tech-transition"
+            >
+              <Icon name="GitFork" className="w-3 h-3" />
+              Use
+            </span>
+          )}
+          {showWorkshop && (
+            <span
+              role="link"
+              tabIndex={0}
+              onClick={(e) => {
                 e.stopPropagation();
                 onWorkshop();
-              }
-            }}
-            className="text-[11px] font-semibold text-primary hover:opacity-80 tech-transition"
-          >
-            Workshop →
-          </span>
-        )}
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.stopPropagation();
+                  onWorkshop();
+                }
+              }}
+              className="text-[11px] font-semibold text-primary hover:opacity-80 tech-transition"
+            >
+              Workshop →
+            </span>
+          )}
+        </span>
       </div>
     </button>
+      <CardMenu name={app.name} items={menu} className="absolute top-2 right-2" />
+      {remove.dialog}
+    </div>
   );
 }
 
 // ─── Package card ─────────────────────────────────────────────────────────
 
 /** A Studio package. The whole card is a link to the app page. */
-function PackageCard({ card, onOpen }: { card: PackageCardData; onOpen: () => void }) {
+function PackageCard({ card, onOpen, onDeleted }: { card: PackageCardData; onOpen: () => void; onDeleted: () => void }) {
+  // The list of packages is the member's own, so each card may offer Delete.
+  const remove = usePackageDelete(card.id, onDeleted);
   const live = card.state === "live";
   return (
-    <div className="group flex w-full flex-col rounded-xl border tech-transition border-border bg-card hover:border-primary/40 hover:bg-secondary/30">
+    <div className="group relative flex w-full flex-col rounded-xl border tech-transition border-border bg-card hover:border-primary/40 hover:bg-secondary/30">
       <button type="button" data-package-card={card.id} onClick={onOpen} className="w-full p-3 sm:p-4 pb-2 text-left">
         <div className="flex items-start gap-3">
           <div
@@ -270,7 +254,7 @@ function PackageCard({ card, onOpen }: { card: PackageCardData; onOpen: () => vo
           >
             <Icon name="Boxes" className="w-4 h-4 text-primary" />
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 pr-8">
             <h3 className="text-sm font-semibold text-foreground truncate">{card.name}</h3>
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
               <Icon name="Clock" className="w-3 h-3 shrink-0" />
@@ -279,6 +263,13 @@ function PackageCard({ card, onOpen }: { card: PackageCardData; onOpen: () => vo
           </div>
         </div>
       </button>
+      {/* A package has no duplicate route, so the menu has no Duplicate. */}
+      <CardMenu name={card.name} busy={remove.reading} className="absolute top-2 right-2" items={[
+        { label: "Open", icon: "ExternalLink", onSelect: onOpen },
+        { label: "Delete", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
+      ]} />
+      {remove.readProblem ? <p role="alert" className="px-3 sm:px-4 pb-2 text-xs text-destructive">{remove.readProblem}</p> : null}
+      {remove.dialog}
       <div className="mt-auto flex items-center justify-between gap-2 px-3 sm:px-4 pb-3">
         <Badge tone={live ? "success" : "warning"} size="xs">{live ? "Live" : "Draft"}</Badge>
         <Button variant="ghost" size="sm" icon="Code" href={buildHref(card.id)}>Open in Studio IDE</Button>
@@ -515,7 +506,7 @@ export default function AppsGallery() {
         if (!res.ok || !data.slug) {
           setForkError(
             (typeof data.detail === "string" && data.detail) ||
-              `Couldn't start from template (HTTP ${res.status})`
+              `Couldn't copy this app (HTTP ${res.status})`
           );
           return;
         }
@@ -724,7 +715,10 @@ export default function AppsGallery() {
           {!loading && !showMembers && !(error && total === 0) && visible.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
               {visible.map((item) => item.kind === "package" ? (
-                <PackageCard key={item.key} card={item} onOpen={() => router.push(item.href)} />
+                <PackageCard key={item.key} card={item} onOpen={() => router.push(item.href)} onDeleted={() => {
+                  setPackages((prev) => prev.filter((p) => p.id !== item.id));
+                  void readOrg();
+                }} />
               ) : (
                 <AppCard
                   key={item.key}
@@ -738,6 +732,9 @@ export default function AppsGallery() {
                     toggleTemplate(item.app.slug, !!item.app.is_template)
                   }
                   onUseTemplate={() => startFromTemplate(item.app.slug)}
+                  onDeleted={(archived) => setApps((prev) => archived
+                    ? prev.map((a) => (a.slug === item.app.slug ? { ...a, status: "archived" } : a))
+                    : prev.filter((a) => a.slug !== item.app.slug))}
                 />
               ))}
             </div>

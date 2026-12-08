@@ -6,11 +6,16 @@
  *
  * Mutation 1: drop the `!inStrip(el)` test in countOverflow. "the fixture page" turns red.
  * Mutation 2: set scroll_x_outside_table to the value of scroll_x. "a strip is no outside scroll" turns red.
+ * Mutation 4: drop `|| inAction(el)` in firstElement. "a title, a tab and a control label" turns red.
+ * Mutation 5: drop `&& titlesTable(el, root)`. "the first text run" (the Hello there case) turns red.
  * Mutation 3: rename a key of ViewportReport. "same keys as the Python model" turns red.
+ * Mutation 6: drop the `seen` test in emptyProbes. "the empty states of the empty pass" turns red.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildLayoutReport, buildViewportReport, type EmptyProbe, type LNode, type Measure } from "./layoutReport";
+import {
+  buildLayoutReport, buildViewportReport, emptyProbes, type EmptyProbe, type LNode, type Measure,
+} from "./layoutReport";
 
 type M = { left?: number; right?: number; scrollWidth?: number; clientWidth?: number };
 const fx = JSON.parse(
@@ -110,9 +115,37 @@ describe("layout report builder", () => {
     expect(r.first_element).toEqual({ kind: "text", text: "Hello there" });
   });
 
+  it("the empty states of the empty pass: one row for each marked view with an empty box", () => {
+    const root = parse(`<main data-m="root">
+      <div data-probe-view="visits"><div data-empty-state=""><p>No visits yet.</p><button>Add a visit</button></div></div>
+      <div data-probe-view="visits"><div data-empty-state=""><p>Twice.</p></div></div>
+      <div data-probe-view="form"><form><button>Save</button></form></div>
+      <div data-probe-view="stats"><section><div data-empty-state=""><p>No stats yet.</p><p>Add a record.</p></div></section></div>
+    </main>`);
+    const probes = emptyProbes(root);
+    expect(probes.map((p) => p.viewId)).toEqual(["visits", "stats"]);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), probes);
+    expect(r.empty_states).toEqual([
+      { view_id: "visits", sentences: 1, actions: 1 },
+      { view_id: "stats", sentences: 2, actions: 0 },
+    ]);
+  });
+
   it("a number first element", () => {
     const root = parse(`<main data-m="root"><span data-stat-value="">1,240</span></main>`);
     const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
     expect(r.first_element.kind).toBe("number");
+  });
+
+  it("a title, a tab and a control label do not come before a table (LOOK-4b-2)", () => {
+    const root = parse(`<main data-m="root"><button><span>All visits</span></button><div><span>Visit</span><div><table><tbody><tr><td>Plant 4 visit</td></tr></tbody></table></div></div></main>`);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
+    expect(r.first_element).toEqual({ kind: "table", text: null });
+  });
+
+  it("a sentence before a table still comes first (LOOK-4b-2)", () => {
+    const root = parse(`<main data-m="root"><div><p>Three visits need you today.</p><table><tbody><tr><td>Plant 4 visit</td></tr></tbody></table></div></main>`);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
+    expect(r.first_element).toEqual({ kind: "text", text: "Three visits need you today." });
   });
 });

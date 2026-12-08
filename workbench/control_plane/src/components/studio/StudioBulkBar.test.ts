@@ -304,7 +304,7 @@ describe("the filter box", () => {
     }));
     expect(got[0]).toEqual(["a"]);
     // No DOM, so no test can type in the box. This pins that the bar takes `kept`, the filtered rows.
-    const src = readFileSync(resolve(__dirname, "../genUITemplates.tsx"), "utf8");
+    const src = readFileSync(resolve(__dirname, "../genui/DataGrid.tsx"), "utf8");
     expect(src).toContain("select.bar(new Set(kept.map((r) => str(r.id)).filter(Boolean)))");
   });
 

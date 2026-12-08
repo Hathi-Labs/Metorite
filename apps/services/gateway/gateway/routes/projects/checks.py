@@ -215,7 +215,7 @@ def _holder_sql() -> str:
         f"   AND r.status IN ({open_list})"
         f"   AND {lease_held_sql('r')}"
         f"   AND NOT {connection_gone_sql('r')}"
-        " ORDER BY r.last_activity_at DESC"
+        " ORDER BY r.last_activity_at DESC NULLS LAST"
     )
 
 

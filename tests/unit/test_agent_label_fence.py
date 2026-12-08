@@ -211,6 +211,22 @@ run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
 * L48. ``claim_gate.py``: read ``topology``. ``test_only_the_writer_and_the_map_name_it``.
 * L49. ``E`` ``tools.py``: let a second tool take ``topology``.
   ``test_only_set_run_plan_takes_the_topology``.
+
+**FLEET-9c asks for one exemption** (task 5160). The machine read of
+``box_health.py`` finds the last switch of each machine by ``switch_box IS
+NOT NULL``. The partial index ``pm_agent_runs_switch_box`` serves that read,
+so it scans no run table. The index fence takes this one index, word for word
+(:data:`_SWITCH_INDEX`), in one migration. The owner allowed this
+one exact index (task 5160, 2026-12-05). The R8 half is
+``test_agent_switch_index_r8.py``.
+
+* L50. A migration: a second index that names a switch column.
+  ``test_no_index_names_the_switch_record``.
+* L51. The migration: change the name, a key, the predicate, or add UNIQUE,
+  INCLUDE or ``CONCURRENTLY``. ``test_no_index_names_the_switch_record`` and
+  ``test_the_switch_exemption_takes_only_its_exact_text``. The build is plain,
+  as the owner decided for SW-107b (2026-11-23): a plain partial index with a
+  lock_timeout, not CONCURRENTLY.
 """
 
 from __future__ import annotations
@@ -1329,6 +1345,169 @@ class TestTheReviewRecordGrantsNothing:
             assert not _REVIEW.search(index.group(0)), index.group(0)
 
 
+#: FLEET-9. The switch record of an account switch job, as code reads it:
+#: the four columns, and the kind as a quoted value or a name.
+_SWITCH = re.compile(r"\bswitch_(?:box|from|to|test)\b|\baccount_switch\b")
+#: FLEET-9. The four columns only.
+_SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
+
+#: FLEET-9c (task 5160), the ONE exemption of the switch index fence. The owner
+#: allowed it (task 5160, 2026-12-05). The machine read of ``box_health.py`` finds the last switch
+#: of each machine by ``switch_box IS NOT NULL``, and without this index each
+#: read scans the run table. The index serves only that read, so it grants
+#: nothing. The fence takes it only with this exact text: this name, these
+#: keys and this predicate, with no UNIQUE, no INCLUDE and no CONCURRENTLY.
+#: A plain build follows the owner's decision for SW-107b (2026-11-23).
+_SWITCH_INDEX = (
+    "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+    " (organization_id, member_email, lower(btrim(switch_box)),"
+    " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;")
+
+
+class TestTheSwitchRecordGrantsNothing:
+    """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The record
+    of an account switch is display data. No visibility seam, run slot, claim
+    gate, merge gate or limit rule reads the kind ``account_switch`` or a
+    column of the record. The writer is the job code of ``agent_runs.py``.
+    The one reader is the machine read of ``box_health.py``, and it finds a
+    record by ``switch_box``, never by ``job_kind``."""
+
+    def test_the_pattern_sees_each_reader(self) -> None:
+        for hit in ("s.switch_box", "switch_to = NULL", "'account_switch'", "switch_test"):
+            assert _SWITCH.search(hit), hit
+        for miss in ("switch", "switch_record", "SWITCH_KIND", "last_switch"):
+            assert not _SWITCH.search(miss), miss
+
+    def test_no_visibility_seam_reads_the_switch_record(self) -> None:
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _SWITCH.search(_read(p))]
+        for name in ("core.py", "filters.py", "claim_gate.py", "claim_scope.py",
+                     "refs.py", "tasks.py", "agent_summary.py", "notifications.py"):
+            if _SWITCH.search(_read(_GATEWAY / name)):
+                bad.append(name)
+        assert not bad, f"FLEET-9: a switch record grants nothing. Remove it from: {bad}"
+
+    def test_no_run_slot_rule_reads_the_switch_record(self) -> None:
+        names = (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked", "start_agent_run",
+            "_parent_for_child", "_check_open_parent", "_child_writes_on",
+            "_OPEN_JOBS_SQL", "_OPEN_CHILDREN_SQL", "_END_CHILDREN_SQL")
+        bad = [name for name, body in
+               _named_sources(_GATEWAY / "agent_runs.py", names).items()
+               if _SWITCH.search(body)]
+        assert not bad, bad
+        # The intended writers do name it.
+        for sql in (agent_runs._MOVE_JOB_SQL, agent_runs._INSERT_CHILD_SQL):
+            assert _SWITCH_COLUMNS.search(sql), sql
+
+    def test_no_gate_reads_the_switch_record(self) -> None:
+        """The claim gate, the reference writer, the needs read, the questions
+        and the limit pause decide on their own rows, never on a switch. No
+        such module names ``job_kind`` or a switch column either."""
+        for name in ("claim_gate.py", "claim_scope.py", "refs.py", "tasks.py",
+                     "needs_attention.py", "agent_questions.py", "limit_pause.py"):
+            body = _read(_GATEWAY / name)
+            assert not _SWITCH.search(body), name
+            assert not _JOB.search(body), name
+        from gateway.routes import box_health
+
+        # The machine read never names the kind, and no write of the box
+        # record names the switch record.
+        source = _read(Path(box_health.__file__))
+        assert not _JOB.search(source)
+        assert "switch_box IS NOT NULL" in box_health._MACHINES_SQL
+        assert "account_switch" not in box_health._MACHINES_SQL
+        for name in ("_UPSERT_SQL", "_SET_LIMITS_SQL", "_CLEAR_LIMITS_SQL",
+                     "_LOCK_LIMITS_SQL", "_STORED_LIMITS_SQL"):
+            assert not _SWITCH.search(getattr(box_health, name)), name
+
+    def test_only_the_switch_code_names_the_record(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _SWITCH_COLUMNS.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == [
+            "apps/services/gateway/gateway/routes/box_health.py",
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+
+    def test_no_index_names_the_switch_record(self) -> None:
+        """One exemption: :data:`_SWITCH_INDEX`, word for word, in one file
+        (FLEET-9c, task 5160)."""
+        bad, exempt = [], []
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                if not _SWITCH.search(found.group(0)):
+                    continue
+                if _squash(found.group(0)) == _SWITCH_INDEX:
+                    exempt.append(path.name)
+                else:
+                    bad.append((path.name, found.group(0)))
+        assert not bad, bad
+        assert len(exempt) <= 1, f"FLEET-9c: the switch index exists once: {exempt}"
+
+    def test_the_switch_exemption_takes_only_its_exact_text(self) -> None:
+        """FLEET-9c. A change of the name, a key, the predicate, UNIQUE,
+        INCLUDE or CONCURRENTLY is a new statement, and the fence above
+        refuses it."""
+        assert _squash(
+            "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box\n"
+            "    ON pm_agent_runs (organization_id, member_email,\n"
+            "    lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)\n"
+            "    WHERE switch_box IS NOT NULL;") == _SWITCH_INDEX
+        head = "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+        keys = (" (organization_id, member_email, lower(btrim(switch_box)),"
+                " ended_at DESC NULLS LAST, id DESC)")
+        where = " WHERE switch_box IS NOT NULL;"
+        for other in (
+            # Another name.
+            head.replace("_switch_box ON", "_switch ON") + keys + where,
+            # Another key, a dropped key and an added key.
+            head + keys.replace("organization_id, ", "") + where,
+            head + keys.replace("member_email", "switch_to") + where,
+            head + keys.replace("id DESC)", "id DESC, switch_from)") + where,
+            # Another predicate, and no predicate.
+            head + keys + " WHERE switch_box IS NOT NULL AND switch_test = 'passed';",
+            head + keys + ";",
+            # UNIQUE and INCLUDE.
+            head.replace("CREATE INDEX", "CREATE UNIQUE INDEX") + keys + where,
+            head + keys + " INCLUDE (switch_to)" + where,
+            # A CONCURRENTLY build of the same index is a new statement too.
+            # The owner decided a plain build for this table (SW-107b).
+            head.replace("CREATE INDEX", "CREATE INDEX CONCURRENTLY") + keys + where,
+        ):
+            [found] = _RUNS_INDEX.finditer(other)
+            assert _SWITCH.search(found.group(0)), other
+            assert _squash(found.group(0)) != _SWITCH_INDEX, other
+
+    def test_only_its_own_migration_names_the_record(self) -> None:
+        """617 adds the record. The FLEET-9c file holds the one exempt index
+        and nothing else that names a switch column."""
+        found = [p.name for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+                 if _SWITCH_COLUMNS.search(_read(p))]
+        assert len(found) == 2, found
+        record = [n for n in found
+                  if "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / n)]
+        index = [n for n in found if _SWITCH_INDEX in _squash(_read(_MIGRATIONS / n))]
+        assert len(record) == 1 and len(index) == 1 and record != index, found
+        # The index file names a switch column only in its comments and
+        # the one exempt statement, and it has no CONCURRENTLY build.
+        code = "\n".join(line for line in _read(_MIGRATIONS / index[0]).splitlines()
+                         if not line.lstrip().startswith("--"))
+        rest = _squash(code).replace(_SWITCH_INDEX, "")
+        assert not _SWITCH_COLUMNS.search(rest.replace("pm_agent_runs_switch_box", "")), rest
+        assert rest.strip() == "SET lock_timeout = '5s';", rest
+
+
 class TestTheJobMigration:
     """SW-116. Found by CONTENT, never by number (R1)."""
 
@@ -1358,7 +1537,8 @@ class TestTheJobMigration:
         assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
 
     def test_the_kinds_are_one_list(self) -> None:
-        kinds = ("github_action", "ci_local", "merge_queue", "release", "review")
+        kinds = ("github_action", "ci_local", "merge_queue", "release", "review",
+                 "account_switch")
         assert agent_runs.JOB_KINDS == kinds == tools.JOB_KINDS
         assert agent_runs.JOB_STATES == tools.JOB_STATES
         assert (agent_runs.JOB_ID_MAX, agent_runs.JOB_ID_PATTERN) == (
@@ -2371,6 +2551,288 @@ class TestTheRoleAtTheEdge:
             result = await _tool("claim_task", {**_claim_args(), "role": bad})
             assert result["isError"] is True, (bad, result)
         assert edge.gateway.writes() == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 3887: the box proof of a run grants nothing (SW-106, §3.12.3)
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: Task 3887. The box proof of a run and the source word that it makes, with
+#: the one SQL text and the one rule (``filters.box_checked_sql`` and
+#: ``filters.host_source_of``).
+_HOST_SOURCE = re.compile(r"\b(?:host_source|box_checked)(?:_\w+)?\b")
+
+
+def _host_source_where_readers(source: str) -> list[str]:
+    """Each top-level statement of *source* whose string constants, joined,
+    name the box proof or the source after a ``WHERE``, sorted."""
+    found = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        else:
+            name = f"<line {node.lineno}>"
+        # In source order: ``ast.walk`` gives the parts of ``a + b + c`` out
+        # of order, and a part after a WHERE would seem to sit inside it.
+        parts = sorted((sub for sub in ast.walk(node)
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)),
+                       key=lambda sub: (sub.lineno, sub.col_offset))
+        joined = " ".join(sub.value for sub in parts)
+        if any(_HOST_SOURCE.search(clause) for clause in _where_clauses(joined)):
+            found.append(name)
+    return sorted(found)
+
+
+#: Task 3887 (review P2). The two statements that may call
+#: ``box_checked_sql``, each in its SELECT list only: ``(path, owner)``.
+_PROOF_CALLERS = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_RUN_SELECT"),
+    ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_SEEN_RUNS_SQL"),
+})
+
+
+def _owner_of(node: ast.stmt) -> str:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return node.target.id
+    return f"<line {node.lineno}>"
+
+
+def _proof_calls(rel: str, source: str) -> list[str]:
+    """Each call of ``box_checked_sql`` in *source* that is not in the SELECT
+    list of an allowed statement, and each import of it under another name.
+
+    The rendered text names ``bc.credential``, never ``box_checked``, so a
+    scan of string constants cannot see the call. This reads the calls. In an
+    allowed statement, the call must come before the first part that holds
+    ``FROM pm_agent_runs``, in source order, so a call in the WHERE fails."""
+    bad = []
+    for node in ast.parse(source).body:
+        owner = _owner_of(node)
+        if isinstance(node, ast.ImportFrom):
+            bad += [f"{rel}::import as {a.asname}" for a in node.names
+                    if a.name == "box_checked_sql" and a.asname]
+        calls = [sub for sub in ast.walk(node) if isinstance(sub, ast.Call) and (
+            getattr(sub.func, "id", None) == "box_checked_sql"
+            or getattr(sub.func, "attr", None) == "box_checked_sql")]
+        if not calls:
+            continue
+        if (rel, owner) not in _PROOF_CALLERS:
+            bad.append(f"{rel}::{owner}")
+            continue
+        froms = [(sub.lineno, sub.col_offset) for sub in ast.walk(node)
+                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                 and "FROM pm_agent_runs" in sub.value]
+        assert froms, f"{rel}::{owner} no longer reads FROM pm_agent_runs"
+        if any((c.lineno, c.col_offset) > min(froms) for c in calls):
+            bad.append(f"{rel}::{owner} (after FROM)")
+    return bad
+
+
+#: Review P2. A ``*_SQL`` text that names ``credential`` for another
+#: reason, and why. Its WHERE must still not name it.
+_CREDENTIAL_READS: dict[str, str] = {
+    "agent_runs._BOX_NAME_SQL": (
+        "SW-50. The name and the credential of the caller's own connection, in"
+        " the select list, for the box name of a run. It chooses no run."),
+}
+
+#: SW-50. The one text that is skipped whole. ``_RUN_BOX_SQL`` is the box name
+#: of a run, a correlated subselect of ``_RUN_SELECT`` (``AS box``). Its inner
+#: WHERE picks the connection of the run, never a run. Each text that embeds it
+#: must carry it as ``<_RUN_BOX_SQL> AS box``, or the helper flags that text.
+_CREDENTIAL_SUBSELECT_TEXTS: frozenset[str] = frozenset({"agent_runs._RUN_BOX_SQL"})
+
+
+def _sql_texts_naming_the_credential() -> list[str]:
+    """Each module-level ``*_SQL`` string of ``gateway/routes/projects`` whose
+    rendered text names ``credential`` outside the SELECT list of
+    ``_RUN_SELECT`` and ``_SEEN_RUNS_SQL``.
+
+    The one lawful item is ``<box_checked_sql> AS box_checked``. Many map
+    reads embed ``_SEEN_RUNS_SQL``, and many run reads start with
+    ``_RUN_SELECT``, so each copy of that item leaves the text first. The
+    same call in a WHERE has no ``AS box_checked`` after it, so it stays."""
+    import importlib
+
+    item = f"{filters.box_checked_sql('r')} AS box_checked"
+    box_item = f"{agent_runs._RUN_BOX_SQL} AS box"
+    bad = []
+    for path in sorted(_GATEWAY.glob("*.py")):
+        module = importlib.import_module(f"gateway.routes.projects.{path.stem}")
+        for name, value in sorted(vars(module).items()):
+            if not (name.endswith("_SQL") or name == "_RUN_SELECT") or not isinstance(value, str):
+                continue
+            key = f"{path.stem}.{name}"
+            if key in _CREDENTIAL_SUBSELECT_TEXTS:
+                continue
+            rest = value.replace(item, "").replace(box_item, "")
+            if key in _CREDENTIAL_READS:
+                rest = " ".join(_where_clauses(rest))
+            if "credential" in rest:
+                bad.append(key)
+    return bad
+
+
+class TestTheHostSourceGrantsNothing:
+    """Task 3887. ``host_source`` on the run reads, and ``box_checked``
+    behind it, are display data. One SQL text and one rule serve the map
+    read and the run reads. No identity, visibility, holder, run-slot or
+    session-key seam reads them, and no ``WHERE`` names them.
+
+    Mutations (R7). ``H1``: put ``AND box_checked`` in the WHERE of
+    ``_LOAD_TASK_RUN_SQL``. ``H2``: write a second ``credential = 'box'``
+    text in ``agent_runs.py``. ``H3``: drop ``host_source`` from
+    ``tools.agent_run``. ``H4``: let ``tools.agent_run`` pass any string."""
+
+    def test_the_pattern_sees_each_name(self) -> None:
+        for hit in ("box_checked", "r.box_checked", "host_source", "box_checked_sql",
+                    "host_source_of"):
+            assert _HOST_SOURCE.search(hit), hit
+        for miss in ("box_check", "agent_host", "checked", "credential"):
+            assert not _HOST_SOURCE.search(miss), miss
+
+    def test_one_text_and_one_rule_serve_the_map_and_the_run_reads(self) -> None:
+        proof = filters.box_checked_sql("r")
+        assert f"{proof} AS box_checked" in agent_runs._RUN_SELECT
+        assert f"{proof} AS box_checked" in agent_summary._SEEN_RUNS_SQL
+        assert "r.organization_id" in proof and "credential = 'box'" in proof
+        for path in sorted(_GATEWAY.rglob("*.py")):
+            if path.name == "filters.py":
+                continue
+            assert not re.search(r"\w\.credential\s*=\s*'box'", _read(path)), (
+                f"{path.name}: use filters.box_checked_sql, the one text of the box proof")
+        for name in ("agent_runs.py", "agent_summary.py"):
+            assert "host_source_of(" in _read(_GATEWAY / name), name
+        assert filters.HOST_SOURCES == ("checked", "reported") == tools.HOST_SOURCES
+
+    def test_the_rule_gives_null_reported_and_checked(self) -> None:
+        of = filters.host_source_of
+        assert of(None, None, True) is None and of(None, None, False) is None
+        assert of("box", None, False) == "reported" and of(None, "server", None) == "reported"
+        assert of("box", "server", True) == "checked"
+        # Only a real True proves the machine.
+        assert of("box", "server", 1) == "reported" and of("box", "server", "t") == "reported"
+        run = SimpleNamespace(agent_host="box", agent_host_kind="laptop", box_checked=True)
+        assert agent_runs._host_source_out(run) == "checked"
+        assert agent_runs._host_source_out(SimpleNamespace(
+            agent_host="", agent_host_kind="laptop", box_checked=True)) is None
+        assert agent_runs._host_source_out(SimpleNamespace(
+            agent_host=None, agent_host_kind="cloud")) == "reported"
+
+    def test_no_auth_visibility_or_run_slot_seam_reads_it(self) -> None:
+        files = sorted(_ACB_AUTH.rglob("*.py"))
+        assert files, _ACB_AUTH
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _HOST_SOURCE.search(_read(p))]
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", _GATEWAY / "claim_gate.py"]
+        bad += [p.relative_to(_REPO).as_posix() for p in whole
+                if _HOST_SOURCE.search(_read(p))]
+        bad += _role_offenders(_GATEWAY / "core.py", (
+            "resolve_visibility", "resolve_visibility_for", "load_visible_task",
+            "task_visibility_clause", "_AGENT_REACH_SQL"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "filters.py", (
+            "unheld_clause", "holder_sql", "holder_free", "holder_free_sql",
+            "connection_gone_sql", "lease_held_sql", "lease_expired",
+            "agent_run_lease_s", "agent_run_hold_s", "held_by_of"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "agent_runs.py", (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "agent_summary.py", (
+            "_reach_sql", "_viewer", "agents_view_allowed", "agent_map_allowed",
+            "parse_map_query", "_map_sql", "_session_state"), _HOST_SOURCE)
+        assert not bad, (
+            "Task 3887: the box proof of a run is display data. No gate, holder rule,"
+            f" visibility helper or session key may read it. Remove it from: {bad}")
+        for sql in (agent_runs._OPEN_RUN_SQL, agent_runs._HOLDER_SQL, agent_runs._ADOPT_SQL,
+                    agent_runs._RESUME_KEY_SQL, filters.unheld_clause(), filters.holder_sql(),
+                    filters.holder_free_sql("r")):
+            # A run read may SELECT the proof (``_RUN_SELECT``). Outside that
+            # one text, no part names the credential, and no WHERE names the proof.
+            rest = sql.replace(filters.box_checked_sql("r"), "")
+            rest = rest.replace(f"{agent_runs._RUN_BOX_SQL} AS box", "")
+            assert "credential" not in rest, sql
+            assert not [c for c in _where_clauses(rest) if _HOST_SOURCE.search(c)], sql
+
+    def test_no_where_names_it(self) -> None:
+        bad = []
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if not _HOST_SOURCE.search(source):
+                    continue
+                rel = path.relative_to(_REPO).as_posix()
+                bad += [f"{rel}::{name}" for name in _host_source_where_readers(source)]
+        assert not bad, (
+            "Task 3887: no WHERE may name box_checked or host_source. They are display"
+            f" data only. Remove them from: {bad}")
+        tail = agent_runs._LOAD_TASK_RUN_SQL.split("FROM pm_agent_runs r", 1)[1]
+        assert not _HOST_SOURCE.search(tail), tail
+
+    def test_the_proof_is_called_only_in_two_select_lists(self) -> None:
+        """Review P2. A call of ``box_checked_sql`` in a WHERE, in an f-string
+        or in a list of filter clauses, renders ``bc.credential = 'box'`` and
+        never the word ``box_checked``. So this reads the calls themselves.
+
+        Mutations: ``f"... WHERE r.id = :i AND {box_checked_sql('r')}"`` in
+        ``_LOAD_TASK_RUN_SQL``, and ``clauses.append(box_checked_sql('r'))``
+        in ``list_agent_runs``. Each fails here."""
+        bad = []
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if "box_checked_sql" not in source:
+                    continue
+                bad += _proof_calls(path.relative_to(_REPO).as_posix(), source)
+        assert not bad, (
+            "Task 3887: only the SELECT lists of _RUN_SELECT and _SEEN_RUNS_SQL may"
+            f" call box_checked_sql. No WHERE and no filter may. Remove it from: {bad}")
+        # The fence still sees the two lawful calls.
+        assert _proof_calls(
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+            _read(_GATEWAY / "agent_runs.py")) == []
+        assert "box_checked_sql('r')" in _read(_GATEWAY / "agent_runs.py")
+
+    def test_no_sql_text_names_the_credential_outside_the_two_select_lists(self) -> None:
+        """Review P2. The rendered SQL of the projects routes names
+        ``credential`` only in the SELECT lists of ``_RUN_SELECT`` and
+        ``_SEEN_RUNS_SQL``."""
+        bad = _sql_texts_naming_the_credential()
+        assert not bad, (
+            "Task 3887: the box proof is display data. No SQL text may name the"
+            f" credential outside the two SELECT lists: {bad}")
+        assert "credential" in agent_runs._RUN_SELECT
+        assert "credential" in agent_summary._SEEN_RUNS_SQL
+
+    def test_the_run_wire_and_my_work_send_it_as_a_fixed_word(self) -> None:
+        assert "host_source" in tools.RUN_KEYS and "host_source" in tools.MY_WORK_ROW_KEYS
+        assert tools._RUN_SCHEMA["properties"]["host_source"]["enum"] == [
+            *tools.HOST_SOURCES, None]
+        row = {"id": "r", "task_id": "t", "status": "in_progress", "state": "working"}
+        for given in ("checked", "reported"):
+            assert tools.agent_run({**row, "host_source": given})["host_source"] == given
+        for odd in (None, "proved", "Checked", 7, True, {"untrusted_text": "checked"}):
+            assert tools.agent_run({**row, "host_source": odd})["host_source"] is None, odd
+        assert tools.agent_run(row)["host_source"] is None
+        work = tools._work_row("t", None, "run_queued", "r", {}, run={
+            **row, "agent_host": "box", "agent_host_kind": "server", "host_source": "checked"})
+        assert tuple(work) == tools.MY_WORK_ROW_KEYS and work["host_source"] == "checked"
+        assert tools._work_row("t", None, "assigned", None, {})["host_source"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════════════

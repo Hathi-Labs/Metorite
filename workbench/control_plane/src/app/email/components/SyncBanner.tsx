@@ -20,32 +20,73 @@
  * the address of its mailbox in an `sr-only` span, so the announcement names
  * the mailbox.
  *
+ * HIST-3 (task 5264, §14.4.5b): the run of older mail draws a row of the
+ * same shape, "Importing older mail", with its count and Stop. When the run
+ * ends, an end row says how: done, stopped, or the storage limit. It links
+ * to the storage settings of the mailbox, and the member dismisses it.
+ *
  * ⚠️ `bg-card`, not a `bg-primary/5` tint. In light mode the empty track of
  * the bar (`bg-muted`) vanishes on that tint (visual review, 2026-10-02).
  */
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import ProgressBar from "@/components/ui/ProgressBar";
+import {
+  HISTORY_END_LINES,
+  HISTORY_STOP,
+  HISTORY_STORAGE_LINK,
+  type HistoryEndKind,
+} from "../lib/mailHistory";
 import { SYNC_BANNER_LABEL, SYNC_BANNER_REGION, type SyncBannerRow } from "../lib/onboarding";
 import type { EmailAccount } from "../lib/types";
 import { MailboxChip } from "./MailboxChip";
 
 type Mailbox = Pick<EmailAccount, "id" | "emailAddress" | "colorSlot" | "displayLabel">;
 
-export function SyncBanner<A extends Mailbox>({ rows }: { rows: ReadonlyArray<SyncBannerRow<A>> }) {
-  if (rows.length === 0) return null;
+/** The icon of each end of a run of older mail. */
+const END_ICONS: Record<HistoryEndKind, string> = {
+  done: "CheckCircle2",
+  stopped: "CircleStop",
+  limit: "AlertTriangle",
+};
+
+export function SyncBanner<A extends Mailbox>({
+  rows,
+  onStop,
+  stopping,
+  ends = [],
+  onStorage,
+  onDismissEnd,
+}: {
+  rows: ReadonlyArray<SyncBannerRow<A>>;
+  /** Stop of a run of older mail (HIST-3). Absent draws no Stop. */
+  onStop?: (account: A) => void;
+  /** The ids whose Stop is in flight. */
+  stopping?: ReadonlySet<string>;
+  /** The runs of older mail that ended since the page opened (HIST-3). */
+  ends?: ReadonlyArray<{ account: A; kind: HistoryEndKind }>;
+  /** Opens the storage settings of a mailbox. */
+  onStorage?: (account: A) => void;
+  onDismissEnd?: (account: A) => void;
+}) {
+  if (rows.length === 0 && ends.length === 0) return null;
   return (
     <section
       aria-label={SYNC_BANNER_REGION}
       className="flex flex-col gap-1.5 border-b border-border bg-card px-3 py-2 flex-shrink-0"
     >
-      {rows.map(({ account, line, percent, detail }) => (
+      {rows.map(({ account, phase, line, percent, detail }) => (
         <div
           key={account.id}
           data-sync-row={account.id}
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* A row with Stop takes a whole line on a phone, so its words do
+              not truncate beside the count and the button (HIST-3). */}
+          <div
+            className={`flex min-w-0 flex-1 items-center gap-1.5 ${phase === "history" && onStop ? "basis-full sm:basis-auto" : ""}`}
+          >
             <Icon name="RefreshCw" size={12} className="flex-shrink-0 animate-spin text-primary" aria-hidden />
             <MailboxChip account={account} />
             {/* The address is in the live text, hidden from the eye, so a
@@ -64,6 +105,53 @@ export function SyncBanner<A extends Mailbox>({ rows }: { rows: ReadonlyArray<Sy
               <ProgressBar percent={percent} label={`${SYNC_BANNER_LABEL}, ${account.emailAddress}`} detail={detail} />
             </div>
           )}
+          {phase === "history" && onStop ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="CircleStop"
+              loading={stopping?.has(account.id) ?? false}
+              onClick={() => onStop(account)}
+              aria-label={`${HISTORY_STOP}, ${account.emailAddress}`}
+            >
+              {HISTORY_STOP}
+            </Button>
+          ) : null}
+        </div>
+      ))}
+      {ends.map(({ account, kind }) => (
+        <div
+          key={`end-${account.id}`}
+          data-history-end={kind}
+          className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        >
+          <div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 sm:basis-auto">
+            <Icon
+              name={END_ICONS[kind]}
+              size={12}
+              className={`flex-shrink-0 ${kind === "limit" ? "text-warning" : kind === "done" ? "text-success" : "text-muted-foreground"}`}
+              aria-hidden
+            />
+            <MailboxChip account={account} />
+            <p role="status" className="truncate text-xs font-medium text-foreground">
+              <span className="sr-only">{account.emailAddress}: </span>
+              {HISTORY_END_LINES[kind]}
+            </p>
+          </div>
+          {onStorage ? (
+            <Button variant="text" size="sm" onClick={() => onStorage(account)}>
+              {HISTORY_STORAGE_LINK}
+            </Button>
+          ) : null}
+          {onDismissEnd ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              icon="X"
+              aria-label={`Dismiss, ${account.emailAddress}`}
+              onClick={() => onDismissEnd(account)}
+            />
+          ) : null}
         </div>
       ))}
     </section>

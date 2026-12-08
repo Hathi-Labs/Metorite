@@ -9,23 +9,32 @@
 
 import type { ReactNode } from "react";
 
+import { providerLabel } from "../lib/providerLabel";
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConnect";
 import { linkStateLine } from "../lib/connectorLink";
 import {
   APP_LABEL,
   STATUS_COLOR,
   STATUS_LABEL,
+  TEST_STATE_COLOR,
+  TEST_STATE_LABEL,
   actsAsLine,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   rowLabel,
+  mcpTestState,
   scopeLabel,
+  testStateLine,
   type Connection,
   type ConnectionKind,
+  type McpTestState,
 } from "../lib/connections";
 
 const KIND_ICON: Record<ConnectionKind, string> = {
@@ -36,14 +45,27 @@ const KIND_ICON: Record<ConnectionKind, string> = {
   api_key: "KeyRound",
 };
 
-export function ConnectionState({ status }: { status: Connection["status"] }) {
-  const accent = statusAccent({ color: STATUS_COLOR[status] });
+/**
+ * The state chip of a row. INT-WALK-2: `test` is the Test state of a
+ * connected MCP row (`mcpTestState`). "untested" and "failed" replace
+ * "Connected", in the same chip, with a colour of the one vocabulary.
+ */
+export function ConnectionState({
+  status,
+  test = null,
+}: {
+  status: Connection["status"];
+  test?: McpTestState | null;
+}) {
+  const shown = test === "untested" || test === "failed" ? test : null;
+  const accent = statusAccent({ color: shown ? TEST_STATE_COLOR[shown] : STATUS_COLOR[status] });
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${accent.chip}`}
+      data-test-state={shown ?? undefined}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${accent.dot}`} aria-hidden />
-      {STATUS_LABEL[status]}
+      {shown ? TEST_STATE_LABEL[shown] : STATUS_LABEL[status]}
     </span>
   );
 }
@@ -58,6 +80,9 @@ export default function ConnectionList({
   onClearFilters,
   rowExtra,
   footer,
+  canManage = false,
+  onApiReconnect,
+  reconnecting = null,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -66,6 +91,12 @@ export default function ConnectionList({
   selectedId?: string | null;
   now?: number;
   onOpen: (id: string) => void;
+  /** INT-RECON: the member holds `integrations:manage`. */
+  canManage?: boolean;
+  /** INT-RECON: start the sign-in of a T1 API row again. */
+  onApiReconnect?: (row: Connection) => void;
+  /** The provider whose sign-in starts now. */
+  reconnecting?: string | null;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -108,10 +139,13 @@ export default function ConnectionList({
         {rows.map((row) => {
           // LNK-4: a local connector row says its state in plain words.
           const linkLine = linkStateLine(row, now);
-          const error = linkLine ? "" : errorMessage(row.last_error);
+          const approve = approvalLine(row);
+          const error = linkLine || approve ? "" : errorMessage(row.last_error) || testStateLine(row);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
+          // INT-RECON: outside the row button, because a button holds no button.
+          const offer = reconnectOffer(row, canManage);
           return (
             <li key={row.id}>
               <button
@@ -124,7 +158,7 @@ export default function ConnectionList({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-foreground">{rowLabel(row)}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {row.provider} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
+                    {providerLabel(row.provider)} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
                   </span>
                   {actsAs ? (
                     <span className="block truncate text-xs text-muted-foreground" data-acts-as="">
@@ -136,13 +170,36 @@ export default function ConnectionList({
                       {linkLine}
                     </span>
                   ) : null}
+                  {approve ? (
+                    <span className="block break-words text-xs text-muted-foreground" data-approve-again="">
+                      {approve}
+                    </span>
+                  ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
                 </span>
-                <ConnectionState status={row.status} />
+                <ConnectionState status={row.status} test={mcpTestState(row)} />
                 <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground sm:block">
                   {lastSyncLabel(row.last_sync_at, now)}
                 </span>
               </button>
+              {offer ? (
+                <div className="px-4 pb-2.5 pl-11 pt-1" data-api-reconnect={offer}>
+                  {offer === "button" ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon="LogIn"
+                      loading={reconnecting === row.provider}
+                      disabled={reconnecting !== null}
+                      onClick={() => onApiReconnect?.(row)}
+                    >
+                      {RECONNECT_LABEL}
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{ASK_ADMIN_LINE}</p>
+                  )}
+                </div>
+              ) : null}
               {rowExtra?.(row)}
             </li>
           );

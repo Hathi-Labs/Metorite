@@ -7,6 +7,8 @@
  * status onto the canvas over SSE.
  */
 
+import CardMenu from "@/components/studio/CardMenu";
+import { useConfirmedDelete } from "@/components/studio/useConfirmedDelete";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
@@ -62,7 +64,7 @@ import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePa
 import RunConsole from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
-import { cleanTriggers } from "@/app/workflows/lib/eventTriggers";
+import { catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
 import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode, { type CCNodeData } from "@/app/workflows/components/WorkflowNode";
 import {
@@ -77,6 +79,7 @@ import {
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
+import { workflowDeleteCopy, workflowDeleteUrl } from "@/lib/studio/libraryDelete";
 import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
@@ -404,6 +407,12 @@ function EditorInner({ id }: { id: string }) {
       esRef.current?.close();
     };
   }, [id]);
+
+  // The same delete as the library card. A deleted workflow returns to the library.
+  const remove = useConfirmedDelete(workflowDeleteUrl(id), workflowDeleteCopy(name || "Untitled workflow"), () => {
+    esRef.current?.close();
+    router.replace("/studio");
+  });
 
   // ── Graph serialization ─────────────────────────────────────────────────
   const toGraph = useCallback((): WorkflowGraph => {
@@ -1285,8 +1294,12 @@ function EditorInner({ id }: { id: string }) {
             )}
             {phone ? null : "Publish"}
           </Button>
+          <CardMenu name={name || "this workflow"} items={[
+            { label: "Delete workflow", icon: "Trash2", onSelect: remove.ask, danger: true },
+          ]} />
         </div>
       </div>
+      {remove.dialog}
 
       {/* A phone has no room for the notice in the toolbar, so it shows on its own line (E7a).
           A refused rollback or enable (WS-STU I1b) uses the same line at each width, in full. */}
@@ -1343,6 +1356,7 @@ function EditorInner({ id }: { id: string }) {
           }}
           onClose={() => setShowTriggers(false)}
           phone={phone}
+          whatsappEvents={catalogOffersWhatsapp(catalog?.event_topics)}
         />
       )}
 

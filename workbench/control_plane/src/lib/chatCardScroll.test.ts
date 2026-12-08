@@ -22,6 +22,8 @@ const CARD_FILES = [
   "components/RollupCard.tsx",
   "components/ToolCardShell.tsx",
   "components/genUITemplates.tsx",
+  "components/genui/DataGrid.tsx",
+  "components/genui/templateFrame.tsx",
   "components/MessageBubble.tsx",
   "components/email/EmailToolCards.tsx",
   "components/projects/ProjectToolCards.tsx",
@@ -59,7 +61,7 @@ describe("C1: the composer form draws no card", () => {
   const form = chat.slice(chat.indexOf("<form onSubmit={handleSubmit}"));
 
   it("no waiting card and no draft pins above the box", () => {
-    expect(form).not.toContain("renderHitlCards()");
+    expect(form).not.toContain("renderCardsAt(");
     expect(form).not.toMatch(/<(Pinned\w*|Draft\w*Card|ConfirmationCard|ElicitationCard|ConfirmationQueue)\b/);
   });
 

@@ -3,9 +3,13 @@
  *
  * A dispatch line is an orthogonal polyline from the card of the dispatcher to
  * the card of the target. The code is pure and has no DOM, so the same input
- * gives the same routes. Each line has its own lane in a clear vertical band.
- * Each line has its own port on a card, and no port sits at mid-height, where
- * the handles of the tree lines sit.
+ * gives the same routes.
+ *
+ * AMR-25 (task 5125, owner ask): the lines of one dispatcher and one kind share
+ * ONE exit point and ONE trunk in a clear vertical band. Each agent has one
+ * branch, a level run from the trunk to its own entry point. Two dispatchers
+ * never share a trunk lane. No port sits at mid-height, where the handles of
+ * the tree lines sit.
  */
 import type { MapNode } from "./agentMap";
 
@@ -21,6 +25,16 @@ export interface RouteLine {
   from: string;
   /** The id of the session node of the target. */
   to: string;
+  /** AMR-25: the kind of the line. Lines of two kinds never share a trunk. */
+  kind?: string;
+}
+
+export interface Route {
+  points: RoutePoint[];
+  /** AMR-25: the id of the trunk. Lines of one trunk share their stub and their lane. */
+  fan: string;
+  /** AMR-25: where the branch leaves the trunk, when the trunk holds more than one line. */
+  dot?: RoutePoint;
 }
 
 export interface RouteOptions {
@@ -39,11 +53,7 @@ export const LANE_PITCH_MIN = 3;
 export const GUTTER_EXTRA_MAX = 240;
 /** Entry ports start this far below the top of a card. */
 const ENTRY_TOP = 14;
-/**
- * Exit ports start at this part of the height of a card. Known limit: the exit
- * pitch is min(6, span/n). Beyond about 13 dispatches from ONE card it drops
- * under LANE_PITCH_MIN (3px) and the stubs sit closer than that.
- */
+/** Exit ports start at this part of the height of a card: below the tree handle. */
 const EXIT_FROM = 0.56;
 const PORT_PITCH = 6;
 /** The entry ports use this much height, below ENTRY_TOP. */
@@ -58,63 +68,59 @@ const BAND_PAD = 4;
 /** The node kinds that sit right of the machine gutter when the map is grouped. */
 const SHIFTED: ReadonlySet<string> = new Set(["session", "task", "quiet", "child"]);
 
-interface Plan {
-  line: RouteLine;
+/** The lines of one dispatcher and one kind, on one side of its card. They share one trunk. */
+interface Trunk {
+  id: string;
   a: MapNode;
-  b: MapNode;
-  yExit: number;
-  yEntry: number;
+  lines: RouteLine[];
+  /** True when the lines leave by the right edge of the dispatcher. */
+  rightExit: boolean;
   /** The key of the band that holds the lane. */
   band: string;
   /** The left x of the band, before any grouped shift. */
   bandLeft: number;
-  /** True when the line leaves by the right edge of the dispatcher. */
-  rightExit: boolean;
+  yExit: number;
   lane: number;
 }
 
-/** The y of each port of one kind on one card, in the order of the other end. */
-function portYs(
-  lines: readonly RouteLine[],
-  cardOf: (l: RouteLine) => MapNode,
-  otherOf: (l: RouteLine) => MapNode,
-  top: (card: MapNode) => number,
-  band: (card: MapNode) => number,
-): Map<string, number> {
+/** The y of each entry port of a card, one for each line, in the order of the dispatchers. */
+function entryYs(lines: readonly RouteLine[], byId: Map<string, MapNode>): Map<string, number> {
   const byCard = new Map<string, RouteLine[]>();
-  for (const l of lines) byCard.set(cardOf(l).id, [...(byCard.get(cardOf(l).id) ?? []), l]);
+  for (const l of lines) byCard.set(l.to, [...(byCard.get(l.to) ?? []), l]);
   const ys = new Map<string, number>();
-  for (const list of byCard.values()) {
-    const card = cardOf(list[0]);
-    const pitch = Math.min(PORT_PITCH, band(card) / list.length);
-    const ordered = [...list].sort((p, q) => otherOf(p).y - otherOf(q).y || (p.id < q.id ? -1 : 1));
-    ordered.forEach((l, i) => ys.set(l.id, top(card) + i * pitch));
+  for (const [id, list] of byCard) {
+    const card = byId.get(id)!;
+    const pitch = Math.min(PORT_PITCH, ENTRY_BAND / list.length);
+    const ordered = [...list].sort((p, q) => byId.get(p.from)!.y - byId.get(q.from)!.y || (p.id < q.id ? -1 : 1));
+    ordered.forEach((l, i) => ys.set(l.id, card.y + ENTRY_TOP + i * pitch));
   }
   return ys;
 }
 
-/**
- * Colour the spans of the lines of one band. Two lines share a lane only when
- * their spans stay one pixel apart, and two lines of one source never share one.
- */
-function assignLanes(plans: Plan[]): number {
-  const span = (p: Plan): [number, number] => [Math.min(p.yExit, p.yEntry), Math.max(p.yExit, p.yEntry)];
-  const lanes: Array<{ end: number; sources: Set<string> }> = [];
-  const ordered = [...plans].sort(
-    (p, q) => span(p)[0] - span(q)[0] || span(p)[1] - span(q)[1] || (p.line.id < q.line.id ? -1 : 1),
-  );
-  for (const p of ordered) {
-    const [start, end] = span(p);
-    let k = lanes.findIndex((lane) => start >= lane.end + 1 && !lane.sources.has(p.line.from));
-    if (k < 0) {
-      lanes.push({ end, sources: new Set() });
-      k = lanes.length - 1;
-    }
-    lanes[k].end = Math.max(lanes[k].end, end);
-    lanes[k].sources.add(p.line.from);
-    p.lane = k;
+/** The exit y of each trunk of one card: one point for each kind, below mid-height. */
+function placeExits(trunks: readonly Trunk[], byId: Map<string, MapNode>): void {
+  const byCard = new Map<string, Trunk[]>();
+  for (const t of trunks) byCard.set(t.a.id, [...(byCard.get(t.a.id) ?? []), t]);
+  const firstTarget = (t: Trunk) => Math.min(...t.lines.map((l) => byId.get(l.to)!.y));
+  for (const list of byCard.values()) {
+    const card = list[0].a;
+    const pitch = Math.min(PORT_PITCH, (card.h - EXIT_BOTTOM_PAD - EXIT_FROM * card.h) / list.length);
+    const ordered = [...list].sort((p, q) => firstTarget(p) - firstTarget(q) || (p.id < q.id ? -1 : 1));
+    ordered.forEach((t, i) => (t.yExit = card.y + EXIT_FROM * card.h + i * pitch));
   }
-  return lanes.length;
+}
+
+/**
+ * Give each trunk of one band its own lane, so two dispatchers never share one.
+ * The long trunks stand far from the cards that their branches leave for, so a
+ * short branch crosses few trunks.
+ */
+function assignLanes(trunks: Trunk[], span: (t: Trunk) => number): number {
+  const ordered = [...trunks].sort(
+    (p, q) => (p.rightExit ? span(p) - span(q) : span(q) - span(p)) || p.yExit - q.yExit || (p.id < q.id ? -1 : 1),
+  );
+  ordered.forEach((t, i) => (t.lane = i));
+  return ordered.length;
 }
 
 /**
@@ -127,63 +133,70 @@ export function routeDispatchLines(
   nodes: MapNode[],
   lines: readonly RouteLine[],
   options: RouteOptions,
-): Map<string, RoutePoint[]> {
-  const routes = new Map<string, RoutePoint[]>();
+): Map<string, Route> {
+  const routes = new Map<string, Route>();
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const kept = lines.filter((l) => byId.has(l.from) && byId.has(l.to));
   if (kept.length === 0) return routes;
-  const exits = portYs(kept, (l) => byId.get(l.from)!, (l) => byId.get(l.to)!, (c) => c.y + EXIT_FROM * c.h, (c) => c.h - EXIT_BOTTOM_PAD - EXIT_FROM * c.h);
-  const entries = portYs(kept, (l) => byId.get(l.to)!, (l) => byId.get(l.from)!, (c) => c.y + ENTRY_TOP, () => ENTRY_BAND);
 
-  const plans: Plan[] = kept.map((line) => {
+  const byTrunk = new Map<string, Trunk>();
+  for (const line of kept) {
     const a = byId.get(line.from)!;
     const b = byId.get(line.to)!;
     // Ungrouped, a deeper target takes the clear band at the right of the dispatcher.
     const rightExit = !options.grouped && b.x > a.x;
     const bandLeft = rightExit ? a.x + options.bandFrom : Math.min(a.x, b.x) - options.bandWidth;
-    return {
-      line,
-      a,
-      b,
-      yExit: exits.get(line.id)!,
-      yEntry: entries.get(line.id)!,
-      band: options.grouped ? "grouped" : String(bandLeft),
-      bandLeft,
-      rightExit,
-      lane: 0,
-    };
-  });
+    const band = options.grouped ? "grouped" : String(bandLeft);
+    const id = `${line.from}|${line.kind ?? ""}|${rightExit ? "r" : band}`;
+    const trunk = byTrunk.get(id) ?? { id, a, lines: [], rightExit, band, bandLeft, yExit: 0, lane: 0 };
+    trunk.lines.push(line);
+    byTrunk.set(id, trunk);
+  }
+  const trunks = [...byTrunk.values()];
+  placeExits(trunks, byId);
+  const entries = entryYs(kept, byId);
+  const span = (t: Trunk) => {
+    const ys = [t.yExit, ...t.lines.map((l) => entries.get(l.id)!)];
+    return Math.max(...ys) - Math.min(...ys);
+  };
 
-  const bands = new Map<string, Plan[]>();
-  for (const p of plans) bands.set(p.band, [...(bands.get(p.band) ?? []), p]);
+  const bands = new Map<string, Trunk[]>();
+  for (const t of trunks) bands.set(t.band, [...(bands.get(t.band) ?? []), t]);
   const laneCount = new Map<string, number>();
-  for (const [key, list] of bands) laneCount.set(key, assignLanes(list));
+  for (const [key, list] of bands) laneCount.set(key, assignLanes(list, span));
 
   // Grouped, the lanes need room in the gutter between the machines and the sessions.
-  let laneX: (p: Plan) => number;
+  let laneX: (t: Trunk) => number;
   if (options.grouped) {
     const count = laneCount.get("grouped") ?? 0;
     const pitch = count * LANE_PITCH > GUTTER_EXTRA_MAX ? Math.max(LANE_PITCH_MIN, GUTTER_EXTRA_MAX / count) : LANE_PITCH;
     const extra = Math.ceil(count * pitch);
     for (const n of nodes) if (SHIFTED.has(n.kind)) n.x += extra;
-    laneX = (p) => GROUPED_LANES_AT + p.lane * pitch;
+    laneX = (t) => GROUPED_LANES_AT + t.lane * pitch;
   } else {
-    laneX = (p) => {
-      const count = laneCount.get(p.band) ?? 1;
+    laneX = (t) => {
+      const count = laneCount.get(t.band) ?? 1;
       const room = options.bandWidth - 2 * BAND_PAD;
-      return p.bandLeft + BAND_PAD + p.lane * Math.max(LANE_PITCH_MIN, Math.min(LANE_PITCH, room / count));
+      return t.bandLeft + BAND_PAD + t.lane * Math.max(LANE_PITCH_MIN, Math.min(LANE_PITCH, room / count));
     };
   }
 
-  for (const p of plans) {
-    const x = laneX(p);
-    const start = p.rightExit ? p.a.x + p.a.w : p.a.x;
-    routes.set(p.line.id, [
-      { x: start, y: p.yExit },
-      { x, y: p.yExit },
-      { x, y: p.yEntry },
-      { x: p.b.x, y: p.yEntry },
-    ]);
+  for (const t of trunks) {
+    const x = laneX(t);
+    const start = t.rightExit ? t.a.x + t.a.w : t.a.x;
+    for (const line of t.lines) {
+      const y = entries.get(line.id)!;
+      routes.set(line.id, {
+        points: [
+          { x: start, y: t.yExit },
+          { x, y: t.yExit },
+          { x, y },
+          { x: byId.get(line.to)!.x, y },
+        ],
+        fan: t.id,
+        ...(t.lines.length > 1 ? { dot: { x, y } } : {}),
+      });
+    }
   }
   return routes;
 }

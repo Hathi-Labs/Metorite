@@ -7,7 +7,7 @@
  * It reuses the board of the product: `Board`, `BoardColumn`, `StageChip`
  * (through the lane header) and `TaskCardShell`. The drag is native HTML5, as
  * on the Projects, My Tasks and CRM boards. The words of a card come from
- * `displayValue`, and a select or a person draws through `ValueElement`, as
+ * `displayValue`, and a select or a person draws through `ValueChip`, as
  * the Table and the Detail do.
  *
  * A drop moves the card and runs the update action once (`boardMove.ts`).
@@ -16,17 +16,22 @@
  * the same for touch. At 390 px the lanes stack as a list. A board with
  * `phone: "switch"` shows one lane there, and the shown lane follows a
  * keyboard move (`laneSwitch.ts`, STU-LY-4b).
+ *
+ * STU-L4c-2 (task 5076): in the frame of a custom screen this Board only shows rows. The kit
+ * build swaps `gridWrites.ts`, so `BLOCK_WRITES` is false there and no mover exists: no drag,
+ * no move button and no menu, whatever the props say.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
-import { ValueElement } from "@/components/CardFieldValue";
 import { Board } from "@/components/board/Board";
 import { BoardColumn } from "@/components/board/BoardColumn";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
+import { BLOCK_WRITES } from "@/components/studio/gridWrites";
 import Tabs from "@/components/Tabs";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import Button from "@/components/ui/Button";
+import ValueChip from "@/components/ValueChip";
 import { statusAccent } from "@/lib/statusAccent";
 import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
 import { buildLanes, keyStep, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
@@ -45,7 +50,7 @@ export function CardValue({ field, value, names }: { field: FieldSpec; value: un
   return (
     <span title={labelOf(field)} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
       {kind
-        ? items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind={kind} />)
+        ? items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind={kind} />)
         : <span className="min-w-0 break-words">{text}</span>}
     </span>
   );
@@ -60,7 +65,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
   // Records only, once, for every use below.
   const rows = useMemo(() => recordsOf(given) as Row[], [given]);
   const mover = useMemo(
-    () => (door && update ? createMover(door, update, group.key) : null),
+    () => (BLOCK_WRITES && door && update ? createMover(door, update, group.key) : null),
     [door, update, group.key],
   );
   const idle = useMemo<MoverState>(() => ({ placed: {}, pending: new Set<string>(), alert: null, live: "", dragId: null, over: null, hold: null, focusId: null }), []);
@@ -315,7 +320,15 @@ export function BoardError({ reason }: { reason: string }) {
   return <p role="alert" className="text-xs text-destructive">{reason}</p>;
 }
 
-export function StudioBoard({ data, rows, door }: { data: unknown; rows: Row[]; door: StudioDataDoor | null }) {
+export interface StudioBoardProps {
+  /** The `data` of the node: `fields`, `groupBy`, `titleField`, `cardFields`, `update`, `openBase`. */
+  data: unknown;
+  rows: Row[];
+  /** The door that a move writes through, or null for a board that only reads. */
+  door: StudioDataDoor | null;
+}
+
+export function StudioBoard({ data, rows, door }: StudioBoardProps) {
   const parsed = useMemo(() => parseBoard(data), [data]);
   if (!parsed.ok) return <BoardError reason={parsed.reason} />;
   return <BoardView config={parsed.config} rows={rows} door={door} />;

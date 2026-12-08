@@ -96,17 +96,28 @@ DOC = _item("Write the pilot proposal", "document", refs=[2])
 
 
 class _Mailbox:
-    """A fake provider. ``fail_sends`` makes that many sends raise first."""
+    """A fake provider. ``fail_sends`` makes that many sends raise first.
+
+    ``in_send`` is set when a send starts, so the click holds its claim then.
+    When a test sets ``hold``, a send waits on it in place of the short sleep
+    (task 5212: G7 waits on these, not on a fixed sleep)."""
 
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
         self.drafts: list[dict[str, Any]] = []
         self.fail_sends = 0
         self.calls = 0
+        self.in_send: asyncio.Event | None = None
+        self.hold: asyncio.Event | None = None
 
     async def send_message(self, **kw: Any) -> str:
         self.calls += 1
-        await asyncio.sleep(0.05)
+        if self.in_send is not None:
+            self.in_send.set()
+        if self.hold is not None:
+            await asyncio.wait_for(self.hold.wait(), timeout=30)
+        else:
+            await asyncio.sleep(0.05)
         if self.fail_sends:
             self.fail_sends -= 1
             raise RuntimeError("provider refused the send")
@@ -536,21 +547,27 @@ async def test_g6b_a_task_after_a_sent_email_is_not_held(rig) -> None:
 async def test_g7_a_regenerate_during_a_claimed_send_sends_once(rig) -> None:
     await _regenerate(rig, [EMAIL])
     aid = _only(rig, EMAIL["description"])
+    # The send waits on ``hold``, so the claim stays until the regenerate ends.
+    # A fixed sleep raced under load (task 5212).
+    rig.box.in_send, rig.box.hold = asyncio.Event(), asyncio.Event()
 
     async def _click():
         async with _member(rig):
             return await dispatch.dispatch_action(aid, user=_user(rig))
 
-    async def _regen_soon():
-        await asyncio.sleep(0.08)  # the click holds its claim now
-        with rig.p.admin_engine.connect() as c:
-            ref = c.execute(text(
-                "SELECT dispatch_ref FROM action_item WHERE id = CAST(:a AS uuid)"),
-                {"a": aid}).scalar_one()
-        assert actions.is_claim(ref), ref
-        await _regenerate(rig, [EMAIL])
+    async def _regen_during_the_send():
+        try:
+            await asyncio.wait_for(rig.box.in_send.wait(), timeout=30)
+            with rig.p.admin_engine.connect() as c:
+                ref = c.execute(text(
+                    "SELECT dispatch_ref FROM action_item"
+                    " WHERE id = CAST(:a AS uuid)"), {"a": aid}).scalar_one()
+            assert actions.is_claim(ref), ref
+            await _regenerate(rig, [EMAIL])
+        finally:
+            rig.box.hold.set()
 
-    res, _ = await asyncio.gather(_click(), _regen_soon())
+    res, _ = await asyncio.gather(_click(), _regen_during_the_send())
     assert res.dispatch_ref == "sent:msg-1"
     held = _held(rig)
     await _every_path(rig)
