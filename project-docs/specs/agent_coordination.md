@@ -3145,6 +3145,18 @@ They keep their own gates.
 - **Fence.** `test_agent_notices_r8.py` (new), `test_mcp_edge_agent_runs.py`, `test_mcp_edge_prompts.py` for the protocol line, `test_tenant_coverage.py`.
 - **Risk.** HIGH (a migration, who may write to a run). **Gate.** AGENT-SAFE, dark behind `AGENT_NOTICES_ORGS`. **Depends on.** SW-7a, SW-48, SW-56.
 
+#### SW-64b · "Steer not read" and one bell to the sender
+- **Metorite task.** 5620. **Depends on.** SW-64 (PR 4047), SW-10a.
+- **Scope.** A derived field and a line on the run panel and on the map session card. One bell from the SW-10a sweep tick. No new loop, no new table, no new column.
+- **Which notices count.** `kind` `steer` or `pause`, with `sender_email` not NULL. `watch`, `request` and `task_changed` never count.
+- **The line.** The read of a run gives `steer_unread`: the count and the oldest `created_at` of the counted notices where `read_at IS NULL` and `created_at` is at least 10 minutes before the database clock. The run status is in `NOTICE_STATUSES`. The run panel and the map card show "Steer not read" when the count is above 0. The line holds no body and no sender name.
+- **What ends the line.** A thought that reads the notice, a run status out of `NOTICE_STATUSES` (which includes `stopping`), or a deleted run.
+- **Who sees the line.** Each person who already sees the run. The line adds no visibility.
+- **The bell.** At the first sweep tick at or after 10 minutes, the sender gets one bell of kind `nudge` through `notifications.notify`, with actor `system:agent-runs`. `deliverable()` drops a sender who can no longer open the task, and that notice still counts as belled. A read notice or an ended run gets no bell. The bell needs the sweep flag `agent_run_sweep_enabled` too.
+- **Done when (R8).** (1) An 11 minute unread steer on an `in_progress` run gives count 1 on `GET /projects/agent-runs/{id}` and on the session node of `GET /projects/agents/overview`. A 9 minute one gives 0. (2) A read, `stopping` or `done` gives 0. (3) The other three kinds never count and never bell. (4) `run_org` writes exactly one bell for the sender: a second call, two concurrent calls and a new session add none. (5) The bell goes only to the sender, never to the agent. (6) Flag off: no `steer_unread` key, no bell, no marker. (7) The sweep of org A never reads or bells a notice of org B, under the app role. (8) A read notice and an ended run get no bell at a later tick.
+- **Frontend done when.** Vitest of the map parse and the run panel shows the line for count > 0 and hides it for 0 and a missing key.
+- **Risk.** HIGH. **Gate.** AGENT-SAFE, dark behind AGENT_NOTICES_ORGS.
+
 #### SW-65 · Watch runs, and ask a peer through the task
 
 - **Metorite task.** 1911.
