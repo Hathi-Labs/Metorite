@@ -149,11 +149,12 @@ def studio(gw: Gateway, card: Card, api: SimpleNamespace,  # noqa: F811
     monkeypatch.setattr(gw, "request", _request)
 
     def browser(entry: str, *errors: str) -> None:
-        """The browser of the author sends the result of one screen."""
+        """The browser of the author sends the result of one screen. A clean screen also
+        drew (STU-CF-R3: an ok with no render verdict is never ok), as the IDE reports it."""
         _draft()
         sent = api.client().put(url, json={
             "based_on": gw.sha, "entry": entry, "compiler": "esbuild-wasm@0.28.1",
-            "runtime": "r1", "ok": not errors, "errors": list(errors)})
+            "runtime": "r1", "ok": not errors, "errors": list(errors), "rendered": not errors})
         assert sent.status_code == 200, sent.text
 
     return SimpleNamespace(gw=gw, card=card, app=app, browser=browser)
