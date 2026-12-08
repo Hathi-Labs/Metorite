@@ -140,10 +140,25 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
     expect(CSS.indexOf(RULE)).toBeGreaterThan(link);
   });
 
-  it("the row paints --primary with --primary-foreground, which the link now inherits", () => {
+  it("the row paints the accent FILL with --primary-foreground, which the link now inherits", () => {
     const row = body("aside[data-design-refresh] .glass\\:bg-sidebar-accent {");
-    expect(row).toContain("background-color: var(--primary)");
+    expect(row).toContain("background-color: var(--primary-fill, var(--primary));");
     expect(row).toContain("color: var(--primary-foreground)");
+  });
+
+  it("the ink passes 4.5 : 1 on the default blue fill, in dark and in light glass (task 5645)", () => {
+    const dark = tokens('html[data-look="glass"]');
+    const light = tokens('html[data-look="glass"].light');
+    // Light glass sets `--primary-fill: var(--primary)`.
+    expect(light["--primary-fill"]).toBe("var(--primary)");
+    expect(contrast(dark["--primary-foreground"], dark["--primary-fill"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    expect(contrast(light["--primary-foreground"], light["--primary"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+  });
+
+  it("a count pill on the row turns the same pair around, so it keeps the row's contrast (task 5647)", () => {
+    const pill = body('aside[data-design-refresh] .glass\\:bg-sidebar-accent [class*="bg-primary"] {');
+    expect(pill).toContain("background-color: var(--primary-foreground);");
+    expect(pill).toContain("color: var(--primary-fill, var(--primary));");
   });
 
   it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
