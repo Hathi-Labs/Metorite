@@ -384,6 +384,20 @@ always shows one card. They pay three rows, so the agents ceiling goes from 9
 to 6. Task 4835 builds the reject, the delete and the dismiss. §6.4 holds the
 block "PAR-10b-2a".
 
+**PAR-10b-2b (task 4835) is BUILT, 2026-12-03, dark, with no flag and no
+migration.** The owner decided §7 items 20 to 22 (answer e9ef8df1 on task
+4818). Four tools join the pack `agent-registry`.
+
+`agent_registry_reject_mutation` rejects one commit of the self-mutation queue.
+`agent_registry_remutate` clears one commit that failed its tests for a new
+try. `agent_registry_delete_mutation` deletes the row of one decided commit,
+and `agent_registry_dismiss_mutation` deletes the event rows of one run. Each
+always shows one card.
+
+The approve stays on the Agents page only, and the diff read is an
+`operator-ui` exemption. The agents ceiling goes from 6 to 2. §6.4 holds the
+block "PAR-10b-2b".
+
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
 2026-11-25, in review, with no flag and no migration.** The CRM agent gets five
 tools. `crm_mapping_suggestions`, `crm_preview_suggestion` and
@@ -937,8 +951,15 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `device` | An act of one device. Only the browser holds the push address and its key |
 | `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
 | `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access or makes a credential |
+| `operator-ui` | An operator read that the owner keeps in the UI, because the chat cannot show it safely |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
+`test_the_kinds_of_the_spec_are_the_kinds_of_the_table` holds this table equal
+to `EXEMPT_KINDS`.
+
+**The owner added `operator-ui`** (answer e9ef8df1 on task 4818, §7 item 22).
+It holds one row, the diff read of a pending commit. No pattern can prove that
+a code diff holds no secret, so the diff stays on the Agents page.
 
 **Secrets stay in the UI** (owner decision, 2026-11-01). A member types a
 password, a key or a token only in the form of the app. No chat tool takes
@@ -1471,9 +1492,9 @@ block and the assignments of a secret-named key. It cannot remove a secret
 passed as an argument with no known shape.
 
 The chat shows no code diff of a pending commit. No pattern can prove that a
-diff holds no secret. So `GET /api/agent/mutations/{}/diff` stays debt for
-task 4018, and the queue read tells the member to read the diff on the Agent
-Registry page.
+diff holds no secret. So `GET /api/agent/mutations/{}/diff` is an
+`operator-ui` exemption since PAR-10b-2b (task 4835). The queue read tells the
+member to read the diff on the Agent Registry page.
 
 Agent names, descriptions, commit messages, config fields and run errors go in
 one untrusted frame.
@@ -1513,7 +1534,7 @@ Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
 from 11 to 9.
 
-The total of `DEBT_CEILING` is 101. PAR-14 (task 5117) counted it from the code
+PAR-14 (task 5117) counted the total of `DEBT_CEILING` as 101 from the code
 on 2026-12-04. The code of main summed to 106 before PAR-14. So the total 93 of
 an earlier version of this sentence was wrong. PAR-14 took settings from 5
 to 0.
@@ -1523,6 +1544,10 @@ Before PAR-14, eight tasks changed the total: 4727, 4018, 4816 (PAR-9b), 1531
 PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
 PAR-13b took settings from 6 to 5 and whatsapp from 6 to 5.
 PAR-10b-2a took agents from 9 to 6.
+MCAP-4 (task 4491) took agents from 6 to 5. PAR-10b-2b (task 4835) took
+agents from 5 to 1. The total of `DEBT_CEILING` is 97, the sum of its rows on
+2026-12-08, when PAR-10b-2b merged main. The rows of main summed to 101, and
+PAR-10b-2b takes 4 off.
 The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
@@ -2106,11 +2131,11 @@ for a decision of the owner in §7.
 | `POST /api/agent/register` | COVERED, `agent_registry_register`. BUILT, dark. §7 item 17 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `POST /api/agent/{}/pull` | COVERED, `agent_registry_pull`. BUILT, dark. §7 item 18 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `DELETE /api/agent/{}` | COVERED, `agent_registry_remove`. BUILT, dark. §7 item 19 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
-| `POST /api/agent/mutations/{}/{}` | DEBT, P-6. Approve and reject are one path. It waits for §7 item 20 | OWNER-GATE | 4818 |
-| `DELETE /api/agent/mutations/{}/delete` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
-| `DELETE /api/agent/mutations/{}/dismiss` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
-| `GET /api/agent/mutations/{}/diff` | DEBT, P-6. It waits for §7 item 22 | OWNER-GATE | 4818 |
-| `POST /api/agent/mutations/{}/remutate` | DEBT, P-6. It is safe, but it waits with the reject decision of §7 item 20 | AGENT-SAFE, deferred | 4818 |
+| `POST /api/agent/mutations/{}/{}` | DEBT for good, P-6. Approve and reject are one action of the page. The approve stays on the page (§7 item 20 is decided). `agent_registry_reject_mutation` does the reject, and `DEBT_HALF_PAID` names it | AGENT-SAFE for the reject only | 4835 (PAR-10b-2b) |
+| `DELETE /api/agent/mutations/{}/delete` | COVERED, `agent_registry_delete_mutation`. BUILT, dark. §7 item 21 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
+| `DELETE /api/agent/mutations/{}/dismiss` | COVERED, `agent_registry_dismiss_mutation`. BUILT, dark. §7 item 21 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
+| `GET /api/agent/mutations/{}/diff` | EXEMPT, `operator-ui`. §7 item 22 is decided | OWNER-GATE, decided | 4835 (PAR-10b-2b) |
+| `POST /api/agent/mutations/{}/remutate` | COVERED, `agent_registry_remutate`. BUILT, dark. §7 item 20 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
 
 **PAR-10b-1 (task 4018, HIGH) is BUILT, 2026-12-01, dark.** The two tools are
 in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
@@ -2319,6 +2344,195 @@ skip, and the owner approves the card previews and the merge (D-PAR-4).
 timeout 1800 uv run pytest tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_agent_registry_lifecycle_tools.py tests/unit/test_chat_parity.py tests/unit/test_agent_registry_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_tool_packs_choice.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_resume_stored_call.py tests/unit/test_late_approve_grant.py tests/unit/test_pack_guards.py tests/unit/test_studio_split_matrix.py -q -p no:cacheprovider --timeout=120
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 600 uv run pytest tests/unit/test_agent_registry_write_tools_r8.py -q -rs -p no:cacheprovider
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+```
+
+**PAR-10b-2b (task 4835, HIGH) is BUILT, 2026-12-03, dark.** The owner decided
+§7 items 20 to 22 (answer e9ef8df1 on task 4818). The four tools are in
+`acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
+`org-admin`. The slice changed no route, and added no flag, pack or migration.
+
+The interaction: a member asks the chat to reject, clear, delete or dismiss a
+row of the self-mutation queue. The member sees ONE card that names the row.
+After the approve, the route changes the row, and the answer says so.
+
+- **The routes.** Each route of the queue has the gate `_MUTATION_QUEUE_GATE`:
+  `agents:manage`, then an org that may review (`_require_mutation_reviewer`).
+  Each route writes the tenant tables `pending_commit` and `audit_event`
+  through `_member_graph_session`, under FORCE RLS.
+  - The reject (`POST /agent/mutations/pending/{id}/reject`) takes a row that
+    reads `pending` or `eval_failed`. It resets the clone of the agent by one
+    commit when HEAD is that commit. The row then reads `rejected`, with the
+    reviewer.
+  - The re-mutate (`POST /agent/mutations/pending/{id}/remutate`) does the same,
+    with the reviewer `system:remutate`.
+  - The delete (`DELETE /agent/mutations/pending/{id}`) deletes the row in any
+    status, and writes an audit line.
+  - The dismiss (`DELETE /agent/mutations/audit/{run_id}`) deletes each
+    `system:mutation` event row of the run, and writes an audit line.
+- **The words of the member.** Each tool takes `agent` and `commit`. The member
+  gives the agent name, its display name, or the commit SHA that the Agents
+  page shows on the row. The tool reads the queue itself. A SHA or an id that
+  fits two rows gets no card. An agent with two rows that the rule allows gets
+  no card too.
+- **Each rule copies a button of the page.** The routes take more than the
+  page offers, so the chat follows the page (`PendingCommits` of
+  `app/agents/page.tsx`).
+  - The reject takes a commit that failed its tests, or the LATEST pending
+    commit of its agent ("Reject & Discard").
+  - The re-mutate takes a commit that failed its tests ("Re-mutate").
+  - The delete takes a decided commit, the X of a history row.
+  - The dismiss takes the event rows of one run, the X of an event row.
+- **The clone (round 2 of the review).** The reject and the re-mutate reset
+  the clone only when its last commit is the commit of the row. A newer commit
+  of the agent on top makes the route only mark the row. A later approve of the
+  newer commit then pushes the old commit too, as its parent. So the reject and
+  the re-mutate refuse a commit with a newer commit of the agent on top, unless
+  that newer commit was rejected. This is stricter than the page, which offers
+  Re-mutate on each failed commit. A rejected commit can still sit in the
+  clone, because its reject resets nothing when it is not the last commit. The
+  tool does not check that case. So the card says that the commit leaves the
+  clone only when it is the last commit there.
+- **The answer under a newer commit (round 3).** When the newer commit still
+  waits, the answer tells the member to decide it first. That commit is the
+  newest commit of the agent that is not rejected. So the chat can reject it
+  when the member names the agent alone. Only the Agents page approves it.
+  When it is decided already, such as a pull request that opened, the page has
+  no button for it. Then the answer says that the chat cannot reject or clear
+  the older commit while it is under that commit. For the agent alone, this
+  answer comes in place of "no commit fits", because that text is then false.
+  Without a SHA, the tool takes the newest commit of the agent that waits.
+- **The page reads fewer rows (round 4).** The Agents page reads the 50 newest
+  rows of the queue, the default of `list_mutations`. The tools read 200. So
+  no text sends the member to the page for a row, and no answer of a success
+  speaks of the page. A cut read says that an older row can fit and that the
+  chat cannot reach it. The read holds all rows again when fewer than 200 rows
+  stay. The chat can delete a decided commit, but its dismiss refuses a cut
+  read. So when too few decided commits are in the queue, the chat cannot make
+  it shorter, and the answer names the platform operator.
+- **Each answer is true in each state (round 5).** An answer gives a next step
+  only when the chat or the platform operator can take it in each state that
+  returns that answer. Where no step exists, the answer says that the chat
+  cannot do it, and it names no page and no tool.
+  - Two rows: the agent alone asks for one SHA. A short SHA asks for a longer
+    one, and a whole SHA in two rows names the platform operator.
+  - Two runs: a SHA names a run only when a row of the run has one. A run of a
+    sandbox failure has none, so the answer names the platform operator.
+  - A delete of a waiting commit asks for a reject first only when the reject
+    takes the commit. Else it gives the reason of the reject.
+  - After a lost answer, a new call can show a card of another row. So the
+    answer tells the member to check the commit SHA on that card.
+  - A cut read after the approve that does not hold the row says that the chat
+    could not find it. It does not say that the row is gone.
+- **The path.** The agent and the commit key never go into a path. Each path
+  carries one row id or one run id. `unsafe_segment` copies the BFF rule
+  `unsafeGatewayPath`.
+  It refuses an empty segment, a control character, a dot segment, a slash, an
+  encoded slash, and a query or fragment mark. A run id must also
+  start with a letter or a digit. The HTTP client removes a dot segment. So the
+  dismiss of a run id of two dots goes to `DELETE /agent/mutations`. The
+  gateway sends that
+  path to the remove of an agent for every org. Each refusal comes before the
+  card.
+- **A cut read.** The queue read holds the 200 newest rows. When the read is
+  cut, no answer says that no row fits, because an older row can fit.
+- **The card.** Each tool reads `agents:manage` in `GET /auth/me` first, and
+  the read fails closed. Then it reads `GET /agent/mutations`, which has the
+  gate of the routes. So a 403 of the reviewer gate comes before any card.
+  The card shows the row of that read that the route then writes. It names
+  the agent, the commit SHA, the status, the message and the tests. It also
+  names the reviewer, the time and the row id. The dismiss card counts each event row of the run and lists them.
+  It refuses a read of `MUTATIONS_CAP` rows, because the route can delete a row
+  that the read cut. After the approve, the tool reads the queue again, and
+  sends nothing when the row changed. Each card says that there is no undo.
+- **The approve.** No tool sends the approve. The reject card says "Only the
+  Agents page approves a commit." The row `POST /api/agent/mutations/{}/{}` is
+  the approve and the reject in one action of the page. It stays debt for
+  good, and the new table `DEBT_HALF_PAID` names the reject tool on it.
+  `test_chat_parity.py` checks that the tool sends the reject route. It also
+  checks that a BFF route of the action proxies to that route, and that no other
+  action of the UI sends it.
+- **A lost answer.** After no answer or a 5xx, the tool reads the queue again.
+  It answers the success only when the read shows the change. For the reject and
+  the re-mutate, the row reads `rejected` with the reviewer of that route. For
+  the delete and the dismiss, a whole read holds no row of the id or of the run.
+  Else the tool says that the change is not confirmed. It never says that
+  nothing changed.
+- **Held chats (decision of this slice).** None of the four is on
+  `egress.HELD_CARD_WRITE_TOOLS`, and none has the `card_write` mark.
+  `egress.py` does not change. Each says `open_world=False`, because each
+  writes rows of the org and the clone on the gateway, and reaches no outside
+  host. Each says `destructive=True`. The delete and the dismiss are deletes
+  (D131.7), and a commit that the chat rejects cannot come back. The four are
+  writes of `org-admin` (`egress.HELD_WRITE_OWNERS`). So a held chat drops them
+  where `HELD_CARD_WRITES_ORGS` is on, as it drops the remove. Production runs
+  the switch on, and a read of the pack marks the chat. So the rules and each
+  docstring tell the model to call the write at once, with the words of the
+  member. The reads inside each write mark nothing, and no text that the four
+  return names a tool.
+
+The acceptance criteria. Each has a test in
+`tests/unit/test_agent_registry_mutation_tools.py`, and M9 has its own R8 file.
+Run each command in the worktree, after `export UV_PYTHON=3.12`.
+
+- **M1.** Each tool sends its route as the verified member, with the internal
+  bearer, `X-User-Email`, no org and no body.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "as_the_member or one_request"`
+- **M2.** Each card shows the row that the route writes, and its id. The test
+  reads the id back from the card, and it equals the id of the send.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "card_row or card_says"`
+- **M3.** Each rule copies the button of the page. An earlier pending commit
+  cannot be rejected, and a commit that waits cannot be deleted. The reject and
+  the re-mutate refuse a commit under a newer commit that is not rejected. This
+  also holds for the agent alone. No text says that the commit always leaves
+  the clone.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits or on_top or leaves_the_clone"`
+- **M4.** A SHA or an id that fits two rows gets no card. An agent with two
+  allowed rows, or two runs, gets no card. A display name finds one agent.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "two or display_name"`
+- **M5.** Each tool reads the queue again after the approve, and sends nothing
+  when the row changed or went.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "after_the_card"`
+- **M6.** A deny, a timeout, a run with no person and a run with no card
+  channel send nothing.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "deny or no_person or no_card_channel or may_not"`
+- **M7.** A member without `agents:manage` gets no card, and a failed read of
+  the rights fails closed. A 403 of the reviewer gate gets no card.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "manage or rights or reviewer"`
+- **M8.** After no answer or a 5xx, the tool reads the queue again. Only a read
+  that shows the change is a success. A cut read, a failed read and an
+  unchanged row give "not confirmed", and never "nothing changed".
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "lost or fault or proves"`
+- **M9.** `tests/unit/test_agent_registry_mutation_tools_r8.py` (R8) runs each
+  tool through the real routes on a real database with two orgs. The row of
+  the card is the row that changed, and the rows of org A with the same SHA and
+  run stay the same. A commit under a newer commit that waits gets no card.
+  `cd <worktree> && ~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py -q -rs`
+- **M10.** The four say `destructive=True` and `open_world=False`, and none is
+  a held card write. With `HELD_CARD_WRITES_ORGS` on, a held chat drops them, and
+  a direct write in a clear chat shows its card and writes. No text that the
+  four return names a tool.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
+- **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
+  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
+  `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
+- **M12.** A row id or a run id that can leave its route gets no card, and
+  nothing goes out. `unsafe_segment` copies the BFF rule.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "leave_its_route or segment or httpx or empty_run"`
+- **M13.** A cut read never says that no row fits.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "cut"`
+- **M14.** Each answer is true. No text sends the member to the page for a
+  row. Each step that a text gives is true in each state that returns it. A
+  test calls each step that is an act of a tool.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "page or step or rejected_commit or reason or repeat"`
+
+**Done when** each criterion above holds, the commands below pass with no R8
+skip, and the owner approves the card previews and the merge (D-PAR-4).
+
+```bash
+timeout 1800 uv run pytest tests/unit/test_agent_registry_mutation_tools.py tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_agent_registry_lifecycle_tools.py tests/unit/test_chat_parity.py tests/unit/test_mutation_queue_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_pack_requests.py tests/unit/test_skill_index.py tests/unit/test_brand_backend.py tests/unit/test_mail_handoff_incident.py -q -p no:cacheprovider --timeout=120
+eval "$(bash scripts/dev_db.sh --export)"
+~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py tests/unit/test_agent_registry_write_tools_r8.py -q -rs -p no:cacheprovider
 PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
 ```
 
@@ -2910,8 +3124,8 @@ he approves the merge.
     three chat list tools of PAR-11 part a and the eight room tools of PAR-11
     part b.
     Add `agent-registry` before the demo of rung 8 (task 3908). It holds the
-    seven tools of PAR-10 part a, the two writes of PAR-10b-1 and the three
-    writes of PAR-10b-2a.
+    seven tools of PAR-10 part a, the two writes of PAR-10b-1, the three
+    writes of PAR-10b-2a and the four queue writes of PAR-10b-2b.
     Add `studio-approvals` before the demo of rung 8 (task 3908). It holds the
     four approval tools of J2b-3a and the install tool of PAR-9b (task 4816).
 2. **The previews.** Approve the preview of each new card: the invite, the
@@ -3025,20 +3239,22 @@ he approves the merge.
     path. The remutate waits for this decision too.
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The approve
     stays in the UI only. The chat may reject a commit with the remutate,
-    behind one card. Task 4835 (PAR-10b-2b) builds the reject and the
-    remutate.
+    behind one card. **BUILT, 2026-12-03 (task 4835, PAR-10b-2b).** The row of
+    the approve and the reject stays debt for good, and `DEBT_HALF_PAID` names
+    the reject tool on it.
 21. **PAR-10b: delete a pending commit and dismiss audit rows (task 4818).**
     May the chat delete a pending commit? May it dismiss, and so delete, rows
     of the audit?
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes.** The
     chat may delete a pending commit and dismiss its audit rows, behind one
-    card. Task 4835 (PAR-10b-2b) builds it.
+    card. **BUILT, 2026-12-03 (task 4835, PAR-10b-2b).** The delete takes a
+    decided commit, as the X of the Agents page does.
 22. **PAR-10b: the diff read (task 4818).** Is the read of a diff UI-only for
     good, under a new kind of `EXEMPT_KINDS`? Or does it stay debt? No pattern
     can prove that a code diff holds no secret.
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The diff
-    read becomes a new exempt kind, "operator UI only". Task 4835
-    (PAR-10b-2b) adds the kind and the row.
+    read becomes a new exempt kind, "operator UI only". **BUILT, 2026-12-03
+    (task 4835, PAR-10b-2b).** The kind is `operator-ui`, and §2 lists it.
 23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
     operator's own Agent Registry mark the chat? Today each read of the pack
     `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills

@@ -1362,13 +1362,14 @@ async def _identity_org(email: str) -> tuple[str | None, bool]:
     return org, True
 
 
-async def _thread_busy(session_id: str) -> bool:
+async def _thread_busy(session_id: str, *, organization_id: str | None) -> bool:
     """True when a WEB run is live on the thread. A WhatsApp run of this
-    process cannot be: the thread's lock holds it."""
+    process cannot be: the thread's lock holds it. *organization_id* is the
+    org that ``resolve_identity`` gave the member (task 4348 slice 2b-2a)."""
     try:
         from orchestrator.stream_relay import is_active
 
-        return bool(await is_active(session_id))
+        return bool(await is_active(session_id, organization_id=organization_id))
     except Exception:  # fail open, like `_refuse_if_another_run_is_active`
         _log.warning("whatsapp_channel.run.active_check_failed")
         return False
@@ -1401,7 +1402,7 @@ async def _check(req: RunRequest) -> str | None:
         # The thread became a shared room after the text arrived. No run
         # reads a room. The member's next text opens a new solo thread.
         return "shared"
-    if await _thread_busy(req.chat_session_id):
+    if await _thread_busy(req.chat_session_id, organization_id=org):
         return "later"
     return None
 
