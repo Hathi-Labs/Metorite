@@ -1500,9 +1500,18 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   DataTable({columns:[{key,header,cell?({value,row})}], data, onRowClick(row)}).
   FilterBar({search, onSearchChange, filters:[{id,label,active}], onFilterToggle, actions}).
   const {toast} = useToast(); toast({title, description, variant: "destructive"}).
+  Timeline({items:[{id, who?, what, when, detail?, icon?, tone?}]}).
+  RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}).
+  CalendarMonth({events:[{id, title, date, end?, tone?}], date?, onEventClick, onDayClick}).
+  BarChartCard({title, data, xKey, series:[{key, label}], stacked?}). OverflowTip({children}).
+  An unknown item key in a list prop also fails the check.
 - FIELD VALUES. A link is {id}: compare with sameLink(a, b), linkId(v) or linkIds(v),
-  never link === text. Money is {minor, currency}: compute with moneyValue(v) and show
-  with formatMoney(v), never Number(money).
+  never link === text. Money is {minor, currency}: moneyValue(v) gives rupees,
+  moneyMinor(v) gives paise, sumMoney(values) gives a money total. Show money with
+  formatMoney(v), never Number(money).
+- NOW AND ME. Today is new Date() at run time, never a written date. The viewer
+  is useMe() ({email, name}), never a written name. In the preview the viewer is
+  meera@example.com, so name her in some samples for "My" views.
 - HOUSE PATTERN FIRST. A multi-page app uses AppShell, the left sidebar of pages.
   Work that moves through stages is a KanbanBoard. A record opens in a
   RecordPanel. Table, Board and Calendar views switch with ViewSwitcher and
@@ -1519,8 +1528,13 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
 - SAMPLE DATA. Put 5 to 8 real-looking rows in "samples" on each manifest
   object, never in screen code. Keys are field keys. Row n is s<n>: a link is
   {"id": "s2"}. Money is {"minor": 125000, "currency": "INR"}. Dates are
-  YYYY-MM-DD relative to today, some overdue. Never "Customer 1". Only the
-  preview reads them, through door.read. Fill all board columns.
+  YYYY-MM-DD relative to today, some overdue. A phone is +919876543210, no
+  spaces. A file field takes no sample. Never "Customer 1". Only the preview
+  reads them, through door.read. Fill all board columns. A bad sample value
+  fails the save: fix it.
+- SAVES. A files based_on comes from studio_files or your last file save, never
+  the manifest hash. A refusal holds the fresh based_on: retry with it, and never
+  ask the member to refresh.
 - ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
   the same words and no repeated section title. Each view has one primary action,
   placed in the AppShell actions.

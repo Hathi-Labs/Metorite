@@ -369,7 +369,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     libs = _vendor_specs()
     assert len(libs) == 13 and "three" in libs and "recharts" in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
-    assert len(tp.PACKS["studio-code"].rules.split()) <= 1100, "the rules keep to 1100 words (900, the build-flow rules of STU-CF-R3, and the kit signatures of round 3)"
+    assert len(tp.PACKS["studio-code"].rules.split()) <= 1300, "the rules keep to 1300 words (900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
