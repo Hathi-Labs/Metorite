@@ -117,7 +117,9 @@ async function forward(
           : {}),
         ...ifMatchOf(method, path, req),
       },
-      signal: AbortSignal.timeout(60_000),
+      // The picture of a logo takes up to 180 s (the gateway waits that long for the Console). A shorter
+      // abort here would show a failure for a logo that the gateway then bills and keeps.
+      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 190_000 : 60_000),
     };
     if (method === "PUT" && isLogoPath(path)) {
       // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.

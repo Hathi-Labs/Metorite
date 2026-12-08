@@ -19,9 +19,11 @@ name and the purpose and holds no session after it. The cooldown of one package
 manifest gets the 12-digit stamp as ``logo``. No session is open during the
 model call. The member and the org come from the session (R5).
 
+**The hash.** ``studio_manifest.manifest_hash`` leaves the key ``logo`` out, so a
+logo voids no approved plan card and no ``based_on`` of an open save. A save that
+names no ``logo`` keeps the stored stamp (``packages_store.update_manifest``).
 **The answer** holds ``logo`` (the stamp) and ``manifest_hash`` (the hash of the
-new draft), because the stamp moves the hash, and the next ``studio_save`` of a
-tool or an open IDE reads it as ``based_on``.
+draft, which the logo did not move).
 
 A generate that the Router refuses or does not answer is 502 or the Router's
 own status, and nothing is stored. The tool and the IDE menu show the sentence.

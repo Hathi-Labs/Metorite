@@ -35,6 +35,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_manifest import manifest_hash
 from fastapi import HTTPException
 from gateway.routes.studio import logo, packages
 from gateway.studio import logo_store
@@ -180,6 +181,25 @@ def test_r8_a_generate_stores_two_sizes_and_the_stamp_in_the_draft(world) -> Non
     assert status == 200 and resp.media_type == "image/png"
     assert Image.open(io.BytesIO(resp.body)).size == (64, 64)
     assert Image.open(io.BytesIO(_read(world, world.a, OWEN, world.pid)[1].body)).size == (256, 256)
+
+
+def test_r8_a_logo_keeps_the_hash_and_a_save_with_no_logo_keeps_the_stamp(world) -> None:
+    before = manifest_hash(_manifest(f"logo{TAG}-one"))
+    status, got = _generate(world, world.a, OWEN, world.pid)
+    assert status == 200 and got["manifest_hash"] == before
+    stamp = got["logo"]
+
+    async def save() -> Any:
+        return await _as(world.a, lambda: packages.save_draft(
+            world.pid, _Request(json.dumps(_manifest(f"logo{TAG}-one")).encode()),
+            user=_user(world.a, OWEN), based_on=before))
+
+    status, saved = _run(world, save)
+    assert status == 200, saved
+    assert saved["package"]["manifest"]["logo"] == stamp
+    assert saved["package"]["manifest_hash"] == before
+    rows = _admin(world, "SELECT manifest->>'logo' FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
+    assert rows[0][0] == stamp
 
 
 def test_r8_the_list_of_packages_carries_the_stamp(world) -> None:

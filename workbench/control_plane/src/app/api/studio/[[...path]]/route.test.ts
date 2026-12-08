@@ -525,4 +525,8 @@ describe("the logo of an app (STU-LOGO)", () => {
     const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
     expect(res.headers.get("Content-Type")).toMatch(/json/);
   });
+  it("waits longer for the picture of a logo than for any other call", () => {
+    const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 190_000 : 60_000/);
+  });
 });

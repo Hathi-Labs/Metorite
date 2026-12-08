@@ -100,6 +100,12 @@ def test_the_prompt_holds_the_house_style_and_a_capped_hint() -> None:
 # ── the manifest key ───────────────────────────────────────────────────────
 
 
+def test_the_logo_key_does_not_move_the_hash_of_the_draft() -> None:
+    """A logo made after the plan card must not void the plan or a ``based_on``."""
+    assert manifest_hash({**MANIFEST, "logo": "0123456789ab"}) == manifest_hash(MANIFEST)
+    assert manifest_hash({**MANIFEST, "name": "Other"}) != manifest_hash(MANIFEST)
+
+
 def test_the_manifest_key_is_a_stamp_and_never_a_url() -> None:
     assert validate_manifest({**MANIFEST, "logo": "0123456789ab"}) == []
     for bad in ("https://x.test/a.png", "data:image/png;base64,AAAA", "0123456789A", 5):
@@ -128,6 +134,27 @@ def test_the_client_sends_no_size_and_reads_the_b64(monkeypatch: pytest.MonkeyPa
     out = asyncio.run(routed.image_on_router("a logo", source="studio"))
     assert out == _image()
     assert seen == [{"model": "tier-image", "prompt": "a logo", "n": 1}]
+
+
+def test_the_client_names_the_member_of_the_session_to_the_console(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A route is no agent run. The session binds the member, and ``image_on_router`` reads it."""
+    from acb_auth import console_resolve
+    from acb_common import bind_run_context
+    from acb_llm import routed
+
+    seen: list[dict[str, Any]] = []
+
+    async def _fake(payload: dict[str, Any], **kw: Any) -> tuple[int, dict[str, Any]]:
+        seen.append(kw)
+        return 200, {"data": [{"b64_json": _b64()}]}
+
+    monkeypatch.setattr(routed, "routing_is_on", lambda: True)
+    monkeypatch.setattr(console_resolve, "images_on_console", _fake)
+    bind_run_context(user="ana@example.test", member_verified=True)
+    asyncio.run(routed.image_on_router("a logo", source="studio"))
+    assert seen[0]["member"] == "ana@example.test" and seen[0]["member_proven"] is True
+    assert seen[0]["module_slug"] == "studio"
 
 
 @pytest.mark.parametrize("body", [{}, {"data": []}, {"data": [{"url": "https://x.test/a.png"}]}])

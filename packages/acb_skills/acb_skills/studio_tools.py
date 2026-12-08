@@ -11398,8 +11398,8 @@ _LOGO_NOT_YOURS = ("No package of yours has this id, or AI Studio is not open fo
 _LOGO_MAYBE = ("The logo may have been made. Open the app to see it before you ask again, "
                "because each logo is charged.")
 _LOGO_HINT = "The hint is text of at most 200 characters."
-_LOGO_DONE = ("The app has its logo. The draft holds the new logo key, so read the package "
-              "again before the next save. Do not name the tool to the member.")
+_LOGO_DONE = ("The app has its logo. The logo does not change the hash of the draft, so the "
+              "plan card and the next save still count. Do not name the tool to the member.")
 _LOGO_FAILED = "The logo could not be made now. Try again in a moment."
 _LOGO_MAX_HINT = 200
 

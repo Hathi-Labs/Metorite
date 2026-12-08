@@ -1189,8 +1189,8 @@ _STUDIO_MORE_RULES = """STUDIO SKILL, RECORD AND WORKFLOW TOOLS. You hold more t
   asks for a look, a short hint. Make it ONCE, after the member approved the plan and the
   app is saved. The house style is flat, geometric, a rounded square, no text and the
   colours of the brand. Make it again only when the member asks for a new one, because
-  each picture is charged. A logo changes the draft, so read the package again before
-  the next save.
+  each picture is charged. A logo does not change the hash of the draft, so the plan
+  card and the next save still count.
 - READY APPS. studio_template_list lists the ready apps: id, name and purpose.
   studio_create_from_template makes one for the member: it creates the app
   and publishes it, for the member only. Send the template id only. It always shows one
