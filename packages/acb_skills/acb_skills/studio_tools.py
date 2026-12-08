@@ -4435,16 +4435,60 @@ async def studio_save(
         return big
     # The same completion as the plan, so a save and a plan hold one manifest.
     doc, added, skipped = complete_record_actions(doc)
+    based = str(based_on or "").strip().lower()
     try:
+        if not pid:
+            pid = _bound_package()
+            if pid:
+                # STU-CF-R3 (M5): one build makes one package. A save with no id goes into the
+                # package that this build made, or that the dock is bound to, and never makes a twin.
+                based = based or await _stored_digest(pid)
         if not pid:
             out = await _create(doc)
         else:
-            out = await _save_draft(pid, doc, str(based_on or "").strip().lower())
+            out = await _save_draft(pid, doc, based)
     except _Refused as exc:
         return _refusal(str(exc))
     if out.get("ok"):
         out.update(_record_extra(added, skipped))
+        _remember_package(out.get("package_id"))
     return out
+
+
+#: The package that each run made or was bound to, by run id. The oldest entry goes first.
+_RUN_PACKAGE: dict[str, str] = {}
+_RUN_PACKAGE_KEPT = 2048
+
+
+def _bound_package() -> str:
+    """The package of this build, or "". The dock of the IDE binds ``studio_package_id`` in the artifact
+    context, and the first save of a run remembers its package. A frame with no run knows none."""
+    from acb_skills.write_artifact import artifact_context
+
+    ctx = artifact_context()
+    bound = _skill_path(ctx.get("studio_package_id")) if ctx.get("studio_package_id") else None
+    if bound:
+        return bound
+    return _RUN_PACKAGE.get(_run_key(), "") if _run_key() else ""
+
+
+def _remember_package(package_id: Any) -> None:
+    """Keep the package of a good save for the later saves of the same run."""
+    key = _run_key()
+    pid = _skill_path(package_id) if package_id else None
+    if not key or not pid:
+        return
+    _RUN_PACKAGE.pop(key, None)
+    _RUN_PACKAGE[key] = pid
+    while len(_RUN_PACKAGE) > _RUN_PACKAGE_KEPT:
+        _RUN_PACKAGE.pop(next(iter(_RUN_PACKAGE)))
+
+
+async def _stored_digest(pid: str) -> str:
+    """The hash of the stored draft of *pid* now, for a save of the same build. "" when it cannot be read."""
+    current = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    stored = _package_of(current).get("manifest") if current.ok else None
+    return manifest_hash(stored) if isinstance(stored, dict) else ""
 
 
 async def _create(doc: dict[str, Any]) -> dict[str, Any]:

@@ -2618,3 +2618,32 @@ async def test_a_gap_page_with_rows_marks_the_chat_and_an_empty_one_does_not(
     assert out["ok"] and out["shown"] == 1 and marked == [1]
     out = await st.studio_list_actions(gaps=True, offset=5)
     assert out["shown"] == 0 and marked == [1]
+
+
+async def test_one_build_makes_one_package_even_when_the_manifest_id_changes(gw) -> None:
+    """STU-CF-R3 (M5). A second ``studio_save`` with no package id in the same run goes into the package
+    that the first one made. Mutation: drop ``_bound_package`` -> two packages -> red. Another run, and a
+    frame with no run, still make their own package."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-one-build")
+        first = await _save(_visit("visits", name="Install visits"))
+        second = await _save(_visit("visit-log", name="Visit log"))
+        assert second["package_id"] == first["package_id"]
+        assert len(gw.packages) == 1
+        assert gw.packages[first["package_id"]]["manifest"]["name"] == "Visit log"
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-another")
+        await _save(_visit("tickets", name="Tickets"))
+    assert len(gw.packages) == 2
+
+
+async def test_a_save_with_no_id_uses_the_package_that_the_dock_is_bound_to(gw) -> None:
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    first = await _save(_visit("visits"))
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-dock", studio_package_id=first["package_id"])
+        out = await _save(_visit("visits-2", name="Other"))
+    assert out["package_id"] == first["package_id"] and len(gw.packages) == 1

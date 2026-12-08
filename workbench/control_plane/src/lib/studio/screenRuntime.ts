@@ -28,6 +28,7 @@ import * as ReactDOMClient from "react-dom/client";
 
 import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
+import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 
 interface ScreenSdk {
@@ -46,11 +47,6 @@ function reportRender(painted: boolean, note?: string): void {
   } catch {
     /* the report is best effort */
   }
-}
-
-/** True when the root holds an element and some text: the screen painted, and is no blank frame. */
-export function rootPainted(el: Pick<HTMLElement, "childElementCount" | "textContent">): boolean {
-  return el.childElementCount > 0 && (el.textContent ?? "").trim().length > 0;
 }
 
 /** After the first commit, one frame later: report whether `#root` holds a painted screen. */

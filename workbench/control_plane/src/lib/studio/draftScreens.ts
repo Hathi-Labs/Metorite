@@ -209,7 +209,7 @@ export interface CheckBody {
    * STU-CF-R3. True only when the screen compiled, mounted, painted text with no runtime error. A body with
    * `ok` true and `rendered` false cannot exist: `ok` waits for the paint.
    */
-  rendered: boolean;
+  rendered?: boolean;
   based_on: string;
   entry: string;
   compiler: string;

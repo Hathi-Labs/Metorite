@@ -35,8 +35,9 @@ import {
   CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
-  MAX_RUNTIME_LINES, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRuntimeErrors,
+  MAX_RUNTIME_LINES, NO_PAINT_LINE, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRender, withRuntimeErrors,
 } from "./draftScreens";
+import { rootPainted } from "./rootPainted";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
 
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
@@ -96,7 +97,7 @@ describe("the runtime errors of the frame (STU-CF-R2)", () => {
   it("make a screen that compiles not ok, with the six keys of the body", () => {
     const body = withRuntimeErrors(okBody(), ["TypeError: x is undefined", "Unhandled rejection: boom"]);
     expect(body.ok).toBe(false);
-    expect(Object.keys(body).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(Object.keys(body).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "rendered", "runtime"]);
     expect(body.errors).toEqual([
       "screens/calc/index.tsx:1:1 runtime error: TypeError: x is undefined",
       "screens/calc/index.tsx:1:1 runtime error: Unhandled rejection: boom",
@@ -178,7 +179,7 @@ describe("the result of a compile (decision F)", () => {
   it("has the five keys, and a success has no error", () => {
     const c = screenCheck("h1", outcome());
     expect(Object.keys(c).sort()).toEqual(["based_on", "compiler", "errors", "ok", "runtime"]);
-    expect(c).toEqual({ based_on: "h1", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, errors: [] });
+    expect(c).toEqual({ based_on: "h1", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, rendered: false, errors: [] });
   });
 
   it("a failure names the file, the line and the column", () => {
@@ -224,10 +225,10 @@ const CASES = JSON.parse(
 const failed = (text: string) => outcome({ error: codeError("compile_failed", [{ file: "screens/Visits.tsx", line: 3, column: 9, text }]) });
 
 describe("the body of the check PUT (G16c-2)", () => {
-  it("has the six keys of the gateway, and nothing else", () => {
+  it("has the seven keys of the gateway, and nothing else", () => {
     const b = checkBody("screens/Visits.tsx", SHA, outcome());
-    expect(b).toEqual({ based_on: SHA, entry: "screens/Visits.tsx", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, errors: [] });
-    expect(Object.keys(b ?? {}).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(b).toEqual({ based_on: SHA, entry: "screens/Visits.tsx", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, rendered: false, errors: [] });
+    expect(Object.keys(b ?? {}).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "rendered", "runtime"]);
     expect(checkBody("screens/Visits.tsx", SHA, failed("No."))).toMatchObject({ ok: false, errors: ["screens/Visits.tsx:3:9 No."] });
     expect(sentKey(b!)).toBe(`${SHA}\nscreens/Visits.tsx`);
   });
@@ -360,7 +361,7 @@ describe("the read each 10 s (G16c-2 decision B)", () => {
 });
 
 describe("the send ledger (G16c-2 review P1)", () => {
-  const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, errors: [] });
+  const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, rendered: false, errors: [] });
   const key = (b: CheckBody) => sentKey(b);
   /** Offer and send one body, and give its answer at `at`. */
   function sentOnce(answer: Parameters<typeof answerCheck>[2], at: number, b = body()): CheckLedger {
@@ -440,5 +441,36 @@ describe("the send ledger (G16c-2 review P1)", () => {
     state.visible = "hidden";
     fn();
     expect(ticks).toBe(1);
+  });
+});
+
+describe("the render verdict (STU-CF-R3)", () => {
+  const base: CheckBody = {
+    based_on: "a".repeat(64), entry: "screens/Pay.tsx", compiler: "esbuild-wasm@0.28.1", runtime: "r1",
+    ok: true, rendered: false, errors: [],
+  };
+  it("keeps ok only for a screen that painted", () => {
+    expect(withRender(base, true)).toMatchObject({ ok: true, rendered: true, errors: [] });
+  });
+  it("turns a blank screen into a not ok result with one line", () => {
+    const b = withRender(base, false, "The screen threw while it drew.");
+    expect(b.ok).toBe(false);
+    expect(b.rendered).toBe(false);
+    expect(b.errors).toEqual(["screens/Pay.tsx:1:1 render error: The screen threw while it drew."]);
+    expect(withRender(base, false).errors[0]).toContain(NO_PAINT_LINE);
+  });
+  it("leaves a body that did not compile as it is", () => {
+    const bad = { ...base, ok: false, errors: ["x"] };
+    expect(withRender(bad, true)).toBe(bad);
+  });
+  it("lets a runtime error undo a render", () => {
+    const b = withRuntimeErrors(withRender(base, true), ["boom"]);
+    expect(b.ok).toBe(false);
+    expect(b.rendered).toBe(false);
+  });
+  it("calls a root with text painted, and an empty root blank", () => {
+    expect(rootPainted({ childElementCount: 1, textContent: " Hello " })).toBe(true);
+    expect(rootPainted({ childElementCount: 0, textContent: "" })).toBe(false);
+    expect(rootPainted({ childElementCount: 2, textContent: "  " })).toBe(false);
   });
 });
