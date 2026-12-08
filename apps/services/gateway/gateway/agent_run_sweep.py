@@ -481,8 +481,7 @@ def _unread_text(client: str, minutes: int) -> str:
 def _unread_line(client: str, minutes: int) -> str:
     """The ``system`` row of an unread steer on the task timeline: the
     marker. It names no sender and holds no body."""
-    return (f"The agent run of {client} did not read a steer for {minutes} minutes. "
-            "The sender got one nudge.")
+    return f"The agent run of {client} did not read a steer for {minutes} minutes."
 
 
 async def _unread_bell(db: Any, row: Any) -> bool:

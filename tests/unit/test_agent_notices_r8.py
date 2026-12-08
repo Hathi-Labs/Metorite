@@ -699,7 +699,9 @@ class TestTheSteerUnreadRule:
 
     def test_the_bell_texts_hold_no_body_and_no_sender(self) -> None:
         assert "steer" in sweep._unread_text("Claude Code", 11)
-        assert "sender" in sweep._unread_line("Claude Code", 11)
+        line = sweep._unread_line("Claude Code", 11)
+        # The marker is written even when no bell reaches the sender.
+        assert "did not read a steer" in line and "nudge" not in line
 
 
 def _age(n: Any, notice: str, minutes: int) -> None:

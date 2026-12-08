@@ -474,7 +474,7 @@ export interface SteerUnread {
 /** The words of the line, the same on the run panel and the session card. */
 export const STEER_NOT_READ_TEXT = "Steer not read";
 /** The tip of the session card chip, which holds no count. */
-export const STEER_NOT_READ_TITLE = "The agent did not read a steer in 10 minutes. The sender got one nudge.";
+export const STEER_NOT_READ_TITLE = "The agent did not read a steer in 10 minutes.";
 
 /** The checked value of the wire. A missing key, `null` and a bad shape read `null`. */
 export function steerUnreadOf(value: unknown): SteerUnread | null {
@@ -495,7 +495,7 @@ export function steerNotRead(value: unknown): boolean {
 export function steerNotReadTitle(value: unknown): string {
   const count = steerUnreadOf(value)?.count ?? 0;
   const what = count === 1 ? "1 steer" : `${count} steers`;
-  return `The agent did not read ${what} in 10 minutes. The sender got one nudge.`;
+  return `The agent did not read ${what} in 10 minutes.`;
 }
 
 /** The words for each `on`, for "waiting on CI". */
