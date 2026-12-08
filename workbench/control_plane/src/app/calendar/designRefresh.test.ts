@@ -156,4 +156,10 @@ describe("the Calendar page refresh (AROH-8 stage 8c)", () => {
       expect(sel, mark).toContain(`html[data-refresh] [data-design-refresh="calendar"] [${mark}][${mark}]`);
     }
   });
+
+  it("floors the small texts that task 5618 measured", () => {
+    // A dropped rule goes red. Each one drew under 12 px at compact density.
+    const css = calendarBlock();
+    expect(css).toContain(`[role="button"] .text-\\[10px\\] {\n  font-size: max(12px, 0.75rem);`);
+  });
 });

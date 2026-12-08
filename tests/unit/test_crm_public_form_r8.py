@@ -824,6 +824,23 @@ class TestTheFailures:
         assert (sub.outcome, str(sub.record_id)) == ("needs_fix", str(lead[0].id))
         assert _count(ns, "crm_activities", ns.org_a) == 1
 
+    async def test_a_test_key_at_the_door_is_a_normal_post(self, ns) -> None:
+        """CRM-M10-UX-4 (task 5014), criterion 11. The key at the top level and
+        as an answer: the normal lead, task and submission row."""
+        a = ns.org_a
+        form = await _form(ns, a)
+        res = await _submit(ns, form, {"first_name": "Ty", "email": "ty@shop.test",
+                                       "is_test": True}, is_test=True)
+        assert res.status_code == 200, res.text
+        sub = _q(ns, "SELECT outcome, record_kind, record_id, answers FROM crm_form_submissions "
+                     "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert [(s.outcome, s.record_kind) for s in sub] == [("created", "lead")]
+        assert sub[0].answers["is_test"] is True, "an unknown answer stays on the submission"
+        lead = _q(ns, "SELECT email, source FROM crm_leads WHERE id = CAST(:l AS uuid)",
+                  l=str(sub[0].record_id))
+        assert [(r.email, r.source) for r in lead] == [("ty@shop.test", "form")]
+        assert _count(ns, "crm_activities", a) == 1
+
     async def test_a_lone_surrogate_is_400_and_writes_nothing(self, ns) -> None:
         """No UTF-8 write takes a lone surrogate. Before the door refused it,
         the store answered 503 on every retry."""
