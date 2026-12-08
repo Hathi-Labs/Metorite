@@ -497,6 +497,19 @@ does not build a second grammar.
 **Never model-written SQL on our Postgres.** A typed query fails loudly, and
 free SQL fails with a plausible wrong answer (dbt, 2026-04-07).
 
+**The dataset store (task 5398).** `datasets.md` §6 adds a store of the one
+grammar: a dataset of rows fetched from a connection. It keeps its own
+compiler and its own value rules, as Option A says. It adds the group bucket
+`age`, with edges in days, for the dataset store only (DATA-2d). The shared
+`studio_query.BUCKETS` stays `day` and `month`, and each store passes its own
+bucket list, so the Studio store and the CRM refuse `age`. DATA-2d (task
+5411) built it. `parse_aggregate`, `check_aggregate_shape` and
+`aggregate_input_schema` take the bucket list as an argument, and the default
+is the shared pair.
+
+`datasets.md` §6.2 holds the edges, the zone rule and the group order. Fences: `test_studio_query.py` and
+`test_crm_query_grammar.py` (extended).
+
 ### 5.2 What the chat says
 
 - The line "How I read this" ends each answer with a figure. An example:

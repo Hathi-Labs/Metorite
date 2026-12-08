@@ -45,7 +45,17 @@
 > MCP server URL also seals the full URL in the encrypted blob of the row.
 > `provider_meta.url` still holds the full URL. Each reader that sends to the
 > server prefers the sealed URL, with the flag on or off. No migration.
-> Releases 2 and 3 are not built. Fence: `test_mcp_url_sealed_r8.py`.
+> Fence: `test_mcp_url_sealed_r8.py`.
+> 🔨 **INT-SEC-1 release 2 is BUILT** (2026-12-06, task 5356), dark behind
+> `MCP_URL_MASK_ONLY_ORGS` (default empty). It acts only with
+> `MCP_URL_SEALED_ORGS`. For an org on both flags, each writer keeps only the
+> mask in `provider_meta.url`. `scripts/mcp_seal_urls.py` first seals the URL
+> of each row of one org in its blob. Then `--strip` writes the mask-only meta
+> on each row whose blob seals the URL, and clears the old `mcp_servers.url`.
+> After the strip, the full URL is in the blob only, except on a row that the
+> strip skipped. The sealed flag also seals the OAuth `resource` and the
+> pending flow in Redis. No migration. Release 3 is not built.
+> Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -475,10 +485,41 @@ integration resolvers. IN-5 removes the old writes.
     back to `provider_meta.url`. They are the run, the console Test, the
     OAuth start and its consent check, a save of the mask, the Test result
     and the sign-in mark. A person still sees only the mask.
-  - Release 2 (the meta keeps only the mask, and a backfill) and release 3
-    (a guard migration, and the drop of `mcp_servers`) are not built. The
-    OAuth `resource` and the pending flow in Redis still hold the URL in
-    clear.
+  - **The mask-only meta** (INT-SEC-1 release 2, task 5356, BUILT and dark).
+    For an org on BOTH `MCP_URL_SEALED_ORGS` and `MCP_URL_MASK_ONLY_ORGS`,
+    each writer of the URL keeps only the mask in `provider_meta.url`. It also
+    writes `url_sealed: true` and a random `url_ref`. The full URL of that row
+    is in the blob only. The move of an old row also clears
+    `mcp_servers.url`. With either flag off, a write is the write of release 1.
+  - A reader that sends gets the full URL from the blob. A mask-only row
+    with no sealed URL fails closed. The run leaves it out, the Test says
+    `no_url`, and the OAuth start says `no_server`. A save of the mask then
+    gets 409. A save of the mask of a sealed URL keeps the URL.
+  - The Studio checks compare a hash of `url_ref`, the `connected_by` and the
+    `created_at` (`mcp_tools._identity`). Both reads take `url_ref` from the
+    meta. A row of before hashes its meta URL, as before. The run read takes
+    each row in one statement: the blob, opened once for its headers and its
+    URL, and the meta that holds `url_ref`. A read logs one line for the
+    mask-only rows with no sealed URL, with their names and no URL.
+  - For an org on `MCP_URL_SEALED_ORGS`, the OAuth consent seals the full
+    `resource` in the token blob, and the plain `resource` keeps the mask.
+    The pending flow in Redis seals the server URL and the resource too. The
+    token exchange and the refresh still send the full resource.
+  - `scripts/mcp_seal_urls.py --org <id>` seals the meta URL of each row of
+    one org in its blob, and changes nothing else. Then `--strip`, for an org
+    on both flags, makes each row whose blob seals the URL mask-only. It
+    writes the mask, `url_sealed` and a `url_ref` under the row lock. On an
+    OAuth row it first seals the full plain `resource` in the blob, then keeps
+    only its mask. It clears the URL of the old `mcp_servers` row of each
+    such server. A row whose blob seals no URL stays, and counts as
+    `not_sealed`. Each mode runs dry unless `--apply` is given, is idempotent,
+    and prints counts only. `docs/flag_reload.md` holds the order of the steps.
+    The staging export clears each MCP server URL.
+  - Still open. Release 3 (a guard migration, and the drop of `mcp_servers`)
+    is not built. A row that the strip skips (`not_sealed`, `unreadable` or
+    `mismatch`) keeps its full URL in the meta, and an OAuth row of that kind
+    keeps its plain `resource`, until an admin saves it or a new consent
+    comes.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -1070,7 +1111,7 @@ So a customer does not run a tunnel, own a DNS zone, open a port or edit a file.
 | The routes sit under `/integrations/mcp`. A register needs `integrations:manage` | `routes/integrations.py:2082-2312`, `:2112-2115` |
 | A run uses a server only with `integrations:use:mcp-<name>`. Every seeded role except `guest` holds `integrations:use:*`. A per-member deny is an override row, and a write of one needs `admin:access:manage` | `acb_auth/permissions.py:28-46`, `:171`, `:241-247`, `decide` (`:423-442`). `PUT /admin/members/{email}/overrides` in `routes/admin/members.py`. The guest role: `200_provision_org_roles_tenancy.sql:142-144` |
 | The transports are `http-sse` and `http` only, in three lists. The register refuses stdio (D85) | `routes/integrations.py:2141`, `connections/mcp.py:93`, `_tool_injection.py:6877` (`_MAF_HTTP_TRANSPORTS`, refreshed 2026-12-01) |
-| The chat client is MAF `MCPStreamableHTTPTool` over an injected `httpx.AsyncClient`. It gives 10 s to connect and list, and 30 s to one call. It takes 128 tools and 8 servers at most. Above 12 tools or 1,500 tokens, the tools load on demand | `orchestrator/_maf_mcp.py` `CONNECT_BUDGET_S` (`:205`), `MAX_TOOLS` (`:220`), `MAX_SERVERS` (`:229`), the client at `:1267` (refreshed 2026-12-01) |
+| The chat client is MAF `MCPStreamableHTTPTool` over an injected `httpx.AsyncClient`. It gives 10 s to connect and list, and 30 s to one call. It takes 1,000 tools, 100 list pages and 20 servers at most (CAPS-2, task 5429). Above 12 tools or 1,500 tokens, the tools load on demand | `orchestrator/_maf_mcp.py` `CONNECT_BUDGET_S` (`:205`), `MAX_TOOLS` (`:220`), `MAX_SERVERS` (`:229`), the client at `:1267` (refreshed 2026-12-01) |
 | `check_mcp_url` allows `https` on 443 to a global address only. It pins the DNS answer and refuses each 3xx. So an MCP row cannot point at an internal relay by URL | `gateway/outbound_guard.py:304-320`, `acb_common/public_address.py` (`is_local_address`, `:52`) |
 | `_PinnedTransport` is a custom `httpx` transport. It is the precedent for a new transport | `outbound_guard.py:497`. `AnswerBudget` is at `:458` and `mcp_client` at `:562` (refreshed 2026-12-01) |
 | Studio builds its own MCP client from the URL. It checks the grant in `_may_use` through `has_permission` | `connections/mcp_tools.py:410`, `_may_use` (`:1396`) (refreshed 2026-12-01) |

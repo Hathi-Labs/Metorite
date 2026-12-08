@@ -7,6 +7,7 @@ import {
   cleanTriggers,
   eventIndexes,
   eventSourceOptions,
+  catalogOffersWhatsapp,
   patchAt,
   removeAt,
   setEventType,
@@ -164,5 +165,59 @@ describe("CRM forms source (CRM-FORMS S3b)", () => {
   it("draws a stored CRM row with no type as Form submitted", () => {
     const out = html([{ ...crm, config: { source: "crm" } }], undefined, false);
     expect(out).toContain("Form submitted");
+  });
+});
+
+describe("WhatsApp channel source (task 5515)", () => {
+  const wa: TriggerSpec = {
+    kind: "event", enabled: true, config: { source: "whatsapp", event_type: "channel.message" },
+  };
+  const labels = (source: string, on: boolean) =>
+    eventSourceOptions(source, false, on).map((o) => o.label);
+  const html = (triggers: TriggerSpec[], whatsappEvents: boolean) =>
+    renderToStaticMarkup(
+      createElement(TriggerPanel, {
+        triggers, published: true, onChange: () => {}, onClose: () => {},
+        crmForms: false, whatsappEvents,
+      }),
+    );
+
+  it("offers WhatsApp only when the catalog serves the topic", () => {
+    expect(labels("zoho", true)).toContain("WhatsApp");
+    expect(labels("zoho", false)).not.toContain("WhatsApp");
+  });
+
+  it("an org off the flag sees the same list as before", () => {
+    expect(eventSourceOptions("zoho", false).map((o) => o.value)).toEqual([
+      "zoho", "gmail", "custom", "studio",
+    ]);
+  });
+
+  it("always shows a stored WhatsApp row, and never as retired", () => {
+    expect(labels("whatsapp", false)).toContain("WhatsApp");
+    expect(labels("whatsapp", false).some((l) => l.includes("retired"))).toBe(false);
+    expect(labels("whatsapp", true).filter((l) => l === "WhatsApp")).toHaveLength(1);
+    expect(html([wa], false)).not.toContain("(retired)");
+  });
+
+  it("takes the one type when the source moves to WhatsApp, and drops a Studio filter", () => {
+    expect(setSource([zoho], 0, "whatsapp")[0].config).toEqual({
+      source: "whatsapp", event_type: "channel.message",
+    });
+    const studioRow: TriggerSpec = {
+      kind: "event", enabled: true,
+      config: { source: "studio", event_type: "studio.record.created", filter: { op: "create" } },
+    };
+    expect(setSource([studioRow], 0, "whatsapp")[0].config).toEqual({
+      source: "whatsapp", event_type: "channel.message",
+    });
+    expect(setSource([wa], 0, "zoho")[0].config).toEqual({ source: "zoho" });
+  });
+
+  it("reads the catalog topics", () => {
+    const topic = { source: "whatsapp", event_type: "channel.message" };
+    expect(catalogOffersWhatsapp([{ source: "projects", event_type: "pm.task.created" }, topic])).toBe(true);
+    expect(catalogOffersWhatsapp([{ source: "projects", event_type: "pm.task.created" }])).toBe(false);
+    expect(catalogOffersWhatsapp(undefined)).toBe(false);
   });
 });

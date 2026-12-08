@@ -107,6 +107,7 @@ last_sync_at
 last_synced_at
 last_used_at
 lease_until
+left_at
 limits_at
 linked_at
 live_at

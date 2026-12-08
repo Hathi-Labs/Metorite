@@ -42,6 +42,7 @@ from gateway.routes.email.core import (
     provider_session,
     router,
 )
+from email_ingestion.import_window import history_sql
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -628,10 +629,22 @@ async def _revert_unreconciled(
             ), {"aid": account_id, "pmids": provider_msg_ids})
 
 
+#: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history. The
+#: automatic sender jobs add this, so they skip each message that the one
+#: predicate ``import_window.history_sql`` marks. Fence:
+#: ``tests/unit/test_email_history_consumers_r8.py``.
+_NOT_HISTORY = f"AND NOT {history_sql('em')}"
+
+
 async def _maybe_auto_archive(account_id: str) -> None:
     """Archive freshly-synced inbox mail from senders marked AUTO_ARCHIVED (the
     bulk-archive 'Auto' action), then reconcile to the provider. This is what
     makes auto-archive apply to FUTURE mail, not just existing. Idempotent.
+
+    Only the sync hook calls it, so it is automatic. It skips history
+    (:data:`_NOT_HISTORY`, WS-17 HIST-2b). The member act that sets a sender
+    to AUTO_ARCHIVED (``_apply_newsletter_status``) still archives each mail
+    of that sender, history too.
 
     EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): the select and the folder
     UPDATE run in ONE ``_tenant_session()`` with the ambient tenant, which the
@@ -641,13 +654,14 @@ async def _maybe_auto_archive(account_id: str) -> None:
     try:
         async with _tenant_session() as db:
             rows = (await db.execute(text(
-                """SELECT em.id, em.provider_message_id
+                f"""SELECT em.id, em.provider_message_id
                    FROM email_messages em
                    JOIN email_newsletters nl
                      ON nl.account_id = em.account_id
                     AND LOWER(nl.email) = LOWER(em.from_address->>'email')
                    WHERE em.account_id = :aid AND nl.status = 'AUTO_ARCHIVED'
-                     AND LOWER(em.folder) = 'inbox'"""
+                     AND LOWER(em.folder) = 'inbox'
+                     {_NOT_HISTORY}"""
             ), {"aid": account_id})).fetchall()
             if not rows:
                 return
@@ -1173,8 +1187,16 @@ async def _upsert_sender_category(
         "src": source})
 
 
-async def _categorize_senders_job(account_id: str, limit: int) -> None:
+async def _categorize_senders_job(
+    account_id: str, limit: int, *, automatic: bool = False,
+) -> None:
     """Background: assign a category to the account's busiest senders.
+
+    ``automatic`` is True only for the sync hook
+    (``scheduler_hooks.process_new_mail``). Then the count of senders and the
+    count of labels leave history out (:data:`_NOT_HISTORY`, WS-17 HIST-2b,
+    D-EM-74). The run that the member starts (``POST /senders/categorize``)
+    passes False and still counts history.
 
     This is a PROJECTION, not a classifier. A sender's category is rolled up
     from the rule engine's per-message labels (``email_messages.categories``) —
@@ -1194,12 +1216,13 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
     BackgroundTask. The two blocks keep the split that two commits made: the
     projection lands even when the later ``inferred`` delete fails.
     """
+    not_history = _NOT_HISTORY if automatic else ""
     try:
         async with _tenant_session() as db:
             # Busiest senders, with their CURRENT category/source so a 'user'
             # override is never overwritten.
             rows = (await db.execute(text(
-                """SELECT LOWER(em.from_address->>'email') AS email,
+                f"""SELECT LOWER(em.from_address->>'email') AS email,
                           MAX(em.from_address->>'name') AS name,
                           COUNT(*) AS volume,
                           MAX(se.category_source) AS cur_source
@@ -1209,6 +1232,7 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
                     AND se.email = LOWER(em.from_address->>'email')
                    WHERE em.account_id = :aid
                      AND COALESCE(em.from_address->>'email','') <> ''
+                     {not_history}
                    GROUP BY LOWER(em.from_address->>'email')
                    ORDER BY COUNT(*) DESC LIMIT :limit"""
             ), {"aid": account_id, "limit": limit})).fetchall()
@@ -1245,7 +1269,8 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
             tally_rows = (await db.execute(text(
                 _LABEL_TALLY_SQL.format(
                     scope="em.account_id = :aid",
-                    extra=" AND LOWER(em.from_address->>'email') = ANY(:emails)",
+                    extra=(" AND LOWER(em.from_address->>'email') = ANY(:emails)"
+                           f" {not_history}"),
                 )
             ), {"aid": account_id, "emails": emails,
                 "labels": _KNOWN_LABELS_LOWER})).fetchall()

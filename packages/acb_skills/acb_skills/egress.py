@@ -92,8 +92,10 @@ __all__ = [
     "EGRESS_HOLD_NOTE_PACK_NO_WRITES",
     "EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE",
     "EGRESS_HOLD_NOTE_PACK_OTHER",
+    "EGRESS_HOLD_PLATFORM_READS_NOTE",
     "EGRESS_HOLD_NOTE_SANDBOX",
     "EGRESS_WITHHELD_ANSWER",
+    "FORWARD_STORE_WRITE_REFUSED",
     "HELD_CARD_SEND_TOOLS",
     "HELD_CARD_WRITE_TOOLS",
     "HELD_CLASS_C_TOOLS",
@@ -116,6 +118,7 @@ __all__ = [
     "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
+    "RUN_STORE_WRITE_REFUSED",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
@@ -134,6 +137,7 @@ __all__ = [
     "held_card_writes_on",
     "held_class_c_on",
     "held_param_refusal",
+    "held_reads_open",
     "hold_is_for_mail",
     "is_card_bound_send",
     "is_card_write_tool",
@@ -141,19 +145,24 @@ __all__ = [
     "is_egress_tool",
     "is_held_card_write",
     "is_held_chat_off",
+    "is_held_egress",
     "is_held_off_pack_write",
     "is_held_off_write",
+    "is_held_run_off",
+    "is_platform_read",
     "mark_run_outside_text",
     "mark_untrusted_answer",
     "mark_untrusted_session",
     "marked_sessions",
     "mcp_mail_precedence_on",
+    "member_watches_run",
     "no_egress_for_this_run",
     "offer_continue",
     "read_untrusted_answer",
     "run_clear_call",
     "run_holds_mail",
     "run_read_outside_text",
+    "run_refuses_cards",
     "session_is_known_marked",
     "session_is_marked",
     "session_mark_state",
@@ -767,6 +776,24 @@ MAIL_STORE_WRITE_REFUSED = (
     "no copy of email in a memory store or a note. Answer with what you have.")
 )
 
+#: The answer of a :data:`STORE_WRITES` tool in a run whose chat holds a
+#: message that the member forwarded on WhatsApp (task 5514, WB-45). The tool
+#: gate gives it at once and asks no card. A forward is another person's
+#: words, so no hidden store keeps a copy of it as the member's own.
+FORWARD_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. This chat holds a forwarded message, so Metorite "
+    "keeps nothing from this chat in a memory store or a note. Answer with what you have.")
+)
+
+#: The answer of a :data:`STORE_WRITES` tool in a run that may write no hidden
+#: store at all (task 5516, WB-45). The ``/copilot/chat`` route binds this
+#: hold for its run and for each run that its run starts. Mail or a forward
+#: can enter that run at any step, so the route keeps no store write.
+RUN_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. Metorite keeps nothing from this chat in a memory "
+    "store or a note. Answer with what you have.")
+)
+
 
 def read_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
     """The sync reader: True when this process saw the session of the run on
@@ -1362,7 +1389,145 @@ def _in_pack_call(ctx: Mapping[str, Any] | None = None) -> bool:
     return (bound or {}).get(PACK_CALL_KEY) is True
 
 
-def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
+#: PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the line that a
+#: held pack note of a member's chat gains while the flag is on. Each note says
+#: that each path out of Metorite is off. A read of a granted connected system
+#: now runs in that chat, so without this line the model told the member that
+#: the system was off, and to open a new chat (the owner, 2026-12-07).
+EGRESS_HOLD_READS_NOTE = (
+    "The read tools of a connected system that you hold still work in this "
+    "chat. Use them when the member asks for data from that system. A tool "
+    "that can change or send data through that system is not in this chat."
+)
+
+
+def _reads_granted() -> bool:
+    """PERM-1: ``PERM_READ_GRANT_ORGS`` for the bound tenant. A fault reads as
+    off, so the note keeps its bytes."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        return read_grant_on() is True
+    except Exception:  # fail closed: the note of before
+        return False
+
+
+#: PERM-1b (task 5527): the line that the note of a held run gains while
+#: :func:`held_reads_open` is true. The note says that the run holds no tool
+#: that searches the web or fetches a link. Its read tools now stay, so this
+#: line corrects that sentence for the model.
+EGRESS_HOLD_PLATFORM_READS_NOTE = (
+    "One change to the rule above: the read tools of this run still work, "
+    "also a tool that searches the web or fetches a page. A tool that sends, "
+    "forwards or changes data is still not in this run."
+)
+
+
+def is_platform_read(item: Any) -> bool:
+    """PERM-1b (task 5527): True when the tool OBJECT *item* only reads, by the
+    platform's rule.
+
+    The object must be the platform's own callable for its name
+    (:func:`_platform_owned`), so a tool of an agent's repo never counts, also
+    with its own ``read_only=True`` annotation, and also when it borrows a
+    platform name. Then its annotation must say ``read_only=True`` and not
+    ``destructive=True``. A bare name proves nothing, so it is never a read.
+    An MCP tool, a store write (:data:`STORE_WRITES`) and a tool with no
+    annotation are never a platform read. An MCP read has its own rule
+    (``permission_policy._granted_read``).
+    """
+    if isinstance(item, str) or item is None or _from_mcp(item):
+        return False
+    name = tool_name(item)
+    if not name or name in STORE_WRITES or not _platform_owned(item, name):
+        return False
+    hints = _risk_of(item, name)
+    return (isinstance(hints, Mapping) and hints.get("read_only") is True
+            and hints.get("destructive") is not True)
+
+
+def run_refuses_cards() -> bool:
+    """True in a run that refuses each card: a WhatsApp run, and a stream that
+    does not show cards (``ask_tools.cards_refused``). A fault reads True.
+
+    THE one test. ``orchestrator._maf_mcp._refuses_cards`` (MCP-NC1, PERM-1)
+    reads it, and so does :func:`member_watches_run` (PERM-1b)."""
+    try:
+        from acb_skills.ask_tools import cards_refused
+        from acb_skills.whatsapp_ui import current_run
+
+        return current_run() is not None or bool(cards_refused())
+    except Exception:
+        return True
+
+
+def member_watches_run(ctx: Mapping[str, Any] | None = None) -> bool:
+    """PERM-1b: True when a VERIFIED member started the run on this frame and a
+    person watches it. It is the member test of PERM-1 (item 33, MCP-NC1).
+
+    * The artifact context names a member, and the run is no batch run.
+    * The run binding verified the member: ``member_verified`` is ``"1"`` and
+      ``user`` is set (H-73). Only the server binds them, never a request.
+    * No ``no_person_scope`` holds the run.
+    * The run does not refuse cards (:func:`run_refuses_cards`). So a WhatsApp
+      turn keeps its rule of before.
+
+    *ctx* is the server-bound artifact context. Omit it to read this frame. A
+    fault reads False."""
+    try:
+        bound = ctx if ctx is not None else _bound_context()
+        if not (bound or {}).get("member") or (bound or {}).get("batch_thread") is True:
+            return False
+        from acb_common import get_run_context
+        from acb_common.no_person import no_person_present
+
+        rc = get_run_context() or {}
+        if not str(rc.get("user") or "").strip() or str(rc.get("member_verified")) != "1":
+            return False
+        return not no_person_present() and not run_refuses_cards()
+    except Exception:  # fail closed: no member, so the hold stays
+        return False
+
+
+def held_reads_open(ctx: Mapping[str, Any] | None = None) -> bool:
+    """PERM-1b (task 5527): True when a ``no_egress`` run keeps its read tools.
+
+    The owner, 2026-12-07: "Those kinds of restrictions should not be there
+    across the app." Each of these must hold:
+
+    * ``PERM_READ_GRANT_ORGS`` names the bound tenant (:func:`_reads_granted`);
+    * outside content is the reason of the hold (:func:`hold_is_for_mail`);
+    * no covered run holds this run or a run above it (:data:`COVERED_CHAIN_KEY`).
+      H-236 holds a covered run for the member data of a sandboxed turn, so
+      that hold stays whole;
+    * a member started the run and a person watches it (:func:`member_watches_run`).
+
+    It changes only which READ tools stay (:func:`is_platform_read`). Each
+    write and each send stays held. *ctx* is the server-bound artifact
+    context. Omit it to read this frame. A fault reads False."""
+    try:
+        bound = ctx if ctx is not None else _bound_context()
+        if (bound or {}).get(COVERED_CHAIN_KEY) is True:
+            return False
+        return (member_watches_run(bound) and hold_is_for_mail(bound)
+                and _reads_granted())
+    except Exception:  # fail closed: the hold of before
+        return False
+
+
+def is_held_egress(item: Any) -> bool:
+    """True when a ``no_egress`` run on this frame may not hold *item*.
+
+    :func:`is_egress_tool`, less each platform read while
+    :func:`held_reads_open` is true (PERM-1b). With the flag off it is
+    :func:`is_egress_tool`, byte for byte."""
+    if not is_egress_tool(item):
+        return False
+    return not (is_platform_read(item) and held_reads_open())
+
+
+def egress_hold_note(ctx: Mapping[str, Any] | None = None, *,
+                     reads_open: bool | None = None) -> str:
     """The note at the top of a ``no_egress`` run, for this run's reason.
 
     A held mail run reads :data:`EGRESS_HOLD_NOTE_MAIL_CARDS` while
@@ -1375,14 +1540,29 @@ def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
 
     cards = held_card_send_enabled()
     if _in_pack_call(ctx):
-        if not _owner_reads_mail(ctx):
-            if held_card_writes_on():
-                return EGRESS_HOLD_NOTE_PACK_OTHER
-            if offer_continue():
-                return EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE
-            return EGRESS_HOLD_NOTE_PACK_NO_WRITES
-        return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
-    return EGRESS_HOLD_NOTE_MAIL_CARDS if cards else EGRESS_HOLD_NOTE_MAIL
+        note = _pack_hold_note(ctx, cards)
+        # PERM-1: a held pack is a member's own chat, where the reads of a
+        # granted system now run. A ``no_egress`` run gets no server, so its
+        # note stays as it was.
+        return f"{note}\n{EGRESS_HOLD_READS_NOTE}" if _reads_granted() else note
+    note = EGRESS_HOLD_NOTE_MAIL_CARDS if cards else EGRESS_HOLD_NOTE_MAIL
+    # PERM-1b: a held run that keeps its read tools says so. *reads_open* is
+    # the answer of the run boundary, which the hold uses too. False keeps the
+    # bytes of before. The flag is read again here, as the hold reads it at
+    # each request. None (another caller) reads the flag alone.
+    keeps = held_reads_open(ctx) if reads_open is not False else False
+    return f"{note}\n{EGRESS_HOLD_PLATFORM_READS_NOTE}" if keeps else note
+
+
+def _pack_hold_note(ctx: Mapping[str, Any] | None, cards: bool) -> str:
+    """The note of a held tool pack (:func:`egress_hold_note`)."""
+    if not _owner_reads_mail(ctx):
+        if held_card_writes_on():
+            return EGRESS_HOLD_NOTE_PACK_OTHER
+        if offer_continue():
+            return EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE
+        return EGRESS_HOLD_NOTE_PACK_NO_WRITES
+    return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
 
 
 def _mcp_classes() -> tuple[type, ...]:
@@ -1780,6 +1960,7 @@ CARD_WRITE_KEY = "card_write"
 #: spends the Zoho API credits of the org, and no owner decision keeps
 #: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
 #: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: Task 5352 (CRM-M10 S10b): no owner decision keeps the seven form writes, so a held chat drops all seven.
 #: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
@@ -2280,6 +2461,13 @@ def is_held_chat_off(item: Any, *, owner: str | None = None) -> bool:
     return is_egress_tool(item) or is_held_off_write(item, owner=owner)
 
 
+def is_held_run_off(item: Any, *, owner: str | None = None) -> bool:
+    """:func:`is_held_chat_off` for the guard of a ``no_egress`` run: each
+    platform read stays while :func:`held_reads_open` is true (PERM-1b). A read
+    is never a write of :func:`is_held_off_write`, so only egress changes."""
+    return is_held_egress(item) or is_held_off_write(item, owner=owner)
+
+
 def covered_chain() -> bool:
     """True when a covered run is the run on this frame or a run above it.
 
@@ -2506,6 +2694,18 @@ def _chat_hold_answer(name: str) -> str:
     return EGRESS_HELD_PACK_ANSWER_OTHER.format(name=name)
 
 
+def _held_test(chat_hold: bool, owner: str | None, reads_open: bool) -> Any:
+    """The test of the two middlewares below. With *reads_open* False it is the
+    test of before, byte for byte. PERM-1b: with *reads_open* True (the run
+    boundary found :func:`held_reads_open` true, and no covered run), each
+    platform read stays. :func:`is_held_egress` asks the flag again at each
+    request, so a flag that turns off closes the reads at once."""
+    if reads_open:
+        return (functools.partial(is_held_run_off, owner=owner)
+                if chat_hold else is_held_egress)
+    return functools.partial(is_held_chat_off, owner=owner) if chat_hold else is_egress_tool
+
+
 class WithholdEgressTools(WithholdTools):
     """Takes every egress tool out of each model request of ONE run.
 
@@ -2516,17 +2716,17 @@ class WithholdEgressTools(WithholdTools):
     agent of the run.
     """
 
-    def __init__(self, *, chat_hold: bool = True, owner: str | None = None) -> None:
-        super().__init__(functools.partial(is_held_chat_off, owner=owner)
-                         if chat_hold else is_egress_tool)
+    def __init__(self, *, chat_hold: bool = True, owner: str | None = None,
+                 reads_open: bool = False) -> None:
+        super().__init__(_held_test(chat_hold, owner, reads_open))
 
 
 class RefuseEgressTools(RefuseTools):
     """Refuses a call to an egress tool, in case the model names one."""
 
-    def __init__(self, *, chat_hold: bool = True, owner: str | None = None) -> None:
-        super().__init__(functools.partial(is_held_chat_off, owner=owner)
-                         if chat_hold else is_egress_tool, _egress_answer)
+    def __init__(self, *, chat_hold: bool = True, owner: str | None = None,
+                 reads_open: bool = False) -> None:
+        super().__init__(_held_test(chat_hold, owner, reads_open), _egress_answer)
 
 
 class EgressGuardProvider(ContextProvider):
@@ -2534,24 +2734,29 @@ class EgressGuardProvider(ContextProvider):
 
     ``_tool_injection._inject_agent_tools`` attaches it to the run's own view
     of the agent (``agent_with_providers``), never to a shared agent object.
+    *reads_open* (PERM-1b) keeps each platform read (:func:`_held_test`).
     """
 
-    def __init__(self, *, chat_hold: bool = True, owner: str | None = None) -> None:
+    def __init__(self, *, chat_hold: bool = True, owner: str | None = None,
+                 reads_open: bool = False) -> None:
         super().__init__(SOURCE_ID)
         self._chat_hold = chat_hold
         self._owner = owner
+        self._reads_open = reads_open
 
     async def before_run(
         self, *, agent: Any, session: Any, context: Any, state: dict[str, Any],
     ) -> None:
+        kw = {"chat_hold": self._chat_hold, "owner": self._owner,
+              "reads_open": self._reads_open}
         context.extend_middleware(SOURCE_ID, [
-            WithholdEgressTools(chat_hold=self._chat_hold, owner=self._owner),
-            RefuseEgressTools(chat_hold=self._chat_hold, owner=self._owner),
+            WithholdEgressTools(**kw), RefuseEgressTools(**kw),
         ])
         # The model reads what is held, and why, before it plans (owner
         # report of 2026-10-19). A fault here costs the note, never the hold.
         try:
-            context.extend_instructions(SOURCE_ID, egress_hold_note())
+            context.extend_instructions(
+                SOURCE_ID, egress_hold_note(reads_open=self._reads_open))
         except Exception as exc:
             _log.warning("egress.hold_note_failed", error=type(exc).__name__)
 

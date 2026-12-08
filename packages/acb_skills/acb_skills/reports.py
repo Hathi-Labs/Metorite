@@ -367,6 +367,8 @@ async def make_report(spec: dict[str, Any]) -> dict[str, Any]:
     run = current_run()
     if run is not None and run.document is None:
         return {"ok": False, "error": "documents are off in this chat. Answer in text"}
+    if _binds_dataset(spec):
+        return {"ok": False, "error": BOUND_TABLE_TEXT}
     try:
         report = check_report(spec)
     except (ValueError, TypeError, OverflowError) as exc:
@@ -395,6 +397,21 @@ async def make_report(spec: dict[str, Any]) -> dict[str, Any]:
 
         return await queue_document(layout, docs.filename_of(report["title"], given))
     return await _make_on_the_web(report, layout, slug)
+
+
+#: DATA-2g (``datasets.md`` §7a): the card and ``report.json`` of a report
+#: carry each row to the browser, so ``make_report`` binds no dataset.
+BOUND_TABLE_TEXT = ("make_report takes no table of a dataset, because its card carries "
+                    'each row. Use make_document with "format": "report" for the table. '
+                    "Nothing was made.")
+
+
+def _binds_dataset(spec: Any) -> bool:
+    """True when a section of *spec* holds a visual with a ``dataset`` key."""
+    sections = spec.get("sections") if isinstance(spec, dict) else None
+    return isinstance(sections, list) and any(
+        isinstance(s, dict) and isinstance(s.get("visual"), dict) and "dataset" in s["visual"]
+        for s in sections)
 
 
 def card_refusal(data: dict[str, Any]) -> str | None:

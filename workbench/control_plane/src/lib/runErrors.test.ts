@@ -17,7 +17,9 @@ import { canRetry, retryPlan } from "@/lib/chatRetry";
 import {
   ChatRunError,
   RUN_ERROR_WORDS,
+  codeForGatewayRefusal,
   codeForStatus,
+  forwardedThreadOf,
   noticeBody,
   parseStoredRunError,
   runErrorView,
@@ -123,6 +125,55 @@ describe("the code maps to the product's words", () => {
       [404, "unknown"], [500, "unknown"],
     ];
     for (const [status, code] of table) expect(codeForStatus(status)).toBe(code);
+  });
+
+  // Task 4731 (WB-45 follow-up). Mutation: drop the body test from
+  // codeForGatewayRefusal, and the forward refusal reads "Another answer is
+  // in progress" with a Retry that can never pass.
+  describe("the forwarded-thread refusal (task 4731)", () => {
+    const gatewayBody = JSON.stringify({
+      detail: {
+        error: "forwarded_thread",
+        message:
+          "This chat holds a message that was forwarded on WhatsApp. " +
+          "Start a new chat to go on in the web app.",
+        threadId: "t-1",
+      },
+    });
+
+    it("a 409 that names forwarded_thread maps to its own code, on each path", () => {
+      expect(codeForGatewayRefusal(409, gatewayBody)).toBe("forwarded_thread");
+      // The `/agent/run` path puts a prefix before the body.
+      expect(codeForGatewayRefusal(409, `Gateway error: ${gatewayBody}`)).toBe("forwarded_thread");
+      const frame = `data: ${JSON.stringify({ type: "error", content: gatewayBody, code: "forwarded_thread" })}\n\n`;
+      expect(runErrorView({ raw: frame, status: 409 }).code).toBe("forwarded_thread");
+      expect(forwardedThreadOf(frame)).toBe(true);
+    });
+
+    it("a plain 409, or the code on another status, stays as before", () => {
+      expect(codeForGatewayRefusal(409, "")).toBe("run_in_progress");
+      expect(codeForGatewayRefusal(409, JSON.stringify({ detail: "Another run is active" }))).toBe("run_in_progress");
+      expect(codeForGatewayRefusal(409, JSON.stringify({ detail: { error: "answered_once" } }))).toBe("run_in_progress");
+      expect(codeForGatewayRefusal(403, gatewayBody)).toBe("permission");
+      expect(forwardedThreadOf("{not json")).toBe(false);
+    });
+
+    it("says start a new chat, and offers no Retry", () => {
+      const words = RUN_ERROR_WORDS.forwarded_thread;
+      expect(words.retry).toBe(false);
+      expect(words.body).toMatch(/Start a new chat/);
+      expect(words.body).not.toMatch(/in progress|Retry/i);
+      const html = outsideFold(render({ code: "forwarded_thread", ref: null, raw: gatewayBody }));
+      expect(html).toContain("This chat cannot go on here");
+      expect(html).not.toMatch(/>\s*Retry\s*</);
+    });
+
+    it("the card text is the gateway's own refusal text", () => {
+      const py = readFileSync(join(SRC, "../../../apps/services/gateway/gateway/routes/agent.py"), "utf-8");
+      const m = /FORWARD_THREAD_REFUSAL = \(\s*"([^"]*)"\s*"([^"]*)"\s*\)/.exec(py);
+      expect(m).not.toBeNull();
+      expect(RUN_ERROR_WORDS.forwarded_thread.body).toBe(`${m![1]}${m![2]}`);
+    });
   });
 
   it("a stored payload that is malformed is unknown, never a crash", () => {

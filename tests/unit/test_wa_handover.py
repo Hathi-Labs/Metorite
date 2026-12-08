@@ -17,7 +17,9 @@ R7 fences named here:
 * ``wa-handover-stop``: the stop of the consumer has a bound, also when the
   loop ignores the cancel.
 * ``wa-handover-source``: the consumer calls no ``add_comment``, emits no bus
-  event, and its sender takes no session.
+  event, and its sender takes no session. WB-46a: it makes exactly one
+  ``dispatch_event`` call, in ``_rule_5a_start`` behind the flag reader, and
+  with ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off it makes no call (runtime).
 * ``wa-handover-no-model``: the triage job finds no payer for
   ``system:whatsapp``, so no model reads the text of the contact.
 * ``wa-act-table-pure``: the table of the three acts (WB-5b part 2), the
@@ -174,7 +176,7 @@ def test_a_claim_writes_running_only_with_reply_due():
         return await org_events.move_message_event(object(), "x", state, code)
 
     for state, code in (("running", None), ("running", "no_phone"), ("done", "reply_due"),
-                        ("received", None)):
+                        ("received", None), ("running", "to_flow"), ("done", "flow_due")):
         with pytest.raises(ValueError):
             asyncio.run(go(state, code))
 
@@ -252,6 +254,12 @@ def _names(tree: ast.AST) -> set[str]:
     return out
 
 
+def _dispatch_calls(tree: ast.AST) -> list[ast.Call]:
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and ((isinstance(n.func, ast.Name) and n.func.id == "dispatch_event")
+                 or (isinstance(n.func, ast.Attribute) and n.func.attr == "dispatch_event"))]
+
+
 def test_the_consumer_never_names_add_comment_or_the_bus():
     names = _names(_tree())
     for banned in ("add_comment", "emit", "emit_event", "gateway.routes.projects.activities",
@@ -261,6 +269,75 @@ def test_the_consumer_never_names_add_comment_or_the_bus():
     assert "pm.intake.captured" not in _SOURCE.read_text(encoding="utf-8").split(
         "# The consumer (WB-5b part 1")[1].replace(
         "also no ``pm.intake.captured``", "")
+    # WB-46a (§14.3 WB-46 decision 6): exactly one `dispatch_event` call, and
+    # only in the rule 5a function. It is the trigger door, not the bus.
+    tree = _tree()
+    assert len(_dispatch_calls(tree)) == 1
+    [fn] = [n for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_rule_5a_start"]
+    [call] = _dispatch_calls(fn)
+    # The call sits behind the flag reader, in the same function.
+    flag_checks = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute)
+                   and n.attr == "channel_events_enabled"]
+    assert flag_checks and min(n.lineno for n in flag_checks) < call.lineno
+    # The source and the event type come from the catalog constants, and the
+    # payload from the ids of the claim. Never a text.
+    assert [a.id for a in call.args[:2] if isinstance(a, ast.Name)] == [
+        "CHANNEL_SOURCE", "CHANNEL_EVENT_TYPE"]
+    assert {k.arg for k in call.keywords} == {"delivery_key"}
+
+
+def test_the_flow_payload_holds_the_four_ids_only():
+    flow = org_handover.FlowStart(organization_id="o", event_pk="e", account_id="a",
+                                  chat_id="c", message_id="m")
+    assert flow.payload() == {"wa_event_id": "e", "account_id": "a", "chat_id": "c",
+                              "message_id": "m"}
+    assert flow.delivery_key() == "wa_event:e"
+    assert {f.name for f in __import__("dataclasses").fields(flow)} == {
+        "organization_id", "event_pk", "account_id", "chat_id", "message_id", "received_at"}
+
+
+def test_the_flag_off_makes_no_dispatch_call(monkeypatch):
+    """WB-46a: with ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off, rule 5a reads
+    nothing, the pass makes no ``dispatch_event`` call, and the table goes on
+    to rule 6. Both other flags are on, so only this flag stops it."""
+    from acb_common import get_settings
+    from gateway.routes.workflows import triggers, unattended
+
+    calls: list = []
+
+    async def _dispatch(*a, **k):
+        calls.append((a, k))
+        return [{"workflow_id": "w", "run_id": "r"}]
+
+    async def _has(*a, **k):
+        calls.append(("has", a))
+        return True
+
+    monkeypatch.setattr(triggers, "dispatch_event", _dispatch)
+    monkeypatch.setattr(triggers, "has_event_workflow", _has)
+    monkeypatch.setattr(unattended, "org_allowed", lambda org: True)
+    monkeypatch.setattr(get_settings(), "whatsapp_bots_orgs", "acme", raising=False)
+    monkeypatch.setattr(get_settings(), "whatsapp_channel_events_orgs", "", raising=False)
+
+    class _NoDb:
+        async def execute(self, *a, **k):
+            raise AssertionError("rule 5a read the database with the flag off")
+
+    row = SimpleNamespace(id="e", account_id="a", received_at=None)
+    msg = SimpleNamespace(id="m")
+    chat = SimpleNamespace(id="c", conversation_state=None, handover_task_id=None)
+    took = asyncio.run(org_handover._rule_5a_claim(_NoDb(), "acme", row, msg, chat))
+    assert took == (False, None)
+    flow = org_handover.FlowStart(organization_id="acme", event_pk="e", account_id="a",
+                                  chat_id="c", message_id="m")
+
+    async def _fallback(f):
+        return "fallback"
+
+    monkeypatch.setattr(org_handover, "_fallback", _fallback)
+    assert asyncio.run(org_handover._rule_5a_start(flow)) == "fallback"
+    assert calls == []
 
 
 def test_the_sender_takes_no_session():

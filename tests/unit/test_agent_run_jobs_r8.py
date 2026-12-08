@@ -506,13 +506,19 @@ class TestTheJobReports:
         assert [r.status for r in _child_rows(w, mine)] == ["in_progress"]
         assert len(_child_rows(w, theirs)) == 1
 
-    async def test_a_person_body_is_refused(self, w):
+    async def test_a_person_body_is_refused(self, w, monkeypatch):
+        """SF-10c: while ``AGENT_PERSON_REVIEW_ORGS`` is off, a person gets
+        the one 404. On, a person still reports no plain job: 422."""
         session = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             parent = await _claim(call, session, _fresh(w))
+            off = await _report(call, w.alice_person, parent, "j1", "running")
+            monkeypatch.setattr(get_settings(), "agent_person_review_orgs", "*")
             person = await _report(call, w.alice_person, parent, "j1", "running")
+        assert off.status_code == 404 and off.json() == {"detail": _REFUSED}
         assert person.status_code == 422, person.text
-        assert person.json() == {"detail": "Only an agent reports a job, under one of its runs."}
+        assert person.json()["detail"].startswith(
+            "Only an agent reports a job, under one of its runs.")
         assert _child_rows(w, parent) == []
 
     async def test_a_closed_parent_takes_no_first_report(self, w):

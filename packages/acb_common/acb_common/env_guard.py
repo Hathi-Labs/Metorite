@@ -185,6 +185,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).
     "SEAMLESS_TOOLS_ORGS",
+    # WS-DATA DATA-2a (task 5408): the orgs whose chat may fetch rows to a
+    # dataset, and the life of a dataset. Both move what the platform stores
+    # for a tenant, so only the owner writes them.
+    "DATASETS_ORGS", "DATASET_TTL_HOURS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
@@ -340,6 +344,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # PERM-1 (task 5527): the orgs where a read of a granted MCP server or
+    # API connection runs with no card after the chat read mail. It moves a
+    # security rule, so only the operator writes it.
+    "PERM_READ_GRANT_ORGS",
     # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
@@ -352,6 +360,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writers seal the full server URL in the credential blob. It changes where
     # a secret is stored, so only the operator writes it.
     "MCP_URL_SEALED_ORGS",
+    # INT-SEC-1 release 2 (integrations_console.md §3.4): the orgs whose MCP
+    # writers keep only the mask of the server URL in the plain meta. It
+    # changes where a secret is stored, so only the operator writes it.
+    "MCP_URL_MASK_ONLY_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.
@@ -468,6 +480,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
+    # WS-47 FO-43b (task 5512): TEAM_CHANNELS_ORGS opens the policy API of a
+    # team channel for an org. A policy decides what the bot posts in a group,
+    # so only the owner writes it (D-CHT-6).
+    "TEAM_CHANNELS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -534,6 +550,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
     "AGENT_DISPATCH_RECORD_ORGS",
+    # WS-SF SF-10c: AGENT_PERSON_REVIEW_ORGS lets a member write a review
+    # record for an org. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "AGENT_PERSON_REVIEW_ORGS",
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
@@ -802,6 +822,15 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-CAL CE-16, CE-17: invites from a connected inbox. A tenant that set
     # it could start the invite read for every org.
     "CALENDAR_INVITES_ORGS",
+    # DIG-6b: the hourly health check of the Calendar store. A tenant that set
+    # it could start the read for every org.
+    "CALENDAR_HEALTH_ORGS",
+    # DIG-6d: the hourly health check of the Salesforce store. A tenant that
+    # set it could start the read for every org.
+    "SALESFORCE_HEALTH_ORGS",
+    # DIG-6c: the hourly health check of the Zoho Books dataset store. A
+    # tenant that set it could start the read for every org.
+    "ZOHO_BOOKS_HEALTH_ORGS",
     # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
     # tenant that set it could send replies for every org.
     "CALENDAR_RSVP_ORGS",

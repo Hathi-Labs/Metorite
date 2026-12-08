@@ -33,7 +33,8 @@ SYNCED: dict[str, tuple[str, ...]] = {
     "crm": ("gateway/gateway/crm_sync", "gateway/gateway/routes/crm/sync.py",
             "gateway/gateway/routes/crm/sync_zoho.py"),
     "calendar": ("gateway/gateway/calendar_sync",),
-    "zoho_books": ("gateway/gateway/connections/api/zoho_books.py",),
+    "zoho_books": ("gateway/gateway/connections/api/zoho_books.py",
+                   "gateway/gateway/datasets/fetch.py"),
     "salesforce": ("gateway/gateway/crm_sync/salesforce_mirror.py",
                    "gateway/gateway/crm_sync/salesforce_mirror_read.py",
                    "gateway/gateway/routes/integrations_salesforce_mirror.py"),
@@ -41,11 +42,7 @@ SYNCED: dict[str, tuple[str, ...]] = {
 
 #: A store that a later slice of task 5257 registers. Delete its line in the
 #: slice that adds it to ``STORES``.
-PENDING: dict[str, str] = {
-    "calendar": "task 5257 slice DIG-6b",
-    "zoho_books": "task 5257 slice DIG-6c",
-    "salesforce": "task 5257 slice DIG-6d",
-}
+PENDING: dict[str, str] = {}
 
 #: A module whose name holds ``sync`` or ``mirror`` and that fills no store of
 #: :data:`SYNCED`, with the reason.
@@ -125,3 +122,23 @@ def test_the_crm_store_reads_the_source_of_the_sync_engine() -> None:
     from gateway.crm_sync import engine
 
     assert set(mh.CRM_ID_FORMS) == {engine.EXT_SOURCE}
+
+
+def test_the_calendar_store_reads_the_rows_and_providers_of_the_sync() -> None:
+    from gateway.calendar_sync import connections, provider
+
+    assert set(mh.CAL_ID_FORMS) == set(connections.SOURCES.values())
+    assert mh._cal_extra()["untitled"] == provider.UNTITLED
+
+
+def test_the_salesforce_store_reads_the_source_and_the_id_form_of_the_mirror() -> None:
+    import re
+
+    from gateway.crm_sources.salesforce import soql
+    from gateway.crm_sync import salesforce_mirror as sm
+
+    assert mh.SALESFORCE == sm.EXT_SOURCE
+    for ok in ("001A00000000000000", "001A00000000000"):
+        assert re.match(mh.SF_ID_FORM, ok) and soql.RECORD_ID.fullmatch(ok)
+    assert not re.match(mh.SF_ID_FORM, "001A0000000000000")
+    assert mh._sf_run_extra()["lock"] == sm.LOCK_KEY

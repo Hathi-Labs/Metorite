@@ -637,8 +637,9 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
     # ACC-3b (task 4093) added one People read, GET /api/me/integrations (1 to 2).
     # ACC-3c (task 5235) paid it with people_my_integrations (2 to 1).
     # HIST-3 (task 5264) added three Email rows of the mail history (1 to 4).
+    # HIST-3b (task 5383) paid them with tool modes (4 to 1).
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
-    assert ceilings == (1, 4, 1)
+    assert ceilings == (1, 1, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [

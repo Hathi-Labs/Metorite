@@ -100,6 +100,12 @@ CRM_PRINTED: dict[str, tuple[str, list[str]]] = {
     "contact_id": ("(id=", ["_row_line"]),
     "activity_id": ("activity id", ["get_timeline"]),
     "pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    # CRM-FORMS S10b (task 5352): crm_create_form takes a lead pipeline, a deal
+    # pipeline and a deal stage. crm_list_pipelines prints each pipeline id and
+    # each stage id, the lead pipelines too.
+    "lead_pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    "deal_pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    "deal_stage_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
     # CRM-M2h (task 3955): crm_list_questions prints each question id.
     "question_id": ("• id {data(q.get('id'))}", ["_question_text"]),
     "question_ids": ("• id {data(q.get('id'))}", ["_question_text"]),
