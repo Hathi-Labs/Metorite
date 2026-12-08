@@ -3442,7 +3442,7 @@ async def private_owner_screen_files(
     files = _loaded(row[0])
     if not isinstance(files, dict) or is_tool_version(files):
         return None
-    shown = {k: t for k, t in files.items() if is_screen_path(k) and isinstance(t, str)}
+    shown = {k: t for k, t in files.items() if is_screen_source(k) and isinstance(t, str)}
     if not shown:
         return None
     return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))

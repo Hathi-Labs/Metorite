@@ -1296,3 +1296,25 @@ def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> 
     with pytest.raises(store.ApprovalConflict) as err:
         store._check_code_approve(found, "pending", True, "a" * 64, False)
     assert str(err.value) == store.SCREEN_REVIEW_WAITS
+
+
+# STU-LAND (task 5554). The private-owner read of STU-CF-R2 uses the one
+# screen rule of L1b-2 D9, ``is_screen_source``, as the viewer read does.
+# Mutation: call a name that the module does not hold (the old
+# ``is_screen_path``) -> NameError. Mutation: keep ``AGENTS.md`` or a module
+# file -> the map differs. The R8 twin is in ``test_studio_code_screen_r8.py``.
+
+
+def test_the_private_owner_read_keeps_each_screen_source_and_drops_the_rest() -> None:
+    files = {"screens/App.tsx": "export default () => null", "lib/helpers.ts": "export const a = 1",
+             "screens/kiosk/index.tsx": "x", "AGENTS.md": "# Rules", "modules/count/main.py": "print(1)",
+             "screens/.hidden.tsx": "x", "screens/Bad.tsx": 7}
+    db = _FakeDb((json.dumps(files), "f" * 64))
+    got = _run(store.private_owner_screen_files(db, " Ana@Example.COM ", str(uuid.uuid4()), 1))
+    assert got is not None
+    assert got.files == {"screens/App.tsx": "export default () => null", "lib/helpers.ts": "export const a = 1",
+                         "screens/kiosk/index.tsx": "x"}
+    assert got.files_sha256 == "f" * 64
+    assert db.calls[0][1]["owner"] == "ana@example.com"
+    only_rules = _FakeDb((json.dumps({"AGENTS.md": "x"}), None))
+    assert _run(store.private_owner_screen_files(only_rules, "ana@example.com", str(uuid.uuid4()), 1)) is None
