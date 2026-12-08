@@ -17,8 +17,8 @@
 //     [--url http://localhost:<web port>] [--lint "<command>"] [--headed]
 //
 // --lint runs the command after the captures, with the out folder as its last
-// argument (the UX lint of task 5593). A non-zero exit of the lint is the exit
-// of the robot.
+// argument (the UX lint of task 5593). After a good run, a non-zero exit of the
+// lint is the exit of the robot.
 //
 // The robot writes log.txt, NN-<step>.png and summary.json in the out folder.
 // It exits 0 when it saw at least one approval and the page went quiet, 3 when
@@ -223,8 +223,12 @@ async function run(o) {
   let code = chatError ? 4 : finished ? 0 : 3;
   if (o.lint) {
     log(`UX lint: ${o.lint} ${o.out}`);
-    const res = spawnSync(`${o.lint} ${JSON.stringify(o.out)}`, { stdio: "inherit", shell: true });
-    if (res.status !== 0) code = res.status || 1;
+    // The out folder goes in by name, never into the shell text.
+    const res = spawnSync(`${o.lint} "$PROOF_OUT"`, {
+      stdio: "inherit", shell: process.platform === "win32" ? "bash" : true,
+      env: { ...process.env, PROOF_OUT: o.out },
+    });
+    if (res.status !== 0 && code === 0) code = res.status || 1;
   }
   return code;
 }

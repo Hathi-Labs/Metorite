@@ -186,7 +186,13 @@ class TestDevUpModel:
         assert res.returncode == 0, res.stderr
         env = _sections(res.stdout)
         assert env["gateway"]["LITELLM_BASE_URL"] == "http://127.0.0.1:8450"
-        assert env["model"]["DEV_MODEL_KEY_FILE"] == f.as_posix()
+        if os.name != "nt":  # cygpath gives a Windows path there
+            assert env["model"]["DEV_MODEL_KEY_FILE"] == f.as_posix()
+        # Review P2: the router asks for the master key of the stack, and the
+        # gateway sends the same one. It is never the model key.
+        master = env["gateway"]["LITELLM_MASTER_KEY"]
+        assert master.startswith("sk-dev-") and master == env["model"]["LITELLM_MASTER_KEY"]
+        assert KEY not in master
         assert env["model"]["DEV_MODEL_PORT"] == "8450"
         assert KEY not in res.stdout + res.stderr
 
@@ -222,6 +228,7 @@ class TestDevUpModel:
             f"STATE_DIR='{state.as_posix()}'",
             f"REPO='{tmp_path.as_posix()}'",
             "MODEL_PORT=8471",
+            "TOKEN=dev-abc123",
             'MODEL_PYTHON="3.12"',
             'LITELLM_VERSION="1.103.0"',
             _line_function("say"),
@@ -229,12 +236,14 @@ class TestDevUpModel:
             _function("base_env"),
             _line_function("key_file"),
             _function("check_model_key"),
+            _line_function("model_master_key"),
             _function("model_env"),
             _function("launch"),
             _function("start_model"),
             "port_busy() { return 1; }",
-            f"wait_http() {{ [ \"$2\" = 0 ] && return 1; for i in $(seq 100); do "
-            f"[ -f '{dump}.done' ] && return 0; sleep 0.1; done; return 1; }}",
+            # Up once the fake uv has run. The fake writes its marker before
+            # it exits, so a dead pid always finds the marker first.
+            f"wait_http() {{ [ -f '{dump}.done' ]; }}",
             "start_model",
             "wait",
         ])
@@ -247,10 +256,66 @@ class TestDevUpModel:
         child_env = Path(f"{dump}.env").read_text(encoding="utf-8")
         assert "litellm[proxy]==1.103.0" in argv and "scripts/dev_up/run_model_router.py" in argv
         assert f"DEV_MODEL_KEY_FILE={f.as_posix()}" in child_env
+        assert "LITELLM_MASTER_KEY=sk-dev-abc123" in child_env
         for secret in (KEY, "from-the-shell-0000"):
             assert secret not in argv
             assert secret not in child_env  # env -i: a key in the shell never reaches it
             assert secret not in res.stdout + res.stderr
+
+    def test_an_empty_key_line_is_refused(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        f = _key_file(tmp_path, 'GEMINI_API_KEY=""\n')
+        res = _run(repo, "--model", extra={"DEV_MODEL_KEY_FILE": f.as_posix()})
+        assert res.returncode != 0 and "holds no GEMINI_API_KEY" in res.stderr
+
+    def test_dev_up_never_reads_the_key_value(self):
+        """Verifier note: only the path of the key file passes. Mutation: add a
+        GEMINI_API_KEY line to model_env, or read the file into a variable → red."""
+        for fn in ("model_env", "model_url_env", "gateway_env", "web_env", "start_model"):
+            assert "API_KEY" not in _function(fn), fn
+        assert not re.search(r'(source|\.)\s+"?\$\(key_file\)', BODY)
+        assert not re.search(r'\$\(\s*(cat|<)\s*"?\$\(key_file\)', BODY)
+
+    def test_each_tier_map_asks_for_the_master_key(self):
+        for name in ("model_router.yaml", "model_router_anthropic.yaml"):
+            text = (ROOT / "scripts" / "dev_up" / name).read_text(encoding="utf-8")
+            assert "master_key: os.environ/LITELLM_MASTER_KEY" in text, name
+
+    def test_restart_reads_the_member_and_the_flags_of_a_prod_stack(self):
+        """Review P1: a restart of a --data prod stack keeps its member and
+        the switches of its copy. Mutation: drop set_mode or pick_copy → red."""
+        body = _function("cmd_restart")
+        assert body.index("set_mode") < body.index("pick_copy") < body.index("case \"$which\"")
+        assert 'ME="$AS"' in body and 'AS="$(val AS)"' in body
+
+    def test_a_router_that_exits_early_fails_at_once(self, tmp_path):
+        """Review P3: a router that stops (a bad key file) fails the start at
+        once, not after 600 s. Mutation: drop the kill -0 test → timeout."""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        uv = bin_dir / "uv"
+        uv.write_text("#!/bin/sh\necho 'run_model_router: no key' >&2\nexit 2\n", encoding="utf-8")
+        uv.chmod(0o755)
+        state = tmp_path / "state"
+        state.mkdir()
+        harness = "\n".join([
+            "set -euo pipefail", "WIN=0", f"STATE_DIR='{state.as_posix()}'",
+            f"REPO='{tmp_path.as_posix()}'", "MODEL_PORT=8472", "TOKEN=dev-x",
+            'MODEL_PYTHON="3.12"', 'LITELLM_VERSION="1.103.0"',
+            _line_function("say"), _line_function("fail"), _function("base_env"),
+            _line_function("key_file"), _function("check_model_key"),
+            _line_function("model_master_key"), _function("model_env"),
+            _function("launch"), _function("start_model"),
+            "port_busy() { return 1; }", "wait_http() { return 1; }",
+            "start_model",
+        ])
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix()}
+        res = subprocess.run([_BASH, "-c", harness], capture_output=True, text=True,
+                             encoding="utf-8", timeout=30, env=env)
+        assert res.returncode != 0
+        assert "the model router stopped" in res.stderr, res.stderr
 
     def test_the_router_stops_with_the_stack(self):
         for fn in ("cmd_stop", "cmd_down"):
@@ -298,7 +363,8 @@ class TestProfiles:
         (d / "bad.env").write_text(
             "root:EMAIL_SEND_ORGS=*\nroot:WHATSAPP_REPLY_ORGS=*\nroot:SOME_TOKEN_ORGS=*\n"
             "root:CRM_FOO_ENABLED=true\nroot:FOO_ORGS=org-1\nworkbench:NEXT_PUBLIC_X=2\n"
-            "workbench:STUDIO_X_ORGS=*\nroot:TOOL_PACKS=$(id)\nroot:GOOD_ORGS=*\n",
+            "workbench:STUDIO_X_ORGS=*\nroot:TOOL_PACKS=$(id)\nroot:GOOD_ORGS=*\n"
+            "root:WORKFLOW_UNATTENDED_ORGS=*\nroot:WEB_RESEARCH_ORGS=*\n",
             encoding="utf-8")
         res = _run(tmp_path / "repo", "--print-env", "--profile", "bad",
                    extra={"DEV_UP_PROFILE_DIR": d.as_posix()})
@@ -306,11 +372,12 @@ class TestProfiles:
         env = _sections(res.stdout)
         assert env["gateway"]["GOOD_ORGS"] == "*"
         for name in ("EMAIL_SEND_ORGS", "WHATSAPP_REPLY_ORGS", "SOME_TOKEN_ORGS",
-                     "CRM_FOO_ENABLED", "FOO_ORGS"):
+                     "CRM_FOO_ENABLED", "FOO_ORGS", "WORKFLOW_UNATTENDED_ORGS",
+                     "WEB_RESEARCH_ORGS"):
             assert name not in env["gateway"], name
         assert env["gateway"].get("TOOL_PACKS") != "$(id)"
         assert "NEXT_PUBLIC_X" not in env["web"] and "STUDIO_X_ORGS" not in env["web"]
-        assert res.stderr.count("skips") == 8, res.stderr
+        assert res.stderr.count("skips") == 10, res.stderr
 
     def test_an_unknown_profile_is_refused(self, tmp_path):
         res = _run(tmp_path / "repo", "--print-env", "--profile", "nope")

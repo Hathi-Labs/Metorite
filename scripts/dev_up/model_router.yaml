@@ -30,5 +30,10 @@ model_list:
   # Any other name the code asks for.
   - model_name: "*"
     litellm_params: {model: gemini/gemini-4-hydrogen}
+# The router answers only a caller that sends the master key of THIS stack
+# (dev_up.sh makes it from the random token of the stack). On a shared box,
+# no other user or lane can spend your key through the port.
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
 litellm_settings:
   drop_params: true

@@ -94,6 +94,9 @@ COPY_FILES=(staging.dump roles.txt extensions.txt flags.env SHA256SUMS)
 LITELLM_VERSION="1.103.0"
 MODEL_PYTHON="3.12"
 PROFILE_DIR="${DEV_UP_PROFILE_DIR:-$SCRIPT_DIR/dev_up/profiles}"
+# A profile never turns these on: they run work with no person watching, reach
+# the web, or spend credits. HELD covers the outbound ones.
+PROFILE_DENY='(WORKFLOW_UNATTENDED|WEB_RESEARCH|USER_TOOL|SANDBOX|SKILL_TESTS|RESIDENCY|CREDIT|BILLING)'
 
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 
@@ -341,7 +344,8 @@ profile_env() {
       case "$line" in "$scope":*) ;; *) continue ;; esac
       line="${line#"$scope":}"
       name="${line%%=*}"; value="${line#*=}"
-      if [[ "$name" =~ $HELD ]] || [[ "$name" =~ (KEY|SECRET|TOKEN|PASSWORD|PASSWD|DSN|URL) ]]; then
+      if [[ "$name" =~ $HELD ]] || [[ "$name" =~ $PROFILE_DENY ]] \
+         || [[ "$name" =~ (KEY|SECRET|TOKEN|PASSWORD|PASSWD|DSN|URL) ]]; then
         printf 'dev_up: profile %s skips %s (a held or secret name)\n' "$p" "$name" >&2
         continue
       fi
@@ -368,14 +372,20 @@ check_model_key() {
   [ -f "$f" ] || fail "--model needs your key file $f, with one line:
            GEMINI_API_KEY=<your key>     (or ANTHROPIC_API_KEY=<your key>)
          Make it with an editor, then: chmod 600 $f. Never paste the key on a command line."
-  grep -qE '^[[:space:]]*(export[[:space:]]+)?(GEMINI|ANTHROPIC)_API_KEY=[^[:space:]]' "$f" \
+  grep -qE "^[[:space:]]*(export[[:space:]]+)?(GEMINI|ANTHROPIC)_API_KEY=[\"']?[^[:space:]\"']" "$f" \
     || fail "$f holds no GEMINI_API_KEY= line and no ANTHROPIC_API_KEY= line"
 }
 
-# model_url_env: the gateway and its agents reach the router of THIS stack.
+# model_master_key: the key that the router of THIS stack asks for. It comes
+# from the random TOKEN of the stack, so no other user or lane on a shared box
+# can spend the developer's model key through the port. It is not the model key.
+model_master_key() { printf 'sk-dev-%s' "${TOKEN#dev-}"; }
+
+# model_url_env: the gateway and its agents reach the router of THIS stack,
+# with its master key (LITELLM_MASTER_KEY is the name that they send).
 model_url_env() {
   [ "$MODEL" = 1 ] || return 0
-  printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT"
+  printf '%s\n' "LITELLM_BASE_URL=http://127.0.0.1:$MODEL_PORT" "LITELLM_MASTER_KEY=$(model_master_key)"
 }
 
 model_env() {
@@ -386,6 +396,7 @@ model_env() {
   printf '%s\n' \
     "DEV_MODEL_KEY_FILE=$f" \
     "DEV_MODEL_PORT=$MODEL_PORT" \
+    "LITELLM_MASTER_KEY=$(model_master_key)" \
     "LITELLM_LOCAL_MODEL_COST_MAP=True" \
     "LITELLM_TELEMETRY=False"
 }
@@ -400,8 +411,31 @@ start_model() {
   say "  starting the model router on :$MODEL_PORT (the first start installs LiteLLM, about 60 s)"
   launch model "$REPO" model_env uv run --no-project --python "$MODEL_PYTHON" \
     --with "litellm[proxy]==$LITELLM_VERSION" python scripts/dev_up/run_model_router.py
-  wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 600 \
-    || { tail -30 "$STATE_DIR/model.log" >&2; fail "the model router did not answer. Log: $STATE_DIR/model.log"; }
+  # The first start downloads Python 3.12 and LiteLLM, so the limit is 600 s.
+  # A router that exits early (a bad key file, no download) fails at once.
+  local pid waited=0
+  read -r pid _ < "$STATE_DIR/model.pid" || true
+  until wait_http "http://127.0.0.1:$MODEL_PORT/health/liveliness" 0; do
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      tail -30 "$STATE_DIR/model.log" >&2
+      rm -f "$STATE_DIR/model.pid"
+      fail "the model router stopped. Log: $STATE_DIR/model.log"
+    fi
+    [ "$waited" -ge 600 ] && { tail -30 "$STATE_DIR/model.log" >&2; fail "the model router did not answer. Log: $STATE_DIR/model.log"; }
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+# sync_model: the router runs when MODEL is 1, and stops when it is not. A
+# router of this stack (its pid file) stops even when the state says no model,
+# so a start that failed after the router came up leaves no orphan.
+sync_model() {
+  if [ "$MODEL" = 1 ]; then
+    start_model
+  elif [ -f "$STATE_DIR/model.pid" ]; then
+    stop_one model "$MODEL_PORT"
+  fi
 }
 
 # resolve_opts: --model and --profile stay with the stack (the state file)
@@ -464,10 +498,20 @@ start_web() {
 # settings of the stack. A Python edit on Windows needs --restart gateway.
 cmd_restart() {
   load_state || fail "no dev stack in this worktree. Start one: bash scripts/dev_up.sh"
+  # The settings of the stack, as cmd_up and cmd_print_env read them: the data
+  # mode, and on --data prod the member and the switches of the copy.
+  set_mode
+  check_tool_build
   resolve_opts
+  if [ "$DATA" = prod ]; then
+    AS="$(val AS)"
+    [ -n "$AS" ] || fail "this --data prod stack names no member. Start it again: bash scripts/dev_up.sh --data prod --as <email>"
+    ME="$AS"
+    pick_copy
+  fi
   local which="$1" t0=$SECONDS
   case "$which" in
-    gateway) stop_one gateway "$GW_PORT"; start_gateway ;;
+    gateway) sync_model; stop_one gateway "$GW_PORT"; start_gateway ;;
     web)     stop_one web "$WEB_PORT"; start_web ;;
     model)   [ "$MODEL" = 1 ] || fail "this stack runs no model router. Start one: bash scripts/dev_up.sh --model"
              stop_one model "$MODEL_PORT"; start_model ;;
@@ -1071,11 +1115,7 @@ cmd_up() {
     set_state AS "$ME"
   fi
 
-  if [ "$MODEL" = 1 ]; then
-    start_model
-  elif [ "$(val MODEL)" = 1 ]; then
-    stop_one model "$MODEL_PORT"
-  fi
+  sync_model
 
   if wait_http "http://127.0.0.1:$GW_PORT/health" 0 2>/dev/null; then
     if [ "$(val GW_SIG)" != "$(gw_sig)" ]; then

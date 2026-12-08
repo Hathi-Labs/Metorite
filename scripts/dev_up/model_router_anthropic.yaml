@@ -22,5 +22,10 @@ model_list:
     litellm_params: {model: anthropic/claude-opus-5-5}
   - model_name: "*"
     litellm_params: {model: anthropic/claude-sonnet-5-5}
+# The router answers only a caller that sends the master key of THIS stack
+# (dev_up.sh makes it from the random token of the stack). On a shared box,
+# no other user or lane can spend your key through the port.
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
 litellm_settings:
   drop_params: true

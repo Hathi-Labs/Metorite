@@ -198,6 +198,10 @@ ran. It does not prove that the screens look right.
 the stack. The gateway reaches it through `LITELLM_BASE_URL`. `--no-model`
 turns it off. `--stop` and `--down` stop it with the stack.
 
+- **The master key.** The router answers only a caller that sends the master
+  key of your stack. `dev_up.sh` makes it from the random token of the stack,
+  and gives it to the gateway. So on a shared box, no other user can spend your
+  key through the port.
 - **The tier map** is `scripts/dev_up/model_router.yaml` (Gemini), or
   `scripts/dev_up/model_router_anthropic.yaml` when your file has only an
   Anthropic key. The image tiers need Gemini.

@@ -137,7 +137,7 @@ def main(argv: list[str]) -> int:
               f"Run: chmod 600 {key_file}", file=sys.stderr)
     config = Path(os.environ.get("DEV_MODEL_CONFIG") or CONFIGS[provider])
     # From here on, no output can show a key.
-    secrets = list(keys.values())
+    secrets = [*keys.values(), os.environ.get("LITELLM_MASTER_KEY", "")]
     sys.stdout = Redacted(sys.stdout, secrets)  # type: ignore[assignment]
     sys.stderr = Redacted(sys.stderr, secrets)  # type: ignore[assignment]
     args = router_argv(config, port)
