@@ -1948,6 +1948,125 @@ Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as wel
 - The wire format, the 401 rule and the backoff of the poll (§3.8.14).
 - The open rows of §3.8.12, chiefly row (k) and row (l), which gate rung 2 for every kind.
 
+#### 3.8.16 The Aroh Connector: one program, plug-ins, Windows and macOS (CONN, task 5626)
+
+> **Status: 📝 PLAN (CONN-1, task 5627, 2026-12-08).** Ishaan's fleet builds it under D243. The parent task is 5626. Nothing in this section is built.
+
+> **Verified against code** on 2026-12-08 at `origin/main` `5ff367dd25`. Each code anchor below was read at that commit.
+
+**The ask.** On 2026-12-08 Ishaan asked for one connector program that people install on a Mac and on Windows. Ishaan tests macOS, and Vijay tests Windows.
+
+**Scope.** The program of §3.8.13 gets one shown name, one seam for its connector kinds, and a macOS build. It stays outbound only, read only, and the credentials stay on the device. A cloud system does not use it, because it connects by OAuth.
+
+**Non-goals.**
+
+- No second program, no fork of the bridge and no second installer job.
+- No rename of the Python package `tally_bridge`. A rename changes each file that two live lanes edit.
+- No Tally on macOS in this release (CONN-D4).
+- No signed build. Signing waits for the person steps of §3.8.16.6.
+- No SAP plug-in. SAP is a later plug-in through the same seam.
+- No Linux build.
+
+##### 3.8.16.1 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| CONN-D1 | **The name.** The program shows `<product name> Connector`: "Aroh Connector" for the brand `aroh`, and "Metorite Connector" for `metorite`. `tally_bridge/brand.py` gives the product name. The installer files take the name: `<Brand>ConnectorSetup-<version>.exe` and `<Brand>Connector-<version>-arm64.pkg` | The brand layer exists (AROH-3d, task 4272). One program serves more than Tally, so a Tally name misleads |
+| CONN-D2 | **The plug-in seam.** A new module `tally_bridge/plugins/` holds one registry. Each plug-in is a record: the kind, the label, the systems it runs on, the state check of its local source, the factory of its MCP app, and its tray words. `_serve` (`__main__.py`), `link_controller` (`linkcli.py`) and the tray words read the plug-in of `settings.kind`. Tally registers first. Business Central (BC-OP-4b, task 5609) registers through the same registry | BC-D2 and BC-D4 keep one kind for each install. Without a registry, each kind adds an `if` at each of these sites. A later SAP plug-in then adds a third |
+| CONN-D3 | **The plug-in module imports no transport and no setup page.** A plug-in imports its own reader and tools only | Rule 3 of `apps/connectors/AGENTS.md` |
+| CONN-D4 | **The macOS matrix.** Business Central runs on Windows and on macOS. Tally runs on Windows only. On macOS the registry does not offer the Tally plug-in, and the setup page hides it | TallyPrime is a Windows program. Port 9000 of Tally has no password, so `Settings.validate` keeps `tally_url` on loopback (`settings.py:77-80`). A Mac that reads a Tally on the LAN breaks that rule |
+| CONN-D5 | **macOS runs as the user, not as a service.** A LaunchAgent starts the program at login for the person who installed it. It restarts the program after a crash. The data and the status file are in `~/Library/Application Support/<Brand> Connector/`, with mode 700 on the folder | A Mac is a personal machine in this release. A LaunchDaemon runs as root, and the program needs no root right |
+| CONN-D6 | **macOS keeps its keys in the login Keychain.** A `KeychainProtector` implements the `Protector` interface of `windows/dpapi.py`. It encrypts each store file with AES-256-GCM. The 32-byte key lives in the login Keychain, service `com.<brand>.connector`, account `store-key`. The store classes of `windows/stores.py` stay the one home of the file formats | DPAPI does not exist on macOS. A key on a command line shows in `ps`, so the program never passes it to `/usr/bin/security` |
+| CONN-D7 | **The macOS package.** One app bundle `<Brand> Connector.app` holds the command line, the server and the menu-bar program. `LSUIElement` is true, so the app shows no Dock icon. An unsigned `.pkg` installs it in `/Applications`. Its `postinstall` runs `apply-macos` as the console user, never as root. `apply-macos` writes the LaunchAgent and opens the setup page once | A `.pkg` can run the step after the install. A `.dmg` needs the person to drag the app and then start it |
+| CONN-D8 | **The menu-bar icon.** The tray program of TLY-3 (`tray/app.py`) runs on macOS through the `pystray` macOS back end. A click opens the setup page with no consent prompt, because the user owns the data folder | The status file and the three states of `tray/status.py` do not change |
+| CONN-D9 | **arm64 first.** The CI job builds on `macos-14`, an Apple silicon runner. An Intel build is later | The testers use Apple silicon |
+| CONN-D10 | **One CI job.** The job of task 5221 (`.github/workflows/tally-bridge-installer.yml`) builds both installers. It writes a `.sha256` file for each and one `SHA256SUMS.txt`. The artifacts are private and stay 7 days | A second workflow forks the build path |
+
+##### 3.8.16.2 The plug-in record (CONN-2)
+
+| Field | Type | Tally | Business Central |
+|---|---|---|---|
+| `kind` | text | `tally` | `business-central` |
+| `label` | text | "TallyPrime" | "Business Central (on-premises)" |
+| `systems` | set of `windows`, `macos` | `windows` | `windows`, `macos` |
+| `source_up` | the state check that the link poll and the status file use | `TallyClient.is_up` | The BC reader check of BC-OP-4b |
+| `build_mcp` | settings and stores in, an MCP app out | `tools/server.py` | `bc/tools/server.py` |
+| `closed_words` | the tray and status words when the source is down | "TallyPrime is closed" | "Business Central does not answer" |
+
+- `plugins.get(kind, system)` returns the plug-in, or raises one plain error for an unknown kind or a kind that this system does not offer.
+- `plugins.offered(system)` returns the kinds that the setup page shows.
+- `Settings.validate` refuses a kind that `plugins.offered` does not hold on this system.
+
+##### 3.8.16.3 The commands (CONN-2)
+
+| Command | Windows | macOS |
+|---|---|---|
+| The product stores | `--windows` (exists) | `--macos` (new) |
+| The machine steps after the install | `apply-windows` (exists) | `apply-macos` (new): the LaunchAgent, then the setup page once |
+| Undo every change | `uninstall-windows` (exists) | `uninstall-macos` (new): `launchctl bootout`, the plist, the Keychain item and the data folder |
+
+CONN-2 adds the three macOS commands to `__main__.py`, so `__main__.py` has one editor in this work. CONN-3a builds the macOS modules that they call.
+
+##### 3.8.16.4 Files of each slice
+
+| Slice | Files |
+|---|---|
+| CONN-2 | New `tally_bridge/plugins/`. Changed: `__main__.py` (`_serve`, the macOS commands), `linkcli.py` (`link_controller`), `transport/link/protocol.py` and `transport/link/api.py` (the kind from the settings), `settings.py` (the offered check), `tray/status.py` (the words). Tests: `test_connector_plugins.py` (new), `test_tally_bridge_fences.py` |
+| CONN-3a | New `tally_bridge/macos/` (`stores.py`, `keychain.py`, `launchagent.py`). `pyproject.toml` and `uv.lock` of the bridge (`keyring`, darwin only). Test: `test_connector_macos.py` (new) |
+| CONN-3b | New `installer/macos/` (`connector_macos.spec`, `build_macos.sh`, `scripts/postinstall`, `uninstall.sh`). `pyproject.toml` and `uv.lock` of the bridge (`pystray`, `pillow` and the PyObjC parts on darwin). Test: `test_connector_macos_package.py` (new) |
+| CONN-4 | `.github/workflows/tally-bridge-installer.yml`, `installer/build.ps1` and `installer/tally_bridge.iss` (the file name of CONN-D1) |
+| CONN-5 | New `apps/connectors/tally_bridge/TESTING-windows.md` and `TESTING-macos.md`. Links from `README.md` and `CHECK.md` |
+
+**Shared files.** The Tally lane (ishaan-tally) and the BC lane (ishaan-bc) also edit `__main__.py`, `linkcli.py`, `settings.py`, `tray/status.py` and the two `pyproject.toml` files. Each CONN pull request that edits one of them writes a line in `~/lanes/ishaan-orch.reports` and a comment on task 5626 before the merge.
+
+##### 3.8.16.5 Fences (R7)
+
+| Rule | Fence |
+|---|---|
+| `__main__.py` and `linkcli.py` do not compare `kind` to a text value | `test_tally_bridge_fences.py` (CONN-2) |
+| `plugins/` imports no transport and no setup page | `test_tally_bridge_fences.py` (CONN-2) |
+| macOS does not offer Tally | `test_connector_plugins.py` (CONN-2) |
+| No store file on macOS holds the key or a plain secret. A wrong key fails to decrypt | `test_connector_macos.py` (CONN-3a) |
+| The LaunchAgent plist holds no secret and starts `serve --macos` | `test_connector_macos.py` (CONN-3a) |
+| `postinstall` runs `apply-macos` as the console user, not as root. `LSUIElement` is true | `test_connector_macos_package.py` (CONN-3b) |
+| The build jobs run on GitHub-hosted runners only | `test_box_runner_routing.py` (exists) |
+
+##### 3.8.16.6 Person steps
+
+Only a person can do these. The task 5626 comment of 2026-12-08 lists them. Until they are done, each build is unsigned and is for tests only.
+
+1. Buy a Windows code-signing certificate (LNK-Q3).
+2. Get an Apple Developer ID (an Application and an Installer certificate) and a notarization profile.
+
+##### 3.8.16.7 The test kit (CONN-5, CONN-6)
+
+- `TESTING-windows.md` and `TESTING-macos.md` tell a tester how to download the build, how to pass SmartScreen or Gatekeeper, how to pair, how to do the three-number check, and how to remove the program.
+- The pairing uses the short code that the program shows, and an admin approval in Admin → Integrations → Connectors. Nobody posts a code or a credential on a task.
+- Vijay tests Windows on-premises (Tally or Business Central). Ishaan tests macOS (Business Central).
+- A flag flip for the test org follows CLAUDE.md §3a and D243.6, with the flag, the box and the evidence on the task.
+
+##### 3.8.16.8 The slices
+
+| Slice | Task | Tier | Done when | Needs |
+|---|---|---|---|---|
+| CONN-1 | 5627 | LOW | This section passes the spec audit | None |
+| CONN-2 | 5628 | HIGH | Each Tally test passes with `kind = tally`. An unknown kind and Tally on macOS are refused with one plain sentence. The fences of §3.8.16.5 pass | CONN-1, BC-OP-3 (PR 4038) |
+| CONN-3a | 5629 | HIGH | The cases of `test_connector_macos.py` pass on Linux with a fake Keychain and a fake `launchctl` | CONN-1 |
+| CONN-3b | 5630 | STANDARD | The scripts pass `bash -n`. `test_connector_macos_package.py` passes. `uv lock --check` passes | CONN-1 |
+| CONN-4 | 5631 | STANDARD | One dispatch makes the `.exe`, the `.pkg`, a `.sha256` for each and `SHA256SUMS.txt`, and `sha256sum -c` passes | CONN-3b |
+| CONN-5 | 5632 | LOW | A verifier follows each step against the code and the workflow | CONN-4 |
+| CONN-6 | 5633 | HIGH | Each tester has the steps and the download link on the task, and no secret is on a task | CONN-5 |
+
+**The verification commands.**
+
+```bash
+timeout 900 uv run pytest -n 2 tests/unit/test_connector_plugins.py tests/unit/test_connector_macos.py tests/unit/test_connector_macos_package.py tests/unit/test_tally_bridge_fences.py tests/unit/test_box_runner_routing.py
+timeout 300 uv run ruff check apps/connectors/tally_bridge
+bash -n apps/connectors/tally_bridge/installer/macos/build_macos.sh
+```
+
+**The ladder (D211).** Rung CONN-1: Ishaan installs the Aroh Connector on a Mac, and Vijay installs it on a Windows machine. Each pairs it, and each sees a correct answer in the chat.
+
 ### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 and ACC-3b BUILT)
 
 > **Status:** ✅ **ACC-1 MERGED** (task 3987, #2889), dark behind `INTEGRATION_ACCESS_ORGS`. The flag flip waits for the owner preview.
@@ -2652,6 +2771,7 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 | **TLY-3** | 3768 | The tray icon (§3.8.13): three states, and a click that opens the setup page | The icon shows each state within 10 seconds of a change. With the user signed out, the service still serves | The tests of the program | LOW. The owner may drop it | TLY-2 |
 | **TLY-4** | 3769 | The local copy (§3.8.13): the first copy, the copy of changes by `AlterID`, the read from the copy with its age, the maximum age, the encryption and the deletes. The time of the last good copy on each poll | With TallyPrime closed, a read answers from the copy and names its age. A copy older than the maximum age answers nothing. The copy on disk is not plain text. Disconnect deletes it | The tests of the program, on a synthetic company with a known set of changes | STANDARD: book data on disk | TLY-2, LNK-Q8, LNK-Q9 |
 | **TLY-4b** | 5571 | A ledger balance from the copy (§3.8.13 point 3): the ledger names request also fetches `OpeningBalance` (never `ClosingBalance`, never a period), `find_ledgers` and `ledger_statement` work the closing out from the copy and name its age | With TallyPrime closed, a member asks for a ledger balance and for a ledger statement, and each answer holds the balance and the age of the copy. A ledger with no opening answers "not given". The same holds when the books start before the copy window. It holds too when a copied voucher does not sum to zero. Past the maximum age, the answer is the same sentence as for the other tools | The tests of the program (`test_tally_bridge_copy_balance.py`). The re-record row R03c in `RERECORD.md` | STANDARD: program only, no Metorite code, no flag | TLY-4 |
+| **CONN-1 to CONN-6** | 5627 to 5633 | The Aroh Connector: one program with plug-ins, for Windows and macOS (§3.8.16). Parent task 5626 | §3.8.16.8 | §3.8.16.5 | LOW to HIGH, §3.8.16.8 | §3.8.16.8 |
 
 ### 7.5 Access rule slices (§3.9, task 3985)
 
