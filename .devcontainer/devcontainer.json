@@ -6,7 +6,7 @@
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/Metorite,type=bind,consistency=cached",
   "mounts": [
     "source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind",
-    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.metorite/secrets,target=/root/.metorite/secrets,type=bind,readonly"
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.metorite/secrets/llm.env,target=/root/.metorite/secrets/llm.env,type=bind,readonly"
   ],
   "runArgs": ["--add-host=host.docker.internal:host-gateway"],
   "forwardPorts": [3440, 8440, 8490],

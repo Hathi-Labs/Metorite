@@ -896,7 +896,9 @@ class TestDevContainer:
         assert {3440, 8440, 8490} <= set(cfg["forwardPorts"])
         mounts = " ".join(cfg["mounts"])
         assert "/var/run/docker.sock" in mounts
-        assert re.search(r"\.metorite/secrets,target=[^,]+,type=bind,readonly", mounts)
+        # Only the key file goes in. A developer folder can hold other secrets (task 5638 review).
+        assert re.search(r"\.metorite/secrets/llm\.env,target=[^,]+/llm\.env,type=bind,readonly", mounts)
+        assert not re.search(r"\.metorite/secrets,", mounts), "never mount the whole secrets folder"
 
     def test_the_forwarded_ports_are_the_ports_of_the_pinned_slot(self):
         docker = (DEVCONTAINER.parent / "Dockerfile").read_text(encoding="utf-8")

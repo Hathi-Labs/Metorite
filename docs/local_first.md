@@ -311,8 +311,9 @@ machine, through the mounted Docker socket.
 ### 7.1 Start it
 
 1. Install Docker Desktop and VS Code with the Dev Containers extension.
-2. Make your key file on the host (§1.3). The container mounts
-   `~/.metorite/secrets` read only, so put only `llm.env` in that folder.
+2. Make your key file on the host (§1.3). The container mounts only that
+   one file, `~/.metorite/secrets/llm.env`, read only. Other files in the
+   folder stay out of the container. The container does not start without it.
 3. Open the repo in VS Code, then run **Dev Containers: Reopen in Container**.
 4. In the terminal of the container, run:
 
