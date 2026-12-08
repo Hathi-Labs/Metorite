@@ -18429,6 +18429,11 @@ are the departures from the text above, and the reason for each.
 9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
    message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
    script.
+10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
+    - An answer that does not parse adds a try (§13.5 item 8).
+    - A cool-down, or another path with no Router call, adds no try and counts no call.
+    - A timeout or an outage adds no try, but the call stays counted. So `max_calls` stays a hard cap.
+    - Every call of a message runs before its first write. A failed call leaves the mail unread.
 
 **Fences (as built).** `tests/unit/test_email_insights_job.py`: the gate, the one writer, the
 opt-in rule, default ON with new and history mail, stored OFF, the free filters, the rules grace,

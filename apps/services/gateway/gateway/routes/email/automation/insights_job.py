@@ -141,10 +141,29 @@ class _BadAnswer(Exception):
     """Stage 2 gave an answer that does not parse. It counts a try."""
 
 
-#: The reasons of ``decide_features.last_no_answer`` after which a model was
-#: asked, or a caller bug: these add a try. None is a model that answered
-#: with no decision. Every other reason made no call.
-_TRY_REASONS = frozenset({None, "request_invalid"})
+#: The reasons of ``decide_features.last_no_answer`` that made NO Router
+#: call. The message keeps its tries, and the call is not counted.
+_NO_CALL_REASONS = frozenset({"mode_off", "cooldown", "no_question", "cap", "disabled"})
+
+
+def _screen_outcome(reason: str | None) -> str:
+    """What a screen with no decision means for the message.
+
+    ``try``: a model answered, but with no decision or with an answer that
+    does not parse (§13.5 item 8), or a caller bug. One more try.
+    ``no_call``: no Router call happened. No try, and no call counted.
+    ``wait``: the Router did not answer (a timeout, an outage, an HTTP
+    refusal). No try, but the call stays counted, so ``max_calls`` stays a
+    hard cap and the daily check sees it.
+    ``budget``: the decide budget is spent. The batch stops.
+    """
+    if reason is None or reason == "request_invalid" or reason.startswith("unreadable"):
+        return "try"
+    if reason == "budget":
+        return "budget"
+    if reason in _NO_CALL_REASONS or reason.startswith("build_failed"):
+        return "no_call"
+    return "wait"
 
 
 class _Busy(Exception):
@@ -368,13 +387,14 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
         # the message waits for a later batch and keeps its tries.
         from email_ingestion.llm_cap import LLMBudgetExhausted
 
-        reason = decide_features.last_no_answer()
-        if reason == "budget":
+        outcome = _screen_outcome(decide_features.last_no_answer())
+        if outcome == "budget":
             stats.calls -= 1
             raise LLMBudgetExhausted("decide budget")
-        if reason not in _TRY_REASONS:
-            stats.calls -= 1
-            stats.screen["no_call"] += 1
+        if outcome != "try":
+            if outcome == "no_call":
+                stats.calls -= 1
+            stats.screen[outcome] += 1
             raise _Busy
         stats.screen["undecided"] += 1
         await _add_try(account_id, mid)
