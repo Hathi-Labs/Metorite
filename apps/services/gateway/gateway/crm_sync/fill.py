@@ -191,6 +191,9 @@ def _read_sql(rows: str, pairs: Callable[[str], str]) -> str:
         " COALESCE(s.distinct_count, 0) AS distinct_count, now() AS computed_at"
         " FROM keys k CROSS JOIN n"
         " LEFT JOIN agg a ON a.key = k.key LEFT JOIN sdist s ON s.key = k.key"
+        # The UNION of ``keys`` returns no fixed order, so the order of the
+        # keys could differ between two orgs with the same keys (task 5472).
+        " ORDER BY k.key"
     )
 
 
