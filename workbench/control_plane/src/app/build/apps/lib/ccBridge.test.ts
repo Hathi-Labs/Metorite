@@ -879,3 +879,32 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+// STU-CF-R3 (task 5554). A door that names an unknown action refuses the call with the sentence as the reason,
+// before a read and before a write. Mutation: drop the `vet` call in `door.read` -> the first case turns red.
+describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
+  const door = (): StudioDataDoor & { reads: number } => {
+    const d = {
+      scope: "test", reads: 0,
+      vet: (a: string) => (a.startsWith("object:") ? null : `Unknown action "${a}".`),
+      read: async () => { d.reads += 1; return [] as never[]; },
+      run: async () => ({ ok: false }),
+    };
+    return d;
+  };
+  it("refuses a read with door_refused and the sentence, and the door never reads", async () => {
+    const d = door();
+    const run = screenDispatcher({ door: d, navigate: () => undefined });
+    await expect(run({ method: "door.read", args: [{ action: "ticket_list" }] })).rejects.toMatchObject({ code: "door_refused", reason: 'Unknown action "ticket_list".' });
+    expect(d.reads).toBe(0);
+    await expect(run(READ)).resolves.toEqual([]);
+  });
+  it("refuses a write before it asks the member", async () => {
+    let asked = 0;
+    const run = screenDispatcher({ door: door(), navigate: () => undefined, ask: async () => { asked += 1; return { ok: true }; } });
+    await expect(run({ method: "door.run", args: ["quote_create", { title: "x" }] })).rejects.toMatchObject({ code: "door_refused", reason: 'Unknown action "quote_create".' });
+    expect(asked).toBe(0);
+    await expect(run({ method: "door.run", args: ["object:quote.create", { title: "x" }] })).resolves.toEqual({ ok: true });
+    expect(asked).toBe(1);
+  });
+});

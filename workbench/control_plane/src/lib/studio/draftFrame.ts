@@ -62,6 +62,27 @@ export function frameControls(detail: Pick<PackageDetail, "actions">): PreviewCo
   return { owner: true, actions: detail.actions.filter((a) => !/^object:[^.]+\.(history|runs)$/.test(String(a.uses))) };
 }
 
+/**
+ * STU-CF-R3. The sample rows that the draft carries for each object (`samples` of the manifest), for the preview
+ * doors. An object with none is left out. The live door never reads them.
+ */
+export function frameDoorSamples(manifest: unknown): Record<string, Record<string, unknown>[]> {
+  const out: Record<string, Record<string, unknown>[]> = {};
+  const raw = isObject(manifest) && Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : [];
+  for (const o of raw) {
+    if (typeof o.name !== "string" || !Array.isArray(o.samples)) continue;
+    const rows = o.samples.filter(isObject).slice(0, 8);
+    if (rows.length) out[o.name.trim()] = rows;
+  }
+  return out;
+}
+
+/** The ids of the actions that the draft declares, so a screen that names one is not flagged as unknown. */
+export function frameDoorActions(manifest: unknown): string[] {
+  const raw = isObject(manifest) && Array.isArray(manifest.actions) ? manifest.actions.filter(isObject) : [];
+  return raw.map((a) => a.id).filter((x): x is string => typeof x === "string");
+}
+
 /** The fields of each object of the draft, for the refusing door. */
 export function frameDoorFields(manifest: unknown): Record<string, FieldSpec[]> {
   return Object.fromEntries(draftObjects(manifest).map((o) => [o.name, o.fields]));

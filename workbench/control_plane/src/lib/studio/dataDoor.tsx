@@ -178,6 +178,13 @@ export interface StudioDataDoor {
    * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
    */
   spend?(action: string, requestId: string): Promise<DoorAnswer>;
+  /**
+   * STU-CF-R3. The sentence of an action that this door does not know (`doorVet.ts`), or null. The
+   * dispatcher of a screen asks it before a read and before a write. A sentence refuses the call with
+   * the sentence as its reason, and the frame writes it with `console.error`, so the render check of
+   * the draft fails a screen that invents an action. Optional: a door with none vets nothing.
+   */
+  vet?(action: string): string | null;
 }
 
 /**

@@ -6,7 +6,7 @@
  *
  * Reading this as: no screen, no click. While the member has the app open in the IDE, this part reads the draft
  * files every few seconds. For each screen of a new draft it compiles the screen in this browser, runs it in a
- * hidden frame over the real door of the package, and PUTs one result to `/files/check`. So when Mira saves a
+ * hidden frame over the sample door of the draft (the rows of the app pane), and PUTs one result to `/files/check`. So when Mira saves a
  * screen, `studio_check_screen` has a fresh answer a few seconds later, with no step of the member.
  *
  * The result holds the errors of the compile and the errors of the frame at run time (`onerror`, an unhandled
@@ -27,7 +27,10 @@ import {
   type CheckBody, type CheckLedger, NO_SENDS, RUNTIME_SETTLE_MS, answerCheck, checkBody, draftScreenPaths, dueChecks, keptRead,
   CHECK_FRAME_BOX, mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
 } from "@/lib/studio/draftScreens";
-import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
+import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
+import { getPackage } from "@/lib/studio/realDoor";
+import { makeRefusingDoor } from "@/lib/studio/sampleRows";
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { ScreenCompileOutcome } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -39,7 +42,7 @@ interface ProbeProps {
   entry: string;
   basedOn: string;
   files: LoadedFiles["files"];
-  door: ReturnType<ReturnType<typeof createDoorKeeper>>;
+  door: StudioDataDoor;
   /** Send a body. `again` is true for a body that replaces one that this page sent for the same key. */
   report: (body: CheckBody, again: boolean) => void;
 }
@@ -113,12 +116,31 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   const owner = detail.data?.access === "owner";
   const lastRead = useRef<LoadResult | undefined>(undefined);
   const read = useCachedResource(owner ? `studio:ide-check:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
-  const [keeper] = useState(() => createDoorKeeper());
   const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
   // The files of one hash are one object, so a read with the same hash compiles nothing again.
   const sha = loaded?.sha ?? null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const held = useMemo(() => loaded, [sha, loaded?.refusal]);
+  // STU-CF-R3: the check draws a screen on the SAMPLE rows of the app pane (the app's own `samples` first), never on
+  // the store. A real door answers a draft that was never published with 404 `object_missing`, and a published one
+  // with the rows of the last publish, so a screen was drawn empty or on stale rows. The door is kept while the draft
+  // hash stays the same, because the poll reads the package again every few seconds.
+  const draft = detail.data?.manifest;
+  const draftKey = detail.data?.draftHash ?? sha;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const door = useMemo(() => (draft === undefined ? null : makeRefusingDoor(`${pkg}:check:${draftKey}`, frameDoorFields(draft), {
+    samples: frameDoorSamples(draft), actions: frameDoorActions(draft),
+  })), [pkg, draftKey, draft !== undefined]);
+  // The files and the package are two reads. A save of Mira changes both, and one can land first. A screen that reads
+  // an object that the old manifest lacks would then fail a check that the next poll makes good, and the stored
+  // result cannot be replaced. So no probe mounts before the pair (files hash, draft hash) has held for one poll.
+  const pair = `${sha}|${draftKey}`;
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    if (!sha) return;
+    const t = setTimeout(() => setSettled(pair), IDE_CHECK_POLL_MS);
+    return () => clearTimeout(t);
+  }, [pair, sha]);
   const screens = useMemo(() => (held && held.refusal !== "code_paused" ? draftScreenPaths(held.files) : []), [held]);
 
   const latest = useRef<LoadedFiles | null>(null);
@@ -174,8 +196,7 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
     });
   }, [polling]);
 
-  if (!held || !held.sha || !detail.data || !screens.length || !mayStoreChecks(held)) return null;
-  const door = keeper(pkg, detail.data.actions);
+  if (!held || !held.sha || !detail.data || !door || !screens.length || settled !== pair || !mayStoreChecks(held)) return null;
   return (
     <div aria-hidden="true" inert data-draft-checker={held.sha} className={CHECK_FRAME_BOX}>
       {screens.map((entry) => (

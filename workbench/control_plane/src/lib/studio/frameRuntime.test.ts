@@ -520,3 +520,34 @@ describe("the fixture screen uses the kit only", () => {
     expect(inputs.some((p) => p.includes("lucide-react"))).toBe(true);
   });
 });
+
+// STU-CF-R3 (task 5554). The frame writes the refusal of an unknown action with console.error, so the render check of
+// the draft fails the screen. Any other refusal stays quiet.
+// Mutation: drop `logUnknownAction` from `frameDoor` -> "logs a read ... with console.error" turns red.
+describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
+  it("logs a refused read and a refused write that start with Unknown action, and nothing else", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const refuse = (reason: string) => Object.assign(new Error("The door refused the call."), { code: "door_refused", reason });
+    let fail: Error = refuse('Unknown action "ticket_list". Read rows with door.read({action: "object:ticket.list"}).');
+    g.window = { cc: { door: { read: async () => { throw fail; }, run: async () => { throw fail; } } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      await expect(door.read({ action: "ticket_list" })).rejects.toBe(fail);
+      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.message.length ? (fail as { reason?: string }).reason : "" });
+      expect(logged).toEqual([[(fail as unknown as { reason: string }).reason], [(fail as unknown as { reason: string }).reason]]);
+      logged.length = 0;
+      fail = refuse("The member declined this change.");
+      await expect(door.read({ action: "object:visit.list" })).rejects.toBe(fail);
+      await door.run("object:visit.delete", { id: "a" });
+      expect(logged).toEqual([]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
+  });
+});

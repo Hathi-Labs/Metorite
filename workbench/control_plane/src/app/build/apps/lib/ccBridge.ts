@@ -858,6 +858,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
+      // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
+      const unknown = opts.door.vet?.(source.action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       return reads.run(async () => {
         let rows: Row[];
         try {
@@ -873,6 +876,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     "door.run": async (args, gone) => {
       const { action, args: body } = runArgs(args);
+      const unknown = opts.door.vet?.(action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
       if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
