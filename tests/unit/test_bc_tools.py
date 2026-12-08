@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import socket
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -781,3 +782,67 @@ async def test_the_currency_is_read_once_for_the_company_list(fake):
     for _ in range(3):
         _ok(await _call(server, "bc_gl_entries", CALLS["bc_gl_entries"][0]))
     assert sum(s.path.endswith("/companyInformation") for s in fake.seen) == 1
+
+
+async def test_a_403_on_the_company_list_gives_no_currency_and_the_ledger_still_reads(fake):
+    fake.forced.append((403, {}))
+    body = _ok(await _call(_server(fake.url), "bc_customer_ledger", CALLS["bc_customer_ledger"][0]))
+    assert body["currency"] is None and body["count"] == 2
+    assert fake.seen[0].path.endswith("/companies")
+
+
+async def test_a_hung_company_information_costs_at_most_3_seconds_once(fake, caplog):
+    caplog.set_level("INFO", logger="tally_bridge.bc.tools")
+    fake.delay_paths = {"/companyInformation": 30.0}
+    server = _server(fake.url)
+    start = time.monotonic()
+    body = _ok(await _call(server, "bc_gl_entries", CALLS["bc_gl_entries"][0]))
+    took = time.monotonic() - start
+    assert body["currency"] is None and body["count"] == 4
+    assert 2.5 < took < 6.0, took
+    reads = sum(s.path.endswith("/companyInformation") for s in fake.seen)
+    assert reads == 1  # no retry
+    # Within 60 s, a second call makes no new currency read.
+    start = time.monotonic()
+    body = _ok(await _call(server, "bc_gl_entries", CALLS["bc_gl_entries"][0]))
+    assert body["currency"] is None and time.monotonic() - start < 2.0
+    assert sum(s.path.endswith("/companyInformation") for s in fake.seen) == reads
+    # The log line holds the code only.
+    lines = [r.getMessage() for r in caplog.records if "no local currency" in r.getMessage()]
+    assert lines == ["bc tools: no local currency, bc_timeout"]
+
+
+async def test_a_failed_currency_read_is_kept_60_seconds_and_a_code_300(fake):
+    from tally_bridge.bc.tools.server import Companies
+
+    now = [1000.0]
+    settings = _settings(fake.url)
+    client = bc_client.BcClient(settings, BcCredential(USER, KEY), sleep=_no_wait)
+    held = Companies(client, clock=lambda: now[0])
+    fake.forced.append((500, {}))
+    assert await held.local_currency(TRADING) is None  # the company list failed
+    now[0] += 59
+    assert await held.local_currency(TRADING) is None
+    assert len(fake.seen) == 1
+    now[0] += 2
+    assert await held.local_currency(TRADING) == "INR"
+    reads = len(fake.seen)
+    now[0] += 299
+    assert await held.local_currency(TRADING) == "INR" and len(fake.seen) == reads
+
+
+async def test_in_odata_mode_the_currency_makes_no_request(fake):
+    fake.api = False
+    server = _server(fake.url, bc_mode="odata")
+    body = _ok(await _call(server, "bc_customer_ledger", CALLS["bc_customer_ledger"][0]))
+    assert body["currency"] is None and body["count"] == 2
+    assert [s.path.rsplit("/", 1)[-1] for s in fake.seen] == ["CustomerLedgerEntries"]
+
+
+@pytest.mark.parametrize("value,want", [(101.0, 101), ("A-7", "A-7"), (7, 7), (101.5, "101.5")])
+async def test_an_entry_number_is_an_int_when_whole_and_text_else(fake, value, want):
+    rows = fake._ledger["by_company"][KAYS]
+    rows[0] = {**rows[0], "Entry_No": value}
+    body = _ok(await _call(_server(fake.url), "bc_customer_ledger", CALLS["bc_customer_ledger"][0]))
+    assert body["rows"][0]["entry"] == want
+    assert type(body["rows"][0]["entry"]) is type(want)

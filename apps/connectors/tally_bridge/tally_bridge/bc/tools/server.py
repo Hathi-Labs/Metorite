@@ -35,6 +35,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -42,7 +43,7 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge import __version__
-from tally_bridge.bc.reader import BcClient, BcError, BcTimeout, Detected, Page
+from tally_bridge.bc.reader import BcClient, BcError, Detected, Page
 from tally_bridge.bc.reader import query as q
 from tally_bridge.bc.tools.guard import guarded
 from tally_bridge.bc.tools.values import flag, money, quantity, text
@@ -64,6 +65,11 @@ LIST_LIMIT = 50
 LIST_DEFAULT = 20
 #: How long the tools keep the company list of the server, in seconds.
 COMPANIES_TTL_S = 300
+#: How long a failed read of the local currency is kept, in seconds.
+CURRENCY_FAILED_TTL_S = 60
+#: The deadline of the read of the local currency. It is under the 6 s
+#: margin of the reader, so the read gets no retry.
+CURRENCY_BUDGET_S = 3.0
 #: The default OData V4 service names of pages 25 and 29 (§3.8.15.5).
 CUSTOMER_LEDGER = "CustomerLedgerEntries"
 VENDOR_LEDGER = "VendorLedgerEntries"
@@ -93,43 +99,56 @@ class Companies:
         self._client = client
         self._clock = clock
         self._held: tuple[float, Detected] | None = None
-        #: The local currency code of each company, kept with the company list.
-        self._currency: dict[str, str | None] = {}
+        #: The local currency code of each company, with the time it ends.
+        self._currency: dict[str, tuple[float, str | None]] = {}
 
     async def read(self, fresh: bool = False) -> Detected:
         if not fresh and self._held and self._clock() - self._held[0] < COMPANIES_TTL_S:
             return self._held[1]
         found = await self._client.companies()
         self._held = (self._clock(), found)
-        self._currency = {}
         return found
 
     async def local_currency(self, name: str) -> str | None:
         """The local currency code of a company, or None when BC does not say.
 
         It reads ``currencyCode`` of the API v2.0 ``companyInformation``
-        entity, and keeps it with the company list. In ``odata`` mode, or when
-        the read fails with anything but a timeout, it is None. Which entity
-        holds the code on a real BC, and if it is blank for a company with no
-        code, is to confirm with the recorder (BC-OP-5).
+        entity. It never fails a tool and never slows it much:
+
+        - In ``odata`` mode it is None at once, with no request.
+        - The read has ``CURRENCY_BUDGET_S`` and no retry.
+        - Any BC error, a timeout too, gives None and a log line with the code only.
+        - A code is kept for ``COMPANIES_TTL_S``, and a failed read for
+          ``CURRENCY_FAILED_TTL_S``.
+
+        Which entity holds the code on a real BC, and if it is blank for a
+        company with no code, is to confirm with the recorder (BC-OP-5).
         """
-        if name in self._currency:
-            return self._currency[name]
-        found = await self.read()
-        cid = next((c["id"] for c in found.companies if c["name"] == name), None)
+        held = self._currency.get(name)
+        if held is not None and self._clock() < held[0]:
+            return held[1]
+        if self._client.mode == "odata" or (self._held and self._held[1].mode == "odata"):
+            return None
         code: str | None = None
-        if found.mode == "api" and cid:
-            try:
+        ttl = COMPANIES_TTL_S
+        try:
+            found = await self.read()
+            cid = next((c["id"] for c in found.companies if c["name"] == name), None)
+            if found.mode == "api" and cid:
                 page = await self._client.api_rows(
-                    cid, "companyInformation", select="currencyCode", cap=1
+                    cid,
+                    "companyInformation",
+                    select="currencyCode",
+                    cap=1,
+                    budget_s=CURRENCY_BUDGET_S,
                 )
-            except BcTimeout:
-                raise
-            except BcError as exc:
-                log.info("bc tools: no local currency for a company, %s", exc.code)
-            else:
                 code = text(page.rows[0].get("currencyCode")) if page.rows else None
-        self._currency[name] = code
+            elif found.mode != "api":
+                return None
+        except BcError as exc:
+            log.info("bc tools: no local currency, %s", exc.code)
+            ttl = CURRENCY_FAILED_TTL_S
+        self._currency[name] = (self._clock() + ttl, code)
         return code
 
     async def api_id(self, name: str) -> str:
@@ -337,9 +356,22 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
         )
 
 
+def _entry(value: Any) -> int | str | None:
+    """An entry number: a whole number as an int, anything else as text."""
+    if isinstance(value, bool):
+        return text(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, Decimal | float):
+        whole = Decimal(repr(value)) if isinstance(value, float) else value
+        if whole.is_finite() and whole == whole.to_integral_value():
+            return int(whole)
+    return text(value)
+
+
 def _ledger_row(r: dict[str, Any]) -> dict[str, Any]:
     return {
-        "entry": r.get("Entry_No"),
+        "entry": _entry(r.get("Entry_No")),
         "date": text(r.get("Posting_Date")),
         "document_type": text(r.get("Document_Type")),
         "document_no": text(r.get("Document_No")),
@@ -387,7 +419,7 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
             )
             rows = [
                 {
-                    "entry": r.get("entryNumber"),
+                    "entry": _entry(r.get("entryNumber")),
                     "date": text(r.get("postingDate")),
                     "document_type": text(r.get("documentType")),
                     "document_no": text(r.get("documentNumber")),

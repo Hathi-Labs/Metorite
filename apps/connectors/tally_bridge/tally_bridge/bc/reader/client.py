@@ -191,14 +191,19 @@ class BcClient:
         select: str | None = None,
         orderby: str | None = None,
         cap: int | None = None,
+        budget_s: float | None = None,
     ) -> Page:
-        """Rows of an API v2.0 entity of one company."""
+        """Rows of an API v2.0 entity of one company.
+
+        *budget_s* is a shorter deadline for this read than ``call_deadline_s``.
+        A budget of 6 s or less gets no retry, because a retry needs more
+        than the wait and ``DEADLINE_MARGIN_S`` left in the deadline."""
 
         async def work(deadline: float) -> Page:
             path = q.api_path(self._settings.bc_instance, company_id, entity)
             return await self._rows(path, filter, select, orderby, cap, deadline, service=None)
 
-        return await self._within_deadline(work)
+        return await self._within_deadline(work, budget_s)
 
     async def odata_rows(
         self,
@@ -220,9 +225,13 @@ class BcClient:
 
     # -- the deadline -----------------------------------------------------
 
-    async def _within_deadline(self, work: Callable[[float], Awaitable[Any]]) -> Any:
+    async def _within_deadline(
+        self, work: Callable[[float], Awaitable[Any]], budget_s: float | None = None
+    ) -> Any:
         self._check_place()
         budget = float(self._settings.call_deadline_s)
+        if budget_s is not None:
+            budget = min(budget, float(budget_s))
         deadline = self._clock() + budget
         try:
             return await asyncio.wait_for(work(deadline), budget)

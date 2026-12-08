@@ -230,6 +230,8 @@ class FakeBc:
     max_page: int = 20_000  # the ODataServicesMaxPageSize of the server
     extra_customers: int = 0  # generated rows after the fixture rows
     delay_s: float = 0.0
+    #: A delay for each path that ends with the key, for one slow entity.
+    delay_paths: dict[str, float] = field(default_factory=dict)
     bad_body: bool = False
     next_link_to: str | None = None  # a foreign nextLink, for the refusal
     #: True: the nextLink holds the decoded path, with a raw space, a raw quote
@@ -368,6 +370,9 @@ class FakeBc:
             return Response(status_code=405)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
+        for end, seconds in self.delay_paths.items():
+            if request.url.path.endswith(end):
+                await asyncio.sleep(seconds)
         if self.forced:
             status, headers = self.forced.popleft()
             return Response(status_code=status, headers=headers)
