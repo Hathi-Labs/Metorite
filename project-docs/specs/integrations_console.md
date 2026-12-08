@@ -1677,7 +1677,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 | `apps/connectors/tally_bridge/tally_bridge/__main__.py` | CONN-2 (task 5628) | `_serve` (`:525`) builds the reader and the MCP app of the plug-in of the kind. Today it builds `TallyClient` only (`:555`) |
 | `apps/connectors/tally_bridge/tally_bridge/transport/address.py` | CONN-2 (task 5628) | `build_address_app` (`:44`) takes the MCP app of the plug-in |
 | `apps/connectors/tally_bridge/tally_bridge/setup/routes.py`, `setup/static/setup.html`, `setup.js`, `setup.css` | BC-OP-4b | The kind step, and the mount of `setup/bc_routes.py` beside the routes at `:97-107` |
-| `apps/connectors/tally_bridge/tally_bridge/plugins/` | BC-OP-4b | The BC entry of the registry of CONN-2 (§3.8.16.2). Its `build_mcp` is `bc.tools.build_bc_server`. BC-OP-4b adds no test of the kind outside the registry |
+| `apps/connectors/tally_bridge/tally_bridge/plugins/` | BC-OP-4b | The BC factories in `plugins/factories.py` (§3.8.16.2). CONN-2 adds the catalog row of BC. The `build_mcp` of BC is `bc.tools.build_bc_server`. BC-OP-4b adds no test of the kind outside the registry |
 | `apps/connectors/tally_bridge/tally_bridge/tray/status.py` | CONN-2 (task 5628) | The words of `TALLY_CLOSED` (`:36`) follow the plug-in |
 
 ##### 3.8.15.2 The reader contract (BC-OP-2)
@@ -2002,7 +2002,7 @@ Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as wel
 - `catalog.get(kind, system)` returns the record, or raises one plain error for an unknown kind or a kind that this system does not offer.
 - `catalog.offered(system)` returns the kinds that the setup page shows.
 - `Settings.validate` refuses a kind that `catalog.offered` does not hold on this system. CONN-2 owns this check. BC-OP-2 owns the checks of `_check_bc`, and its rule that refuses `business-central` while `bc_enabled` is off stays.
-- CONN-2 registers Tally. BC-OP-4b (task 5609) adds the BC row in both parts.
+- CONN-2 registers Tally, and the catalog row of BC. BC-OP-4b (task 5609) adds the BC factories. The catalog holds one row for each kind.
 
 ##### 3.8.16.3 The commands (CONN-3a)
 

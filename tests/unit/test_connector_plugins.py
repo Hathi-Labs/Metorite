@@ -56,7 +56,13 @@ def test_this_system_reads_the_platform(platform, system):
     assert catalog.this_system(platform) == system
 
 
-def test_windows_and_dev_offer_tally_and_macos_does_not():
+def test_the_catalog_holds_one_row_for_each_kind():
+    """A second row of a kind would show it twice on the setup page."""
+    kinds = [p.kind for p in catalog.PLUGINS]
+    assert len(kinds) == len(set(kinds)), kinds
+
+
+def test_each_system_offers_its_kinds_and_macos_has_no_tally():
     assert catalog.offered(catalog.WINDOWS) == ("tally", "business-central")
     assert catalog.offered(catalog.MACOS) == ("business-central",)
     assert catalog.offered(catalog.DEV) == tuple(p.kind for p in catalog.PLUGINS)
