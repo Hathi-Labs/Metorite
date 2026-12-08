@@ -785,6 +785,22 @@ read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
+(`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
+each listed org, a mailbox gets the preset rules once after its first sync, at
+its next new mail. A Gmail mailbox with no settings row then reads Auto-run ON,
+as Outlook and IMAP do. A stored choice still wins. `*` lists every org, and
+the default is empty. Empty keeps the behaviour of before: no seed, and a Gmail
+mailbox with no row reads OFF. The rules that a seed made stay, and so does an
+ON that a settings save stored while the flag was on
+(`email_app_master_plan.md` §12.3.13.7 point 4 holds the rollback).
+
+Its one reader is `gateway.routes.email.automation.rules.default_rules_on`.
+Each sync cycle asks it, so a reload applies to the next cycle. The flip
+starts automatic writes in members' mailboxes. It stays OWNER-GATE
+(`enforcement-flip`). After the flip, run
+`scripts/seed_default_email_rules.py` once, first as a dry run.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new

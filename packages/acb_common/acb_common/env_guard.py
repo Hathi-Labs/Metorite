@@ -323,6 +323,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writes it. The `EMAIL_` prefix covers it too, and the exact name keeps
     # the fence if that prefix ever narrows.
     "EMAIL_MARK_DONE_ORGS",
+    # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
+    # ON by default. It starts automatic writes in members' mailboxes, so
+    # only the operator writes it.
+    "EMAIL_DEFAULT_RULES_ORGS",
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
