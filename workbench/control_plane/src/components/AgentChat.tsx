@@ -58,7 +58,7 @@ import { scrollToEnd } from "@/lib/scrollWithin";
 import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
 import { receiptHome, textSegments } from "@/lib/receiptPlace";
 import { ANSWERED_BY_YOU_TEXT, ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
-import { cardSlot, foldedCardDrawsTurn, newestShown } from "@/lib/cardSlots";
+import { cardInTurn, cardSlot, foldedCardDrawsTurn, newestShown, type TurnPlace } from "@/lib/cardSlots";
 import {
   cardAnswerOf,
   genUiAnswersFromTurns,
@@ -148,6 +148,7 @@ import { PHONE_MAX_WIDTH, composerCap, composerHeight, offerExpand } from "@/lib
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
 import { saveConversationOnUnmount } from "@/lib/chatMemorySave";
 import MessageBubble from "@/components/MessageBubble";
+import type { TurnCard } from "@/components/MessageBubble";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import PushPromptSheet from "@/components/PushPromptSheet";
 import ChatMoreMenu from "@/components/ChatMoreMenu";
@@ -1350,6 +1351,9 @@ export default function AgentChat({
      *  The folded card stays there, at its place in time, and a newer card
      *  draws below it (`cardSlots`). */
     at?: string;
+    /** Task 5538: the reply it was answered inside (`cardInTurn`). */
+    replyId?: string;
+    cutoff?: number;
   } | null>(null);
 
   // ── Native ask_user state (Copilot SDK on_user_input_request) ────────
@@ -1366,6 +1370,9 @@ export default function AgentChat({
     declined?: boolean;
     /** As for `elicitation`: the message it was answered under. */
     at?: string;
+    /** As for `elicitation` (task 5538). */
+    replyId?: string;
+    cutoff?: number;
   } | null>(null);
 
   // The words of each answer this session sent to a blocking generative-UI
@@ -2648,8 +2655,15 @@ export default function AgentChat({
   // reach the run, so they are never lost (review of this change, P2).
   // Task 5535: the message a card is answered under. It is the message the
   // card draws under at that moment (`cardSlots`), so the card does not move.
-  const answeredAt = (): string | undefined =>
-    visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : undefined;
+  // Task 5538 adds the reply the run writes into, and how far it had written.
+  const answeredPlace = (): { at: string | undefined } & TurnPlace => {
+    const { afterId, cutoff } = receiptPlaceNow(sessionId);
+    return {
+      at: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : undefined,
+      replyId: afterId ?? undefined,
+      cutoff,
+    };
+  };
   const answerElicitation = (answers: ElicitationAnswers, giveBack?: () => void) => {
     if (!elicitation) return;
     if (elicitation.requestId) {
@@ -2658,7 +2672,7 @@ export default function AgentChat({
       const card = elicitation;
       const reqId = card.requestId!;
       const summary = answerSummary(card.questions, answers);
-      setElicitation({ ...card, answered: summary, at: answeredAt() });
+      setElicitation({ ...card, answered: summary, ...answeredPlace() });
       noteCardAnswered(sessionId, reqId, summary);
       postRespondInput(
         { request_id: reqId, answer, was_freeform: wasFreeform },
@@ -2692,7 +2706,7 @@ export default function AgentChat({
     if (!userInput) return;
     const { answer, wasFreeform } = userInputAnswer(answers);
     const card = userInput;
-    setUserInput({ ...card, answered: answer, at: answeredAt() });
+    setUserInput({ ...card, answered: answer, ...answeredPlace() });
     noteCardAnswered(sessionId, card.requestId, answer);
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
@@ -2725,6 +2739,56 @@ export default function AgentChat({
     else return false;
     return true;
   };
+  // The two question cards. The slot after a message draws them, and so does
+  // the reply that went on after the answer (task 5538).
+  const questionCard = (): React.ReactNode =>
+    elicitation && (
+      <ElicitationCard
+        // A new question is a new card (review of #945, P1). The answered
+        // card stays mounted, so with no key the next question took its
+        // picks and its typed text. A retry keeps its id, and its picks.
+        key={elicitation.requestId ?? "questions"}
+        id={`ask:${elicitation.requestId ?? "questions"}`}
+        questions={elicitation.questions}
+        answered={elicitation.answered}
+        declined={elicitation.declined}
+        // Only a blocking card parks a run, so only it can be declined.
+        // A decline that cannot pass now opens the card again. A 4xx
+        // keeps it declined: no run waits, and nothing goes as a message.
+        onDecline={elicitation.requestId ? () => {
+          const card = elicitation;
+          setElicitation({ ...card, declined: true, ...answeredPlace() });
+          noteCardAnswered(sessionId, card.requestId!, "", true);
+          postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
+        } : undefined}
+        onSubmit={answerElicitation}
+      />
+    );
+  const inputCard = (): React.ReactNode =>
+    userInput && (
+      <ElicitationCard
+        key={userInput.requestId}
+        id={`ask:${userInput.requestId}`}
+        questions={[{
+          header: ASK_USER_HEADER,
+          question: userInput.question,
+          multiSelect: false,
+          allowFreeformInput: userInput.allowFreeform,
+          options: userInput.choices.length > 0
+            ? userInput.choices.map((c) => ({ label: c }))
+            : null,
+        }]}
+        answered={userInput.answered}
+        declined={userInput.declined}
+        onDecline={() => {
+          const card = userInput;
+          setUserInput({ ...card, declined: true, ...answeredPlace() });
+          noteCardAnswered(sessionId, card.requestId, "", true);
+          postRespondInput(declineBody(card.requestId), () => setUserInput(card));
+        }}
+        onSubmit={answerUserInput}
+      />
+    );
   const renderCardsAt = (slot: string | null): React.ReactNode => {
     const askHere = !!elicitation && elicitationSlot === slot;
     const inputHere = !!userInput && userInputSlot === slot;
@@ -2742,53 +2806,9 @@ export default function AgentChat({
     const waitsHere = confirmHere || (askHere && elicitationWaits) || (inputHere && userInputWaits);
     return (
       <div data-chat-ask={waitsHere ? HITL_TARGET : undefined} className="space-y-2 outline-none">
-        {elicitation && elicitationSlot === slot && (
-          <ElicitationCard
-            // A new question is a new card (review of #945, P1). The answered
-            // card stays mounted, so with no key the next question took its
-            // picks and its typed text. A retry keeps its id, and its picks.
-            key={elicitation.requestId ?? "questions"}
-            id={`ask:${elicitation.requestId ?? "questions"}`}
-            questions={elicitation.questions}
-            answered={elicitation.answered}
-            declined={elicitation.declined}
-            // Only a blocking card parks a run, so only it can be declined.
-            // A decline that cannot pass now opens the card again. A 4xx
-            // keeps it declined: no run waits, and nothing goes as a message.
-            onDecline={elicitation.requestId ? () => {
-              const card = elicitation;
-              setElicitation({ ...card, declined: true, at: answeredAt() });
-              noteCardAnswered(sessionId, card.requestId!, "", true);
-              postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
-            } : undefined}
-            onSubmit={answerElicitation}
-          />
-        )}
+        {askHere && questionCard()}
 
-        {userInput && userInputSlot === slot && (
-          <ElicitationCard
-            key={userInput.requestId}
-            id={`ask:${userInput.requestId}`}
-            questions={[{
-              header: ASK_USER_HEADER,
-              question: userInput.question,
-              multiSelect: false,
-              allowFreeformInput: userInput.allowFreeform,
-              options: userInput.choices.length > 0
-                ? userInput.choices.map((c) => ({ label: c }))
-                : null,
-            }]}
-            answered={userInput.answered}
-            declined={userInput.declined}
-            onDecline={() => {
-              const card = userInput;
-              setUserInput({ ...card, declined: true, at: answeredAt() });
-              noteCardAnswered(sessionId, card.requestId, "", true);
-              postRespondInput(declineBody(card.requestId), () => setUserInput(card));
-            }}
-            onSubmit={answerUserInput}
-          />
-        )}
+        {inputHere && inputCard()}
         {confirmHere && (
           <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
           <ConfirmationQueue
@@ -2934,8 +2954,33 @@ export default function AgentChat({
   // list tail (`null`).
   const shownIds = visibleMessages.map((m) => m.id);
   const lastShownId = newestShown(shownIds);
-  const elicitationSlot = cardSlot(elicitation && { waits: elicitationWaits, at: elicitation.at }, shownIds);
-  const userInputSlot = cardSlot(userInput && { waits: userInputWaits, at: userInput.at }, shownIds);
+  // Task 5538: a folded card that its reply went past draws inside the reply.
+  const elicitationTurn = cardInTurn(elicitation && { ...elicitation, waits: elicitationWaits }, visibleMessages);
+  const userInputTurn = cardInTurn(userInput && { ...userInput, waits: userInputWaits }, visibleMessages);
+  const elicitationSlot = elicitationTurn
+    ? undefined
+    : cardSlot(elicitation && { waits: elicitationWaits, at: elicitation.at }, shownIds);
+  const userInputSlot = userInputTurn
+    ? undefined
+    : cardSlot(userInput && { waits: userInputWaits, at: userInput.at }, shownIds);
+  const turnCardsOf = (messageId: string): TurnCard[] | undefined => {
+    const out: TurnCard[] = [];
+    if (elicitation && elicitationTurn?.messageId === messageId) {
+      out.push({
+        key: `ask-${elicitation.requestId}-${elicitation.declined ? "declined" : elicitation.answered}`,
+        at: elicitationTurn.cutoff,
+        node: questionCard(),
+      });
+    }
+    if (userInput && userInputTurn?.messageId === messageId) {
+      out.push({
+        key: `input-${userInput.requestId}-${userInput.declined ? "declined" : userInput.answered}`,
+        at: userInputTurn.cutoff,
+        node: inputCard(),
+      });
+    }
+    return out.length ? out : undefined;
+  };
   const confirmSlot = hasConfirmations ? lastShownId : undefined;
   // Task 5535 item 5: the cards this chat draws folded. A late answer to one
   // of them draws as the card, not as a second turn.
@@ -3198,6 +3243,7 @@ export default function AgentChat({
                     : undefined}
                   // Task 5553: the answered approval lines draw inside the turn.
                   receipts={msg.role === "assistant" ? receiptsByHome.get(msg.id) : undefined}
+                  turnCards={turnCardsOf(msg.id)}
                   onUndo={undoReject}
                   onUndoArchive={undoArchive}
                   onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}

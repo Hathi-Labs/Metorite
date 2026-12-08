@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resendPlan } from "@/lib/cardAnswer";
-import { cardSlot, foldedCardDrawsTurn, newestShown } from "@/lib/cardSlots";
+import { cardSlot, foldedCardDrawsTurn, newestShown, cardInTurn } from "@/lib/cardSlots";
 
 describe("cardSlot (task 5535)", () => {
   it("no card has no slot", () => {
@@ -58,5 +58,32 @@ describe("a late answer (task 5535 item 5)", () => {
     expect(foldedCardDrawsTurn("r2", ["r1", undefined])).toBe(false);
     expect(foldedCardDrawsTurn(undefined, ["r1"])).toBe(false);
     expect(foldedCardDrawsTurn("r1", [])).toBe(false);
+  });
+});
+
+describe("cardInTurn (task 5538)", () => {
+  const reply = (segments: string[], extra: Record<string, unknown> = {}) => [
+    { id: "u1", role: "user", content: "go" },
+    { id: "a1", role: "assistant", content: segments.join(""), segments: segments.map((text) => ({ text })), ...extra },
+  ];
+  const card = { waits: false, replyId: "a1", cutoff: 1 };
+
+  it("keeps the slot until the reply writes text after the answer, so nothing moves", () => {
+    expect(cardInTurn(card, reply(["Before."]))).toBeNull();
+    expect(cardInTurn(card, reply(["Before.", ""]))).toBeNull();
+  });
+  it("draws inside the reply once text follows the answer", () => {
+    expect(cardInTurn(card, reply(["Before.", "After."]))).toEqual({ messageId: "a1", cutoff: 1 });
+  });
+  it("draws first when the question came before any text", () => {
+    expect(cardInTurn({ ...card, cutoff: 0 }, reply(["After."]))).toEqual({ messageId: "a1", cutoff: 0 });
+  });
+  it("keeps the slot for a waiting card, a gone or hidden reply, and an unknown place", () => {
+    const grown = reply(["Before.", "After."]);
+    expect(cardInTurn({ ...card, waits: true }, grown)).toBeNull();
+    expect(cardInTurn({ ...card, replyId: "gone" }, grown)).toBeNull();
+    expect(cardInTurn({ waits: false, replyId: "a1" }, grown)).toBeNull();
+    expect(cardInTurn(card, reply(["Before.", "After."], { redacted: true }))).toBeNull();
+    expect(cardInTurn(null, grown)).toBeNull();
   });
 });

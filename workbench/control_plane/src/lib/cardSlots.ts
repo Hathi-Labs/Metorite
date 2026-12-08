@@ -24,8 +24,15 @@
  * `null` is the list tail: the chat shows no message yet.
  * `undefined` is "no card".
  *
+ * Task 5538: an in-time answer lets the SAME reply stream on. Once the reply
+ * writes text after the answer, the folded card draws inside that reply, at
+ * the point of the answer (`cardInTurn`), so the new text draws below it.
+ * Until then the card keeps its slot, so nothing moves at the answer.
+ *
  * Pure, so the node-env vitest holds it. Fence: `src/lib/cardSlots.test.ts`.
  */
+
+import { textCount, textSegments } from "./receiptPlace";
 
 export interface SlotCard {
   /** The card waits on the member. */
@@ -63,4 +70,31 @@ export function foldedCardDrawsTurn(
   foldedRequestIds: readonly (string | undefined)[],
 ): boolean {
   return !!turnRequestId && foldedRequestIds.includes(turnRequestId);
+}
+
+/** The reply a folded card was answered inside, and its text segments then. */
+export interface TurnPlace {
+  replyId?: string;
+  cutoff?: number;
+}
+
+/**
+ * Where a folded card draws inside its reply (task 5538), or null while it
+ * keeps its slot after a message: it waits, or the reply wrote no text since
+ * the answer, or the reply is gone or hidden from this reader.
+ */
+export function cardInTurn(
+  card: (TurnPlace & { waits: boolean }) | null | undefined,
+  messages: readonly {
+    id: string;
+    role: string;
+    content: string;
+    segments?: readonly { text: string }[];
+    redacted?: boolean;
+  }[],
+): { messageId: string; cutoff: number } | null {
+  if (!card || card.waits || !card.replyId || card.cutoff === undefined) return null;
+  const reply = messages.find((m) => m.id === card.replyId && m.role === "assistant" && !m.redacted);
+  if (!reply || textCount(textSegments(reply.segments, reply.content)) <= card.cutoff) return null;
+  return { messageId: reply.id, cutoff: card.cutoff };
 }

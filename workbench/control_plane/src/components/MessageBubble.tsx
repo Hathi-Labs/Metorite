@@ -72,6 +72,15 @@ export type BubbleParticipant = Pick<
   "subject" | "displayName" | "avatarUrl"
 >;
 
+/** An answered question card that draws inside its reply (task 5538). */
+export interface TurnCard {
+  /** Names the card and its answer. */
+  key: string;
+  /** The text segments of the turn at the answer (`cardInTurn`). */
+  at: number;
+  node: React.ReactNode;
+}
+
 /** Initials for a person with no avatar image — two letters at most. */
 function initialsOf(name: string): string {
   const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
@@ -167,6 +176,7 @@ function MessageBubble({
   taskRefAgent,
   skillOfferOf,
   receipts,
+  turnCards,
   onUndo,
   onUndoArchive,
 }: {
@@ -211,6 +221,8 @@ function MessageBubble({
   /** The answered approval lines of this turn (task 5553). Each draws at its
    *  place in the turn, never after the final text. */
   receipts?: readonly ConfirmationReceipt[];
+  /** Task 5538: the answered question cards that draw inside this turn. */
+  turnCards?: readonly TurnCard[];
   onUndo?: (key: string) => void;
   onUndoArchive?: (key: string) => void;
 }) {
@@ -397,7 +409,7 @@ function MessageBubble({
   // and a delegated draft are not writes. `writes` only sets their place.
   const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
-  const hasRecords = writes.length > 0 || !!receipts?.length;
+  const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
   const segs = hasRecords ? textSegments(message.segments, message.content) : (message.segments ?? []);
   const lines = receipts ?? [];
   const stamps = writes.flatMap((e) => {
@@ -411,8 +423,10 @@ function MessageBubble({
     const at = recordCutoff(r.cutoff, said, live);
     places.set(at, [...(places.get(at) ?? []), r]);
   }
-  // One entry per place of the receipt lines, then one for the write cards.
-  const records: { at: number; lines?: ConfirmationReceipt[] }[] = [
+  // One entry per answered question card, one per place of the receipt lines,
+  // then one for the write cards. At one place the question came first.
+  const records: { at: number; lines?: ConfirmationReceipt[]; card?: TurnCard }[] = [
+    ...(turnCards ?? []).map((card) => ({ at: recordCutoff(card.at, said, live), card })),
     ...[...places].map(([at, group]) => ({ at, lines: group })),
     ...(writes.length
       ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, said, live) }]
@@ -813,8 +827,10 @@ function MessageBubble({
   // One receipt record of the turn: the answered approval lines of one place,
   // or the write cards. Its key is stable, so a record that moves keeps its
   // state (an email draft keeps the member's edits).
-  const renderRecord = (record: { lines?: ConfirmationReceipt[] }) =>
-    record.lines ? (
+  const renderRecord = (record: { lines?: ConfirmationReceipt[]; card?: TurnCard }) =>
+    record.card ? (
+      <div key={record.card.key} className="mt-3">{record.card.node}</div>
+    ) : record.lines ? (
       <ConfirmationReceipts
         key={`lines-${record.lines[0].key}`}
         receipts={collapsedReceipts(record.lines)}
@@ -888,7 +904,7 @@ function MessageBubble({
         if (visible.length === 0) return null;
         return (
           <div className="mt-3 space-y-2">
-            {visible.map((a) => {
+            {visible.flatMap((a) => {
               const id = a.sha256 ?? a.path;
               return (
                 <DismissableCard key={id} onDismiss={() => dismissToolCard(id)}>
@@ -1060,5 +1076,9 @@ export default React.memo(MessageBubble, (a, b) =>
   // compared one by one. A line that changes is a new object.
   (a.receipts?.length ?? 0) === (b.receipts?.length ?? 0) &&
   (a.receipts ?? []).every((r, i) => r === b.receipts?.[i]) &&
+  // The question cards of the turn (task 5538): the key names the card and its
+  // answer, and a folded card has nothing else that changes.
+  (a.turnCards?.length ?? 0) === (b.turnCards?.length ?? 0) &&
+  (a.turnCards ?? []).every((c, i) => c.key === b.turnCards?.[i].key && c.at === b.turnCards?.[i].at) &&
   sameParticipants(a.participants, b.participants),
 );
