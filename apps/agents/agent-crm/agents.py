@@ -9377,6 +9377,12 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "form_not_live": "This form is a draft. Publish it first.",
     "door_missing": "The public link of this form is gone. Make a new form.",
     "duplicate_mapping": "Two fields save to the same CRM field. Change one of them.",
+    "choice_not_in_list": (
+        "A dropdown choice is not in the list of its CRM field. Add it to the "
+        "CRM field, or remove it from the form."),
+    "choice_ambiguous": (
+        "A dropdown choice matches two options of its CRM field. Rename an "
+        "option in the CRM, or change the choice in the form."),
     "required_unmapped": (
         "A required CRM field has no required form field. Add one, or mark the "
         "field required. Then publish."),
@@ -9397,6 +9403,11 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "This form needs a privacy contact email. Give the address that takes "
         "privacy requests."),
     "bad_status": "A form status is draft, live, paused or closed.",
+    "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
+    "not_mailbox_owner": (
+        "Only a CRM admin who owns that private mailbox can pick it for the "
+        "thank-you mail. This is done in the form editor."),
+    "mailbox_required": "A thank-you mail needs a mailbox. Pick one in the form editor.",
     "bad_cursor": "The page cursor is not valid. Read the list again.",
 }
 
@@ -9413,6 +9424,19 @@ _FORM_KEY_WORDS: dict[str, str] = {
     "daily_cap": "Daily cap", "privacy_contact": "Privacy contact",
     "campaign_id": "Campaign", "closes_at": "Closes at",
 }
+
+#: The keys of ``forms.FormIn`` that the chat never writes (CRM-FORMS S13b, S13
+#: build notes B1 and B2): the text of the thank-you mail is set and approved by
+#: the CRM admin who owns the mailbox, in the form editor. The chat has no tool
+#: for it. ``crm_update_form`` refuses these keys by name. R7 fence:
+#: ``test_the_form_keys_of_the_tool_are_the_keys_of_the_route``.
+_FORM_KEYS_OUTSIDE_CHAT: dict[str, str] = {
+    "confirmation_mail": "The thank-you mail",
+}
+_FORM_MAIL_OUTSIDE_CHAT = (
+    "Nothing was changed. The thank-you mail is set and approved in the form "
+    "editor, by the CRM admin who owns the mailbox. The chat does not change it."
+)
 
 
 async def _forms_write_gate() -> str:
@@ -9675,6 +9699,8 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     # refuses the whole change, so a typo is never dropped in silence.
     given = dict(changes) if isinstance(changes, dict) else {}
     given.pop("version", None)
+    if any(k in _FORM_KEYS_OUTSIDE_CHAT for k in given):
+        return _FORM_MAIL_OUTSIDE_CHAT
     if not given or any(k not in _FORM_KEY_WORDS for k in given):
         return (f"Nothing was changed. Give only keys of a form to change the form "
                 f"{data(title)}: " + ", ".join(_FORM_KEY_WORDS) + ".")

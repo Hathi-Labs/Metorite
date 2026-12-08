@@ -1,25 +1,55 @@
 /**
- * The files of the screen of one `code` view (L1b D2 and D4, task 4877).
+ * The files of the screen of one `code` view (L1b D2 and D4, task 4877, and L1b-2 D9, task 5543).
  *
  * Mutations, each turns a named case red:
  *   - read `/screen` for each access -> "a viewer reads /screen, and the owner reads the draft files".
- *   - keep the prefix `screens/<name>/` -> "strips the folder of the screen".
- *   - take a path of another screen -> "takes only the folder of its own screen".
- *   - answer ok with no `index.tsx` -> "a version with no index.tsx of the screen is missing".
+ *   - put back the `screens/<name>/` subtree of L1b D2 -> "the Mira shape draws with its helper file".
+ *   - keep a module file or AGENTS.md in the map -> "no module file and no AGENTS.md enter the map".
+ *   - match the entry with its case -> "the name of the view finds screens/<Name>.tsx in any case".
+ *   - drop the old shape -> "the old shape screens/<name>/index.tsx still draws".
+ *   - answer ok with no entry -> "a version with no file of the screen is missing".
+ *   - break the fixture that `test_studio_self_install_r8.py` publishes -> "the Mira fixture ... compiles".
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
-import { SCREEN_READ_FAILED, loadScreen, screenSubtree, screenUrl } from "./screenFiles";
+import { compileWithEsbuild } from "./screenCompile";
+import { SCREEN_READ_FAILED, loadScreen, screenSource, screenUrl } from "./screenFiles";
 
 const FILES = {
   "screens/kiosk/index.tsx": "export default () => null",
   "screens/kiosk/parts/Tile.tsx": "export const Tile = 1",
   "screens/kiosk-2/index.tsx": "other",
-  "screens/kioskx/index.tsx": "other",
+  "screens/App.tsx": "export default () => null",
   "modules/count/main.py": "print(1)",
   "lib/util.ts": "export const two = 2",
+  "AGENTS.md": "# Rules",
 };
+/** The map of FILES: each .ts and .tsx file outside modules/. */
+const MAP = {
+  "screens/kiosk/index.tsx": "export default () => null",
+  "screens/kiosk/parts/Tile.tsx": "export const Tile = 1",
+  "screens/kiosk-2/index.tsx": "other",
+  "screens/App.tsx": "export default () => null",
+  "lib/util.ts": "export const two = 2",
+};
+
+/**
+ * The fixture of L1b-2 D9: the shape that Mira writes. `test_studio_self_install_r8.py` publishes
+ * these files, self installs them with the flags on, and reads them back as a viewer.
+ */
+const MIRA = JSON.parse(
+  readFileSync(path.join(__dirname, "__fixtures__", "miraScreen.json"), "utf8"),
+) as { screen: string; files: Record<string, string> };
+/** What the viewer read of the gateway gives for MIRA: each TS file outside modules/, no AGENTS.md. */
+const MIRA_SEEN = Object.fromEntries(Object.entries(MIRA.files).filter(([p]) => p !== "AGENTS.md"));
+
+const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 
 function fake(status: number, body: unknown, seen: string[] = []): typeof fetch {
   return (async (url: string) => {
@@ -35,20 +65,61 @@ describe("screenUrl", () => {
   });
 });
 
-describe("screenSubtree", () => {
-  it("strips the folder of the screen, and takes only the folder of its own screen", () => {
-    expect(screenSubtree(FILES, "kiosk")).toEqual({
-      "index.tsx": "export default () => null",
-      "parts/Tile.tsx": "export const Tile = 1",
-    });
-    expect(screenSubtree(FILES, "kiosk-2")).toEqual({ "index.tsx": "other" });
+describe("screenSource", () => {
+  it("the Mira shape draws with its helper file", () => {
+    expect(screenSource(FILES, "app")).toEqual({ files: MAP, entry: "screens/App.tsx" });
   });
 
-  it("drops a value that is not text, and gives nothing for no name or no map", () => {
-    expect(screenSubtree({ "screens/k/index.tsx": 7, "screens/k/": "x" }, "k")).toEqual({});
-    expect(screenSubtree(FILES, "")).toEqual({});
-    expect(screenSubtree(null, "kiosk")).toEqual({});
-    expect(screenSubtree(["screens/kiosk/index.tsx"], "kiosk")).toEqual({});
+  it("no module file and no AGENTS.md enter the map, and no value that is not text", () => {
+    const got = screenSource({ ...FILES, "screens/x.tsx": 7, "Modules/a.ts": "x", "a.js": "x" }, "app");
+    expect(got?.files).toEqual(MAP);
+  });
+
+  it("the name of the view finds screens/<Name>.tsx in any case", () => {
+    expect(screenSource({ "screens/VisitLog.tsx": "x" }, "visitlog")?.entry).toBe("screens/VisitLog.tsx");
+    expect(screenSource({ "screens/visit-log.tsx": "x" }, "visit-log")?.entry).toBe("screens/visit-log.tsx");
+    expect(screenSource({ "screens/App/x.tsx": "x" }, "app")).toBeNull();
+  });
+
+  it("the old shape screens/<name>/index.tsx still draws, over the same map", () => {
+    expect(screenSource(FILES, "kiosk")).toEqual({ files: MAP, entry: "screens/kiosk/index.tsx" });
+    expect(screenSource(FILES, "kiosk-2")?.entry).toBe("screens/kiosk-2/index.tsx");
+    expect(screenSource({ ...FILES, "screens/kiosk.tsx": "new" }, "kiosk")?.entry).toBe("screens/kiosk.tsx");
+  });
+
+  it("gives null for no name, no map or no file of the screen", () => {
+    expect(screenSource(FILES, "")).toBeNull();
+    expect(screenSource(null, "app")).toBeNull();
+    expect(screenSource(["screens/App.tsx"], "app")).toBeNull();
+    expect(screenSource(FILES, "nope")).toBeNull();
+  });
+});
+
+describe("the Mira fixture of L1b-2 D9", () => {
+  it("the viewer read of the fixture loads, and its map compiles and mounts its default export", async () => {
+    const got = await loadScreen("p1", "viewer", MIRA.screen, fake(200, { files: MIRA_SEEN, files_sha256: "a".repeat(64) }));
+    expect(got).toEqual({ kind: "ok", files: MIRA_SEEN, entry: "screens/App.tsx" });
+    if (got.kind !== "ok") return;
+    const r = await compileWithEsbuild(node, got.files, got.entry);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (!r.ok) return;
+    let mounted: unknown = null;
+    const react = await import("react");
+    const box: Record<string, unknown> = {};
+    box.globalThis = box;
+    box.__ccScreen = {
+      modules: { react, "react/jsx-runtime": await import("react/jsx-runtime"), "@cc/ui/blocks": {} },
+      mount: (s: unknown) => { mounted = s; },
+    };
+    vm.runInNewContext(r.js, box);
+    expect(typeof mounted).toBe("function");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    expect(renderToStaticMarkup(react.createElement(mounted as () => null))).toContain("Visits: 2");
+  });
+
+  it("the draft read of the owner holds AGENTS.md, and the map leaves it out", async () => {
+    const got = await loadScreen("p1", "owner", MIRA.screen, fake(200, { files: MIRA.files, draft_files_sha256: null }));
+    expect(got).toEqual({ kind: "ok", files: MIRA_SEEN, entry: "screens/App.tsx" });
   });
 });
 
@@ -57,13 +128,13 @@ describe("loadScreen", () => {
     const seen: string[] = [];
     const got = await loadScreen("p1", "viewer", "kiosk", fake(200, { files: FILES, files_sha256: "a".repeat(64) }, seen));
     expect(seen).toEqual(["/api/studio/packages/p1/screen"]);
-    expect(got).toEqual({ kind: "ok", files: screenSubtree(FILES, "kiosk") });
+    expect(got).toEqual({ kind: "ok", files: MAP, entry: "screens/kiosk/index.tsx" });
     const owner: string[] = [];
     await loadScreen("p1", "owner", "kiosk", fake(200, { files: FILES, draft_files_sha256: null }, owner));
     expect(owner).toEqual(["/api/studio/packages/p1/files"]);
   });
 
-  it("a version with no index.tsx of the screen is missing", async () => {
+  it("a version with no file of the screen is missing", async () => {
     expect(await loadScreen("p1", "viewer", "nope", fake(200, { files: FILES }))).toEqual({ kind: "missing" });
   });
 

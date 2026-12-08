@@ -1734,6 +1734,11 @@ after `notification` and before `needs_reply`, newest first.
 dark behind `CRM_FORMS_ORGS`.** The function is `my_form_records` in
 `routes/crm/activities.py`.
 
+**Amendment (CRM-FORMS UX-1c, task 5558, 2026-12-07).** The same source and
+kind also give a CRM admin a row for a form with a failed submission, and for
+a form that is full today. Their ids start with `crm_forms:failed:` and
+`crm_forms:full:`. `crm_conversational.md` "UX-1c build notes" owns the rules.
+
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the
 oldest deadline first, and 15 rows at most. `needs_reply_threads` gives the

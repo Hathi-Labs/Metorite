@@ -896,11 +896,18 @@ async def _write_messages(
     The upsert refuses an empty shell (DIG-1). Such a message stays in the
     list that it returns, because the reconcile reads the listed set. It
     writes one ``email.sync_refused`` line with the count.
-    A mail that the database refuses adds no row and fails no batch: it adds
-    to *skips* (task 5395, :func:`_upsert_isolated`).
+
+    **The batch writes in ONE savepoint, not one for each mail** (task 5528).
+    The persist seam removes each character that Postgres refuses before the
+    bind (``persist.strip_nul``), so a batch almost never fails. A savepoint
+    for each mail held a background slot for about a minute on a batch of
+    1,000 mails. When the database still refuses a row
+    (``_ROW_ERROR_CODES``), the savepoint of the batch rolls back, and the
+    batch runs again with a savepoint for each mail
+    (:func:`_upsert_isolated`). Then a refused mail adds no row, fails no
+    batch and adds to *skips* (task 5395).
     It never calls ``commit()``."""
     kept = await _drop_below_floor(db, account_id, messages, floor)
-    label_changes: list[Any] = []
     stored_categories: dict[str, list[Any]] = {}
     if learn_labels:
         pids = sorted({m.provider_message_id for m in kept
@@ -910,10 +917,59 @@ async def _write_messages(
                 "aid": account_id, "pids": pids})).fetchall()
             stored_categories = {r.provider_message_id: list(r.categories or [])
                                  for r in rows}
+    write = functools.partial(
+        _write_kept, db, account_id, kept, stored_categories,
+        learn_labels=learn_labels, reclaim=reclaim, mark_invites=mark_invites)
+    begin = getattr(db, "begin_nested", None)
+    if begin is None:
+        # A test fake with no savepoint: the plain write, as before.
+        label_changes, changed = await write(isolate=False, skips=skips)
+    else:
+        try:
+            async with begin():
+                label_changes, changed = await write(isolate=False, skips=None)
+        except DBAPIError as exc:
+            if exc.connection_invalidated or not _is_row_error(exc):
+                raise
+            # The savepoint of the batch rolled back, so no row of the batch
+            # stays. Write each mail again, in its own savepoint.
+            logger.warning("email.batch_refused account=%s count=%d error=%s",
+                           account_id, len(kept), type(exc.orig).__name__)
+            label_changes, changed = await write(isolate=True, skips=skips)
+    refused = _refused_count(kept)
+    if refused:
+        # DIG-1 (§24.4): one line for each write. The upsert logs each
+        # refusal. This line gives the count, and no value of a mail.
+        logger.info("email.sync_refused account=%s count=%d",
+                    account_id, refused)
+    return kept, label_changes, changed
+
+
+async def _write_kept(
+    db: Any, account_id: str, kept: list[Any],
+    stored_categories: dict[str, list[Any]], *, learn_labels: bool,
+    reclaim: bool, mark_invites: bool, isolate: bool,
+    skips: list[str] | None,
+) -> tuple[list[Any], int]:
+    """The loop of :func:`_write_messages` over the kept messages. Returns the
+    label changes and the count of changed rows.
+
+    With ``isolate`` False it calls the upsert as it is, so a refused row
+    raises and the caller rolls back the batch. With ``isolate`` True each
+    mail goes through :func:`_upsert_isolated` (task 5528). The loop keeps
+    no state between two runs, so the retry of a batch starts clean."""
+    label_changes: list[Any] = []
     seen: set[str] = set()
     changed = 0
     # With the flag off the call is the same as before CE-16b.
     marked = {"mark_invite": True} if mark_invites else {}
+
+    async def upsert(msg: Any, **kw: Any) -> Any:
+        if isolate:
+            return await _upsert_isolated(
+                db, account_id, msg, skips, reclaim=reclaim, **kw)
+        return await upsert_message(db, account_id, msg, reclaim=reclaim, **kw)
+
     for msg in kept:
         pid = msg.provider_message_id
         repeat = pid in seen
@@ -934,9 +990,7 @@ async def _write_messages(
         if getattr(msg, "update_only", False):
             # Task 5248: a stub carries no categories. So it never feeds the
             # label learner, which would read it as a member who cleared them.
-            if await _upsert_isolated(
-                    db, account_id, msg, skips, reclaim=reclaim) not in (
-                        False, _ROW_REFUSED):
+            if await upsert(msg) not in (False, _ROW_REFUSED):
                 changed += 1
             continue
         if learn_labels and repeat:
@@ -950,8 +1004,7 @@ async def _write_messages(
         # ONE shared ingest upsert (message + attachments); see
         # email_ingestion.persist.upsert_message.
         # ``None`` (a stubbed upsert) counts as a change, never as a skip.
-        wrote = await _upsert_isolated(db, account_id, msg, skips,
-                                       reclaim=reclaim, **marked)
+        wrote = await upsert(msg, **marked)
         if wrote is not False and wrote is not _ROW_REFUSED:
             changed += 1
         # DIG-1: a refused shell wrote no row, so it never feeds the label
@@ -960,13 +1013,7 @@ async def _write_messages(
         if (old_categories is not None and wrote is not _ROW_REFUSED
                 and refusal_class(msg) is None):
             label_changes.append((msg, old_categories))
-    refused = _refused_count(kept)
-    if refused:
-        # DIG-1 (§24.4): one line for each write. The upsert logs each
-        # refusal. This line gives the count, and no value of a mail.
-        logger.info("email.sync_refused account=%s count=%d",
-                    account_id, refused)
-    return kept, label_changes, changed
+    return label_changes, changed
 
 
 def _catch_up_watermark(row: Any) -> datetime | None:

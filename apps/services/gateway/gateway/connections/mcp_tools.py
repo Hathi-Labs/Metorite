@@ -1456,12 +1456,14 @@ async def _count(client: Any, key: Any, cap: int, left: int) -> None:
 
 
 async def _count_org(client: Any, window: str, left: int, *,
-                     namespace: str = LIVE_NAMESPACE) -> None:
-    """The org key of the window: :data:`ORG_CALLS_PER_WINDOW` for each org
-    (SEM-13a split it out of :func:`_spend`). The caller holds the org scope.
-    *namespace* names the counter, as in :func:`_spend`."""
+                     namespace: str = LIVE_NAMESPACE,
+                     org_cap: int | None = None) -> None:
+    """The org key of the window: *org_cap* (:data:`ORG_CALLS_PER_WINDOW`,
+    read at the call, when None) for each org (SEM-13a split it out of :func:`_spend`). The
+    caller holds the org scope. *namespace* names the counter, as in
+    :func:`_spend`."""
     await _count(client, _live_key("rate", "org", window, namespace=namespace),
-                 ORG_CALLS_PER_WINDOW, left)
+                 ORG_CALLS_PER_WINDOW if org_cap is None else org_cap, left)
 
 
 def _window() -> tuple[str, int]:
@@ -1470,7 +1472,9 @@ def _window() -> tuple[str, int]:
     return str(int(now // RATE_WINDOW_S)), max(1, int(RATE_WINDOW_S - now % RATE_WINDOW_S))
 
 
-async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> None:
+async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE,
+                 member_cap: int | None = None,
+                 org_cap: int | None = None) -> None:
     """Count one live read that makes a network call, or raise
     :class:`LiveLimited`. A fixed window of :data:`RATE_WINDOW_S` in
     ``tenant_redis``, with SET NX EX and then INCR: one counter for the member and
@@ -1480,16 +1484,21 @@ async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> N
 
     *namespace* names the counters. The Studio live read uses
     :data:`LIVE_NAMESPACE`. The API calls of ``routes/api_connections.py``
-    (API-3) pass their own, so the two never spend from one counter. The
-    limits are the same."""
+    (API-3) pass their own, so the two never spend from one counter.
+    *member_cap* and *org_cap* are the limits of the window. None reads
+    :data:`MEMBER_CALLS_PER_WINDOW` and :data:`ORG_CALLS_PER_WINDOW` at the
+    call. Only the API
+    namespace passes its own values (API-10c-P, owner task 5428:
+    ``api_egress.API_MEMBER_CALLS_PER_MINUTE`` and
+    ``API_ORG_CALLS_PER_MINUTE``). Each other caller keeps the defaults."""
     window, left = _window()
     try:
         client = _redis()
         with _scope(org):
             await _count(client, _live_key("rate", "m", _member_part(member), window,
                                            namespace=namespace),
-                         MEMBER_CALLS_PER_WINDOW, left)
-            await _count_org(client, window, left, namespace=namespace)
+                         MEMBER_CALLS_PER_WINDOW if member_cap is None else member_cap, left)
+            await _count_org(client, window, left, namespace=namespace, org_cap=org_cap)
     except LiveLimited:
         raise
     except Exception as exc:
@@ -1497,7 +1506,8 @@ async def _spend(org: str, member: str, *, namespace: str = LIVE_NAMESPACE) -> N
         raise ListFailed(REASON_CACHE) from None
 
 
-async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE) -> None:
+async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE,
+                     org_cap: int | None = None) -> None:
     """Count one network step of a read with no member (SEM-13a) in the org
     window only, or raise :class:`LiveLimited`. The profiler spends from
     :data:`LIVE_NAMESPACE`, the org window of the Studio live read. A cache
@@ -1506,7 +1516,7 @@ async def _spend_org(org: str, *, namespace: str = LIVE_NAMESPACE) -> None:
     try:
         client = _redis()
         with _scope(org):
-            await _count_org(client, window, left, namespace=namespace)
+            await _count_org(client, window, left, namespace=namespace, org_cap=org_cap)
     except LiveLimited:
         raise
     except Exception as exc:

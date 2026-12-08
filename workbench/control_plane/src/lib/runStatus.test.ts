@@ -35,6 +35,7 @@ import {
   type RunEvent,
   type RunStatus,
   type ServerRun,
+  WAITING_LABEL,
 } from "./runStatus";
 import { planReplay, rejectFor, runRowOf } from "./runReplay";
 import { THINKING_STEP, WRITING_STEP, stepOfMessage } from "./runStep";
@@ -244,6 +245,24 @@ describe("waiting for you and parked are not working", () => {
     expect(reduceRun(w, server(T0 + 20_000, RUNNING, true)).phase).toBe("waiting_for_you");
     const back = reduceRun(w, { type: "card", at: T0 + 4_000, open: false });
     expect(back.phase).toBe("working");
+  });
+
+  it("the line names the kind of card that waits, so an answered question stops reading \"answer\" (task 5535)", () => {
+    const now = T0 + 1_000;
+    const asked = reduceRun(working(), { type: "card", at: now, open: true, label: "Waiting for your answer" });
+    expect(runView(asked, now)?.label).toBe("Waiting for your answer");
+    // The member answers, and a draft card waits next: the card stays open,
+    // and the line now names the draft.
+    const draft = reduceRun(asked, { type: "card", at: now + 500, open: true, label: "Waiting for your approval" });
+    expect(draft.phase).toBe("waiting_for_you");
+    expect(runView(draft, now + 500)?.label).toBe("Waiting for your approval");
+    // Nothing waits: the run works again, and no wait line shows.
+    const free = reduceRun(draft, { type: "card", at: now + 900, open: false });
+    expect(free.phase).toBe("working");
+    expect(free.cardLabel).toBeUndefined();
+    expect(runView(free, now + 900)?.label).not.toMatch(/^Waiting/);
+    // No label: the old words.
+    expect(runView(reduceRun(working(), { type: "card", at: now, open: true }), now)?.label).toBe(WAITING_LABEL);
   });
 
   it("a parked run whose card is answered elsewhere ends, with no \"Done\" (RESUME-3a)", () => {

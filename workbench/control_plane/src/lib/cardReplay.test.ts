@@ -16,8 +16,12 @@ import {
   noteCardEvent,
   noteRunMoved,
 } from "@/lib/chatStore";
-import { CARD_ANSWERED, planCardRedraw, type CardLogEntry } from "./cardReplay";
-import { cardsToSettle, type PendingAsk } from "./pendingAsks";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  CARD_ANSWERED, knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard, type CardLogEntry,
+} from "./cardReplay";
+import { cardsToRestore, cardsToSettle, type PendingAsk } from "./pendingAsks";
 
 const ask = (id: string): CardLogEntry => ({ name: "user_input_requested", value: { request_id: id, question: "Which?" } });
 const quest = (id: string): CardLogEntry => ({ name: "elicitation_requested", value: { request_id: id, questions: [] } });
@@ -117,5 +121,54 @@ describe("the server's pending asks are the last word", () => {
   });
   it("no list (the server did not answer) settles nothing", () => {
     expect(cardsToSettle(null, new Set(["q1"]))).toEqual([]);
+  });
+});
+
+// ── Task 5535 item 7: the status waits, and no card shows ─────────────────
+
+describe("a waiting status with no card draws the card (task 5535 item 7)", () => {
+  const q = (id: string): CardLogEntry => ({
+    name: "elicitation_requested",
+    value: { request_id: id, questions: [{ header: "Who?", question: "Who gets it?" }] },
+  });
+  const live = (id: string): PendingAsk => ({
+    requestId: id, kind: "user_input", event: "user_input_requested",
+    payload: { request_id: id, question: "Forward to whom?" }, askedAt: null, answerBy: "run",
+  });
+
+  it("knows when the status and the chat disagree", () => {
+    expect(statusWaitsWithNoCard("waiting_for_you", false)).toBe(true);
+    expect(statusWaitsWithNoCard("parked", false)).toBe(true);
+    expect(statusWaitsWithNoCard("waiting_for_you", true)).toBe(false);
+    expect(statusWaitsWithNoCard("working", false)).toBe(false);
+  });
+
+  it("draws the waiting card of the log that the chat does not show", () => {
+    const log = [q("r1")];
+    const out = missingWaitingCards(log, knownCardIds(log, []));
+    expect(out).toEqual([{ name: "elicitation_requested", value: log[0].value, requestId: "r1" }]);
+  });
+
+  it("never draws again a card that shows, or that the member answered here", () => {
+    const answered: CardLogEntry = { name: CARD_ANSWERED, value: { request_id: "r2", answer: "Kiran" } };
+    const log = [q("r1"), q("r2"), answered];
+    expect(missingWaitingCards(log, knownCardIds(log, ["r1"]))).toEqual([]);
+  });
+
+  it("with no card event at all, the server's live ask draws the card", () => {
+    // The live stream missed the event, so the log is empty.
+    expect(missingWaitingCards([], knownCardIds([], []))).toEqual([]);
+    // A live ask is drawn only on this path; the reload path keeps new_run only.
+    expect(cardsToRestore([live("r3")], new Set())).toEqual([]);
+    expect(cardsToRestore([live("r3")], new Set(), true))
+      .toEqual([{ name: "user_input_requested", value: { request_id: "r3", question: "Forward to whom?" } }]);
+    expect(cardsToRestore([live("r3")], new Set(["r3"]), true)).toEqual([]);
+  });
+
+  it("AgentChat draws them when the status waits and no card waits", () => {
+    const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+    expect(chat).toContain("const noCardShows = statusWaitsWithNoCard(run.phase, cardWaits);");
+    expect(chat).toContain("for (const c of missingWaitingCards(log, known)) {");
+    expect(chat).toContain("cardsToRestore(asks ?? [], known, true)");
   });
 });
