@@ -506,7 +506,7 @@ async def _plan(
         if _suffix(f.filename) in FILE_SUFFIXES:
             files.setdefault(str(f.message_id), []).append(f)
 
-    skip_ids: list[str] = []
+    filtered: list[str] = []
     todo: list[tuple[Any, list[Any]]] = []
     for r in rows:
         stats.read += 1
@@ -516,10 +516,10 @@ async def _plan(
             reason = "empty"
         if reason is not None:
             stats.skipped[reason] += 1
-            skip_ids.append(str(r.id))
+            filtered.append(str(r.id))
         else:
             todo.append((r, mine))
-    await _mark_read(account_id, skip_ids)
+    await _mark_read(account_id, filtered)
     return owner, todo
 
 
