@@ -359,7 +359,7 @@ def test_one_hand_started_workflow_builds_for_both_systems():
     flow = _workflow()
     # YAML reads the key `on` as True.
     assert list(flow[True]) == ["workflow_dispatch"]
-    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "version"}
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "link_url", "version"}
     jobs = flow["jobs"]
     assert {name: job["runs-on"] for name, job in jobs.items()} == {
         "windows": "windows-latest",
