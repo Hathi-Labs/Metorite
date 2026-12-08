@@ -25,6 +25,7 @@ import {
   otherAccountRefusal,
   resendsAnswer,
   respondFailure,
+  respondFailureText,
   sendRespondInputResult,
 } from "./respondInput";
 
@@ -132,7 +133,8 @@ describe("a repeat answer (HRD-16)", () => {
     const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
     expect(chat).not.toMatch(/outcome\s*[!=]==\s*"drop"/);
     expect(chat.match(/resendsAnswer\(outcome\)/g)?.length).toBe(4);
-    expect(chat).toContain('code: "answered_once"');
+    // Task 5553: the notice passes by the box. It is no message of the thread.
+    expect(chat).toContain("ANSWERED_ONCE_TEXT");
   });
 });
 
@@ -196,7 +198,7 @@ describe("a repeat answer by the same member (task 4036)", () => {
     const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
     expect(chat).not.toMatch(/outcome === "answered"\) \{ giveBack/);
     expect(chat.match(/answeredGivesBack\(/g)?.length).toBe(2);
-    expect(chat).toContain('"answered_by_you"');
+    expect(chat).toContain('answeredBy === "you" ? ANSWERED_BY_YOU_TEXT');
   });
 });
 
@@ -246,5 +248,21 @@ describe("the route", () => {
     const res = await POST(req as never);
     expect(res.status).toBe(200);
     expect(gateway).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Task 4731 (WB-45 follow-up): a late Approve in a thread that holds a
+// forwarded WhatsApp turn. The reason names the way out, not "Nothing waits".
+// Mutation: drop the forwarded line in respondFailureText, and this fails.
+describe("a late Approve in a forwarded thread (task 4731)", () => {
+  const body = JSON.stringify({ detail: { error: "forwarded_thread", message: "x", threadId: "t" } });
+
+  it("the reason says to start a new chat", () => {
+    expect(respondFailureText(409, body)).toMatch(/Start a new chat/);
+    expect(respondFailureText(409, JSON.stringify({ detail: "No pending question" }))).toMatch(/Nothing waits/);
+  });
+
+  it("the card still drops, so no click loops on it", () => {
+    expect(respondFailure(409, body)).toBe("drop");
   });
 });

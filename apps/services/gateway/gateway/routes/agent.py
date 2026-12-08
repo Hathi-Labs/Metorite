@@ -3188,6 +3188,7 @@ async def _extract_run_memory(
     thread_id: str,
     member: str = "",
     holds_mail: bool | None = None,
+    organization_id: str | None = None,
 ) -> bool:
     """Extract one finished turn into Mem0, and record its Graphiti episode.
     Returns True when it extracted into Mem0.
@@ -3209,9 +3210,21 @@ async def _extract_run_memory(
     Nothing in the request reaches that answer, and an error skips the
     extraction too. Fences: ``tests/unit/test_delegation_no_egress.py`` and
     ``tests/unit/test_mail_copies_in_chat_stores.py``.
+
+    Task 4732 (WB-45 follow-up): a thread that holds a forwarded WhatsApp
+    turn is never extracted into Mem0. The web chat sends the forward as a
+    plain member turn, so Mem0 would store a third party's words as the
+    member's own. This holds with ``WHATSAPP_FORWARD_GUARD_ORGS`` off too.
+    *organization_id* is the session's org (R5). With no org, or a fault of
+    the read, nothing is extracted (fail closed). The Graphiti episode holds
+    only the member's own *message*, so it still goes. Fence:
+    ``tests/unit/test_memory_forward_guard.py``.
     """
     if not (extract_user and folded):
         return False
+    from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+    forward_skip = await forward_blocks_memory(organization_id, thread_id)
     if holds_mail is None:
         try:
             from acb_skills.egress import run_holds_mail
@@ -3237,7 +3250,10 @@ async def _extract_run_memory(
         from acb_memory import add_memories_background
         from gateway.chat_fold import build_extraction_conversation
 
-        conv = build_extraction_conversation(history, message, folded)
+        conv = None if forward_skip else build_extraction_conversation(history, message, folded)
+        if forward_skip:
+            _log.info("agent.run_end_memory_extraction_skipped_forward",
+                      thread_id=thread_id[:12])
         if conv:
             await add_memories_background(extract_user, conv, agent_id=agent_name)
             extracted = True
@@ -3981,6 +3997,7 @@ async def run_agent_stream_endpoint(
             run_id, _extract_user, _mem_history, _mem_message, folded,
             agent_name=agent_name, thread_id=thread_id,
             member=_mem_user, holds_mail=_holds_mail,
+            organization_id=_room_org,
         )
 
     _actor = (getattr(user, "email", "") or "").strip()

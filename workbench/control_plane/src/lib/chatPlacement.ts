@@ -476,6 +476,14 @@ const WRITE: readonly string[] = [
   "crm_set_module_sync",
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
+  // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  "crm_create_form",
+  "crm_update_form",
+  "crm_pause_form",
+  "crm_publish_form",
+  "crm_close_form",
+  "crm_new_form_link",
+  "crm_delete_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
@@ -672,7 +680,9 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
 /** One block of the body of a turn, in the order it streamed. */
 export type FlowBlock =
   | { kind: "text"; text: string }
-  | { kind: "cards"; indexes: number[] };
+  | { kind: "cards"; indexes: number[] }
+  /** Task 5553: the receipts of the turn, at their place (`receiptPlace.ts`). */
+  | { kind: "records"; indexes: number[] };
 
 /**
  * The body of a turn as text and card blocks, in stream order, or `null`
@@ -696,11 +706,12 @@ export type FlowBlock =
 export function genUiFlow(
   segments: readonly { text: string }[] | undefined,
   cutoffs: readonly (number | undefined)[],
+  records: readonly number[] = [],
 ): FlowBlock[] | null {
   const segs = segments ?? [];
   const stamped = (c: number | undefined): c is number =>
     typeof c === "number" && Number.isInteger(c) && c >= 0;
-  if (!cutoffs.some(stamped) || segs.length === 0) return null;
+  if ((!cutoffs.some(stamped) && records.length === 0) || segs.length === 0) return null;
 
   const blocks: FlowBlock[] = [];
   const pushText = (text: string) => {
@@ -715,6 +726,8 @@ export function genUiFlow(
   for (let j = 0; j <= segs.length; j++) {
     // The cards that arrived when the turn held `j` segments come before
     // segment `j`. A stamp past the end draws after the last segment.
+    const here = records.flatMap((c, i) => (c === j ? [i] : []));
+    if (here.length) blocks.push({ kind: "records", indexes: here });
     pushCards(
       cutoffs
         .map((c, i) => [c, i] as const)

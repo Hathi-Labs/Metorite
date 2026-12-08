@@ -166,7 +166,7 @@ def _cleanup(conn, *, slug: str, org: str):
     )
 
 
-_FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents")
+_FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents", "crm_form_mails")
 
 
 def _seed_form(conn, org: str) -> None:
@@ -189,6 +189,13 @@ def _seed_form(conn, org: str) -> None:
             "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
             "wording_version, wording_text, email) VALUES (CAST(:o AS uuid), :f, :s, :p, "
             "'v1', 'The text', 'asha@shop.test')"), {**p, "f": form, "s": sub, "p": purpose})
+    # CRM-FORMS S13b (migration 644): a queued thank-you mail. It names the
+    # submission and the form with ON DELETE NO ACTION too.
+    conn.execute(text(
+        "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
+        "mailbox_account_id, to_address, address_hash) VALUES (CAST(:o AS uuid), :f, :s, "
+        "'queued', gen_random_uuid(), 'asha@shop.test', repeat('c', 64))"),
+        {**p, "f": form, "s": sub})
 
 
 def _form_counts(conn, org: str) -> dict[str, int]:
@@ -223,9 +230,13 @@ class TestThePurge:
                 gone = _form_counts(conn, v_org)
                 kept = _form_counts(conn, b_org)
             assert gone == dict.fromkeys(_FORM_TABLES, 0), gone
-            assert kept == {"crm_forms": 1, "crm_form_submissions": 1, "crm_consents": 2}, kept
+            assert kept == {"crm_forms": 1, "crm_form_submissions": 1, "crm_consents": 2,
+                            "crm_form_mails": 1}, kept
         finally:
             with eng.begin() as conn:
+                conn.execute(text(
+                    "DELETE FROM crm_form_mails WHERE organization_id = CAST(:o AS uuid)"),
+                    {"o": b_org})
                 conn.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"),
                              {"o": b_org})
                 conn.execute(text(
@@ -268,6 +279,48 @@ class TestThePurge:
                 assert counts(conn, b_org) == dict.fromkeys(tables, 1)
         finally:
             with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+    async def test_an_org_holding_datasets_purges_whole(self, eng):
+        """WS-DATA DATA-2a (task 5408, migration 646, ``datasets.md`` §5.4).
+        The sets and the rows of an org go with the org by the cascade, and
+        the neighbour keeps its own."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        tables = ("data_sets", "data_set_rows")
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+
+        def counts(conn, org: str) -> dict[str, int]:
+            return {t: conn.execute(text(
+                f"SELECT count(*) FROM {t} WHERE organization_id = CAST(:o AS uuid)"),
+                {"o": org}).scalar_one() for t in tables}
+
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            for org in (v_org, b_org):
+                handle = "dset_" + uuid.uuid4().hex
+                conn.execute(text(
+                    "INSERT INTO data_sets (id, organization_id, member_email, source_kind, "
+                    "expires_at) VALUES (:h, CAST(:o AS uuid), 'asha@data.test', 'file', "
+                    "now() + interval '1 day')"), {"h": handle, "o": org})
+                conn.execute(text(
+                    "INSERT INTO data_set_rows (organization_id, data_set_id, ord, row) "
+                    "VALUES (CAST(:o AS uuid), :h, 0, '{\"a\": 1}')"), {"h": handle, "o": org})
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                assert counts(conn, v_org) == dict.fromkeys(tables, 0)
+                assert counts(conn, b_org) == dict.fromkeys(tables, 1)
+        finally:
+            with eng.begin() as conn:
+                conn.execute(text(
+                    "DELETE FROM data_sets WHERE organization_id = CAST(:o AS uuid)"),
+                    {"o": b_org})
                 _cleanup(conn, slug=victim, org=v_org)
                 _cleanup(conn, slug=bystander, org=b_org)
 
@@ -402,6 +455,121 @@ class TestTheCrmPurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
 
+_TEAM_TABLES = ("team_channels", "team_channel_participants")
+
+
+def _seed_team_channel(conn, org: str) -> None:
+    """One WhatsApp group channel with one participant (CH-TEAM-1a, migration
+    647). The provider id is unique for each call, because one provider id
+    binds one org only, across tenants."""
+    cid = str(conn.execute(text(
+        "INSERT INTO team_channels (organization_id, kind, provider_id, title, "
+        "created_by) VALUES (CAST(:o AS uuid), 'whatsapp_group', :g, 'Team', "
+        "'a@x.test') RETURNING id"),
+        {"o": org, "g": f"grp-{uuid.uuid4().hex}"}).scalar_one())
+    conn.execute(text(
+        "INSERT INTO team_channel_participants (organization_id, channel_id, "
+        "address_kind, address, source) VALUES (CAST(:o AS uuid), "
+        "CAST(:c AS uuid), 'wa_id', '919800000001', 'event')"),
+        {"o": org, "c": cid})
+
+
+def _team_counts(conn, org: str) -> dict[str, int]:
+    return {
+        t: conn.execute(
+            text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                 "CAST(:o AS uuid)"), {"o": org},
+        ).scalar_one()
+        for t in _TEAM_TABLES
+    }
+
+
+class TestTheTeamChannelPurge:
+    async def test_an_org_with_a_team_channel_purges_whole(self, eng):
+        """CH-TEAM-1a (task 2442). Both team tables cascade from the tenant,
+        and the participant also cascades from its channel. The purge of one
+        org takes its channel and participant. The neighbour keeps both."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_team_channel(conn, v_org)
+            _seed_team_channel(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                gone = _team_counts(conn, v_org)
+                kept = _team_counts(conn, b_org)
+            assert gone == {t: 0 for t in _TEAM_TABLES}, gone
+            assert kept == {t: 1 for t in _TEAM_TABLES}, kept
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
+_POLICY_TABLES = ("team_channels", "team_channel_policies")
+
+
+def _seed_team_channel_policy(conn, org: str) -> None:
+    """One channel with its policy (FO-43b, migration 649). The policy names
+    the channel by ``(organization_id, channel_id)``."""
+    cid = str(conn.execute(text(
+        "INSERT INTO team_channels (organization_id, kind, provider_id, title, "
+        "created_by) VALUES (CAST(:o AS uuid), 'whatsapp_group', :g, 'Team', "
+        "'a@x.test') RETURNING id"),
+        {"o": org, "g": f"grp-{uuid.uuid4().hex}"}).scalar_one())
+    conn.execute(text(
+        "INSERT INTO team_channel_policies (organization_id, channel_id, "
+        "group_subject, updated_by) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), "
+        "'group:sales', 'a@x.test')"),
+        {"o": org, "c": cid})
+
+
+def _policy_counts(conn, org: str) -> dict[str, int]:
+    return {
+        t: conn.execute(
+            text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                 "CAST(:o AS uuid)"), {"o": org},
+        ).scalar_one()
+        for t in _POLICY_TABLES
+    }
+
+
+class TestTheTeamChannelPolicyPurge:
+    async def test_an_org_with_a_channel_policy_purges_whole(self, eng):
+        """FO-43b (task 5512). The policy cascades from the tenant and from
+        its channel. The purge of one org takes its channel and its policy.
+        The neighbour keeps both."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_team_channel_policy(conn, v_org)
+            _seed_team_channel_policy(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                gone = _policy_counts(conn, v_org)
+                kept = _policy_counts(conn, b_org)
+            assert gone == {t: 0 for t in _POLICY_TABLES}, gone
+            assert kept == {t: 1 for t in _POLICY_TABLES}, kept
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
 class TestTheExclusionCannotGoStale:
     def test_every_organization_id_cascades_to_the_tenant(self, eng):
         """Every column NAMED ``organization_id`` must cascade to the tenant
@@ -476,6 +644,8 @@ class TestTheExclusionCannotGoStale:
             "crm_form_submissions", "crm_forms",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
+            # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.
+            "crm_form_mails",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",

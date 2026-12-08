@@ -666,6 +666,13 @@ jobs:
         if: ${{ !cancelled() && steps.pick.outputs.mode != 'full' }}
         run: python3 scripts/ci_unit_guard.py empty-report --out junit/shard-${{ matrix.shard }}.xml
 
+      # Task 5438. GitHub can lose the tail of the step log above, and the
+      # failure summary of pytest goes with it. An annotation stays, so a red
+      # shard names its failed tests even then.
+      - name: Name the failed tests
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci_unit_guard.py failures --junit junit/shard-${{ matrix.shard }}.xml
+
       - name: Keep this shard's report
         if: always()
         uses: actions/upload-artifact@v4

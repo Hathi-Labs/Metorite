@@ -60,6 +60,7 @@ import inspect
 import json
 import re
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -450,6 +451,73 @@ async def test_a_member_without_the_code_right_gets_no_file_tool(
     want = CODE_NAMES if kept else ()
     assert await _names(builder) == want, who
     assert _mine_reads(builder.gw) == 1, who
+
+
+# Task 5540: the words that Mira says when code is off. Each internal word of
+# the code right, in lower case. None may reach a member.
+_INTERNAL_WORDS = ("g16a", "j7", "tool", "writable", "code right", "code_right",
+                   "studio_file", "feature:", "code_off", "someone with code access")
+
+
+def test_the_code_off_words_hold_the_settings_link_and_no_internal_word() -> None:
+    """Task 5540. Mira names the way out: code is off in this workspace, and an
+    admin turns it on in Studio settings, under Who can write code, with the
+    link. Mutation: drop the link, or say "tool" or "code right" -> red."""
+    words = tp.STUDIO_CODE_OFF_WORDS
+    assert "[Studio settings](/studio/settings)" in words
+    assert "Who can write code" in words and "code is not turned on for you" in words
+    # True for each reason of the drop: it never claims code is off for everyone.
+    assert "code is off" not in words.lower()
+    assert "an admin" in words.lower()
+    low = words.lower()
+    assert [w for w in _INTERNAL_WORDS if w in low] == []
+    assert tp.STUDIO_CODE_OFF_WORDS in tp.STUDIO_CODE_OFF_NOTE
+
+
+def test_the_settings_link_is_a_real_page() -> None:
+    """The link of the words opens the page of the card "Who can write code"."""
+    page = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"
+            / "app" / "studio" / "settings" / "page.tsx").read_text(encoding="utf-8")
+    assert "CodeRightCard" in page
+
+
+@pytest.mark.parametrize("mine,note", [
+    ((200, {"writable": False, "code": "code_off"}), True),
+    ((200, {"writable": False, "code": "code_paused"}), True),
+    ((200, {"writable": True, "code": None}), False),
+])
+async def test_an_empty_code_build_carries_the_code_off_note(
+    builder: SimpleNamespace, mine: tuple[int, Any], note: bool,
+) -> None:
+    """Task 5540. With the code right off, the build of the code pack is
+    empty and carries the note, so layer (a) and a load both give the member
+    the way out. A member with code gets no note. Mutation: drop the mark in
+    ``_drop_studio_code_unless_writable`` -> red."""
+    builder.gw.mine = mine
+    build = await ti._pack_tools("studio-code", {tp.PACK_RUN_KEY: f"run-{note}-{mine[1]['code']}"},
+                                 module=builder.module)
+    assert build is not None
+    if note:
+        assert build.tools == () and build.empty_note == tp.STUDIO_CODE_OFF_NOTE
+    else:
+        assert build.tools and build.empty_note == ""
+    assert ti._CODE_OFF_DROPPED.get() is None, "the mark never leaks out of a build"
+
+
+def test_the_note_of_an_empty_build_is_kept_once() -> None:
+    """Task 5540, layer (a). Once only, and never for a build with tools."""
+    notes: list[str] = []
+    empty = ti.PackBuild(slug="studio-code", owner=STUDIO, held=False, tools=(),
+                         empty_note=tp.STUDIO_CODE_OFF_NOTE)
+    ti._keep_empty_note(notes, empty)
+    ti._keep_empty_note(notes, empty)
+    ti._keep_empty_note(notes, ti.PackBuild(slug="studio-code", owner=STUDIO, held=False,
+                                            tools=(object(),), empty_note="x"))
+    ti._keep_empty_note(notes, None)
+    assert notes == [tp.STUDIO_CODE_OFF_NOTE]
+    text = ti._with_empty_notes("persona\n", notes)
+    assert text.startswith("persona") and text.count(tp.STUDIO_CODE_OFF_WORDS) == 1
+    assert ti._with_empty_notes("persona", []) == "persona"
 
 
 async def test_a_network_fault_no_org_or_no_run_key_drop_both_tools(

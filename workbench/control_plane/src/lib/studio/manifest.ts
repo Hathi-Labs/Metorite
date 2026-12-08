@@ -345,7 +345,7 @@ export interface ViewDef {
   lines?: LinesDef | null;
   // STU task 4849: a button on each row of a table view. `actions` stays a list of action ids.
   row_actions?: RowActionDef[];
-  // L1b D1: the custom screen of a `code` view, the folder `screens/<name>/` of the version files.
+  // L1b D1: the custom screen of a `code` view, the file `screens/<Name>.tsx` of the version files (L1b-2 D9).
   screen?: string | null;
   // STU-LY-5a: the steps of a form of an object, 1 to MAX_FORM_STEPS. Each field of the form is in one step.
   steps?: StepDef[] | null;

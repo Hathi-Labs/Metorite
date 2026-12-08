@@ -343,8 +343,8 @@ def test_each_manifest_row_names_its_tool() -> None:
     }
     for pair, tool in want.items():
         assert rows[pair].tool == tool and not rows[pair].planned, pair
-    # The writes wait for S10b.
-    assert rows[("POST", "/crm/forms")].planned == "CRM-M10 S10"
+    # S10b (task 5352) gives the writes their tools.
+    assert rows[("POST", "/crm/forms")].tool == "crm_create_form"
 
 
 def test_each_tool_is_a_read() -> None:

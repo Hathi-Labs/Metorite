@@ -389,6 +389,7 @@ class TestSendToMe:
         assert line == agent_runs.TAKEN_BODY.format(name=ADMIN)
 
 
+@_DB_GATE
 class TestTheFencesOfATake:
     """Fix round 1 (R7). Each read of "the person a question is for" that a
     take changes holds a test here, so a read of the raw ``for`` goes red."""

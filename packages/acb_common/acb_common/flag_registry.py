@@ -175,6 +175,20 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
+    #    software_factory.md §5.3) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a signed-in member records one review verdict through
+    # `POST /projects/agent-runs/{run_id}/jobs` under an open run of that
+    # member. Off, a person's call answers the one 404 of an unknown run,
+    # before any read. The agent arm does not read it. The route also needs
+    # AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_person_review_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_review_record_person_r8.py.
+    agent_person_review_orgs: str = ""
+
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
     #    §3.11.5 and SW-94) ───────────────────────────────────────────────────
     #
@@ -445,6 +459,18 @@ class FlagRegistry(BaseSettings):
     auto_park_orgs: str = ""
 
     brief_orgs: str = ""
+
+    # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
+    # §24.2b) lists the organization ids whose Calendar store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no calendar row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.calendar_health_orgs`. A SIGHUP reload applies a
+    # change. Each Calendar class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_calendar_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    calendar_health_orgs: str = ""
 
     # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
     #
@@ -955,12 +981,14 @@ class FlagRegistry(BaseSettings):
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
     # in the grammar of `crm_orgs`, or `*`. Default empty means NO
-    # organization: no form queues a mail. S13a adds the flag and no reader.
-    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
-    # it, so a link in a sent mail works when the flag is off (B7). A
+    # organization: no form queues a mail. The one reader is
+    # `gateway.routes.crm.flags.forms_mail_allowed` (S13b). The opt-out door
+    # (`mail_optout`) never reads it, so a link in a sent mail works when the
+    # flag is off (B7). A
     # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
     # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
-    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py,
+    # tests/unit/test_crm_thank_you_queue.py.
     crm_forms_mail_orgs: str = ""
 
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
@@ -1100,6 +1128,21 @@ class FlagRegistry(BaseSettings):
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
+
+    # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
+    #
+    # `datasets_orgs` lists the organization ids whose runs may keep a
+    # dataset, in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization (fail closed): each write of the store refuses with `off`
+    # and opens no session, and each read returns nothing. The sweep, the
+    # member purge and the disconnect delete do not read it, so a set never
+    # outlives its life when the flag goes off. The one reader is
+    # `gateway.datasets.store.datasets_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The flip waits for the
+    # measurement of D247.3 (datasets.md §5.1), and it is gate
+    # `enforcement-flip`. Fences: tests/unit/test_datasets_store.py,
+    # tests/unit/test_datasets_r8.py.
+    datasets_orgs: str = ""
 
     # ── The per-feature `decide` modes (WS-17 EM-T5, CP-13e) ────────────────
     #
@@ -1516,6 +1559,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
 
+    # `MCP_URL_MASK_ONLY_ORGS` (INT-SEC-1 release 2, task 5356,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL keeps only its mask in `provider_meta.url`.
+    # The full URL then lives in the encrypted blob only. It acts only for an
+    # org that `MCP_URL_SEALED_ORGS` also lists. Comma list, `*` for all,
+    # empty (default) for none. Off, each write is the write of release 1.
+    # The one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A
+    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_mcp_url_mask_only_r8.py.
+    mcp_url_mask_only_orgs: str = ""
+
     # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
     # integrations_console.md §3.4) lists the organization ids where each
     # writer of an MCP server URL also seals the full URL in the encrypted
@@ -1636,6 +1690,24 @@ class FlagRegistry(BaseSettings):
     # `gateway.package_host.flags.package_host_allowed`. Spec:
     # package_host.md section 10.
     package_host_orgs: str = ""
+
+    # ── One grant at connection: reads with no card (PERM-1, task 5527) ──────
+    #
+    # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, in a member's chat, a READ of a granted MCP server or API
+    # connection runs with no card, also after the chat read an untrusted
+    # answer. A run that holds the email pack keeps the read tools of each
+    # granted server, and the answer names each call that did not run.
+    # "Always confirm" on a server revokes its grant. Off, each rule stays as
+    # it was, byte for byte. The one reader is
+    # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
+    # reload applies a change. A flip is gate `enforcement-flip`, after the
+    # preview of D218. Spec: agent_architecture.md §12.2 WS-8c item 34.
+    # PERM-1b (item 35): a platform read runs with no card too, and a member's
+    # no_egress run that outside content holds keeps its platform reads. A
+    # covered run keeps its whole hold. Fence: test_perm_read_grant_wide.py.
+    # Fence: tests/unit/test_perm_read_grant.py.
+    perm_read_grant_orgs: str = ""
 
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
@@ -1782,6 +1854,18 @@ class FlagRegistry(BaseSettings):
     push_prompt_orgs: str = ""
 
     reach_orgs: str = ""
+
+    # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
+    # §24.2c) lists the organization ids whose Salesforce store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no Salesforce row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.salesforce_health_orgs`. A SIGHUP reload applies a
+    # change. Each Salesforce class is `log` until a canary reads it zero, so
+    # it files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_salesforce_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    salesforce_health_orgs: str = ""
 
     # `salesforce_mirror_orgs` (WS-MIR MIR-1b, task 4706, 2026-12-01) lists
     # the organization ids whose admins may start, read and delete the
@@ -1952,6 +2036,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
 
+    # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
+    # member who holds feature:studio writes code in Studio, until an admin
+    # restricts code to named people in Studio settings. The pause switch
+    # still stops all code. `*` opens every org. Empty opens none, and the
+    # code right is as before: the list decides, and an empty list is
+    # nobody. Reader: `gateway.routes.studio.flags.code_open_allowed`, which
+    # also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/J7.md.
+    studio_code_open_orgs: str = ""
+
     # STU-L1b (task 4877): STUDIO_CODE_SCREENS_ORGS lists the org ids where a
     # viewer reads the screen files of an approved installed version
     # (`GET /studio/packages/{id}/screen`), and where the approve of a version
@@ -2110,6 +2205,19 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). Spec: ai_studio.md section 14 C5.
     studio_search_orgs: str = ""
 
+    # STU-CF-1a (task 5543): STUDIO_SELF_INSTALL_ORGS lists the org ids where
+    # the owner of a Studio package, with studio:publish, approves their own
+    # `auto` or `pending` version in the org install. The install must carry
+    # the version and the `files_sha256` of the consent read. A tool version
+    # takes no self move, and a code version still needs
+    # STUDIO_CODE_APPROVAL_ORGS and STUDIO_CODE_SCREENS_ORGS. An agent or a
+    # sandbox call is refused. `*` opens every org. Empty opens none, and the
+    # org install asks another holder for the approval, as before. Reader:
+    # `gateway.routes.studio.flags.self_install_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: package_host.md section 6.2, PKG-Q10.
+    studio_self_install_orgs: str = ""
+
     # TOF-1d: STUDIO_SKILL_OFFER_ORGS lists the org ids where the chat draws
     # the card "Save this as a skill?" after a finished turn (STU-F6a). `*`
     # opens every org. Empty opens none: the chat draws no card and reads no
@@ -2164,6 +2272,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_task_vectors_r8.py.
     task_vectors_orgs: str = ""
 
+    # ── Team channel policies (WS-47 FO-43b, task 5512) ─────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the three routes of
+    # `routes/admin/team_channel_policy.py` answer 404 before any other check.
+    # The flag gates the routes only. The gate of a group write reads a stored
+    # policy whatever the flag says, so a flag change never frees a bound
+    # group. The one reader is `gateway.team_channels.flags.team_channels_allowed`,
+    # and it takes the org of the session. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). Only the owner approves the flip (D-CHT-6), and
+    # it is gate `enforcement-flip`. Spec: `whatsapp_assistant_channel.md`
+    # §19.3 FO-43b. Fences: tests/unit/test_team_channel_policy_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_channels_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2214,7 +2337,7 @@ class FlagRegistry(BaseSettings):
     #
     # TOOL_TURN_BUDGET_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default, and each run is as before. On, the next call to a read
-    # tool in a turn does not run after 3 empty or refused answers from that
+    # tool in a turn does not run after 6 empty or refused answers from that
     # tool. Its answer is "Stop. You tried: ..." and tells the chat to ask the
     # member one question. A write tool is never counted or stopped. The one
     # reader is `orchestrator.tool_turn_budget.tool_turn_budget_on`. A SIGHUP
@@ -2325,6 +2448,24 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_wa_event_pipeline_r8.py.
     whatsapp_bots_orgs: str = ""
 
+    # ── WhatsApp: a message starts a workflow (WS-WB WB-46a, whatsapp_bots.md
+    # §14.3 WB-46) ──
+    #
+    # WHATSAPP_CHANNEL_EVENTS_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, the hand-over consumer makes no
+    # `dispatch_event` call, and the workflow catalog serves no
+    # `channel.message` topic, byte for byte as before. On, rule 5a of
+    # `routes/whatsapp/org_handover.py` starts each published workflow of
+    # the org with the event trigger `whatsapp` / `channel.message`, with
+    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
+    # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: the input of an outside person
+    # starts a workflow of the org (`work_plan.md` §6 D4). Fence:
+    # tests/unit/test_channel_events_r8.py.
+    whatsapp_channel_events_orgs: str = ""
+
     # ── WhatsApp: a forward is not an order (WS-WB WB-45, whatsapp_bots.md
     # §14.3) ──
     #
@@ -2382,6 +2523,18 @@ class FlagRegistry(BaseSettings):
     # send mail or WhatsApp and spend credits, so a flip is the owner's. Fence:
     # tests/unit/test_workflows_unattended_flag.py.
     workflow_unattended_orgs: str = ""
+
+    # `zoho_books_health_orgs` (DIG-6c, task 5480, email_app_master_plan.md
+    # §24.2d) lists the organization ids whose Zoho Books dataset rows the
+    # hourly health check reads, with a comma between ids, or `*`. Empty: off,
+    # the default. Off, the job reads no dataset row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.zoho_books_health_orgs`. A SIGHUP reload applies a
+    # change. Each Books class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_zoho_books_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    zoho_books_health_orgs: str = ""
 
 
 #: Task 4086. The flags whose flip stays the owner's in every window
@@ -2450,6 +2603,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
+    team_channels_orgs
     teams_orgs
     today_rule_orgs
     tool_search_orgs
@@ -2458,6 +2612,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
+    whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
     workflow_unattended_orgs

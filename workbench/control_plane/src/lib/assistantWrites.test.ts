@@ -55,6 +55,16 @@ describe("which tool changes which app", () => {
     }
   });
 
+  it("each crm_ write of the chat map reads the CRM again, never the task store", () => {
+    // Task 5352: a CRM write missing from CRM_WRITES fell through to the
+    // task store, so the CRM list did not read again after a chat write.
+    for (const [name, place] of Object.entries(PLACEMENT)) {
+      if (place === "write" && name.startsWith("crm_")) {
+        expect(appsForWrite(name), name).toEqual(["crm"]);
+      }
+    }
+  });
+
   it("a read changes no app", () => {
     for (const [name, place] of Object.entries(PLACEMENT)) {
       if (place === "evidence") expect(appsForWrite(name), name).toEqual([]);
@@ -66,6 +76,8 @@ describe("which tool changes which app", () => {
     expect(appsForWrite("create_task")).toEqual(["projects", "tasks", "calendar"]);
     expect(appsForWrite("my_tasks_schedule")).toEqual(["projects", "tasks", "calendar"]);
     expect(appsForWrite("update_deal_status")).toEqual(["crm"]);
+    expect(appsForWrite("crm_create_form")).toEqual(["crm"]);
+    expect(appsForWrite("crm_delete_form")).toEqual(["crm"]);
     expect(appsForWrite("draft_reply")).toEqual(["email"]);
     expect(appsForWrite("propose_page")).toEqual(["knowledge"]);
     expect(appsForWrite("write_artifact")).toEqual(["artifacts"]);

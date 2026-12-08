@@ -62,6 +62,7 @@ from tests.unit.test_user_tool_build import (
     bound_run,
     package_files,
     passing,
+    stub_pypi,
     write_package,
 )
 
@@ -170,6 +171,8 @@ def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
     monkeypatch.setattr(ute, "_build_session", session)
     monkeypatch.setattr(ute, "_broker", lambda: w.broker)
+    # Task 5539: the resolve of the lock asks a stub of PyPI.
+    stub_pypi(monkeypatch)
 
     @contextlib.contextmanager
     def bound(member: str, org: str) -> Any:
