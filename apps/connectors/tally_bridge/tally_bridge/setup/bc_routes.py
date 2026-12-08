@@ -186,6 +186,9 @@ class BcSetupApi:
             self._store.save(new)
         except SettingsError as exc:
             return _json({"error": str(exc)}, 400)
+        except OSError:
+            log.warning("setup: the settings could not be written")
+            return _json({"error": "The settings could not be saved. Try again."}, 500)
         self._live.replace(new)
         return None
 
@@ -228,11 +231,17 @@ class BcSetupApi:
         secret = body.get("secret") or ""
         if not isinstance(secret, str) or len(secret) > MAX_SECRET:
             return None, "The key is too long."
+        url = f"{'http' if tls == 'plain' else 'https'}://{host}:{port}"
         if not secret:
-            saved = self._saved()
+            # The saved key goes only to the server that it was saved for. A
+            # new server, port or instance needs the key again, so a changed
+            # address never receives the old key.
+            saved, now = self._saved(), self._live.current
+            what = "password" if auth == "windows" else "web service access key"
             if saved is None or saved.user != user:
-                what = "password" if auth == "windows" else "web service access key"
                 return None, f"Type the {what}."
+            if url != now.bc_url or instance != now.bc_instance:
+                return None, f"The server changed. Type the {what} again."
             secret = saved.secret
         if auth == "basic" and not (user.isascii() and secret.isascii()):
             # §3.8.15.3: Basic auth fails with a character outside ASCII.
@@ -242,7 +251,6 @@ class BcSetupApi:
             )
         if auth == "windows" and "\\" not in user:
             return None, "Type the domain user as DOMAIN\\user."
-        url = f"{'http' if tls == 'plain' else 'https'}://{host}:{port}"
         return {
             "url": url, "instance": instance, "tls": tls, "auth": auth,
             "user": user, "secret": secret,
@@ -287,14 +295,31 @@ class BcSetupApi:
             return _json({"error": str(exc)}, 400)
         from tally_bridge.bc.credentials import BcCredential
 
+        # The credential and the settings change together. When the settings
+        # save fails, the store gets its old credential back, so it never
+        # holds a new key beside an old server.
+        before = self._saved()
         try:
             self._credentials.save(BcCredential(user=typed["user"], secret=typed["secret"]))
         except Exception:
             log.warning("setup: the BC credential could not be stored")
             return _json({"error": "The key could not be stored. Try again."}, 500)
         if (failed := self._save(new)) is not None:
+            self._restore(before)
             return failed
         return _json({"bc": self.block(new)})
+
+    def _restore(self, before: BcCredential | None) -> None:
+        """Put the credential of the store back as it was before a failed save."""
+        if self._credentials is None:
+            return
+        try:
+            if before is None:
+                self._credentials.delete()
+            else:
+                self._credentials.save(before)
+        except Exception:
+            log.warning("setup: the BC credential could not be put back")
 
     # --- Step 4: Test connection -----------------------------------------------------
 

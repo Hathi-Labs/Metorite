@@ -107,6 +107,7 @@ class Answers:
 
 def make(tmp_path, settings: dict | None = None, creds=None, reader=None, link=None,
          answers: Answers | None = None, no_store: bool = False):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "settings.json"
     if settings is None:
         settings = {"BC_ENABLED": "true"}
@@ -244,14 +245,72 @@ def test_the_server_step_saves_the_details_and_the_key_goes_to_the_store_only(tm
     assert not any(KEY in t for t in answers.texts)
 
 
-def test_an_empty_key_keeps_the_saved_key_of_the_same_user(tmp_path, fake):
-    creds = MemoryBcStore(BcCredential(USER, KEY))
+def test_an_empty_key_keeps_the_saved_key_of_the_same_user_and_server(tmp_path, fake):
+    creds = MemoryBcStore()
     c, api, *_ = make(tmp_path, creds=creds)
     with c:
+        first = api("POST", "/setup/api/bc/server", server_body(fake))
         same = api("POST", "/setup/api/bc/server", server_body(fake, secret=""))
         other = api("POST", "/setup/api/bc/server", server_body(fake, user="OTHER", secret=""))
+    assert first.status_code == 200
     assert same.status_code == 200 and creds.load() == BcCredential(USER, KEY)
     assert other.status_code == 400 and "access key" in other.json()["error"]
+
+
+@pytest.mark.parametrize("change", ["server", "port", "instance"])
+def test_an_empty_key_is_refused_for_a_new_server_and_reaches_no_new_host(
+    tmp_path, fake, change
+):
+    """Review P2: the saved key goes only to the server that it was saved
+    for. A new host, port or instance with an empty key is refused, and the
+    next Test sends nothing to the new place."""
+    new_fake = FakeBc()
+    new_fake.start()
+    try:
+        creds = MemoryBcStore()
+        c, api, live, *_ = make(tmp_path, creds=creds)
+        _host, port = new_fake.url.split("://")[1].split(":")
+        moved = {
+            "server": {"server": "localhost", "port": int(port)},
+            "port": {"port": int(port)},
+            "instance": {"instance": "BC240"},
+        }[change]
+        with c:
+            assert api("POST", "/setup/api/bc/server", server_body(fake)).status_code == 200
+            r = api("POST", "/setup/api/bc/server", server_body(fake, secret="", **moved))
+            test = api("POST", "/setup/api/bc/test", {})
+        assert r.status_code == 400 and "server changed" in r.json()["error"], r.text
+        assert "key again" in r.json()["error"]
+        assert live.current.bc_url == fake.url and live.current.bc_instance == INSTANCE
+        assert creds.load() == BcCredential(USER, KEY)
+        assert test.status_code == 200  # the test still reads the old, saved server
+        assert new_fake.seen == []
+    finally:
+        new_fake.stop()
+
+
+def test_a_failed_settings_save_puts_the_old_credential_back(tmp_path, fake, monkeypatch):
+    """Review P2: the store never holds a new key beside the old server."""
+    from tally_bridge.settings import SettingsError
+
+    creds = MemoryBcStore(BcCredential("OLDUSER", "old-key"))
+    c, api, live, *_ = make(tmp_path, creds=creds)
+
+    def refuse(self, settings):
+        raise SettingsError("The settings file cannot be written.")
+
+    monkeypatch.setattr(FileSettingsStore, "save", refuse)
+    with c:
+        r = api("POST", "/setup/api/bc/server", server_body(fake))
+    assert r.status_code == 400 and "cannot be written" in r.json()["error"]
+    assert creds.load() == BcCredential("OLDUSER", "old-key")
+    assert live.current.kind == "tally" and live.current.bc_url == ""
+
+    empty = MemoryBcStore()
+    c, api, *_ = make(tmp_path / "2", creds=empty)
+    with c:
+        assert api("POST", "/setup/api/bc/server", server_body(fake)).status_code == 400
+    assert empty.load() is None
 
 
 @pytest.mark.parametrize(
