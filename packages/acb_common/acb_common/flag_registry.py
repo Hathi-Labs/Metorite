@@ -69,7 +69,8 @@ class FlagRegistry(BaseSettings):
     # is the run's member gets 403 `answer_own_run`, and a question that the
     # asker marks `giver_only` refuses a stand-in (403 `answer_giver_only`).
     # An agent sets `giver_only` through `ask_on_task` and the edge. SW-121g
-    # (task 5459) builds that half, dark and not merged. The mark binds only
+    # (task 5459) builds that half. The key is live in the tool, and this flag
+    # keeps its effect dark. The mark binds only
     # where the org keeps addressed questions for the addressee.
     # Off, the routes answer 404 and no stand-in has a right. The one reader
     # is `gateway.routes.projects.filters.answer_stand_ins_on`. A SIGHUP reload

@@ -4209,7 +4209,7 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Q24a to Q24h are ANSWERED, 2026-12-04 (answer `8e5baab5`, task 4821).** The owner chose "Approve the spec with every recommended answer". "The answers to Q24a to Q24h" below holds each answer, and one reading of the orchestrator.
 
-**SW-121a is BUILT except the create and revoke bell (task 5456), dark, 2026-12-06 (task 5037), merged 2026-12-08 (PR 3953, cd2b3d4c64).** It builds the stand-in record (migration 653), its four routes, the `stand_in` arm of `answer_right`, `answer_own_run` and the `giver_only` mark. A flag of its own keeps it dark: `AGENT_ANSWER_STAND_INS_ORGS`. The bell of a create and of a revoke is NOT built. It waits for an owner choice (task 5456), and its R8 case is a strict xfail. The edge half of `giver_only` is built by SW-121g (task 5459), dark, not merged.
+**SW-121a is BUILT except the create and revoke bell (task 5456), dark, 2026-12-06 (task 5037), merged 2026-12-08 (PR 3953, cd2b3d4c64).** It builds the stand-in record (migration 653), its four routes, the `stand_in` arm of `answer_right`, `answer_own_run` and the `giver_only` mark. A flag of its own keeps it dark: `AGENT_ANSWER_STAND_INS_ORGS`. The bell of a create and of a revoke is NOT built. It waits for an owner choice (task 5456), and its R8 case is a strict xfail. The edge half of `giver_only` is built by SW-121g (task 5459). The key is live in the tool, and its effect is dark behind `AGENT_ANSWER_STAND_INS_ORGS`.
 
 **SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
@@ -4460,11 +4460,11 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - **An agent connection** gets 403 on each of the four routes, the reads too. The table of the routes says "A person" for each.
     - **Repair round (2026-12-06).** The stand-in must still be an active member of the bound org. So a member who left does not answer on a session that still says admin. The stamp reads the record again. A revoke that commits between the two reads gives the 403 of a revoked record. No answer is stored as `stand_in` without a live record. The lock of the cap names the org. The comment shows the display name of the addressee.
     - Deferred: the actor `stand_in` of the matrix (`test_signal_matrix_r8.py`). The SW-121d notes leave it to this slice. The SW-121a row names no matrix cell, so it waits for SW-121e, which adds the reader cells of `stand_in` beside it.
-- **SW-121g · The edge half of `giver_only` (task 5459). BUILT, dark, 2026-12-06 (task 5459), not merged.**
+- **SW-121g · The edge half of `giver_only` (task 5459). BUILT 2026-12-06 (task 5459). The key is live, and its effect is dark.**
   - **Scope.** `ask_on_task` takes an optional `giver_only` (`flag_flip`, `production`, `money` or `identity`). It needs `for`, and the edge refuses it without `for` before any write. The edge shows `content.giver_only` on the question and `run_activity` shapes. The lane text and the playbook tell an agent to mark such a question. No gateway logic changes.
   - **Done when.** A call with `giver_only` and `for` reaches the gateway with the mark. A call with `giver_only` and no `for` gets a ToolError and writes nothing. A question shows its mark, and an unknown value shows `null`. A stand-in gets 403 `answer_giver_only` on a marked question where the org keeps addressed questions for the addressee and `AGENT_ANSWER_STAND_INS_ORGS` is on.
-  - **Fence.** `tests/unit/test_mcp_edge_giver_only.py` (new) and `tests/unit/test_edge_projection_fence.py`.
-  - **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
+  - **Fence.** `tests/unit/test_mcp_edge_giver_only.py` (new) and `tests/unit/test_edge_projection_fence.py`. The 403 of a stand-in is proven by `tests/unit/test_answer_stand_ins_r8.py` (SW-121a).
+  - **Risk.** HIGH (who may answer an identity question). **Gate.** AGENT-SAFE. The key is live, and its effect is dark. **Depends on.** SW-121a.
 - **SW-121b · The settings surface and the card action (task 5038).**
   - **Scope.** The panel, the header button and the menu item of the card. Client only.
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
