@@ -24,6 +24,8 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import CodeEditor from "@/components/CodeEditor";
+import { buildFileTree, type FileTreeDir as CodeFileTreeDir } from "@/lib/code/fileTree";
+import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import UnsavedMark from "@/components/UnsavedMark";
 import AgentChat from "@/components/AgentChat";
 import SandboxedHtml from "@/components/SandboxedHtml";
@@ -53,6 +55,7 @@ import {
 import { runAllScenarios, type TestResult, type TestScenario } from "../../lib/testRunner";
 import type { AppFile, AppMeta, Checkpoint, GrantEntry } from "../../lib/types";
 import { productName } from "@/lib/brand";
+import { teamName } from "@/lib/brandText";
 
 /** A pending `cc.tools.call()` confirm, waiting on the builder's decision. */
 type PendingToolConfirm = CcToolConfirmRequest & {
@@ -197,64 +200,8 @@ function isBuildBasedApp(manifest: Record<string, unknown> | undefined): boolean
   return manifestEntry(manifest).startsWith("dist/");
 }
 
-/** Monaco's language id for a workspace file, by extension. Falls back to
- * plaintext for anything unrecognized rather than guessing. */
-function monacoLanguage(path: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  switch (ext) {
-    case "tsx":
-    case "ts":
-      return "typescript";
-    case "jsx":
-    case "js":
-    case "mjs":
-      return "javascript";
-    case "json":
-      return "json";
-    case "html":
-    case "htm":
-      return "html";
-    case "css":
-      return "css";
-    case "md":
-      return "markdown";
-    default:
-      return "plaintext";
-  }
-}
-
-/** One directory level of the Advanced view's file tree — `files` are leaf
- * paths at this level, `dirs` are nested subtrees keyed by directory name. */
-interface FileTreeDir {
-  dirs: Map<string, FileTreeDir>;
-  files: AppFile[];
-}
-
-function emptyTreeDir(): FileTreeDir {
-  return { dirs: new Map(), files: [] };
-}
-
-/** Groups a flat file list into a tree by path segments — today's apps are
- * shallow (index.html, src/*.tsx), but this scales correctly to any depth
- * without revisiting the grouping logic later. */
-function buildFileTree(files: AppFile[]): FileTreeDir {
-  const root = emptyTreeDir();
-  for (const f of files) {
-    const segments = f.path.split("/").filter(Boolean);
-    let node = root;
-    for (let i = 0; i < segments.length - 1; i++) {
-      const name = segments[i];
-      let child = node.dirs.get(name);
-      if (!child) {
-        child = emptyTreeDir();
-        node.dirs.set(name, child);
-      }
-      node = child;
-    }
-    node.files.push(f);
-  }
-  return root;
-}
+/** One directory level of the Advanced view's file tree (`lib/code/fileTree.ts`). */
+type FileTreeDir = CodeFileTreeDir<AppFile>;
 
 const ADVANCED_VIEW_STORAGE_KEY = "cc-app-workshop-advanced-view";
 
@@ -700,7 +647,7 @@ function PublishModal({
                 ],
                 [
                   "org",
-                  "Everyone at Fracktal",
+                  `Everyone at ${teamName()}`,
                   "Listed in Custom Apps for the whole team",
                 ],
               ] as const

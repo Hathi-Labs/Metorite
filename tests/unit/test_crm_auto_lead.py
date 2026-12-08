@@ -502,6 +502,37 @@ async def test_dw3_an_unknown_external_sender_becomes_exactly_one_lead(
     assert rows[0]["status_id"]  # `_resolve_status` ran — NOT NULL satisfied
 
 
+async def test_a_history_mail_makes_no_lead(db: FakeCrmDB, on: None) -> None:
+    """WS-17 HIST-2b (email §14.4.5b, D-EM-74): the candidates skip history
+    through ``import_window.history_sql``. A member act can classify a
+    history mail, and ``activated_at`` can be older than the history, so
+    only the predicate stops a lead from old mail. A mail that Metorite held
+    before the first extend keeps its treatment. The R8 half is
+    ``test_email_history_consumers_r8.py`` (``test_auto_lead_skips_history``).
+    """
+    _ready(db)
+    db.rows("email_accounts")[0].update(history_before=_at(4),
+                                        history_set_at=_at(6))
+    # ``old@`` arrived at day 3, below the mark, and landed at day 7, after
+    # the mark was set: it is history. ``kept@`` arrived at day 3 too, but
+    # landed at day 2, before the first extend: it keeps its treatment. The
+    # stranger is new mail.
+    landed = {"old@acmerobotics.com": _at(7), "kept@acmerobotics.com": _at(2),
+              STRANGER: _at(7)}
+    for address, thread in (("old@acmerobotics.com", "t-old"),
+                            ("kept@acmerobotics.com", "t-kept")):
+        _message(db, address=address, received_at=_at(3),
+                 processed_at=_at(7), thread_id=thread)
+    _message(db, received_at=_at(7))
+    for row in db.rows("email_messages"):
+        row["created_at"] = landed[row["from_address"]["email"]]
+
+    stats = await auto_lead.create_leads_from_new_mail(ACCOUNT_ID)
+
+    assert stats["candidates"] == 2
+    assert {r["email"] for r in _leads(db)} == {"kept@acmerobotics.com", STRANGER}
+
+
 async def test_a_mailbox_of_another_org_makes_no_lead_without_rls(
     db: FakeCrmDB, on: None,
 ) -> None:

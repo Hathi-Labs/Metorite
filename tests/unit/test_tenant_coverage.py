@@ -528,6 +528,86 @@ def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_public_doors_table_is_tenant_scoped() -> None:
+    """STU-O1 (task 1506, ``crm_conversational.md`` CRM-M10, migration 607).
+    ``public_doors`` holds the public surfaces of one organization. A public
+    request finds its org only through the SECURITY DEFINER lookup, so the
+    table must never be exempt, and the committed policy phase must carry it
+    (R5)."""
+    gen = _generator()
+    assert "public_doors" in gen.discover_tables()
+    assert "public_doors" not in gen.EXEMPT
+    assert "public_doors" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions"])
+def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
+    """CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10, migration
+    612). A web form and its submissions hold the data of one organization,
+    and a submission holds what an outside person typed. Neither may be
+    exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["team_channels", "team_channel_participants"])
+def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
+    """CH-TEAM-1a (task 2442, ``whatsapp_assistant_channel.md`` §19.3,
+    migration 647). A team channel and its participants hold the data of one
+    organization, and a participant holds a phone or an address. Neither may
+    be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
+    """FO-43b (task 5512, ``whatsapp_assistant_channel.md`` §19.3, migration
+    649). A policy binds a channel of one organization to one of its groups,
+    and it decides what the bot posts there. It may not be exempt, and the
+    committed policy phase must carry it (R5)."""
+    table = "team_channel_policies"
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_crm_consents_table_is_tenant_scoped() -> None:
+    """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
+    migration 622). A consent row holds what an outside person agreed to,
+    and their address. It may never be exempt, and the committed policy
+    phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "crm_consents" in gen.discover_tables()
+    assert "crm_consents" not in gen.EXEMPT
+    assert "crm_consents" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE crm_consents FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_api_org_templates_table_is_tenant_scoped() -> None:
     """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
     ``api_org_templates`` holds the API templates that one org approved. It
@@ -581,7 +661,13 @@ def test_a_child_run_is_a_row_of_the_tenant_scoped_runs_table() -> None:
         assert word not in body, word
     from gateway.routes.projects import agent_runs
 
-    assert "organization_id" not in agent_runs._INSERT_CHILD_SQL
+    # Task 5005: the live arm of the insert reads the org of the bound
+    # session (``OWN_CONNECTION_LIVE_SQL``). So the fence reads the column
+    # list only, and the insert still never writes the column.
+    columns = agent_runs._INSERT_CHILD_SQL.split(")", 1)[0]
+    assert columns.startswith("INSERT INTO pm_agent_runs (task_id,"), columns
+    assert "organization_id" not in columns
+    assert agent_runs.OWN_CONNECTION_LIVE_SQL in agent_runs._INSERT_CHILD_SQL
     assert "bound_org" in agent_runs._CHILDREN_SQL
 
 
@@ -896,7 +982,8 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_record_changes", "studio_batches", "studio_batch_items",
               "studio_saved_views", "studio_object_counters", "integration_attention",
               "studio_mcp_tool_approvals", "member_action",
-              "studio_record_files"],
+              "studio_record_files", "studio_org_account_approvals",
+              "studio_code_lists", "studio_codes", "studio_code_favourites"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,
@@ -1149,9 +1236,14 @@ async def test_live_catalog_has_column_force_and_policy() -> None:
     from acb_common.db import get_db
     from sqlalchemy import text
 
+    from tests.unit._tenant_ladder import HARNESS_POLICY
+
     gen = _generator()
     session = await get_db()
     try:
+        # AROH-1i (task 5058): only a PRODUCT policy counts. The harness-only
+        # owner-parity policy of a Cloud SQL scratch database must never make a
+        # table with no product policy pass.
         rows = (await session.execute(text("""
             SELECT c.relname                AS table_name,
                    c.relrowsecurity         AS rls_enabled,
@@ -1160,11 +1252,12 @@ async def test_live_catalog_has_column_force_and_policy() -> None:
                             WHERE col.table_name = c.relname
                               AND col.column_name = 'organization_id') AS has_col,
                    EXISTS (SELECT 1 FROM pg_policies p
-                            WHERE p.tablename = c.relname)             AS has_policy
+                            WHERE p.tablename = c.relname
+                              AND p.policyname <> :harness)           AS has_policy
               FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public' AND c.relkind = 'r'
-        """))).mappings().all()
+        """), {"harness": HARNESS_POLICY})).mappings().all()
     finally:
         await session.close()
 
@@ -1217,3 +1310,51 @@ async def test_app_role_cannot_bypass_rls() -> None:
     assert row is not None
     assert not row[0], "the app connects as a SUPERUSER — RLS does not apply to it"
     assert not row[1], "the app role has BYPASSRLS — RLS does not apply to it"
+
+
+@pytest.mark.parametrize("table", ["mail_suppressions", "mail_optout_links"])
+def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
+    """CRM-FORMS S13a (task 5348, ``crm_conversational.md`` S13 build notes,
+    migration 633). The suppression list and the opt-out links hold the
+    address hashes of one organization, and a public door writes them. Neither
+    may be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_crm_form_mails_table_is_tenant_scoped() -> None:
+    """CRM-FORMS S13b (task 5349, ``crm_conversational.md`` S13 build notes,
+    migration 644). A queue row holds the address of an outside person and
+    the mailbox that mails them. It may never be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "crm_form_mails" in gen.discover_tables()
+    assert "crm_form_mails" not in gen.EXEMPT
+    assert "crm_form_mails" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["data_sets", "data_set_rows"])
+def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
+    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 646). A
+    dataset holds rows that one member fetched from a source of the org.
+    Neither table may be exempt, and the committed policy phase must carry
+    each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

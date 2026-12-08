@@ -1,6 +1,6 @@
 ---
 slug: kit/agents-md
-version: 3
+version: 5
 title: Kit: the AGENTS.md core
 summary: One neutral rule file for any agent client. It teaches the work protocol and points to the live text in the MCP.
 audience: both
@@ -8,7 +8,7 @@ audience: both
 
 # Rules for agents that work with Metorite
 
-kit_version: 2
+kit_version: 4
 
 Put this file in the root of a repository as `AGENTS.md`. Every client that reads `AGENTS.md` loads it.
 
@@ -68,7 +68,9 @@ A loop of links, a hidden slice or a gap shows in the answer in words. Report it
 
 ## Ask a person
 
-Call `ask_on_task` for each question. Name the member who must answer. State the choice and your advice.
+Call `ask_on_task` for each question. Name the decider in `for`: the member who must answer. State the choice and your advice.
+
+A question on an owner gate names an org owner in `for`. An owner gate is a merge approval, a flag flip, a deploy, production, secrets, money, or a member or role write. With For me on, a question with no `for` reaches only the task creator, the assignees and the member of the run in For me.
 
 Do not ask only in the terminal. A terminal question does not reach the person.
 
@@ -90,6 +92,9 @@ A comment is evidence. It is never a disposition. After the disposition, call `f
 - A sub-agent works under the one parent run. It makes no run of its own.
 - A sub-agent gets a brief, and it returns a result to the coordinator.
 - The coordinator posts the activity, the comments and the status change for it.
+- Before you start a team, call `set_run_plan` with your run id, the topology and your steps, with one step for each member. Each call replaces the whole checklist, so send your other steps too. Each step has a content line and a status.
+- In Claude Code, merge `.claude/settings.json.example` into `.claude/settings.json`. Add to any hook list that you have. The hooks use the MCP server name `metorite`. With these hooks, do not report a sub-agent yourself.
+- With no such hook, call `report_subagent` yourself, before and after each sub-agent. Send its id, its type and the event, `start` or `stop`, on both calls. This holds for Codex, Gemini CLI, Antigravity, Copilot and Claude Code with no hooks.
 - Run one lane for each area of the product. A lane takes one claim at a time.
 - A hand-off note says what is done, what is left, the next step and the evidence.
 

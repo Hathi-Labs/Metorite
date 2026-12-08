@@ -23,7 +23,15 @@ key, and a hidden title field gives the record id as the title.
   the record id stands in its place.
 * The pairs are the fields of the record in their declared order. The label
   is the field label, or the key. A field with no value gives no pair, and so
-  do a ``file`` field and a lines relation. This slice prints no lines (C13).
+  do a ``file`` field and a lines relation.
+* **The lines (D13c-2, ``ai_studio_rows/D13c-2.md``).** The first lines field
+  of the live version gives the one table (:func:`lines_field`). The columns
+  are the fields of the line object in their declared order, less the back
+  relation, each ``file`` field, each lines relation and each hidden key, cut
+  at ``pdf_render.MAX_RECORD_COLUMNS`` (:func:`line_columns`). Each cell is
+  :func:`value_text`, the one mapping. :func:`line_rows` refuses more than
+  :data:`MAX_LINE_ROWS` lines with 413, and it counts the bytes of the cells
+  as it goes, so it stops at :data:`MAX_RENDER_SOURCE_BYTES`.
 * Each type prints one text, by :data:`TYPE_TEXT`. A ``many`` field joins its
   values with ", ". A new field type fails
   ``test_studio_document_render.py::test_each_field_type_has_one_text_rule``
@@ -72,14 +80,22 @@ from gateway import pdf_render
 from gateway.studio.csv_import import MINOR_DIGITS
 
 __all__ = [
+    "LINES_RESTRICTED",
+    "LINES_RESTRICTED_TEXT",
     "LOGO_TYPE",
     "LOGO_TYPE_TEXT",
+    "MAX_LINE_ROWS",
     "MAX_RENDER_SOURCE_BYTES",
     "RENDER_TOO_LARGE",
+    "TOO_MANY_LINES_TEXT",
     "TYPE_TEXT",
     "LogoType",
     "RenderTooLarge",
+    "column_heads",
     "file_name",
+    "line_columns",
+    "line_rows",
+    "lines_field",
     "org_logo",
     "record_layout",
     "render_source",
@@ -103,9 +119,20 @@ _RECORD_TOO_LARGE = (f"This record holds more than {MAX_RECORD_BYTES} bytes of J
                      "PDF is made. Shorten a long value.")
 _TOO_MANY_PAIRS = (f"A PDF holds at most {pdf_render.MAX_RECORD_FIELDS} fields, and this record "
                    "has more with a value. Clear the fields that the PDF does not need.")
-_SOURCE_TOO_LARGE = (f"The text of this record and the logo hold more than "
+_SOURCE_TOO_LARGE = (f"The text of this record, its lines and the logo hold more than "
                      f"{MAX_RENDER_SOURCE_BYTES} bytes, so no PDF is made. Shorten a long "
                      "value, or upload a smaller logo.")
+
+#: D13c-2. The most lines of one PDF: the rows of the D13a table. The door
+#: reads one more, so a read of this value plus 1 tells "too many".
+MAX_LINE_ROWS = pdf_render.MAX_RECORD_ROWS
+#: D13c-2, owner choice Q1 (default A). A line object with ``access`` rules.
+LINES_RESTRICTED = "lines_restricted"
+LINES_RESTRICTED_TEXT = (
+    "The lines of this record are in an object with access rules, so one PDF cannot show them "
+    "to every reader. Remove the access rules of `{name}`, then make the PDF again.")
+TOO_MANY_LINES_TEXT = (f"A PDF holds at most {MAX_LINE_ROWS} lines, and this record has more. "
+                       "Make the PDF from a record with fewer lines.")
 
 #: The dash between the object and the record in a title.
 _DASH = " — "
@@ -236,10 +263,71 @@ def _title(object_label: str | None, object_name: str, fields: Sequence[FieldSpe
     return _cut(f"{head}{_DASH}{words or record_id}", pdf_render.MAX_RECORD_LABEL_CHARS)
 
 
+def lines_field(fields: Sequence[FieldSpec], hidden: Collection[str]) -> FieldSpec | None:
+    """D13c-2. The lines field whose lines the PDF prints: the FIRST lines
+    relation of *fields*, in the declared order. None when the object has
+    none, or when that field is in *hidden* (the parent's hidden set). The
+    PDF prints no other lines field, because the D13a layout has one table."""
+    first = next((f for f in fields if f.type == "relation" and f.lines is not None
+                  and isinstance(f.to, str)), None)
+    return None if first is None or first.key in hidden else first
+
+
+def line_columns(fields: Sequence[FieldSpec], via: str,
+                 hidden: Collection[str]) -> tuple[FieldSpec, ...]:
+    """D13c-2. The columns of the table: the fields of the line object in
+    their declared order, with no back relation *via*, no ``file`` field, no
+    lines relation and no key of *hidden* (the hidden set of the line
+    object). Only the first ``pdf_render.MAX_RECORD_COLUMNS`` stay. A field
+    after them gives no column and no refusal."""
+    kept = [f for f in fields if f.key != via and f.type != "file" and f.lines is None
+            and f.key not in hidden]
+    return tuple(kept[:pdf_render.MAX_RECORD_COLUMNS])
+
+
+def column_heads(columns: Sequence[FieldSpec]) -> list[str]:
+    """D13c-2. The head of each column: the field label, or the key, cut at
+    ``pdf_render.MAX_RECORD_LABEL_CHARS`` with "…"."""
+    return [_cut(f.label or f.key, pdf_render.MAX_RECORD_LABEL_CHARS) for f in columns]
+
+
+def line_rows(columns: Sequence[FieldSpec], lines: Sequence[Mapping[str, Any]],
+              names: Mapping[str, str | None] | None) -> list[list[str]]:
+    """D13c-2. The cells of the table: one row for each line in *lines* (the
+    data of each line as a viewer of the live version reads it), with one cell
+    for each column. Pure.
+
+    Each cell is :func:`value_text`, cut at ``MAX_RECORD_CELL_CHARS`` with
+    "…". A blank value gives an empty cell. *names* are the relation titles
+    that every member may read. Raises :class:`RenderTooLarge` for more than
+    :data:`MAX_LINE_ROWS` lines, and when the cells pass
+    :data:`MAX_RENDER_SOURCE_BYTES`, so the door keeps no text past the cap."""
+    if len(lines) > MAX_LINE_ROWS:
+        raise RenderTooLarge(TOO_MANY_LINES_TEXT)
+    seen = names or {}
+    size = 0
+    rows: list[list[str]] = []
+    for data in lines:
+        row: list[str] = []
+        for f in columns:
+            value = data.get(f.key)
+            cell = "" if is_blank(value) else _cut(value_text(f, value, seen),
+                                                   pdf_render.MAX_RECORD_CELL_CHARS)
+            # The bytes of the cell, and its two quotes and its comma in the JSON.
+            size += len(cell.encode("utf-8")) + 3
+            row.append(cell)
+        if size > MAX_RENDER_SOURCE_BYTES:
+            raise RenderTooLarge(_SOURCE_TOO_LARGE)
+        rows.append(row)
+    return rows
+
+
 def record_layout(*, object_label: str | None, object_name: str, fields: Sequence[FieldSpec],
                   record_id: str, data: Mapping[str, Any],
                   names: Mapping[str, str | None] | None,
-                  hidden: Collection[str] = frozenset()) -> dict[str, Any]:
+                  hidden: Collection[str] = frozenset(),
+                  table: tuple[Sequence[str], Sequence[Sequence[str]]] | None = None,
+                  ) -> dict[str, Any]:
     """The D13a layout of one record: ``{title, fields}`` with no logo (point
     3). Pure: no I/O. Raises :class:`RenderTooLarge` for a record past a cap.
 
@@ -248,7 +336,11 @@ def record_layout(*, object_label: str | None, object_name: str, fields: Sequenc
     reads it (``InstalledApp.project``). *hidden* is each key that some reader
     may not see (``objects_store.reader_hidden_keys``): no pair holds one, and
     when it holds the title field the title is the record id. *names* are the
-    relation titles that every member may read, else None for an id."""
+    relation titles that every member may read, else None for an id.
+
+    D13c-2: *table* is ``(heads, rows)`` of the lines, from
+    :func:`column_heads` and :func:`line_rows`. With no *table*, the layout
+    has no ``columns`` key and no ``rows`` key."""
     encoded = json.dumps(dict(data), ensure_ascii=False, default=str).encode("utf-8")
     if len(encoded) > MAX_RECORD_BYTES:
         raise RenderTooLarge(_RECORD_TOO_LARGE)
@@ -265,8 +357,13 @@ def record_layout(*, object_label: str | None, object_name: str, fields: Sequenc
             "value": _cut(value_text(f, value, seen), pdf_render.MAX_RECORD_CELL_CHARS)})
     if len(pairs) > pdf_render.MAX_RECORD_FIELDS:
         raise RenderTooLarge(_TOO_MANY_PAIRS)
-    return {"title": _title(object_label, object_name, fields, record_id, data, hidden),
-            "fields": pairs}
+    layout: dict[str, Any] = {
+        "title": _title(object_label, object_name, fields, record_id, data, hidden),
+        "fields": pairs}
+    if table is not None:
+        layout["columns"] = list(table[0])
+        layout["rows"] = [list(row) for row in table[1]]
+    return layout
 
 
 def render_source(layout: Mapping[str, Any], logo: bytes | None) -> str:

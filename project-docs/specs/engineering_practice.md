@@ -507,6 +507,12 @@ that is *currently running*:
 - The contract half (drop, tighten) is a **separate, later** migration. Two
   releases, never one.
 
+**Seed an RLS table one org at a time** (owner 2026-12-05, task 5207, answer
+a372dadf). A migration that seeds rows for every org into an RLS table loops
+over `organization` in a `DO` block. Each pass calls
+`set_config('app.tenant_id', org::text, true)` before its `INSERT ... SELECT`.
+The fence is `tests/unit/test_migration_backfill_binds_tenant.py`.
+
 **Rollback: we cannot, and should stop implying we can.** A forward-only numbered
 ladder with no blue/green means recovery is **roll forward or restore from
 backup** — not `git revert`. That is an acceptable choice at this scale, and it
@@ -670,6 +676,11 @@ A change is done when **all** of these hold — not when CI is green:
    ledger lines, the deployed SHA, the log line. "The deploy job passed" has been
    wrong four times in one day.
 6. The owning spec's status header is updated in the same PR (R4).
+7. **A sync or connector feature reads zero on its health check.** Its health
+   check reads zero on a live canary 24 hours after the release (D254). The lane
+   posts that evidence on the task before it moves the task to done. Advisory
+   until DIG-6 adds `tests/unit/test_data_health_coverage.py`.
+   `email_app_master_plan.md` §24.5 owns the rule.
 
 ## 7a. Two-speed delivery: build first, harden when the feature is done
 
@@ -774,7 +785,7 @@ LBB-2, the claim gate, dark (task 4041, both flags empty, no flip); LBB-4
 (task 4042); LBB-3a (task 4043); LBB-1a (task 4044); LBB-6a (task 4045). LBB-2b (task 4056)
 merged as 021ea5cd55, live at the next release. LBB-5a (task 4046)
 merged as 07960d5b5d, and the premerge default is unchanged. LBB-2c (task 4064) is built
-(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. Not built: LBB-1b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
+(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. LBB-1b is built, and `on` stays off. Not built: LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
 Spec task: 4040 (LBB-0). Part A, the backlog itself, is task 4019 (lane-land)
 and task 4039 (pc-land-core). `ci_velocity.md` points here.
 
@@ -1458,17 +1469,17 @@ uv run ruff check scripts/home_server/landing_sweeper.py tests/unit/test_landing
 
 ### 7b.6 LBB-1: done means live (task 4044)
 
-**Status: LBB-1a built (report only). LBB-1b not built (verified against code 2026-11-27).** Rung 1. The demo:
+**Status: LBB-1a built (report only). LBB-1b built, dark (2026-12-04). `on` is not set, and the units are not installed.** Rung 1. The demo:
 the owner reads `~/lanes/live-check.tsv` on the box and sees, for each merge
 of the last three days, whether production runs it. LBB-1 has two parts.
 - **LBB-1a (this build): a report.** After each release slot, a box script
   lists each recent merge and says whether production runs it. It writes only
   its own file. Tier STANDARD. The build is AGENT-SAFE.
-- **LBB-1b (later): the board.** The merger lane moves a task to Done only
-  when the report says LIVE, and leaves a "merged, not live" comment before
-  that. This changes step f of `scripts/home_server/lanes/lane-merge.md`.
-  metorite-78 makes that change after one day of the report. A script cannot
-  write the board yet: the box has no Metorite credential (task 1819).
+- **LBB-1b (built dark): the board.** In mode `on`, the merger lane moves a
+  task to Done only when the report says LIVE, and leaves a "merged, not live"
+  comment before that. Steps f and f2 of
+  `scripts/home_server/lanes/lane-merge.md` hold the work. The script writes
+  no board: the box has no Metorite credential (task 1819).
 
 **What runs.** `scripts/home_server/live_check.py` (Python standard library,
 plus `git`). The units `scripts/home_server/metorite-live-check.service` and
@@ -1481,8 +1492,9 @@ answer-watcher timer does.
 
 **The env file** (mode 0600, no secret). Its full key set:
 - `LIVE_CHECK_MODE`: a missing file or `off` (the default) exits 0 with no
-  call. `dry` writes the report. Any other value reads as `off` and logs one
-  line to stderr, which journald keeps.
+  call. `dry` writes the report. `on` writes the report, and the merger acts
+  on it (LBB-1b). Any other value reads as `off` and logs one line to stderr,
+  which journald keeps.
 - `LIVE_CHECK_GATEWAY_URL`: the production gateway, with no default. When it
   is missing, the run writes one `UNKNOWN` line and exits 0.
 
@@ -1562,9 +1574,30 @@ PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider \
 uv run ruff check scripts/home_server/live_check.py tests/unit/test_live_check.py
 ```
 
+**LBB-1b, the rules of mode `on`.**
+- `live_check.py --mode` prints `off`, `dry` or `on`. It reads the variable,
+  else the env file of the unit. It does no other work.
+- `live_check.py --live <sha>...` reads `/version` once and prints
+  `LIVE`, `NOT_LIVE`, `REVERTED` or `UNKNOWN` for each full SHA. Only `LIVE`
+  is a proof.
+- In `on`, step f records each merge of a task in `~/lanes/live-wait.tsv`.
+  Step f2 closes the task only when every recorded merge is `LIVE`. The file
+  has no time window, so a late release loses nothing.
+- A reverted commit stays an ancestor. So `--live` prints `REVERTED` when main
+  or the deployed SHA holds a commit with the line `This reverts commit
+  <sha>`. Step f2 does not close such a task. It asks on the task. A hand
+  revert with no such line is not seen (advisory).
+- The report of `on` equals the report of `dry`.
+
+**Done when (LBB-1b):** `tests/unit/test_live_check.py` holds the mode reader,
+`--live`, and the mode words of `lane-merge.md` steps f and f2. The
+agent that follows those steps is advisory: no test runs it.
+
 **Rollout (not in the build).** Install and enable the units, and set
-`LIVE_CHECK_MODE=dry` with the production gateway URL: gate `deploy`. After
-one day, metorite-78 changes lane-merge.md step f (LBB-1b).
+`LIVE_CHECK_MODE=dry` with the production gateway URL: gate `deploy`. Read one
+day of the report. **Before `on`:** `next-ticket.md` and CLAUDE.md still let a
+lane set Done at the merge. Change that rule in the same change as the flip,
+else a lane closes a task that is not live.
 
 ### 7b.7 LBB-6: visibility (task 4045)
 

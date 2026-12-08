@@ -11,6 +11,12 @@
  *
  * Layout decisions come from useViewMode(); component-level tweaks elsewhere can
  * rely on plain Tailwind responsive prefixes (kept in sync via the viewport meta).
+ *
+ * ⚠️ The page never mounts again when the layout changes (task 4807). The two
+ * layouts are two frames, but the page renders through ONE portal at ONE place
+ * in the React tree. A frame only lends its `<main>` to the portal's host.
+ * Before, a turn of a tablet mounted the page again, and a box token that
+ * shows once was lost. Fence: `e2e/shell-breakpoint-keeps-page.spec.ts`.
  */
 
 import Button from "@/components/ui/Button";
@@ -28,6 +34,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
 import Sidebar, { NeedsCount } from "@/components/Sidebar";
@@ -40,6 +47,7 @@ import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
 import AccountStateBanner from "@/components/AccountStateBanner";
 import WelcomeDialog from "@/components/WelcomeDialog";
+import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
 import { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { DrawerAccountFoot, DrawerAccountHeader } from "@/components/AccountSwitcher";
@@ -116,12 +124,15 @@ type MobileDrawerCtx = {
   close: () => void;
 };
 
-const MobileDrawerCtx = createContext<MobileDrawerCtx>({
+/** The drawer of a desktop: there is none, so open and close do nothing. */
+const NO_DRAWER: MobileDrawerCtx = {
   isOpen: false,
   shows: "sheet",
   open: () => {},
   close: () => {},
-});
+};
+
+const MobileDrawerCtx = createContext<MobileDrawerCtx>(NO_DRAWER);
 
 export function useMobileDrawer(): MobileDrawerCtx {
   return useContext(MobileDrawerCtx);
@@ -138,6 +149,22 @@ export function useMobileDrawer(): MobileDrawerCtx {
  */
 const FULL_MAIN =
   "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
+
+/**
+ * The host of the page (task 4807). The shell makes it once, and the page
+ * renders into it through a portal. Each frame's `<main>` takes it in its ref,
+ * so the host moves to the new `<main>` and React keeps the page as it is.
+ * `display: contents` gives the host no box of its own, so the page lays out
+ * in `<main>` as it did before. The server never draws the page here: the
+ * shell holds the door until access resolves, and that happens in the browser.
+ */
+function makePageHost(): HTMLDivElement | null {
+  if (typeof document === "undefined") return null;
+  const host = document.createElement("div");
+  host.setAttribute("data-shell-page", "");
+  host.style.display = "contents";
+  return host;
+}
 
 // ---------------------------------------------------------------------------
 // AppShell
@@ -213,6 +240,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // D99: the chat bar and the one assistant, behind their own flag.
   const [chatOn] = useState(() => shellChatOn());
 
+  // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
+  const [pageHost] = useState(makePageHost);
+  const holdPage = useCallback(
+    (main: HTMLElement | null) => {
+      if (main && pageHost && pageHost.parentNode !== main) main.appendChild(pageHost);
+    },
+    [pageHost],
+  );
+
   const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);
     setDrawerKind(kind);
@@ -265,6 +301,73 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // ── The page, at one place in the tree (task 4807) ───────────────────────
+  // CP-2j: the banner sits INSIDE the scrolling column, above the page, so it
+  // scrolls away rather than eating vertical space on every screen. It
+  // renders nothing for an `active` org, the common case.
+  const pageBody = (
+    <>
+      <AccountStateBanner />
+      <AccessGate>{children}</AccessGate>
+    </>
+  );
+  // With no host (no document), the page draws in `<main>` itself.
+  const page = pageHost ? createPortal(pageBody, pageHost, "page") : null;
+  const inMain = page ? null : pageBody;
+  // ── The chrome hosts, at one place in the tree (task 5205) ────────────────
+  // Each one holds state that a resize must not lose: a running focus timer
+  // (`FocusSession`), a live recording (`RecordingDock`, `LiveDock`), an open
+  // dialog (`ModeQuestion`, `WelcomeDialog`) and the guide's step
+  // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
+  // frame to sit in. Both layouts get this one list, and it comes BEFORE the
+  // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
+  // the same layer, as they did. One order changed on purpose: the page sits in
+  // the chrome, so a page overlay of the same layer (a modal scrim at z-60, 70
+  // or 80) now paints over a dock or the focus room, where it painted under
+  // them before. The scrim then dims the dock behind it. The phone's one difference is a prop:
+  // `GuideHost` takes `phone`. The docks place themselves with responsive
+  // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
+  // a turn of a tablet stopped the timer and dropped the recording. Fences:
+  // `src/components/appShellHosts.test.ts` and
+  // `e2e/shell-hosts-keep-state.spec.ts`.
+  const hosts = (
+    <>
+      <GuideHost phone={isMobile} />
+      {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+      <ModeQuestion />
+      <WelcomeDialog />
+      {/* Focus Mode session: full-screen room, or, minimized, a compact timer
+          strip that extends the bottom bar upward on a phone. */}
+      <FocusSession />
+      {/* D-PM-38 (S5) — the store's subtask question. Global, like the
+          store: Focus Mode and the Calendar complete tasks too. */}
+      <SubtaskPromptHost />
+      {/* Live recording dock — on a phone it sits above the bottom nav (and
+          above the Focus pill when both are up), so the menu bar never clips it. */}
+      <RecordingDock />
+      {/* Server-side "live now" presence (bot calls / other devices). */}
+      <LiveDock />
+    </>
+  );
+  // Both layouts return this one wrapper, so React matches the two trees down
+  // to `page`, and only the chrome changes. The fold has no rail on a phone,
+  // so it is off there. The drawer is a phone's only, so a desktop gets none.
+  const shell = (chrome: ReactNode) => (
+    <SidebarFoldProvider placement="rail" off={isMobile}>
+      <MobileDrawerCtx.Provider
+        value={
+          isMobile
+            ? { isOpen: drawerOpen, shows: drawerKind, open: openDrawer, close: closeDrawer }
+            : NO_DRAWER
+        }
+      >
+        {hosts}
+        {chrome}
+        {page}
+      </MobileDrawerCtx.Provider>
+    </SidebarFoldProvider>
+  );
+
   // ── Desktop layout ───────────────────────────────────────────────────────
   if (!isMobile) {
     // Three frames (`desktopFrame`, fenced in `shellNav.test.ts`). `full` is
@@ -282,10 +385,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // "Full-height sidebar"). The shell bar sits over the page column only.
     // It replaces the full-width bar of 2026-10-09, whose fold control sat
     // outside the sidebar.
-    return (
-      <SidebarFoldProvider placement="rail">
+    return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
-        <GuideHost />
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -298,15 +399,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       both shell flags. */}
                   {chatOn ? (
                     <AssistantWorkArea assistant={<AssistantDock />}>
-                      <main className={FULL_MAIN}>
-                        <AccountStateBanner />
-                        <AccessGate>{children}</AccessGate>
+                      <main ref={holdPage} className={FULL_MAIN}>
+                        {inMain}
                       </main>
                     </AssistantWorkArea>
                   ) : (
-                    <main className={FULL_MAIN}>
-                      <AccountStateBanner />
-                      <AccessGate>{children}</AccessGate>
+                    <main ref={holdPage} className={FULL_MAIN}>
+                      {inMain}
                     </main>
                   )}
                 </div>
@@ -316,10 +415,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         ) : (
           <Sidebar />
         )}
-        {/* CP-2j: the banner sits INSIDE the scrolling column, above the page,
-            so it scrolls away rather than eating vertical space on every
-            screen. It renders nothing for an `active` org, which is the
-            overwhelmingly common case. */}
         {/* NS-1: with the shell bar on, one constant row across the top
             holds the command bar. Each app draws its own title bar under it
             (`AppTopBar`, owner 2026-10-10). Off, the page column is exactly
@@ -327,19 +422,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {frame === "column" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <ShellFrame>
-              <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-                <AccountStateBanner />
-                <AccessGate>{children}</AccessGate>
+              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto">
+                {inMain}
               </main>
             </ShellFrame>
           </div>
         ) : frame === "classic" ? (
-          <main className="flex-1 min-w-0 overflow-auto">
-            <AccountStateBanner />
-            <AccessGate>{children}</AccessGate>
+          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto">
+            {inMain}
           </main>
         ) : null}
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, in every frame. Under the shell
             bar's right end when the bar is on. Near the top, beside the
             sidebar head that holds the control, when it is off. */}
@@ -350,12 +442,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* WS-51 S5: unread marks, the finished toast, and the hidden tab's
             title and favicon. It draws nothing. */}
         <RunSignalsHost />
-        <FocusSession />
-        {/* D-PM-38 (S5) — the store's subtask question. Global, like the
-            store: Focus Mode and the Calendar complete tasks too. */}
-        <SubtaskPromptHost />
-        <RecordingDock />
-        <LiveDock />
 
         {/* Floating "Mobile view" pill — only when desktop is forced on a phone. */}
         {isNarrow && forceDesktop && (
@@ -367,16 +453,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             Mobile view
           </button>
         )}
-      </div>
-      </SidebarFoldProvider>
+      </div>,
     );
   }
 
   // ── Mobile layout ────────────────────────────────────────────────────────
-  return (
-    <MobileDrawerCtx.Provider
-      value={{ isOpen: drawerOpen, shows: drawerKind, open: openDrawer, close: closeDrawer }}
-    >
+  return shell(
+    <>
       <PhoneNavFlag />
       {/* No top app bar on mobile — every screen is reachable from the bottom
           nav, so pages get the full viewport. pt-safe on the shell keeps
@@ -388,19 +471,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {shellBarOn() ? (
           // The same command bar, and its keys, with no row on the phone.
           <ShellFrame bar={false}>
-            <main className="flex-1 min-h-0 overflow-y-auto pb-nav">
-              <AccountStateBanner />
-              <AccessGate>{children}</AccessGate>
+            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+              {inMain}
             </main>
           </ShellFrame>
         ) : (
-          <main className="flex-1 min-h-0 overflow-y-auto pb-nav">
-            <AccountStateBanner />
-            <AccessGate>{children}</AccessGate>
+          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+            {inMain}
           </main>
         )}
-        <GuideHost phone />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, as a bottom sheet. The Menu
             drawer holds the control, with the shell bar flag on or off. */}
         <ActivityHost placement="sheet" />
@@ -430,15 +509,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <MobileBottomNavInner pathname={pathname} toggleView={toggleView} />
         </div>
 
-        {/* Focus Mode session: full-screen room, or — minimized — a compact
-            timer strip that extends the bottom bar upward. */}
-        <FocusSession />
-        <SubtaskPromptHost />
-        {/* Live recording dock — sits above the bottom nav (and above the Focus
-            pill when both are up), so the menu bar never clips it. */}
-        <RecordingDock />
-        {/* Server-side "live now" presence (bot calls / other devices). */}
-        <LiveDock />
         {/* D99: the one assistant, as a full-height sheet that ends at the nav's top edge (MOB-9). */}
         {chatOn ? <AssistantDock phone /> : null}
 
@@ -467,7 +537,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
       </div>
-    </MobileDrawerCtx.Provider>
+    </>,
   );
 }
 

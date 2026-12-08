@@ -235,7 +235,7 @@ def _shown(context: str, key: str) -> list[str]:
 # ── The shape of the four tools ──────────────────────────────────────────────
 
 
-def test_the_four_tools_join_the_pack_after_the_other_twelve() -> None:
+def test_the_four_tools_join_the_pack_after_the_other_thirteen() -> None:
     """Mutation: drop a tool from the pack, the family or the owner scope -> red."""
     from acb_skills import skill_families as sf
 

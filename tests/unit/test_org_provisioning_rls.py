@@ -29,19 +29,21 @@ function, proves provisioning then fails, and restores it.
 """
 from __future__ import annotations
 
-import os
 import uuid
+import warnings
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("orgprov_rls")
+_orgprov_rls_clone = module_clone("orgprov_rls")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -65,10 +67,43 @@ _APP_ROLE = "acb_rls_probe"
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    yield eng
-    eng.dispose()
+    try:
+        yield eng
+    finally:
+        _drop_probe_role(eng)
+        eng.dispose()
+
+
+def _drop_probe_role(eng) -> None:
+    """Remove the probe role, so it does not leak onto the shared server.
+
+    A role belongs to the cluster, and the GRANTs belong to the clone. So the
+    grants go first (``DROP OWNED`` in the clone, before ``module_clone`` drops
+    it), then the role goes on a plain autocommit connection.
+
+    Another database of the cluster may still hold grants to the role, for
+    example a parallel run or a run before this fixture existed. Then Postgres
+    refuses the drop (2BP01). This fixture never touches another database, so
+    it leaves the role in place and warns.
+    """
+    with eng.begin() as c:
+        exists = c.execute(
+            text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": _APP_ROLE}
+        ).first()
+        if exists:
+            c.execute(text(f"DROP OWNED BY {_APP_ROLE}"))
+    maint = create_engine(_TENANT_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    try:
+        with maint.connect() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {_APP_ROLE}"))
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "2BP01":
+            raise
+        warnings.warn(
+            f"{_APP_ROLE} still has grants in another database, so it stays: {exc.orig}",
+            stacklevel=1)
+    finally:
+        maint.dispose()
 
 
 @pytest.fixture
@@ -110,6 +145,9 @@ def forced_rls(db):
             f"DO $$ BEGIN IF NOT EXISTS ("
             f"  SELECT 1 FROM pg_roles WHERE rolname = '{_APP_ROLE}') THEN"
             f"  CREATE ROLE {_APP_ROLE} NOLOGIN; END IF; END $$;"))
+        # SET ROLE and DROP OWNED BY need a membership when the login is not a
+        # superuser (Cloud SQL). CREATE ROLE gives none there, so grant it.
+        c.execute(text(f"GRANT {_APP_ROLE} TO CURRENT_USER"))
         c.execute(text(
             f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text(
@@ -126,9 +164,9 @@ def forced_rls(db):
             c.execute(text(
                 f"CREATE POLICY {table}_tenant_isolation ON {table}"
                 "    USING      (organization_id ="
-                "        current_setting('app.tenant_id', true)::uuid)"
+                "        NULLIF(current_setting('app.tenant_id', true), '')::uuid)"
                 "    WITH CHECK (organization_id ="
-                "        current_setting('app.tenant_id', true)::uuid)"))
+                "        NULLIF(current_setting('app.tenant_id', true), '')::uuid)"))
     try:
         yield
     finally:
@@ -251,9 +289,8 @@ class TestTheFenceIsNotVACUOUS:
             # what the gateway starts from.
             fresh = create_engine(_TENANT_URL, future=True, poolclass=NullPool)
             try:
-                with pytest.raises(Exception) as caught:
-                    with fresh.begin() as c:
-                        _provision_as_app_role(c, _slug())
+                with pytest.raises(Exception) as caught, fresh.begin() as c:
+                    _provision_as_app_role(c, _slug())
             finally:
                 fresh.dispose()
             assert "row-level security" in str(caught.value).lower(), (

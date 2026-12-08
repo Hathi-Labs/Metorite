@@ -115,14 +115,14 @@ from __future__ import annotations
 import contextlib
 import re
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.brand import branded
-from acb_common.studio_manifest import MAX_DEPTH
+from acb_common.studio_manifest import CONNECTION_NOT_ALLOWED, CONNECTION_REFUSED, MAX_DEPTH
 from acb_skills import skill_packs, tool_search
 from acb_skills.hidden_text import body_hidden_problem, hidden_problem
 from acb_skills.skill_slug import slug_from_name  # the one shared slug (STU-F8a)
@@ -134,6 +134,7 @@ from gateway.routes.studio import actions, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.packages import SHARE_RIGHT
 from gateway.routes.workflows import stop_flag
+from gateway.routes.workflows.engine.graph import trigger_connection_issues
 from gateway.studio import skill_tests
 from gateway.studio import skills_store as store
 from pydantic import BaseModel, StrictInt, ValidationError
@@ -279,17 +280,47 @@ def _count_problem(ids: Sequence[str]) -> str | None:
     return None
 
 
-def _catalog_problem(ids: Sequence[str], known: frozenset[str]) -> str | None:
-    """The first action of *ids* that the catalog *known* does not serve."""
+def _catalog_problem(ids: Sequence[str], known: Mapping[str, str]) -> str | None:
+    """The first action of *ids* that the catalog *known* does not serve.
+
+    STU-I11a-f1: an ``mcp:`` action of a server that the member may not use
+    gets ``CONNECTION_NOT_ALLOWED``. That sentence names no tool, and it does
+    not depend on whether the server exists."""
     for i, action in enumerate(ids):
-        if action not in known:
+        cls = known.get(action)
+        if cls == CONNECTION_REFUSED:
+            return f"$.actions[{i}]: {CONNECTION_NOT_ALLOWED}"
+        if cls is None:
             return f"$.actions[{i}]: the catalog serves no action {_short(action)}"
     return None
 
 
-async def _catalog_ids() -> frozenset[str]:
-    """The ids of the catalog for the bound org. It opens its own session."""
-    return frozenset(str(row["id"]) for row in await actions.catalog_rows())
+def _resume_ids(ids: Sequence[str], known: Mapping[str, str], *,
+                holder: bool, move: tuple[str, str]) -> list[str]:
+    """The ids that the catalog check of a move to ``published`` reads.
+
+    A holder who resumes the skill of another member (STU-J3c-2) undoes a
+    stop. The owner passed the connection check when the owner saved the
+    version. So an action of a server that the HOLDER may not use does not
+    block the resume (STU-I11a-f1). A run checks the grant again. Each other
+    move, and each other id, keeps the check."""
+    if not (holder and move == ("paused", "published")):
+        return list(ids)
+    return [a for a in ids if known.get(a) != CONNECTION_REFUSED]
+
+
+async def _catalog_ids(user: UserContext) -> Mapping[str, str]:
+    """The catalog of the member *user* for the bound org, as ``{id: class}``.
+    It opens its own session. The MCP rows hold only the servers that the
+    member may use (STU-I11a-f1, ``actions.MemberClasses``).
+
+    LNK-4b part b: the MCP read takes ``"flag"``, not ``"fresh"``. The owner
+    chose it (task 5190, 5 Dec 2026). The catalog check makes no call through
+    the link, so a skill stays valid while the machine is off. A run of the
+    skill still takes the 60 s filter."""
+    may_use = actions.member_check(user)
+    return actions.MemberClasses(
+        await actions.catalog_rows(may_use=may_use, link_filter="flag"), may_use)
 
 
 def _actions_of(body: dict[str, Any]) -> list[str]:
@@ -297,9 +328,28 @@ def _actions_of(body: dict[str, Any]) -> list[str]:
     return [str(a) for a in found] if isinstance(found, list) else []
 
 
+def _connections_problem(body: Mapping[str, Any]) -> str | None:
+    """WS-STU I1c. The one sentence of what breaks the grammar of I1a in the
+    ``connections`` of *body*, or None. Each item is ``mcp:<server>`` or a
+    provider id, or an object with ``name``, ``as`` and ``scopes`` only. A
+    name comes once, and a body names at most ``MAX_CONNECTIONS`` of them.
+
+    It calls THE one check of that grammar outside a manifest,
+    ``graph.trigger_connection_issues``, and writes no copy of it. It lives
+    here and not in ``skills_store.check_body``, because the store imports no
+    routes layer and no manifest validator (A2, fenced by
+    ``test_studio_skills_r8.py``). Every writer of a version runs
+    :func:`_precheck`. The sentence says "skill" where the check says
+    "trigger", and it never echoes a value."""
+    issues = trigger_connection_issues(None, dict(body))
+    if not issues:
+        return None
+    return "body.connections: " + issues[0].message.replace("trigger", "skill")
+
+
 def _precheck(body: dict[str, Any]) -> list[str]:
-    """The depth, store and count checks of a version body, in order. Each
-    refusal is 422. They need no catalog. Answers the action ids."""
+    """The depth, store, connections and count checks of a version body, in
+    order. Each refusal is 422. They need no catalog. Answers the action ids."""
     if _too_deep(body, MAX_DEPTH):
         raise _deep_body()
     try:
@@ -308,6 +358,9 @@ def _precheck(body: dict[str, Any]) -> list[str]:
         raise _refuse(422, str(exc)) from None
     except RecursionError:
         raise _deep_body() from None
+    problem = _connections_problem(body)  # I1c
+    if problem is not None:
+        raise _refuse(422, problem)
     ids = _actions_of(body)
     problem = _count_problem(ids)
     if problem is not None:
@@ -315,18 +368,18 @@ def _precheck(body: dict[str, Any]) -> list[str]:
     return ids
 
 
-def _catalog_check(ids: list[str], known: frozenset[str]) -> None:
+def _catalog_check(ids: list[str], known: Mapping[str, str]) -> None:
     problem = _catalog_problem(ids, known) if ids else None
     if problem is not None:
         raise _refuse(422, problem)
 
 
-async def _check_body(body: dict[str, Any]) -> None:
+async def _check_body(body: dict[str, Any], user: UserContext) -> None:
     """The three checks of a version body, in order. Each refusal is 422.
     Run it before the store session opens."""
     ids = _precheck(body)
     if ids:
-        _catalog_check(ids, await _catalog_ids())
+        _catalog_check(ids, await _catalog_ids(user))
 
 
 @contextlib.contextmanager
@@ -433,7 +486,7 @@ async def create_skill(
     if not slug:
         raise _refuse(422, "The name gives no slug. Send a slug of letters and digits.")
     if new.body is not None:
-        await _check_body(new.body)
+        await _check_body(new.body, user)
     async with _tenant_session() as db:
         with _store_errors():
             skill = await store.create_skill(
@@ -513,7 +566,7 @@ async def add_skill_version(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     sid = _skill_id(skill_id)
     new = _parse(_NewVersion, payload)
-    await _check_body(new.body)
+    await _check_body(new.body, user)
     async with _tenant_session() as db:
         with _store_errors():
             # F4a: a body with no ``tests`` keeps the tests of the newest
@@ -550,7 +603,7 @@ async def undo_skill_version(
     sid = _skill_id(skill_id)
     expected = _parse(_Undo, payload).expected_version
     # The catalog read opens its own session, so it runs before the store one.
-    known = await _catalog_ids()
+    known = await _catalog_ids(user)
     async with _tenant_session() as db:
         with _store_errors():
             # The row lock holds until the commit. A second undo waits here,
@@ -598,7 +651,8 @@ async def set_skill_state(
         raise _refuse(422, f"The state must be one of {', '.join(store.STATES)}")
     # A publish checks the actions against the catalog. Read it first,
     # because the catalog read opens its own session.
-    known = await _catalog_ids() if target == "published" else frozenset()
+    known = (await _catalog_ids(user) if target == "published"
+             else actions.MemberClasses((), None))
     async with _tenant_session() as db:
         with _store_errors():
             # The row lock holds until the commit. A second move waits here,
@@ -631,7 +685,9 @@ async def set_skill_state(
                 # The store refuses a hidden character since F1b. A body or a
                 # column that an older store kept stops here, so it never
                 # goes live.
-                problem = (_count_problem(ids) or _catalog_problem(ids, known)
+                checked = _resume_ids(ids, known, move=move,
+                                      holder=owner != user.email.strip().lower())
+                problem = (_count_problem(ids) or _catalog_problem(checked, known)
                            or body_hidden_problem(newest.body)
                            or hidden_problem(skill.name, "name")
                            or hidden_problem(skill.description, "description"))
@@ -743,7 +799,7 @@ async def run_skill_tests(
     inputs = _check_inputs(req.inputs)
     cap = _request_cap(req.cap)
     if req.body is not None:
-        await _check_body(req.body)
+        await _check_body(req.body, user)
     async with _tenant_session() as db:
         with _store_errors():
             if await store.get_skill(db, user.email, sid) is None:
@@ -985,7 +1041,7 @@ _LOAD_CODES = frozenset({"unresolved_variable", "too_long"})
 
 
 def _the_proposal(base: dict[str, Any], req: _Repair | _Approve,
-                  classes: dict[str, str], skill: Any, org: str) -> tuple[dict[str, Any], str]:
+                  classes: Mapping[str, str], skill: Any, org: str) -> tuple[dict[str, Any], str]:
     """Check 7: the proposal from the base body, its contract, the body
     checks and the load check of the skill pack. Answers the proposal and its
     repair key. A refusal is 422, spends nothing and writes no row. The load
@@ -1002,7 +1058,7 @@ def _the_proposal(base: dict[str, Any], req: _Repair | _Approve,
     problem = skill_repair.check_contract(base, proposed, classes)
     if problem is not None:
         raise _code(422, problem)
-    _catalog_check(_precheck(proposed), frozenset(classes))
+    _catalog_check(_precheck(proposed), classes)
     key = skill_repair.body_key(proposed)
     pack = skill_packs.build(
         str(skill.id), skill.name, skill.description, int(skill.current_version or 1),
@@ -1060,7 +1116,7 @@ async def repair_skill(
 
     member = user.email.strip().lower()
     # The catalog read opens its own session, so it runs before the store one.
-    classes = {str(r["id"]): str(r["class"]) for r in await actions.catalog_rows()}
+    classes = await _catalog_ids(user)
     async with _tenant_session() as db:
         with _store_errors():
             skill = await store.get_skill(db, member, sid)             # check 3
@@ -1176,7 +1232,7 @@ async def approve_skill_repair(
     from gateway.studio import skill_repair, skill_runs
 
     member = user.email.strip().lower()
-    classes = {str(r["id"]): str(r["class"]) for r in await actions.catalog_rows()}
+    classes = await _catalog_ids(user)
     async with _tenant_session() as db:
         with _store_errors():
             # The row lock holds until the commit. A second approve waits
@@ -1210,7 +1266,7 @@ async def approve_skill_repair(
             problem = skill_repair.check_contract(base.body, proposed, classes)
             if problem is not None:
                 raise _code(422, problem)
-            _catalog_check(_precheck(proposed), frozenset(classes))
+            _catalog_check(_precheck(proposed), classes)
             stored = await store.add_version(db, member, sid, proposed)
             if stored is None:
                 raise HTTPException(status_code=404, detail=NOT_FOUND)

@@ -108,6 +108,7 @@ acb-skills     = { workspace = true }
 acb-memory     = { workspace = true }
 acb-auth       = { workspace = true }
 acb-playbook   = { workspace = true }
+acb-schema-budget = { workspace = true }
 gateway        = { workspace = true }
 orchestrator  = { workspace = true }
 ingestion     = { workspace = true }
@@ -171,4 +172,5 @@ markers = [
     "integration: requires docker-compose stack",
     "slow: long-running tests",
     "sandbox_docker: needs a Docker daemon, and builds and runs the coding sandbox image (WS-43)",
+    "r8_scale: a scale or timing case of an R8 file. It skips where R8_DB_VCPU is under 2 (task 5372, tests/conftest.py)",
 ]

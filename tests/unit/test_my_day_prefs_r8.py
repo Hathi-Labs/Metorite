@@ -311,6 +311,32 @@ async def test_push_prompt_is_one_members_own(db) -> None:
     assert _stored(db, b_email) == []
 
 
+async def test_setup_is_one_members_own_and_keeps_the_other_keys(db) -> None:
+    """WS-OB OB-1b: ``setup`` merges as one key, is private to its member, and
+    ``setup_status`` reads the skip marks that the route wrote."""
+    from gateway.setup_status import setup_status
+
+    a_email, b_email = _address(), _address()
+    db.made.extend([a_email, b_email])
+    a, b = _member(a_email), _member(b_email)
+    state = {"hidden_at": "2026-11-02T10:00:00Z", "done_seen_at": None,
+             "skipped": {"first_project": "2026-11-02T10:05:00Z"}}
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, a, "mutes", ["overdue"])
+        saved = await _put(db.org_a, a, "setup", state)
+        assert saved == {"mutes": ["overdue"], "setup": state}
+        assert await _get(db.org_a, b) == {}
+        assert await _get(db.org_b, a) == {}
+        # A second write replaces the whole object and keeps the other keys.
+        again = await _put(db.org_a, a, "setup", {"hidden_at": None})
+        assert again["mutes"] == ["overdue"]
+        assert again["setup"] == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
+        await _put(db.org_a, a, "setup", state)
+        steps = {s["id"]: s["status"] for s in await setup_status(db.org_a, a_email)}
+        assert steps["first_project"] in ("skipped", "done")
+    assert _stored(db, b_email) == []
+
+
 async def _muted(org: str, email: str) -> frozenset[str]:
     from acb_common.db import tenant_session
     from gateway.routes.shell.prefs import muted_rules

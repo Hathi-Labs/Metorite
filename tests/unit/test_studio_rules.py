@@ -739,7 +739,7 @@ def test_a_machine_parses_and_round_trips() -> None:
 
 def test_the_closed_list_of_kinds() -> None:
     kinds = ("range", "unique", "group_sum_min", "state_machine", "formula", "rollup",
-             "hierarchy", "timer")
+             "hierarchy", "timer", "lookup")
     assert kinds == sr.RULE_KINDS
     assert sr.TIMER in sr._PARSERS and sr.TIMER in sr._KIND_KEYS
     assert sr.ROLLUP in sr._PARSERS and sr.ROLLUP in sr._KIND_KEYS
@@ -2122,6 +2122,91 @@ def test_the_store_skips_a_timer_in_the_checks_of_a_write() -> None:
     first = loop.body[0]
     assert isinstance(first, ast.If) and "TIMER" in ast.unparse(first.test), ast.unparse(first)
     assert isinstance(first.body[0], ast.Continue)
+
+
+# ── E9c-1: the bell of a timer ──────────────────────────────────────────────
+#
+# Two optional keys, `warn_before` and `person`, together or not at all. The
+# bell read is in `test_shell_needs_r8.py` (R8).
+
+_BELL_SPECS: list[dict[str, Any]] = [
+    *_TIMER_SPECS,
+    {"key": "agent", "type": "person", "hot": True},
+    {"key": "cold_agent", "type": "person"},
+]
+BELL_FIELDS = [sf.parse_field_spec(s) for s in _BELL_SPECS]
+_BELL = {**_TIMER, "warn_before": 3600, "person": "agent"}
+
+
+def test_a_timer_bell_parses_and_round_trips() -> None:
+    rule = sr.parse_rule(_BELL)
+    assert (rule.warn_before, rule.person) == (3600, "agent")
+    assert rule.stored() == _BELL
+    assert sr.stored_rules([rule.stored()]) == (rule,)
+    assert rule.hot_keys() == ("due", "state", "agent")
+    sr.check_rules_fit([rule], BELL_FIELDS)
+    for edge in (sr.TIMER_WARN_MIN_S, sr.TIMER_WARN_MAX_S):
+        assert sr.parse_rule({**_BELL, "warn_before": edge}).warn_before == edge
+
+
+def test_an_old_timer_parses_as_before() -> None:
+    """R6: a timer saved before E9c-1 has no bell, and its JSON is the same."""
+    old = {"name": "sla", "kind": "timer", "field": "due"}
+    rule = sr.parse_rule(old)
+    assert (rule.warn_before, rule.person) == (None, None)
+    assert rule.stored() == old
+    assert sr.parse_rule(_TIMER).stored() == _TIMER
+
+
+@pytest.mark.parametrize("spec", [
+    {**_TIMER, "warn_before": 3600},
+    {**_TIMER, "person": "agent"},
+    {**_BELL, "warn_before": True},
+    {**_BELL, "warn_before": False},
+    {**_BELL, "warn_before": 59},
+    {**_BELL, "warn_before": 604_801},
+    {**_BELL, "warn_before": 3600.0},
+    {**_BELL, "warn_before": "3600"},
+    {**_BELL, "warn_before": None},
+    {**_BELL, "person": "Agent"},
+    {**_BELL, "person": None},
+    {**_BELL, "person": "due"},
+])
+def test_a_bad_timer_bell_is_refused(spec: dict[str, Any]) -> None:
+    exc = _bad_timer(spec)
+    assert exc.rule == "sla"
+
+
+@pytest.mark.parametrize(("over", "words"), [
+    ({"person": "missing"}, "not a field"),
+    ({"person": "note"}, "one person field"),
+    ({"person": "cold_agent"}, "must be hot"),
+])
+def test_a_timer_bell_that_does_not_fit_is_refused(over: dict[str, Any], words: str) -> None:
+    with pytest.raises(ConstraintError) as info:
+        sr.check_rules_fit([sr.parse_rule({**_BELL, **over})], BELL_FIELDS)
+    assert words in info.value.message
+
+
+def test_a_many_person_field_is_refused_as_the_person_of_a_bell() -> None:
+    """A `many` field cannot turn hot through the spec parser, so the check
+    builds the field by hand: the fit itself must refuse it."""
+    many = sf.FieldSpec(key="agent", type="person", many=True, hot=True)
+    fields = [*TIMER_FIELDS, many]
+    with pytest.raises(ConstraintError) as info:
+        sr.check_rules_fit([sr.parse_rule(_BELL)], fields)
+    assert "one person field" in info.value.message
+
+
+def test_the_bell_does_not_change_the_arm_print() -> None:
+    """E9c-1 decision 2: a new `warn_before` or `person` re-arms no breach."""
+    pytest.importorskip("gateway.studio.objects_store", reason="gateway not installed")
+    from gateway.studio.objects_store import timer_print
+
+    base = sr.parse_rule(_TIMER)
+    bell = sr.parse_rule(_BELL)
+    other = sr.parse_rule({**_BELL, "warn_before": 60, "person": "secret"})
+    assert timer_print(bell) == timer_print(base) == timer_print(other) == {"field": "due"}
 
 
 # ── WS-OPS OPM-1: a hot relation is a key (operations_apps.md §3.2) ───────────

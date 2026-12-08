@@ -60,6 +60,7 @@ import { MessageContent } from "@/app/email/components/MessageContent";
 import { LabelChip } from "@/app/email/components/LabelChip";
 import { useEmailStore } from "@/app/email/lib/emailStore";
 import { emailLink } from "@/app/email/lib/emailLink";
+import { NO_DATE } from "@/app/email/lib/utils";
 import { ToolCardShell, DismissableCard } from "@/components/ToolCardShell";
 import { useDismissedToolCards, dismissToolCard } from "@/lib/dismissedTools";
 import { placementOf } from "@/lib/chatPlacement";
@@ -1062,10 +1063,11 @@ interface ParsedRow {
 }
 
 /** Compact "Jun 28, 3:42 PM" for ordering messages within a thread. */
-function threadDate(iso: string): string {
-  if (!iso) return "";
+function threadDate(iso: string | null): string {
+  // DIG-3 (task 5254): a mail with no date reads "No date", never "now".
+  if (!iso) return NO_DATE;
   const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
+  if (isNaN(d.getTime())) return NO_DATE;
   return d.toLocaleString([], {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });

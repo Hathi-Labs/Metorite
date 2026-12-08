@@ -73,3 +73,41 @@ def test_no_jsx_entity_text_right_after_a_brand_expression(path):
     # Write the space as {" "}.
     code = _code_only(path.read_text(encoding="utf-8"), python=False)
     assert re.findall(r"(?:productName|aProduct)\(\)\} [^<{}`]*&[a-z]+;", code) == []
+
+
+# AROH-3b (task 4244): the fence over the whole tree. A new file that names
+# the product in code fails here without a line in a list. A kept file needs
+# a reason on this table.
+_TREE_KEPT = {
+    "lib/brand.ts": "the brand table: the master of the names",
+    "lib/machineHealthNames.ts": "the install folder and task names that machine_health_report.py reads on every brand (MCAP-5a)",
+    "lib/emailOtp.ts": "the sender default; an Aroh deployment sets EMAIL_OTP_FROM",
+    "lib/ownerTurn.fixture.ts": "a test fixture for a prompt of the backend",
+}
+
+
+def _tree_files():
+    for path in sorted(CP.rglob("*")):
+        name = path.name
+        if path.suffix not in (".ts", ".tsx") or name.endswith(".d.ts"):
+            continue
+        if re.search(r"\.(test|spec)\.", name) or "__tests__" in path.parts:
+            continue
+        yield path
+
+
+def test_whole_tree_has_no_literal_metorite():
+    found = {}
+    for path in _tree_files():
+        rel = path.relative_to(CP).as_posix()
+        if rel in _TREE_KEPT:
+            continue
+        code = _code_only(path.read_text(encoding="utf-8"), python=False)
+        hits = [ln.strip() for ln in code.splitlines() if re.search(r"\bMetorite\b", ln)]
+        if hits:
+            found[rel] = hits[:2]
+    assert found == {}, f"name the product through lib/brand.ts, or keep the file with a reason: {found}"
+
+
+def test_kept_tree_files_exist():
+    assert all((CP / rel).exists() for rel in _TREE_KEPT)

@@ -33,7 +33,116 @@ const full: Profile = {
     { id: "f1", text: "I work in Bengaluru", kind: "work", source: "chat", at: "2026-10-23T11:00:00Z" },
     { id: "f2", text: "I run on Mondays", kind: "routine", source: "settings", at: "2026-10-20T08:00:00Z" },
   ],
+  concerns: [],
 };
+
+describe("What I watch (PZ-55)", () => {
+  const watching: Profile = {
+    ...full,
+    concerns: [
+      { id: "fc1", text: "Overdue invoices from Acme", kind: "concern", source: "chat", at: "2026-11-28T09:00:00Z" },
+    ],
+  };
+
+  it("draws nothing of the section while the flag is off and no topic is stored", () => {
+    for (const html of [draw({ profile: full }), draw({ profile: full, concernsOn: false })]) {
+      expect(html).not.toContain("What I watch");
+      expect(html).not.toContain("assistant-watch");
+    }
+  });
+
+  it("flag off with a stored topic: the section draws with Delete and no Edit", () => {
+    for (const html of [draw({ profile: watching }), draw({ profile: watching, concernsOn: false })]) {
+      expect(html).toContain('id="assistant-watch"');
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+      expect(html).not.toContain('aria-label="Edit topic"');
+      expect(html).toContain("watch-edit-off");
+      expect(html).toContain("you cannot edit a topic now");
+      // The jump link comes with the section.
+      expect(html).toMatch(/>What I watch<\/button>/);
+      // The topic is never in the list of facts, so no kind Select draws for it.
+      const facts = html.slice(html.indexOf('id="assistant-facts"'), html.indexOf('id="assistant-watch"'));
+      expect(facts).not.toContain("Overdue invoices from Acme");
+    }
+  });
+
+  it("flag on: no line says editing is off", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain('aria-label="Edit topic"');
+    expect(html).not.toContain("watch-edit-off");
+  });
+
+  it("the count of the facts matches what the member sees, with the flag off too", () => {
+    const many: Profile = {
+      ...full,
+      facts: Array.from({ length: CAPS.facts - 1 }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, kind: "about" as const })),
+      concerns: watching.concerns,
+    };
+    for (const concernsOn of [true, false]) {
+      const html = draw({ profile: many, concernsOn });
+      // The cap counts the topic, and the topic shows on the page, so the member can delete it.
+      expect(html).toContain(`You have ${CAPS.facts} facts. Delete one to add another.`);
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+    }
+  });
+
+  it("shows the date as a readable day", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain("Watching since 28 Nov 2026");
+    expect(html).not.toContain("Watching since 2026-11-28");
+  });
+
+  it("lists the member's own topics with Edit and Delete, and a jump link", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain('id="assistant-watch"');
+    expect(html).toContain("What I watch");
+    expect(html).toContain("Overdue invoices from Acme");
+    expect(html).toContain("Watching since");
+    expect(html).toContain('aria-label="Edit topic"');
+    expect(html).toContain('aria-label="Delete topic"');
+    // The topic sits in the section, not in the list of facts.
+    const facts = html.slice(html.indexOf('id="assistant-facts"'), html.indexOf('id="assistant-watch"'));
+    expect(facts).not.toContain("Overdue invoices from Acme");
+    expect(facts).toContain("I work in Bengaluru");
+    // One kind Select for each plain fact, and none for the topic.
+    expect(html.match(/aria-label="Fact kind"/g)?.length).toBe(full.facts.length);
+  });
+
+  it("says what to do when the member watches nothing", () => {
+    const html = draw({ profile: full, concernsOn: true });
+    expect(html).toContain("watch-empty");
+    expect(html).toContain("ask the assistant to watch a topic");
+  });
+
+  it("counts a topic in the cap of the facts", () => {
+    const many: Profile = {
+      ...full,
+      facts: Array.from({ length: CAPS.facts - 1 }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, kind: "about" as const })),
+      concerns: watching.concerns,
+    };
+    const html = draw({ profile: many, concernsOn: true });
+    expect(html).toContain(`You have ${CAPS.facts} facts. Delete one to add another.`);
+  });
+
+  it("asks before a delete, because Settings cannot add a topic back", () => {
+    // The dialog draws in a portal, so the static markup cannot hold it. Read the wiring.
+    const pane = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(pane).toContain("onDeleteConcern: (id) => setConfirmDeleteConcernId(id)");
+    expect(pane).toMatch(/open=\{!!v\.confirmDeleteConcernId\}\s*title="Stop watching this topic\?"/);
+    expect(pane).toContain("onClick={() => v.onDeleteConcern?.(c.id)}");
+  });
+
+  it("edits through the text PATCH, and deletes through the one delete of a fact", () => {
+    const lib = readFileSync(new URL("./lib/profile.ts", import.meta.url), "utf8");
+    expect(lib).toMatch(/patchConcern = \(id: string, text: string\) =>\s*call<Concern>\(`\/facts\/\$\{encodeURIComponent\(id\)\}`, "PATCH", \{ text \}\)/);
+    expect(lib).toContain("export const deleteConcern = deleteFact;");
+    const pane = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(pane).toContain("await patchConcern(id, text)");
+    expect(pane).toContain("await deleteConcern(id)");
+  });
+});
 
 describe("Voice input language (VLANG-1)", () => {
   it("draws the row with Auto as the default, and no flag hides it", () => {

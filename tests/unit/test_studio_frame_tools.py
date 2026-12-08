@@ -87,7 +87,8 @@ def test_frame_caps_and_icons_come_from_the_model() -> None:
         "nav_sections": sm.MAX_NAV_SECTIONS, "nav_rows_per_section": sm.MAX_NAV_ROWS,
         "nav_counts": sm.MAX_NAV_COUNTS, "sections_per_page": sm.MAX_SECTIONS_PER_PAGE,
         "cells_per_section": sm.MAX_CELLS_PER_SECTION, "header_text_chars": sm.MAX_HEADER_TEXT,
-        "section_title_chars": sm.MAX_SECTION_TITLE, "count_label_chars": sm.MAX_COUNT_LABEL}
+        "section_title_chars": sm.MAX_SECTION_TITLE, "count_label_chars": sm.MAX_COUNT_LABEL,
+        "form_steps": sm.MAX_FORM_STEPS, "step_title_chars": sm.MAX_STEP_TITLE}
     assert f["icons"] == list(sm.NAV_ICONS)
     text = " ".join(f["rules"])
     assert "A nav needs pages" in text and "page id that the manifest declares" in text
@@ -386,6 +387,26 @@ def test_the_frame_part_teaches_the_design_step() -> None:
         assert set(row) == {"audience", "layout", "note"}
 
 
+def test_the_design_step_asks_nothing_new_and_promises_nothing_missing() -> None:
+    """The faults of the first design step (task 3364, answer eaa42af0)."""
+    text = json.dumps(run(st.studio_describe("frame"))["frame"]["design"])
+    assert "not built" not in text and "at least 5" not in text
+    assert "Do not ask a second round" in text
+    field = [lay for a, lay, _n in st.DESIGN_SCREENS if a.startswith("Field staff")]
+    assert field == ["app_home"]
+
+
+def test_each_first_screen_is_a_layout_that_the_app_draws() -> None:
+    """R7: Mira never names a screen that shows "This layout is not drawn yet"."""
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2]
+           / "workbench/control_plane/src/components/studio/layouts/LayoutBody.tsx").read_text(encoding="utf-8")
+    drawn = re.findall(r'"(\w+)"', re.search(r"DRAWN_LAYOUTS[^=]*= \[(.*?)\];", src, re.S).group(1))
+    assert drawn and not [lay for _a, lay, _n in st.DESIGN_SCREENS if lay not in drawn]
+
+
 def test_each_first_screen_is_a_layout_that_the_validator_knows() -> None:
     for audience, layout, _note in st.DESIGN_SCREENS:
         assert layout in sm.LAYOUTS, (audience, layout)
@@ -514,3 +535,19 @@ def test_the_chat_texts_point_to_headers_and_sections() -> None:
 
     assert 'page headers, folding sections or a left rail, call it with part "frame"' in _STUDIO_RULES
     assert "header, section and rail rules" in (st.studio_describe.__doc__ or "")
+
+
+# ── Form steps (STU-LY-5a, task 3318) ───────────────────────────────────────
+
+
+def test_the_form_steps_example_validates() -> None:
+    f = run(st.studio_describe("frame"))["frame"]
+    ex = f["form_steps_example"]
+    fields = [{"key": "customer", "type": "text"}, {"key": "day", "type": "date"},
+              {"key": "notes", "type": "longText"}]
+    doc = {**_base(), "objects": [{"name": "visit", "fields": fields}], "views": [ex], "pages": []}
+    assert len(ex["steps"]) == 2
+    assert validate(doc) == [], validate(doc)
+    text = " ".join(f["rules"])
+    for words in ("`steps`", "exactly one step", "autonumber", "computed", "`inputs` or `lines` takes no `steps`"):
+        assert words in text, words

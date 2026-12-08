@@ -191,11 +191,15 @@ class TestTheMigration:
             w.p, "SELECT conname, convalidated, pg_get_constraintdef(oid) AS definition"
                  " FROM pg_constraint WHERE conrelid = to_regclass('pm_agent_runs')"
                  " AND conname IN ('pm_agent_runs_job_kind_check',"
-                 " 'pm_agent_runs_job_on_child')")}
-        assert set(checks) == {"pm_agent_runs_job_kind_check", "pm_agent_runs_job_on_child"}
+                 " 'pm_agent_runs_job_kind_check_v2', 'pm_agent_runs_job_on_child')")}
+        # FLEET-9 (task 5090): the migration ``agent_run_account_switch``
+        # replaces the kind CHECK of this slice with ``_v2``, which adds
+        # ``account_switch``.
+        assert set(checks) == {"pm_agent_runs_job_kind_check_v2", "pm_agent_runs_job_on_child"}
         assert all(valid for valid, _ in checks.values()), checks
-        for kind in ("github_action", "ci_local", "merge_queue", "release", "review"):
-            assert kind in checks["pm_agent_runs_job_kind_check"][1], kind
+        for kind in ("github_action", "ci_local", "merge_queue", "release", "review",
+                     "account_switch"):
+            assert kind in checks["pm_agent_runs_job_kind_check_v2"][1], kind
         assert "child" in checks["pm_agent_runs_job_on_child"][1]
         index = [r.indexdef for r in _rows(
             w.p, "SELECT indexdef FROM pg_indexes WHERE tablename = 'pm_agent_runs'")]
@@ -502,13 +506,19 @@ class TestTheJobReports:
         assert [r.status for r in _child_rows(w, mine)] == ["in_progress"]
         assert len(_child_rows(w, theirs)) == 1
 
-    async def test_a_person_body_is_refused(self, w):
+    async def test_a_person_body_is_refused(self, w, monkeypatch):
+        """SF-10c: while ``AGENT_PERSON_REVIEW_ORGS`` is off, a person gets
+        the one 404. On, a person still reports no plain job: 422."""
         session = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             parent = await _claim(call, session, _fresh(w))
+            off = await _report(call, w.alice_person, parent, "j1", "running")
+            monkeypatch.setattr(get_settings(), "agent_person_review_orgs", "*")
             person = await _report(call, w.alice_person, parent, "j1", "running")
+        assert off.status_code == 404 and off.json() == {"detail": _REFUSED}
         assert person.status_code == 422, person.text
-        assert person.json() == {"detail": "Only an agent reports a job, under one of its runs."}
+        assert person.json()["detail"].startswith(
+            "Only an agent reports a job, under one of its runs.")
         assert _child_rows(w, parent) == []
 
     async def test_a_closed_parent_takes_no_first_report(self, w):

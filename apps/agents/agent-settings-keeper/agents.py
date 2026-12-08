@@ -27,6 +27,7 @@ from typing import Any
 
 from acb_common import get_settings
 from acb_skills.guidance_tools import GUIDANCE_TOOLS
+from acb_skills.profile_tools import DELETE_TOOLS as PROFILE_DELETE_TOOLS
 from acb_skills.profile_tools import READ_TOOLS as PROFILE_READ_TOOLS
 from acb_skills.settings_tools import SETTINGS_TOOLS
 
@@ -38,7 +39,8 @@ INSTRUCTIONS = (
 )
 
 #: SW-31c (task 1531): the read and the save of the agent guidance join the pack.
-_TOOLS = [*SETTINGS_TOOLS, *PROFILE_READ_TOOLS, *GUIDANCE_TOOLS]
+#: PAR-14 (task 5117): the delete of the profile, after one card, joins too.
+_TOOLS = [*SETTINGS_TOOLS, *PROFILE_READ_TOOLS, *PROFILE_DELETE_TOOLS, *GUIDANCE_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

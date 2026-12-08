@@ -497,7 +497,8 @@ def _sweep_rig(monkeypatch, provider: str, stored: bool | None):
         built.append(account_id)
         return _Prov(), MagicMock(), OWNER
 
-    async def _page(_db, _aid, limit, offset=0, internal=frozenset()):
+    async def _page(_db, _aid, limit, offset=0, internal=frozenset(), *,
+                    skip_history=False):
         return [] if pushed else [SimpleNamespace(
             id="m-1", provider_message_id="p-1", from_address={"email": "n@s.test"},
             subject="Hi", unsubscribe_link=None)]

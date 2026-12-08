@@ -13,7 +13,8 @@ another run, a grant opens with no free address pool or on a bridge name
 that another network holds, the proxy argv lacks the door read timeout, or a
 proxy with another door read timeout stays up. Or the run's end leaves a grant, the empty read-only cover on
 ``/workspace/.git`` is missing after a grant or after a revoke, the sweep
-leaves the proxy, a network or a grant, ``docker-remote`` takes a grant, or
+leaves the proxy, a network or a grant, a ``code_task`` on ``docker-remote``
+takes a grant, or
 the host firewall script stops printing its rule.
 
 Two halves. The first half drives the broker with a fake Docker, and runs in
@@ -928,15 +929,22 @@ async def test_the_sweep_removes_the_proxy_the_networks_and_every_grant(
     assert _grants_file(broker)["grants"] == {}
 
 
-async def test_the_sweep_leaves_a_remote_daemon_s_networks_alone(
+async def test_the_sweep_removes_the_egress_networks_of_a_remote_daemon(
     broker: sb.SandboxBroker, docker: EgressDocker, env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No grant runs on docker-remote, and a shared daemon holds other networks."""
+    """SBX-15b2 (``agent_sandbox.md`` §12.10 D4): a ``tools`` grant runs on
+    docker-remote, and one broker serves one box (§4.6). So the remote
+    startup sweep removes each network labelled ``metorite.egress=1``."""
     monkeypatch.setattr(env["settings"], "sandbox_backend", "docker-remote")
     monkeypatch.setattr(env["settings"], "sandbox_docker_host", "ssh://sbx@10.0.0.9")
+    docker.networks["mtr-egress-left"] = {"internal": True, "org": ORG, "run": "r"}
     await broker.sweep()
-    assert docker.network_calls("ls") == [] and docker.network_calls("rm") == []
+    assert docker.network_calls("ls") == [
+        ["network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1"],
+    ]
+    assert docker.network_calls("rm") == [["network", "rm", "mtr-egress-left"]]
+    assert docker.networks == {}
 
 
 async def test_the_sweep_empties_the_env_folder(
@@ -1010,6 +1018,13 @@ def test_the_firewall_check_refuses_a_docker_hit_by_cve_2024_29018(
     assert (done.returncode == 0) is ok
 
 
+# scripts/sandbox_box applies it on the sandbox box only, and each of its
+# changing modes refuses unless SANDBOX_BOX_GATE_OK names WS43-G1 (task 5057,
+# fence SBX-F34 in test_sandbox_box_scripts.py). The owner said yes for
+# aroh-sandbox-1 on task 5057 (answer 5e02b2bd). No other file may.
+_FIREWALL_APPLIERS = {"scripts/sandbox_box/egress_firewall.sh", "scripts/sandbox_box/push.sh"}
+
+
 def test_nothing_in_the_repo_applies_the_firewall_script() -> None:
     """To apply it on a box is owner gate WS43-G1, and in CI it is WS-43g3."""
     hits: list[str] = []
@@ -1020,8 +1035,9 @@ def test_nothing_in_the_repo_applies_the_firewall_script() -> None:
         for path in base.rglob("*"):
             if path.is_file() and path.suffix in {".sh", ".yml", ".yaml", ".py", ".service"}:
                 text = path.read_text(encoding="utf-8", errors="replace")
-                if "host_firewall.sh" in text:
-                    hits.append(path.relative_to(_REPO).as_posix())
+                rel = path.relative_to(_REPO).as_posix()
+                if "host_firewall.sh" in text and rel not in _FIREWALL_APPLIERS:
+                    hits.append(rel)
     assert hits == []
 
 

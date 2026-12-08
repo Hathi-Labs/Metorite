@@ -6,6 +6,8 @@
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
 only) to H-448 hold the open work. The Cloud SQL test instance (§4b, task
 4238) has a script, and the instance does not exist yet (2026-11-28).
+§4a: `prove_compute.sh` is built (task 5399, 2026-12-06). Nobody has run it on
+the box yet.
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.
@@ -222,6 +224,171 @@ sign-in on this box. It holds no credentials.
 To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 --region=asia-south1 --project=metorite-513907`. The subnet list must hold
 `aroh-sandbox` and nothing else.
+
+### Make the box ready (task 5057)
+
+`scripts/sandbox_box/` holds every change to this box. Each script has the
+modes `--print` (the default), `--check` and `--apply`. Run a step from a dev
+machine with `push.sh`. It sends the scripts and the image context of the
+current commit to a new run dir on the box. It sends no key, no `.env` file
+and no token.
+
+A push never changes the files that the firewall drop-in runs.
+Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`.
+
+```bash
+bash scripts/sandbox_box/push.sh check                 # read-only, every item
+bash scripts/sandbox_box/push.sh prune --apply         # no gate
+SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
+SANDBOX_BOX_SSH=gcloud bash scripts/sandbox_box/push.sh check   # through IAP, no ssh config
+```
+
+| Step | Script | What it does | Gate |
+|---|---|---|---|
+| Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge forwards to no other interface. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A `docker.service` drop-in applies the rules before dockerd starts and again after. If the rules fail, Docker does not start | WS43-G1, WS43-G4 |
+| Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
+| Runtime | `docker_daemon.sh` | It sets live-restore, `icc` off and no-new-privileges, and bounds the logs. A smoke test proves that a `runsc` container starts under gVisor. The default runtime stays `runc`, and the broker gives every member container `--runtime runsc` (see below). A probe tests `runsc` under `metorite-sandbox.slice`. Only when the probe passes does every container run under the slice, which caps the sum at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
+| Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
+| Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source. With `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx`, the rule also needs that interface | WS43-G1, SBX-G10 |
+| WireGuard | `wireguard.sh` | The box end of the link from production (below). It makes the key on the box, writes `wg-sbx` and starts `wg-quick@wg-sbx` | SBX-G10 |
+| Compute proof | `prove_compute.sh` | It starts one `compute` container with the flags of the broker, by the image id. It prints five PASS or FAIL lines, then removes the container (below). `--apply` also writes the result to `/etc/metorite-sandbox/compute_proof.env`. `--client` prints the read-only probes for production | WS43-G2 (`--apply` only) |
+
+**The gate guard.** A gated step refuses with exit 3 unless
+`SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
+yes to that gate on the task. No grant line opens these gates. Fence:
+`tests/unit/test_sandbox_box_scripts.py` (SBX-F34).
+
+**Why the default runtime stays `runc`.** The broker starts one container
+without `--runtime`: the egress proxy, which runs our own `egress_proxy.py`
+and no member code. The broker joins it to each egress network with
+`docker network connect` while it runs. Nobody has proved that gVisor
+supports this. The broker gives each member container `--runtime runsc`
+(`sandbox_runtime=runsc`), and on `docker-remote` it refuses `runc` outside
+dev (SBX-F21, SBX-F26). **Not proven yet, and proven on the box at apply:**
+`runsc` under the slice with the systemd cgroup driver.
+
+**The caps of one container** are broker settings, not box settings:
+`sandbox_cpus`, `sandbox_memory` and `sandbox_pids_limit`. The `compute`
+target has fixed limits in code (1 CPU, 1 GB, 64 pids).
+
+**The route from production (SBX-G10, owner answer `bc0016e4`, 2026-12-04).**
+WireGuard from the Hostinger gateway to this box. The box has no external
+IP, so the box dials out through Cloud NAT `aroh-nat`. A keepalive of 25 s
+keeps the NAT mapping open. No GCP firewall rule is needed.
+
+| End | Script | Tunnel address | Peer allows |
+|---|---|---|---|
+| Box | `scripts/sandbox_box/wireguard.sh` | `10.77.0.2` | `10.77.0.1/32` only |
+| Gateway | `deploy/hostinger/sandbox_wireguard.sh` | `10.77.0.1` | `10.77.0.2/32` and `10.40.32.2/32` |
+
+The gateway listens on UDP 51820 and allows it from one source: the NAT
+address of the box (`8.234.108.2`, read 2026-12-04 UTC). That address is
+`AUTO_ONLY`, so Google can change it. Then the link stops, and it does not
+open. Each end makes its own key in a 0600 file, and `PostUp` loads it, so
+no config holds a private key. Only the public keys cross between the ends.
+
+The broker reaches `tcp://10.40.32.2:2376`. On the box, `ufw` allows 2376
+only in on `wg-sbx` from `10.77.0.1`. The broker runs on the gateway host,
+so its source is the tunnel address. The TLS step records the interface in
+`/etc/metorite-sandbox/docker_tls.env`, so a later run keeps the binding. A
+tunnel source with no interface refuses.
+
+Each `--check` fails when the last handshake is older than 300 s. A live
+link renews it every 120 to 205 s. `push.sh check` runs the tunnel check
+too, so it fails until both ends are up. To clear the recorded interface, set
+`SANDBOX_DOCKER_CLIENT_IFACE=` (empty) on the next TLS apply.
+
+```bash
+# 1 box: make the key, read the public key
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 bash scripts/sandbox_box/push.sh wireguard --keygen
+# 2 gateway (root): make its key, add the box peer and the ufw rule
+SANDBOX_BOX_GATE_OK=SBX-G10 bash deploy/hostinger/sandbox_wireguard.sh --keygen
+SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_BOX_PUBKEY=<box key> SANDBOX_WG_BOX_NAT_IP=8.234.108.2 \
+  bash deploy/hostinger/sandbox_wireguard.sh --apply
+# 3 box: dial the gateway, then TLS on the tunnel
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_PEER_PUBKEY=<gateway key> \
+  SANDBOX_WG_PEER_ENDPOINT=187.127.172.200:51820 bash scripts/sandbox_box/push.sh wireguard --apply
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=WS43-G1,SBX-G10 SANDBOX_DOCKER_CLIENT_CIDR=10.77.0.1 \
+  SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx bash scripts/sandbox_box/push.sh docker_tls --apply
+```
+
+**The compute proof (task 5399, rung 6a′).** `prove_compute.sh --check` runs
+on the box, and `push.sh prove_compute --check` sends it there. It starts the
+image of `image.env` with the flags that `build_run_argv` gives the `compute`
+target. The container has no broker label, so the broker sweep does not
+take it. The script prints one line for each item:
+
+| Line | What it proves | What a failure shows |
+|---|---|---|
+| `PASS (a) gVisor` | The kernel line of `/proc/version` in the container is not the box kernel | A `runc` container shows the box kernel, the same as `uname -r` on the box |
+| `PASS (b)` | pandas and duckdb give the sum 1285576 over a generated frame of 1000 rows | The image has no such package, or the sum is wrong |
+| `PASS (c)` | A TCP connect to `169.254.169.254:80` and to `1.1.1.1:53` fails | A connect went through |
+| `PASS (d)` | A write to `/` fails on a read-only root. A write to `/tmp` works, `/tmp` is a tmpfs, and `docker diff` lists no path | The root is writable, or a write left the tmpfs |
+| `PASS (e)` | `docker inspect` shows `runsc`, network `none`, 1 CPU, 1 GiB, no swap, 64 pids, all caps dropped and no-new-privileges. The uid has no passwd entry, and `CapEff` is 0 | A limit is not the compute limit |
+
+The last line is `PASS compute proof on sha256:<id>`. `check.sh` runs the
+proof only when `image.env` exists. With no image, `build_image.sh --check`
+already fails, so the proof line reads `SKIP` and adds no second failure.
+
+**Production takes the image by its id.** `SANDBOX_IMAGE` on production is
+the `SANDBOX_IMAGE=` value of `/etc/metorite-sandbox/image.env` on the box:
+`sha256:` and 64 hex digits. Never use the tag `metorite-sandbox:<commit12>`.
+The broker refuses a tag (`pinned_image`), because a tag can move to another
+image. `prove_compute.sh` refuses an `image.env` with no valid id.
+
+**The order of rung 6a′ on production.** Each step needs the owner's yes
+for its gate on the task. The rung needs every gate of `agent_sandbox.md`
+§0c: SBX-G9 to SBX-G11, SBX-G13, WS43-G2 and WS43-G5. It also needs the
+price answer SBX-G6. The advice is free use, with the daily cap.
+
+On task 3786 the owner waived WS43-G1 (BH-3) for rung 6a′ only (§4.6). The
+waiver lets the key to the box sit in the gateway unit. So the rung asks no
+separate yes for WS43-G1.
+
+1. Box: `docker_daemon --apply` (WS43-G5), then `build_image --apply`
+   (WS43-G2). Then `prove_compute --check` must print five PASS lines.
+2. Box: `wireguard --keygen` (SBX-G10). Read the public key of the box.
+3. Gateway: `sandbox_wireguard.sh --keygen`, then `--apply` with the box key
+   and the NAT address (SBX-G10).
+4. Box: `wireguard --apply`, then `docker_tls --apply` with
+   `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (SBX-G10). The guard of
+   `docker_tls.sh` also wants the id `WS43-G1` in `SANDBOX_BOX_GATE_OK`. For
+   rung 6a′ the waiver of task 3786 supplies it. Outside this rung,
+   WS43-G1 still needs the owner's yes.
+5. Copy `ca.pem`, `cert.pem` and `key.pem` from
+   `/root/metorite-sandbox-client` to the gateway by hand. The manifest of
+   `scripts/secrets.sh` has no entry for them yet. So follow the rules of
+   `docs/secrets_drop.md` without the tool. The owner says yes first,
+   because a private key moves to production.
+6. Gateway: run the two probes of `prove_compute.sh --client`. `info` must
+   list `runsc`.
+7. Gateway `.env`: the backend, the host, the cert dir, `runsc`, the image id
+   and the `compute:` scope. Then restart `acb-gateway`. The backend is
+   SBX-G11. The `compute:<org>` entries in `MAF_CODING_SCOPE` are the SBX-G13
+   flip (`agent_sandbox.md` §0c). Get the owner's yes for SBX-G13 before
+   this step.
+8. Last, `COMPUTE_RUN_ORGS` by SIGHUP (`docs/flag_reload.md`). It is the
+   kill switch of the same SBX-G13 flip.
+
+**The org list (owner decision M78SBX-ORGS-1206).** Both lists name each
+organization by its id: `<ORG_LIST>`, every current org. `MAF_CODING_SCOPE`
+keeps its old entries and gets one `compute:<id>` for each id. Neither list
+takes `*`. While `SELF_SERVE_SIGNUP_ENABLED` is true, `*` and `compute:*`
+refuse compute for every org (`compute_enabled`). So a new org gets compute
+only when an operator adds its id to both lists by hand:
+
+- `scripts/flag_flip.sh COMPUTE_RUN_ORGS --add <id> --task <n>`, with no
+  restart,
+- a `compute:<id>` entry in `MAF_CODING_SCOPE` in `.env`, then a restart of
+  `acb-gateway`.
+
+The owner can change this rule. No length limit applies to either value.
+
+**What these scripts do not do.** They do not set `sandbox_backend` on
+production (SBX-G11) or flip a flag (SBX-G13). They also do not copy the
+client certs to the broker. The client set waits in
+`/root/metorite-sandbox-client` and goes only through `docs/secrets_drop.md`
+(owner answer `bc0016e4`, item C).
 
 ## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
 

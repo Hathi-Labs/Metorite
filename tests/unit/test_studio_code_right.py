@@ -37,6 +37,7 @@ import contextlib
 import inspect
 import itertools
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -720,9 +721,34 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
 #:
 #: G17b (task 4866) widens it once more: ``revert_to_revision`` restores the
 #: files of a revision, so it asks the gate when the restored map is not empty.
+#:
+#: CE-3a (task 4957) moves the gate of a save into ONE private writer,
+#: ``_write_draft_files``. ``save_draft_files`` (the member path) and
+#: ``merge_module_files`` (the module path) are its only two callers, and the
+#: scan watches both names. No route names ``merge_module_files``.
 _GATE = frozenset({"code_right", "code_refusal"})
 _DRAFT_FILES = frozenset({"get_draft_files", "save_draft_files"})
 _PUBLISH_GATE = frozenset({"publish_version", "rollback", "revert_to_revision"})
+_FILE_WRITER = "_write_draft_files"
+_MODULE_MERGE = "merge_module_files"
+#: The names that the scan watches as a draft-files function.
+_WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
+#: The store scopes that name the gate.
+#: L1b (task 4877) widens the store gate by ONE scope: ``screen_paused``, the
+#: pause read of the viewer screen route. It reads ``read_setting`` only and
+#: never ``code_refusal``, and no draft save or publish calls it.
+#: ONE-3 (task 5275, ``ai_studio.md`` §6.5 rule 5) widens it by ONE more scope:
+#: ``save_draft_tree``, the save of the draft as a folder. It asks the gate only
+#: when the file map changed and is not empty, so a member without the code
+#: right still saves ``app.json``.
+_TREE_SAVE = "save_draft_tree"
+#: STU-ONE-5 review P2b widens it by ONE more scope: ``tree_code_refusal``,
+#: the gate of ``save_draft_tree`` for the two folder checks. It writes
+#: nothing, so a check and a push agree.
+_TREE_CHECK = "tree_code_refusal"
+_STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE,
+                          _TREE_CHECK})
+               | _PUBLISH_GATE)
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
@@ -731,12 +757,23 @@ _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
 #: the module ``code_right`` in many scopes (the admin routes read and write
 #: the setting), so for that file the scan watches ``code_refusal`` alone.
 _CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
+#: CE-3b-1 (task 4958) widens the scan by ONE file: the build engine. Its
+#: Studio form reads the draft before the card (``_studio_draft_refusal``,
+#: through ``get_draft_files``) and writes the module after a good smoke run
+#: (``_studio_merge``, through ``merge_module_files``). No other scope of it
+#: names a draft-files function, and none names the gate.
+_USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
+#: G16c-1 (task 4902) widens the routes by ONE scope: ``_checked_draft``, the
+#: read of the draft of the two check routes. It reads the answer of the gate
+#: through ``get_draft_files`` and names no gate itself.
+_CHECK_READ = "_checked_draft"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
-    _PACKAGES: (frozenset(), _DRAFT_FILES),
-    _PACKAGES_STORE: (_DRAFT_FILES | _PUBLISH_GATE, frozenset()),
+    _PACKAGES: (frozenset(), _DRAFT_FILES | {_CHECK_READ}),
+    _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
+    _USER_TOOL_BUILD: (frozenset(), frozenset({"_studio_draft_refusal", "_studio_merge"})),
 }
 #: The names that the scan watches as the gate, for each file. The default is
 #: :data:`_GATE`.
@@ -758,7 +795,7 @@ def _gate_imports(tree: ast.Module) -> list[tuple[str, str, str | None, bool]]:
     depth: ``(module, name, asname, at the module level)``."""
     top = {id(n) for n in tree.body}
     found: list[tuple[str, str, str | None, bool]] = []
-    watched = _GATE | _DRAFT_FILES
+    watched = _GATE | _WATCHED_FILES
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -822,9 +859,10 @@ def code_right_readers(src: str, names: frozenset[str] = _GATE) -> set[str]:
 
 
 def draft_files_callers(src: str) -> set[str]:
-    """Each scope of *src* that names ``get_draft_files`` or
-    ``save_draft_files`` (or an alias of either)."""
-    return _naming(src, _DRAFT_FILES)
+    """Each scope of *src* that names ``get_draft_files``,
+    ``save_draft_files``, ``_write_draft_files`` or ``merge_module_files``
+    (or an alias of one)."""
+    return _naming(src, _WATCHED_FILES)
 
 
 def bad_gate_imports(rel: str, src: str) -> list[tuple[str, str, str | None, bool]]:
@@ -949,13 +987,14 @@ def test_a_class_method_or_module_code_that_reads_the_gate_fails_the_scan() -> N
 
 def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -> None:
     """Non-vacuity of the G8b widening. The store names the gate in exactly
-    five scopes (G17b adds ``revert_to_revision``). A call of the gate in another store function (the helper of
+    the scopes of ``_STORE_GATE`` (G17b adds ``revert_to_revision``, ONE-3 adds
+    ``save_draft_tree``). A call of the gate in another store function (the helper of
     the version INSERT, ``persist_tool``, ``approve_version`` or the shared
     file check) is a reader that the scan names. A gate dropped from
     ``publish_version`` or ``rollback`` also changes the set, so the scan
     names that too."""
     src = _store_src()
-    assert code_right_readers(src) == set(_DRAFT_FILES | _PUBLISH_GATE)
+    assert code_right_readers(src) == set(_STORE_GATE)
     for fn, anchor in (
             ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
             ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
@@ -991,6 +1030,208 @@ def test_a_manifest_save_through_get_draft_files_fails_the_scan() -> None:
                             "    return store.save_draft_files\n\n\nasync def _publish_draft(", 1)
     assert called != routes
     assert "_publish_draft_probe" in draft_files_callers(called)
+
+
+def module_writers(src: str) -> dict[str, list[object]]:
+    """Each scope of *src* that calls ``_write_draft_files``, with the value
+    of its ``modules`` keyword (a constant, or the source text)."""
+    found: dict[str, list[object]] = {}
+    for scope, node in _scopes(ast.parse(src)):
+        for sub in ast.walk(node):
+            if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+                    and sub.func.id == _FILE_WRITER):
+                continue
+            value = next((k.value for k in sub.keywords if k.arg == "modules"), None)
+            found.setdefault(scope, []).append(
+                value.value if isinstance(value, ast.Constant) else ast.unparse(value)
+                if value is not None else None)
+    return found
+
+
+def test_only_the_merge_writes_a_module() -> None:
+    """CE-3a decision 4 (R7 fence). ``save_draft_files`` calls the writer with
+    ``modules=False``, and only ``merge_module_files`` passes ``modules=True``.
+    No other store scope calls the writer. CE-3b-1 (task 4958) widens the
+    list by ONE file: the build engine ``user_tool_build.py`` is the one
+    caller of ``merge_module_files`` outside the store, and only its scope
+    ``_studio_merge`` names it (the scan of :data:`_SCAN`). No route names
+    it."""
+    src = _store_src()
+    assert module_writers(src) == {"save_draft_files": [False], _MODULE_MERGE: [True]}
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    naming = {rel for rel, text_ in sources.items() if _MODULE_MERGE in text_}
+    assert naming == {_PACKAGES_STORE, _USER_TOOL_BUILD}
+    engine = sources[_USER_TOOL_BUILD]
+    assert _naming(engine, frozenset({_MODULE_MERGE})) == {"_studio_merge"}
+
+
+def test_a_second_module_writer_fails_the_fence() -> None:
+    """Non-vacuity: ``save_draft_files`` with ``modules=True``, or a new
+    store function that calls the writer, changes the map."""
+    src = _store_src()
+    flag = "modules=False)"
+    assert src.count(flag) == 1
+    opened = src.replace(flag, flag.replace("modules=False", "modules=True"), 1)
+    assert module_writers(opened)["save_draft_files"] == [True]
+    extra = src + ("\n\nasync def _probe(db):\n"
+                   "    return await _write_draft_files(db, 'a@b.c', 'x', {}, author=None, "
+                   "expected_hash=None, studio_held=True, modules=True)\n")
+    assert "_probe" in module_writers(extra)
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    probe = routes + "\n\nasync def _probe():\n    return store.merge_module_files\n"
+    assert "_probe" in draft_files_callers(probe)
+
+
+#: CE-3c (task 5021). The two statements that write ``apps.draft_files``.
+_DRAFT_FILE_WRITES = frozenset({"_DRAFT_FILES_UPDATE_SQL", "_DRAFT_FILES_ROLLBACK_SQL"})
+#: CE-3c. The store scopes that may name one of :data:`_DRAFT_FILE_WRITES`.
+#: ``_check_restored_files`` checks and never writes, so it is not here.
+#: ONE-3 (task 5275): ``save_draft_tree`` writes the files of a folder save,
+#: after the module check, the gate and ``check_draft_files`` of rule 5.
+_DRAFT_FILE_WRITERS = frozenset({_FILE_WRITER, "revert_to_revision", "rollback", _TREE_SAVE})
+#: CE-3c review. An UPDATE of ``apps`` that sets ``draft_files``, in any
+#: case, with an alias or not. The table may carry ``ONLY``, the schema
+#: ``public`` and double quotes. ``apps_x`` and ``app_versions`` do not match.
+_DRAFT_FILES_WRITE_RE = re.compile(
+    r'UPDATE\s+(?:ONLY\s+)?(?:(?:"public"|public)\s*\.\s*)?(?:"apps"|apps\b)'
+    r"[^;]*?\bSET\b[^;]*?\bdraft_files\b",
+    re.IGNORECASE | re.DOTALL)
+
+
+def draft_file_write_scopes(src: str) -> set[str]:
+    """Each scope of *src* that reads one of :data:`_DRAFT_FILE_WRITES` (a
+    name or an attribute). The module-level definition of a constant is a
+    store, not a read, so it does not count."""
+    found: set[str] = set()
+    for scope, node in _scopes(ast.parse(src)):
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+                    and sub.id in _DRAFT_FILE_WRITES) or (
+                    isinstance(sub, ast.Attribute) and sub.attr in _DRAFT_FILE_WRITES):
+                found.add(scope)
+    return found
+
+
+def _string_text(node: ast.AST) -> str | None:
+    """The text of a string expression: a literal, an f-string (each value
+    reads as a space) or a ``+`` of the two. None for any other node."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else " " for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _string_text(node.left), _string_text(node.right)
+        return None if left is None or right is None else left + right
+    return None
+
+
+def draft_file_write_literals(src: str) -> set[str]:
+    """Each string expression of *src* that matches
+    :data:`_DRAFT_FILES_WRITE_RE`, by its owner. A module-level assignment
+    names its target, and each other place names its scope. A docstring
+    does not count. The scan reads every literal, not only ``_*_SQL``.
+
+    It catches each literal form of the table: ``apps``, ``"apps"``,
+    ``public.apps`` and ``ONLY apps``. A static scan cannot see a table name
+    that the code builds at run time, such as ``f"UPDATE {T} ..."`` or ``%``
+    formatting. That form stays out of reach of this fence."""
+    found: set[str] = set()
+    for scope, node in _scopes(ast.parse(src)):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        targets = ([t.id for t in node.targets if isinstance(t, ast.Name)]
+                   if scope == "<module>" and isinstance(node, ast.Assign) else [])
+        docs = {id(b.value) for sub in ast.walk(node)
+                if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                for b in sub.body[:1] if isinstance(b, ast.Expr)}
+        covered: set[int] = set()
+        for sub in ast.walk(node):
+            if id(sub) in covered or id(sub) in docs:
+                continue
+            text_ = _string_text(sub)
+            if text_ is None:
+                continue
+            covered.update(id(d) for d in ast.walk(sub))
+            if _DRAFT_FILES_WRITE_RE.search(text_):
+                found.update(targets or [scope])
+    return found
+
+
+def files_writing_draft_files(sources: dict[str, str]) -> set[str]:
+    """Each file of *sources* that names one of :data:`_DRAFT_FILE_WRITES`,
+    or holds a string that matches :data:`_DRAFT_FILES_WRITE_RE`."""
+    found: set[str] = set()
+    for rel, src in sources.items():
+        named = any(n in src for n in _DRAFT_FILE_WRITES)
+        if named or ("draft_files" in src.lower() and draft_file_write_literals(src)):
+            found.add(rel)
+    return found
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps SET draft_files = NULL", "update apps a set name = 'x', draft_files = null",
+    "UPDATE public.apps SET draft_files = NULL", 'UPDATE "apps" SET draft_files = NULL',
+    'UPDATE "public"."apps" SET draft_files = NULL', "UPDATE ONLY apps SET draft_files = NULL",
+    "UPDATE ONLY public . apps SET draft_files = NULL"])
+def test_the_draft_files_pattern_matches_each_literal_form(sql: str) -> None:
+    assert _DRAFT_FILES_WRITE_RE.search(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps_x SET draft_files = NULL", "UPDATE app_versions SET files = NULL",
+    "SELECT draft_files FROM apps", "UPDATE apps SET name = 'x'; SELECT draft_files FROM apps"])
+def test_the_draft_files_pattern_skips_other_tables_and_reads(sql: str) -> None:
+    assert not _DRAFT_FILES_WRITE_RE.search(sql)
+
+
+def test_only_listed_scopes_write_draft_files() -> None:
+    """CE-3c (R7 fence). Only ``_write_draft_files``, ``revert_to_revision``
+    and ``rollback`` name a statement that writes ``draft_files``. No other
+    string of the store, a literal inside a function or a constant of any
+    name, writes ``draft_files``. No other file of ``apps`` or ``packages``
+    names the two statements or holds such a string. So each write of the
+    draft passes the checks of one of the listed scopes."""
+    src = _store_src()
+    assert draft_file_write_scopes(src) == set(_DRAFT_FILE_WRITERS)
+    assert draft_file_write_literals(src) == set(_DRAFT_FILE_WRITES)
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    assert files_writing_draft_files(sources) == {_PACKAGES_STORE}
+
+
+def test_an_unlisted_draft_files_writer_fails_the_fence() -> None:
+    """Non-vacuity of the CE-3c fence. Each probe below fails it: a new store
+    function that runs ``_DRAFT_FILES_UPDATE_SQL``, a write added inside
+    ``_check_restored_files``, an inline ``text(...)`` UPDATE, a constant
+    with no ``_SQL`` suffix, an alias (``UPDATE apps a SET``), lower case,
+    and another file that holds the statement or imports a constant."""
+    src = _store_src()
+    probe = src + ("\n\nasync def _probe(db):\n"
+                   "    await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {})\n")
+    assert "_probe" in draft_file_write_scopes(probe)
+    head = "    if not restored:\n        return\n"
+    assert src.count(head) == 1
+    inside = src.replace(head, head + "    await db.execute(text(_DRAFT_FILES_ROLLBACK_SQL), {})\n", 1)
+    assert "_check_restored_files" in draft_file_write_scopes(inside)
+    known = set(_DRAFT_FILE_WRITES)
+    for extra, owner in (
+            ("async def _inline(db):\n    await db.execute(text("
+             "\"UPDATE apps SET draft_files = NULL WHERE id = :id\"))\n", "_inline"),
+            ("_PROBE = (\"UPDATE apps a \"\n    f\"SET draft_files = NULL WHERE "
+             "a.organization_id = {_BOUND_ORG}\")\n", "_PROBE"),
+            ("_LOWER_SQL = \"update apps set name = 'x', draft_files = null\"\n", "_LOWER_SQL"),
+            ("_JOINED_SQL = \"UPDATE apps \" + \"SET draft_files = NULL\"\n", "_JOINED_SQL"),
+            ("_SCHEMA_SQL = \"UPDATE public.apps SET draft_files = NULL\"\n", "_SCHEMA_SQL"),
+            ("_QUOTED_SQL = 'UPDATE \"apps\" SET draft_files = NULL'\n", "_QUOTED_SQL"),
+            ("_ONLY_SQL = \"UPDATE ONLY apps SET draft_files = NULL\"\n", "_ONLY_SQL")):
+        assert draft_file_write_literals(src + "\n\n" + extra) == known | {owner}, owner
+    other = {_PACKAGES_STORE: src,
+             _PACKAGES: "from gateway.studio.packages_store import _DRAFT_FILES_ROLLBACK_SQL\n",
+             "apps/x.py": "async def f(db):\n    await db.execute(text("
+                          "\"UPDATE apps SET draft_files = NULL\"))\n",
+             "packages/y.py": "Q = \"SELECT draft_files FROM apps\"\n"}
+    assert files_writing_draft_files(other) == {_PACKAGES_STORE, _PACKAGES, "apps/x.py"}
 
 
 # ── Finding 1: each statement names the bound org ──────────────────────────
@@ -1094,3 +1335,222 @@ def test_the_if_match_compare_is_of_instants_not_strings():
     assert not code_right._same_time((at + timedelta(microseconds=1)).isoformat(), at)
     assert not code_right._same_time(None, at)
     assert not code_right._same_time("not a time", at)
+
+
+# ── Task 5540, D258: code opens to each holder of Studio (dark) ────────────
+
+
+@pytest.fixture
+def open_flag(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``STUDIO_ORGS`` and ``STUDIO_CODE_OPEN_ORGS`` for the org of the test.
+    The test sets the second one again to turn the flag off."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", ORG)
+
+    def _set(value: str) -> None:
+        monkeypatch.setattr(get_settings(), "studio_code_open_orgs", value)
+
+    return _set
+
+
+def test_the_open_flag_off_keeps_the_gate_as_before(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """Flag off: no row and an empty list are nobody, and a stored
+    ``restricted: false`` opens nothing. Mutation: drop the flag check in
+    ``code_open`` -> red."""
+    open_flag("")
+    assert _gate(FakeDB(), ANA) == "code_off"
+    assert _gate(FakeDB(_doc([])), ANA) == "code_off"
+    assert _gate(FakeDB({**_doc([]), "restricted": False}), ANA) == "code_off"
+    db = FakeDB({**_doc([ANA]), "restricted": False})
+    assert (_gate(db, ANA), _gate(db, OUT)) == (None, "code_off")
+
+
+def test_the_open_flag_lets_each_studio_holder_write_code(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """Flag on, not restricted: each holder of the feature passes, with no
+    read of the groups. Mutation: return None before the feature check -> red
+    (the member without the feature)."""
+    for value in (None, _doc([]), {**_doc([]), "restricted": False},
+                  {**_doc([ANA]), "restricted": False}):
+        db = FakeDB(value)
+        for member in (ANA, GUS, OUT, ADMIN):
+            assert _gate(db, member) is None, (value, member)
+        assert not any("org_group_member" in q for q in db.sql), value
+    studio[OUT] = False
+    assert _gate(FakeDB(), OUT) == "code_off"
+    studio[OUT] = None
+    assert _gate(FakeDB(), OUT) == "code_off"
+    for member in ("", None, "no-at-sign"):
+        assert _gate(FakeDB(), member) == "code_off", member
+    # The open default is the bound org only: another org reads as before.
+    assert _gate(FakeDB(org=str(uuid.uuid4())), ANA) == "code_off"
+    assert _gate(FakeDB(org=None), ANA) == "code_off"
+
+
+def test_the_open_flag_keeps_the_switch_first(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """A paused org answers ``code_paused``, also when it is open."""
+    for value in (_doc([], paused=True), {**_doc([], paused=True), "restricted": False}):
+        for member in (ANA, OUT, "no-at-sign"):
+            assert _gate(FakeDB(value), member) == "code_paused", (value, member)
+
+
+def test_a_stored_list_with_names_and_no_key_is_restricted(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """The read rule. An org that named a writer before the flag keeps its
+    restriction. Mutation: read an absent key as False -> red."""
+    db = FakeDB(_doc([ANA, "group:coders"]), groups={GUS: ["group:coders"]})
+    assert (_gate(db, ANA), _gate(db, GUS), _gate(db, OUT)) == (None, None, "code_off")
+    assert code_right._parse(db.row).is_restricted is True
+    assert code_right.CodeSetting().is_restricted is False
+
+
+def test_a_restricted_org_reads_the_list_and_an_empty_list_is_nobody(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    db = FakeDB({**_doc([]), "restricted": True})
+    for member in (ANA, OUT, ADMIN):
+        assert _gate(db, member) == "code_off", member
+    db = FakeDB({**_doc(["group:coders"]), "restricted": True}, groups={GUS: ["group:coders"]})
+    assert (_gate(db, GUS), _gate(db, OUT)) == (None, "code_off")
+
+
+def test_a_fault_of_the_open_flag_never_answers_none(
+        studio: dict[str, bool | None], open_flag: Any,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.routes.studio import flags
+
+    def _boom(_org: Any) -> bool:
+        raise RuntimeError("flag read failed")
+
+    monkeypatch.setattr(flags, "code_open_allowed", _boom)
+    assert _gate(FakeDB(), ANA) == "code_off"
+    assert _gate(FakeDB(fail={"read"}), ANA) == "code_off"
+
+
+@pytest.mark.parametrize("value", [
+    {"writers": [], "restricted": "yes"},
+    {"writers": [], "restricted": 1},
+])
+def test_a_stored_restricted_of_another_type_never_answers_none(
+        studio: dict[str, bool | None], open_flag: Any, value: Any) -> None:
+    with pytest.raises(code_right.CodeSettingCorrupt):
+        code_right._parse(SimpleNamespace(value=value, updated_by=None, updated_at=None))
+    assert _gate(FakeDB(value), ANA) == "code_off"
+
+
+def test_a_stored_admins_removed_key_is_ignored(
+        studio: dict[str, bool | None], open_flag: Any) -> None:
+    """The key of the withdrawn admins default reads with no fault, and the
+    next write drops it."""
+    db = FakeDB({**_doc([ANA]), "admins_removed": True})
+    assert _gate(db, ANA) is None
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN))
+    assert "admins_removed" not in db.row.value
+
+
+def test_a_save_without_restricted_keeps_the_effective_value() -> None:
+    """For an open org, a save that does not send ``restricted`` stores the
+    effective value. A remove of the last name never opens the org. Off the
+    flag, the stored bytes stay as today. Mutation: keep ``old.restricted``
+    for an open org -> red."""
+    db = FakeDB(_doc([ANA]))
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN, open_org=True))
+    assert db.row.value == {"writers": [], "paused_at": None, "paused_by": None,
+                            "restricted": True}
+    db = FakeDB()
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is True, "a first name on an empty open list restricts"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is True
+    db = FakeDB({**_doc([ANA]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an add to a kept list of an open org stays open"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an empty save of an open org stays open"
+    db = FakeDB(_doc([ANA]))
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN))
+    assert db.row.value == {"writers": [], "paused_at": None, "paused_by": None}
+    with pytest.raises(code_right.CodeSettingError):
+        asyncio.run(code_right.save_writers(FakeDB(), writers=[], by=ADMIN, restricted=True))
+
+
+def test_restricted_survives_each_write() -> None:
+    """A pause, a resume and a save off the flag keep the stored key. A
+    value without the key keeps its bytes."""
+    db = FakeDB()
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, restricted=True,
+                                        open_org=True))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.pause_code(db, by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.resume_code(db, by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN))
+    assert db.row.value["restricted"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, restricted=False,
+                                        open_org=True))
+    assert db.row.value["restricted"] is False
+    assert code_right.CodeSetting(writers=(ANA,)).doc() == {
+        "writers": [ANA], "paused_at": None, "paused_by": None}
+
+
+def test_the_routes_send_restricted_only_with_the_flag(
+        api: SimpleNamespace, open_flag: Any) -> None:
+    """Flag off: no key in the answer, and a body with the key is 422 at any
+    value. Flag on: the answer holds it, and a PUT sets it."""
+    open_flag("")
+    r = api.client.get("/studio/settings/code")
+    assert r.status_code == 200 and "restricted" not in r.json()
+    for value in (False, True, None):
+        r = _put(api, {"writers": [], "restricted": value})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_body", value
+    assert api.db.row is None, "a refused body writes nothing"
+    r = _put(api, {"writers": [ANA]})
+    assert r.status_code == 200 and "restricted" not in r.json()
+    assert api.db.row.value == {"writers": [ANA], "paused_at": None, "paused_by": None}
+    open_flag(ORG)
+    r = api.client.get("/studio/settings/code")
+    assert r.json()["restricted"] is True, "a named writer keeps the restriction"
+    r = _put(api, {"writers": [ANA], "restricted": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["restricted"] is False and r.json()["writers"] == [ANA]
+    assert api.audits and api.audits[-1].payload["new"]["restricted"] is False
+    r = _put(api, {"writers": [], "restricted": None})
+    assert r.status_code == 422, "a null is no answer"
+    # A PUT with no key keeps the open org open.
+    r = _put(api, {"writers": [ANA, GUS]})
+    assert r.json()["restricted"] is False
+    r = _put(api, {"writers": [], "restricted": True})
+    assert r.json()["restricted"] is True and r.json()["writers"] == []
+    # A pause and a resume keep it, and their answers carry it.
+    assert api.client.post("/studio/settings/code/pause").json()["restricted"] is True
+    assert api.client.post("/studio/settings/code/resume").json()["restricted"] is True
+
+
+def test_mine_answers_writable_for_a_studio_holder_of_an_open_org(
+        api: SimpleNamespace, open_flag: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``GET /settings/code/mine``, the route that the chat reads. Flag on:
+    a holder of the feature with no name on a list gets writable. Without the
+    feature, or with the org paused, it does not."""
+    held: dict[str, bool | None] = {"v": True}
+
+    async def _held(_user: Any) -> bool | None:
+        return held["v"]
+
+    monkeypatch.setattr(code_settings, "_studio_held", _held)
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": True, "code": None}
+    held["v"] = False
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_off"}
+    held["v"] = True
+    api.client.post("/studio/settings/code/pause")
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_paused"}
+    api.client.post("/studio/settings/code/resume")
+    open_flag("")
+    assert api.client.get("/studio/settings/code/mine").json() == {
+        "writable": False, "code": "code_off"}

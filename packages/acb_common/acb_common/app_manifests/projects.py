@@ -234,6 +234,11 @@ _ARCHIVE_ANSWER = (
     "§19.11: only the member of the run answers the request of an agent, on "
     "the task card (EA3-40, D-OP-13)."
 )
+_TAKE_QUESTION = (
+    "AP-16 (task 5284): a person takes a question that names no decider, in "
+    "the Everyone tab. The route refuses an agent caller with a 403, so no "
+    "door op names it."
+)
 _CHILD_RUN = (
     "SW-39: a child run is a sub-agent of an open run. Only a signed agent "
     "starts one, through its hook. The read of the children is no act of an "
@@ -677,6 +682,8 @@ PROJECTS_DOOR = App(
               off_door=TYPED),
         Route("POST", "/projects/agent-runs/{run_id}/archive-approval", "", "X",
               reason=_ARCHIVE_ANSWER),
+        Route("POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take", "", "X",
+              reason=_TAKE_QUESTION),
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),

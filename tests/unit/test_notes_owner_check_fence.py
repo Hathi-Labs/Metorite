@@ -623,3 +623,32 @@ async def test_the_context_cache_keys_on_the_tenant(monkeypatch) -> None:
     assert built == [mid, mid]
     # `forget` under the second tenant drops only that tenant's pack.
     assert len(copilot_context._CACHE) == 1
+
+
+async def test_a_failed_build_leaves_no_pack_in_the_cache(monkeypatch) -> None:
+    """Task 5004. A failed build gives an empty pack and stores nothing, so
+    the next bound read builds again."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.notes import copilot_context
+
+    state = {"fail": True}
+
+    async def _local(meeting_id: str, db=None):
+        if state["fail"]:
+            raise RuntimeError("current transaction is aborted")
+        return copilot_context.ContextPack(brief="the brief")
+
+    monkeypatch.setattr(copilot_context, "_local_context", _local)
+    monkeypatch.setattr(copilot_context, "_CACHE", {})
+    mid = "00000000-0000-0000-0000-000000005004"
+    token = bind_tenant("11111111-1111-1111-1111-111111111111")
+    try:
+        first = await copilot_context.get(mid, db=object())
+        assert first.failed and first.is_empty
+        assert copilot_context._CACHE == {}
+        state["fail"] = False
+        again = await copilot_context.get(mid, db=object())
+    finally:
+        release_tenant(token)
+    assert again.brief == "the brief" and not again.failed
+    assert len(copilot_context._CACHE) == 1

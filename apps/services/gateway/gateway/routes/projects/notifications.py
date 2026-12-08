@@ -76,6 +76,12 @@ NOTIFICATION_KINDS: tuple[str, ...] = (
     "assigned", "mention", "comment", "nudge", "agent_question", "decision",
 )
 
+#: PUSH-ASK (task 4960): the bell kinds that may plan a web push. The class
+#: rule of `reach/interrupt_push.PUSHED` decides which of them do, and
+#: `test_interrupt_push.py` pins the two to each other. A literal here keeps
+#: the import of `reach` out of each `notify` of a `comment`.
+_PUSHED_KINDS: frozenset[str] = frozenset({"agent_question", "decision", "assigned", "mention"})
+
 #: How much of a comment a notification quotes. Long enough to know whether it
 #: needs you, short enough that the bell is a list rather than a reading task.
 EXCERPT_CHARS = 160
@@ -332,7 +338,7 @@ async def notify(
         return {"notified": [], "skipped": []}
     allowed = await deliverable(db, wanted, task_id)
     for who in allowed:
-        await insert_row(db, "pm_notifications", {
+        row = await insert_row(db, "pm_notifications", {
             "recipient": who,
             "kind": kind,
             "task_id": task_id,
@@ -340,6 +346,14 @@ async def notify(
             "actor": actor_id,
             "excerpt": excerpt,
         })
+        # PUSH-ASK (task 4960): a bell row of an interrupt kind plans ONE web
+        # push, in this transaction. Behind `PUSH_INTERRUPTS_ORGS`, default
+        # empty: with the flag off it runs no statement. It never raises.
+        if kind in _PUSHED_KINDS and row is not None:
+            from gateway.reach.interrupt_push import plan_bell_push
+
+            await plan_bell_push(db, member=who, bell_kind=kind,
+                                 notification_id=getattr(row, "id", None))
     return {
         "notified": allowed,
         "skipped": [w for w in wanted if w not in set(allowed)],

@@ -34,4 +34,5 @@ $env:TALLY_BRIDGE_VERSION = $Version
 $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not installed: $iscc" }
 & $iscc installer\tally_bridge.iss
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (ISCC exit $LASTEXITCODE)" }
 Write-Host "Built dist\TallyBridgeSetup-$Version.exe"

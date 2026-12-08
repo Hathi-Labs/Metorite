@@ -389,12 +389,19 @@ class _PmLens(ItemSource):
 
     async def items_by_origin(
         self, db, uid, key, value, *, commitment=False, exclude_email_id=None,
-        limit=None,
+        limit=None, account_id=None,
     ):
         where = _PM_ALIVE + f" AND t.{origin_key_sql(key)} = :val"
         params: dict[str, Any] = {"val": str(value)}
         if commitment:
             where += " AND t.origin->>'commitment' = 'true'"
+        if account_id is not None:
+            # Task 5144: only the mailbox that the caller proved she owns. An
+            # empty id matches no row, so it fails closed.
+            # Fence: tests/unit/test_capture_from_reply_origin_r8.py.
+            where += (" AND lower(btrim(coalesce(t.origin->>'account_id', '')))"
+                      " = lower(btrim(:origin_aid)) AND btrim(:origin_aid) <> ''")
+            params["origin_aid"] = str(account_id)
         if exclude_email_id is not None:
             where += " AND coalesce(t.origin->>'email_id', '') <> :eid"
             params["eid"] = str(exclude_email_id)
@@ -507,12 +514,17 @@ class _PmLens(ItemSource):
         ), {"id": str(item_id), "patch": json.dumps(patch),
             "vis_org": await resolve_organization_id(db, uid.lower())})
 
-    async def mark_done_by_thread(self, db, uid, thread_id):
+    async def mark_done_by_thread(self, db, uid, thread_id, *, account_id=None):
         if not thread_id:
             return []
         who = uid.lower()
         closed: list[str] = []
-        for item in await self.items_by_origin(db, uid, "thread_id", thread_id):
+        # Task 5153: the mailbox condition is the one of items_by_origin. Only
+        # a bound call passes it, so each other call keeps its exact arguments.
+        # Fence: tests/unit/test_thread_done_mailbox_r8.py.
+        extra = {} if account_id is None else {"account_id": account_id}
+        for item in await self.items_by_origin(
+                db, uid, "thread_id", thread_id, **extra):
             await complete_for_member(db, item, who)
             closed.append(item.id)
         return closed

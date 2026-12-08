@@ -117,7 +117,7 @@ def install(monkeypatch: Any, **given: Any) -> World:
     async def _features() -> frozenset[str] | None:
         return world.features
 
-    async def _catalog() -> Any:
+    async def _catalog(**_k: Any) -> Any:
         world.steps.append("catalog")
         world.catalog_calls += 1
         world.catalog_saw_open.append(world.sessions_open)

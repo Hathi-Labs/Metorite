@@ -380,6 +380,15 @@ def _is_scanner(body: str) -> bool:
     return False
 
 
+@functools.cache
+def _has_scan_idiom(body: str) -> bool:
+    """``_SCAN_IDIOM`` on one test text.
+
+    Cached by the text (CIV-33d, task 3074): each ``gate()`` call searched every
+    test file again, 6.4 s of 8.8 s on the real tree."""
+    return _SCAN_IDIOM.search(body) is not None
+
+
 def scanning_tests(tests: dict[str, str]) -> set[str]:
     """Every test that lists files by a scan idiom (CIV-3 round 5).
 
@@ -388,7 +397,7 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     A false hit costs only time. Helpers under tests/unit/_*.py scan only SQL,
     TypeScript and JSON, so an import of one does not make a test a scanner.
     """
-    return {t for t, body in tests.items() if _SCAN_IDIOM.search(body) and _is_scanner(body)}
+    return {t for t, body in tests.items() if _has_scan_idiom(body) and _is_scanner(body)}
 
 
 # CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
@@ -416,7 +425,7 @@ def suffix_scanning_tests(changed: list[str], tests: dict[str, str]) -> set[str]
     return {
         t
         for t, body in tests.items()
-        if _SCAN_IDIOM.search(body) and any(p.search(body) for p in pats)
+        if _has_scan_idiom(body) and any(p.search(body) for p in pats)
     }
 
 

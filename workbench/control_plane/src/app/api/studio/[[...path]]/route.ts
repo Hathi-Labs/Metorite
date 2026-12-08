@@ -10,11 +10,23 @@
  * the gateway holds the real checks (the member, the feature, the
  * STUDIO_ORGS switch and the org of the bound session).
  *
+ * J7-UI: a PUT to `settings/code` also forwards the `If-Match` header.
+ * STU-E3-2a: a same-origin POST to `apps/<id>/actions/<action>` also reads
+ * the view header (`STUDIO_VIEW_HEADER`). With a view id of the manifest grammar, the proof is `v2`
+ * and signs the view, and the view goes on to the gateway
+ * (`studioDirectHeaders`). These two are the only headers of the browser that
+ * it forwards.
+ *
  * STU-B2c-1: for a POST to `apps/<id>/actions/<action>` ONLY, it adds the
  * direct proof that `studioDirectHeaders` signs for the signed-in member. A
  * member's own Save is the approval of a write, and the gateway door checks the
- * proof. No browser header reaches the gateway. It forwards `Retry-After`, so
+ * proof. No other browser header reaches the gateway. It forwards `Retry-After`, so
  * a 503 of a busy org keeps its wait.
+ *
+ * STU-L1c D1: it signs NO call whose query holds the key `ask` or the key
+ * `request_id`, with any value (`askedCall`). It still forwards the query. So the
+ * gateway treats the call as delegated (a card, B2c-2a), or refuses it with
+ * `approval_required`. A member's own Save holds neither key, so it keeps the proof.
  *
  * ⚠️ It signs only a request from a page of this ORIGIN (`sameOrigin`). The
  * session cookie is `SameSite=Lax`, so a page of another host of the same site
@@ -29,6 +41,7 @@ import {
   requireIdentity,
   gatewayFetch,
   studioDirectHeaders,
+  STUDIO_VIEW_HEADER,
 } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
 
@@ -41,6 +54,29 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
       : `${GATEWAY_URL}/studio`;
   const qs = req.nextUrl.searchParams.toString();
   return qs ? `${base}?${qs}` : base;
+}
+
+/**
+ * The `If-Match` of the code setting write (J7-UI). The gateway answers 412
+ * when the list moved since the admin read it (J7a). Dropped here, that check
+ * could never fire from the browser. The path is exact, so no other Studio call
+ * takes this header. The view of a form submit (STU-E3-2a) is the one other
+ * header of the browser, and only `studioDirectHeaders` sends it on.
+ */
+function ifMatchOf(method: string, path: string[], req: NextRequest): Record<string, string> {
+  const token = req.headers.get("if-match");
+  const code = path.length === 2 && path[0] === "settings" && path[1] === "code";
+  return method === "PUT" && code && token ? { "If-Match": token } : {};
+}
+
+/**
+ * STU-L1c D1. True when the query names the ask marker or a request, with any value.
+ * Such a call asks for a card or spends one, so the proxy must not make it direct.
+ * `URLSearchParams` decodes each key as the gateway does, so `a%73k` counts too.
+ */
+function askedCall(req: NextRequest): boolean {
+  const q = req.nextUrl.searchParams;
+  return q.has("ask") || q.has("request_id");
 }
 
 async function forward(
@@ -68,7 +104,10 @@ async function forward(
             ? {}
             : { "Content-Type": "application/json" }
         )),
-        ...(sameOrigin(req) ? studioDirectHeaders(me.email, method, path) : {}),
+        ...(sameOrigin(req) && !askedCall(req)
+          ? studioDirectHeaders(me.email, method, path, undefined, req.headers.get(STUDIO_VIEW_HEADER))
+          : {}),
+        ...ifMatchOf(method, path, req),
       },
       signal: AbortSignal.timeout(60_000),
     };
@@ -92,6 +131,21 @@ async function forward(
     const res = await gatewayFetch(upstream, init);
     if (res.status === 204) {
       return new NextResponse(null, { status: 204 });
+    }
+    // STU-D13d: the file of a record (`routes/studio/files.py`) answers bytes, such as a PDF, with a
+    // Content-Disposition. A JSON parse would turn them into `{}`. So a file answer that is not JSON
+    // passes through as bytes, with five headers only: its type, its disposition, its length, nosniff
+    // and its cache rule (`private, no-store`). No other upstream header passes, and no cookie. Each
+    // other answer keeps the JSON path below.
+    const type = res.headers.get("Content-Type");
+    const disposition = res.headers.get("Content-Disposition");
+    if (type && disposition && !/json/i.test(type)) {
+      const headers = new Headers({ "Content-Type": type, "Content-Disposition": disposition });
+      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control"]) {
+        const value = res.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new NextResponse(res.body, { status: res.status, headers });
     }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });

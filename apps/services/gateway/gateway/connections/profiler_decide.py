@@ -305,14 +305,18 @@ def payer_of(connected_by: Any) -> str | None:
     return member if "@" in member else None
 
 
-async def _ask(member: str, requests: list[tuple[dict[str, Any], dict[str, Any]]]) -> Any:
+async def _ask(member: str, requests: list[tuple[dict[str, Any], dict[str, Any]]], *,
+               feature: str = FEATURE) -> Any:
+    """One ``df.ask`` call of *feature* that sends all of *requests*, paid
+    by *member*. The map step of SEM-20b (``profiler_types``) names its own
+    feature, so the one payer scope serves both steps."""
     from acb_common._log import job_member_scope
 
     built = requests[0] if len(requests) == 1 else list(requests)
     questions = sum(len(q) for _s, q in requests)
     with job_member_scope(member, app=MODULE_SLUG):
         return await df.ask(
-            FEATURE, build=lambda: built,
+            feature, build=lambda: built,
             read=lambda d: (d, {"decide_questions": questions}),
             member=member, ids={"decide_questions": questions,
                                 "decide_requests": len(requests)},
@@ -320,8 +324,10 @@ async def _ask(member: str, requests: list[tuple[dict[str, Any], dict[str, Any]]
         )
 
 
-def mode_of(org: str) -> str:
-    """The mode of :data:`FEATURE` for *org*: ``off``, ``shadow`` or ``on``.
+def mode_of(org: str, feature: str = FEATURE) -> str:
+    """The mode of *feature* (:data:`FEATURE` by default) for *org*:
+    ``off``, ``shadow`` or ``on``. SEM-20b reads the mode of
+    ``connection.map_types`` through it too.
 
     It binds the tenant of *org* for ``mode_for`` only, as :func:`decide`
     does, and opens no session. ``mode_for`` reads the settings, so a reload
@@ -331,7 +337,7 @@ def mode_of(org: str) -> str:
 
     token = bind_tenant(org)
     try:
-        return df.mode_for(FEATURE)
+        return df.mode_for(feature)
     finally:
         release_tenant(token)
 

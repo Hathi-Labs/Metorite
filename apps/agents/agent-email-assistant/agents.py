@@ -22,7 +22,7 @@ from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -1135,6 +1135,228 @@ async def list_accounts(organization: bool = False) -> str:
     return "\n".join(lines)
 
 
+async def _import_older_mail(account_id: str, where: str, months: Any) -> str:
+    """The ``import_months`` part of ``update_account`` (task 5225). The route
+    refuses another provider than IMAP and a full mailbox."""
+    if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= 6:
+        return "Nothing changed. import_months is a whole number from 1 to 6."
+    span = "1 month" if months == 1 else f"{months} months"
+    refusal = await _card_refusal(
+        f"Import the mail of {where} back {span}?",
+        branded("It reads older mail into Metorite. It changes nothing at the provider."),
+        "No mail was imported.",
+    )
+    if refusal:
+        return refusal
+    await _patch(f"/email/accounts/{account_id}", {"import_months": months})
+    return f"The import of {where} started. It goes back {span}."
+
+
+# ── The mail history of a mailbox: extend and Stop (HIST-3b, task 5383) ──────
+#
+# ``email_app_master_plan.md`` §14.4.5b. The member moves the start of the
+# window of a mailbox earlier, and ends the run with Stop. The two acts are
+# modes of ``update_account``, and the estimate is a mode of
+# ``get_rules_and_settings``. Both tools sit in the pack ``email-setup``, so no
+# tool joins a pack, the pack size and the request cap do not change (P-2a and
+# P-2b did the same), and the ``email`` pack gains no schema token.
+#
+# The gateway routes are dark. ``EMAIL_HISTORY_EXTEND`` gates extend and Stop,
+# and ``EMAIL_SYNC_WINDOW_CHOICE`` gates the estimate. Each route answers 404
+# while its flag is off, and for a mailbox that the member does not manage. A
+# tool reads no flag and never fakes success. It shows no card while the
+# gateway answers 404.
+
+#: The longest preset of an extend, in months. The one owner is
+#: ``import_history.EXTEND_MAX_MONTHS``. ``test_email_history_chat.py`` holds
+#: the two equal.
+_EXTEND_MAX_MONTHS = 24
+_HISTORY_OFF = (
+    "Nothing changed. The mail history is not available for this mailbox. "
+    "Either the feature is off, or you do not manage this mailbox. Use the "
+    "Email app, or ask the owner of the mailbox.")
+_ESTIMATE_OFF = (
+    "Nothing read. The estimate of older mail is not available for this mailbox. "
+    "Either the feature is off, or you do not manage this mailbox.")
+_HISTORY_NO_CHECK = (
+    "Nothing changed. The check of this mailbox failed, so nothing changed. "
+    "Try again.")
+
+
+async def _history_gate(box: str) -> bool | None:
+    """True when the extend route is on for *box* and the member manages it.
+
+    The Email app asks the same question: it sends the extend with the body
+    ``{}``. That body names no start, so the route writes nothing. It answers
+    404 while the flag is off or for a mailbox that the member does not manage,
+    else 422. Only the 422 is a yes. A 404 is a no, and any other answer is
+    None (unknown), so the caller changes nothing."""
+    try:
+        await _post(f"/email/accounts/{box}/import/extend", {})
+    except GatewayError as exc:
+        if exc.status == 404:
+            return False
+        return True if exc.status == 422 else None
+    except httpx.HTTPError:
+        return None
+    return None
+
+
+def _history_refusal(exc: GatewayError) -> str:
+    """The answer of an extend or Stop that the route refused. A 404 is the
+    dark flag or a mailbox that the member does not manage. A 409 or a 422
+    gives the words of the route. Any other fault goes on."""
+    if exc.status == 404:
+        return _HISTORY_OFF
+    if exc.status in (409, 422) and exc.detail:
+        return f"Nothing changed. {exc.detail}"
+    raise exc
+
+
+async def _history_act(account_id: str, months: Any, since: Any, stop: bool) -> str:
+    """``update_account(extend_months=... or extend_since=... or stop_history=true)``.
+
+    1. Exactly one of the three modes, with a value of the right shape.
+    2. The mailbox must be in the member's own list.
+    3. The gate (:func:`_history_gate`) runs before any card, so a dark route
+       shows no card.
+    4. ONE card. After an approve, ``POST .../import/extend`` gets exactly
+       ``months`` or ``since``, or ``POST .../import/stop`` runs, once."""
+    if sum([months is not None, since is not None, bool(stop)]) != 1:
+        return ("Nothing changed. Send extend_months or extend_since, and not both, "
+                "or stop_history. Each goes alone.")
+    day: date | None = None
+    if months is not None:
+        if isinstance(months, bool) or not isinstance(months, int) \
+                or not 1 <= months <= _EXTEND_MAX_MONTHS:
+            return (f"Nothing changed. extend_months is a whole number from 1 to "
+                    f"{_EXTEND_MAX_MONTHS}.")
+    elif since is not None:
+        shown = str(since).strip()
+        try:
+            day = date.fromisoformat(shown) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", shown) else None
+        except ValueError:
+            day = None
+        if day is None or day > datetime.now(UTC).date():
+            return ("Nothing changed. extend_since is a date in the past, for "
+                    "example 2025-01-01.")
+    row, refusal = await _own_mailbox_row(account_id, "update_account")
+    if row is None:
+        return refusal
+    box, label = str(row["id"]), _mailbox_text(row)
+    gate = await _history_gate(box)
+    if gate is None:
+        return _HISTORY_NO_CHECK
+    if not gate:
+        return _HISTORY_OFF
+    if stop:
+        return await _history_stop(box, label)
+    if months is not None:
+        span = "1 month" if months == 1 else f"{months} months"
+        goes, body = f"back {span}", {"months": months}
+    else:
+        assert day is not None
+        goes, body = f"back to {day.isoformat()}", {"since": day.isoformat()}
+    refusal = await _card_refusal(
+        f"Read the older mail of {label} {goes}?",
+        branded("It reads older mail into Metorite. It changes nothing at the provider."),
+        "No older mail was read.",
+        "\n".join([
+            f"Mailbox: {label}",
+            f"New start of the mail that {product_name()} keeps: {goes}",
+            "The mail counts toward the storage limit of the mailbox. At the "
+            "limit, the import stops.",
+            "The run starts at once. Stop ends it, and the mail read so far stays.",
+        ]),
+    )
+    if refusal:
+        return refusal
+    try:
+        done = await _post(f"/email/accounts/{box}/import/extend", body)
+    except GatewayError as exc:
+        return _history_refusal(exc)
+    if not isinstance(done, dict) or done.get("import_phase") != "history":
+        return (f"{product_name()} took the request for {label} and gave no state of the run. "
+                "Read the mailbox in the Email app before you say that it started.")
+    start = str(done.get("import_since") or "")[:10]
+    return (f"The import of the older mail of {label} started. It reads back to "
+            f"{start or 'the new start'}. Stop it with stop_history.")
+
+
+async def _history_stop(box: str, label: str) -> str:
+    """The Stop of ``update_account(stop_history=true)``, after ONE card."""
+    refusal = await _card_refusal(
+        f"Stop the import of older mail of {label}?",
+        branded("The mail read so far stays in Metorite. The import does not go on. "
+                "It changes nothing at the provider."),
+        "The import was not stopped.",
+        f"Mailbox: {label}",
+    )
+    if refusal:
+        return refusal
+    try:
+        done = await _post(f"/email/accounts/{box}/import/stop", {})
+    except GatewayError as exc:
+        return _history_refusal(exc)
+    if not isinstance(done, dict) or done.get("import_phase") == "history":
+        return (f"{product_name()} took the request for {label}, and the run still shows as "
+                "open. Read the mailbox in the Email app before you say that it stopped.")
+    start = str(done.get("import_since") or "")[:10]
+    return (f"Stopped the import of older mail of {label}. The mail read so far stays"
+            + (f", back to {start}." if start else "."))
+
+
+async def _history_estimate(account_id: str, since: Any) -> str:
+    """``get_rules_and_settings(import_estimate=true)``: the count of mail and the
+    AI calls of each window that the member can choose, as the dialog "Import
+    older mail" shows them (``GET .../import/estimate``). It is a read."""
+    day = ""
+    if since is not None and str(since).strip():
+        day = str(since).strip()
+        if not _past_day(day):
+            return "Give estimate_since as a date in the past, for example 2025-01-01."
+        day = day.partition("T")[0].partition(" ")[0]
+    box, question = await _read_mailbox(account_id, "get_rules_and_settings")
+    if question:
+        return question
+    try:
+        data = await _get(f"/email/accounts/{box}/import/estimate",
+                          {"since": day} if day else None)
+    except GatewayError as exc:
+        if exc.status == 404:
+            return _ESTIMATE_OFF
+        if exc.status in (409, 422) and exc.detail:
+            return f"Nothing read. {exc.detail}"
+        raise
+    data = data if isinstance(data, dict) else {}
+    lines = [await _mailbox_line(box)]
+    shown = 0
+    for choice in data.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        months, count = _count(choice.get("months")), _count(choice.get("messages"))
+        name = f"{months} months" if months else "Custom date"
+        start = str(choice.get("since") or "")[:10]
+        if count is None:
+            figure = "no count"
+        else:
+            figure = f"{'' if choice.get('exact') else 'about '}{count} mail(s)"
+        calls = [f"{n} {what}" for what, n in (
+            ("rule calls", _count(choice.get("rules_calls"))),
+            ("Insights calls", _count(choice.get("insights_calls")))) if n is not None]
+        lines.append(f"• {name}, from {start or 'a date'}: {figure}"
+                     + (f", {', '.join(calls)}" if calls else ""))
+        shown += 1
+    if not shown:
+        return "\n".join([*lines, "No window is open for this mailbox now."])
+    bound = _count(data.get("max_days"))
+    lines.append("Each count covers mail from that start to now."
+                 + (f" The bound is {bound} days." if bound else ""))
+    lines.append("To read the older mail, call update_account with extend_months or "
+                 "extend_since. It shows a card.")
+    return "\n".join(lines)
+
+
 @_annotate_risk(destructive=True, open_world=False)
 async def update_account(
     account_id: str,
@@ -1144,6 +1366,10 @@ async def update_account(
     make_default: bool = False,
     disconnect: bool = False,
     remove_before: str | None = None,
+    import_months: int | None = None,
+    extend_months: int | None = None,
+    extend_since: str | None = None,
+    stop_history: bool = False,
 ) -> str:
     """Change a mailbox: ``name`` ("" restores the default), ``color_slot``
     (1 to 12), ``in_all_inboxes``, or ``make_default=true`` to open the Email
@@ -1153,9 +1379,24 @@ async def update_account(
     ``remove_before`` (a past date, YYYY-MM-DD) removes older mail from
     Metorite only. The card shows the count. The provider keeps the mail.
     ``disconnect`` and ``remove_before`` each go alone. ``remove_before`` acts
-    only in the main chat, before it reads any email."""
+    only in the main chat, before it reads any email.
+
+    ``import_months`` (1 to 6, IMAP only, alone) imports older mail.
+
+    The mail history (it may be off): ``extend_months`` (1 to 24) or
+    ``extend_since`` (a past date, YYYY-MM-DD), not both, moves the start of
+    the mail that Metorite keeps earlier, and reads the older mail in. The
+    estimate is get_rules_and_settings with import_estimate=true.
+    ``stop_history=true`` ends a run. Each goes alone, on one card, for a
+    mailbox that you manage."""
+    if extend_months is not None or extend_since is not None or stop_history:
+        if name is not None or color_slot is not None or in_all_inboxes is not None \
+                or make_default or disconnect or remove_before is not None \
+                or import_months is not None:
+            return "Nothing changed. The mail history changes nothing else. Ask for it alone."
+        return await _history_act(account_id, extend_months, extend_since, stop_history)
     if remove_before is not None:
-        alone = all(v is None for v in (name, color_slot, in_all_inboxes)) \
+        alone = all(v is None for v in (name, color_slot, in_all_inboxes, import_months)) \
             and not (make_default or disconnect)
         return await _remove_older_mail(account_id, remove_before, alone=alone)
     where = await _mailbox_name(account_id)
@@ -1164,7 +1405,7 @@ async def update_account(
                 "Call list_accounts for the ids.")
     if disconnect:
         if name is not None or color_slot is not None or in_all_inboxes is not None \
-                or make_default:
+                or make_default or import_months is not None:
             return "Nothing changed. A disconnect changes nothing else. Ask for it alone."
         refusal = await _card_refusal(
             f"Disconnect {where}?",
@@ -1177,6 +1418,11 @@ async def update_account(
             return refusal
         await _delete(f"/email/accounts/{account_id}")
         return f"Disconnected {where}."
+    if import_months is not None:
+        if name is not None or color_slot is not None or in_all_inboxes is not None \
+                or make_default:
+            return "Nothing changed. An import range changes nothing else. Ask for it alone."
+        return await _import_older_mail(account_id, where, import_months)
     body: dict[str, Any] = {}
     lines: list[str] = []
     if name is not None:
@@ -1238,7 +1484,7 @@ async def update_account(
 # ``tests/unit/test_email_p2b_writes.py``.
 
 #: The most pages of 100 mails that one load from the chat reads (decision 5).
-_LOAD_PAGES_MAX = 3
+_LOAD_PAGES_MAX = 50
 #: The ceiling of each sync, in days. The one owner is
 #: ``email_ingestion.import_window.CEILING_DAYS``. The agent cannot import the
 #: ingestion package, so ``test_email_p2b_writes.py`` holds the two equal.
@@ -1600,8 +1846,8 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     synced = _count(res.get("synced")) or 0
     lines = [f"{product_name()} read {synced} mail(s) of that folder of {label} at the "
              "provider again, and kept a copy of each one that it did not hold. "
-             f"The count holds mail that {product_name()} already kept. The provider is "
-             "not changed."]
+             f"The count holds mail that {product_name()} already kept. It read only "
+             f"the newest {most} mails of the folder. The provider is not changed."]
     if res.get("exhausted") is True:
         lines.append(
             f"The folder has no more mail inside {_IMPORT_CEILING_DAYS} days, or "
@@ -1613,16 +1859,24 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     return "\n".join(lines)
 
 
+#: CAPS-3 (task 5430): one search_emails page. It showed 10.
+_SEARCH_PAGE = 50
+
+
 async def search_emails(
     query: str, folder: str = "inbox", account_id: str | None = None,
-    to: str | None = None, attachment: str | None = None,
+    to: str | None = None, attachment: str | None = None, offset: int = 0,
 ) -> str:
     """Search emails (subject/body/sender). Returns matches with their ids.
+    A page holds up to 50 matches. The answer names the next ``offset``.
 
     to: a word of a To or Cc recipient (address or name), for "what I sent to
       Mahesh" (use folder="sent").
     attachment: a word of an attachment file name, for "the NDA I sent"."""
-    params: dict[str, Any] = {"query": query, "folder": folder}
+    start, size = _page_start(offset, _SEARCH_PAGE)
+    params: dict[str, Any] = {"query": query, "folder": folder,
+                              "page_size": str(size),
+                              "page": str(start // size + 1)}
     if account_id:
         params["account_id"] = account_id
     if to:
@@ -1635,7 +1889,7 @@ async def search_emails(
     labels = {} if account_id else await _account_labels()
     multi = len(labels) > 1
     lines = [f"Found {total} emails matching '{query}' in {folder}:"]
-    for e in emails[:10]:
+    for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
         lines.append(
@@ -1643,8 +1897,8 @@ async def search_emails(
             f"{frm.get('name') or frm.get('email')}: "
             f"{e.get('subject', '(no subject)')} — {(e.get('snippet') or '')[:90]}"
         )
-    if total > 10:
-        lines.append(f"… and {total - 10} more")
+    if hint := page_line(total, start, len(emails), noun="emails"):
+        lines.append(hint)
     return "\n".join(lines)
 
 
@@ -2266,20 +2520,38 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
 @_annotate_risk(open_world=False)
 async def find_needs_reply(account_id: str | None = None, offset: int = 0) -> str:
     """List threads whose latest message is inbound and awaiting your reply.
+    A page holds 15 threads, and the answer names the next ``offset``. The
+    route reads up to 2,000 threads for one mailbox.
     With no ``account_id``, it reads each mailbox in All inboxes and names it."""
     return await _per_mailbox(
         account_id, lambda aid: _find_needs_reply_one(aid, offset))
 
 
+class _OffsetPage(NamedTuple):
+    """One page that a route cut with a real OFFSET: its rows and the hint line."""
+
+    items: list[Any]
+    line: str
+
+
+def _offset_page(rows: list[Any], start: int, size: int, noun: str) -> _OffsetPage:
+    """A page of a route that cut with OFFSET and was asked for ``size + 1``
+    rows. The extra row tells that a next page exists, and it shows nowhere."""
+    items = rows[:size]
+    return _OffsetPage(items, page_line(
+        None, start, len(items), more=len(rows) > size, noun=noun))
+
+
 async def _find_needs_reply_one(account_id: str, offset: int = 0) -> str:
-    # `/email/reply-zero` has a LIMIT (at most 200) and no OFFSET.
-    start, size, ask = prefix_limit(offset, 15, default=15, cap=200)
+    # CAPS-3: the route takes a real OFFSET and a LIMIT of up to 2,000. One
+    # page stays 15 lines, and the tool asks for one more row to see a next page.
+    start, size = bounds(offset, 15, default=15, maximum=15)
     data = await _get(
         "/email/reply-zero",
-        {"account_id": account_id, "type": "needs_reply", "limit": str(ask)},
+        {"account_id": account_id, "type": "needs_reply",
+         "limit": str(size + 1), "offset": str(start)},
     )
-    page = prefix_page(data.get("threads", []), start, size, cap=200, asked=ask,
-                       noun="threads")
+    page = _offset_page(data.get("threads", []), start, size, "threads")
     if not page.items:
         return page.line or "Nothing needs a reply — inbox zero!"
     lines = ["Needs reply:"]
@@ -2307,7 +2579,9 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
 
     Results render as an interactive card. For a categorized breakdown across
     departments/projects, gather ids here and pass them to present_email_groups.
-    offset reads the next page.
+    offset reads the next page: a page holds 20 emails (15 threads for
+    ``needs_reply``), the answer names the next offset, and a list reads up to
+    1,000 emails for one mailbox.
     """
     k = (kind or "needs_reply").strip().lower()
     if k in ("important", "priority", "check"):
@@ -2361,7 +2635,9 @@ async def get_account_overview(account_id: str, days: int = 30,
 
     ``older_than`` (a date, for example 2025-01-01) gives in place of the
     snapshot how many emails Metorite keeps from before that date, and their
-    size. It changes nothing."""
+    size. It changes nothing.
+
+    """
     if older_than:
         return await _older_mail(account_id, older_than)
     try:
@@ -2785,6 +3061,7 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 
 def _frame_insights(
     data: dict[str, Any], frame: UntrustedFrame, window: str, *, pooled: bool = False,
+    offset: int = 0,
 ) -> str:
     """The answer of ``GET /email/insights``, for the model.
 
@@ -2811,7 +3088,10 @@ def _frame_insights(
     total = data.get("total_count", len(rows))
     if not rows:
         return f"No facts match (window {window}). Try window all, or search with query_inbox."
-    lines.append(f"Facts from mail (window {window}): {len(rows)} of {total} shown.")
+    shown_to = offset + len(rows)
+    lines.append(
+        f"Facts from mail (window {window}): {len(rows)} of {total} shown"
+        + (f" (facts {offset + 1}-{shown_to})." if offset else "."))
     totals = [t for t in (data.get("totals") or []) if isinstance(t, dict)]
     if totals:
         lines.append(
@@ -2832,17 +3112,22 @@ def _frame_insights(
     if data.get("truncated"):
         lines.append(
             f"[More facts match: {total} in all. The totals cover all of them. "
-            "Narrow the window or the counterpart, or raise the limit to 50.]")
+            f"Call query_insights again with the same filters and offset={shown_to} "
+            "for the next page. Or narrow the window or the counterpart.]")
     return "\n".join(lines)
 
 
+#: CAPS-3 (task 5430): the most facts of one query_insights page. It was 50.
+_INSIGHT_LIMIT_MAX = 500
+
+
 def _insight_limit(limit: Any) -> int:
-    """*limit* as a page size from 1 to 50. A value that is not a number is 20."""
+    """*limit* as a page size from 1 to 500. A value that is not a number is 20."""
     try:
         value = int(limit)
     except (TypeError, ValueError):
         return 20
-    return max(1, min(value, 50))
+    return max(1, min(value, _INSIGHT_LIMIT_MAX))
 
 
 @_annotate_risk(open_world=False, destructive=False)
@@ -2853,6 +3138,7 @@ async def query_insights(
     counterpart: str | None = None,
     limit: int = 20,
     account_id: str | None = None,
+    offset: int = 0,
 ) -> str:
     """Read the stored FACTS from mail: invoices, payment requests, purchase
     orders, payments and credit notes, and later deadlines and deals.
@@ -2867,10 +3153,13 @@ async def query_insights(
         all (each fact, also done and dismissed)
       counterpart: part of a company name or a sender address
       account_id: one mailbox. Leave it out in All inboxes.
+      limit: facts in one page, from 1 to 500 (20 when you give none).
+      offset: facts to skip. The answer names the next offset when more match.
     The answer gives the totals from the database, one for each currency and
     direction. Use them as they are, and never add amounts yourself. Each fact
     names its source mail as email_id, and its quote is text from that mail.
     """
+    start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
         return f"Give a domain: one of {', '.join(_INSIGHT_DOMAINS)}."
     if window not in _INSIGHT_WINDOWS:
@@ -2883,6 +3172,7 @@ async def query_insights(
         "window": window,
         "state": "all" if window == "all" else "open",
         "limit": str(_insight_limit(limit)),
+        "offset": str(start),
     }
     if account_id:
         aid = _canonical_id(account_id)
@@ -2896,7 +3186,7 @@ async def query_insights(
     data = await _get("/email/insights", params)
     return _frame_insights(data if isinstance(data, dict) else {},
                            UntrustedFrame.new(), window,
-                           pooled="account_id" not in params)
+                           pooled="account_id" not in params, offset=start)
 
 
 @_annotate_risk(open_world=False)
@@ -2907,8 +3197,10 @@ async def get_important_emails(account_id: str | None = None, days: int = 30,
 
     Ranks recent inbox threads by needs-reply status, unread, high importance,
     starred, and personal/support senders; excludes newsletters, marketing,
-    notifications and cold email so the list stays high-signal. With no
-    ``account_id``, it reads each mailbox in All inboxes and names it."""
+    notifications and cold email so the list stays high-signal. A page holds
+    20 emails, and the answer names the next ``offset``. The ranking reads up
+    to 1,000 emails for one mailbox. With no ``account_id``, it reads each
+    mailbox in All inboxes and names it."""
     return await _per_mailbox(
         account_id, lambda aid: _important_one(aid, days, offset))
 
@@ -2927,14 +3219,15 @@ def _important_reason(e: dict[str, Any]) -> str:
 
 
 async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> str:
-    # `/email/priority` ranks with a LIMIT (at most 100) and no OFFSET.
-    start, size, ask = prefix_limit(offset, 20, default=20, cap=100)
+    # CAPS-3: the route takes a real OFFSET and a LIMIT of up to 1,000. One
+    # page stays 20 lines, and the tool asks for one more row to see a next page.
+    start, size = bounds(offset, 20, default=20, maximum=20)
     data = await _get(
         "/email/priority",
-        {"account_id": account_id, "days": days, "limit": ask},
+        {"account_id": account_id, "days": days, "limit": size + 1,
+         "offset": start},
     )
-    page = prefix_page(data.get("emails", []), start, size, cap=100, asked=ask,
-                       noun="emails")
+    page = _offset_page(data.get("emails", []), start, size, "emails")
     if not page.items:
         return page.line or "Nothing pressing — no high-priority emails to check right now."
     lines = ["Most important emails to check:"]
@@ -5430,8 +5723,17 @@ def _held_widening_refusal(rule: dict[str, Any], widens: bool) -> str | None:
 
 
 @_annotate_risk(open_world=False)
-async def get_rules_and_settings(account_id: str) -> str:
-    """List the account's automation rules and assistant settings."""
+async def get_rules_and_settings(
+    account_id: str, import_estimate: bool = False,
+    estimate_since: str | None = None,
+) -> str:
+    """List the account's automation rules and assistant settings.
+
+    ``import_estimate=true`` gives in place of the rules the count of mail and
+    the AI calls of each start that the member can choose for the mail history
+    (it may be off). ``estimate_since`` (a past date) adds one start."""
+    if import_estimate:
+        return await _history_estimate(account_id, estimate_since)
     rules = (await _get("/email/rules", {"account_id": account_id})).get("rules", [])
     settings_obj = await _get(
         "/email/assistant/settings", {"account_id": account_id}

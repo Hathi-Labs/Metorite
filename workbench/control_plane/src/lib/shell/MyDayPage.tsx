@@ -77,6 +77,8 @@ import { cardOrderFor, cardsFor, dateLine, failedLines, seesApprovals, summaryLi
 import { myDayFeedOn, myDayFeedOnServer } from "./myDayFlag";
 import { BUILT_CARDS } from "./presets";
 import PinSuggestCard from "./PinSuggestCard";
+import GetStartedCard from "./GetStartedCard";
+import { getStartedCardOn, getStartedCardOnServer } from "./getStartedFlag";
 import { pinSuggestOn, pinSuggestOnServer } from "./pinSuggestFlag";
 import TodayBand from "./TodayBand";
 import { showTodayBand, todayBandOn, todayBandOnServer } from "./todayBandFlag";
@@ -92,6 +94,9 @@ import { homePane } from "./shellNav";
 import AiWaitingCard, { useAiWaiting } from "./AiWaitingCard";
 import { publishMyDayCount } from "./myDayCount";
 import { useShellPrefs } from "./shellPrefs";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import RefreshHero from "./RefreshHero";
+import { LIST_ANCHOR, countKind, summaryTiles } from "./refreshHome";
 
 // The feed flag goes through `useSyncExternalStore`, as `/` reads its own:
 // the server render reads the build-time value only, and a browser's dev
@@ -142,6 +147,7 @@ export default function MyDay() {
   const briefOn = useSyncExternalStore(noSubscribe, briefCardOn, briefCardOnServer);
   const bandOn = useSyncExternalStore(noSubscribe, todayBandOn, todayBandOnServer);
   const pinOn = useSyncExternalStore(noSubscribe, pinSuggestOn, pinSuggestOnServer);
+  const getStartedOn = useSyncExternalStore(noSubscribe, getStartedCardOn, getStartedCardOnServer);
   const peekOn = useSyncExternalStore(noSubscribe, myDayPeekOn, myDayPeekOnServer);
   // The brief read is the page's, so the grid waits for it and paints once.
   // Off, the key is null: no read, and the brief never gates the page. A
@@ -209,6 +215,19 @@ export default function MyDay() {
   useEffect(() => {
     if (pageCount !== null) publishMyDayCount(pageCount);
   }, [pageCount]);
+  // The refreshed head (AROH-8 stage 8b): three tiles from the counts above
+  // and the needs rows the page already holds. No new read.
+  const tiles = DESIGN_REFRESH
+    ? summaryTiles({
+        needs: pageCount,
+        overdue: countKind(needs.items, "overdue"),
+        today: todayCount,
+        approvals: countKind(needs.items, "approval"),
+        hasNeeds: !accessLoading && cards.needs,
+        hasToday: !accessLoading && cards.today,
+        seesApprovals: seesApprovals(access.features, access.is_admin),
+      })
+    : [];
 
   // PK-1: a row opens its task in the panel. After a panel that wrote
   // something closes, the reads that drew the rows go out again, so the row
@@ -235,7 +254,7 @@ export default function MyDay() {
     <MyDayPeekContext.Provider value={peek.peek}>
     {/* The page root of the record card (`CardPanel`): a key from inside it
         reaches the card's Escape, and over the page the rest goes inert. */}
-    <div {...{ [CARD_PAGE_ATTR]: "" }} className="flex h-full min-h-0 flex-col">
+    <div {...{ [CARD_PAGE_ATTR]: "" }} {...(DESIGN_REFRESH ? { "data-design-refresh": "" } : {})} className="flex h-full min-h-0 flex-col">
     {/* The compact bar on a phone (AppTopBar decides), so the page keeps
         its one h1 there too. */}
     <AppTopBar title={home.label} icon={home.icon} />
@@ -246,7 +265,23 @@ export default function MyDay() {
         shell already draws the one main landmark of the page. */}
     <div className="flex min-h-0 flex-1">
     <div ref={peek.columnRef} {...{ [CARD_PAGE_COLUMN_ATTR]: "" }} className="min-h-0 min-w-0 flex-1 overflow-auto" onClickCapture={peek.onClickCapture}>
-    <div className={`mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10 ${wide("xl:max-w-6xl")}`} data-guide="home.my-day" data-testid="my-day">
+    <div className={`mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-10 ${wide("xl:max-w-6xl")}${DESIGN_REFRESH ? " rf-home pb-askbar" : ""}`} data-guide="home.my-day" data-testid="my-day">
+      {DESIGN_REFRESH ? (
+        <RefreshHero
+          title={now ? addressedGreetingLine(now, address.data, session?.user?.name) : null}
+          date={now ? dateLine(now) : null}
+          tiles={tiles}
+          summary={
+            summary === "pending" ? (
+              <Skeleton className="mt-1 h-4 w-72 max-w-full" />
+            ) : summary ? (
+              <p className="rf-hero-summary" data-testid="my-day-summary">
+                {summary}
+              </p>
+            ) : null
+          }
+        />
+      ) : (
       <div>
         {now ? (
           // The one page header (`pageHeading.test.ts`): the same title
@@ -271,9 +306,15 @@ export default function MyDay() {
           ) : null}
         </div>
       </div>
+      )}
 
       {/* The capture box (CC-1): the door to the one capture flow. */}
       <MyDayCapture className="mt-4" />
+
+      {/* The Get started card (OB-1b): the open setup steps of the member. It sits
+          BELOW the capture box, so the box never moves under the cursor when the
+          card appears. It draws nothing until its reads answer, and nothing once hidden. */}
+      {getStartedOn && !accessLoading ? <GetStartedCard className="mt-4" /> : null}
 
       {/* The brief card (BR-2c-2): a component of its own above both
           layouts, outside the feed flag. It draws nothing on a 404. */}
@@ -289,6 +330,8 @@ export default function MyDay() {
           layout draws it here. It draws nothing when no run waits. */}
       {!accessLoading && !feedOn ? <AiWaitingCard className="mt-6" /> : null}
 
+      {/* The target of a tile's "Review" (AROH-8 stage 8b). */}
+      {DESIGN_REFRESH ? <span id={LIST_ANCHOR} className="rf-anchor" /> : null}
       {accessLoading || briefPending || (!feedOn && layoutPending) ? (
         <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-3" aria-hidden>
           <Skeleton className="h-64 w-full rounded-xl xl:col-span-2" />
@@ -337,6 +380,7 @@ export default function MyDay() {
               now={now}
               ai={aiWaiting}
               onTakeNew={() => setFeedVisit((n) => n + 1)}
+              refresh={DESIGN_REFRESH}
               className={wide("xl:col-span-2 xl:col-start-1 xl:row-start-1")} />
           ) : null}
         </div>

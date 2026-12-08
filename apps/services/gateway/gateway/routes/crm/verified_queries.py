@@ -65,8 +65,10 @@ Fences: ``tests/unit/test_crm_verified_queries.py`` and
 from __future__ import annotations
 
 import calendar
+import hashlib
 import math
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -267,11 +269,18 @@ def _swap(question: str, literal: str, name: str) -> str:
 def _key_of(question: str, names: Sequence[str]) -> str:
     """A key from the question words, then ``__`` and the parameter names.
     So "Net value for {customer}" and "Net value in {month}" get two keys:
-    ``net_value__customer`` and ``net_value__month``."""
-    plain = [w for w in terms.words(cat._PLACEHOLDER.sub(" ", question))
+    ``net_value__customer`` and ``net_value__month``. A key holds ASCII only,
+    so a question with a letter of another script also gets a short digest.
+    Without it, two such questions share one key."""
+    text = cat._PLACEHOLDER.sub(" ", question)
+    plain = [w for w in terms.words(text)
              if w not in GLUE_WORDS and not w[0].isdigit()]
     head = "_".join(plain)[:24].rstrip("_") or "query"
     head = head if head[0].isalpha() else f"q_{head}"[:24]
+    if any(ch.isalpha() and not ch.isascii() for ch in text):
+        said = " ".join(unicodedata.normalize("NFC", text).casefold().split())
+        digest = hashlib.sha256(said.encode("utf-8")).hexdigest()[:6]
+        head = f"{head[:17].rstrip('_')}_{digest}"
     tail = "_".join(names)
     return f"{head}__{tail}"[:40].rstrip("_") if tail else head
 

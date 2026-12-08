@@ -88,6 +88,7 @@ import {
 } from "@/lib/shell/presets";
 import { launcherGroups, shellNavOn } from "@/lib/shell/shellNav";
 import { layoutQuestionOpen, setWelcomeOpen, skipsAppsStep, withoutWelcome } from "@/lib/shell/welcomeSteps";
+import { useModeQuestionPending } from "@/lib/theme/modeQuestion";
 import { CHANGE_LAYOUT, askedInThisPage, markAsked, saveShellPrefs, useShellPrefs } from "@/lib/shell/shellPrefs";
 
 export const WELCOME_PARAM = "welcome";
@@ -162,6 +163,7 @@ function WelcomeDialogInner() {
   const tourOn = useGuideAllowed();
   const { access, loading } = useAccess();
   const sections = visibleSections(loading ? null : access.features, access.is_admin);
+  const modeAsking = useModeQuestionPending();
 
   // ── When the question shows ─────────────────────────────────────────────
   // Only on the SERVER's "never asked" (`fresh`), never on the browser copy,
@@ -330,6 +332,11 @@ function WelcomeDialogInner() {
   // miss falls back to the default (`null`).
   const focusAnswer = () =>
     document.querySelector<HTMLElement>(`[data-answer="${focusPreset}"]`) ?? null;
+
+  // THEME-1 (task 4966): the "Light or dark?" question goes first. This
+  // dialog waits while it is held for the server read, or open, so two
+  // dialogs never stack.
+  if (modeAsking) return null;
 
   if (questionOpen) {
     const apps = step === "apps";

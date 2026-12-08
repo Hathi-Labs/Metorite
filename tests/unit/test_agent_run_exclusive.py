@@ -307,6 +307,27 @@ class TestOneConnectionOneOwner:
                 db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
                 session=None)
 
+    async def test_a_caller_of_a_dead_connection_takes_nothing_over(
+            self, monkeypatch) -> None:
+        """Task 4996, hermetic half. The holder is free, but the caller's own
+        connection is dead too: 401 and no takeover. The R8 half is
+        ``test_mcp_edge_claim.py::TestAClaimOfADeadConnection``."""
+        taken: list[Any] = []
+
+        async def take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
+            taken.append(holder)
+            return True
+
+        monkeypatch.setattr(agent_runs, "_take_over", take_over)
+        run = _FakeRun(str(uuid.uuid4()), gone=True)
+        db = _FakeGateDb(run, own_gone=True)
+        with pytest.raises(HTTPException) as refused:
+            await agent_runs._gate_task(
+                db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
+                session=None)
+        assert refused.value.status_code == 401
+        assert taken == []
+
 
 class TestTheOwnRunOfAnotherConnection:
     """SW-13c fix round 1 (P2-a, P2-b, P3), hermetic."""
@@ -404,7 +425,10 @@ class TestOneSessionOneOwner:
         import inspect
 
         source = " ".join(inspect.getsource(agent_runs._move_run).split())
-        assert ("session_key = CASE WHEN connection_id IS DISTINCT FROM CAST(:cid AS uuid)"
+        # Task 5019: the FROM of the live arm has a `connection_id` too, so
+        # the CASE names the run's own column.
+        assert ("session_key = CASE WHEN pm_agent_runs.connection_id"
+                " IS DISTINCT FROM CAST(:cid AS uuid)"
                 " THEN CAST(:sk AS text) ELSE COALESCE(session_key, CAST(:sk AS text))"
                 " END") in source.replace('" "', "")
         assert 'sets.append("session_key = NULL")' in source
@@ -448,10 +472,13 @@ class _FakeRun(SimpleNamespace):
 class _FakeGateDb:
     """Answers the reads of ``_gate_task`` as the SQL would: the own-run read
     by member, stamp and (when bound) connection and session key, the holder
-    read with the one open run, and the adoption of SW-7."""
+    read with the one open run, and the adoption of SW-7. Task 4996: the
+    check of the caller's own connection reads *own_gone*, and the caller's
+    connection is live by default."""
 
-    def __init__(self, run: _FakeRun) -> None:
+    def __init__(self, run: _FakeRun, *, own_gone: bool = False) -> None:
         self.run = run
+        self.own_gone = own_gone
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
         sql, run = str(statement), self.run
@@ -462,11 +489,15 @@ class _FakeGateDb:
                                        and run.session_key in (None, params["sk"]))))
             return SimpleNamespace(fetchone=lambda: run if mine else None)
         if sql == agent_runs._ADOPT_SQL:
-            if run.session_key is None:
+            # Task 5019: the adoption returns the row that it wrote.
+            adopted = run.session_key is None
+            if adopted:
                 run.session_key = params["sk"]
-            return SimpleNamespace(fetchone=lambda: None)
+            return SimpleNamespace(fetchone=lambda: run if adopted else None)
         if sql == agent_runs._HOLDER_SQL:
             return SimpleNamespace(fetchone=lambda: run)
+        if sql == agent_runs._OWN_CONNECTION_GONE_SQL:
+            return SimpleNamespace(scalar=lambda: self.own_gone)
         raise AssertionError(sql)
 
 
@@ -1331,8 +1362,11 @@ class TestOneAiForEachTask:
             run = (await _claim(call, w.alice, task)).json()["agent_run_id"]
         sa, sb = "TerminalA_of-22chars__", "TerminalB_of-22chars__"
         with w.p.admin_engine.begin() as c:
-            first = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sa}).rowcount
-            second = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sb}).rowcount
+            # Task 5019: `own` NULL is a caller with no connection to read.
+            first = c.execute(text(agent_runs._ADOPT_SQL),
+                              {"rid": run, "sk": sa, "own": None}).rowcount
+            second = c.execute(text(agent_runs._ADOPT_SQL),
+                               {"rid": run, "sk": sb, "own": None}).rowcount
         assert (first, second) == (1, 0)
         [row] = _rows(w.p, "SELECT session_key FROM pm_agent_runs WHERE id = CAST(:i AS uuid)",
                       i=run)

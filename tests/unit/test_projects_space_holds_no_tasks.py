@@ -239,8 +239,8 @@ async def test_the_lock_is_plain_sql_on_one_table() -> None:
 
     rec = Recorder()
     vis = SimpleNamespace(project_clause=lambda: "TRUE", params={})
-    await pm_core.load_visible_project(rec, vis, "p", lock_share=True)
-    await pm_core.load_visible_project(rec, vis, "p")
+    await pm_core.load_visible_project(rec, vis, "00000000-0000-0000-0000-00000000000a", lock_share=True)
+    await pm_core.load_visible_project(rec, vis, "00000000-0000-0000-0000-00000000000a")
     assert rec.sql[0].endswith("AND TRUE FOR SHARE")
     assert "FOR SHARE" not in rec.sql[1], "a plain read takes no lock"
 

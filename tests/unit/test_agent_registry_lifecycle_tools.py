@@ -207,11 +207,12 @@ def _parse_card(context: str) -> dict[str, Any]:
 # ── The shape of the three tools ─────────────────────────────────────────────
 
 
-def test_the_three_tools_join_the_pack_after_the_other_nine() -> None:
+def test_the_three_tools_join_the_pack_after_the_other_ten() -> None:
     """Mutation: drop a tool from the pack, the family or the owner scope -> red."""
     names = tuple(fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS)
-    # PAR-10b-2b (task 4835) adds the four queue writes after these three.
-    assert names[9:12] == TOOLS
+    # MCAP-4 (task 4491) adds the machine read before these three, and PAR-10b-2b
+    # (task 4835) adds the four queue writes after them.
+    assert names[10:13] == TOOLS
     assert tuple(sf.SKILL_FAMILIES["agent-registry"]["tools"]) == names
     config = (REPO / "apps/agents/agent-org-admin/config.json").read_text(encoding="utf-8")
     for name in TOOLS:
@@ -276,8 +277,8 @@ def test_the_three_rows_are_covered() -> None:
     for row, tool in rows.items():
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    # PAR-10b-2b (task 4835) took the ceiling on from 6 to 2.
-    assert cp.DEBT_CEILING["agents"] == 2
+    # PAR-10b-2b (task 4835) and MCAP-4 (task 4491) took the ceiling on from 6 to 1.
+    assert cp.DEBT_CEILING["agents"] == 1
     assert 4834 in cp.WAVES["P-6"][2]
 
 
@@ -289,7 +290,7 @@ GOOD_SLUGS = ["acme/sales-agent", "a/b", "Acme-Co/repo.name_1", "x/.github",
 BAD_SLUGS = [
     "a/b@evil", "a/b/../c", "a/..", "a/.", "../a/b", "https://x", "https://github.com/a/b",
     "http://github.com/a/b", "github.com/a/b", "user:tok@github.com/a/b", "a/b:c",
-    f"{GH_TOKEN}@github.com/a/b", "/opt/acb/agents/x", "C:\\agents\\x", "~/x", "a/b c",
+    pytest.param(f"{GH_TOKEN}@github.com/a/b", id="a-token-in-the-url"), "/opt/acb/agents/x", "C:\\agents\\x", "~/x", "a/b c",
     " a/b", "a/b ", "a/b\n", "a/b\t", "a\u200b/b", "\u0430cme/b", "acme/\uff42",
     "acme\uff0fb", "a//b", "a/b/c", "-a/b", "a-/b", "a--b/c", "a/b.git", "a/b.GIT",
     "a" * 40 + "/b", "a/" + "b" * 101, "", "a", "/b", "a/", "a/b#x", "a/b?x=1",

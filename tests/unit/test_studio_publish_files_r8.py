@@ -61,11 +61,15 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+import httpx
+from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from fastapi import HTTPException
+from acb_skills import ask_tools, egress
+from acb_skills import studio_tools as st
+from fastapi import FastAPI, HTTPException, Request
 from gateway.routes.studio import packages
+from gateway.routes.studio import router as studio_router
 from gateway.routes.studio.actions import NOT_FOUND
 from gateway.studio import code_right
 from gateway.studio import packages_store as store
@@ -542,11 +546,13 @@ def test_r8_an_approve_of_a_ts_version_is_409_review_conflict(world) -> None:
         with world.p.admin_engine.begin() as c:
             c.execute(text("UPDATE app_versions SET review_status = 'pending' "
                            "WHERE app_id = CAST(:p AS uuid) AND version = 1"), {"p": pid})
-        approve = await _call(admin, packages.approve_approval, package_id=pid, version="1")
+        approve = await _call(admin, packages.approve_approval, request=_Request(),
+                              package_id=pid, version="1")
         plain = await _create(ana)
         await _publish(ana, plain)
         await _call(ana, packages.request_approval, package_id=plain, version="1")
-        control = await _call(admin, packages.approve_approval, package_id=plain, version="1")
+        control = await _call(admin, packages.approve_approval, request=_Request(),
+                              package_id=plain, version="1")
         return pid, approve, plain, control
 
     pid, approve, plain, control = _run(world, go)
@@ -627,3 +633,108 @@ def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
     assert explicit is not None and explicit.version == 1
     assert _versions(world, built) == [(1, TOOL, _sha(TOOL), "auto")]
     assert _draft(world, built) == (APP, _sha(APP))
+
+
+# ── G16b: a chat publishes the files that its plan card names ──────────────
+
+
+class _Plans:
+    """The tenant Redis client of the plan record, in memory."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    async def setex(self, k: Any, seconds: int, value: str) -> bool:
+        self.data[k.value] = value
+        return True
+
+    async def mget(self, keys: Any) -> list[Any]:
+        return [self.data.get(k.value) for k in keys]
+
+    async def delete(self, *keys: Any) -> int:
+        return sum(self.data.pop(k.value, None) is not None for k in keys)
+
+
+@pytest.fixture
+def chat(world, monkeypatch):
+    """The Studio tools of ana, over the REAL Studio router, in a clear chat.
+    Each card answers Approve."""
+    app = FastAPI()
+    app.include_router(studio_router)
+
+    async def as_member(request: Request) -> UserContext:
+        return UserContext(email=request.headers.get("X-User-Email", ""), role=UserRole.EMPLOYEE,
+                           access=build_access(["feature:studio"]), organization_id=world.a)
+
+    app.dependency_overrides[get_current_user] = as_member
+    real = httpx.AsyncClient
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: _email("ana"))
+    monkeypatch.setattr(st, "_run_org", lambda: world.a)
+    plans = _Plans()
+    monkeypatch.setattr(st, "_plan_redis", lambda: plans)
+    monkeypatch.setattr(st, "_UNWITHDRAWN", {})
+    cards: list[str] = []
+
+    async def card(title, detail="", context="", **kw):
+        cards.append(str(context))
+        return True
+
+    async def clear(ctx=None) -> bool:
+        return False
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", card)
+    monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
+    monkeypatch.setattr(egress, "write_must_show_card", clear)
+    monkeypatch.setattr(egress, "chat_is_held", clear)
+    return SimpleNamespace(cards=cards, plans=plans)
+
+
+def test_r8_a_chat_publishes_the_files_that_its_plan_card_names(world, chat,
+                                                               app_engine) -> None:  # noqa: F811
+    """G16b acceptance 1, 5 and 7, on the real routes and store. The plan with
+    the package id names the files, and the publish sends the recorded hash,
+    so version 1 holds them. The publish ends the plan, so a file save is
+    refused. A new plan opens the save, and the save changes the files after
+    that plan, so the next publish writes nothing."""
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a)
+    pieces = [{"need": "scan a barcode", "source": "custom", "kind": "screen",
+               "gap": "No block scans a barcode."}]
+    patch = [{"path": "screens/App.tsx", "op": "patch", "find": "return null",
+              "replace": "return 2"}]
+
+    async def go() -> dict[str, Any]:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        token = bind_tenant(world.a)
+        try:
+            reply = await st._pkg_get(f"{st.PACKAGES_PATH}/{pid}")
+            assert reply.ok, (reply.status, reply.data)
+            manifest = st._package_of(reply)["manifest"]
+            plan = await st.studio_plan(manifest, pieces, package_id=pid)
+            first = await st.studio_publish(pid)
+            ended = await st.studio_file_save(pid, saved["draft_files_sha256"], patch)
+            again = await st.studio_plan(manifest, pieces, package_id=pid)
+            edit = await st.studio_file_save(pid, saved["draft_files_sha256"], patch)
+            second = await st.studio_publish(pid)
+        finally:
+            release_tenant(token)
+        return {"pid": pid, "saved": saved, "plan": plan, "first": first, "ended": ended,
+                "again": again, "edit": edit, "second": second}
+
+    got = _run(world, go)
+    pid, sha = got["pid"], got["saved"]["draft_files_sha256"]
+    assert got["plan"]["decision"] == "approved", got["plan"]
+    assert f"hash {sha[:12]}" in chat.cards[0] and "- «screens/App.tsx»: 1 line" in chat.cards[0]
+    assert got["first"]["ok"] is True and got["first"]["version"] == 1, got["first"]
+    [(version, files, files_sha, status)] = _versions(world, pid)
+    assert (version, files, files_sha, status) == (1, APP, sha, "auto")
+    assert got["ended"]["ok"] is False
+    assert got["ended"]["errors"][0]["message"] == st._FILES_NO_PLAN
+    assert got["again"]["decision"] == "approved" and got["edit"]["ok"] is True, got["edit"]
+    second = got["second"]
+    assert second["ok"] is False and second["code"] == "draft_changed", second
+    assert second["errors"][0]["message"] == st._PKG_FILES_MOVED
+    assert len(_versions(world, pid)) == 1, "the file save after the plan published nothing"

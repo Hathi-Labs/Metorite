@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** the App Store (the marketplace of D207) · **Updated:** 2026-11-30 · **Owner:** vjvarada
 
-> **Status:** 🆕 **ACTIVE, 2026-11-30 (D207, MKT-0, task 2820). Nothing of this spec is built.** The package layer under it is built dark (`package_host.md`).
+> **Status:** 🆕 **ACTIVE, 2026-11-30 (D207, MKT-0, task 2820). MKT-1 is built (task 4518): the bundle registry of §5. No other slice is built.** The package layer under it is built dark (`package_host.md`).
 
 > **Verified against code on 2026-11-30** at `origin/main` `7cd65dff59`, for each path of §15.
 
@@ -150,7 +150,11 @@ A listing shows no price.
 4. **A removed listing keeps its installs.** The page says that the app is no longer listed. No update comes.
 5. **A listing passes the validator and the action catalog.** It holds no colour, no pixel size and no credential (`ai_studio.md` §1.2).
 
-**Fence:** `tests/unit/test_studio_bundles.py` (planned, MKT-1) holds rules 1, 2, 3 and 5.
+**Fence:** `tests/unit/test_studio_bundles.py` (MKT-1, built) holds rules 1, 2, 3 and 5, and the dependency cycle of §6.6. `acb_common/studio_templates/bundles.py` holds the checks (`check_registry`, `registry_errors`), the component keys of §9.2 (`component_keys`) and `list_listings`.
+
+The test pins each released listing and version in `RELEASED`, to a digest of its whole lock entry (`manifest_hash(entry)`). The digest covers the manifest hash, the component keys and the deprecated keys. The lock must hold exactly those entries. So a deleted, renamed or changed old entry fails, and so does a key added to an old `deprecated` list. A new version adds one pin line.
+
+A review must still hold one case: a pull request that edits both an old lock entry and its pin. A store file with a duplicate key is refused.
 
 ---
 
@@ -197,6 +201,8 @@ An unmet connection makes the install `needs_setup` (`package_host.md` §5.4). I
 ### 6.3 The approval of a reviewed bundle (MKT-Q5)
 
 Today an organization install needs an approved version. The publisher and the owner cannot approve it (PKG-Q10). A company with one admin would then never finish an install.
+
+**Amended 2026-12-07 (owner, "yes go", epic 5541).** PKG-Q10 has one exception now, the solo org install of STU-CF-1a (`package_host.md` §6.2). The owner of a package approves their own version in the org install of their own org, behind `STUDIO_SELF_INSTALL_ORGS`. It does not cover a listing of the App Store. A bundle from another origin still needs this review or a second holder of `studio:publish`.
 
 **The owner decided this on 2026-11-30 (MKT-Q5, task 2820).** The review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file. This holds for the exact reviewed bytes only.
 
@@ -438,7 +444,7 @@ A need that only one app has becomes a contribution point for every app (`buildi
 | Id | Rung | Tier | What | Depends on | Gate | Done when | Fence | Task |
 |---|---|---|---|---|---|---|---|---|
 | MKT-0 | 6 | LOW | This spec, the index entry and the amended-by lines | D207 | AGENT-SAFE | The doc fences pass | the doc fences | 2820 |
-| MKT-1 | 6 | STANDARD | The bundle registry: the `store/` files, presets, the lock file, `list_listings` and the listing `field-visits` (§5) | none | AGENT-SAFE | Each listing has a version and a lock hash. A changed manifest with an old version fails the test. So does a removal with no deprecation. A dependency cycle fails | `test_studio_bundles.py` (new), `test_studio_templates.py` | 4518 |
+| MKT-1 | 6 | STANDARD | The bundle registry: the `store/` files, presets, the lock file, `list_listings` and the listing `field-visits` (§5). **Built.** `store/presets.json` holds no preset yet. A dependency edge comes from `needs[].package` and from `extends` (`package_host.md` §8.2) | none | AGENT-SAFE | Each listing has a version and a lock hash. A changed manifest with an old version fails the test. So does a removal with no deprecation. A dependency cycle fails | `test_studio_bundles.py` (new), `test_studio_templates.py` | 4518 |
 | MKT-15 | 6 | STANDARD | The capability parity test (§12, rules 1 to 4) | MKT-1 | AGENT-SAFE | A listing with an unknown action fails the test. So does a Studio source file that names a listing id | `test_app_capability_parity.py` (new) | 4519 |
 | MKT-6 | 6 | HIGH | The read routes, the store install, the origin table, the bundle approval, the lock of a linked draft, detach, the further install, the flag and the chat tools (§6, §9.1) | MKT-1, PKG-8b (done) | AGENT-SAFE | A fresh company installs one listing in one step, with no private install. An install at the same scope is 409. A member with no right is 403. Company B reads no row of company A. A linked app refuses a draft write by the owner. After a detach the owner saves a draft | `test_store_install.py` and `test_store_install_r8.py` (new), `test_studio_package_routes.py`, `test_tenant_coverage.py`, `test_chat_parity.py`, `test_studio_route_gate.py`, `test_flag_registry.py` | 4520 |
 | MKT-6b | 6 | HIGH | The setup items and the wizard page (§7) | MKT-6, task 1341 (done) | AGENT-SAFE | An install shows each setup item with its state. A met connection reads done and a broken one reads open. A saved settings record reads done. `setup_status` stays the one function | `test_setup_status_source.py`, `test_package_registry_r8.py`, `test_store_setup_r8.py` (new) | 4521 |
@@ -548,4 +554,5 @@ The research could not check most vendor pages. This spec cites no vendor rule a
 
 ## Changelog
 
+- **2026-11-30, MKT-1 (task 4518).** The bundle registry is built: the three `store/` files, `bundles.py` and its fence. The listing `field-visits` is at version 1.0.0. The status header, §5.3 and the slice row say so.
 - **2026-11-30, MKT-0 (task 2820).** First version, with the fixes of the spec audit and of the verifier. MKT-2 left PKG-16, and the export became MKT-7b. The install runs in one session, and the origin holds the base manifest. The owner approved MKT-Q5 and MKT-Q6 the same day.

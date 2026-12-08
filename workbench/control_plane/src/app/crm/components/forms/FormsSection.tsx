@@ -1,12 +1,11 @@
 "use client";
 
 /**
- * The Forms tab of the CRM (CRM-FORMS-UI, task 4934).
+ * The Forms tab of the CRM (CRM-M10, tasks 4934 and 4942).
  *
  * It owns the loads and the writes and picks what to draw from the address:
  * the list (`?tab=forms`), the editor of one form (`&form=<id>`, `&ftab=`) or
- * a new form (`&form=new`). Nothing here knows the gateway. It talks to
- * `FormsApi`, and `formsApi.ts` says which one.
+ * a new form (`&form=new`). It talks to `FormsApi`, and `formsApi.ts` gives it.
  *
  * A Mirror org and an org with the flag off get one honest line, never a
  * broken editor (`lib/forms/formsFlag.ts`).
@@ -21,10 +20,11 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
+import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import type { RowAction } from "../../lib/forms/listModel";
-import type { FormDef, FormDraft, FormStatus, FormsLists } from "../../lib/forms/types";
+import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
 import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
-import FormEditor, { LIVE_WORDS } from "./FormEditor";
+import FormEditor, { CLOSE_WORDS, LIVE_WORDS, type StatusAction } from "./FormEditor";
 import FormsList from "./FormsList";
 
 export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: string }> = {
@@ -38,7 +38,13 @@ export const GATE_LINES: Record<"mirror" | "off", { message: string; hint: strin
   },
 };
 
-const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
+export const STATUS_DONE: Record<StatusAction, string> = { publish: "Form is live", pause: "Form paused", close: "Form closed" };
+
+/** The list row of a full form. The 7 day count comes from the list only. */
+function rowOf(form: Form, old?: FormSummary): FormSummary {
+  const { id, name, target, status, updated_at } = form;
+  return { id, name, target, status, updated_at, submissions_7d: old?.submissions_7d ?? 0 };
+}
 
 export default function FormsSection({
   gate,
@@ -54,16 +60,22 @@ export default function FormsSection({
   reloadToken?: number;
 }) {
   const toast = useToast();
-  const [forms, setForms] = useState<FormDef[] | null>(null);
+  const [rows, setRows] = useState<FormSummary[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
   const [lists, setLists] = useState<FormsLists | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [asking, setAsking] = useState<{ kind: "delete" | "live"; form: FormDef } | null>(null);
+  // The full form that the editor opens. `form: null` with an `error` says why not.
+  const [detail, setDetail] = useState<{ id: string; form: Form | null; error: string | null } | null>(null);
+  const [asking, setAsking] = useState<{ kind: "delete" | "publish" | "close"; row: FormSummary } | null>(null);
   const on = gate === "on";
+  // The form that a publish from the list refused for its privacy contact.
+  const [contactFor, setContactFor] = useState<string | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
     setError(null);
+    setDetail(null);
     setLoading(true);
     setAttempt((n) => n + 1);
   };
@@ -73,22 +85,37 @@ export default function FormsSection({
     let live = true;
     const api = getFormsApi();
     Promise.all([api.list(), api.lists()])
-      .then(([rows, vocab]) => {
+      .then(([page, vocab]) => {
         if (!live) return;
-        setForms(rows);
+        setRows(page.items);
+        setCursor(page.next_cursor);
         setLists(vocab);
         setError(null);
         setLoading(false);
       })
       .catch((e: unknown) => {
         if (!live) return;
-        setError(message(e, "The forms did not load."));
+        setError(formsErrorMessage(e, "The forms did not load."));
         setLoading(false);
       });
     return () => {
       live = false;
     };
   }, [on, reloadToken, attempt]);
+
+  const openId = view.form && view.form !== NEW_FORM ? view.form : null;
+  const held = openId !== null && detail?.id === openId;
+  useEffect(() => {
+    if (!on || !openId || held) return;
+    let live = true;
+    getFormsApi()
+      .get(openId)
+      .then((form) => live && setDetail({ id: openId, form, error: null }))
+      .catch((e: unknown) => live && setDetail({ id: openId, form: null, error: formsErrorMessage(e, "The form did not load.") }));
+    return () => {
+      live = false;
+    };
+  }, [on, openId, held, attempt]);
 
   if (gate === "mirror" || gate === "off") {
     const line = GATE_LINES[gate];
@@ -103,27 +130,39 @@ export default function FormsSection({
     );
   }
 
-  const put = (form: FormDef) => setForms((rows) => (rows ? rows.map((r) => (r.id === form.id ? form : r)) : rows));
+  /** Take a form that the server answered into the list and the editor. */
+  function adopt(form: Form): Form {
+    setRows((all) => {
+      if (!all) return all;
+      return all.some((r) => r.id === form.id)
+        ? all.map((r) => (r.id === form.id ? rowOf(form, r) : r))
+        : [rowOf(form), ...all];
+    });
+    setDetail({ id: form.id, form, error: null });
+    return form;
+  }
 
-  async function setStatus(form: FormDef, status: FormStatus): Promise<FormDef> {
-    const out = await getFormsApi().setStatus(form.id, status);
-    put(out);
+  const say = (title: string, variant: "success" | "error" = "success") => toast.show({ key: "crm:forms", variant, title });
+
+  async function status(id: string, action: StatusAction): Promise<Form> {
+    const out = adopt(await getFormsApi()[action](id));
+    say(STATUS_DONE[action]);
     return out;
   }
 
-  async function onRowAction(id: string, action: RowAction) {
-    const form = forms?.find((f) => f.id === id);
-    if (!form) return;
-    if (action === "edit") return onNavigate(openForm(view, id));
-    if (action === "embed") return onNavigate(openForm(view, id, "embed"));
-    if (action === "delete") return setAsking({ kind: "delete", form });
-    if (action === "reopen") return setAsking({ kind: "live", form });
-    try {
-      await setStatus(form, action === "pause" ? "draft" : "closed");
-      toast.show({ key: "crm:forms", variant: "success", title: action === "pause" ? "Form paused" : "Form closed" });
-    } catch (e) {
-      toast.show({ key: "crm:forms", variant: "error", title: message(e, "The status did not change.") });
+  function onRowAction(id: string, action: RowAction) {
+    const row = rows?.find((r) => r.id === id);
+    if (!row) return;
+    // Open from a fresh read, so the editor holds the newest version.
+    if (action === "edit" || action === "embed") {
+      setDetail(null);
+      return onNavigate(openForm(view, id, action === "embed" ? "embed" : "edit"));
     }
+    if (action === "pause") {
+      void status(id, "pause").catch((e: unknown) => say(formsErrorMessage(e), "error"));
+      return;
+    }
+    setAsking({ kind: action, row });
   }
 
   async function confirm() {
@@ -132,15 +171,30 @@ export default function FormsSection({
     if (!ask) return;
     try {
       if (ask.kind === "delete") {
-        await getFormsApi().remove(ask.form.id);
-        setForms((rows) => (rows ? rows.filter((r) => r.id !== ask.form.id) : rows));
-        toast.show({ key: "crm:forms", variant: "success", title: "Form deleted" });
+        await getFormsApi().remove(ask.row.id);
+        setRows((all) => (all ? all.filter((r) => r.id !== ask.row.id) : all));
+        say("Form deleted");
       } else {
-        await setStatus(ask.form, "live");
-        toast.show({ key: "crm:forms", variant: "success", title: "Form is live" });
+        await status(ask.row.id, ask.kind);
       }
     } catch (e) {
-      toast.show({ key: "crm:forms", variant: "error", title: message(e, "That did not work.") });
+      say(formsErrorMessage(e), "error");
+      // Take the member to the field. A fresh read gives the editor the newest version.
+      if (codeOfError(e) === PRIVACY_CODE) {
+        setContactFor(ask.row.id);
+        setDetail(null);
+        onNavigate(openForm(view, ask.row.id));
+      }
+    }
+  }
+
+  async function more() {
+    try {
+      const page = await getFormsApi().list(cursor);
+      setRows((all) => [...(all ?? []), ...page.items.filter((r) => !all?.some((o) => o.id === r.id))]);
+      setCursor(page.next_cursor);
+    } catch (e) {
+      say(formsErrorMessage(e), "error");
     }
   }
 
@@ -149,16 +203,16 @@ export default function FormsSection({
       <ConfirmDialog
         open={asking?.kind === "delete"}
         title="Delete this form?"
-        subject={asking?.form.name}
-        body="The form stops taking submissions, and the embed code stops working. Leads that it made stay in your CRM."
+        subject={asking?.row.name}
+        body="The form and its code stop working. Leads that it made stay in your CRM."
         confirmLabel="Delete form"
         onConfirm={() => void confirm()}
         onCancel={() => setAsking(null)}
       />
       <ConfirmDialog
-        open={asking?.kind === "live"}
+        open={asking?.kind === "publish"}
         title="Go live?"
-        subject={asking?.form.name}
+        subject={asking?.row.name}
         body={LIVE_WORDS}
         confirmLabel="Go live"
         confirmVariant="primary"
@@ -166,59 +220,86 @@ export default function FormsSection({
         onConfirm={() => void confirm()}
         onCancel={() => setAsking(null)}
       />
+      <ConfirmDialog
+        open={asking?.kind === "close"}
+        title="Close this form?"
+        subject={asking?.row.name}
+        body={CLOSE_WORDS}
+        confirmLabel="Close form"
+        icon="CircleX"
+        onConfirm={() => void confirm()}
+        onCancel={() => setAsking(null)}
+      />
     </>
   );
 
   if (view.form) {
-    if (!lists || !forms) {
-      return error ? (
+    const isNew = view.form === NEW_FORM;
+    const failed = error ?? (!isNew && held ? detail.error : null);
+    if (failed === FORM_GONE) {
+      return (
+        <EmptyState
+          icon="ClipboardList"
+          message={FORM_GONE}
+          action={{ label: "Back to forms", onClick: () => onNavigate(closeForm(view)) }}
+        />
+      );
+    }
+    if (failed) {
+      return (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center" role="alert">
-          <p className="text-sm text-muted-foreground">{error}</p>
+          <p className="text-sm text-muted-foreground">{failed}</p>
           <Button variant="secondary" size="sm" onClick={retry}>
             Try again
           </Button>
         </div>
-      ) : (
+      );
+    }
+    const current = !isNew && held ? detail.form : null;
+    if (!lists || (!isNew && !current)) {
+      return (
         <div className="space-y-2 p-4" role="status" aria-label="Loading the form">
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-40 w-full" />
         </div>
       );
     }
-    const current = view.form === NEW_FORM ? null : (forms.find((f) => f.id === view.form) ?? undefined);
-    if (current === undefined) {
-      return (
-        <EmptyState
-          icon="ClipboardList"
-          message="This form does not exist any more."
-          action={{ label: "Back to forms", onClick: () => onNavigate(closeForm(view)) }}
-        />
-      );
-    }
     return (
       <>
         <FormEditor
-          key={view.form === NEW_FORM ? NEW_FORM : current?.id}
+          key={view.form}
           form={current}
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
-          onBack={() => onNavigate(closeForm(view))}
-          onSave={async (draft: FormDraft) => {
+          contactRefused={contactFor === view.form}
+          onBack={() => {
+            setContactFor(null);
+            setDetail(null);
+            onNavigate(closeForm(view));
+          }}
+          onSave={async (input: FormIn, version: number | null) => {
             const api = getFormsApi();
-            if (!current) {
-              const made = await api.create(draft);
-              setForms((rows) => [made, ...(rows ?? [])]);
-              toast.show({ key: "crm:forms", variant: "success", title: "Form saved. Set it to Live when you are ready." });
+            if (!current || version === null) {
+              const made = adopt(await api.create(input));
+              say("Form saved as a draft. Publish it when you are ready.");
               onNavigate(openForm(view, made.id), true);
               return made;
             }
-            const out = await api.update(current.id, draft);
-            put(out);
-            toast.show({ key: "crm:forms", variant: "success", title: "Form saved" });
+            const out = adopt(await api.update(current.id, input, version));
+            setContactFor(null);
+            say("Form saved");
             return out;
           }}
-          onStatus={(status) => (current ? setStatus(current, status) : Promise.reject(new Error("Save the form first.")))}
+          onStatus={(action) => (current ? status(current.id, action) : Promise.reject(new Error("Save the form first.")))}
+          onReload={async () => adopt(await getFormsApi().get(view.form as string))}
+          onRotate={async () => {
+            const api = getFormsApi();
+            const id = view.form as string;
+            await api.rotateToken(id);
+            say("New code made");
+            return adopt(await api.get(id));
+          }}
         />
         {dialogs}
       </>
@@ -228,13 +309,15 @@ export default function FormsSection({
   return (
     <>
       <FormsList
-        forms={forms}
-        lists={lists}
+        forms={rows}
+        targets={lists?.targets ?? []}
+        hasMore={cursor !== null}
+        onMore={() => void more()}
         loading={loading}
         error={error}
         onRetry={retry}
         onNew={() => onNavigate(openForm(view, NEW_FORM))}
-        onAction={(id, action) => void onRowAction(id, action)}
+        onAction={onRowAction}
       />
       {dialogs}
     </>

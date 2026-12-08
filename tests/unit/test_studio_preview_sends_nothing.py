@@ -72,6 +72,23 @@ from tests.unit.test_studio_action_door import (  # noqa: F401
     world,
 )
 
+_REAL_LIVE_UNMET = invoke._live_unmet
+
+
+def _approve_every_org_row(manifest: Any, met: Any, *, org: str | None = None,
+                           may_use: Any = None) -> Any:
+    """A STAND-IN for the grant step of the live rule (WS-STU I9c). It runs
+    the REAL ``invoke._live_unmet``, with each name of ``met.org`` as one org
+    row with an id, and with a grant check that allows each server."""
+    from gateway.connections.store import OrgAccount
+
+    resolve = invoke._resolve
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in sorted(met.org)}
+    return _REAL_LIVE_UNMET(manifest, resolve.Met(org=rows, member=met.member), org=org,
+                            may_use=lambda _p: True)
+
+
 TRIPWIRE = "outbound call in a preview"
 
 #: Each public function of ``outbound_guard`` that opens or resolves a network
@@ -310,17 +327,24 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     raw = RawRedis()
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
-    assert await actions._mcp_rows() == ([], True)
+    # STU-I11a-f1: the member check. A cold cache reads the server list only.
+    async def _no_meta(_org, **_k):
+        return []
+
+    from gateway.connections import mcp as _mcp
+    monkeypatch.setattr(_mcp, "enabled_meta", _no_meta)
+    assert await actions._mcp_rows(lambda _p: True) == ([], False)
     # A warm cache still reads no server: the rows come from the cache.
     index = f"cc:org-a:{mcp_tools.NAMESPACE}:index"
     raw.data[index] = {"github": "1"}
     raw.data[f"cc:org-a:{mcp_tools.NAMESPACE}:tools:github"] = (
-        json.dumps({"v": 3, "fetched_at": mcp_tools._now(),
+        json.dumps({"v": mcp_tools.CACHE_VERSION, "fetched_at": mcp_tools._now(),
                     "identity": mcp_tools._identity(SimpleNamespace(url="")), "tools": [
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
-    async def _meta(_org):
-        return [SimpleNamespace(name="github", enabled=True, always_confirm=False)]
+    async def _meta(_org, **_k):
+        return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
+                                agent_scope=("*",))]
 
     from gateway.connections import mcp
     from gateway.studio import mcp_actions
@@ -328,12 +352,12 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     async def _approvals(_org):
         # B1b-3: the admin approved the text of the cached tool. The read of
         # the approvals is a database read, never a network call.
-        return {("github", "get_issue"): mcp_actions.tool_text_hash(
+        return {("github", "get_issue"): mcp_actions.tool_text_hash_v2(
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}})}
 
     monkeypatch.setattr(mcp, "enabled_meta", _meta)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
-    rows, stale = await actions._mcp_rows()
+    rows, stale = await actions._mcp_rows(lambda _p: True)
     assert [(r["id"], r["class"]) for r in rows] == [("mcp:github.get_issue", "A")]
     assert stale is False
     assert no_outbound == []
@@ -497,7 +521,7 @@ def lp(pw, monkeypatch):
     from gateway.studio import mcp_actions
 
     #: B1b-3: the admin approved the text of the two tools of ``warm``.
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _WARM_TOOLS}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _WARM_TOOLS}
     pw.approved = approved
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
@@ -507,14 +531,12 @@ def lp(pw, monkeypatch):
     monkeypatch.setattr(mcp_registry, "servers_for_org", _servers)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
-    # ⚠️ A STAND-IN for the decision that the owner has not made (the I11a
-    # row): an org row counts as met, as for an approved install. The real
-    # rule (``invoke._live_unmet``) never meets an ``org`` need of a draft, so
-    # the allowed path is unreachable today.
-    # ``test_with_the_real_rule_a_draft_sends_nothing`` holds that.
+    # ⚠️ A STAND-IN for the grant step of the rule (WS-STU I9c): the real rule
+    # on org rows with an id. ``_met`` gives plain names, which hold no id.
+    # ``test_with_the_real_rule_a_row_with_no_id_sends_nothing`` runs the real
+    # rule on them.
     pw.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
-        invoke._resolve.first_unmet_connection(manifest, met, True)))
+    monkeypatch.setattr(invoke, "_live_unmet", _approve_every_org_row)
     monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks
@@ -568,13 +590,15 @@ class TestTheLivePreview:
         assert all(name in stack for name in ALLOWED_LIVE_PATH), stack
         assert "_sdk_call" in stack and "_sdk_list" not in stack
 
-    def test_with_the_real_rule_a_draft_sends_nothing(self, lp, monkeypatch):
-        """I9a: a draft never meets an ``org`` need, so the one allowed path
-        is closed today: 409, and no hit."""
+    def test_with_the_real_rule_a_row_with_no_id_sends_nothing(self, lp, monkeypatch):
+        """I9c: the owner with the grant counts only an org row with an id.
+        The fake met set holds a plain name, so the real rule answers 409
+        ``missing``, and nothing reaches the network."""
         monkeypatch.setattr(invoke, "_live_unmet", lp.real_live_unmet)
         lp.warm()
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (409, "needs_connection")
+        assert r.json()["detail"]["reason"] == "missing"
         assert lp.hits == []
 
     def test_a_cold_list_reaches_the_network_for_the_list_only(self, lp):

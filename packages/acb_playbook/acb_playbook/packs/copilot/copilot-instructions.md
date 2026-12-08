@@ -1,6 +1,6 @@
 # Rules for Copilot
 
-kit_version: 2
+kit_version: 4
 
 This file points to the core rule file. It holds no copy of the rules.
 

@@ -218,7 +218,8 @@ async def process_new_mail(account_id: str) -> None:
         _log.warning("sync.cleanup_sweep_failed", account_id=account_id,
                      error=str(exc)[:200])
     try:
-        await _categorize_senders_job(account_id, 25)
+        # WS-17 HIST-2b: the automatic run leaves history out of its counts.
+        await _categorize_senders_job(account_id, 25, automatic=True)
     except Exception as exc:  # noqa: BLE001
         _log.warning("sync.categorize_failed", account_id=account_id, error=str(exc)[:200])
     try:
@@ -355,6 +356,8 @@ def register_email_post_sync_hooks() -> None:
 
     EM-T5b-2 item 9: it also runs :func:`check_decide_wiring`, once.
     """
+    from gateway.calendar_sync.flags import invites_allowed
+    from gateway.calendar_sync.invites import apply_mail_invite
     from gateway.routes.email.automation.followups import (
         _maybe_send_follow_up_reminders,
     )
@@ -382,6 +385,9 @@ def register_email_post_sync_hooks() -> None:
         send_follow_up_reminders=as_mailbox_owner(_follow_up),
         ensure_subscription=as_mailbox_owner(_ensure_subscription),
         learn_label_changes=learn_label_changes,
+        # CE-16b: the calendar reads the invite of a mail. No model runs.
+        invites_wanted=invites_allowed,
+        apply_mail_invite=apply_mail_invite,
     )
     _log.info("email.post_sync_hooks_registered")
     check_decide_wiring()

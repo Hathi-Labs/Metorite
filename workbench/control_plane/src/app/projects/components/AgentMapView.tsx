@@ -14,6 +14,10 @@
  * each sub-agent draws to the right of its task, with its state, its own
  * model and its age. The phone outline lists them under their task.
  *
+ * AMR-25 (task 5125): the lines of one dispatcher and kind share one exit point
+ * and one trunk, with a dot where each branch leaves it. Pointing at an agent or
+ * a branch, or picking an agent, lights its lines and dims the rest.
+ *
  * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
  * machine says "Paused: limit". With "Group by machine", a machine node reads
  * the machine record and shows the red badge of its limit. No field from the
@@ -29,15 +33,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
+  BaseEdge,
   Handle,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  getBezierPath,
   useReactFlow,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import { LineHover } from "./LineHover";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 
@@ -86,7 +94,7 @@ import {
 } from "../lib/agentMap";
 import { arrowHead } from "../lib/agentLines";
 import { type MachineLimit, limitSpoken, limitsOfSessions } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 import {
   MODEL_ICON,
@@ -231,7 +239,7 @@ function nodeLabel(node: MapNode, nowMs: number): string {
     return `${parts.join(". ")}.`;
   }
   if (node.kind === "session" && place) {
-    const paused = node.pausedLimit ? `${PAUSED_LIMIT_TEXT}. ` : "";
+    const paused = node.pausedLimit ? `${pausedLimitText(node.pausedLimit)}. ` : "";
     return `${node.label}. ${paused}${node.detail}. ${placeSentence(place)}`.trim();
   }
   if (node.kind === "machine" && place) {
@@ -350,6 +358,57 @@ const DISPATCH_LINE = "var(--muted-foreground)";
 
 const NODE_TYPES = { agentMap: MapNodeCard };
 
+/**
+ * AMR-24. A dispatch line draws the route that the layout computed: straight
+ * segments with round joins. A line with no route falls back to a curve, so a
+ * stale edge never breaks the map.
+ */
+function DispatchEdge(props: EdgeProps) {
+  const { id, data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style } = props;
+  const { points, dot } = (data ?? {}) as { points?: { x: number; y: number }[]; dot?: { x: number; y: number } };
+  const path =
+    points && points.length >= 2
+      ? points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  return (
+    <>
+      <BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ ...style, strokeLinejoin: "round", fill: "none" }} />
+      {dot ? <circle data-branch-dot="" cx={dot.x} cy={dot.y} r={DOT_R} fill={DISPATCH_LINE} opacity={style?.opacity} /> : null}
+    </>
+  );
+}
+
+/** AMR-25: the radius of the dot where a branch leaves its trunk. */
+const DOT_R = 2.5;
+/** The opacity of what a hover or a pick does not light. */
+const DIM = 0.2;
+
+const EDGE_TYPES = { dispatch: DispatchEdge };
+
+const LINE_WIDTH_LIT = 2.25;
+const NO_LINES: readonly string[] = [];
+
+/**
+ * AMR-25. What a hover or a pick lights. The lines under the pointer light
+ * themselves and their ends: a whole trunk, or one branch. Else a hovered
+ * agent, else the picked one, lights each dispatch line that starts or ends on
+ * it. An id that left the map counts for nothing. With no dispatch line to
+ * light, nothing dims.
+ */
+export function litLines(
+  layout: { nodes: readonly { id: string }[]; edges: readonly { id: string; from: string; to: string; kind: string }[] },
+  edgeIds: readonly string[],
+  overNode: string | null,
+  pickedId: string | null,
+): { edges: ReadonlySet<string>; nodes: ReadonlySet<string> } | null {
+  const lines = layout.edges.filter((e) => e.kind === "line");
+  const under = lines.filter((e) => edgeIds.includes(e.id));
+  const nodeId = layout.nodes.some((n) => n.id === overNode) ? overNode : pickedId;
+  const on = under.length > 0 ? under : lines.filter((e) => e.from === nodeId || e.to === nodeId);
+  if (on.length === 0) return null;
+  return { edges: new Set(on.map((e) => e.id)), nodes: new Set(on.flatMap((e) => [e.from, e.to])) };
+}
+
 /** The fit that every map uses. */
 const FIT_OPTIONS = { padding: 0.08, maxZoom: 1 };
 const REFIT_MS = 150;
@@ -405,7 +464,9 @@ function Canvas({
   byMachine,
   expanded,
   limitsOf,
+  pickedId,
 }: {
+  pickedId: string | null;
   map: AgentMap;
   onPick: (id: string) => void;
   onToggle: (sessionId: string) => void;
@@ -422,6 +483,14 @@ function Canvas({
     [map, nowMs, byMachine, expanded, limitsOf],
   );
   const width = useMemo(() => layout.nodes.reduce((m, n) => Math.max(m, n.x + n.w), 0), [layout]);
+  // AMR-25: what the pointer stands on. A line wins over a card, and a card over the pick.
+  const [overNode, setOverNode] = useState<string | null>(null);
+  const [overLines, setOverLines] = useState<readonly string[]>(NO_LINES);
+  const lit = useMemo(() => litLines(layout, overLines, overNode, pickedId), [layout, overLines, overNode, pickedId]);
+  const trunkLines = useMemo(
+    () => layout.edges.flatMap((e) => (e.fan ? { id: e.id, fan: e.fan, points: e.points, dot: e.dot } : [])),
+    [layout],
+  );
   const nodes: Node<NodeData>[] = useMemo(
     () =>
       layout.nodes.map((node) => ({
@@ -435,29 +504,36 @@ function Canvas({
         connectable: false,
         selectable: false,
         focusable: false,
+        style: lit && !lit.nodes.has(node.id) ? { opacity: DIM + 0.1 } : undefined,
       })),
-    [layout, onPick, onToggle, nowMs],
+    [layout, onPick, onToggle, nowMs, lit],
   );
-  const edges: Edge[] = useMemo(
-    () =>
-      layout.edges.map((edge) => ({
-        id: edge.id,
-        source: edge.from,
-        target: edge.to,
-        focusable: false,
-        selectable: false,
-        animated: false,
-        // A dispatch line is dashed and points at the lane. It uses the same token as the text.
-        ...(edge.kind === "line"
-          ? {
-              style: { strokeDasharray: "4 4", stroke: DISPATCH_LINE },
-              // AMR-12: the one head of the Agents map, in the colour of the line.
-              markerEnd: arrowHead(DISPATCH_LINE),
-            }
-          : {}),
-      })),
-    [layout],
-  );
+  const edges: Edge[] = useMemo(() => {
+    const drawn = layout.edges.map((edge) => ({
+      id: edge.id,
+      source: edge.from,
+      target: edge.to,
+      focusable: false,
+      selectable: false,
+      animated: false,
+      // A dispatch line is dashed and points at the lane. It uses the same token as the text.
+      ...(edge.kind === "line"
+        ? {
+            type: "dispatch",
+            data: { points: edge.points, dot: edge.dot },
+            style: {
+              strokeDasharray: "4 4",
+              stroke: DISPATCH_LINE,
+              ...(lit ? (lit.edges.has(edge.id) ? { strokeWidth: LINE_WIDTH_LIT } : { opacity: DIM }) : {}),
+            },
+            // AMR-12: the one head of the Agents map, in the colour of the line.
+            markerEnd: arrowHead(DISPATCH_LINE),
+          }
+        : { style: lit ? { opacity: DIM } : undefined }),
+    }));
+    // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
+    return lit ? drawn.sort((a, b) => Number(lit.edges.has(a.id)) - Number(lit.edges.has(b.id))) : drawn;
+  }, [layout, lit]);
   return (
     <div
       ref={box}
@@ -474,6 +550,7 @@ function Canvas({
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           nodesDraggable={false}
           nodesConnectable={false}
           edgesFocusable={false}
@@ -483,6 +560,8 @@ function Canvas({
           style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
           fitView
           fitViewOptions={FIT_OPTIONS}
+          onNodeMouseEnter={(_, node) => setOverNode(node.id)}
+          onNodeMouseLeave={() => setOverNode(null)}
           // An event means the member moved the map. A fit by code has none.
           onMoveStart={(event) => {
             if (event) moved.current = true;
@@ -492,6 +571,7 @@ function Canvas({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={22} size={1.2} />
+          <LineHover box={box} lines={trunkLines} onLines={setOverLines} />
           <RefitOnResize box={box} moved={moved} />
           <RefitOnWidth width={width} moved={moved} />
         </ReactFlow>
@@ -877,6 +957,7 @@ export function AgentMapView({
         ) : (
           <Canvas
             map={map}
+            pickedId={pickedId}
             onPick={setPickedId}
             onToggle={toggle}
             nowMs={nowMs}

@@ -13,8 +13,9 @@
  * one PUT here, and no message of this file holds the text of a file.
  */
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
-import { checkFilePaths } from "./filePaths";
+import { checkFilePaths, isModulePath } from "./filePaths";
 import { STUDIO_LIMITS } from "./limits";
+import type { CheckBody } from "./draftScreens";
 import { serverMessage } from "./draftSave";
 
 export type FilesMap = Record<string, string>;
@@ -39,6 +40,9 @@ export const FILES_READ_FAILED = "The files could not be read. Press Reload to t
 export const FILES_REFUSED = "Studio refused the files. Nothing was saved, and your edit is still here.";
 export const FILE_EXISTS = "A file with this path is already here. Pick another path.";
 export const FILE_MISSING = "That file is not in the draft.";
+/** CE-3a. A module file is read only in the Files tab. Only a build writes it, after its smoke test. */
+export const MODULE_READ_ONLY_LINE =
+  "This file is part of a module under modules/. Only a build changes it, so you cannot edit, rename or delete it here.";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -79,9 +83,17 @@ function checked(files: FilesMap): FileEdit {
   return bad ? refuse(bad) : { ok: true, files };
 }
 
-/** Add an empty file. The path is trimmed. */
+/** The module files of `files` (CE-3a): the entries that a save must carry as they are. */
+export function moduleEntries(files: FilesMap): FilesMap {
+  const out: FilesMap = {};
+  for (const [p, t] of Object.entries(files)) if (isModulePath(p)) out[p] = t;
+  return out;
+}
+
+/** Add an empty file. The path is trimmed. A module path is refused: only a build adds a module. */
 export function addFile(files: FilesMap, rawPath: string, text = ""): FileEdit {
   const path = rawPath.trim();
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   if (Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_EXISTS);
   return checked({ ...files, [path]: text });
 }
@@ -90,6 +102,7 @@ export function addFile(files: FilesMap, rawPath: string, text = ""): FileEdit {
 export function renameFile(files: FilesMap, from: string, rawTo: string): FileEdit {
   const to = rawTo.trim();
   if (!Object.prototype.hasOwnProperty.call(files, from)) return refuse(FILE_MISSING);
+  if (isModulePath(from) || isModulePath(to)) return refuse(MODULE_READ_ONLY_LINE);
   if (to === from) return { ok: true, files };
   if (Object.prototype.hasOwnProperty.call(files, to)) return refuse(FILE_EXISTS);
   const next: FilesMap = {};
@@ -99,6 +112,7 @@ export function renameFile(files: FilesMap, from: string, rawTo: string): FileEd
 
 export function deleteFile(files: FilesMap, path: string): FileEdit {
   if (!Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_MISSING);
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   const next = { ...files };
   delete next[path];
   return { ok: true, files: next };
@@ -106,6 +120,7 @@ export function deleteFile(files: FilesMap, path: string): FileEdit {
 
 export function setText(files: FilesMap, path: string, text: string): FileEdit {
   if (!Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_MISSING);
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   return checked({ ...files, [path]: text });
 }
 
@@ -151,10 +166,40 @@ export async function loadFiles(pkg: string, fetchImpl: typeof fetch = fetch): P
   return { kind: "ok", loaded: readLoaded(await res.json().catch(() => ({}))) };
 }
 
+/** The answer of one check PUT. The page shows none of them (G16c-2). */
+export type CheckSendResult = "stored" | "refused" | "stale" | "invalid" | "failed" | "off";
+
+/**
+ * Send the compile result of one draft screen (G16c-2, `ai_studio_rows/G16.md`
+ * acceptance 13). The body comes from `checkBody` of `draftScreens.ts`. The send
+ * ledger of that file decides each send: a 403 (`code_off`, `code_paused`), a 404,
+ * a 409 (`draft_changed`) and a 422 end it, and a fault ("failed") sends again
+ * later. The body holds no file map. ⚠️ Its error lines can quote pieces of file
+ * text, such as the code near an error, cleaned and capped by `checkBody`.
+ */
+export async function sendScreenCheck(pkg: string, body: CheckBody, fetchImpl: typeof fetch = fetch): Promise<CheckSendResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/files/check`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    return "failed";
+  }
+  if (res.ok) return "stored";
+  if (res.status === 404) return "off";
+  if (res.status === 403) return "refused";
+  if (res.status === 409) return "stale";
+  if (res.status === 422 || res.status === 413) return "invalid";
+  return "failed";
+}
+
 export type SaveFilesResult =
   | { kind: "saved"; loaded: LoadedFiles }
   | { kind: "refused"; code: CodeRefusal; message: string }
   | { kind: "stale"; message: string }
+  /** CE-3a. The save touched a module file. Nothing was saved, and the edit stays. */
+  | { kind: "module_read_only"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "failed"; message: string }
   | { kind: "off" };
@@ -197,7 +242,11 @@ export async function saveFiles(
     const code: CodeRefusal = detail.code === "code_paused" ? "code_paused" : "code_off";
     return { kind: "refused", code, message: STUDIO_CODE_ERRORS[code] };
   }
-  if (res.status === 409) return { kind: "stale", message: FILES_CHANGED };
+  if (res.status === 409) {
+    const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+    if (detail.code === "module_read_only") return { kind: "module_read_only", message: safeSentence(serverMessage(body), files) };
+    return { kind: "stale", message: FILES_CHANGED };
+  }
   if (res.status === 422) return { kind: "invalid", message: safeSentence(firstError(body), files) };
   if (res.status === 413) return { kind: "failed", message: FILES_BIG };
   if (res.status === 503) return { kind: "failed", message: FILES_BUSY };

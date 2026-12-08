@@ -220,9 +220,9 @@ def test_the_two_rows_are_covered_by_the_two_tools() -> None:
     assert cp.COVERED["PATCH /api/agent/{}"] == "agent_registry_rename"
     for row in ("PUT /api/agent/{}/skills", "PATCH /api/agent/{}"):
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6, and PAR-10b-2b
-    # (task 4835) from 6 to 2.
-    assert cp.DEBT_CEILING["agents"] == 2
+    # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6, MCAP-4 (task 4491)
+    # from 6 to 5, and PAR-10b-2b (task 4835) from 5 to 1.
+    assert cp.DEBT_CEILING["agents"] == 1
     assert 4018 in cp.WAVES["P-6"][2]
 
 

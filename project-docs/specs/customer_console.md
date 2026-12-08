@@ -1011,8 +1011,15 @@ The count is a prediction, and the bound is the guarantee. `main` replaces
 each litellm resolver of a `$ref` at each binding with a bounded copy. These
 are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
 expansion runs with a byte budget and is measured, and past the cap no body
-is sent. `customer_console/schema_budget.py` holds both, and
+is sent. `packages/acb_schema_budget` holds both, and
 `tests/unit/test_router_schema_budget.py` is the fence.
+
+**The tenant side gets the bound too (task 4949, BUILT).** The gateway `/v1`
+door and the direct arms of `acb_llm` call litellm with no Console in the
+process. So the count and the bound moved, unchanged, into
+`packages/acb_schema_budget`, a package with no dependency. The Console and
+`acb_llm` both depend on it. `acb_llm` installs the bound when it loads.
+Fence: `tests/unit/test_schema_budget_tenant_bound.py`.
 
 ### 4.3 Identity and attribution
 
@@ -3607,6 +3614,11 @@ features" are struck from clause 7's deployment side.
    `tests/unit/test_db_engine_seam.py` — the failure mode is a *new* import,
    which no runtime assertion sees until the container is built.
    Fence: `test_no_tenant_module_imports_customer_console`.
+
+   *Edge note (task 4949, 2026-12-04).* Both sides use the schema budget of
+   §4.2, so it lives in `packages/acb_schema_budget` and not in the Console.
+   The gateway reaches it through `acb_llm`, and no tenant module imports
+   `customer_console` for it. The two fences above still pass unchanged.
 
 Both are **ratchets** in the established style of `test_db_engine_seam.py`, so
 they pass on day one — that is the point, and it is not evidence they work.
@@ -11437,6 +11449,72 @@ deployment key needs `serve`.
 
 **Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
 `test_console_dependency_boundary.py` admits the one new client.
+
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806). Not used in the mode `included` (task 5511, 2026-12-06)
+
+`agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
+Console routes. Sandbox time is AI work, so it meters through the one usage
+ledger. The gateway cannot use `POST /usage/record`, because that door takes
+the Internal token of the Router only.
+
+- **The key.** Both doors take a deployment key with the capability
+  `sandbox_meter` (`auth.SANDBOX_METER_CAPABILITY`), through
+  `deployment_or_operator`. It goes on a key of its own. A key without it is
+  403. An org key and the Internal token are 401. The operator arm is 403.
+- **The org.** The member and the proof are the headers `X-CC-Member` and
+  `X-CC-Member-Proven`, as on the Router door. `auth._caller_for_member`
+  derives the org at the admit, the same helper as the Router door. The
+  record reads the org from the hold. The body never names an org: an extra
+  field is 422.
+- **`POST /sandbox/steps/admit`.** The body is `kind` (`build`, `run` or
+  `compute`), an optional `run_id` and `budget_s` (1 to 3,600). The door
+  reads the card `(tier-sandbox, sandbox)`. With no card in effect, an
+  `unpriced` card or a unit that is not `seconds`, it answers 409
+  `sandbox_unpriced` and writes nothing. Then it runs `_spend_refusal`, also
+  with `CUSTOMER_CONSOLE_SPEND_GATE` off. Then it holds the price of
+  `budget_s` plus 60 seconds. It answers `request_id`
+  (`sbx-<kind>-<uuid4>`), `organization_id`, `organization_slug` and
+  `hold_credits`.
+- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`,
+  `seconds` (0 to 3,660) and `outcome`. It has no `run_id`. The door prices
+  the step with `credits.sandbox_step_credits`: `floor_charge(seconds x
+  rate)`. The bill is never more than the hold of the same `request_id`.
+  `store.record_usage` writes the row (task `sandbox`, unit `seconds`), the
+  draw and the release in one transaction. A replay draws nothing and
+  answers the first figure (`store.usage_billed`).
+- **The step row decides the record.** The admit writes one `sandbox_step`
+  row (migration 039) with the org, the box, the member and the run. The
+  record reads them with `store.sandbox_step`, and applies no lifecycle or
+  seat gate again. The key must hold `sandbox_meter`, and the member must be
+  proven. With no row, a key of another box or another member, the record
+  answers 409 `sandbox_no_admit` and writes nothing.
+- **The hold lives as long as the step.** The sweeper frees a sandbox hold
+  only after `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS` (6,060 s). When the
+  sweeper freed it first, the record bills no more than the balance, under
+  the lock of the org row. The record releases the hold before it draws, so
+  a sweep in between cannot go unseen.
+- **The refusals.** A 402 or a 403 of the cap writes one refusal row through
+  `_raise_spend_refusal`. A 409 writes only the log line.
+- **The log lines** are `sandbox.meter.admit`, `sandbox.meter.record` and
+  `sandbox.meter.refused`. They hold the org, the kind, the seconds, the
+  outcome and the reason, and never a secret. The fields are in the text, as
+  `key=value`. The refusal is WARNING, so it reaches the journal. The admit
+  and the record are INFO, and plain uvicorn shows no Console INFO line.
+- **The migration.** Console migration 039 seeds the task and the hidden
+  tier, and no rate row. It creates the table `sandbox_step`. The price is the owner's act (SBX-G6).
+
+**Dark by construction.** No key holds `sandbox_meter` until the owner mints
+one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
+(R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
+`test_customer_console_resolve.py`.
+
+**Not used in the mode `included` (task 5511, 2026-12-06).** The owner said on
+2026-12-06: "sandbox is part of everyones subscription. only the AI usage is
+mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
+`included`. In that mode the gateway calls neither door, the sandbox card
+`(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
+The doors and the card stay as they are, for the mode `on`.
+`agent_sandbox.md` §12.9 decision 9 owns the rule.
 
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 

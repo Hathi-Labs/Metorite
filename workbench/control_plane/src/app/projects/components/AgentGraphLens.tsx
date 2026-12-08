@@ -55,6 +55,7 @@ import {
   type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
+import { LineHover } from "./LineHover";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 
@@ -89,9 +90,9 @@ import {
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
-import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
+import { type HitLine, type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import { limitSpoken } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import {
   type LensModel,
   type LensSession,
@@ -666,7 +667,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
@@ -677,7 +678,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <ZoomCue state={s.state} />
             ) : namesOnly && s.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
-              <span data-agent-paused={s.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+              <span data-agent-paused={s.pausedLimit} title={pausedLimitText(s.pausedLimit)} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (
@@ -980,7 +981,34 @@ interface LineData extends Record<string, unknown> {
   label: GraphEdge["label"] | null;
   loop: boolean;
   points?: Pt[] | null;
+  /** AMR-25: the trunk of the line, and the dot where its branch leaves it. */
+  fan?: string | null;
+  dot?: Pt | null;
 }
+
+/** AMR-25: the radius of the dot where a branch leaves its trunk. */
+const BRANCH_DOT_R = 2.5;
+
+/**
+ * AMR-25: the nodes that the lines light. The lines under the pointer light
+ * their own ends. Else a hovered node lights its chain. Else a picked node that
+ * stands on a trunk lights its chain, so a pick shows its one branch. An id
+ * that left the graph counts for nothing.
+ */
+export function litForLines(
+  graph: Graph,
+  edgeIds: readonly string[],
+  lit: ReadonlySet<string> | null,
+  selectedId: string | null,
+): ReadonlySet<string> | null {
+  const on = graph.edges.filter((e) => edgeIds.includes(e.id));
+  if (on.length > 0) return new Set(on.flatMap((e) => [e.from, e.to]));
+  if (lit !== null) return lit;
+  const picked = graph.edges.some((e) => e.route?.fan && (e.from === selectedId || e.to === selectedId));
+  return picked ? relatedNodes(graph, selectedId!) : null;
+}
+
+const NO_LINES: readonly string[] = [];
 
 /** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
 export const LINE_WIDTH = { rest: 1.4, lit: 2.25, trunk: 0.8 } as const;
@@ -993,13 +1021,30 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
 }
 
 /**
+ * AMR-25: every routed line the pointer can stand on. A trunk line and a lone
+ * dispatch line light their pair. A tree line is inert: it lights nothing, and
+ * a line beside it does not light through it.
+ */
+export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
+  return graph.edges.flatMap((e) =>
+    e.route ? { id: e.id, fan: e.route.fan ?? e.id, points: e.route.points, dot: e.route.dot ?? null, inert: e.kind !== "dispatch" } : [],
+  );
+}
+
+/**
  * The lines of the map, as React Flow takes them. `lit`: the nodes that a
- * hover lights, or `null`. AMR-12: every head is the one head of
+ * hover lights, or `null`. AMR-25: `only` names the lines under the pointer,
+ * and then no other line is lit. AMR-12: every head is the one head of
  * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
  */
-export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
-  return graph.edges.map((edge) => {
-    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null, only: readonly string[] = NO_LINES): Edge[] {
+  const under = new Set(graph.edges.filter((e) => only.includes(e.id)).map((e) => e.id));
+  const isLit = (e: { id: string; from: string; to: string }) =>
+    under.size > 0 ? under.has(e.id) : lit !== null && lit.has(e.from) && lit.has(e.to);
+  // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
+  const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
+  return ordered.map((edge) => {
+    const on = isLit(edge);
     // A dispatch line into a card that waits on that dispatcher takes the baton style.
     const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
     const dashed = edge.kind === "baton" || edge.waits === true;
@@ -1022,7 +1067,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null, fan: route?.fan ?? null, dot: route?.dot ?? null } }
         : {}),
       focusable: false,
       selectable: false,
@@ -1056,8 +1101,9 @@ const LOOP_BEND = 44;
  */
 function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
   // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
+  // AMR-25: a line of a trunk turns square, so its shared run is one stroke and the dot sits on the turn.
   const path = data?.points
-    ? roundedPath(data.points)
+    ? roundedPath(data.points, data.fan ? 0 : undefined)
     : data?.loop
       ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
       : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
@@ -1065,6 +1111,9 @@ function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetP
   return (
     <>
       <BaseEdge path={path} style={style} markerEnd={markerEnd} />
+      {data?.dot ? (
+        <circle data-branch-dot="" cx={data.dot.x} cy={data.dot.y} r={BRANCH_DOT_R} fill={style?.stroke} opacity={style?.opacity} />
+      ) : null}
       {label ? (
         <EdgeLabelRenderer>
           <span
@@ -1341,13 +1390,19 @@ export const MINIMAP_SIZE = { width: 168, height: 104 } as const;
 export const MINIMAP_TOGGLE = "Minimap";
 /** The space that Fit leaves at the bottom of the box while the minimap shows: the bar or the minimap, then a gap. */
 const MINIMAP_ROOM = `${MINIMAP_SIZE.height + 24}px` as const;
+/**
+ * AMR-24: the space that Fit leaves at the bottom while the minimap is off: the control bar
+ * (about 40 px) and the gap under it. With the old 6 % pad, a short box at 1280 px left the last
+ * machine row behind the bar.
+ */
+const BAR_ROOM = "64px" as const;
 
 /**
  * The fit of the Fit button. AMR-7: with the minimap docked at the bottom left,
  * the fit leaves its height free, so no card fits under it.
  */
 export function fitPadding(minimap: boolean): NonNullable<FitViewOptions["padding"]> {
-  return minimap ? { top: "24px", right: "24px", left: "24px", bottom: MINIMAP_ROOM } : 0.06;
+  return { top: "24px", right: "24px", left: "24px", bottom: minimap ? MINIMAP_ROOM : BAR_ROOM };
 }
 
 function Controls({
@@ -1540,6 +1595,8 @@ export function AgentGraphLens({
   const [legend, setLegend] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
+  // AMR-25: the lines under the pointer: a whole trunk, or one branch.
+  const [hoverLines, setHoverLines] = useState<readonly string[]>(NO_LINES);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
   const whole = Boolean(options.whole);
   const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow, onMachine } = actions;
@@ -1618,7 +1675,7 @@ export function AgentGraphLens({
         data: {
           node,
           selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
-          dim: isDimmed(node.id, lit, selectedIds),
+          dim: isDimmed(node.id, litForLines(graph, hoverLines, lit, null), selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
@@ -1643,9 +1700,13 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, selectedIds, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
+    [graph, selectedId, selectedIds, lit, hoverLines, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
-  const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
+  const edges: Edge[] = useMemo(
+    () => flowEdges(graph, litForLines(graph, hoverLines, lit, selectedId), hoverLines),
+    [graph, hoverLines, lit, selectedId],
+  );
+  const trunkLines = useMemo(() => hitLines(graph), [graph]);
   return (
     <div
       ref={box}
@@ -1688,6 +1749,7 @@ export function AgentGraphLens({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1.2} />
+          <LineHover box={box} lines={trunkLines} onLines={setHoverLines} />
           <StartView
             box={box}
             graph={graph}
