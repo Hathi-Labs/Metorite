@@ -64,3 +64,14 @@ def brand_key() -> str:
 def product_name() -> str:
     """The product name of this process: "Metorite" by default."""
     return PRODUCT_NAMES[brand_key()]
+
+
+def connector_name() -> str:
+    """The shown name of the program (CONN-D1): "Metorite Connector" by
+    default, or "Aroh Connector" for the brand ``aroh``. The one home of the
+    word.
+
+    It is the SHOWN name only. Do not use it in a folder or a file path. A
+    ``BRAND`` setting can change it while the program runs. The macOS data
+    folder uses the build brand only (``macos.folder_name``)."""
+    return f"{product_name()} Connector"

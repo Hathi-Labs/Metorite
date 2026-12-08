@@ -186,6 +186,13 @@ def _dispatch(**extra: Any) -> dict[str, Any]:
     return {"task_id": _T, "dispatcher_run_id": _RUN, "created_by": _ME, **extra}
 
 
+def _notice(**extra: Any) -> dict[str, Any]:
+    """SW-64 (655): one steer to a run. Each probe row takes its own key, so
+    the unique index on the key never refuses it first."""
+    return {"run_id": _RUN, "kind": "steer", "body": "Probe steer",
+            "sender_email": _ME, "idempotency_key": f"probe-{uuid.uuid4().hex}", **extra}
+
+
 PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_activities", "parent_id"): ("pm_activities", {
         "type": "comment", "created_by": _ME, "task_id": _T, "parent_id": _A}),
@@ -204,6 +211,10 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_agent_dispatches", "task_id"): ("pm_tasks", _dispatch()),
     ("pm_agent_dispatches", "used_by_run_id"): ("pm_agent_runs",
                                                 _dispatch(used_by_run_id=_RUN2)),
+    # SW-64 (655, task 5462): a notice to a run, and the run that sent it.
+    ("pm_agent_run_notices", "run_id"): ("pm_agent_runs", _notice()),
+    ("pm_agent_run_notices", "sender_run_id"): ("pm_agent_runs",
+                                                _notice(sender_run_id=_RUN2)),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
         "run_id": _RUN, "task_id": _T, "member_email": _ME, "reason": "agent_quiet",
         "seen_activity_at": _NOW}),
@@ -244,6 +255,10 @@ LATER_ATTACHMENTS = frozenset({
     ("pm_agent_dispatches", "dispatcher_run_id"),
     ("pm_agent_dispatches", "task_id"),
     ("pm_agent_dispatches", "used_by_run_id"),
+    # SW-64 (655, task 5462): the file that adds the table attaches its two
+    # keys.
+    ("pm_agent_run_notices", "run_id"),
+    ("pm_agent_run_notices", "sender_run_id"),
 })
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run
@@ -259,6 +274,7 @@ NULLABLE = sorted([
     ("pm_agent_guidance", "project_id"),
     ("pm_agent_run_activities", "in_reply_to"),
     ("pm_agent_run_activities", "pm_activity_id"),
+    ("pm_agent_run_notices", "sender_run_id"),
     ("pm_agent_runs", "connection_id"),
     ("pm_agent_runs", "dispatched_by_run_id"),
     ("pm_notifications", "activity_id"),

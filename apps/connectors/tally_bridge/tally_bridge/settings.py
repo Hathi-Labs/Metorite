@@ -16,12 +16,14 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from importlib import resources
 from pathlib import Path, PureWindowsPath
 from typing import Protocol
 from urllib.parse import urlsplit
 
 from tally_bridge import brand
+from tally_bridge.plugins import catalog
 
 # Metorite stops waiting for one tool call at 30 seconds (brief section 3).
 METORITE_CALL_LIMIT_S = 30.0
@@ -73,7 +75,10 @@ class Settings:
     # settings of the Business Central reader. ``bc_enabled`` is off, so
     # ``validate`` refuses the BC kind (§3.8.15.7). The BC credential is not
     # here: ``bc/credentials.py`` holds it.
-    kind: str = "tally"
+    # CONN-2: the default comes from this system, not from a constant:
+    # "tally" on Windows and on a dev box, so an old settings file with no
+    # KIND stays Tally, and "" (UNSET, not chosen yet) on macOS.
+    kind: str = field(default_factory=lambda: catalog.default_kind(catalog.this_system()))
     bc_enabled: bool = False
     bc_url: str = ""
     bc_instance: str = ""
@@ -120,10 +125,12 @@ class Settings:
         if self.public_host and ("/" in self.public_host or ":" in self.public_host):
             raise SettingsError("PUBLIC_HOST is a host name only, with no scheme, path or port.")
         _check_bc(self)
+        _check_offered(self)
         return self
 
 
-KINDS = ("tally", "business-central")
+#: ``catalog.UNSET`` ("") is "not chosen yet" (CONN-2). Each system accepts it.
+KINDS = (catalog.UNSET, "tally", "business-central")
 _BC_INSTANCE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
@@ -166,6 +173,19 @@ def _check_bc(s: Settings) -> None:
         )
     if s.bc_url:
         _check_bc_url(s.bc_url, s.bc_tls)
+
+
+def _check_offered(s: Settings) -> None:
+    """CONN-2 (§3.8.16.2, CONN-D4 and CONN-D5): the kind must be one that this
+    system offers, and macOS has no Windows sign-in. On a dev box or a CI
+    runner (``catalog.DEV``), each kind of ``KINDS`` stays valid, because DEV
+    offers every kind, so the tests run on Linux."""
+    system = catalog.this_system()
+    unset = s.kind == catalog.UNSET  # "not chosen yet" is valid on each system
+    if system != catalog.DEV and not unset and s.kind not in catalog.offered(system):
+        raise SettingsError(f"KIND {s.kind} is not offered on this computer.")
+    if system == catalog.MACOS and s.bc_auth == "windows":
+        raise SettingsError("BC_AUTH windows works on Windows only. Use basic on macOS.")
 
 
 def _check_bc_url(url: str, tls: str) -> None:
@@ -334,9 +354,32 @@ def _on_off(raw: str) -> bool:
     raise ValueError(raw)
 
 
+#: CONN-7c (task 5689). ``installer/build.ps1 -LinkUrl`` packs the LINK_URL
+#: default of an installer build into this file, next to this module. The
+#: repo never holds it (.gitignore), so the program names no domain of ours.
+LINK_DEFAULT_FILE = "link_url_default.txt"
+
+
+def build_link_url() -> str:
+    """The LINK_URL default of this build, or "" when the build packed none."""
+    try:
+        packed = resources.files("tally_bridge").joinpath(LINK_DEFAULT_FILE)
+        text = packed.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    return text.strip()
+
+
 def _with_brand(settings: Settings) -> Settings:
-    """*settings*, after the brand module keeps their ``BRAND`` value."""
+    """*settings*, after the brand module keeps their ``BRAND`` value. An
+    empty LINK_URL takes the default of the build (CONN-7c), so a fresh
+    install pairs with no edit of the settings file. A LINK_URL of the
+    settings always wins."""
     brand.use_setting(settings.brand)
+    if not settings.link_url:
+        default = build_link_url()
+        if default:
+            settings = replace(settings, link_url=default).validate()
     return settings
 
 
