@@ -46,7 +46,7 @@ calls :func:`enqueue` and :func:`take_reply`. The run read of
 (:data:`HEALTH_FRESH_S`), and ``mcp.remove`` calls :func:`forget` (D12).
 
 **The slots of the door (LNK-4a).** Each Redis act of the door (:func:`look`,
-:func:`claim`, :func:`answer`, :func:`note_health` and
+:func:`claim`, :func:`answer`, :func:`note_health`, :func:`drop_health` and
 :func:`first_use_this_hour`) takes a slot of :func:`door_slots` for its
 commands only. A held poll sleeps between two short reads with no slot. A
 full slot waits, for :data:`DOOR_SLOT_WAIT_S` at most. Then the act fails with
@@ -694,6 +694,18 @@ async def read_health(organization_id: str, connection_id: str) -> Health | None
     return decode_health(raw)
 
 
+async def drop_health(organization_id: str, connection_id: str) -> bool:
+    """Delete the health key of one connection (LNK-4b part a). The door
+    calls it after a program revoke, so a run stops listing the row at once
+    and does not wait :data:`HEALTH_FRESH_S` for the key to age. It takes a
+    door slot. ``True`` when a key went. A Redis fault raises, and the door
+    only logs it, because the credential has ended already."""
+    client = _client()
+    async with _door_slot():
+        with tenant_redis.organization_scope(str(organization_id)):
+            return bool(await client.delete(health_key(connection_id)))
+
+
 async def forget(organization_id: str, connection_id: str) -> int:
     """Delete the link keys of one connection (D12): the queue, the health,
     each pending marker and each reply. ``mcp.remove`` of a ``link`` row
@@ -773,6 +785,7 @@ __all__ = [
     "decode_item",
     "decode_reply",
     "door_slots",
+    "drop_health",
     "encode_item",
     "encode_reply",
     "enqueue",

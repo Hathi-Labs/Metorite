@@ -10065,6 +10065,17 @@ def outside_apps_note(written: Any) -> str | None:
         return None
     return outside_apps_warning(_lead_of(outside.get("lead")))
 
+def skipped_slice_note(written: Any) -> str | None:
+    """EOS-7. The edge's warning for a claim that skipped a higher ready slice
+    of its epic, or ``None``. It names the slice by its number only."""
+    skipped = written.get("skipped_slice") if isinstance(written, dict) else None
+    number = skipped.get("number") if isinstance(skipped, dict) else None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    return (f"The plan has a higher ready slice in this epic: task {number}."
+            " This claim skips it. Claim again with skip_reason to say why.")
+
+
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
 #: space or at the end of the text (SW-107 matches it so on main).
 _SUBTASKS_WARNING_RE = re.compile(
@@ -10086,6 +10097,14 @@ _CLAIM_INPUT: dict[str, Any] = {
         "host_kind": _HOST_KIND_INPUT,
         "dispatched_by": _DISPATCHED_BY_INPUT,
         "role": _ROLE_INPUT,
+        # EOS-7: why this claim skips a higher ready slice of its epic.
+        "skip_reason": {
+            "type": "string", "minLength": 1, "maxLength": 300,
+            "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+            "description": (
+                "Why you claim this slice and not the higher ready slice of the"
+                " same epic. At most 300 characters. The task timeline records it."
+                " Used only when the organization turned on plan order.")},
     },
     "required": ["task_id", "expected_version"],
     "additionalProperties": False,
@@ -10138,6 +10157,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         body["agent_label"] = label
     body.update(_place_body(args))
     body.update(_dispatch_body(args))
+    reason = _str_or_none(args.get("skip_reason"))
+    if reason is not None:
+        body["skip_reason"] = reason
     _, after = await _write(
         ctx, "POST", CLAIM_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])},
@@ -10175,6 +10197,11 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     outside = outside_apps_note(written)
     if outside is not None:
         warnings.append(outside)
+    # EOS-7: the slice that this claim skips. The edge builds its own text, and
+    # the number leaves only in the shape of a number.
+    skipped = skipped_slice_note(written)
+    if skipped is not None:
+        warnings.append(skipped)
     # SW-107: the fixed text of a dropped dispatcher, after those warnings.
     dropped = _dispatch_warning(written)
     if dropped is not None:
@@ -10222,7 +10249,11 @@ CLAIM_TASK = Tool(
         " task.[[SHARED]] Send external_link, an https link to"
         " your session, when you have one. The run then shows it. A new link"
         " replaces the old one. Send role: orchestrator, builder, verifier,"
-        " reviewer or merger. It is display data and grants nothing. A holder with no activity for 2 hours loses"
+        " reviewer or merger. It is display data and grants nothing. When the organization turned on plan"
+        " order and the claim skips a higher ready slice of the same epic, the result has warning,"
+        " which names that slice by its number. Send skip_reason (at most 300 characters) on the"
+        " claim, or claim again with it, and the task timeline records why. A claim that changes"
+        " nothing gives no warning. A holder with no activity for 2 hours loses"
         " the task to the next claim. When the organization turned on guidance,"
         " the result also has guidance: the organization's written rules for this"
         " task, nearest block first. The last block may be the Metorite default"
@@ -10239,7 +10270,8 @@ CLAIM_TASK = Tool(
     params={"task_id": "task_id", "expected_version": "If-Match",
             "external_link": "external_link", "agent_label": "agent_label",
             "host": "host", "model": "model", "host_kind": "host_kind",
-            "dispatched_by": "dispatched_by", "role": "role"},
+            "dispatched_by": "dispatched_by", "role": "role",
+            "skip_reason": "skip_reason"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_claim_task,
     routes=(TASK_ROUTE, STATUSES_ROUTE, GUIDANCE_ROUTE),

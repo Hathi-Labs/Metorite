@@ -203,7 +203,7 @@ def store(monkeypatch) -> Store:
     s = Store()
     monkeypatch.setattr(pairing, "lookup_link_credential", s.lookup)
     monkeypatch.setattr(pairing, "touch_link_credential", s.touch)
-    monkeypatch.setattr(pairing, "revoke_link_credential", s.revoke)
+    monkeypatch.setattr(pairing, "revoke_link", s.revoke)
     return s
 
 
@@ -1123,6 +1123,33 @@ async def test_a_url_only_read_touches_no_redis(lnk) -> None:
     url_row = _url_conn()
     assert await mcp._link_pass(ORG, [url_row]) == [url_row]
     assert lnk.calls == {}
+
+
+async def _door(path: str, cred: str, body: Any = None) -> httpx.Response:
+    from agent_edge.app import create_app
+
+    async with REAL_CLIENT(transport=httpx.ASGITransport(app=create_app()),
+                           base_url="http://edge.test") as client:
+        return await client.post(path, json=body if body is not None else {},
+                                 headers={"authorization": f"Bearer {cred}"})
+
+
+async def test_a_program_revoke_drops_the_row_from_the_run_at_once(lnk, monkeypatch) -> None:
+    """LNK-4b part a (§3.8.12 row (j)): after a program revoke, the next run
+    read leaves the row out at once. It does not wait 60 s for the health to
+    age. Another connection of the org stays in the run."""
+    from gateway.connections import mcp
+
+    async def _write(_org: str, _conn: Any, _h: Any, _now: float) -> Any:
+        return None
+
+    monkeypatch.setattr(mcp, "_write_link_state", _write)
+    for cred in (CRED, OTHER_CRED):
+        assert (await _door("/connectors/link/poll", cred, POLL)).status_code == 200
+    mine, other = _conn(), _conn(conn=OTHER_CONN)
+    assert [c.id for c in await mcp._link_pass(ORG, [mine, other])] == [CONN, OTHER_CONN]
+    assert (await _door("/connectors/link/revoke", CRED)).status_code == 200
+    assert [c.id for c in await mcp._link_pass(ORG, [mine, other])] == [OTHER_CONN]
 
 
 # ── D12: Disconnect deletes the link keys ───────────────────────────────────

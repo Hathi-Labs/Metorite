@@ -19226,7 +19226,7 @@ text.
 
 #### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
 
-**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
+**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 Task 5595 BUILT 2026-12-08 on branch `mail-pool-5595`, not merged: the session budget of the history run, below. 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
 
 Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
 
@@ -19390,6 +19390,33 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
   - H2b-M7 drops `automatic=True` from the sync hook. `test_the_sync_hook_marks_its_runs_automatic` fails.
   - H2b-M8 gives `extend_window` the old check that builds the text again. `test_a_flag_reload_between_two_builds_answers_no_500` fails.
 
+**The session budget of the history run (task 5595, rung 0, BUILT 2026-12-08, branch `mail-pool-5595`, not merged).** On 2026-12-07 production logged `EMAXCONNSESSION` 41 times between 07:00 and 12:59 UTC. In that window, the first history run read 55,843 mails. The session pooler allows 15 clients (`TestThePoolCeilingFitsThePoolerInFront`).
+
+A temporary repro ran the real loop on the scratch database. One fake IMAP mailbox held 20,000 mails, and a member read came 10 times a second. The repro counted connections with the pool events and with `pg_stat_activity`. On `main` (commit `28362a147c`) it measured these facts:
+
+- One run holds ONE pooled connection at a time. No session is open across a provider call. The longest open transaction was 0.26 s. The pool peak was 2: the run and the member read.
+- The batch sessions held a connection for 30.7 s of the 62.6 s run, in 201 checkouts. The longest member read was 41 ms, with no failure.
+- Each share wrote rows, so `changed` was more than 0. So the loop ran the new-mail pipeline after each of the 41 shares. Each automatic consumer skips history (HIST-2b), so the pipeline found nothing. It still took about 6 sessions in each cycle.
+- A second repro ran 3 mailboxes of 5,000 mails, with 6 member reads every 2 seconds. The 3 runs held 3 batch connections and 3 pipeline connections at once. The pool reached its ceiling of 9.
+
+With the fix, the one-mailbox run took 53.5 s, and the pipeline ran once. The classify pass held a connection for 2.4 s, not 5.4 s. The three-mailbox run held one batch connection and one pipeline connection at most.
+
+So the run alone cannot explain `EMAXCONNSESSION`. A `QueuePool` never opens more than its ceiling, and the run used one connection of it. The pooler counts each client, and an idle connection in a pool is a client too. After a burst, the gateway pool keeps its 7 connections open. A raised `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` fills the 15 alone.
+
+The other clients are outside the two pools of the gateway. They are the pool of Mem0 (1 to 5) and the edge (1). They are also the bare `psycopg.connect` calls of `key_store`, `org_settings` and `model_config`. A migration, a backup and a `psql` add one each. The fix gives the run fewer sessions. It does not raise a pool size.
+
+1. **One share in a process.** `scheduler.HISTORY_RUNS_PER_PROCESS` is 1, for all mailboxes and all organizations. A second mailbox skips its share and logs `sync.history_waits`. It comes back after `SYNC_RESUME_SECS` (60 s), and its sweep still runs. A mailbox that holds the place gets no second place. Each exit of the share leaves the lane, an error and a cancel too.
+2. **One lane for the box.** The lane is in memory. The unit `acb-gateway` starts one uvicorn process, so one lane is one run for the box. A second process adds a second lane.
+3. **It waits for a quiet pool.** Before each session of the share, `_history_may_open` calls `acb_common.db.wait_for_quiet_pool`. No session is open during the wait. `pool_pressure` gives the reason, or None:
+   - `refused`: the pooler refused a connect in the last 15 s (`db_busy`).
+   - `gate`: each background slot is held.
+   - `pool`: `background_slots()` or more connections are out.
+4. **It stops when the pool stays busy.** After `HISTORY_YIELD_SECS` (30 s) of pressure, the share stops as a pause and logs `sync.history_yielded`. The batch in hand stays unwritten, and the next share reads it again.
+5. **Old mail is not new mail.** A history share adds nothing to `changed`. So the loop runs the new-mail pipeline only on its own clock (`PIPELINE_IDLE_SECS`, 1800 s). `changed` drives only `_pipeline_due`.
+6. **History mail loses nothing.** The write threads each mail, and `synced` still counts it. `_backfill_and_embed` runs in each cycle for the bodies and the search vectors. The steps of the pipeline skip history through `history_sql` (HIST-2b).
+
+No setting, no flag and no migration. `DB_POOL_SIZE` and `DB_BACKGROUND_MAX` do not change. The one engine and the one background gate stay. `pool_pressure` reads them and adds no second gate.
+
 **Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8). `tests/unit/test_email_history_consumers_r8.py` holds the consumers of HIST-2b (R8).
 
 | Rule | Test |
@@ -19443,6 +19470,10 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | No DEBT row of the mail history, and each row names its tool | `test_the_parity_table_has_no_debt_row_of_the_mail_history` and `tests/unit/test_chat_parity.py` (HIST-3b) |
 | A plain request loads a pack that holds each mode | `tests/unit/test_pack_requests.py` (HIST-3b) |
 | The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |
+| Two history runs hold one connection at most, and a member read gets a session while one runs (task 5595) | `test_two_history_runs_hold_one_connection_and_a_request_gets_one` (R8, `test_email_history_pool_r8.py`) |
+| The lane of the history run holds one share, refuses the same mailbox, and each exit leaves it (task 5595) | `test_the_history_lane_holds_one_share_and_refuses_the_same_mailbox` and `test_a_history_share_leaves_the_lane_on_an_error_or_a_cancel` (`test_db_background_lane.py`) |
+| A history share takes no connection while the pool is busy, and its old mail starts no new-mail pipeline (task 5595) | `test_a_history_share_takes_no_connection_while_the_pool_is_busy` (R8) |
+| `pool_pressure` names each reason, and the wait returns the reason when it runs out (task 5595) | `test_pool_pressure_names_each_reason` and `test_wait_for_quiet_pool_waits_then_gives_the_reason` (`test_db_background_lane.py`) |
 
 #### 14.4.6 The sync banner
 

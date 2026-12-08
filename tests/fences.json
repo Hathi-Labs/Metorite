@@ -238,6 +238,7 @@
       "tests/unit/test_reference_links.py",
       "tests/unit/test_setup_status_source.py",
       "tests/unit/test_shell_manifests.py",
+      "tests/unit/test_studio_paths_one_home.py",
       "tests/unit/test_task_routine.py"
     ]
   },
@@ -443,6 +444,7 @@
       "tests/unit/test_email_attach_shared_agent_r8.py",
       "tests/unit/test_email_card_precondition.py",
       "tests/unit/test_email_history_extend_r8.py",
+      "tests/unit/test_email_history_pool_r8.py",
       "tests/unit/test_email_import_estimate.py",
       "tests/unit/test_email_otp_token.py",
       "tests/unit/test_email_outlook_stub_rows.py",
