@@ -238,6 +238,7 @@
       "tests/unit/test_reference_links.py",
       "tests/unit/test_setup_status_source.py",
       "tests/unit/test_shell_manifests.py",
+      "tests/unit/test_studio_paths_one_home.py",
       "tests/unit/test_task_routine.py"
     ]
   },
