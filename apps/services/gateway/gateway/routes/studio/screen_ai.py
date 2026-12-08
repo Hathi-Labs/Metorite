@@ -153,6 +153,11 @@ LOCK_SPACE = "studio.screen_ai"
 
 #: The longest model call, in seconds. The BFF waits 60 s, and the page a little longer.
 CALL_TIMEOUT_S = 50
+#: A ``reserved`` row older than this is stranded, not in flight. A call ends
+#: or times out in CALL_TIMEOUT_S, so twice that is a safe margin. A stranded
+#: row still counts toward the cap, so the viewer gets ``ai_budget_exhausted``
+#: and never a false "try again in a minute".
+BUSY_WINDOW_S = 2 * CALL_TIMEOUT_S
 
 #: The mark of the audit row, and the name of the call on the meter.
 SURFACE = "screen"
@@ -215,12 +220,15 @@ _SETTLE_SQL = (
     "cost_usd = :cost, model = :model, detail = CAST(:detail AS jsonb) "
     "WHERE id = :id AND app_id = CAST(:app AS uuid) AND kind = 'ai'")
 
-#: The tokens of this month: all the ``ai`` rows, and the rows that are still
-#: ``reserved``. One statement, so :func:`reserve` reads both under its lock.
+#: The tokens of this month: all the ``ai`` rows, and the rows of a call that
+#: is still in flight. One statement, so :func:`reserve` reads both under its
+#: lock. A ``reserved`` row older than :data:`BUSY_WINDOW_S` is stranded (a
+#: restart or a failed settle), so it counts as settled for the busy test.
 _MONTH_SQL = (
     "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)), 0), "
     "COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)) "
-    "FILTER (WHERE detail->>'outcome' = 'reserved'), 0) "
+    "FILTER (WHERE detail->>'outcome' = 'reserved' "
+    "AND at > now() - make_interval(secs => :busy)), 0) "
     "FROM app_audit WHERE app_id = CAST(:app AS uuid) AND kind = 'ai' "
     "AND lower(user_email) = lower(:me) AND at >= date_trunc('month', now())")
 
@@ -276,9 +284,11 @@ def messages_for(prompt: str, data: Any, *, token: str | None = None) -> list[di
 async def month_split(db: Any, app_id: str, member: str) -> tuple[int, int]:
     """``(all, reserved)``: the tokens of *member* on *app_id* this month, in
     the bound org. *all* counts each ``ai`` row, so the reserved, the unknown
-    and the ran rows. *reserved* counts only the rows of a call in flight.
+    and the ran rows. *reserved* counts only the rows of a call in flight: a
+    ``reserved`` row younger than :data:`BUSY_WINDOW_S`.
     FORCE RLS keeps the rows of each other org out."""
-    row = (await db.execute(text(_MONTH_SQL), {"app": app_id, "me": member})).one()
+    row = (await db.execute(text(_MONTH_SQL),
+                            {"app": app_id, "me": member, "busy": BUSY_WINDOW_S})).one()
     return int(row[0] or 0), int(row[1] or 0)
 
 
@@ -319,8 +329,11 @@ def unknown_spend(reserved_in: int, max_tokens: int) -> tuple[int, int]:
     """The ``(tokens_in, tokens_out)`` of an ``unknown`` row. Pure.
 
     *reserved_in* is the reserved ``tokens_in``: the UTF-8 bytes of the
-    messages. English text has about 4 bytes in a token, so the bytes
-    divided by 3 is a closer guess that still errs high. It is at least 1
+    messages. English text has about 4 bytes in a token, so for English the
+    bytes divided by 3 is a closer guess that errs high. CJK text has 3 bytes
+    in a character and can take 1 or 2 tokens for each character, so for
+    CJK the guess can be low. The Console still bills the real tokens, so
+    only this soft cap is weaker, never the credits. It is at least 1
     token, and never more than *reserved_in*. The answer can be as long as
     *max_tokens*, so ``tokens_out`` stays at *max_tokens*."""
     return min(reserved_in, max(1, reserved_in // 3)), max_tokens

@@ -436,3 +436,24 @@ def test_r8_an_open_reservation_gives_ai_busy_and_a_full_month_does_not(aiworld)
     assert (status, got) == (429, {"code": "ai_budget_exhausted",
                                    "message": screen_ai.BUDGET_TEXT})
     assert w.router == [] and _ai_rows(w, w.pkg) == []
+
+
+def test_r8_a_stranded_reservation_is_a_full_month_not_a_busy_one(aiworld) -> None:
+    """h: a ``reserved`` row older than BUSY_WINDOW_S is stranded (a restart, or
+    a failed settle). It still counts toward the cap, but it is not a call in
+    flight, so the answer is ``ai_budget_exhausted`` and never ``ai_busy``."""
+    w = aiworld
+    cap = screen_ai.MONTH_TOKENS
+    old = f"{screen_ai.BUSY_WINDOW_S + 100} seconds"
+    _seed(w, w.a, w.pkg, ANA, cap - 10)                                  # settled, just under
+    _seed(w, w.a, w.pkg, ANA, 500, ago=old, outcome="reserved")          # stranded
+
+    async def split() -> tuple[int, int]:
+        async with tenant_session(w.a) as db:
+            return await screen_ai.month_split(db, w.pkg, ANA)
+
+    assert _run(w, split) == (cap + 490, 0)
+    status, got = _run(w, lambda: _ask(w.a, ANA, w.pkg))
+    assert (status, got) == (429, {"code": "ai_budget_exhausted",
+                                   "message": screen_ai.BUDGET_TEXT})
+    assert w.router == [] and _ai_rows(w, w.pkg) == []
