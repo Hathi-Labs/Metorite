@@ -54,7 +54,12 @@ and rolls the transaction back.
    the target in its own savepoint, the submission row and its consent rows
    (:func:`_consent_rows`). A failed submission or consent insert rolls the
    savepoint back and answers 503 ``unavailable`` (FX-72). A failed
-   ``create`` stores the row as ``failed``, with its consent rows.
+   ``create`` stores the row as ``failed``, with its consent rows. The
+   ``create``, the submission row, the consent rows and the mail of step 9
+   are ONE helper, :func:`write_post`, in that order (UX-4, task 5014). The
+   test of a member (``routes/crm/form_test.py``) calls the same helper and
+   rolls its savepoint back. The door has no test mode and reads no test
+   key: a post that sends one is a normal post.
 8. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
    A new person, a match, a duplicate, a failed write, a tick, no tick and a
    honeypot hit get the same bytes. The answer never says who is a contact
@@ -167,7 +172,8 @@ session of the door, and each call that takes an org gets the door's org.
 **Cookies.** None. The door strips a ``Set-Cookie`` and reads none.
 
 This module and ``routes/crm/forms.py`` are the two that run SQL on
-``crm_forms`` and ``crm_form_submissions``. Fences:
+``crm_forms`` and ``crm_form_submissions``. ``routes/crm/form_test.py`` runs
+them through :func:`lock_form_by_id` and :func:`write_post`. Fences:
 ``tests/unit/test_crm_public_form.py``,
 ``tests/unit/test_crm_public_form_r8.py`` (R8),
 ``tests/unit/test_crm_consent.py``, ``tests/unit/test_crm_consent_r8.py``
@@ -957,8 +963,9 @@ def wants_marketing(consent: Any, fields: list[dict[str, Any]], form: Any,
 
 async def _consent_rows(db: Any, form: Any, submission_id: str, made: form_targets.Made,
                         fields: list[dict[str, Any]], answers: dict[str, Any],
-                        consent: Any, wording: form_consent.Rendered) -> None:
-    """The consent rows of one stored submission, in its savepoint (S4)."""
+                        consent: Any, wording: form_consent.Rendered) -> tuple[str, ...]:
+    """The consent rows of one stored submission, in its savepoint (S4).
+    Answers the purpose of each row, in order (UX-4 reads it)."""
     email = form_consent.first_answer(fields, answers, "email")
     phone = phone_key(form_consent.first_answer(fields, answers, "phone")) or None
     purposes = [(form_consent.ENQUIRY_NOTICE, wording.notice)]
@@ -970,6 +977,7 @@ async def _consent_rows(db: Any, form: Any, submission_id: str, made: form_targe
             "version": wording.version, "wording": words, "email": email, "phone_key": phone,
             "record_kind": made.record_kind, "record_id": made.record_id,
         })
+    return tuple(purpose for purpose, _ in purposes)
 
 
 def idem_key(raw: Any) -> str | None:
@@ -1014,6 +1022,60 @@ def _page(content: bytes, csp: str) -> Response:
     })
 
 
+@dataclass(frozen=True, slots=True)
+class Wrote:
+    """What :func:`write_post` wrote, in the savepoint of its caller.
+
+    ``consent`` is the purpose of each consent row, in order. ``mail`` is the
+    value of ``form_mail.enqueue``: ``queued``, a skip reason, or None."""
+
+    made: form_targets.Made
+    submission_id: str
+    consent: tuple[str, ...]
+    mail: str | None
+
+
+async def write_post(db: Any, org: str, form: Any, locked: Any,
+                     target: form_targets.FormTarget | None, fields: list[dict[str, Any]],
+                     answers: dict[str, Any], tag: str | None, *, consent: Any,
+                     wording: form_consent.Rendered, idem: str | None,
+                     utm: dict[str, str] | None, page_url: str | None, referrer: str | None,
+                     address_hash: str | None) -> Wrote:
+    """The ONE write of a post (CRM-M10-UX-4): the ``create`` of the target,
+    the submission row, its consent rows and the thank-you mail, in this
+    order. The door (:func:`_store`) and the test of a member
+    (``routes/crm/form_test.py``) call it, each inside its own savepoint and
+    under the form lock. It never commits. *form* is the row that the post
+    checked, and *locked* is the same row read ``FOR UPDATE``."""
+    made = await _create(db, org, locked, target, fields, answers, tag)
+    submission_id = str((await db.execute(text(_INSERT_SQL), {
+        "form": str(form.id), "outcome": made.outcome, "tag": tag,
+        "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
+        "answers": _answers_json(answers), "record_kind": made.record_kind,
+        "record_id": made.record_id, "address_hash": address_hash,
+        "idem": idem,
+    })).scalar_one())
+    purposes = await _consent_rows(db, form, submission_id, made, fields, answers,
+                                   consent, wording)
+    # S13b: the thank-you mail, in its own savepoint. It never raises.
+    mail = await form_mail.enqueue(db, org, locked, submission_id, made.outcome,
+                                   fields, answers)
+    return Wrote(made, submission_id, purposes, mail)
+
+
+_FORM_BY_ID_SQL = (
+    f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
+    "AND deleted_at IS NULL FOR UPDATE"
+)
+
+
+async def lock_form_by_id(db: Any, form_id: str) -> Any:
+    """The form *form_id* of the bound org, not deleted, ``FOR UPDATE``, with
+    the columns of a post, or None (UX-4). A draft has no door row, so the
+    test of a member reads the form by its id. RLS binds the org."""
+    return (await db.execute(text(_FORM_BY_ID_SQL), {"id": form_id})).first()
+
+
 async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str, Any]],
                  answers: dict[str, Any], body: dict[str, Any],
                  wording: form_consent.Rendered) -> Response:
@@ -1043,22 +1105,14 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
             await outer.rollback()
             _log.info("crm.public_form.refused", reason="too_many", form_id=fid)
             return _error(429, "too_many")
-        made = await _create(db, org, locked, target, fields, answers, tag)
-        submission_id = (await db.execute(text(_INSERT_SQL), {
-            "form": fid, "outcome": made.outcome, "tag": tag,
-            "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
-            "answers": _answers_json(answers), "record_kind": made.record_kind,
-            "record_id": made.record_id, "address_hash": req.address[:128] or None,
-            "idem": idem,
-        })).scalar_one()
-        await _consent_rows(db, form, str(submission_id), made, fields, answers,
-                            body.get("consent"), wording)
-        # S13b: the thank-you mail, in its own savepoint. It never raises.
-        await form_mail.enqueue(db, org, locked, str(submission_id), made.outcome,
-                                fields, answers)
+        wrote = await write_post(
+            db, org, form, locked, target, fields, answers, tag,
+            consent=body.get("consent"), wording=wording, idem=idem, utm=utm,
+            page_url=page_url, referrer=referrer, address_hash=req.address[:128] or None)
+        made = wrote.made
         stored = made.outcome
         if made.outcome == "failed" and target is not None and target.create is not None:
-            stored = await _queue_retry(db, org, str(submission_id), fid)
+            stored = await _queue_retry(db, org, wrote.submission_id, fid)
         await db.execute(text(_TOTAL_SQL), {"f": fid})
         await outer.commit()
     except Exception as exc:  # FX-72: never the thank-you without a stored row
@@ -1276,6 +1330,7 @@ __all__ = [
     "SURFACE",
     "FormSurface",
     "Retried",
+    "Wrote",
     "check_ft",
     "check_value",
     "check_values",
@@ -1283,10 +1338,12 @@ __all__ = [
     "idem_key",
     "issue_ft",
     "load_form",
+    "lock_form_by_id",
     "register",
     "retry_one",
     "summary",
     "thank_you_body",
     "wants_marketing",
     "with_event",
+    "write_post",
 ]

@@ -2492,6 +2492,11 @@ UI_EXEMPT: dict[str, str] = {
         "(EA3-40, D-OP-13). The chat lists the request and links the card."
     ),
     "agentRunsApi.takeQuestion": _TAKE_QUESTION_REASON,
+    # SW-121b: the "Who answers for me" panel. SW-121c maps the chat tools.
+    "answerStandInsApi.list": _STAND_IN_REASON,
+    "answerStandInsApi.candidates": _STAND_IN_REASON,
+    "answerStandInsApi.add": _STAND_IN_REASON,
+    "answerStandInsApi.remove": _STAND_IN_REASON,
     "projectsApi.setViewState": (
         "The member's own overlay on a saved view (WS-27ae). " + _UI_STATE_REASON
     ),

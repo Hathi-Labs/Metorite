@@ -1345,3 +1345,43 @@ async def test_the_meta_read_drops_a_bc_row_of_an_org_off_the_bc_flag(
     monkeypatch.setattr(get_settings(), "bc_connector_orgs", "*", raising=False)
     kept = await mcp._link_meta_pass(ORG, [url_row, tally, bc], link_filter)
     assert [c.id for c in kept] == [url_row.id, tally.id, bc.id]
+
+
+@pytest.mark.parametrize(("link_orgs", "bc_orgs", "named"), [
+    ("", "", ["url"]),                                   # both flags off
+    ("", ORG, ["url"]),                                  # LINK off: no link row of any kind
+    (ORG, "", ["url", "tally"]),                         # BC off: the Tally row stays
+    (ORG, ORG, ["url", "tally", "bc"]),                  # both on: each row is named
+    (OTHER_ORG, OTHER_ORG, ["url"]),                     # the flags of another org
+], ids=["both-off", "link-off", "bc-off", "both-on", "another-org"])
+async def test_the_reconnect_read_names_no_link_row_that_a_flag_holds_dark(
+        lnk, monkeypatch, link_orgs: str, bc_orgs: str, named: list[str]) -> None:
+    """Task 5622: the chat's reconnect note reads this. It uses the gate of
+    :func:`_link_meta_pass` with the ``"flag"`` filter."""
+    from contextlib import asynccontextmanager
+    from dataclasses import replace
+
+    from gateway.connections import mcp
+
+    rows = {"url": _url_conn(), "tally": _kind_conn("tally"),
+            "bc": _kind_conn("business-central", OTHER_CONN)}
+    parked = [replace(r, status=mcp.store.STATUS_NEEDS_RECONNECT) for r in rows.values()]
+    connected = _kind_conn("tally", str(uuid.uuid4()))
+
+    @asynccontextmanager
+    async def _session(_org: str) -> AsyncIterator[None]:
+        yield None
+
+    async def _list(*_a: Any) -> list[Any]:
+        return [*parked, connected]
+
+    monkeypatch.setattr(mcp, "tenant_session", _session)
+    monkeypatch.setattr(mcp.store, "list_by_prefix", _list)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", link_orgs, raising=False)
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", bc_orgs, raising=False)
+
+    got = await mcp.needs_reconnect_meta(ORG)
+
+    assert [s.connection_id for s in got] == [rows[n].id for n in named]
+    # A parked row has no live program, so this read asks for no health.
+    assert lnk.calls.get("hgetall", 0) == 0

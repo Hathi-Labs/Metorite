@@ -1645,12 +1645,17 @@ async def needs_reconnect_meta(org: str) -> list[StoredServer]:
 
     The chat names them (CSY-5, reason ``reconnect``) and never attaches
     their tools. Like :func:`enabled_meta`: no header blob, no token, and the
-    same ``tenant_session(org)``. ``headers`` is empty on every row."""
+    same ``tenant_session(org)``. ``headers`` is empty on every row.
+
+    Task 5622: a ``link`` row passes the gates of :func:`_link_meta_pass` with
+    the ``"flag"`` filter, so a dark kind is never named. A parked row has no
+    live program, so this read asks for no health."""
     org = _org(org)
     async with tenant_session(org) as db:
         conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
-    return [_server(conn, {}, with_headers=False) for conn in conns
-            if conn.status == store.STATUS_NEEDS_RECONNECT]
+    conns = [c for c in conns if c.status == store.STATUS_NEEDS_RECONNECT]
+    conns = await _link_meta_pass(org, conns, "flag")
+    return [_server(conn, {}, with_headers=False) for conn in conns]
 
 
 async def list_servers(org: str) -> list[StoredServer]:
