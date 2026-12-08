@@ -38,6 +38,11 @@ COPY_KEY_FILE = "copy.key"
 #: company name), as one protected blob.
 LINK_FILE = "link.bin"
 
+#: BC-OP-2: the BC credential (the BC user name and its key or password),
+#: as one protected blob beside the link file. Unlink keeps it. Uninstall
+#: deletes it.
+BC_FILE = "bc.bin"
+
 
 class ProtectError(Exception):
     """The protector refused to protect or to read a blob."""

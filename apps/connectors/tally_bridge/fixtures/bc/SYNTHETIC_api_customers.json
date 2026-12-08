@@ -1,0 +1,11 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"id": "c0000000-0000-4000-8000-000000000001", "number": "C00010", "displayName": "O'Brien & Co", "balanceDue": 1250.5, "creditLimit": 5000, "currencyCode": "INR", "blocked": " "},
+    {"id": "c0000000-0000-4000-8000-000000000002", "number": "C00020", "displayName": "O'Brien", "balanceDue": 10, "creditLimit": 0, "currencyCode": "INR", "blocked": " "},
+    {"id": "c0000000-0000-4000-8000-000000000003", "number": "C00030", "displayName": "Co", "balanceDue": 20, "creditLimit": 0, "currencyCode": "INR", "blocked": " "},
+    {"id": "c0000000-0000-4000-8000-000000000004", "number": "C00040", "displayName": "OBrien and Co", "balanceDue": 30, "creditLimit": 0, "currencyCode": "INR", "blocked": " "},
+    {"id": "c0000000-0000-4000-8000-000000000005", "number": "C00050", "displayName": "Northwind Synthetic Goods", "balanceDue": 0, "creditLimit": 1000, "currencyCode": "USD", "blocked": "All"}
+  ]
+}

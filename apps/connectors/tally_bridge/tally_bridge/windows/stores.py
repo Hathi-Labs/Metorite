@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 from tally_bridge.protected import (
+    BC_FILE,
     COPY_KEY_FILE,
     LINK_FILE,
     SECRETS_FILE,
@@ -26,6 +27,7 @@ from tally_bridge.windows.dpapi import ProtectError, Protector
 
 __all__ = [
     "APP_DIR",
+    "BC_FILE",
     "COPY_KEY_FILE",
     "LINK_FILE",
     "SECRETS_FILE",

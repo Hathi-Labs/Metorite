@@ -24,12 +24,18 @@ on:
     paths:
       - "apps/connectors/tally_bridge/**"
       - "tests/unit/test_tally_bridge_*.py"
+      # BC-OP-2: the Business Central reader of the same program.
+      - "tests/unit/test_bc_*.py"
+      - "tests/unit/bc_fake_server.py"
       - ".github/workflows/tally-bridge-windows.yml"
   push:
     branches: [main]
     paths:
       - "apps/connectors/tally_bridge/**"
       - "tests/unit/test_tally_bridge_*.py"
+      # BC-OP-2: the Business Central reader of the same program.
+      - "tests/unit/test_bc_*.py"
+      - "tests/unit/bc_fake_server.py"
       - ".github/workflows/tally-bridge-windows.yml"
   workflow_dispatch:
 
@@ -57,6 +63,9 @@ jobs:
         shell: pwsh
         run: |
           $files = Get-ChildItem tests/unit/test_tally_bridge_*.py | ForEach-Object { $_.FullName }
+          # BC-OP-2: the BC reader tests. The NTLM acceptor of the fake BC
+          # server runs on Linux only, so those cases skip here with a reason.
+          $files += Get-ChildItem tests/unit/test_bc_*.py | ForEach-Object { $_.FullName }
           uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
             pytest -p no:cacheprovider -o timeout_method=thread -rs @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -69,3 +78,15 @@ jobs:
             tests/unit/test_tally_bridge_windows.py -k real_dpapi 2>&1 | Out-String
           Write-Output $out
           if ($out -notmatch '1 passed') { Write-Error "The real DPAPI test did not pass."; exit 1 }
+
+      - name: The BC truststore and bc.bin DPAPI cases must pass, not skip
+        shell: pwsh
+        run: |
+          $out = uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
+            pytest -p no:cacheprovider -o timeout_method=thread -rs `
+            tests/unit/test_bc_reader_auth.py::test_verify_runs_the_windows_store_on_windows `
+            tests/unit/test_bc_credentials.py::test_real_dpapi_round_trip_of_bc_bin 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { Write-Error "The BC Windows cases failed (exit $code)."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }
