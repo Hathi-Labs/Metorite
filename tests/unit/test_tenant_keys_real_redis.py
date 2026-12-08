@@ -372,21 +372,30 @@ async def test_relay_a_command_of_another_org_on_the_wire_never_reaches_the_run(
     assert task.done(), "org A's own cancel on the wire did not stop its run"
 
 
-async def test_relay_the_holder_lives_as_long_as_the_active_flag(real_relay) -> None:
+async def test_relay_the_holder_lives_as_long_as_the_active_flag(real_relay, monkeypatch) -> None:
     """The real EXPIRE of ``_keep_run_alive`` pushes the holder out with the
-    flag, and makes no holder after the run ends."""
+    flag, and makes no holder after the run ends. Since slice 2b-2a the
+    holder EXPIRE goes out at most once a minute, so the test moves the
+    throttle clock (``_holder_clock``)."""
     short, relay, _steer = real_relay
     from orchestrator import run_liveness
 
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(relay, "_holder_clock", lambda: clock["now"])
     owner = run_liveness.run_owner_key(RELAY_THREAD)
-    await relay.mark_active(RELAY_THREAD, reset=True, actor="a@x.test")
+    await relay.mark_active(RELAY_THREAD, reset=True, actor="a@x.test", organization_id=ORG_A)
     await short.expire(owner, 5)
-    await relay.push_event(RELAY_THREAD, {"type": "TEXT_MESSAGE_CONTENT"})
+    # Inside the minute after the claim, an event sends no holder EXPIRE.
+    await relay.push_event(RELAY_THREAD, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=ORG_A)
+    assert await short.ttl(owner) <= 5
+    clock["now"] += relay.HOLDER_PUSH_EVERY_SECONDS + 1
+    await relay.push_event(RELAY_THREAD, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=ORG_A)
     assert await short.ttl(owner) > relay.STREAM_TTL_SECONDS - 10
     await short.expire(owner, 5)
-    await relay.touch_active(RELAY_THREAD)
+    clock["now"] += relay.HOLDER_PUSH_EVERY_SECONDS + 1
+    await relay.touch_active(RELAY_THREAD, organization_id=ORG_A)
     assert await short.ttl(owner) > relay.STREAM_TTL_SECONDS - 10
-    await relay.mark_inactive(RELAY_THREAD)
-    await relay.push_event(RELAY_THREAD, {"type": "RUN_FINISHED"})
+    await relay.mark_inactive(RELAY_THREAD, organization_id=ORG_A)
+    await relay.push_event(RELAY_THREAD, {"type": "RUN_FINISHED"}, organization_id=ORG_A)
     assert await short.exists(owner) == 0
     assert await short.exists(relay._active_key(RELAY_THREAD)) == 0

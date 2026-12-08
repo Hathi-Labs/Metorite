@@ -15,6 +15,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 @pytest.mark.asyncio
 async def test_push_event_refreshes_active_flag_without_resurrecting():
     """P0-2: every push refreshes cc:active TTL — but only when it still
@@ -26,7 +30,7 @@ async def test_push_event_refreshes_active_flag_without_resurrecting():
     r.expire = AsyncMock()
     r.set = AsyncMock()
     with patch.object(stream_relay, "_get_client", AsyncMock(return_value=r)):
-        await stream_relay.push_event("t1", {"type": "X"})
+        await stream_relay.push_event("t1", {"type": "X"}, organization_id=_KEY_ORG)
     r.set.assert_awaited_once()
     _, kwargs = r.set.await_args
     assert kwargs.get("xx") is True, "active refresh must not resurrect a finished run"

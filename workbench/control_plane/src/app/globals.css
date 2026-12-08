@@ -3447,6 +3447,153 @@ html[data-look="glass"] nav[data-more-above][data-more-below] {
   }
 }
 
+/* ── DESIGN REFRESH, stage 8c: the CRM page (AROH-8, task 4947) ──────────
+   `crm/page.tsx` sets `data-design-refresh="crm"` on its page root, and
+   marks the body row and the rail of views. `FilterBar.tsx` marks its root.
+   `KanbanBoard.tsx` marks the board and each lane at its own call of the
+   shared `Board` and `BoardColumn`. `RecordList.tsx` marks the list and each
+   row. `RecordShell.tsx` marks the head of the record card. All of them only
+   when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
+   `html[data-refresh]` and the CRM page mark, so Projects, Tasks and Studio
+   keep the look of the shared lane, chip and card shell.
+   Fence: crm/designRefresh.test.ts.
+
+   The feel is the 8b feel: a warm parchment canvas, and the cards are the
+   only light. The stage chips, the status pills, the overdue edge, the age
+   of a stage and the warnings keep their colours, because they carry a
+   state. No list or board here is virtual, and the drag measures no card.
+   The record card measures only widths, so no rule here sets a width. */
+html[data-refresh] [data-design-refresh="crm"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-body],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-rail] {
+  background: var(--rf-canvas);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-rail] {
+  border-right-color: transparent;
+}
+
+/* The head: the app's name is bold and reads first. The bars of the views
+   and of the filters sit on the canvas, with no band and no rule. */
+html[data-refresh] [data-design-refresh="crm"] [data-app-bar] h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-testid="crm-view-chips"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-filters] {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+/* The board: each lane is a calm sage band on the canvas, with no frame
+   line. The drop ring keeps its look. The head chip keeps the stage colour,
+   and its name is 14 px bold. The money totals are 12 px. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] > header > span[title] {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [data-testid="lane-stat-block"] {
+  font-size: max(12px, 0.75rem);
+}
+
+/* The card: the warm card, a 1 px sage line, the 8b radius and shadow. The
+   hover lift, the cursor ring and the red edge of an overdue card stay. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] {
+  border-radius: calc(var(--radius) * 2);
+  background-color: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable]:not(:hover) {
+  --tw-shadow: var(--rf-card-shadow);
+  border-top-color: var(--rf-card-line);
+  border-right-color: var(--rf-card-line);
+  border-bottom-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable]:not(:hover):not(.border-l-2) {
+  border-left-color: var(--rf-card-line);
+}
+/* The record name is 15 px bold ink. The amount is 14 px ink. The meta lines
+   (company, owner, facts, the age of a stage) are 13 px. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-\[13px\].font-medium {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-xs.font-medium.text-foreground {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-\[10px\] {
+  font-size: max(12px, 0.8125rem);
+}
+
+/* The list: a warm card on the canvas, with its head on the card. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] {
+  margin: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead {
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead th {
+  font-weight: 600;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] > footer {
+  border-top-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+
+/* A row: the record name is 15 px bold ink. The values, the dates and the
+   owners are 13 px quiet ink. A status pill keeps its own colour. */
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td:first-child {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :first-child {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :last-child {
+  font-size: max(12px, 0.8125rem);
+}
+/* The open row takes a soft fill of the accent. Hover is the ink at 5 %. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row=""]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"]:hover {
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+/* The head of the record card: the warm card, a sage rule, and the record
+   name 18 px bold in the ink. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] {
+  border-bottom-color: var(--rf-card-line);
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
 /* ── GL-6, app group B: Projects, Tasks, People, Knowledge, Approvals,
    Organisation, Integrations, Settings ──────────────────────────────────
    Two floors that glass sets for the whole look. They live here because the
@@ -3599,8 +3746,11 @@ aside[data-design-refresh] .text-muted-foreground {
      12 px or less. The glass floor above sets 0.75rem, and compact density
      scales the root, so there it fell to about 11 px. `max(12px, ...)` changes
      nothing at default and comfortable density for a plain `text-xs`.
-     It skips (a) an element with a size variant (`glass:text-footnote`,
-     `md:text-sm`), because this rule would beat the larger size and shrink it,
+     It skips (a) an element with a SIZE variant (`glass:text-footnote`,
+     `md:text-sm`, `md:text-[13px]`), because this rule would beat the larger
+     size and shrink it. A COLOUR variant (`hover:text-foreground`) does not
+     skip it (THEME-1l, task 5450: a bare `:text-` match left 43 small texts
+     at 10.5 px, the Settings tabs and the Appearance choices among them),
      (b) a fixed-height pill or count (`h-3`, `h-4`, `h-5`) and (c) a
      `leading-none` line, so no badge grows past its box.
    • The dim. `text-muted-foreground/50`, `/60` and `/70` paint the muted ink
@@ -3612,11 +3762,38 @@ aside[data-design-refresh] .text-muted-foreground {
    The scope is the rail, the main card and the desktop title bar. The chat
    rows keep their own rules below, which are more specific. Without the
    flag no element carries `data-refresh`, so these rules match nothing. */
-html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-xs"], [class*=":text-sm"], [class*=":text-base"], [class*=":text-lg"], [class*=":text-xl"], [class*=":text-2xl"], [class*=":text-3xl"], [class*=":text-caption"], [class*=":text-footnote"], [class*=":text-label"], [class*=":text-subhead"], [class*=":text-callout"], [class*=":text-body"], [class*=":text-headline"], [class*=":text-title"], [class*=":text-largetitle"], [class*=":text-[0"], [class*=":text-[1"], [class*=":text-[2"], [class*=":text-[3"], [class*=":text-[4"], [class*=":text-[5"], [class*=":text-[6"], [class*=":text-[7"], [class*=":text-[8"], [class*=":text-[9"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
   font-size: max(12px, var(--text-caption));
 }
 html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70):not([class*="hover:text-"], [class*="group-hover:text-"]) {
   color: var(--rf-ink-3);
+}
+
+/* THEME-1h (task 5440): the buttons of the Tasks capture row keep the 12 px
+   floor. The THEME-1f rule skips any element with a `:text-` class, to spare a
+   size variant, and `hover:text-foreground` is one. So the list chip ("My task
+   inbox") and the Mind sweep button stayed at 0.75rem x 0.875 = 10.5 px at
+   compact density, and the label inside them inherits it. Those two buttons
+   carry the mark `data-capture-btn`, so this reaches them and no others.
+   Same floor as THEME-1f. Fence: `src/app/tasks/components/refreshCaptureRow.test.ts`. Without the flag
+   it matches nothing. */
+html[data-refresh] button[data-capture-btn].text-xs {
+  font-size: max(12px, var(--text-caption));
+}
+
+/* THEME-1g (task 5171): the footnote size keeps the same 12 px floor.
+   The rule above skips an element with a size variant, so the view tabs and
+   buttons (`glass:text-footnote`) and the list rows of My Tasks
+   (`text-[0.8125rem]`) stayed at 0.8125rem x 0.875 = 11.4 px at compact
+   density. Both are exactly 0.8125rem, so `max(12px, 0.8125rem)` can never
+   shrink them: 13 px at default and comfortable density stays 13 px. The
+   glass variant is read only in the glass look, so the rule asks for it. Fence:
+   `refreshTextFloor.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) .text-\[0\.8125rem\] {
+  font-size: max(12px, 0.8125rem);
+}
+html[data-refresh][data-look="glass"] :is(main, aside, [data-app-bar="desktop"]) [class*="glass:text-footnote"] {
+  font-size: max(12px, 0.8125rem);
 }
 
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
@@ -3749,6 +3926,15 @@ html:not(.light) .rf-pic-light {
   gap: 1rem;
   margin-top: 1.5rem;
 }
+/* THEME-1p (task 5454): the active row of the phone nav drawer. It is
+   `bg-primary/10 text-primary`, which read 4.46 : 1 in Aroh dark (12.25 px).
+   The row takes the heading ink and keeps its tint, so the row still reads as
+   the current one. The mark is set only under the flag (AppShell.tsx). Fence:
+   `src/lib/refreshDrawer.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] [data-drawer-row="active"] {
+  color: var(--rf-ink);
+}
+
 .rf-tile-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -3938,7 +4124,7 @@ aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
 }
 aside[data-design-refresh] [data-nav-heading] {
   padding-block: 0.375rem;
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--rf-ink-3);
@@ -3967,6 +4153,13 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent {
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
   color: inherit;
 }
+/* THEME-1k (task 5449): the link of the active row takes the row's ink. The
+   rail link rule above sets the sidebar ink on every `a`, and the label and
+   icon sit in that `a`. So they kept the sidebar ink on the accent fill, at
+   2.73 : 1 in Aroh light. Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
+  color: inherit;
+}
 /* The classic sidebar puts a note under each item. On the accent fill of the
    active row, the note takes the accent's own ink at full strength, so it passes AA. */
 aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
@@ -3975,6 +4168,236 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
+}
+
+/* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
+   avatar initial, under the refresh. THEME-1f scopes its floor to `main`,
+   `aside` and the desktop title bar, and it skips a size variant, so four
+   pieces of the chrome stayed at 10.5 px at compact density (the rail heading
+   rule above now has its own `max(12px, ...)`):
+   • The count pill of a rail row and of the phone drawer (both are in an
+     `aside`). It carries `glass:text-caption`, a size variant. The
+     `[role="menu"]` arm is spare: no pill sits in one today.
+   • The app chip of the Ask bar (`data-ask-field-context`, in the shell bar).
+     The bar sits outside `main` and `aside`.
+   • The account avatar initial is `text-cat-N` on a 10 percent tint of the same
+     hue, which measured 3.71 to 4.43 : 1. The tint and the border keep the
+     hue that tells accounts apart. The letter takes the heading ink.
+   Each rule raises text and sets no colour of its own. Fence:
+   `src/lib/refreshChrome.test.ts`. Without the flag they match nothing. */
+html[data-refresh] :is(aside, [role="menu"]) .tabular-nums.rounded-full.bg-primary\/15 {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-ask-field-context] {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-account-avatar] {
+  color: var(--rf-ink);
+}
+
+/* ── DESIGN REFRESH, stage 8c: the Artifacts page (AROH-8, task 4947) ──────
+   `artifacts/page.tsx` sets `data-design-refresh="artifacts"` on its page
+   root, and marks the panes, the heads, the agent cards, the file cards and
+   the rows. `ArtifactSidebar.tsx` marks its root and each row of the tree.
+   All of them only when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts
+   with `html[data-refresh]` and the Artifacts page mark, so the chat page and
+   the Ask rail, which also draw the tree and the list of chats, keep their
+   look. Fence: artifacts/designRefresh.test.ts.
+
+   The feel is the 8b feel: a warm parchment canvas, and the cards are the
+   only light. No rule reaches the viewer, a thumbnail or a rendered file. No
+   list here is virtual, and no JS sets the height of a row, so the rows can
+   take larger type.
+
+   This block sits after the THEME-1f floor. A size rule here has the same
+   specificity as the floor, so the later rule wins. Each size stays 12 px
+   or more at compact density, so a small size is `max(12px, ...)`. */
+html[data-refresh] [data-design-refresh="artifacts"] {
+  background: var(--rf-canvas);
+}
+
+/* The bar: the app's name is bold and reads first. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-app-bar="desktop"] h1 {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
+/* The Chats tab on a desktop: the list of chats and the files of the chat
+   are two warm cards on the canvas, with a sage line and the warm shadow. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-panes="desk"] {
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-panes="desk"] > [data-rf-art-pane] {
+  overflow: hidden;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane] [data-assistant-sessions],
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane] [data-rf-art-files] {
+  border-left-color: transparent;
+  background: transparent;
+}
+
+/* A row of the list of chats: a 15 px name and 13 px meta. The open chat
+   takes a soft fill of the accent and a bold name in the ink. Hover is the
+   ink at 5 %. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row] > button {
+  font-size: 0.9375rem;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row] .rail-row-meta .text-\[11px\] {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row]:has(> [aria-current="true"]) {
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row] > [aria-current="true"] {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row] > [aria-current="true"] > :first-child {
+  font-weight: 600;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-session-row]:not(:has(> [aria-current="true"])):hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+
+/* The heads: a bold title in the ink. The head of a chat keeps a soft line
+   in its card. The head of the workspaces sits on the canvas, with no rule,
+   and its meta and its filters step up to 13 px. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="chat"] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="workspaces"] {
+  border-bottom-color: transparent;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-title] {
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="chat"] [data-rf-art-title] {
+  font-size: 1.0625rem;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="workspaces"] [data-rf-art-title] {
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-head="workspaces"] .text-\[11px\] {
+  font-size: max(12px, 0.8125rem);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-tools] select,
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-tools] input {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+  color: var(--rf-ink);
+}
+
+/* The tree of a chat's files: 14 px rows with more air. A file name is the
+   body ink, a folder name is bold ink, and the size is 12 px quiet ink.
+   The doubled mark makes the row (0,4,1). The folder button carries text-xs,
+   so the THEME-1f floor matches it. The tie goes to this later rule. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-file][data-rf-art-file],
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-folder][data-rf-art-folder] {
+  padding-block: 0.375rem;
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-file]:hover,
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-folder]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-file] [data-rf-art-name] {
+  font-weight: 500;
+  color: var(--rf-ink-2);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-folder] [data-rf-art-name] {
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
+/* An agent of the workspaces: a warm card with a sage line and the warm
+   shadow. The open agent takes a soft fill of the accent on its bar. The
+   agent's own edge colour stays. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent] {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent] > [data-rf-art-agent-bar] {
+  background: transparent;
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent="open"] > [data-rf-art-agent-bar] {
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent="closed"] > [data-rf-art-agent-bar]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent] > div {
+  border-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent-bar] [data-rf-art-name] {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
+/* A file or a folder card: the warm card. Hover lifts it with the warm
+   shadow and a darker line, with no glow. The thumbnail keeps its look. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-card] {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-card]:hover {
+  border-color: color-mix(in srgb, var(--rf-ink) 18%, var(--rf-card-line));
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-card] [data-rf-art-name] {
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--rf-ink);
+}
+
+/* The list view: one warm card, a soft line under each row, and hover at
+   the ink at 5 %. A row's name is 14 px bold ink. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-list] {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-row] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-row]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-row] [data-rf-art-name] {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+
+/* The meta of every card, row and agent: sizes, dates, counts and paths
+   are 12 px to 13 px in the quiet ink. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-meta] {
+  font-size: max(12px, 0.75rem);
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-agent-bar] [data-rf-art-meta] {
+  font-size: max(12px, 0.8125rem);
+}
+
+/* The empty states: one bold line in the ink, then a 14 px line. */
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-sm {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-xs {
+  font-size: 0.875rem;
+  color: var(--rf-ink-3);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
@@ -4183,5 +4606,65 @@ html[data-refresh] [data-design-refresh="projects"] [data-rf-row]:hover {
 }
 html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"],
 html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"]:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+/* ── DESIGN REFRESH, stage 8c: the People directory (AROH-8, task 5442) ───
+   `people/page.tsx` sets `data-design-refresh="people"` on its root,
+   `data-rf-group` on each department section and `data-rf-row` on each
+   person row (the value `selected` on the open person). All of them only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with `html[data-refresh]`
+   and the People page mark, so no other page changes. Fence:
+   people/designRefresh.test.ts.
+
+   The directory list only. The tabs, the person panel, the editor, the org
+   chart and the search keep their look. The status chip keeps its tone. */
+html[data-refresh] [data-design-refresh="people"] {
+  background: var(--rf-canvas);
+}
+
+/* Each department is one warm card with a sage line, the 8b radius and shadow. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+  padding-block: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 > span {
+  font-weight: 500;
+  color: var(--rf-ink-3);
+}
+
+/* A row: a 15 px bold name, a 13 px quiet line under it, 12 px chips. The small
+   sizes keep the 12 px floor of THEME-1f at compact density. The row
+   tints on hover, and the open person tints with the accent. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] {
+  border-color: var(--rf-card-line);
+  border-radius: var(--radius);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-sm.text-foreground {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .block.text-xs {
+  font-size: max(12px, 0.8125rem);
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row]:hover {
+  background: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"],
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"]:hover {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }

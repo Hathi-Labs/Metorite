@@ -52,6 +52,8 @@
 8. **No version range between apps.** A dependency names an app, never a range.
 9. **No new package system.** `package_host.md` owns the registry, the scopes, the lifetimes and the contribution points.
 
+**Amended by D259 (2026-12-08).** Items 1, 3, 4 and 7 change for apps that come from the catalog or from GitHub, and so do §3 (stage 3) and §5.1 (one registry). `app_store.md` §13 holds each change. They stand as written for a repository bundle.
+
 ---
 
 ## 2. Terms
