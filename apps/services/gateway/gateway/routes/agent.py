@@ -1661,7 +1661,10 @@ async def _guard_run_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
@@ -3468,7 +3471,10 @@ async def run_agent_stream_endpoint(
         _resolve_room, req.thread_id or "", actor_email, _room_org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row. Before
     # the mint, the turn route, a steer, a bare stop and a supersede.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415

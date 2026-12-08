@@ -971,10 +971,13 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
     if (!streamRes.ok || !streamRes.body) {
       const text = await streamRes.text().catch(() => `status ${streamRes.status}`);
+      // The gateway's Retry-After goes to the chat (task 5635). A 503 that
+      // names it is a room check that could not answer, not an app update.
+      const retryAfter = streamRes.headers.get("retry-after");
       // The body names the run cap (WS-51 D-3), which a bare 429 cannot.
       return new Response(
         `data: ${JSON.stringify({ type: "error", content: text, code: codeForGatewayRefusal(streamRes.status, text) })}\n\n`,
-        { status: streamRes.status, headers: sseHeaders() }
+        { status: streamRes.status, headers: { ...sseHeaders(), ...(retryAfter ? { "Retry-After": retryAfter } : {}) } }
       );
     }
     // Translate AG-UI → frontend SSE, persisting to Postgres so messages

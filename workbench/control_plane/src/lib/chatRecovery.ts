@@ -55,7 +55,17 @@ export const HEALTH_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000,
  * arrived. With no response, only a network failure counts. The member
  * pressing Stop or leaving the page is an abort, and is not an outage.
  */
-export function isUpdateOutage(f: { status: number | null; gotResponse: boolean; err?: unknown }): boolean {
+export function isUpdateOutage(f: {
+  status: number | null;
+  gotResponse: boolean;
+  err?: unknown;
+  /** The `Retry-After` header of the answer, when it had one. */
+  retryAfter?: string | null;
+}): boolean {
+  // Task 5635: a 503 that names a Retry-After is the gateway's own answer
+  // (its room check could not answer), so the gateway is up. Held as an
+  // update, it went out again each second, and failed each time.
+  if (f.status === 503 && f.retryAfter) return false;
   if (f.status !== null && OUTAGE_STATUSES.has(f.status)) return true;
   if (f.gotResponse) return false;
   const err = f.err;
