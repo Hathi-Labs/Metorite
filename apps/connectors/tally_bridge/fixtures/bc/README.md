@@ -11,5 +11,6 @@ recorder of BC-OP-5 writes the recorded files to `recorded/`.
 - `SYNTHETIC_api_customers.json`: the API v2.0 `customers` of the first
   company. It holds `O'Brien & Co` and four rows that a bad filter can match.
 - `SYNTHETIC_odata_companies.json`: the OData V4 `Company` list.
-- `SYNTHETIC_odata_CustomerLedgerEntries.json`: the OData V4 page 25 rows of
-  the company with a `'` and an `&` in its name.
+- `SYNTHETIC_odata_CustomerLedgerEntries.json`: the OData V4 page 25 rows,
+  for each company. One company name has a `'` and an `&`. One name has a
+  space, brackets and a character outside ASCII.

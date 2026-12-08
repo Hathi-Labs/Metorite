@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -411,44 +411,67 @@ class BcClient:
         raise last
 
 
-#: The characters of one raw path segment of OData: RFC 3986 ``pchar``
-#: without ``;``, so a path parameter such as ``..;`` cannot hide a dot
-#: segment. A raw character outside ASCII is refused too.
+#: The characters of one path segment of OData, after the reader encodes a
+#: raw character: RFC 3986 ``pchar`` without ``;``, so a path parameter such
+#: as ``..;`` cannot hide a dot segment.
 _SEGMENT = re.compile(r"^(?:[A-Za-z0-9\-._~!$&'()*+,=:@]|%[0-9A-Fa-f]{2})*$")
+#: What ``quote`` leaves as it is. A raw space or a raw character outside
+#: ASCII is encoded, so a BC server that sends one in a nextLink still pages.
+_SAFE = "-._~!$&'()*+,=:@%"
 #: Dots that a server can fold to ``.`` after NFKC, such as the fullwidth dot.
 _DOTS = str.maketrans({"\uff0e": ".", "\u3002": ".", "\uff61": ".", "\u2024": "."})
 _DECODE_ROUNDS = 4
 
 
 def _decoded(segment: str) -> str | None:
-    """The segment, decoded until it does not change. None when it does not
-    settle in a few rounds, or when its bytes are not UTF-8 (an overlong
-    form such as ``%c0%ae`` is not)."""
-    for _ in range(_DECODE_ROUNDS):
+    """The segment, decoded until it does not change.
+
+    None when the first round is not UTF-8 (an overlong form such as
+    ``%c0%ae`` is not), or when the segment does not settle in a few rounds.
+    A UTF-8 error in a later round means that the text is settled: the
+    ``%`` there is a character of the name."""
+    for n in range(_DECODE_ROUNDS):
         try:
             once = unquote(segment, errors="strict")
         except UnicodeDecodeError:
-            return None
+            return None if n == 0 else segment
         if once == segment:
             return segment
         segment = once
     return None
 
 
+def _bad_text(text: str) -> bool:
+    """A ``;``, a control character (NUL too), or a trailing space or dot."""
+    return (
+        ";" in text
+        or any(unicodedata.category(ch) == "Cc" for ch in text)
+        or text.endswith((" ", "."))
+    )
+
+
 def _clean_path(path: str) -> bool:
-    """True only for a path whose segments are all OData path characters,
-    and whose decoded segments hold no ``.`` or ``..`` part. The check splits
-    a decoded segment again on ``/`` and ``\\``, and folds the dot forms
-    of NFKC and the fullwidth dots first. Such a path can leave the instance
-    after the server decodes it."""
-    for segment in path.split("/"):
+    """True only for a path whose segments are OData path characters, and
+    whose decoded segments hold no ``.`` or ``..`` part.
+
+    A raw ``;`` is refused. Any other raw character is encoded first. The
+    check then decodes each segment, folds the dot forms of NFKC and the
+    fullwidth dots, and splits it again on ``/`` and ``\\``. Such a path
+    can leave the instance after the server decodes it."""
+    for raw in path.split("/"):
+        if ";" in raw:
+            return False
+        segment = quote(raw, safe=_SAFE)
         if not _SEGMENT.match(segment):
             return False
         decoded = _decoded(segment)
         if decoded is None:
             return False
         folded = unicodedata.normalize("NFKC", decoded).translate(_DOTS)
-        if any(p in (".", "..") for p in folded.replace("\\", "/").split("/")):
+        for part in folded.replace("\\", "/").split("/"):
+            if part in (".", "..") or _bad_text(part):
+                return False
+        if _bad_text(decoded):
             return False
     return True
 

@@ -1,9 +1,81 @@
 {
   "@odata.context": "SYNTHETIC hand-written, not recorded",
-  "company": "SYNTHETIC Kay's Stores & Co",
-  "value": [
-    {"Entry_No": 101, "Customer_No": "C00010", "Posting_Date": "2026-04-02", "Document_Type": "Invoice", "Document_No": "SI-0001", "Description": "SYNTHETIC invoice", "Amount": 1000.0, "Remaining_Amount": 250.0, "Due_Date": "2026-05-02", "Open": true},
-    {"Entry_No": 102, "Customer_No": "C00010", "Posting_Date": "2026-04-20", "Document_Type": "Payment", "Document_No": "PAY-0001", "Description": "SYNTHETIC payment", "Amount": -750.0, "Remaining_Amount": 0.0, "Due_Date": "2026-04-20", "Open": false},
-    {"Entry_No": 103, "Customer_No": "C00020", "Posting_Date": "2026-05-01", "Document_Type": "Invoice", "Document_No": "SI-0002", "Description": "SYNTHETIC invoice", "Amount": 300.0, "Remaining_Amount": 300.0, "Due_Date": "2026-06-01", "Open": true}
-  ]
+  "by_company": {
+    "SYNTHETIC Kay's Stores & Co": [
+      {
+        "Entry_No": 101,
+        "Customer_No": "C00010",
+        "Posting_Date": "2026-04-02",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0001",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 1000.0,
+        "Remaining_Amount": 250.0,
+        "Due_Date": "2026-05-02",
+        "Open": true
+      },
+      {
+        "Entry_No": 102,
+        "Customer_No": "C00010",
+        "Posting_Date": "2026-04-20",
+        "Document_Type": "Payment",
+        "Document_No": "PAY-0001",
+        "Description": "SYNTHETIC payment",
+        "Amount": -750.0,
+        "Remaining_Amount": 0.0,
+        "Due_Date": "2026-04-20",
+        "Open": false
+      },
+      {
+        "Entry_No": 103,
+        "Customer_No": "C00020",
+        "Posting_Date": "2026-05-01",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-0002",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 300.0,
+        "Remaining_Amount": 300.0,
+        "Due_Date": "2026-06-01",
+        "Open": true
+      }
+    ],
+    "Müller (DE)": [
+      {
+        "Entry_No": 201,
+        "Customer_No": "C00090",
+        "Posting_Date": "2026-06-01",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-DE-1",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 100.0,
+        "Remaining_Amount": 100.0,
+        "Due_Date": "2026-07-01",
+        "Open": true
+      },
+      {
+        "Entry_No": 202,
+        "Customer_No": "C00090",
+        "Posting_Date": "2026-06-02",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-DE-2",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 200.0,
+        "Remaining_Amount": 200.0,
+        "Due_Date": "2026-07-02",
+        "Open": true
+      },
+      {
+        "Entry_No": 203,
+        "Customer_No": "C00090",
+        "Posting_Date": "2026-06-03",
+        "Document_Type": "Invoice",
+        "Document_No": "SI-DE-3",
+        "Description": "SYNTHETIC invoice",
+        "Amount": 300.0,
+        "Remaining_Amount": 300.0,
+        "Due_Date": "2026-07-03",
+        "Open": true
+      }
+    ]
+  }
 }

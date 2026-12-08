@@ -43,6 +43,7 @@ from tests.unit.bc_fake_server import INSTANCE, KEY, USER, FakeBc  # noqa: E402
 
 FIRST = "1b2c3d4e-0001-4a5b-8c6d-000000000001"
 QUOTED = "SYNTHETIC Kay's Stores & Co"
+MULLER = "Müller (DE)"
 NOW = datetime(2026, 12, 8, 6, 0, tzinfo=UTC)
 
 
@@ -196,6 +197,10 @@ async def test_paging_stops_after_ten_pages(fake):
         "http://127.0.0.1:{port}/BC230/%c0%ae%c0%ae/OTHER/api/v2.0/companies",  # overlong
         "http://127.0.0.1:{port}/BC230/%EF%BC%8E%EF%BC%8E/OTHER/api/v2.0/companies",  # fullwidth
         "http://127.0.0.1:{port}/BC230/\uff0e\uff0e/OTHER/api/v2.0/companies",  # raw fullwidth
+        "http://127.0.0.1:{port}/BC230/..%3b/OTHER/api/v2.0/companies",  # an encoded ;
+        "http://127.0.0.1:{port}/BC230/%2e%2e%00/OTHER/api/v2.0/companies",  # a NUL
+        "http://127.0.0.1:{port}/BC230/..%20/OTHER/api/v2.0/companies",  # a trailing space
+        "http://127.0.0.1:{port}/BC230/api./v2.0/companies",  # a trailing dot
     ],
 )
 async def test_a_next_link_to_another_place_is_refused(fake, link):
@@ -206,6 +211,36 @@ async def test_a_next_link_to_another_place_is_refused(fake, link):
     assert len(fake.seen) == 1  # the reader never followed it
     assert not any("OTHER" in s.path or "OTHER" in s.raw_path for s in fake.seen)
     assert not any(s.path.startswith("/BC2300") for s in fake.seen)
+
+
+async def test_an_odata_read_pages_on_the_encoded_company_path(fake):
+    """The company path holds %20, %27 and %26. Each later page reaches the
+    same encoded path, and every row comes back. With one decode round only,
+    the check would refuse the encoded segment, and this case fails."""
+    fake.max_page = 1
+    page = await _client(fake.url).odata_rows(QUOTED, "CustomerLedgerEntries")
+    assert [r["Entry_No"] for r in page.rows] == [101, 102, 103] and page.more is False
+    assert len(fake.seen) == 3
+    want = (
+        "/BC230/ODataV4/Company('SYNTHETIC%20Kay%27%27s%20Stores%20%26%20Co')/CustomerLedgerEntries"
+    )
+    assert [s.raw_path for s in fake.seen] == [want] * 3
+    assert [s.query.get("$skiptoken") for s in fake.seen] == [None, "1", "2"]
+
+
+@pytest.mark.parametrize("company", [QUOTED, MULLER])
+async def test_a_raw_next_link_with_a_space_or_a_non_ascii_character_still_pages(fake, company):
+    """A BC server can send the nextLink with a raw space, a raw quote or a
+    raw character outside ASCII, such as Company('Müller (DE)'). The reader
+    encodes it and pages on."""
+    fake.max_page = 1
+    fake.raw_next_link = True
+    page = await _client(fake.url).odata_rows(company, "CustomerLedgerEntries")
+    assert len(page.rows) == 3 and page.more is False
+    want = (
+        f"/BC230/ODataV4/Company('{company.replace(chr(39), chr(39) * 2)}')/CustomerLedgerEntries"
+    )
+    assert [s.path for s in fake.seen] == [want] * 3
 
 
 async def test_the_raw_link_guard_alone_refuses_a_resolved_dot_link(fake):
@@ -437,7 +472,7 @@ async def test_detect_falls_back_to_odata_on_404_or_405(fake, knob):
     reader = _client(fake.url)
     found = await reader.detect()
     assert found.mode == "odata" and found.version is None
-    assert {c["name"] for c in found.companies} == {"SYNTHETIC Trading Ltd", QUOTED}
+    assert {c["name"] for c in found.companies} == {"SYNTHETIC Trading Ltd", QUOTED, MULLER}
     assert [s.path for s in fake.seen] == [
         f"/{INSTANCE}/api/v2.0/companies",
         f"/{INSTANCE}/ODataV4/Company",

@@ -209,6 +209,10 @@ class FakeBc:
     delay_s: float = 0.0
     bad_body: bool = False
     next_link_to: str | None = None  # a foreign nextLink, for the refusal
+    #: True: the nextLink holds the decoded path, with a raw space, a raw quote
+    #: and raw characters outside ASCII, as a BC server may send it. False:
+    #: the path exactly as the client sent it, with its encoding.
+    raw_next_link: bool = False
     forced: deque[tuple[int, dict[str, str]]] = field(default_factory=deque)
     certfile: str | None = None
     keyfile: str | None = None
@@ -399,7 +403,7 @@ class FakeBc:
         service = m.group(2)
         if service not in self.services:
             return Response(status_code=404)
-        rows = self._ledger["value"] if name == self._ledger["company"] else []
+        rows = self._ledger["by_company"].get(name, [])
         return self._list(request, rows, query)
 
     def _list(
@@ -433,9 +437,13 @@ class FakeBc:
                     if k != "$skiptoken"
                 ]
                 text = "&".join(f"{k}={quote(v, safe=',')}" for k, v in kept)
+                path = (
+                    request.url.path
+                    if self.raw_next_link
+                    else request.scope["raw_path"].decode("latin-1")
+                )
                 body["@odata.nextLink"] = (
-                    f"{str(request.base_url).rstrip('/')}{request.url.path}?"
-                    f"{text}&$skiptoken={skip + size}"
+                    f"{str(request.base_url).rstrip('/')}{path}?{text}&$skiptoken={skip + size}"
                 )
         return JSONResponse(body)
 
