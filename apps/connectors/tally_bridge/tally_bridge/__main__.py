@@ -444,13 +444,15 @@ def _apply_macos(args: argparse.Namespace, runner: Any = None, opener: Any = Non
     from tally_bridge.macos import launchagent
 
     args.macos = True
-    if launchagent.install(runner or launchagent.run) != 0:
-        print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
-        return 1
+    # The stores and the setup secret go first: ``serve --macos`` exits when
+    # it finds no secret, and the bootstrap starts it at once.
     settings_store, secrets = _stores(args)
     key = new_token()
     secrets.set_setup_secret_sha256(token_sha256(key))
     port = settings_store.load().bind_port
+    if launchagent.install(runner or launchagent.run) != 0:
+        print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
+        return 1
     if not _wait_up(f"http://127.0.0.1:{port}/health"):
         print("The connector did not start. Run setup-link --macos later.", file=sys.stderr)
         return 1
@@ -472,9 +474,13 @@ def _uninstall_macos(args: argparse.Namespace, runner: Any = None) -> int:
         copy_dir = settings_store.load().copy_dir
     except SettingsError:
         copy_dir = ""
-    launchagent.uninstall(runner or launchagent.run)
+    keychain_left = launchagent.uninstall(runner or launchagent.run)
     if copy_dir:
         CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
+    if keychain_left:
+        print("Removed the LaunchAgent, the data folder and the local copy.")
+        print(keychain_left, file=sys.stderr)
+        return 1
     print("Removed the LaunchAgent, the Keychain item, the data folder and the local copy.")
     return 0
 

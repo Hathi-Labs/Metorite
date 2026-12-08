@@ -30,7 +30,7 @@ from typing import Protocol
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tally_bridge.brand import brand_key
+from tally_bridge.macos import macos_brand
 from tally_bridge.protected import ProtectError
 
 #: The first byte of each blob. A later format takes a new value.
@@ -43,9 +43,9 @@ ASSOCIATED_DATA = b"tally-bridge/keychain/v1"
 ACCOUNT = "store-key"
 
 
-def service_name() -> str:
-    """The Keychain service of this brand: ``com.<brand>.connector``."""
-    return f"com.{brand_key()}.connector"
+def service_name(brand: str | None = None) -> str:
+    """The Keychain service of the build brand: ``com.<brand>.connector``."""
+    return f"com.{macos_brand(brand)}.connector"
 
 
 class KeyringBackend(Protocol):
@@ -73,11 +73,11 @@ class KeychainProtector:
         keyring_backend: KeyringBackend | None = None,
         service: str | None = None,
         account: str = ACCOUNT,
+        brand: str | None = None,
     ) -> None:
         self._backend_value = keyring_backend
-        self._service = service or service_name()
+        self._service = service or service_name(brand)
         self._account = account
-        self._key: bytes | None = None
 
     def _backend(self) -> KeyringBackend:
         if self._backend_value is None:  # pragma: no cover - macOS
@@ -91,9 +91,10 @@ class KeychainProtector:
             raise ProtectError(f"The Keychain refused the read ({type(exc).__name__}).") from None
 
     def _read_key(self) -> bytes | None:
-        """The key in the Keychain, or None when the item is absent."""
-        if self._key is not None:
-            return self._key
+        """The key in the Keychain, or None when the item is absent.
+
+        It reads the Keychain on each call and keeps no copy. So a key that
+        another process wrote later is the key of the next blob."""
         raw = self._stored()
         if raw is None:
             return None
@@ -103,16 +104,18 @@ class KeychainProtector:
             raise ProtectError("The Keychain item is not a store key.") from None
         if len(key) != KEY_BYTES:
             raise ProtectError("The Keychain item is not a store key.")
-        self._key = key
         return key
 
     def _key_for_protect(self) -> bytes:
         """The key, made and kept on first use.
 
         The protector writes a new key only when the item is absent. It then
-        reads the item again and uses what the Keychain holds. So when two
-        processes make a key at the same time, each uses the last key that
-        the Keychain kept."""
+        reads the item again and uses what the Keychain holds. A narrow race
+        stays, because ``keyring`` has no compare-and-set. Two processes can
+        each find no item, and the second write then replaces the first key.
+        A process that read its own key back before that write made a blob
+        that no longer decrypts. That blob reads as empty, and the program
+        asks for a new setup link. Only the first run can meet this race."""
         key = self._read_key()
         if key is not None:
             return key
@@ -146,7 +149,6 @@ class KeychainProtector:
 
     def delete_key(self) -> None:
         """Uninstall: the Keychain item goes. A missing item is not an error."""
-        self._key = None
         if self._stored() is None:
             return
         try:

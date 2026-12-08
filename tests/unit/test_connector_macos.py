@@ -78,9 +78,15 @@ class FakeRunner:
 
 @pytest.fixture(autouse=True)
 def _default_brand(monkeypatch):
-    """Each case runs as the default brand unless it sets one."""
+    """Each case runs as a build with no packed brand, unless it sets one."""
     monkeypatch.delenv("BRAND", raising=False)
     monkeypatch.setattr("tally_bridge.brand._setting", "")
+    monkeypatch.setattr("tally_bridge.brand._build_default", lambda: "")
+
+
+def _build_brand(monkeypatch, value: str) -> None:
+    """The packed ``brand_default.txt`` of an installer build."""
+    monkeypatch.setattr("tally_bridge.brand._build_default", lambda: value)
 
 
 def _protector(ring: FakeKeyring | None = None) -> keychain.KeychainProtector:
@@ -235,11 +241,68 @@ def test_the_data_folder_mode_is_set_after_a_wide_umask(tmp_path):
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
 
 
-def test_the_folder_takes_the_brand(tmp_path, monkeypatch):
-    monkeypatch.setenv("BRAND", "aroh")
+def _names(home):
+    return (stores.data_path(home), keychain.service_name(), launchagent.label())
+
+
+def test_the_names_take_the_brand_of_the_build(tmp_path, monkeypatch):
+    _build_brand(monkeypatch, "aroh\n")
     assert stores.data_path(tmp_path).name == "Aroh Connector"
     assert keychain.service_name() == "com.aroh.connector"
     assert launchagent.label() == "com.aroh.connector"
+    _build_brand(monkeypatch, "typo")
+    assert launchagent.label() == "com.metorite.connector"
+
+
+def test_the_names_take_a_brand_that_a_test_passes(tmp_path):
+    assert stores.data_path(tmp_path, brand="aroh").name == "Aroh Connector"
+    assert keychain.service_name("aroh") == "com.aroh.connector"
+    assert launchagent.label("aroh") == "com.aroh.connector"
+
+
+def test_the_brand_env_and_setting_never_move_the_names(tmp_path, monkeypatch):
+    """launchd does not pass the env of the apply shell, and the settings
+    live in the data folder, so neither may choose the names."""
+    before = _names(tmp_path)
+    monkeypatch.setenv("BRAND", "aroh")
+    monkeypatch.setattr("tally_bridge.brand._setting", "aroh")
+    assert _names(tmp_path) == before
+    assert before[0].name == "Metorite Connector"
+
+
+@pytest.mark.parametrize("build,setting", [("metorite", "aroh"), ("aroh", "metorite")])
+def test_a_settings_load_in_a_run_does_not_move_the_names(mac_home, monkeypatch, build, setting):
+    """The regression of the verifier: a settings BRAND that differs from the
+    build brand must not move the folder, the Keychain item or the label.
+    Uninstall then removes the same items that apply made."""
+    from tally_bridge import __main__ as entry
+    from tally_bridge import brand as brand_module
+    from tally_bridge.settings import FileSettingsStore, Settings
+
+    home, ring = mac_home
+    _build_brand(monkeypatch, build)
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    before = _names(home)
+    run = FakeRunner()
+    assert entry._apply_macos(_args(), runner=run, opener=lambda url: None) == 0
+    made_plist = launchagent.plist_path(home)
+    assert made_plist.is_file() and before[0].is_dir()
+    assert list(ring.items) == [(before[1], keychain.ACCOUNT)]
+    # The setup page saves a BRAND, and the next load keeps it.
+    settings_file = before[0] / "settings.json"
+    FileSettingsStore(settings_file).save(Settings(brand=setting))
+    FileSettingsStore(settings_file).load()
+    assert brand_module.brand_key() == setting
+    assert _names(home) == before
+    assert entry._stores(_args())[1].read_token_sha256() is None
+    assert [p.name for p in before[0].parent.iterdir()] == [before[0].name]
+    off = FakeRunner()
+    assert entry._uninstall_macos(_args(), runner=off) == 0
+    assert off.calls[0][-1].endswith(f"/{before[2]}")
+    assert not made_plist.exists()
+    assert not before[0].exists()
+    assert ring.items == {}
+    assert not list((home / "Library" / "LaunchAgents").iterdir())
 
 
 def test_the_stores_keep_the_file_names_of_windows(tmp_path):
@@ -542,6 +605,24 @@ def test_apply_macos_loads_the_agent_and_opens_the_setup_page_once(mac_home, mon
             assert key.encode() not in f.read_bytes(), f.name
 
 
+def test_apply_macos_writes_the_setup_secret_before_the_bootstrap(mac_home, monkeypatch):
+    """``serve --macos`` starts at the bootstrap, and it exits when it finds
+    no setup secret. So the secret is in the store first."""
+    from tally_bridge import __main__ as entry
+
+    home, _ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    seen: list[tuple[str, str | None]] = []
+
+    def runner(argv) -> int:
+        seen.append((argv[1], stores.secret_store(home).setup_secret_sha256()))
+        return 0
+
+    assert entry._apply_macos(_args(), runner=runner, opener=lambda url: None) == 0
+    assert [word for word, _ in seen] == ["bootout", "bootstrap"]
+    assert seen[-1][1] is not None
+
+
 def test_apply_macos_stops_when_the_agent_does_not_load(mac_home, monkeypatch):
     from tally_bridge import __main__ as entry
 
@@ -571,3 +652,25 @@ def test_uninstall_macos_undoes_every_change(mac_home, monkeypatch, tmp_path):
     assert not stores.data_path(home).exists()
     assert ring.items == {}
     assert len(deleted) == 1
+
+
+def test_uninstall_goes_on_when_the_keychain_is_locked(mac_home, monkeypatch, capsys):
+    from tally_bridge import __main__ as entry
+
+    home, ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    entry._apply_macos(_args(), runner=FakeRunner(), opener=lambda url: None)
+
+    def locked(service_name, username):
+        raise RuntimeError("the Keychain is locked")
+
+    monkeypatch.setattr(ring, "delete_password", locked)
+    assert entry._uninstall_macos(_args(), runner=FakeRunner()) == 1
+    assert not launchagent.plist_path(home).exists()
+    assert not stores.data_path(home).exists()
+    assert ring.items, "the item stays"
+    err = capsys.readouterr().err
+    assert "com.metorite.connector" in err and "Keychain Access" in err
+    assert "Traceback" not in err
+    for value in ring.items.values():
+        assert value not in err

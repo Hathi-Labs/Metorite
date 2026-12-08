@@ -22,8 +22,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from tally_bridge.brand import brand_key
-from tally_bridge.macos import stores
+from tally_bridge.macos import macos_brand, stores
+from tally_bridge.protected import ProtectError
 
 Runner = Callable[[Sequence[str]], int]
 
@@ -31,6 +31,14 @@ Runner = Callable[[Sequence[str]], int]
 LAUNCHCTL = "/bin/launchctl"
 PLIST_MODE = 0o644
 LOG_FILE = "connector.log"
+
+#: The words of an uninstall that leaves the Keychain item, with the way to
+#: remove it by hand. The command names the item, and it holds no secret.
+KEYCHAIN_LEFT = (
+    "The Keychain item {service} stays, because the Keychain refused the delete."
+    " Open Keychain Access and delete it, or run:"
+    " security delete-generic-password -s {service} -a store-key"
+)
 
 #: The variables that ``launchctl`` needs. A child gets only these, never the
 #: whole environment of the program.
@@ -52,15 +60,15 @@ def run(argv: Sequence[str]) -> int:  # pragma: no cover - macOS
     return subprocess.run(list(argv), check=False, capture_output=True, env=child_env()).returncode
 
 
-def label() -> str:
-    """The launchd label of this brand: ``com.<brand>.connector``."""
-    return f"com.{brand_key()}.connector"
+def label(brand: str | None = None) -> str:
+    """The launchd label of the build brand: ``com.<brand>.connector``."""
+    return f"com.{macos_brand(brand)}.connector"
 
 
-def plist_path(home: str | os.PathLike[str] | None = None) -> Path:
+def plist_path(home: str | os.PathLike[str] | None = None, brand: str | None = None) -> Path:
     """``~/Library/LaunchAgents/<label>.plist``."""
     base = Path(home) if home is not None else Path.home()
-    return base / "Library" / "LaunchAgents" / f"{label()}.plist"
+    return base / "Library" / "LaunchAgents" / f"{label(brand)}.plist"
 
 
 def program_arguments(executable: str, frozen: bool) -> list[str]:
@@ -80,13 +88,13 @@ def current_program_arguments() -> list[str]:
 
 
 def plist_dict(
-    arguments: Sequence[str], home: str | os.PathLike[str] | None = None
+    arguments: Sequence[str], home: str | os.PathLike[str] | None = None, brand: str | None = None
 ) -> dict[str, Any]:
     """The content of the plist. The two logs go to the data folder."""
-    folder = stores.data_dir(home)
+    folder = stores.data_dir(home, brand)
     log = str(folder / LOG_FILE)
     return {
-        "Label": label(),
+        "Label": label(brand),
         "ProgramArguments": list(arguments),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -96,19 +104,24 @@ def plist_dict(
     }
 
 
-def plist_bytes(arguments: Sequence[str], home: str | os.PathLike[str] | None = None) -> bytes:
-    return plistlib.dumps(plist_dict(arguments, home), fmt=plistlib.FMT_XML, sort_keys=True)
+def plist_bytes(
+    arguments: Sequence[str], home: str | os.PathLike[str] | None = None, brand: str | None = None
+) -> bytes:
+    data = plist_dict(arguments, home, brand)
+    return plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=True)
 
 
-def write_plist(arguments: Sequence[str], home: str | os.PathLike[str] | None = None) -> Path:
+def write_plist(
+    arguments: Sequence[str], home: str | os.PathLike[str] | None = None, brand: str | None = None
+) -> Path:
     """Write the plist atomically, with mode 644: a new file, then a replace."""
-    path = plist_path(home)
+    path = plist_path(home, brand)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PLIST_MODE)
     with os.fdopen(fd, "wb") as fh:
-        fh.write(plist_bytes(arguments, home))
+        fh.write(plist_bytes(arguments, home, brand))
     os.chmod(tmp, PLIST_MODE)
     os.replace(tmp, path)
     return path
@@ -118,8 +131,8 @@ def bootstrap(uid: int, path: str | os.PathLike[str]) -> list[str]:
     return [LAUNCHCTL, "bootstrap", f"gui/{uid}", str(path)]
 
 
-def bootout(uid: int) -> list[str]:
-    return [LAUNCHCTL, "bootout", f"gui/{uid}/{label()}"]
+def bootout(uid: int, brand: str | None = None) -> list[str]:
+    return [LAUNCHCTL, "bootout", f"gui/{uid}/{label(brand)}"]
 
 
 def install(
@@ -127,6 +140,7 @@ def install(
     uid: int | None = None,
     home: str | os.PathLike[str] | None = None,
     arguments: Sequence[str] | None = None,
+    brand: str | None = None,
 ) -> int:
     """Write the plist and load it. Returns the exit code of ``bootstrap``.
 
@@ -134,8 +148,9 @@ def install(
     install loads the new plist. That ``bootout`` fails when no agent is
     loaded, and the install ignores its code."""
     who = os.getuid() if uid is None else uid
-    path = write_plist(arguments if arguments is not None else current_program_arguments(), home)
-    runner(bootout(who))
+    args = arguments if arguments is not None else current_program_arguments()
+    path = write_plist(args, home, brand)
+    runner(bootout(who, brand))
     return runner(bootstrap(who, path))
 
 
@@ -144,18 +159,26 @@ def uninstall(
     uid: int | None = None,
     home: str | os.PathLike[str] | None = None,
     protector: KeyDeleter | None = None,
-) -> None:
+    brand: str | None = None,
+) -> str | None:
     """Undo each change: unload the agent, then remove the plist, the
     Keychain item and the data folder. An agent that is not loaded, or a
-    part that is already gone, is not an error."""
-    who = os.getuid() if uid is None else uid
-    runner(bootout(who))
-    plist_path(home).unlink(missing_ok=True)
-    if protector is None:
-        from tally_bridge.macos.keychain import KeychainProtector
+    part that is already gone, is not an error.
 
-        protector = KeychainProtector()
-    protector.delete_key()
-    folder = stores.data_path(home)
+    A locked Keychain can refuse the delete. The uninstall then still
+    removes the data folder, and it returns the sentence for the person
+    (:data:`KEYCHAIN_LEFT`). It returns None when each part is gone."""
+    from tally_bridge.macos.keychain import KeychainProtector, service_name
+
+    who = os.getuid() if uid is None else uid
+    runner(bootout(who, brand))
+    plist_path(home, brand).unlink(missing_ok=True)
+    left = None
+    try:
+        (protector or KeychainProtector(brand=brand)).delete_key()
+    except ProtectError:
+        left = KEYCHAIN_LEFT.format(service=service_name(brand))
+    folder = stores.data_path(home, brand)
     if folder.exists():
         shutil.rmtree(folder)
+    return left
