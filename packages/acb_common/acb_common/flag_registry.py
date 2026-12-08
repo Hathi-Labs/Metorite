@@ -78,6 +78,21 @@ class FlagRegistry(BaseSettings):
     # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_stand_ins_r8.py.
     agent_answer_stand_ins_orgs: str = ""
 
+    # ── Agents: an early nudge for a quiet blocking run (EOS-5, task 5465,
+    #    agent_coordination.md §3.3) ──────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the sweep of SW-10a sends ONE bell after 30 minutes of
+    # quiet when the run's task blocks an open task, and Needs attention lists
+    # such a run as a stalled row with the reason `quiet_blocking` and sorts
+    # the stalled rows by the open tasks they block. Off, the sweep and the
+    # wire do not change. The sweep also needs AGENT_RUN_SWEEP_ENABLED. The
+    # one reader is `gateway.routes.projects.filters.blocker_nudge_allowed`.
+    # A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fences: tests/unit/test_agent_run_sweep_r8.py,
+    # tests/unit/test_needs_attention_r8.py.
+    agent_blocker_nudge_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

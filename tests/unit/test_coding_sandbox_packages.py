@@ -77,7 +77,6 @@ _LEFT_OUT: dict[str, str] = {
     "torch": "GPU and ML scale",
     "tensorflow": "GPU and ML scale",
     "jax": "GPU and ML scale",
-    "scikit-learn": "ML scale, and no agent uses it",
     "onnxruntime": "an ML runtime (markitdown pulls it in through magika)",
     "pytesseract": "needs the Tesseract binary and its language data",
     "pdf2image": "needs the Poppler binaries; pypdfium2 renders a page instead",
@@ -296,7 +295,7 @@ def test_the_list_check_accepts_the_table() -> None:
     "text",
     [
         pytest.param(_good_list().replace("seaborn\n", ""), id="a-name-missing"),
-        pytest.param(_good_list() + "plotly\n", id="a-name-not-in-the-table"),
+        pytest.param(_good_list() + "bokeh\n", id="a-name-not-in-the-table"),
         pytest.param(_good_list().replace("pandas\n", "pandas==3.0.6\n"), id="a-pin-in-the-list"),
     ],
 )
@@ -350,12 +349,12 @@ def test_the_left_out_check_refuses_a_transitive_ml_runtime() -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        pytest.param("import plotly.express as px\n", id="import"),
-        pytest.param("from sklearn.linear_model import LinearRegression\n", id="from-import"),
+        pytest.param("import bokeh.plotting as bp\n", id="import"),
+        pytest.param("from statsmodels.tsa.arima.model import ARIMA\n", id="from-import"),
         pytest.param("import json, torch\n", id="second-name"),
         pytest.param("def f():\n    import kaleido\n", id="nested"),
         pytest.param("import six\n", id="a-dependency-not-a-listed-name"),
-        pytest.param("this is not python\nimport plotly\n", id="a-sketch"),
+        pytest.param("this is not python\nimport bokeh\n", id="a-sketch"),
     ],
 )
 def test_the_import_check_refuses(source: str) -> None:
@@ -373,12 +372,12 @@ def test_the_import_check_accepts_stdlib_listed_and_local() -> None:
 def test_the_skill_check_sees_a_script_and_a_block(tmp_path: Path) -> None:
     skill = tmp_path / "skill"
     (skill / "scripts").mkdir(parents=True)
-    (skill / "scripts" / "chart.py").write_text("import plotly\n", encoding="utf-8")
+    (skill / "scripts" / "chart.py").write_text("import bokeh\n", encoding="utf-8")
     (skill / "SKILL.md").write_text("# s\n\n```python\nimport torch\n```\n", encoding="utf-8")
     (skill / "tests").mkdir()
     (skill / "tests" / "test_chart.py").write_text("import pytest\n", encoding="utf-8")
     problems = _skill_problems(skill, repo=tmp_path)
-    assert any("plotly" in p for p in problems), problems
+    assert any("bokeh" in p for p in problems), problems
     assert any("torch" in p for p in problems), problems
     assert not any("pytest" in p for p in problems), problems
 
@@ -442,6 +441,26 @@ import jinja2
 assert jinja2.Template("{{{{ n }}}}").render(n=1) == "1"
 from scipy import stats
 assert round(float(stats.norm.cdf(0)), 2) == 0.5
+# The third set (task 5546): each makes its own output with no network.
+import qrcode
+qrcode.make("metorite").save("qr.png")
+assert Image.open("qr.png").format == "PNG"
+import segno
+segno.make("metorite").save("qr2.png", scale=4)
+assert Image.open("qr2.png").format == "PNG"
+import barcode
+from barcode.writer import ImageWriter
+barcode.get("code128", "MTR-1", writer=ImageWriter()).save("bar")
+assert Image.open("bar.png").format == "PNG"
+import trimesh
+trimesh.creation.box(extents=(1, 2, 3)).export("box.stl")
+assert round(float(trimesh.load("box.stl").volume), 6) == 6.0
+import sympy
+assert sympy.solve(sympy.Symbol("x") ** 2 - 4) == [-2, 2]
+import plotly.express as px
+assert "plotly" in px.bar(frame, x="who", y="open").to_html(include_plotlyjs="cdn")
+from sklearn.linear_model import LinearRegression
+assert round(float(LinearRegression().fit([[1], [2], [3]], [2, 4, 6]).coef_[0]), 6) == 2.0
 print("files:", " ".join(sorted(f for f in __import__("os").listdir(".") if "." in f)))
 print("smoke: ok")
 PY

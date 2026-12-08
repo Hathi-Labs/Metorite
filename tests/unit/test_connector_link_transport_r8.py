@@ -32,6 +32,8 @@ What this proves:
 - D12: ``mcp.remove`` of a ``link`` row deletes its queue, its health and
   its pending markers, and no key of another connection;
 - an org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row in a run;
+- LNK-4b part a: a program revoke deletes the health key of its connection,
+  so the next run read leaves the row out at once;
 - LNK-4b part b: ``enabled_meta`` drops a stale ``link`` row in full mode,
   keeps it in flag mode, and writes no row.
 
@@ -237,6 +239,28 @@ async def test_a_program_revoke_moves_the_row_back_to_needs_reconnect(run) -> No
     assert (await _poll_once(credential)).status_code == 401
     await _age_health(run.org_a, connection_id)
     assert name not in await _names(run.org_a)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
+
+
+async def test_a_program_revoke_leaves_the_row_out_of_the_next_read_at_once(run) -> None:
+    """LNK-4b part a (§3.8.12 row (j)): the door deletes the health key of
+    the revoked connection, so the next run read leaves the row out with no
+    wait of 60 s. Another connection of org A stays in the run, and its key
+    stays."""
+    from acb_auth import connector_link as link
+
+    name, other = _name("revnow"), _name("revkeep")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    other_cred, other_id, _ = await _pair(run, run.org_a, other)
+    await _poll_once(credential)
+    await _poll_once(other_cred)
+    assert {name, other} <= set(await _names(run.org_a))
+    assert (await _revoke(credential)).status_code == 200
+    assert await link.read_health(run.org_a, connection_id) is None
+    assert await link.read_health(run.org_a, other_id) is not None
+    names = await _names(run.org_a)
+    assert name not in names and other in names
     row = _row(run, run.org_a, name)
     assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
 

@@ -1902,6 +1902,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "model": _AGENT_SESSION_REASON,
         "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+        "skip_reason": (  # EOS-7
+            "Why an agent session skips a higher ready slice of the plan. The "
+            "chat has no claim tool, and no screen sends it."
+        ),
     },
     # SW-7b. The start route keeps its other fields in FIELD_PLANNED (G23).
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {

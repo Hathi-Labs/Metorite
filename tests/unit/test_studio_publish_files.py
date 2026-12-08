@@ -314,7 +314,7 @@ def test_is_tool_version_is_the_one_predicate() -> None:
         assert not store.holds_screen_files(no_screen), no_screen
     # A draft path can never be the marker, so a TS version is never a tool.
     with pytest.raises(store.PackageStoreError):
-        store.check_file_paths({"tool.json": "{}"})
+        store.check_draft_files({"tool.json": "{}"})
 
 
 def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:

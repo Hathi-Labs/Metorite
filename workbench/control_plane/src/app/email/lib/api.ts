@@ -23,6 +23,7 @@ import { HISTORY_PROBE_BODY, historyProbeOn, type ImportEstimate } from "./mailH
 import type { PreviousState } from "./markDone";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
 import { announceRulesChanged } from "./rulesChanged";
+import { detailText } from "@/lib/apiError";
 
 /** The answer of `POST /email/forward`. */
 export interface ForwardResult {
@@ -37,6 +38,25 @@ export interface ForwardResult {
 // through the Next BFF at /api/**, which is the only path that carries the
 // caller's identity to the gateway. A browser-side gateway URL only ever
 // produced unauthenticated requests.
+
+/**
+ * The words of a failed call whose answer holds no readable detail.
+ *
+ * A draft save and a send say what failed. Each other call keeps
+ * "Gateway error N", which `forward.ts`, `connect.ts` and `storage.ts` read as
+ * "no detail". A 5xx of a send can come after the mail left, so it says so.
+ */
+function noDetailText(path: string, method: string, status: number): string {
+  if (path === "/email/drafts" && method === "PUT") {
+    return `Couldn't save the draft (status ${status})`;
+  }
+  if (path === "/email/send" || path === "/email/drafts/send") {
+    return status >= 500
+      ? `Couldn't confirm the send (status ${status}). Check Sent before you send again`
+      : `Couldn't send the email (status ${status})`;
+  }
+  return `Gateway error ${status}`;
+}
 
 async function gatewayFetch<T>(
   path: string,
@@ -56,14 +76,18 @@ async function gatewayFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const err = new Error(body.detail || `Gateway error ${res.status}`) as Error & {
+    // A 422 detail is a list and a 409 or 412 detail can be an object, so the
+    // message comes from `detailText`, never from the value itself.
+    const err = new Error(
+      detailText(body.detail) || noDetailText(path, init?.method ?? "GET", res.status),
+    ) as Error & {
       status?: number;
       retryAfter?: number;
       detail?: unknown;
     };
     err.status = res.status;
-    // The raw detail. An object detail, such as the 409 of a Gmail send
-    // (EM-G3a-f7, `isHtmlUnavailable`), reads "[object Object]" as a message.
+    // The raw detail. `isHtmlUnavailable` (EM-G3a-f7) and `historyProbeOn`
+    // read it, and the message above holds only the words.
     err.detail = body.detail;
     // The seconds of `Retry-After`, when the answer sends a number. The
     // prefetch of the pane waits that long after a 503 (WS-17 EM-S2).
@@ -1218,6 +1242,19 @@ export interface SendEmailParams {
   artifacts?: ArtifactAttachmentRef[];
 }
 
+/**
+ * The ONE mapper of a picked file to the wire shape of the gateway model
+ * `SendAttachment`. `sendEmail` and `saveDraft` both use it. Task 4965: the
+ * draft save sent the names of this app, so each file answered 422.
+ */
+function toWireAttachment(a: SendAttachment) {
+  return {
+    filename: a.filename,
+    mime_type: a.mimeType || "application/octet-stream",
+    content_b64: a.contentB64,
+  };
+}
+
 export async function sendEmail(params: SendEmailParams): Promise<{ id: string }> {
   // Map camelCase → snake_case for the backend
   const body: Record<string, unknown> = {
@@ -1231,11 +1268,7 @@ export async function sendEmail(params: SendEmailParams): Promise<{ id: string }
   if (params.bodyHtml) body.body_html = params.bodyHtml;
   if (params.replyToMessageId) body.reply_to_message_id = params.replyToMessageId;
   if (params.attachments?.length) {
-    body.attachments = params.attachments.map((a) => ({
-      filename: a.filename,
-      mime_type: a.mimeType,
-      content_b64: a.contentB64,
-    }));
+    body.attachments = params.attachments.map(toWireAttachment);
   }
   if (params.artifacts?.length) {
     body.artifacts = params.artifacts.map((a) => ({
@@ -1260,7 +1293,8 @@ export function fileToSendAttachment(file: File): Promise<SendAttachment> {
       resolve({
         filename: file.name,
         mimeType: file.type || "application/octet-stream",
-        contentB64: comma >= 0 ? result.slice(comma + 1) : result,
+        // An empty file can read as "data:" with no comma: it has no bytes.
+        contentB64: comma >= 0 ? result.slice(comma + 1) : "",
       });
     };
     reader.onerror = () => reject(reader.error);
@@ -1362,7 +1396,7 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       bcc: params.bcc ?? [],
       subject: params.subject ?? "",
       body: params.body ?? "",
-      attachments: params.attachments ?? [],
+      attachments: (params.attachments ?? []).map(toWireAttachment),
       artifacts: params.artifacts ?? [],
       // Only a Gmail save that keeps the HTML sends the key, so each other
       // save sends the body of main (D-G3a-f7-5).
@@ -1716,7 +1750,7 @@ export async function uploadEmailArtifacts(
   );
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || body.detail || `Upload failed ${res.status}`);
+    throw new Error(body.error || detailText(body.detail) || `Upload failed ${res.status}`);
   }
   const data = (await res.json()) as { path: string; name: string }[];
   return data.map((d) => ({ path: d.path, name: d.name }));

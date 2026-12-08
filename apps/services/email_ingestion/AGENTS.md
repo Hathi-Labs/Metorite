@@ -132,6 +132,8 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - A Sent mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
    - Do not import IMAP Drafts. The send and the edit of an IMAP draft row can lose data (§10.4.18).
    - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
+22. **The IMAP reply headers.** `imap._reply_header_id` gives the value of `In-Reply-To` and `References`, for a send and for a draft.
+   - A UID is a provider id and never a Message-ID, so it never goes into a header. Fence: `test_email_imap_reply_headers.py`.
 
 ## Inbound SMTP Server
 
