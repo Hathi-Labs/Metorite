@@ -301,7 +301,9 @@ function Ide({ pkg }: { pkg: string }) {
   // regular chat back when the page leaves. It comes BEFORE the facts and the held brief: a held brief
   // that asks for a fresh chat then makes the build thread, and no second one.
   // It starts at once, before the draft loads, so the dock never shows the regular chat first.
-  useAssistantBuild(!watch.off ? { pkg, name: !draft ? "" : ONE_IDE ? cleanAppName(draft.name, draft.manifest) : draft.name } : null);
+  // STU-LAND (task 5554): the build mode of the dock is part of the one IDE, so it waits for
+  // `NEXT_PUBLIC_STUDIO_ONE_IDE`. Off, the dock stays the regular chat, as before STU-CF-R2.
+  useAssistantBuild(ONE_IDE && !watch.off ? { pkg, name: !draft ? "" : cleanAppName(draft.name, draft.manifest) } : null);
   useAssistantFacts(
     draft && !watch.off ? ideFacts({ id: draft.id, name: draft.name }, draft.manifest, draft.manifestHash) : null,
   );
