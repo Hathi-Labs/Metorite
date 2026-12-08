@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Built on branch `r0-5642-card-send-once`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
+
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
 
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).
@@ -21909,15 +21911,81 @@ Save made an orphan draft.
 - A card made before this release has a record with no time, no flag and no draft id. Its
   act checks nothing and sends as before. The record expires after about one hour, so this
   gap closes.
-- A record expires after 3700 seconds, and a card waits 3600 seconds. A late answer, for
+- ~~A record expires after 3700 seconds, and a card waits 3600 seconds. A late answer, for
   example to a parked card, meets no record. Its act then checks nothing, as for a card
-  made before this release, and its draft can still be in Drafts.
+  made before this release, and its draft can still be in Drafts.~~ Closed by §18.9.2
+  (task 5642): the record lives as long as the ask row, and a late act with no record
+  sends nothing.
 - A draft write with an unknown outcome stops that card. A new card works only after the
   fault is gone. A lasting fault, such as a provider that times out each time, stops each
   new card too.
 
 **Fences.** `tests/unit/test_reply_card_left_drafts.py`, its R8 half
 `tests/unit/test_reply_card_left_drafts_r8.py`, and `src/lib/replyCardLeft.test.ts`.
+
+#### 18.9.2 Send on a card that parked: the mail goes once (2026-12-08, task 5642, Rung 0)
+
+**Status:** 🔨 BUILT on branch `r0-5642-card-send-once`, not merged (Metorite task 5642).
+No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
+also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
+
+**The defect.** A card waits 600 seconds. Then its run parks and ends. A Send on the
+parked card found no run, so `respond-input` answered the 409 `run_restarted`. The
+browser sent the answer as a chat message, and the next run drew a new card. The first
+press sent nothing, and the old card read "Approved". The RESUME path of
+`chat_run_continuity.md` §4.12 takes a bare `APPROVE` only, so it never took a form answer.
+
+**The rules.**
+
+1. **The late act.** `POST /agent/respond-input` calls `late_card.act_parked_card` for a
+   reply answer or a new-mail answer that no run took. The call comes after
+   `_resume_from_row` and before `_late_answer_from_row`. It acts on the old card with no
+   model, through the one act of the card (`act_new_mail`, `act_reply_card`). No second
+   send path exists.
+2. **Exactly once.** The claim is `pending_ask.move_ask`, one Postgres statement. It moves
+   the ask row from waiting to `answered`. Two presses race on the row lock, and exactly
+   one gets the row back. The loser never takes the card record. The winner's act takes
+   the record with `GETDEL`, and only then calls the provider.
+3. **The checks before the claim.** The answer parses as a reply or a new-mail answer. No
+   mark of an earlier press exists. The ask row waits in the session's tenant, for the
+   session's member, in the request's thread, with kind `confirmation`. An `open` row
+   needs a dead or an idle run, as for a late answer. Each miss takes the old path.
+4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Draft it
+   again." The reply act takes its record in a strict mode here, so a gone record never
+   sends with no check. A refusal of the act sends nothing and gives the act's own words.
+   When `card_sent` cannot write the mark, the act stops. A fault before the claim is a
+   503, and the card stays.
+5. **A send that may have gone.** A fault after the send started answers `unknown`. Its
+   words tell the member to check Sent, and they never say that nothing was sent.
+6. **The mark.** `card_sent` writes one mark for each card in tenant Redis. The states are
+   `sending`, `sent`, `saved`, `not_sent` and `unknown`, each with the time. A second press
+   reads the mark and answers "Already sent at 14:05". The mark gives words, never the
+   guard. The log line of a send, `email.card_sent`, names the card id and the provider id
+   only.
+7. **The life of a record.** The record of a reply card and of a new-mail card lives as
+   long as the ask row. That is `CHAT_ASK_TTL_HOURS` (168 hours) and 100 seconds. A held
+   card keeps `held_card.RECORD_TTL_S`, 3700 seconds.
+8. **Two more guards.** `POST /email/new-card/act` answers 409 for a card whose mark says
+   `sent`, before it takes the answer. `POST /email/drafts/send` takes
+   `pg_try_advisory_xact_lock` on the draft id before it reads the row. A second send of
+   the same draft gets 409 and calls no provider. The lock is of the transaction, because
+   `_commit_draft_move` writes the row from a second session.
+9. **The words.** A 200 carries `card: {action, at}`. Each refusal is a 409 with
+   `detail.error` `card_act` and an `outcome`. The browser reads it as answered, so it
+   never sends the answer again as a message. The line reads "Sent 14:05" in the member's
+   own clock. A live card reads "You pressed Send", because its reply says if the mail went.
+   No email card line reads "Approved".
+
+**Known limits.**
+
+- The chat model does not learn of a late send. The next turn reads the parked reply and
+  its card only. A model that offers to send again needs a new card and a new press.
+- A held card (§21), a draft card and a WhatsApp card keep the old path.
+- The line of a live card says "You pressed Send". It does not change to "Sent 14:05",
+  because no event of the run tells the chat when the mail went.
+
+**Fences.** `tests/unit/test_late_card_send.py`, its R8 half
+`tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

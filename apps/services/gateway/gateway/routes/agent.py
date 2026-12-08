@@ -5135,6 +5135,7 @@ async def _late_decline_from_row(
 async def respond_user_input(
     req: UserInputResponseRequest,
     user: UserContext = Depends(get_current_user),
+    background: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Resolve a pending ``ask_user`` request so the blocked agent resumes.
 
@@ -5294,6 +5295,20 @@ async def respond_user_input(
             return _resumed  # type: ignore[return-value]
         if _resumed is not None:
             return _resumed
+        # Task 5642 (Rung 0): a Send or a Save draft on a parked email card acts
+        # on THAT card once, with no model and no new card. The claim of the
+        # card's row is one statement, so two presses send once. None takes
+        # the path below, as before. ``email_app_master_plan.md`` §18.9.2.
+        from gateway.routes.email.automation.late_card import (  # noqa: PLC0415
+            act_parked_card,
+        )
+
+        _acted = await act_parked_card(
+            request_id=req.request_id, answer=req.answer, thread_id=req.thread_id,
+            user=user, background=background or BackgroundTasks(),
+        )
+        if _acted is not None:
+            return _acted
         # WS-51 S2: the card's durable row, when it has one. A PARKED run
         # ended on purpose, so its answer always starts a new run, and the
         # question comes from the row, which outlives the stream.

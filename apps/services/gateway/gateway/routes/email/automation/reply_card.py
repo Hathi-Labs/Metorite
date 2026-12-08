@@ -109,8 +109,9 @@ REPLY_CARD_NOT_FOUND = "Message not found"
 MAX_ADDED = 20
 #: The Redis namespace of the record of a reply card's added people.
 REPLY_RECORD_NAMESPACE = "reply-card"
-#: The record lives a little longer than the card waits (``held_card``).
-REPLY_RECORD_TTL_S = 3700
+#: Task 5642: the record lives as long as the card's ask row
+#: (``card_sent.card_record_ttl_s``), so a Send of a parked card finds it. It
+#: lived 3700 seconds before, a little longer than a live card waits.
 
 #: The notice of a card where the member was only on Bcc (item 11). A Reply
 #: all would show the other people that the member got the mail.
@@ -133,6 +134,9 @@ DRAFT_STATE_UNREAD = "The state of this draft could not be read. Try again in a 
 #: The 503 when the record of a card cannot be read at the act (fix round 1).
 RECORD_UNREAD = ("The record of this card could not be read, so nothing was sent or "
                  "saved. Ask for the reply again.")
+#: Task 5642: the 409 of a late Send whose card record is gone. It claims no
+#: send, and it names one next step.
+CARD_EXPIRED = "This card expired, so nothing was sent. Draft it again."
 #: The classes that a Bcc of a held chat may have (§21.15, the rule of 21.10
 #: open question 5): a person that the member knows. A held chat refuses a
 #: Bcc to any other address, and no tick can allow it.
@@ -1231,6 +1235,7 @@ async def _write_reply_record(
 
     from acb_common.tenant_redis import organization_scope
     from gateway.routes.email.automation import held_card as hc
+    from gateway.routes.email.automation.card_sent import card_record_ttl_s
 
     org = str(getattr(user, "organization_id", None) or "")
     if not org:
@@ -1250,7 +1255,7 @@ async def _write_reply_record(
         with organization_scope(org):
             done = await hc._tenant_redis().set(
                 _reply_record_key(card_id), json.dumps(rec), nx=True,
-                ex=REPLY_RECORD_TTL_S)
+                ex=card_record_ttl_s())
     except Exception as exc:  # the class only
         _log.warning("email.reply_card_record_write_failed", error=type(exc).__name__)
         return ""
@@ -1312,7 +1317,7 @@ class _CardRecord(NamedTuple):
 
 
 async def _take_reply_record(
-    user: UserContext, card_id: str, message_id: str,
+    user: UserContext, card_id: str, message_id: str, *, strict: bool = False,
 ) -> _CardRecord:
     """The record of the card *card_id*, read once (``GETDEL``): the added
     people, the Bcc, the draft that the card wrote and the time it was made.
@@ -1321,10 +1326,12 @@ async def _take_reply_record(
     or another mail all give an empty record. The act then takes only the
     people of the mail, no Bcc, and checks nothing. A card whose record
     write failed wrote no draft (``reply_card``). An EXPIRED record is not
-    that case: the card can hold a draft, and the act checks nothing, as for
-    a card from before this release. The record lives ``REPLY_RECORD_TTL_S``
-    (3700 s) and a card waits 3600 s, so only a late answer, for example to
-    a parked card, meets an expired record (item 11, §18.9.1).
+    that case: the card can hold a draft. Since task 5642 the record lives
+    as long as the card's ask row (``card_sent.card_record_ttl_s``).
+
+    *strict* (task 5642): the late Send of a parked card (``late_card``)
+    needs the record. With no record of this member and this mail, it
+    answers 409 ``card_expired``, and the act sends and saves nothing.
 
     A Redis fault answers 503, so the act sends and saves nothing (task 1526,
     fix round 1): the record that it could not read can name a draft."""
@@ -1334,6 +1341,8 @@ async def _take_reply_record(
     none = _CardRecord([], [])
     org = str(getattr(user, "organization_id", None) or "")
     if not org or not card_id:
+        if strict:
+            raise HTTPException(status_code=409, detail=CARD_EXPIRED)
         return none
     try:
         with organization_scope(org):
@@ -1344,6 +1353,9 @@ async def _take_reply_record(
         raise HTTPException(status_code=503, detail=RECORD_UNREAD) from exc
     rec = _record_of(raw, user, message_id)
     if rec is None:
+        if strict:
+            _log.warning("email.reply_card_answer_refused", reason="card_expired")
+            raise HTTPException(status_code=409, detail=CARD_EXPIRED)
         return none
     made = rec.get("made_at")
     return _CardRecord(
@@ -1475,15 +1487,9 @@ async def reply_card_act(
     """Send the member's reply, or save it to Drafts, exactly as confirmed.
 
     The answer must be on record for THIS card and THIS member
-    (``reply_card.take_reply_answer``), and it is taken once. The To and Cc
-    are derived again here, and they must equal the lists the card showed.
-    A reply that already left answers 409 (:func:`_reply_left`). Each
-    refusal sends and saves nothing."""
-    from acb_skills.reply_card import (
-        parse_reply_answer,
-        reply_body_refusal,
-        take_reply_answer,
-    )
+    (``reply_card.take_reply_answer``), and it is taken once. Then
+    :func:`act_reply_card` does the one act of the card."""
+    from acb_skills.reply_card import take_reply_answer
 
     owner = (user.email or "").strip().lower()
     org = getattr(user, "organization_id", None)
@@ -1494,6 +1500,27 @@ async def reply_card_act(
             status_code=409,
             detail="This reply was not confirmed on its card, so nothing was sent or saved.",
         )
+    return await act_reply_card(req, background, user)
+
+
+async def act_reply_card(
+    req: ReplyCardActRequest, background: BackgroundTasks, user: UserContext,
+    *, strict: bool = False, progress: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """The one act of a reply card, after the answer is proved.
+
+    The route proves the answer with the record that respond-input wrote.
+    The late Send of a parked card (task 5642, ``late_card``) proves it with
+    the claim of the card's ask row, and passes *strict*: a card with no
+    record then answers 409 ``CARD_EXPIRED``, never a send that checks
+    nothing. The To and Cc are derived again here, and they must equal the
+    lists the card showed. A reply that already left answers 409
+    (:func:`_reply_left`). Each refusal sends and saves nothing.
+    ``progress["sending"]`` becomes True just before the send or the save."""
+    from acb_skills.reply_card import parse_reply_answer, reply_body_refusal
+    from gateway.routes.email.automation import card_sent
+
+    owner = (user.email or "").strip().lower()
     choice = parse_reply_answer(req.answer)
     if choice is None:
         raise HTTPException(status_code=422, detail="The card answer is not a reply.")
@@ -1518,7 +1545,8 @@ async def reply_card_act(
     # pick from it. The added people come from the server's record of THIS
     # card, read once, never from a request field.
     derived_to, derived_cc = mail.recipients(True)
-    card = await _take_reply_record(user, req.card_request_id, req.message_id)
+    card = await _take_reply_record(user, req.card_request_id, req.message_id,
+                                    strict=strict)
     added, derived_bcc = card.added, card.bcc
     derived_cc = _unique([*derived_cc, *added], {a.lower() for a in derived_to})
     # §21.15: the Bcc comes from the record of THIS card too. A Bcc that is
@@ -1548,6 +1576,8 @@ async def reply_card_act(
         _log.warning("email.reply_card_answer_refused", reason=reason)
         raise HTTPException(status_code=409, detail={"reason": reason, "message": words})
     subject = _reply_subject(mail.subject)
+    if progress is not None:
+        progress["sending"] = True
     if choice.action == "send":
         # Task 3605: the text of the card is Markdown. Only a card whose record
         # says that the chat is not held sends HTML. A held chat, and a card
@@ -1574,19 +1604,25 @@ async def reply_card_act(
                   refused=len(refused),
                   left_out=len(derived_to) + len(derived_cc) + len(derived_bcc)
                   - len(to) - len(cc) - len(bcc))
+        # Task 5642: the mark of the send, so a second press says when it went.
+        at = await card_sent.settle(user, req.card_request_id, card_sent.SENT,
+                                    provider_id=str((res or {}).get("id") or ""))
         return {"ok": True, "action": "send",
                 "to": [a for a in to if a.lower() not in refused],
                 "cc": [a for a in cc if a.lower() not in refused], "mailbox": mail.mailbox,
                 "id": (res or {}).get("id"), **({"bcc": took} if took else {}),
+                **({"sent_at": at} if at else {}),
                 **({"refused": sorted(refused)} if refused else {})}
     draft_id = await _save_draft(mail, user.email or owner, to, cc, subject, body,
                                  **({"bcc": bcc} if derived_bcc else {}))
     _log.info("email.reply_card_saved", reply_all=choice.reply_all)
+    at = await card_sent.settle(user, req.card_request_id, card_sent.SAVED)
     # Task 3605: a draft holds text only (``_write_draft``), and the answer
     # says when the Markdown formatting of the text did not go into it.
     lost = {"formatting": FORMATTING_TEXT_ONLY} if draft_text(body)[1] else {}
     return {"ok": True, "action": "save", "to": to, "cc": cc, "mailbox": mail.mailbox,
-            "draft_id": draft_id, **({"bcc": bcc} if bcc else {}), **lost}
+            "draft_id": draft_id, **({"bcc": bcc} if bcc else {}),
+            **({"saved_at": at} if at else {}), **lost}
 
 
 async def _chat_record(mail: _Mail) -> list[str] | None:

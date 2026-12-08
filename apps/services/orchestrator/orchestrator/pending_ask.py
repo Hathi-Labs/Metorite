@@ -157,6 +157,14 @@ def _ttl_hours() -> int:
         return 168
 
 
+def ask_ttl_seconds() -> int:
+    """How long a row waits for its answer, in seconds (``CHAT_ASK_TTL_HOURS``).
+
+    Task 5642: the record of an email card lives as long as its row, so a late
+    Send of a parked card still finds the record (``email/automation/card_sent``)."""
+    return _ttl_hours() * 3600
+
+
 def question_of(value: Any) -> str | None:
     """The words a card asks, from its event value. The one reader of them."""
     if not isinstance(value, dict):
