@@ -1468,8 +1468,9 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   with door.read({action: "object:<o>.list"}) or "object:<o>.get" with {id}.
   Never invent an action name. Create with door.run("object:<o>.create",
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
-  delete with {id}. A write waits for the member to approve a card. Read
-  res.ok, and on false show res.message.
+  delete with {id}. A write waits for the member to approve a card. A read
+  gives the rows, or throws. A write gives res.ok and res.message: show it if
+  not ok.
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,

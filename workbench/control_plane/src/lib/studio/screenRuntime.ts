@@ -31,6 +31,7 @@ import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
+import { readResult } from "@/lib/studio/readResult";
 
 interface ScreenSdk {
   door: {
@@ -124,7 +125,8 @@ export function frameDoor(): StudioDataDoor {
         throw err;
       }
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
-      return rows as Row[];
+      // The rows also answer `ok`, `rows` and `records`, the shape a model often writes for a read (task 5554).
+      return readResult(rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
       try {
