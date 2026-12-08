@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import mcp.types as types
@@ -206,4 +206,23 @@ def test_a_closed_tally_on_the_type_read_says_not_running_with_no_copy():
     reader = ClosedTally()
     result = _call(reader, None, voucher_type="Sales")
     assert result.isError is True and "not running" in result.content[0].text
+    assert "BridgeVouchersInRange" not in reader.ids
+
+
+class OldCopy(CopyOfDayBook):
+    """A copy past copy_max_age_days."""
+
+    def load(self, company: str):
+        snap = super().load(company)
+        snap.copied_at = datetime.now(UTC) - timedelta(days=30)
+        return snap
+
+
+def test_a_slow_type_list_with_a_copy_too_old_is_a_timeout_not_not_running(monkeypatch):
+    monkeypatch.setattr(reports, "TYPES_TIMEOUT_S", 0.2)
+    reader = SlowTypes()
+    result = _call(reader, OldCopy(), voucher_type="Sales")
+    assert result.isError is True
+    assert "did not answer" in result.content[0].text
+    assert "not running" not in result.content[0].text
     assert "BridgeVouchersInRange" not in reader.ids

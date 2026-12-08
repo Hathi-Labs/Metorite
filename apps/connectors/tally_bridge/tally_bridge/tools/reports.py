@@ -383,7 +383,7 @@ def _vouchers(
             # would wait again and pass the call deadline before the local
             # copy answers (books.py, TLR-7). So the copy answers at once. With
             # no copy, a stuck or busy Tally is a timeout, never "not running".
-            if lost == "timeout" and fresh_copy(copy, name, settings.copy_max_age_days) is None:
+            if lost == "timeout" and not _usable_copy(copy, name, settings.copy_max_age_days):
                 raise TallyTimeout
             down = down or bool(lost)
             root, snap = await tally_or_copy(
@@ -553,6 +553,16 @@ COPY_TYPES_NOTE = (
     "This answer comes from the local copy, so only the exact type name matched. "
     "A child type, such as Sales GST under Sales, may be missing."
 )
+
+
+def _usable_copy(copy: CopyStore | None, company: str, max_age_days: int) -> bool:
+    """CONN-7e. True when the local copy may answer. A copy that is too old
+    counts as none: its refusal says TallyPrime is not running, and after a
+    timeout Tally may run and only be busy."""
+    try:
+        return fresh_copy(copy, company, max_age_days) is not None
+    except Refusal:
+        return False
 
 
 def _type_fields(
