@@ -175,6 +175,11 @@ class BcClient:
         self.version: str | None = None
         #: The last health check: the clock time and the result (BC-OP-4b).
         self._health: tuple[float, bool] | None = None
+        #: The one health probe in flight. Each caller waits on it with its
+        #: own limit, so a short caller never cancels it (BC-OP-4b).
+        self._health_task: asyncio.Task[bool] | None = None
+        #: The server and the instance that ``mode`` and the health belong to.
+        self._place = (settings.bc_url, settings.bc_instance)
 
     def __repr__(self) -> str:
         return f"BcClient(url={self._settings.bc_url!r}, mode={self.mode!r})"
@@ -237,9 +242,20 @@ class BcClient:
         result is kept for 30 s, so each poll does not load the BC server. A
         wrong key, a refused certificate and any other error read as down.
         The log keeps the code, and the setup Test says why."""
+        self._follow_place()
         held = self._health
         if held is not None and self._clock() - held[0] < HEALTH_TTL_S:
             return held[1]
+        task = self._health_task
+        loop = asyncio.get_running_loop()
+        if task is None or task.done() or task.get_loop() is not loop:
+            task = loop.create_task(self._health_check(self._place))
+            self._health_task = task
+        # A caller with a shorter limit, such as the tray, may stop waiting.
+        # The probe goes on, and its end writes the cache for the next call.
+        return await asyncio.shield(task)
+
+    async def _health_check(self, place: tuple[str, str]) -> bool:
         try:
             await self._within_deadline(self._probe, HEALTH_BUDGET_S)
             up = True
@@ -249,14 +265,27 @@ class BcClient:
         except Exception as exc:  # a health check never raises
             log.warning("bc health: down, %s", type(exc).__name__)
             up = False
-        self._health = (self._clock(), up)
+        if place == self._place:  # a result for an old server is not kept
+            self._health = (self._clock(), up)
         return up
+
+    def _follow_place(self) -> None:
+        """Forget the mode, the version and the health when the server or the
+        instance of the settings changed. The settings are live, so a save on
+        the setup page reaches this client with no restart."""
+        place = (self._settings.bc_url, self._settings.bc_instance)
+        if place != self._place:
+            self._place = place
+            self.mode = self._settings.bc_mode or None
+            self.version = None
+            self._health = None
 
     # -- the deadline -----------------------------------------------------
 
     async def _within_deadline(
         self, work: Callable[[float], Awaitable[Any]], budget_s: float | None = None
     ) -> Any:
+        self._follow_place()
         self._check_place()
         budget = float(self._settings.call_deadline_s)
         if budget_s is not None:

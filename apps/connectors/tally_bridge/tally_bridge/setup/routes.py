@@ -123,7 +123,9 @@ def build_setup_routes(
     BC-OP-4b: *credentials* is the store of the BC credential (``linkcli.bc_store``),
     or None. *bc_client* builds the BC reader of the Test, for a test only."""
     api = _SetupApi(live, store, secrets, reader, on_saved, link, on_machine_saved, machine_check)
-    bc = BcSetupApi(live, store, credentials, api._refused_api, api.link_mode, bc_client)
+    bc = BcSetupApi(
+        live, store, credentials, api._refused_api, api.link_mode, bc_client, on_saved=on_saved
+    )
     api.bc = bc
     return [
         Route("/setup", api.page, methods=["GET"]),
@@ -420,6 +422,9 @@ class _SetupApi:
             except SettingsError as exc:
                 return _json({"error": str(exc)}, 400)
             self._live.replace(new)
+            if self._on_saved is not None and s.allowed_companies:
+                # TLY-4: the companies that left the list lose their local copy.
+                self._on_saved(new)
         return _json({"kind": self._kind_block()})
 
     # --- The machine switches (TLY-2d) -----------------------------------------------

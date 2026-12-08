@@ -65,6 +65,7 @@ BC_OFF = "Business Central is off in this release."
 NO_STORE = "This program cannot store the Business Central key. Use the product store."
 NOT_SAVED = "Save the server and the sign-in first."
 UNLINK_FIRST = "Disconnect this computer first. One pairing serves one kind."
+CHANGED = "The server changed while the test ran. Press Test connection again."
 
 
 def offered_kinds(settings: Settings, system: str | None = None) -> tuple[str, ...]:
@@ -121,7 +122,10 @@ class BcSetupApi:
         link_mode: Callable[[], str],
         client: Callable[[Settings, BcCredential], BcClient] | None = None,
         fingerprint: Callable[[str, int], Awaitable[str]] | None = None,
+        on_saved: Callable[[Settings], object] | None = None,
     ) -> None:
+        #: TLY-4: a company that leaves the allow-list loses its local copy.
+        self._on_saved = on_saved
         self._live = live
         self._store = store
         self._credentials = credentials
@@ -191,6 +195,21 @@ class BcSetupApi:
             return _json({"error": "The settings could not be saved. Try again."}, 500)
         self._live.replace(new)
         return None
+
+    def _saved_list(self, new: Settings) -> None:
+        """Run ``on_saved`` after a save that changed the allow-list."""
+        if self._on_saved is not None:
+            self._on_saved(new)
+
+    def _same_place(self, s: Settings) -> Settings | None:
+        """The current settings, when they still name the server of *s*. A
+        route that awaits BC reads *s* first. Another save can change the
+        server meanwhile, so the route writes only one field on the CURRENT
+        settings, and only for the same server."""
+        now = self._live.current
+        if (now.kind, now.bc_url, now.bc_instance) != (s.kind, s.bc_url, s.bc_instance):
+            return None
+        return now
 
     def _ready(self) -> tuple[Settings, BcCredential | None, Response | None]:
         s = self._live.current
@@ -307,6 +326,8 @@ class BcSetupApi:
         if (failed := self._save(new)) is not None:
             self._restore(before)
             return failed
+        if new.allowed_companies != s.allowed_companies:
+            self._saved_list(new)
         return _json({"bc": self.block(new)})
 
     def _restore(self, before: BcCredential | None) -> None:
@@ -344,9 +365,12 @@ class BcSetupApi:
                     pass
             return _json(out, 409)
         pages = await self._pages(client, found)
-        if found.mode != s.bc_mode:
+        now = self._same_place(s)
+        if now is None:
+            return _json({"ok": False, "code": "changed", "error": CHANGED}, 409)
+        if found.mode != now.bc_mode:
             # §3.8.15.4: the first connect sets the mode.
-            self._save(dataclasses.replace(s, bc_mode=found.mode))
+            self._save(dataclasses.replace(now, bc_mode=found.mode))
         return _json(
             {
                 "ok": True,
@@ -408,7 +432,10 @@ class BcSetupApi:
                 {"error": "The certificate of the server changed. Press Test connection again."},
                 409,
             )
-        new = dataclasses.replace(s, bc_tls="pin", bc_cert_sha256=want)
+        current = self._same_place(s)
+        if current is None:
+            return _json({"error": CHANGED}, 409)
+        new = dataclasses.replace(current, bc_tls="pin", bc_cert_sha256=want)
         if (failed := self._save(new)) is not None:
             return failed
         return _json({"bc": self.block(new)})
@@ -436,7 +463,11 @@ class BcSetupApi:
             return _json(
                 {"error": "Choose only companies of this Business Central server."}, 400
             )
-        new = dataclasses.replace(s, allowed_companies=tuple(chosen), bc_mode=found.mode)
+        now = self._same_place(s)
+        if now is None:
+            return _json({"error": CHANGED}, 409)
+        new = dataclasses.replace(now, allowed_companies=tuple(chosen), bc_mode=found.mode)
         if (failed := self._save(new)) is not None:
             return failed
+        self._saved_list(new)
         return _json({"allowed": list(new.allowed_companies)})

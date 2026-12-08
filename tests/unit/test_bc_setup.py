@@ -106,7 +106,7 @@ class Answers:
 
 
 def make(tmp_path, settings: dict | None = None, creds=None, reader=None, link=None,
-         answers: Answers | None = None, no_store: bool = False):
+         answers: Answers | None = None, no_store: bool = False, copy=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "settings.json"
     if settings is None:
@@ -117,7 +117,7 @@ def make(tmp_path, settings: dict | None = None, creds=None, reader=None, link=N
     creds = None if no_store else (creds if creds is not None else MemoryBcStore())
     app = build_address_app(
         live, MemorySecretStore(None, token_sha256(SETUP_KEY)), reader or TallyReader(), store,
-        link=link, credentials=creds,
+        link=link, credentials=creds, copy=copy,
     )
     client = TestClient(app, base_url=BASE)
     answers = answers or Answers()
@@ -641,3 +641,112 @@ def test_the_page_has_the_kind_and_bc_steps_and_sets_no_html_from_data():
 
 def test_the_setup_routes_take_the_store_from_the_caller():
     assert "credentials" in setup_routes.build_setup_routes.__code__.co_varnames
+
+
+# --- Review P2 fixes ---------------------------------------------------------------
+
+
+class Copy:
+    """The local copy, as the setup page sees it (TLY-4)."""
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[str, ...]] = []
+
+    def keep_only(self, companies) -> None:
+        self.kept.append(tuple(companies))
+
+
+def test_a_save_during_a_slow_test_is_not_written_back(tmp_path, fake):
+    """A Test of server A that ends after a save of server B must not set the
+    settings back to A, so the key of B never goes to A."""
+    import httpx
+
+    c, api, live, creds, _ = make(tmp_path)
+    with c:
+        assert api("POST", "/setup/api/bc/server", server_body(fake)).status_code == 200
+    a_url = live.current.bc_url
+    app = c.app
+    headers = {"X-Setup-Key": SETUP_KEY, "Origin": BASE}
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+            fake.delay_s = 0.6
+            test = asyncio.create_task(
+                client.post("/setup/api/bc/test", json={}, headers=headers)
+            )
+            await asyncio.sleep(0.3)
+            moved = await client.post(
+                "/setup/api/bc/server", headers=headers,
+                json=server_body(fake, port=1, secret="KEY-OF-B"),
+            )
+            return await test, moved
+
+    test, moved = asyncio.run(go())
+    assert moved.status_code == 200, moved.text
+    assert test.status_code == 409 and "changed while the test ran" in test.json()["error"]
+    assert live.current.bc_url == "http://127.0.0.1:1" != a_url
+    assert live.current.bc_mode == ""
+    assert creds.load() == BcCredential(USER, "KEY-OF-B")
+
+
+def test_the_client_forgets_its_mode_when_the_server_moves(fake):
+    """An API server, then a server with OData only: the health follows at
+    once, with no restart and no wait for the cache."""
+    odata = FakeBc(api=False)
+    odata.start()
+    try:
+        live = LiveSettings(_bc_settings(fake))
+        source = factories.source(live, MemoryBcStore(BcCredential(USER, KEY)))
+        assert asyncio.run(source.detect()).mode == "api"
+        assert asyncio.run(source.is_up()) is True
+        live.replace(_bc_settings(odata))
+        assert asyncio.run(source.is_up()) is True
+        assert odata.seen[-1].path.endswith("/ODataV4/Company")
+        assert source.mode is None or source.mode == "odata"
+    finally:
+        odata.stop()
+
+
+def test_a_short_caller_does_not_cancel_the_health_probe(fake):
+    """The tray waits 2 s. The probe goes on, writes the cache, and the next
+    call in the TTL reads it with no second request."""
+    fake.delay_s = 2.5
+    source = BcClient(_bc_settings(fake), BcCredential(USER, KEY))
+
+    async def go():
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(source.is_up(), 2.0)
+        await asyncio.sleep(1.5)
+        return await source.is_up()
+
+    assert asyncio.run(go()) is True
+    assert len(fake.seen) == 1
+
+
+def test_two_callers_share_one_probe(fake):
+    fake.delay_s = 0.3
+    source = BcClient(_bc_settings(fake), BcCredential(USER, KEY))
+
+    async def go():
+        return await asyncio.gather(source.is_up(), source.is_up(), source.is_up())
+
+    assert asyncio.run(go()) == [True, True, True]
+    assert len(fake.seen) == 1
+
+
+def test_each_save_that_changes_the_allow_list_drops_the_local_copy(tmp_path, fake):
+    """TLY-4: a company that leaves the allow-list loses its copy at once, on
+    the kind route, the server route and the companies route."""
+    copy = Copy()
+    c, api, live, *_ = make(
+        tmp_path, {"BC_ENABLED": "true", "ALLOWED_COMPANIES": "Tally Co"}, copy=copy
+    )
+    with c:
+        assert api("POST", "/setup/api/bc/server", server_body(fake)).status_code == 200
+        assert copy.kept == [()]
+        assert api("POST", "/setup/api/bc/companies", {"companies": [FIRST]}).status_code == 200
+        assert copy.kept[-1] == (FIRST,)
+        assert api("POST", "/setup/api/kind", {"kind": "tally"}).status_code == 200
+    assert copy.kept[-1] == () and len(copy.kept) == 3
+    assert live.current.allowed_companies == ()
