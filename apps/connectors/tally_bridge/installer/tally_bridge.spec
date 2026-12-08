@@ -9,7 +9,11 @@ STATIC = (str(ROOT / "tally_bridge" / "setup" / "static"), "tally_bridge/setup/s
 # AROH-3d (task 4272): build.ps1 -Brand writes the default brand of this build
 # into this file. tally_bridge.brand reads it when no setting names a brand.
 BRAND_DEFAULT = ROOT / "tally_bridge" / "brand_default.txt"
-DATAS = [STATIC] + ([(str(BRAND_DEFAULT), "tally_bridge")] if BRAND_DEFAULT.exists() else [])
+# CONN-7c (task 5689): build.ps1 -LinkUrl writes the LINK_URL default here.
+LINK_DEFAULT = ROOT / "tally_bridge" / "link_url_default.txt"
+DATAS = [STATIC] + [
+    (str(f), "tally_bridge") for f in (BRAND_DEFAULT, LINK_DEFAULT) if f.exists()
+]
 HIDDEN = [
     "uvicorn.logging",
     "uvicorn.loops.auto",

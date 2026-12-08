@@ -200,7 +200,7 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    # 78 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # 79 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
     # the five of the suggestions and the AI analysis (P-3, task 3954), the
     # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
     # six of the setup questions (CRM-M2h, task 3955), the two deletes and
@@ -212,9 +212,10 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # connection and the sync (P-3h, task 3958), and the five of the cutover,
     # the settings and the record names (P-3i, task 3959), and the five reads
     # of the web forms (CRM-M10 S10a, task 4943), and the seven writes of the
-    # web forms (CRM-M10 S10b, task 5352).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 78.
-    assert len(tools) == len(_M._TOOLS) == 78 + len(_T.CRM_TOOLS)
+    # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
+    # (CRM-M10-UX-4, task 5014).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
+    assert len(tools) == len(_M._TOOLS) == 79 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -278,6 +279,8 @@ def test_register_agent_tools_maps_names() -> None:
         # CRM-M10 S10b (task 5352): the seven writes of the web forms.
         "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
         "crm_close_form", "crm_new_form_link", "crm_delete_form",
+        # CRM-M10-UX-4 (task 5014): the test submit of a form.
+        "crm_test_form",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -554,6 +557,8 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_close_form": lambda: _M.crm_close_form(_FORM_ID),
     "crm_new_form_link": lambda: _M.crm_new_form_link(_FORM_ID),
     "crm_delete_form": lambda: _M.crm_delete_form(_FORM_ID),
+    # CRM-M10-UX-4 (task 5014): the test submit of a form.
+    "crm_test_form": lambda: _M.crm_test_form(_FORM_ID, {"email": "asha@shop.test"}),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),

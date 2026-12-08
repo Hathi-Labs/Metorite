@@ -135,7 +135,9 @@ describe("the card draws the parts the owner approved", () => {
   it("draws the subject field, the text box, the nudge chips and the three buttons", () => {
     // Mutation: drop any part → red.
     expect(html).toMatch(/<input[^>]*aria-label="Subject"[^>]*value="Rates"/);
-    expect(html).toMatch(/<textarea[^>]*aria-label="Email text"/);
+    // Task 5536: the card opens on the formatted mail, and "Edit text" opens the box.
+    expect(html).toContain("data-mail-body");
+    expect(html).toContain("Edit text");
     expect(html).toContain("Want it changed?");
     expect(html).toContain("Tell me in the chat below.");
     for (const chip of NUDGE_CHIPS) expect(html).toContain(`data-nudge-chip="${chip}"`);
@@ -183,7 +185,7 @@ describe("the note and the text limit of a new-mail card (fix round 1, P3)", () 
     const html = renderToStaticMarkup(
       createElement(NewMailCardForm, { form, onAnswer: () => {}, onDiscard: () => {}, armed: true }),
     );
-    expect(html).toMatch(/<textarea[^>]*maxLength="3000"/i);
+    expect(html).toMatch(/data-mail-body=""[^>]*data-max-length="3000"[^>]*data-mail-held=""/);
     expect(html).toContain("data-new-mail-limit");
     // A card with the full limit draws no limit line.
     expect(newMailLimitLine(replyFromEvent(VALUE)!, "x")).toBe("");
@@ -310,5 +312,24 @@ describe("a chip puts its words in the chat box and sends nothing", () => {
     expect(seam![1]).toContain("inputRef.current?.focus()");
     expect(seam![1]).not.toMatch(/submitText|sendMessage|answerConfirmation|onAnswer/);
     expect(chat).toContain("onSuggest={suggestToComposer}");
+  });
+});
+
+describe("the body of the card (task 5536)", () => {
+  it("opens an empty body on the text box with its limit, and a full one on the mail", async () => {
+    const { default: MailBodyField } = await import("@/components/email/MailBodyField");
+    const noop = () => {};
+    const empty = renderToStaticMarkup(
+      createElement(MailBodyField, { value: "", onChange: noop, maxLength: 3000, held: true, label: "Email text" }),
+    );
+    expect(empty).toMatch(/<textarea[^>]*aria-label="Email text"[^>]*maxLength="3000"/i);
+    expect(empty).toContain('aria-label="Bold"');
+    expect(empty).toContain("The email goes as plain text.");
+    const full = renderToStaticMarkup(
+      createElement(MailBodyField, { value: "**Hi**", onChange: noop, maxLength: 20_000, held: false, label: "Email text" }),
+    );
+    expect(full).not.toContain("<textarea");
+    expect(full).toContain("Edit text");
+    expect(full).toContain('aria-label="The email as it goes out"');
   });
 });

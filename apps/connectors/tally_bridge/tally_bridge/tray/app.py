@@ -33,6 +33,7 @@ from tally_bridge.tray.status import (
     NOT_CONNECTED,
     STATES,
     TALLY_CLOSED,
+    closed_words,
     read_status,
     state_of,
 )
@@ -52,8 +53,11 @@ SETUP_TIMEOUT_S = 60
 OpenSetup = Callable[[], str | None]
 
 
-def title(state: str) -> str:
-    return f"{product_name()}: {LABELS[state]}"
+def title(state: str, closed: str | None = None) -> str:
+    """The title of *state*. CONN-2: *closed* is the words of the plug-in for
+    ``TALLY_CLOSED`` (``status.closed_words``). None keeps "TallyPrime is closed"."""
+    label = closed if state == TALLY_CLOSED and closed else LABELS[state]
+    return f"{product_name()}: {label}"
 
 
 SETUP_FAILED = "The setup page did not start. Ask your administrator for help."
@@ -187,11 +191,15 @@ class Tray:
         self._now = now
         self.state = NOT_CONNECTED
         self.note: str | None = None
+        #: CONN-2: the words of TALLY_CLOSED for the kind of the last file.
+        self.closed = LABELS[TALLY_CLOSED]
         self._first = True
 
     def tick(self) -> str | None:
-        state = state_of(read_status(self._path), self._now())
+        status = read_status(self._path)
+        state = state_of(status, self._now())
         assert state in STATES
+        self.closed = closed_words(status)
         changed = self._first or state != self.state
         self._first = False
         self.state = state
@@ -231,7 +239,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
     icon = pystray.Icon(
         "tally_bridge",
         _image(tray.state),
-        title(tray.state),
+        title(tray.state, tray.closed),
         menu=pystray.Menu(
             pystray.MenuItem("Open setup", lambda *_: tray.click(), default=True),
             pystray.MenuItem("Quit", lambda *_: (stop.set(), icon.stop())),
@@ -243,7 +251,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
             state = tray.tick()
             if state is not None:
                 icon.icon = _image(state)
-                icon.title = title(state)
+                icon.title = title(state, tray.closed)
 
     threading.Thread(target=poll, daemon=True).start()
     icon.run()

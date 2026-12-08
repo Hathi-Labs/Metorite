@@ -52,6 +52,10 @@ class Collection:
 # The inline TDL collections. The TDL text comes from this table only.
 COLLECTIONS: dict[str, Collection] = {
     "BridgeCompanies": Collection("Company", ("Name", "StartingFrom", "BooksFrom")),
+    # CONN-7e: the voucher type masters, so "Sales" also finds the vouchers of
+    # a child type such as "Sales GST". A master list, like R03c: Tally works
+    # nothing out.
+    "BridgeVoucherTypes": Collection("VoucherType", ("Name", "Parent")),
 }
 
 # XML 1.0 allows tab, newline and carriage return, and no other control character.
@@ -106,7 +110,11 @@ def _bytes(env: ET.Element) -> bytes:
     kinds = [el.text for el in env.iter("TALLYREQUEST")]
     if kinds != [_REQUEST_KIND]:
         raise RuntimeError("The reader builds export requests only.")
-    return ET.tostring(env, encoding="utf-8", xml_declaration=False)
+    # CONN-7b: ASCII only. A character past ASCII, such as the non-breaking
+    # space in a ledger name, goes as a character reference (&#160;), so
+    # TallyPrime reads the same name whether it decodes the request as UTF-8
+    # or as Windows-1252.
+    return ET.tostring(env, encoding="us-ascii", xml_declaration=False)
 
 
 def report(
