@@ -20,19 +20,21 @@ with a fake ``apply_writes`` that keeps each call. This file proves:
 - a viewer of an install gets 403 ``read_only`` and reads no body byte;
 - a body that names an org, a member or a package changes nothing.
 
-**The mutations (R7).** Each one ran alone on 2026-12-07 and turned the named
-test red:
+**The mutations (R7).** Each one ran alone on 2026-12-08, on this file,
+``test_studio_direct_proof.py`` and ``test_studio_screen_writes_r8.py``:
 
 * W1. ``_ops``: drop the 50 cap. ``test_51_ops_are_refused_with_the_fixed_text``
-  and the R8 cap test.
-* W2. ``_apply``: one ``apply_writes`` call for each op.
-  ``test_a_batch_of_20_is_one_apply_writes_and_20_audit_rows`` and the R8
-  all-or-none tests.
-* W3. ``_second_check``: let a viewer (``InstalledApp``) through.
-  ``test_an_install_viewer_is_read_only_and_reads_no_body`` and the R8 viewer
-  test.
-* W4. ``screen_writes``: drop the flag check.
-  ``test_the_flag_off_is_404_and_writes_nothing`` and the R8 flag test.
+  and ``test_r8_51_ops_are_refused_and_nothing_is_written`` go red.
+* W2. ``_apply``: one ``apply_writes`` call for each op. Three tests of
+  ``TestTheBatch`` and ``test_r8_a_record_of_org_b_in_a_batch_writes_nothing``
+  go red: the first five updates commit.
+* W3. ``screen_writes``: drop the viewer check before the body.
+  ``test_an_install_viewer_is_read_only_and_reads_no_body`` goes red. Also with
+  the viewer check of ``_second_check`` gone, the R8 viewer test stays green,
+  because ``_second_check`` still refuses a package that is not a ``Package``.
+* W4. ``screen_writes``: drop the flag check. Two ``TestTheGate`` tests, the
+  order fence of each file and ``test_r8_the_flag_off_and_no_proof_write_nothing``
+  go red.
 """
 
 from __future__ import annotations

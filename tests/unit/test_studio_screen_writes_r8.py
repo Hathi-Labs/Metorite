@@ -35,8 +35,9 @@ f. With ``STUDIO_SCREEN_SDK_ORGS`` off, the route is 404 and writes nothing.
 g. A create, an update and a remove in one batch commit together.
 
 **The mutations (R7).** See the hermetic half. W1 (no 50 cap) turns d red.
-W2 (one ``apply_writes`` for each op) turns b and c red. W3 (a viewer let
-through) turns e red. W4 (no flag check) turns f red.
+W2 (one ``apply_writes`` for each op) turns b red. W4 (no flag check) turns f
+red. W3 (a viewer let through) leaves e green, because ``_second_check``
+refuses a package that is not a ``Package`` as a third line.
 """
 
 from __future__ import annotations
