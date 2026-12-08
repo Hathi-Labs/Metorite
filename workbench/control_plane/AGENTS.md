@@ -656,6 +656,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    The "Visual review line" step of the Frontend job in `pr-check.yml` fails
    a PR body with no such line. `tests/unit/test_fence_lists.py` keeps that
    step in the required job.
+
+   **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
+   U11 and the judgement lines, each with its rank and fence. The rig runs
+   the UX lint on each capture. A reviewer who did not build the change
+   scores the captures, and a P0 or P1 finding blocks. Write the result on a
+   "UX review:" line of the PR body. The "UX review line" step warns in build
+   and blocks with the `harden` label. Rule fences:
+   `src/lib/theme/uxLint.test.ts`.
 15. **A new UI action needs a chat tool, or a row in the parity table**
    (owner rule, 2026-11-01). The table is
    `packages/acb_skills/acb_skills/chat_parity.py`, and the spec is

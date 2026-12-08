@@ -933,6 +933,8 @@ more. Measure it at compact density too.
 
 These rules are advisory. They are the same plain-language habits that
 `docs/style_ste.md` asks of our documents, applied to the product.
+`UX_RUBRIC.md` holds the rules that a lint checks on each capture, with
+their ranks and fences.
 
 - **A button says what it does.** "Save changes" and "Add member", not
   "OK" or "Submit".
@@ -980,7 +982,14 @@ dependency and no second look. This changes the two-speed rule of
    The step reads the LIVE body (CIV-8). When the line is missing, edit the PR
    body and run `gh run rerun <run id> --failed`. Do not push a commit for it.
    A push starts a whole new run of about 17 jobs.
-4. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
+4. **UX review.** The rig runs the UX lint on each capture, and writes
+   `<capture>.ux.txt` beside it. A reviewer who did not build the change
+   scores the captures against `UX_RUBRIC.md`. A P0 or P1 finding blocks the
+   change. Name the result on a PR body line that starts with "UX review:".
+   Task 5593 (STU-UX-2) added it on 2026-12-08. Fences: the rule tests in
+   `src/lib/theme/uxLint.test.ts`, and the "UX review line" step of the
+   Frontend job. That step warns in build and blocks with the `harden` label.
+5. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
    the code for the rules that no test sees. For a UI diff it runs in build
    mode too. The full adversarial review still follows the tier of the slice
    (`/next-ticket` steps 1b and 1d).
