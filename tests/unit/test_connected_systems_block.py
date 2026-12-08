@@ -133,7 +133,7 @@ async def test_a_mail_run_names_the_servers_it_could_use_and_never_a_refused_one
 
     calls: list[str] = []
 
-    async def enabled_meta(org: str) -> list[Any]:
+    async def enabled_meta(org: str, **_k: Any) -> list[Any]:
         calls.append(org)
         return _rows()
 
@@ -154,7 +154,7 @@ async def test_a_mail_run_names_the_servers_it_could_use_and_never_a_refused_one
 async def test_a_mail_run_reads_nothing_with_the_flag_off(monkeypatch) -> None:
     import gateway.connections.mcp as registry
 
-    async def boom(org: str) -> list[Any]:
+    async def boom(org: str, **_k: Any) -> list[Any]:
         raise AssertionError("the registry was read with the flag off")
 
     monkeypatch.setattr(registry, "enabled_meta", boom)

@@ -1061,11 +1061,11 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload` |
+| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
-| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload` |
+| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
 | workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |
@@ -2807,13 +2807,45 @@ routes stay off the door. The owner decided it on task 4128 (activity
   `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
   Each route sits on the router of its app, so the access rules of that app
   hold.
-- A `rows` source (at most 500 rows) holds a small table that the model already
-  has. One file takes CRM sources, or task sources, or rows.
+- A `rows` source (at most 5,000 rows) holds a small table that the model
+  already has. One file takes CRM sources, or task sources, or rows and stored
+  sources.
+- **CAPS-4 PR 1 (task 5431): BUILT 2026-12-06.** A `stored` source names the
+  ref (`tr_…`) of a stored tool result, such as an `api_read` answer. The skill
+  reads the rows from the spill store with the spill's own owner key: the org,
+  the member and the thread of the run. A ref of another member, org or thread
+  gets the same "not found" as a ref that is gone. The model passes the ref
+  only, and the answer holds counts and the file, never the rows. A result
+  that is no JSON list of objects fails with the shape that it needs.
+- **The bound of one file (CAPS-4).** A file of a `stored` source holds up to
+  200,000 rows and 2,000,000 cells, when the stored entry fits. Today a stored
+  entry keeps at most 2,000,000 characters, about 10,000 rows of 10 columns.
+  A larger entry is not cut: the answer says that the data is too big for one
+  file, and it gives the number of characters. A `stored` source over the row
+  or cell bound is cut, and the answer says "the first N of M stored rows". A
+  build holds every row in memory, and these values fit a budget of 512 MB.
+  A build of more than 20,000 rows or 200,000 cells is large. The gateway
+  runs at most 2 large builds at once, and the thread of a build holds its
+  slot until the build ends, also when the chat stops waiting. A third large
+  build gets "Another large export is running. Try again in a minute." A
+  smaller file never waits. The gateway runs one uvicorn process, so the
+  bound of 2 holds for the whole gateway. With more workers, it holds for
+  each worker. The CRM page read takes no slot, because its size is known
+  only after it. The CRM row cap and the cell check before each page bound
+  that read. The `rows` sources of one file hold at most 10,000 rows in all,
+  and more is refused. Fences:
+  `test_xlsx_export.py` and `test_make_spreadsheet_stored.py`.
+- **Follow-ups (CAPS-4).** The CRM sources keep 10,000 rows and the task
+  sources keep 5,000 rows until a measured streaming read raises them. CAPS-2 (task 5429) raises the spill
+  store, and so the real size of a `stored` source. The cells and headers of
+  a `stored` source come from outside keys and reach the model with no frame,
+  as the output of `compute_run` does.
 - There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
   Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
-- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
-  5,000 rows, the cap of the Projects export route. Over the cap, the answer
-  says so and gives no partial file.
+- **The cap.** A file of a core CRM entity holds at most 10,000 rows, the cap
+  of the CRM export route. A file of a CRM module holds at most the bound of
+  the writer. A task file holds at most 5,000 rows, the cap of the Projects
+  export route. Over the cap, the answer says so and gives no partial file.
 - A filter or a field that does not exist is refused by name. A filter is never
   dropped.
 
@@ -2822,6 +2854,9 @@ routes stay off the door. The owner decided it on task 4128 (activity
 - `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
   the shape and the cap.
 - `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_stored.py`: the `stored` source (CAPS-4).
+- `tests/unit/test_crm_spreadsheet_cell_bound.py`: the cell bound of the CRM
+  module route counts only the columns that the file writes (CAPS-4).
 - `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
   never gets it.
 

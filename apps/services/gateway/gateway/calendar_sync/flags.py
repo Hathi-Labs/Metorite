@@ -71,3 +71,12 @@ def invites_allowed(org: str | None) -> bool:
     Off, no mailed invite is read or shown, and no UID match runs. It does not
     depend on the sync flags: an invite needs no synced calendar."""
     return _named(get_settings().calendar_invites_orgs, org)
+
+
+def mail_rsvp_allowed(org: str | None, member: str | None = None) -> bool:
+    """True when a mailed invite may be answered by mail (CE-19b). It needs
+    ``CALENDAR_RSVP_ORGS`` and ``CALENDAR_INVITES_ORGS``, and no synced
+    calendar. Off, no reply is sent: a reply reaches a real person."""
+    return (_named(get_settings().calendar_rsvp_orgs, org)
+            and invites_allowed(org)
+            and (member is None or _member_ok(member)))

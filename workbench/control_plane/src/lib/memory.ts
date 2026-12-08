@@ -145,6 +145,8 @@ export async function saveConversation(
   userId: string,
   messages: Mem0Message[],
   actingEmail: string,
+  /** The chat's thread. The gateway skips a thread that holds a forward (task 4732). */
+  threadId?: string,
 ): Promise<void> {
   if (!messages.length) return;
 
@@ -155,7 +157,7 @@ export async function saveConversation(
       {
         method: "POST",
         headers: gatewayHeaders(actingEmail),
-        body: JSON.stringify({ messages }),
+        body: JSON.stringify({ messages, ...(threadId ? { thread_id: threadId } : {}) }),
       }
     );
     if (res.ok || res.status === 202) return;
@@ -164,6 +166,9 @@ export async function saveConversation(
   }
 
   // ── Legacy path ───────────────────────────────────────────────────────
+  // Never for a chat thread (task 4732): the legacy store skips the
+  // gateway's forward check, so a gateway fault saves nothing (fail closed).
+  if (threadId) return;
   const baseUrl = LEGACY();
   if (!baseUrl) return;
   try {

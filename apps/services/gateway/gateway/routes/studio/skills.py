@@ -134,6 +134,7 @@ from gateway.routes.studio import actions, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.packages import SHARE_RIGHT
 from gateway.routes.workflows import stop_flag
+from gateway.routes.workflows.engine.graph import trigger_connection_issues
 from gateway.studio import skill_tests
 from gateway.studio import skills_store as store
 from pydantic import BaseModel, StrictInt, ValidationError
@@ -311,9 +312,15 @@ def _resume_ids(ids: Sequence[str], known: Mapping[str, str], *,
 async def _catalog_ids(user: UserContext) -> Mapping[str, str]:
     """The catalog of the member *user* for the bound org, as ``{id: class}``.
     It opens its own session. The MCP rows hold only the servers that the
-    member may use (STU-I11a-f1, ``actions.MemberClasses``)."""
+    member may use (STU-I11a-f1, ``actions.MemberClasses``).
+
+    LNK-4b part b: the MCP read takes ``"flag"``, not ``"fresh"``. The owner
+    chose it (task 5190, 5 Dec 2026). The catalog check makes no call through
+    the link, so a skill stays valid while the machine is off. A run of the
+    skill still takes the 60 s filter."""
     may_use = actions.member_check(user)
-    return actions.MemberClasses(await actions.catalog_rows(may_use=may_use), may_use)
+    return actions.MemberClasses(
+        await actions.catalog_rows(may_use=may_use, link_filter="flag"), may_use)
 
 
 def _actions_of(body: dict[str, Any]) -> list[str]:
@@ -321,9 +328,28 @@ def _actions_of(body: dict[str, Any]) -> list[str]:
     return [str(a) for a in found] if isinstance(found, list) else []
 
 
+def _connections_problem(body: Mapping[str, Any]) -> str | None:
+    """WS-STU I1c. The one sentence of what breaks the grammar of I1a in the
+    ``connections`` of *body*, or None. Each item is ``mcp:<server>`` or a
+    provider id, or an object with ``name``, ``as`` and ``scopes`` only. A
+    name comes once, and a body names at most ``MAX_CONNECTIONS`` of them.
+
+    It calls THE one check of that grammar outside a manifest,
+    ``graph.trigger_connection_issues``, and writes no copy of it. It lives
+    here and not in ``skills_store.check_body``, because the store imports no
+    routes layer and no manifest validator (A2, fenced by
+    ``test_studio_skills_r8.py``). Every writer of a version runs
+    :func:`_precheck`. The sentence says "skill" where the check says
+    "trigger", and it never echoes a value."""
+    issues = trigger_connection_issues(None, dict(body))
+    if not issues:
+        return None
+    return "body.connections: " + issues[0].message.replace("trigger", "skill")
+
+
 def _precheck(body: dict[str, Any]) -> list[str]:
-    """The depth, store and count checks of a version body, in order. Each
-    refusal is 422. They need no catalog. Answers the action ids."""
+    """The depth, store, connections and count checks of a version body, in
+    order. Each refusal is 422. They need no catalog. Answers the action ids."""
     if _too_deep(body, MAX_DEPTH):
         raise _deep_body()
     try:
@@ -332,6 +358,9 @@ def _precheck(body: dict[str, Any]) -> list[str]:
         raise _refuse(422, str(exc)) from None
     except RecursionError:
         raise _deep_body() from None
+    problem = _connections_problem(body)  # I1c
+    if problem is not None:
+        raise _refuse(422, problem)
     ids = _actions_of(body)
     problem = _count_problem(ids)
     if problem is not None:

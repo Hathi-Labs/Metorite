@@ -10,6 +10,17 @@ every page scrolls its last line clear of the floating Ask bar (§7.1, "The last
 line of a page scrolls clear of the Ask bar"). It has no flag, and it ships
 live.
 
+**BUILT 2026-12-05 (AH-6, task 5367):** each App Home shows inside its app's
+own layout, with the app's side navigation. The member reads "Projects
+dashboard" and "CRM dashboard" (§4.6.9b). It rides `APP_HOME_ORGS`.
+
+**BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
+crosses the phone width. `AppShell` renders the page through one portal at
+one place in the React tree. Only the chrome around the page changes. Before
+this fix, a turn of a tablet mounted the page again, and a box token that
+shows once was lost. It has no flag. Fence:
+`e2e/shell-breakpoint-keeps-page.spec.ts`.
+
 Email (2026-10-29, task #914): its own `CommandPalette`, its ⌘K listener and its
 `⌘K` button are gone. Its "Write an email" job is the one command that the shell
 carries. Fence: `src/app/email/emailShellSeam.test.ts`.
@@ -993,11 +1004,25 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 **The page.**
 
 - **Header:** "Projects", with a sentence such as "12 active projects. 3 need attention." Main job: New project.
-- **Numbers:** Active projects · Need attention · Overdue tasks · Due this week. Each tile opens the list behind it.
+- **Numbers:** Active projects · Need attention · Overdue tasks · Due in 7 days. A tile opens the list behind it when a page lists exactly its set (AH-3). AH-2 counts `due_next_7d`: open work due from the reader's today to six days later. That is not the calendar week, so the tile says "Due in 7 days" (AH-3).
 - **Places:** one tile for each space: its project count, one bar of its tasks by state group, its overdue count and its share done. The tile opens the space roll-up (`NodeDashboard`).
 - **Need attention:** a short list under the tiles. A project is on it when it holds overdue tasks, or when its latest update says at risk or off track. Each row states which of the two, with the project, its space and its lead. **Not built:** the due date of a project, and "passed its due date". `pm_projects` has no due date column, so both wait for a migration slice (AH-2 audit, task 5129). The list states facts. It computes no health score.
 - **Needs me:** my overdue tasks and my tasks due today, then my newest `pm_notifications`. "See all" opens My tasks.
-- **Recent:** the newest project updates (LP-1) and the newest completed projects.
+- **Recent:** the newest project updates (LP-1), then completed projects. The read holds no time of completion, so a completed project claims no time and no order (AH-3). Recent keeps room for two completed projects, and it shows six rows at most, with no "See all", because no page lists this set.
+
+**Built (AH-3, task 5130, dark).** `app/projects/home/page.tsx` draws the page, and `app/projects/lib/projectsHome.ts` holds each rule.
+
+AH-3 adds `home_totals` to `GET /projects/summary`, additively (R6). The server counts Active projects, Overdue tasks and Due in 7 days over ONE set. That set holds the tasks of the old totals. It also holds the tasks under a project that the member sees without its space. So no project row shows an overdue task that the tiles leave out. Need attention counts the rows that it lists.
+
+**Where each number links.** Need attention opens its list on the Home. No page lists exactly every active project, every overdue task or the work due in 7 days, so those three tiles are no link. A link to a list of another set is not allowed. A member who sees projects but no space reads "You can open projects here, but not their spaces", never "No spaces yet".
+
+Need attention sits under Places, in the frame's optional list region. Its tile opens it at `#app-home-list`, and "See all" shows every row in place.
+
+Needs me reads the shell's needs feed (`lib/shell/needs.ts`), the one read that My Day and the bell share. It keeps the overdue, due-today and notification rows. Home reads no notification list of its own (`seams.test.ts`).
+
+The feed answers 200 when one source fails. Needs me then uses My Day's words (`failedLines`). With no rows, it shows the failure and never "All clear". With rows, it shows the words under them.
+
+With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/projects`. Fences: `projectsHome.test.ts` and `home/page.test.tsx`.
 
 **Health, measured 2026-12-04.** `PROJECTS_UPDATES_ORGS=*` is on in production, but `pm_project_updates` holds one row. So Rung 1 shows the update health where an update exists, and the facts above everywhere else. The health rule of LP-1 (task 988, the open part of its row) computes health later. Home then shows that value, and computes none of its own.
 
@@ -1005,7 +1030,7 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 
 #### 4.6.8 Later rungs, one line each (plan them after the Rung 1 demo)
 
-- **Rung 2, CRM Home:** pipeline value, deals that close this month, a tile for each pipeline, and the deals that need the member. The slice audit names the reads, starting from `/crm/reports/pipeline`.
+- **Rung 2, CRM Home:** pipeline value, deals that close this month, a tile for each pipeline, and the deals that need the member. §4.6.9a holds the read and the slices.
 - **Rung 3, People, Knowledge and Studio** on the frame. LOOK-1 draws L0 through the frame.
 - **Rung 4, the admin Home:** seats, credits, setup health (WS-SH), invites and approvals.
 - **Rung 5, the company Home** shows one card for each App Home (NS-5).
@@ -1023,11 +1048,127 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 
 **Fences (R7).** `src/components/appHome/appHome.test.tsx` (AH-1) fails when a region draws past its limit or when the page derives a number. `src/lib/nav.test.ts` (AH-1) fails when a `home.href` is no route, or when the sidebar opens it with the flag off. `tests/unit/test_projects_summary_r8.py` (AH-2) fails when a row that the member may not open counts. Until each slice builds its fence, its rule is advisory.
 
+#### 4.6.9a Rung 2 — the CRM Home
+
+The orchestrator started this rung on 2026-12-04, before the Rung 1 demo. The audit of task 5135 names the reads.
+
+**The read.** `GET /crm/home` is one read on the CRM router, so the CRM gate applies. It also answers 404 when `APP_HOME_ORGS` does not hold the organization. This section owns the read, and `crm_platform.md` owns the CRM rules that it reuses.
+
+**The page.**
+
+- **Numbers:** open pipeline with its weighted value, deals that close this month, won this month, and my overdue follow-ups.
+- **Places:** one tile for each deal pipeline, with its count, its amount and its deals by stage. Then Leads, Contacts and Companies with their counts. A pipeline tile shows no weighted value.
+- **Needs me:** my overdue deals, my deals past their close date, my activities due today, and my new leads. At most 5 rows of each kind.
+- **Recent:** deals that moved stage, were won or were lost in the last 7 days, and the newest leads. At most 6 rows.
+
+**The rules.**
+
+1. The open pipeline comes from the same function as `GET /crm/reports/pipeline`, so the two numbers are equal.
+2. Money never adds two currencies. Each money figure uses the shape of the pipeline report.
+3. "Today" uses the zone of the member. "This month" for a won deal uses the CRM zone. Won counts `closed_at` from the month start to now.
+4. "My new leads" are leads that I own and that were created in the last 7 days. No column records the time of assignment.
+5. Stage moves come from `crm_status_changes`. The CRM change log holds set-up changes only.
+6. In mirror mode the sync writes `expected_close_date`, but no `closed_at` and no stage move. The read says so. The page then hides won this month, my overdue deals, the stage moves, and the won and lost rows. It never shows a false zero. The other tiles stay.
+7. Each new statement of the read names `organization_id`, on both sides of each join. The reused pipeline report statements keep their row level security scope. The member comes from the session, never from the request.
+8. Converted leads do not count, so the Leads number equals the Leads page.
+9. A member who passes the CRM gate sees the CRM rows of the organization. D165.1 keeps Everyone as the default, and it replaced D-CRM-3. CRM-M6 is not built. When it lands, this read is one of its read seams (D165.7). This answers AH-Q3.
+10. The chat answers from the same read, through a `home` kind of `crm_report`. No new tool.
+
+**Where each number links.** The linked page shows the same number (D253.5, §4.6.3 rules 1 and 3).
+
+| Number or tile | What it counts | Links to |
+|---|---|---|
+| Open pipeline | The totals of the pipeline report | CRM Reports, pipeline |
+| Closing this month | Open deals, not won or lost, with `expected_close_date` in this month. The CRM zone names the month | The deal list, filtered to open deals with `close_from` and `close_to` |
+| Won this month | Won deals by `closed_at`, from the month start to now | The deal list, filtered to won deals with new `closed_from` and `closed_to` filters |
+| My overdue follow-ups | My open activities due before today | My Day |
+| Pipeline tile | Open count and amount | That pipeline board |
+| Leads, Contacts, Companies | The default count of each list | That list |
+
+AH-4 adds the deal list filters that these links need. A test proves that each list count equals its tile.
+
+**The code to reuse.** Write no second copy of these:
+
+- `routes/crm/aggregate.py`: `my_overdue_deals`, `my_close_passed_deals` and the session pattern of `my_day_rows`.
+- `routes/crm/activities.py`: `my_due_activities` and `due_bounds`. The overdue count needs a count form of `_MY_DUE_SQL`.
+- `routes/projects/personal.py`: `stored_zone` and `zone_name`.
+- `routes/crm/field_sql.py`: `crm_zone`.
+- `routes/crm/core.py`: `OPEN_LEAD_SQL` and `is_mirror_mode`.
+- `routes/crm/reports.py`: the totals of `pipeline_report`.
+- `gateway/app_home_flag.py` (AH-1): `app_home_allowed`.
+
+| Slice | What | Tier | Gate | Needs | Done when | Verify |
+|---|---|---|---|---|---|---|
+| **AH-4** (5135) | `GET /crm/home` as above, its app manifest route, and the chat answer | HIGH | AGENT-SAFE | AH-1 (the flag) | An R8 test with two organizations proves that no row of the other counts. A member without CRM access gets 403. With `APP_HOME_ORGS` off, the read answers 404. In mirror mode the read marks the hidden tiles. The open total equals the pipeline report in two currencies | `uv run pytest tests/unit/test_crm_home_r8.py tests/unit/test_crm_reports.py tests/unit/test_crm_ui_actions.py tests/unit/test_chat_parity.py tests/unit/test_reports_by_code.py tests/unit/test_crm_answer_check.py` on a real database (R8) |
+| **AH-5** (5136) | The CRM Home page on AH-1 and AH-4, at `/crm/home`. The cache key holds the organization and the member. Owner preview (D145) | STANDARD, UI gate | AGENT-SAFE (build), OWNER-GATE (flip) | AH-1, AH-4 | The page draws the five regions with captures on the task | `npx tsc --noEmit && npx vitest run src/components/appHome src/app/crm`, and the visual-review skill |
+| **Demo** (5137) | The CRM opens on its Home on production for Hathi Labs | — | OWNER-GATE (`APP_HOME_ORGS`) | AH-5 merged and released | The owner says so on the demo task | — |
+
+**Fence (R7).** `tests/unit/test_crm_home_r8.py` (AH-4) fails when a row of another organization counts. Until AH-4 builds it, rules 1 to 10 are advisory.
+
+**AH-4 build note (2026-12-04, task 5135).** `routes/crm/home.py` serves `GET /crm/home`. The CRM router gates run first, and then the handler answers 404 `app_home_off` while `APP_HOME_ORGS` does not hold the organization.
+
+- The answer holds `mode`, `hidden`, `zone`, `crm_zone`, `today`, `month_start`, `header`, `numbers`, `places`, `needs_me` and `recent`. Each Needs me row and each Recent row carries `record_id`.
+- `reports.pipeline_totals` is the body of the pipeline report, and Home calls it. So the open totals are equal by construction (rule 1).
+- "Closing this month" and "Won this month" take their filter from `records.list_query`. The deal list takes three new filters: `state` (`open` or `won`), `closed_from` and `closed_to`.
+- A pipeline tile reads the lanes of the board. With fewer than 2 deal pipelines, one tile counts the whole board, and `scoped` is false. A tile has no weighted value.
+- "My overdue follow-ups" is `activities.my_overdue_followup_count`, the count form of `_MY_DUE_SQL`. The two reads use the same filter.
+- In mirror mode, `won_this_month` and `needs_me.overdue_deals` are null, Recent holds leads only, and `hidden` names the four parts.
+- `crm_report` takes the kind `home`, which reads `GET /crm/home`. The app manifest has its route row.
+- The R8 fence runs as the app role and as a role that RLS does not hold. It proves that each list count equals its tile.
+- Limit: in mirror mode, `created_at` of a lead is the time of its first import. So in the first week after an import, "my new leads" shows imported leads.
+
+**AH-4 review repairs (2026-12-04).**
+
+- The CSV export takes `state`, `closed_from` and `closed_to`, so the file of a Home link holds the rows of the list.
+- In mirror mode, a `closed_*` range answers 422 `closed_range_mirror`, as a `created_*` range does. The sync writes no `closed_at`.
+- When a module plays the deal slot, the read refuses `state` and the `closed_*` range with 422 `overlay_filter` (`field_sql.OVERLAY_REFUSED`).
+- In mirror mode, an approved plan can make a Zoho module play a core slot (CRM-Q20-3). The core table of that slot then holds no record. So the read names the slot in `overlays`, and it sets each part that counts that slot to null. `hidden` names each of those parts, and AH-5 shows no zero for them. The chat answer of the kind `home` names the module and states no zero.
+- Two open counts differ, and the answer names the rule of each. `header.open_deals` is the count of the pipeline report: the stage types of `header.open_deals_types`, open and ongoing. A tile `open_count` is the deal list with `state=open`: each stage type except those of `places.open_count_excludes`, won and lost. So a tile counts an on-hold deal, and the header does not.
+- "My overdue follow-ups" counts the records that My Day shows as overdue. Each record counts by its first open follow-up, as My Day picks it. In a zone behind UTC, a task of today can sort before a call of yesterday. My Day then shows the record as due today, and the count leaves it out.
+- The tiles read the default deal pipeline once, not once for each tile.
+- When a module plays the deal slot, `header.pipelines` and `places.pipelines_total` are null too. The pipelines of the core table name no board of that module.
+- The kind `home` changes the description of `crm_report`. So AH-4 writes `tests/unit/golden/specialists_retired_off.json` again. Only the hash of each tool list changed, and the system hashes stayed.
+
+**Built (AH-5, task 5136, dark).** `app/crm/home/page.tsx` draws the page, and `app/crm/lib/crmHome.ts` holds each rule. The CRM manifest names `home: { href: "/crm/home" }`, and `/crm` keeps its route (R6).
+
+- The page reads `GET /crm/home` once, through `useCachedResource`. The key holds the member and the organization (`crmHomeKey`), and it starts with `crm:`, so a CRM write reads it again.
+- With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/crm`. A 404 `app_home_off` of the read sends the member to `/crm` too.
+- The header says "₹42 L in 18 open or ongoing deals. 6 close this month." The words name the rule of `header.open_deals_types`. A pipeline tile says "20 not won or lost", the rule of `places.open_count_excludes`. So the two open counts have two labels.
+- The deal list takes `state`, `closed_from` and `closed_to` from the URL, and it sends each one (`listOnly` in `lib/urlState.ts`). A list with one of them draws no board, and it covers every pipeline, as the tile does. Each filter shows as a fixed chip. A saved view does not store them, because `views.FILTER_KEYS` refuses them. So such a list offers no Save view and no update, its view chips show no count, and an empty list offers Clear. In Mirror mode the page drops a `closed_*` range before the read.
+- The read adds `crm_today`, additively (R6). The "Won this month" link sends `closed_to` = `crm_today`, the day that the read counts to. With no `crm_today`, the tile is no link.
+- A null part, or a part in `hidden`, draws no tile and no row. Mirror mode shows three numbers. When a Zoho module plays the deal slot, the page shows My overdue follow-ups alone. The CRM's names of its records apply (D238.6).
+- Recent has a door, "Full reports", in each state. The frame takes it as `recent.door`.
+- Needs me shows my deals past their close date, then my deals past their stage limit, then my follow-ups due today, then my new leads. A deal on two lists shows once. "See all" opens My Day.
+- `homeGate` moved to `components/appHome/model.ts`, and `projectsHome.ts` re-exports it.
+- Limit: the read sends no stored stage colour. So the stage bar of a tile takes its hue from the type and the name, as a Mirror stage does. A Native stage with a stored colour can differ from its board lane.
+- Fences: `app/crm/lib/crmHome.test.ts` and `app/crm/home/page.test.tsx`. `tests/unit/test_crm_home_r8.py` proves that the Won list with `crm_today` equals its tile.
+
+#### 4.6.9b The Home inside its app, and its name (AH-6, owner 2026-12-05)
+
+**The owner, 2026-12-05, in chat:** "Even when we have the dashboard for each app showing, it'll be nice to at least show the side navigation for that particular app. Otherwise, it becomes a little confusing, doesn't it?" And: "name that particular sheet as a projects dashboard or CRM dashboard or something like that."
+
+Two rules bind each App Home. The App Home frame holds both once (`src/components/appHome/appHomeView.tsx`), so each app gets them and no app builds its own.
+
+1. **A Home shows inside its app's own layout.** The route `home.href` draws the page of its app pane. That page holds the app bar, the side navigation and, on a phone, the drawer. The page shows the frame in its canvas while the address is `home.href` (`useAppHome`, `AppHomeCanvas`). The Home route builds no layout of its own. At 390 px the app keeps its drawer, as on its other pages.
+2. **The member reads "<App> dashboard".** The frame's title says "Projects dashboard" or "CRM dashboard" (`dashboardName`). The app bar names the app, then "Dashboard". The first entry of the side navigation is "Dashboard". On the Home, the navigation marks that entry (`HomeNavRow`). "Open on" offers "Dashboard". Routes, the stored value and the code names stay `home`.
+
+**Built (AH-6, task 5367).**
+
+- `/projects/home` and `/crm/home` re-export the page of their pane. The bodies moved to `app/projects/components/ProjectsHome.tsx` and `app/crm/components/CrmHome.tsx`.
+- The Dashboard entry shows only while `APP_HOME_ORGS` holds the organization, by the gate of §4.6.6.
+- On the Projects dashboard, a press in the side navigation opens its place through the deep links `?app=` and `?project=`. The CRM changes the address through `pushView`, as each CRM view does, so its page stays mounted.
+- On the CRM dashboard, the page skips the landing of a bare `/crm`, and it loads no list until the member leaves the dashboard.
+- The gate decides whether the address is the dashboard (`homeViewOf`). With the gate off, the address becomes the pane, and the bare `/crm` landing runs. Only a dashboard with the gate on decides the CRM landing.
+- The Projects dashboard selects no space. So no board read, no analytics, no command for a space and no Views sheet acts on a space that is not on screen. Bare `/projects` still selects its first live space (`lib/homeSelection.ts`).
+- A new space made on the Projects dashboard opens on `/projects`, and the dashboard reads its summary again.
+- In Projects, the Dashboard entry has the size of the app rows (`HomeNavRow size="app"`). In the CRM rail, it has the size of the other `RailRow`s.
+- Fence: `src/components/appHome/appHomeView.test.tsx`. It fails when a Home route draws its own layout. It fails when the page of a pane with a Home draws no `AppHomeCanvas` or no Dashboard entry. It fails when the frame's title is not "<App> dashboard". It fails when the CRM rail or the Projects nav draws no Dashboard entry first. `app/projects/lib/homeSelection.test.ts` fails when the dashboard selects a space.
+
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
 1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
 2. **AH-Q2. Does the Projects Home show Goals?** Default: not in Rung 1. Goals join Places when the Goal type is live (`project_management_app.md` §13).
-3. **AH-Q3. Does a plain sales member see the team pipeline value on the CRM Home?** Default: only what the CRM visibility rules already show that member. Rung 2 asks it again.
+3. **AH-Q3. Does a plain sales member see the team pipeline value on the CRM Home?** Answered by rule 9 of §4.6.9a.
 
 #### 4.6.11 Research (2026-12-04) and links
 
@@ -1583,6 +1724,20 @@ feature, then calls the app's own read:
 | `email` | `feature:email` | `list_accounts`, then `needs_reply_threads` in `routes/email/digest.py` for each mailbox |
 | `reminders` | `feature:projects` | `my_open_cards` in `routes/projects/reminders.py` (WS-66 RM-2b) |
 | `studio_timers` | `feature:studio` | `bell_rows` in `studio/timer_bell.py`, then `timers_soon` in `studio/objects_store.py` (STU-E9c-1, `ai_studio_rows/E9c.md`). Kind `timer_soon`, app `studio`, right after `overdue`. `STUDIO_TIMER_BELL_ORGS` and `STUDIO_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
+| `studio_connections` | `feature:studio` | `open_breaks`, then `break_audience` in `connections/attention.py` (WS-STU I10a-2b, `ai_studio_rows/I10a.md`). Kind `connection_broken`, app `integrations`, right after `connection_ask`. The member who connected the org row gets it, and so does each owner of an app that a live org install names. `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
+
+**Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
+`crm_forms`, app `crm`, feature `crm`, kind `form_record`, id
+`crm_forms:<record kind>:<record id>`, with a null `act`. In the order it comes
+after `notification` and before `needs_reply`, newest first.
+`crm_conversational.md` "S8 build notes" owns the rules. **Built 2026-12-05,
+dark behind `CRM_FORMS_ORGS`.** The function is `my_form_records` in
+`routes/crm/activities.py`.
+
+**Amendment (CRM-FORMS UX-1c, task 5558, 2026-12-07).** The same source and
+kind also give a CRM admin a row for a form with a failed submission, and for
+a form that is full today. Their ids start with `crm_forms:failed:` and
+`crm_forms:full:`. `crm_conversational.md` "UX-1c build notes" owns the rules.
 
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the
@@ -2862,18 +3017,21 @@ NS-8.
 NS-1 to NS-3 change nothing about AI or cost. They give the product its shell
 first.
 
-### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 not built (D253, epic 5126)
+### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 built dark, Rung 2 built dark on a branch, not on (D253, epic 5126)
 
-§4.6 owns the design. The slice table of §4.6.9 holds the scope, the done-when,
+§4.6 owns the design. The slice tables of §4.6.9 and §4.6.9a hold the scope, the done-when,
 the verification and the fence of each slice.
 
 | Slice | Task | State on 2026-12-04 |
 |---|---|---|
 | AH-0, the spec section | 5127 | This text |
-| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Backlog |
-| AH-2, the wider `GET /projects/summary` | 5129 | Backlog |
-| AH-3, the Projects Home page | 5130 | Backlog |
+| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Built dark, merged (PR 3677) |
+| AH-2, the wider `GET /projects/summary` | 5129 | Merged (PR 3668) |
+| AH-3, the Projects Home page | 5130 | Built dark, merged (PR 3728). Owner preview next |
 | Rung 1 demo | 5131 | Backlog |
+| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | Built dark, merged (PR 3698) |
+| AH-5, the CRM Home page (§4.6.9a) | 5136 | Built 2026-12-05 on `crm-ah5-mt-c12cd259`, not merged. Dark behind `APP_HOME_ORGS`. Owner preview next |
+| Rung 2 demo | 5137 | Backlog |
 
 ---
 

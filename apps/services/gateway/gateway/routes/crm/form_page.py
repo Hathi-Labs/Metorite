@@ -25,9 +25,32 @@ page (Settled point 4).
   each input, an error line for each field, and no product name.
 * The honeypot input has the name ``x-hp-n``. No field key can take it,
   because a key has no ``-``, and autofill does not use it (FX-38).
+* The consent notice of S4 shows under the fields of a live page and of the
+  preview. The marketing box shows only when the caller gives its text. It
+  is never ticked at the start, and its input name ``x-mk-n`` is reserved as
+  the honeypot name is. The words come from ``form_consent.py``, and the note
+  "Not read by a lawyer" never reaches the page.
+
+**Resize** (CRM-FORMS S6, task 4939). ``C.pm`` is the target origin that
+``public_form.resize_target`` picks, or null. Only with a value, and only
+inside a frame (``window.parent !== window``), the script posts
+``{type, token, height}`` to that origin: ``form:resize`` from a
+``ResizeObserver`` on ``main``, and ``form:done`` on a 200 ``ok``. The token
+comes from ``location.pathname``. The code sits in the one script with the
+nonce, so the CSP does not change. A closed or paused page has no script.
+
+**The retry key** (CRM-FORMS UX-1a, task 5011). On each page load the script
+makes one key ``ID``: 24 bytes of ``crypto.getRandomValues``, each cut to one
+of 64 url-safe letters, so 24 letters. Each post of the page sends it as
+``idem``, and a retry after a network failure sends the same key again. The
+server stores one row for a key and answers each replay with the thank-you
+(``public_form`` "The retry key"). With no ``crypto``, the page sends no key
+and posts as before.
 
 The script posts JSON to the path of the page plus ``/submit``, the submit
-route of the same door. An answer that is not 200 keeps what the visitor typed. A thank-you
+route of the same door. The body carries ``consent: {marketing,
+notice_version}``: the state of the box, and the version of the texts that
+the page shows. An answer that is not 200 keeps what the visitor typed. A thank-you
 redirect moves the top window when the browser lets it, and shows a plain
 link too.
 
@@ -43,6 +66,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from gateway import form_targets
+from gateway.routes.crm.form_consent import BOX_NAME
 
 #: The text of a closed form (Forms UX, Decision 1).
 CLOSED_TEXT = "This form is closed."
@@ -107,6 +131,7 @@ _STYLE = (
     "border-radius:6px;background:#1f2328;color:#fff;cursor:pointer}"
     "button[disabled]{opacity:.6;cursor:default}"
     ".hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}"
+    ".notice{font-size:14px;color:#57606a;margin:0 0 16px}"
     "#status{margin:16px 0 0}"
 )
 
@@ -121,8 +146,19 @@ if(e)e.textContent='';if(i)i.removeAttribute('aria-invalid');});}
 function value(x){var i=el('f_',x.key);if(!i)return null;
 return x.type==='checkbox'?i.checked:i.value;}
 function fail(m){btn.disabled=false;btn.textContent=C.t.send;show(m);}
+var W=window,M=document.querySelector('main'),
+TK=location.pathname.replace(/\/+$/,'').split('/').pop();
+function tell(t){if(!C.pm||W.parent===W||!M)return;
+try{W.parent.postMessage({type:t,token:TK,height:M.offsetTop+M.offsetHeight+16},C.pm);}catch(e){}}
+if(C.pm&&W.parent!==W&&M){if(W.ResizeObserver){new W.ResizeObserver(function(){tell('form:resize');}).observe(M);}
+tell('form:resize');}
+function key(){var a=new Uint8Array(24),s='',
+h='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+try{W.crypto.getRandomValues(a);}catch(e){return null;}
+Array.prototype.forEach.call(a,function(b){s+=h.charAt(b%64);});return s;}
+var ID=key();
 function done(s,j){
-if(s===200&&j&&j.ok===true){f.hidden=true;
+if(s===200&&j&&j.ok===true){f.hidden=true;tell('form:done');
 if(typeof j.redirect_url==='string'&&/^https:\/\//.test(j.redirect_url)){
 go.href=j.redirect_url;go.hidden=false;show('');
 try{window.top.location.href=j.redirect_url;}catch(e){}}
@@ -137,8 +173,10 @@ if(code==='too_fast'&&typeof j.message==='string')return fail(j.message);
 fail(own(C.codes,code)?C.codes[code]:C.t.error);}
 f.addEventListener('submit',function(ev){ev.preventDefault();if(btn.disabled)return;
 clear();show('');var fields={};C.fields.forEach(function(x){fields[x.key]=value(x);});
-var hp=document.getElementById('hp');
-var body={fields:fields,tag:C.tag,context:C.context,hp:hp?hp.value:'',ft:C.ft};
+var hp=document.getElementById('hp'),mk=document.getElementById('mk');
+var body={fields:fields,tag:C.tag,context:C.context,hp:hp?hp.value:'',ft:C.ft,
+consent:{marketing:mk?mk.checked===true:false,notice_version:C.nv}};
+if(ID)body.idem=ID;
 btn.disabled=true;btn.textContent=C.t.sending;
 fetch(location.pathname.replace(/\/+$/,'')+'/submit',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify(body),credentials:'omit',cache:'no-store',redirect:'error'})
@@ -245,13 +283,27 @@ def _field(field: Mapping[str, Any]) -> str:
             f"{_input(field)}{error}</div>")
 
 
+def consent_html(notice: str | None, box: str | None) -> str:
+    """The marketing box and the notice. Each text is escaped. The box is
+    never ticked at the start."""
+    out = ""
+    if box:
+        out += (f'<div class="f"><div class="cb"><input type="checkbox" id="mk" '
+                f'name="{BOX_NAME}" value="1"><label for="mk">{esc(box)}</label></div></div>')
+    if notice:
+        out += f'<p class="notice" id="notice">{esc(notice)}</p>'
+    return out
+
+
 def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
-                config: Mapping[str, Any] | None) -> bytes:
+                config: Mapping[str, Any] | None, *, notice: str | None = None,
+                box: str | None = None) -> bytes:
     """The page of a live form. *config* is the value of the script: the
-    fields, ``ft``, the submit path, the tag, the context and the texts.
-    With no *config*, the page is the preview: no script, and the button is
-    off."""
-    body = "".join(_field(f) for f in fields)
+    fields, ``ft``, the submit path, the tag, the context, the texts and
+    ``nv``, the version of the consent texts. With no *config*, the page is
+    the preview: no script, and the button is off. *notice* and *box* are
+    the rendered consent texts (S4). A *box* of None shows no box."""
+    body = "".join(_field(f) for f in fields) + consent_html(notice, box)
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'
@@ -277,6 +329,7 @@ __all__ = [
     "HONEYPOT_NAME",
     "PAUSED_TEXT",
     "TEXTS",
+    "consent_html",
     "esc",
     "frame_ancestors",
     "page_csp",

@@ -151,6 +151,29 @@ async def test_a_read_error_fails_closed(monkeypatch, flag: str) -> None:
     assert access_mod.identity_read_failed() is False
 
 
+@pytest.mark.parametrize("flag", ["", "1"])
+async def test_strict_turns_a_read_error_into_a_fault(monkeypatch, flag: str) -> None:
+    """WS-STU I10b-1. With *strict*, a read error that is no pool timeout
+    raises ``IdentityUnavailable``, so the pause check can tell a fault from a
+    true no. The default still answers False."""
+    monkeypatch.setenv("IDENTITY_CUTOVER", flag)
+    monkeypatch.setattr(access_mod.db_busy, "is_db_timeout", lambda exc: False)
+    monkeypatch.setattr(
+        access_mod, "tenant_session", _Capture(raises=Exception("relation does not exist")),
+    )
+    assert await access_mod.is_active_member("a@example.com", ORG) is False
+    with pytest.raises(access_mod.IdentityUnavailable):
+        await access_mod.is_active_member("a@example.com", ORG, strict=True)
+
+
+async def test_strict_keeps_a_true_no_and_a_yes(monkeypatch) -> None:
+    monkeypatch.delenv("IDENTITY_CUTOVER", raising=False)
+    monkeypatch.setattr(access_mod, "tenant_session", _Capture(rows=[]))
+    assert await access_mod.is_active_member("a@example.com", ORG, strict=True) is False
+    monkeypatch.setattr(access_mod, "tenant_session", _Capture(rows=[(1,)]))
+    assert await access_mod.is_active_member("a@example.com", ORG, strict=True) is True
+
+
 async def test_a_pool_timeout_raises_so_the_gate_refuses(monkeypatch) -> None:
     monkeypatch.delenv("IDENTITY_CUTOVER", raising=False)
     monkeypatch.setattr(access_mod.db_busy, "is_db_timeout", lambda exc: True)

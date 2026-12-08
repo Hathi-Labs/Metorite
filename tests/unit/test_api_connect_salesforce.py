@@ -105,7 +105,8 @@ class SalesforceWire:
 
     async def send(self, target: outbound_guard.Target, method: str, *,
                    headers: dict[str, str] | None = None, content: Any = None,
-                   json: Any = None) -> outbound_guard.Answer:
+                   json: Any = None, max_bytes: int | None = None) -> outbound_guard.Answer:
+        # API-10c-P: an API read passes the 1 MiB answer cap of its op.
         url = str(target.url)
         self.sent.append(Sent(host=target.host, method=method, url=url,
                               headers=dict(headers or {}), body=content or b""))
@@ -664,3 +665,24 @@ def test_p3_the_shared_stop_codes_are_the_ones_of_main() -> None:
     from gateway.connections import shared_token
 
     assert frozenset({"invalid_code", "invalid_grant", "invalid_client"}) == shared_token._STOP_CODES
+
+
+# ── FLOW-1 (task 5240): the three keys of the status ────────────────────────
+
+
+async def test_flow1_the_status_has_the_three_keys_and_never_finishing(world: World) -> None:
+    """Never ``None``: ``none`` with no row. A strict hash change reads
+    ``reconnect``, and a disconnect reads ``disconnected``. Salesforce has no
+    pick, so it never reads ``finishing``."""
+    empty = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (empty["attention"], empty["reasons"]) == ("none", [])
+    assert empty["missing"] == {"scopes": [], "operations": []}
+    made = await _connect()
+    assert made.status_code == 200 and made.json()["attention"] == "none"
+    world.registry.rows[ORG_A]["plain"][connect.META_OPS_HASH] = "sha256:old"
+    changed = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (changed["attention"], changed["reasons"]) == ("reconnect", ["operations_changed"])
+    assert changed["status"] == "connected", "status stays as it was (R6)"
+    await routes.disconnect_salesforce(ORG_A)
+    gone = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (gone["attention"], gone["reasons"]) == ("disconnected", ["disconnected"])

@@ -46,6 +46,9 @@ RANGE="${AROH_SQL_RANGE:-10.41.0.0/16}"
 TIER="${AROH_SQL_TIER:-db-custom-1-3840}"
 DISK_GB="${AROH_SQL_DISK_GB:-10}"
 SHARDS="${AROH_SQL_SHARDS:-4}"
+# A proof of one slice (task 5228): the R8 files to run, by path, in place of
+# the whole list of affected_tests.py --r8. Empty means the whole list.
+R8_FILES="${AROH_SQL_R8_FILES:-}"
 SECRET="${AROH_SQL_SECRET:-aroh-sql-test-postgres}"
 # The Private Service Connect route (--psc, task 4267). It needs no VPC
 # peering, so no servicenetworking role. The subnet and the endpoint address
@@ -90,6 +93,17 @@ guard_config() {
     [ "$RANGE" = "10.41.0.0/16" ] \
         || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
     case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
+    local f
+    # No glob: each file is named in full, so the list is exactly what the
+    # caller wrote, whatever the current directory holds.
+    case "$R8_FILES" in
+        *[\*\?\[]*) die "AROH_SQL_R8_FILES holds a glob character. Name each file tests/unit/<name>.py in full." 2 ;;
+    esac
+    for f in $R8_FILES; do
+        [[ "$f" =~ ^tests/unit/[A-Za-z0-9_]+\.py$ ]] \
+            || die "AROH_SQL_R8_FILES holds '$f'. Each entry is a file tests/unit/<name>.py." 2
+        [ -f "$REPO_ROOT/$f" ] || die "AROH_SQL_R8_FILES names '$f', which does not exist." 2
+    done
     # The PSC subnet must sit in 10.41.0.0/16, and the endpoint address in it.
     python3 - "$SUBNET_RANGE" "$PSC_ADDR" <<'PY' || die "the PSC subnet '$SUBNET_RANGE' must be a /24 to /28 in 10.41.0.0/16, and the address '$PSC_ADDR' must be a host in it." 2
 import ipaddress, sys
@@ -578,6 +592,17 @@ cmd_ladder() {
 
 # ── The R8 suites ───────────────────────────────────────────────────────────
 
+# The vCPU count of a tier: N for db-custom-N-M, 0 for a shared-core tier,
+# and empty for any other name. The R8 shards get it as R8_DB_VCPU, and
+# tests/conftest.py skips the r8_scale cases under 2 vCPU (task 5372).
+tier_vcpu() {
+    case "$1" in
+        db-custom-*-*) local rest="${1#db-custom-}"; printf '%s' "${rest%%-*}" ;;
+        db-f1-micro|db-g1-small) printf '0' ;;
+        *) printf '' ;;
+    esac
+}
+
 cmd_r8() {
     guard_config
     mkdir -p "$(dirname "$LOCK_FILE")"
@@ -588,10 +613,16 @@ cmd_r8() {
     pg_env "$host"
     mkdir -p "$OUT/r8"
     rm -f "$OUT"/r8/*.xml "$OUT"/r8/*.log
-    ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
     local count
-    count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
-    [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    if [ -n "$R8_FILES" ]; then
+        # A proof of named files. The gate of the full list does not apply.
+        printf '%s\n' $R8_FILES > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+    else
+        ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+        [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    fi
     say "R8 files: $count, in $SHARDS shards"
 
     local pids=() i
@@ -607,6 +638,10 @@ cmd_r8() {
             # it for each test from the tenant DSN. asyncpg reads PGSSLMODE
             # and PGPASSFILE, so TLS and the password reach it too.
             unset DATABASE_URL
+            # The tier of the instance. tests/conftest.py skips the r8_scale
+            # cases (scale and timing) when it has under 2 vCPU (task 5372).
+            # CI sets neither, so CI runs every case in full.
+            export R8_DB_TIER="$TIER" R8_DB_VCPU="$(tier_vcpu "$TIER")"
             # shellcheck disable=SC2046
             # exec: the shard PID IS timeout, and timeout passes a TERM on to
             # pytest. So the trap below stops a shard by its own PID.
@@ -656,6 +691,9 @@ counts = collections.Counter()
 failing = collections.defaultdict(list)
 causes = collections.Counter()
 skips = collections.Counter()
+# A skip by the tier rule of tests/conftest.py (task 5372). It is counted
+# apart, and it does not count toward "the run did not reach the database".
+SCALE = "r8_scale:"
 for path in files:
     for case in ET.parse(path).getroot().iter("testcase"):
         counts["total"] += 1
@@ -675,7 +713,11 @@ for path in files:
             failing[name].append((case.get("name"), cause))
         elif case.find("skipped") is not None:
             counts["skipped"] += 1
-            skips[(case.find("skipped").get("message") or "?")[:120]] += 1
+            reason = case.find("skipped").get("message") or "?"
+            if SCALE in reason:
+                counts["scale"] += 1
+            else:
+                skips[reason[:120]] += 1
         else:
             counts["passed"] += 1
 
@@ -684,6 +726,8 @@ print(f"total {t}: passed {counts['passed']}, failed {counts['failed']}, "
       f"error {counts['error']}, skipped {counts['skipped']}")
 for cause, n in causes.most_common():
     print(f"  cause {cause}: {n}")
+if counts["scale"]:
+    print(f"  skip {counts['scale']}: r8_scale cases, by the tier rule (task 5372)")
 for reason, n in skips.most_common(5):
     print(f"  skip {n}: {reason}")
 with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
@@ -693,7 +737,10 @@ with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
 print(f"failing tests: {os.path.join(out, 'failing.txt')} ({len(failing)} files)")
 # Every file here is an R8 file, so a skip is rare when the run reaches the
 # database. Half the run skipped means a database of the pair was not reached.
-if t == 0 or counts["skipped"] >= 0.5 * t:
+ran = t - counts["scale"]
+if t and ran == 0:
+    sys.exit("every case skipped by the tier rule (r8_scale), so nothing ran. This is not a pass.")
+if t == 0 or counts["skipped"] - counts["scale"] >= 0.5 * ran:
     sys.exit("the skips are half the run or more, so it did not reach the database. This is not a pass.")
 sys.exit(1 if counts["failed"] or counts["error"] else 0)
 PY

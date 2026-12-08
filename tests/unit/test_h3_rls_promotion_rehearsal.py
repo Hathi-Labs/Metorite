@@ -188,9 +188,7 @@ def _clone_promoted_database(admin_url, dedicated: str) -> None:
                 ).first()
                 if not ready:
                     _build_template(c, admin_url, template)
-                c.execute(text(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                    "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
+                c.execute(text(_TERMINATE_SQL), {"d": dedicated})
                 c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
                 c.execute(text(f'CREATE DATABASE "{dedicated}" TEMPLATE "{template}"'))
                 # A database comment is not copied from the template.
@@ -212,9 +210,7 @@ def _build_template(c, admin_url, template: str) -> None:
         )
     ]
     for old in stale:
-        c.execute(text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": old})
+        c.execute(text(_TERMINATE_SQL), {"d": old})
         c.execute(text(f'DROP DATABASE IF EXISTS "{old}"'))
     c.execute(text(f'CREATE DATABASE "{building}"'))
     mark_scratch(c, building)
@@ -233,6 +229,21 @@ def _build_template(c, admin_url, template: str) -> None:
     finally:
         eng.dispose()
     c.execute(text(f'ALTER DATABASE "{building}" RENAME TO "{template}"'))
+
+
+#: End the other sessions of a scratch database before a DROP (AROH-1i 2c-g,
+#: task 5228). A superuser login (CI) ends them all, as before. Only a
+#: superuser may end the backend of a superuser, or of a process with no role,
+#: so a login that is not a superuser (Cloud SQL's ``postgres``) ends only the
+#: sessions of plain roles. Postgres itself stops an autovacuum worker for the
+#: DROP.
+_TERMINATE_SQL = (
+    "SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a"
+    " LEFT JOIN pg_roles r ON r.oid = a.usesysid"
+    " WHERE a.datname = :d AND a.pid <> pg_backend_pid()"
+    " AND ((SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+    " OR r.rolsuper IS FALSE)"
+)
 
 
 @pytest.fixture(scope="module")
@@ -326,9 +337,7 @@ def promoted():
     eng.dispose()
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
+        c.execute(text(_TERMINATE_SQL), {"d": dedicated})
         c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
     maint.dispose()
 

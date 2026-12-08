@@ -951,6 +951,13 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     _PersonRows("studio_private_views", "studio_saved_views",
                 "NOT shared AND lower(owner_email) = :email"
                 f" AND organization_id = {_BOUND_ORG}"),
+    # WS-STU C23c (task 3349): the member's favourite codes of THIS
+    # organization. Only the member reads a favourite, so a purged member
+    # leaves none behind. The code list stays with the org. The clause names
+    # the bound org beside RLS, as `studio_private_views` does, so the same
+    # address in another org keeps its favourites.
+    _PersonRows("studio_code_favourites", "studio_code_favourites",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-PKG PKG-4 (package_host.md §5.1 decision 5): the member's private
     # installs of THIS organization that nobody else sees. `scope_subject` is
     # the owner's address on a private install, and the CHECK
@@ -1464,6 +1471,10 @@ async def purge_member_rows(
     # (the list above), because calendar_entries.connection_id has no cascade.
     from gateway.calendar_sync.connections import purge_calendar_member
     await purge_calendar_member(db, org_id, addr)
+    # WS-DATA DATA-2a: the member's datasets, with their rows, through the one
+    # writer of the dataset store. It reads no flag.
+    from gateway.datasets import store as datasets_store
+    await datasets_store.purge_member(db, org_id, addr)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

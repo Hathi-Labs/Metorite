@@ -23,6 +23,9 @@
 #      `claude mcp list` (timeout 60 s each), with no METORITE_BOX_TOKEN in
 #      their environment. The effective entry must be the user entry, and
 #      .claude.json must hold the helper and no Authorization header.
+#   7. It calls whoami once with BOX_WHOAMI_PY of the helper (BOX-ON-2), and
+#      ends with "Connected as <member> on <box name>". A failed call prints
+#      one plain line, and the exit code stays 0.
 #
 # Before step 1, when claude is missing and a terminal exists, the script asks
 # once whether to install Claude Code with the official installer
@@ -126,8 +129,20 @@ trap cleanup EXIT
 # The ERR trap names the line only. $BASH_COMMAND is not printed.
 trap 'printf "box-connect: ERROR: a command failed at line %s.\n" "$LINENO" >&2' ERR
 
-say() { printf 'box-connect: %s\n' "$*"; }
-die() { printf 'box-connect: ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
+# Task 4832. Each message goes through redact, so no message prints the
+# value of an argument that holds a token shape. That covers --url, --project,
+# --home, --config-dir and each path made from them, such as verify_dir. A
+# token inside a longer value is masked too. Builtins only, so no child gets
+# the text. redact sets REDACTED.
+REDACTED=""
+redact() {
+  REDACTED="$1"
+  while [[ "$REDACTED" =~ mbt_[A-Za-z0-9_-]{43} ]]; do
+    REDACTED="${REDACTED//"${BASH_REMATCH[0]}"/mbt_[redacted]}"
+  done
+}
+say() { redact "$*"; printf 'box-connect: %s\n' "$REDACTED"; }
+die() { redact "$1"; printf 'box-connect: ERROR: %s\n' "$REDACTED" >&2; exit "${2:-1}"; }
 mask() { sed -E 's/mbt_[A-Za-z0-9_-]{43}/mbt_[redacted]/g'; }
 
 # A here document, so the help needs no file to read (/connect-box.sh).
@@ -178,9 +193,11 @@ else
 fi
 TOKEN_RE=""
 REFUSED_BEARER=""
-# shellcheck source=/dev/null  # it only sets TOKEN_RE and REFUSED_BEARER, then returns.
+# BOX-ON-2. Empty first, so a variable of the caller never runs as the proof.
+BOX_WHOAMI_PY=""
+# shellcheck source=/dev/null  # it only sets TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY, then returns.
 . "$helper_src"
-if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ]; then die "$helper_src does not define TOKEN_RE and REFUSED_BEARER." 4; fi
+if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ] || [ -z "$BOX_WHOAMI_PY" ]; then die "$helper_src does not define TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY." 4; fi
 
 : "${HOME:?HOME is not set}"
 if ! [[ "$URL" =~ $PRINTABLE_RE ]] || [[ "$URL" == *[\"\\]* ]]; then
@@ -501,7 +518,9 @@ case "$scope_line" in
     say "$scope_line"
     say "this one command makes the move below in your user settings. The script does not run it:"
     # printf %q quotes each word for the shell that the member pastes into.
-    printf '  %s %q %q\n' "$CLOSE_ROUTE_CMD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$NAME"
+    printf -v close_line '  %s %q %q' "$CLOSE_ROUTE_CMD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$NAME"
+    redact "$close_line"
+    printf '%s\n' "$REDACTED"
     die "in $verify_dir the project entry '$NAME' of .mcp.json wins over the user entry. It has no header, so Claude Code sends no box token and starts OAuth. The token does nothing here. An owner must close the project route. Move '$NAME' from enabledMcpjsonServers to disabledMcpjsonServers in the settings of the user (${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json, or the settings file that enables it). Then run this script again with --replace." 7
     ;;
   *"Local config"*)
@@ -558,8 +577,39 @@ if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed
   if [ "$claude_off_path" = 1 ]; then
     say "to run claude in a new shell, put ~/.local/bin on your PATH."
   fi
+  # BOX-ON-2 (task 4895). One whoami call names the member and the box. It
+  # is BOX_WHOAMI_PY of the helper, the proof of metorite_switch_org.sh: the
+  # helper runs in a child, and argv holds only paths. A failed call prints
+  # one plain line, and the box stays connected with exit 0.
+  who_rc=0
+  who="$(env -u "$BOX_TOKEN_VAR" timeout 90 python3 -I -c "$BOX_WHOAMI_PY" "$URL" "$helper_path" "$env_file" \
+    "$REFUSED_BEARER" "could not read the name of this box" box-connect </dev/null 2>&1)" || who_rc=$?
+  who="${who%%$'\n'*}"
+  who_email="" who_name=""
+  if [ "$who_rc" -eq 0 ]; then
+    IFS=$'\t' read -r who_email _ who_name <<<"$who" || true
+  elif [ -n "$who" ]; then
+    say "$who The box is connected. An agent on this box can call whoami to see its name."
+  else
+    say "could not read the name of this box. The box is connected. An agent on this box can call whoami to see its name."
+  fi
+  unset -v who
+  # BOX-ON-3 item 1. A box name is never empty, so a proof with an email and
+  # no name means that the server or the proof hid the name: it holds a run
+  # of 24 or more token characters, or the start of a token. The Agents map
+  # hides it by the same rule (agent_oauth.box_name_shown). Say why, before
+  # the last line.
+  if [ -n "$who_email" ] && [ -z "$who_name" ]; then
+    say "the box name is not shown here or on the Agents map, because it can hold a box token: mbt_ and 8 more characters, or a run of 24 or more letters, digits, dashes and underscores. To show a name, make the next token with a space or a dot in that run."
+  fi
   # The last line. Step 5 of the Connect a box dialog reads it.
-  say "Connected. The Agents map shows this box under its name when its first agent starts work."
+  if [ -n "$who_email" ] && [ -n "$who_name" ]; then
+    say "Connected as $who_email on $who_name. The Agents map shows this box under its name when its first agent starts work."
+  elif [ -n "$who_email" ]; then
+    say "Connected as $who_email. The Agents map shows this box under its name when its first agent starts work."
+  else
+    say "Connected. The Agents map shows this box under its name when its first agent starts work."
+  fi
   exit 0
 fi
 if [[ "$line" == *"OAuth fallback is disabled"* || "$line" == *"rejected the configured Authorization header"* ]]; then

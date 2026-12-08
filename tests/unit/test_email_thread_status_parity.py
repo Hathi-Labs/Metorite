@@ -118,12 +118,23 @@ def test_one_bad_thread_does_not_abort_the_rest() -> None:
 # ── the classifier must be able to reach old mail at all ───────────────────
 
 
+def _classifier_selection_src() -> str:
+    """The source of the classifier and of the SQL that selects its threads.
+    WS-17 HIST-2 moved that SQL into ``_backfill_candidates_sql``. The
+    classifier must still call it, so the two read as one."""
+    src = inspect.getsource(rz._maybe_classify_threads)
+    assert "_backfill_candidates_sql()" in src, (
+        "the classifier no longer selects through _backfill_candidates_sql"
+    )
+    return src + inspect.getsource(rz._backfill_candidates_sql)
+
+
 def test_classifier_selects_threads_that_need_work_not_merely_recent_ones() -> None:
     """It used to take the newest 200 threads from the last 30 days and skip the
     already-classified ones — which, on a real mailbox, is all of them. Measured
     live: 295 of 3,487 threads had a status, and nothing older than a month
     could ever acquire one."""
-    src = inspect.getsource(rz._maybe_classify_threads)
+    src = _classifier_selection_src()
     assert "interval '30 days'" not in src, (
         "the 30-day window is back — threads older than a month become "
         "permanently unclassifiable"
@@ -137,7 +148,7 @@ def test_classifier_prioritises_inbox_threads() -> None:
     """Filed threads outnumber live ones by ~10:1. Ordering by date alone put
     2,622 already-handled threads ahead of the 273 that might still need a
     reply."""
-    src = inspect.getsource(rz._maybe_classify_threads)
+    src = _classifier_selection_src()
     assert "WHEN 'inbox' THEN 0" in src
 
 

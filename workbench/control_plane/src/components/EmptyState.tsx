@@ -93,6 +93,8 @@ export function EmptyState({
   const reasonShown = Boolean(action?.disabled && action.disabledReason);
   return (
     <div
+      // LOOK-4b-3: the layout probe finds the empty state of a Studio view by this mark.
+      data-empty-state=""
       className={`flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center ${className}`}
     >
       <Icon

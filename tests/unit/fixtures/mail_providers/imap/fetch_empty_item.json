@@ -1,0 +1,20 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_persist_refuse.py:72"
+  },
+  "fetch": [
+    {
+      "literal": {
+        "head": "4 (UID 63 INTERNALDATE \"not a date\" BODY[] {2}",
+        "lines": [
+          "",
+          ""
+        ]
+      }
+    },
+    {
+      "bytes": ")"
+    }
+  ]
+}

@@ -32,6 +32,32 @@ import { CENTERS } from "@/lib/centers";
 import { isInAppPath } from "@/lib/inAppLink";
 
 /**
+ * The Home of Projects (AH-3, `navigation_shell.md` §4.6.7). The path sits in
+ * its own constant, never in an inline href literal of an object: three
+ * source fences read each such literal of this file as a pane
+ * (`test_auth_me_shell.py` `TestOneVocabulary`, `test_show_in_app.py` and
+ * `test_usage_attribution.py`), and a Home is no pane. `nav.test.ts` fails
+ * when the Home has no page.
+ */
+const PROJECTS_HOME_HREF = "/projects/home";
+const PROJECTS_HOME: PaneHome = {
+  href: PROJECTS_HOME_HREF,
+  // No card component yet: `app/projects/components/ProjectsHome.tsx` draws
+  // each region, in the canvas of the Projects page (AH-6).
+  // The company Home (Rung 5) names the cards that it reuses here.
+  regions: {},
+};
+
+/** AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home, by the same rule. */
+const CRM_HOME_HREF = "/crm/home";
+const CRM_HOME: PaneHome = {
+  href: CRM_HOME_HREF,
+  // No card component yet: `app/crm/components/CrmHome.tsx` draws each
+  // region, in the canvas of the CRM page (AH-6).
+  regions: {},
+};
+
+/**
  * Whether a pane is part of what we sell today.
  *
  * ⚠️ **This is NOT a permission**, and must never become one
@@ -424,6 +450,10 @@ export const NAV_SECTIONS: NavSection[] = [
         feature: "projects",
         launch: "live",
         agent: "projects-assistant",
+        // AH-3 (task 5130, navigation_shell.md §4.6.7): the Projects Home.
+        // The sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/projects` keeps its route (R6).
+        home: PROJECTS_HOME,
       },
       {
         href: "/crm",
@@ -441,6 +471,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // assistant counts on the CRM, not on Chat. The shell's assistant
         // dock (NS-6 slice 6b) is not built, so nothing docks it yet.
         agent: "crm-assistant",
+        // AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home. The
+        // sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/crm` keeps its route (R6).
+        home: CRM_HOME,
       },
       {
         href: "/people",

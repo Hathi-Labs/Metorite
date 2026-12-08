@@ -122,6 +122,24 @@ async def test_describe_pieces_finds_an_action_and_a_layout(monkeypatch) -> None
     assert ("action", "tasks.create") in kinds and ("layout", "work_queue") in kinds
 
 
+async def test_describe_pieces_reads_own_names_only(monkeypatch) -> None:
+    """CE-4c-1: the pieces search sends ``own_names=True`` to the catalog read,
+    so a title that another member wrote never reaches the model. Mutation:
+    drop the argument, and this test fails."""
+    seen: list[dict] = []
+
+    async def read(**kw):
+        seen.append(kw)
+        return [{"id": "workflow:00000000-0000-0000-0000-000000000001",
+                 "title": "workflow:00000000-0000-0000-0000-000000000001",
+                 "source": "workflow", "class": "B"}]
+
+    monkeypatch.setattr(st, "_read_catalog", read)
+    out = await st.studio_describe(part="pieces", need="workflow table")
+    assert out["ok"], out
+    assert seen == [{"own_names": True}], seen
+
+
 @pytest.mark.parametrize("need", ["", "   ", None])
 async def test_describe_pieces_refuses_an_empty_need(monkeypatch, need) -> None:
     _serve(monkeypatch)

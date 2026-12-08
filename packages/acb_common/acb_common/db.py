@@ -186,6 +186,21 @@ def background_slots() -> int:
     return max(1, min(settings.db_background_max, total - 1))
 
 
+class BackgroundSlotTimeout(TimeoutError):
+    """No background slot came free in time (task 5528).
+
+    It is a ``TimeoutError``, so each ``except TimeoutError`` still catches
+    it. Its text names the slot count and the wait, so a job that logs
+    ``str(exc)`` never logs an empty error."""
+
+    def __init__(self, slots: int, wait_seconds: float) -> None:
+        self.slots = slots
+        self.wait_seconds = wait_seconds
+        super().__init__(
+            f"no background database slot came free: all {slots} slots "
+            f"held for {wait_seconds:g} s (db_background_max, db_pool_timeout)")
+
+
 def _background_gate() -> Any:
     import asyncio
 
@@ -215,7 +230,18 @@ async def _background_slot() -> AsyncIterator[None]:
     gate = _background_gate()
     # Waiting here costs nothing from the pool. The wait is bounded like the
     # pool's own, so a stuck job fails instead of waiting for ever.
-    await asyncio.wait_for(gate.acquire(), timeout=get_settings().db_pool_timeout * 3)
+    wait = get_settings().db_pool_timeout * 3
+    try:
+        await asyncio.wait_for(gate.acquire(), timeout=wait)
+    except TimeoutError:
+        # Task 5528: ``wait_for`` raises a TimeoutError with no text, and each
+        # job then logged an empty error. Name the gate and the wait.
+        slots = background_slots()
+        from acb_common._log import get_logger
+
+        get_logger("acb_common.db").warning(
+            "db.background_slot_timeout", slots=slots, wait_seconds=wait)
+        raise BackgroundSlotTimeout(slots, wait) from None
     token = _BACKGROUND_HELD.set(task)
     try:
         yield

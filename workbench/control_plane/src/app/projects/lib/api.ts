@@ -11,7 +11,7 @@ import {
   type AgentStartResult,
   type AgentState,
   type AgentPlanSummary,
-  type AgentWaiting,
+  type AgentWaiting, PausedLimit,
   type AgentStrandFacts,
   type ArchiveApprovalBody,
   type ArchiveApprovalResult,
@@ -404,6 +404,13 @@ export interface NodeSummary {
    * subtree, for the Projects Home. Absent on a node summary.
    */
   project_rows?: PortfolioProjectRow[];
+  /**
+   * AH-3 (task 5130): the portfolio summary only. The Projects Home's
+   * figures over ONE set: the tasks of the old totals plus the tasks under a
+   * project row whose parent the member cannot see. So no row shows an
+   * overdue task that these leave out. Absent on an older gateway.
+   */
+  home_totals?: { projects_active: number; overdue: number; due_next_7d: number };
 }
 
 /**
@@ -1981,6 +1988,13 @@ export interface TaskRow {
    * gateway sets it for an open run (`filters.held_by_of`). Null for a free task.
    */
   held_by?: TaskHeldBy | null;
+  /**
+   * FLEET-4 (task 5084) — the Claude limit that holds the open run, and the
+   * future reset of a subscription limit. The gateway sends both keys only
+   * while `AGENT_LIMIT_ALERTS_ORGS` holds the organization.
+   */
+  paused_limit?: PausedLimit | null;
+  paused_resets_at?: string | null;
   /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.
@@ -3618,6 +3632,19 @@ export const agentRunsApi = {
     call<ResumeResult & { run: AgentRun }>(
       `agent-runs/${encodeURIComponent(runId)}/resume`,
       { method: "POST", body: JSON.stringify(resumeBody(idempotencyKey)) },
+    ),
+
+  /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
     ),
 
   /**

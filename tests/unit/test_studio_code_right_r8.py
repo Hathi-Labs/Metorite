@@ -39,7 +39,8 @@ is not a pass.
    draft and publishes a version.
 
 **The repair round (findings 1, 2, 4 and 5).** Each statement names the bound
-org without RLS too (a role that bypasses RLS). A paused org answers
+org without RLS too (a superuser on CI, the tables' owner with FORCE lifted for
+one transaction on Cloud SQL, task 5373). A paused org answers
 ``code_paused`` for an empty list and for a bad address. A write answers the
 stored ``updated_by`` and ``updated_at``. A ``PUT`` with a stale ``If-Match``
 answers 412 and writes nothing.
@@ -500,31 +501,81 @@ class _SyncDB:
             yield self
 
 
+#: The tables that the store's statements read: the setting, and the groups
+#: of ``_MY_GROUPS_SQL``. On CI the admin is a superuser, and RLS binds it on
+#: none of them. On Cloud SQL the admin is their OWNER and not a superuser,
+#: and FORCE binds it where a table has it (task 5373). ``NO FORCE``, inside a
+#: transaction that rolls back, frees the owner in the same way, and the
+#: rollback restores each flag.
+_STORE_TABLES = ("org_settings", "org_group", "org_group_member", "app_user")
+
+
+def _value(raw: Any) -> Any:
+    return raw if isinstance(raw, dict) or raw is None else json.loads(raw)
+
+
+def _forced(world: Any) -> dict[str, bool]:
+    """The FORCE flag of each store table, as committed."""
+    with world.p.admin_engine.connect() as c:
+        return dict(c.execute(text(
+            "SELECT relname, relforcerowsecurity FROM pg_class "
+            "WHERE relname = ANY(:t) AND relkind = 'r'"), {"t": list(_STORE_TABLES)}).all())
+
+
 def test_r8_each_statement_names_the_bound_org_without_rls(world) -> None:
-    """A role that bypasses RLS, bound to org B. The read, the gate and the
-    update still reach only the row of org B, because each statement names
-    the bound org. Drop the clause, and org B reads or writes the row of org A."""
+    """A session that RLS does not bind, bound to org B. The read, the gate and
+    the update still reach only the row of org B, because each statement names
+    the bound org. Drop the clause, and org B reads or writes the row of org A.
+
+    The session is the admin: a superuser on CI, or the owner of the store's
+    tables with FORCE lifted for one transaction on Cloud SQL (task 5373).
+    """
     async def seed() -> None:
         await _route("put_code_writers", _admin(world.a), {"writers": [_email("ana")]})
         await _route("post_code_pause", _admin(world.a))
 
     _run(world, seed)
     a_before = _stored(world, world.a)
+    forced_before = _forced(world)
+    assert set(forced_before) == set(_STORE_TABLES)
     bob = f"bob.{TAG}@stuj7b.test"
-    with world.p.admin_engine.begin() as c:
-        role = c.execute(text(
-            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar()
-        assert role is True, "this test needs a role that bypasses RLS"
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.b})
-        db = _SyncDB(c)
-        read = asyncio.run(code_right.read_setting(db))
-        refusal = asyncio.run(code_right.code_refusal(db, _email("ana"), studio_held=True))
-        old, new = asyncio.run(code_right.save_writers(db, writers=[bob], by=_email("admin")))
+    seen: dict[str, Any] = {}
+    with world.p.admin_engine.connect() as c:
+        tx = c.begin()
+        try:
+            bypass = c.execute(text(
+                "SELECT rolsuper OR rolbypassrls FROM pg_roles "
+                "WHERE rolname = current_user")).scalar()
+            if not bypass:
+                for table in _STORE_TABLES:
+                    c.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.b})
+            # Non-vacuity: bound to org B, this session still sees the row of
+            # org A, so RLS binds nothing here and only the statements can.
+            visible = c.execute(text(
+                "SELECT count(*) FROM org_settings WHERE key = :k "
+                "AND organization_id = CAST(:o AS uuid)"),
+                {"k": code_right.SETTING_KEY, "o": world.a}).scalar()
+            assert visible == 1, "RLS still binds this session, so the case proves nothing"
+            db = _SyncDB(c)
+            read = asyncio.run(code_right.read_setting(db))
+            refusal = asyncio.run(code_right.code_refusal(db, _email("ana"), studio_held=True))
+            old, new = asyncio.run(code_right.save_writers(db, writers=[bob], by=_email("admin")))
+            for org in (world.a, world.b):
+                seen[org] = _value(c.execute(text(
+                    "SELECT value FROM org_settings WHERE key = :k "
+                    "AND organization_id = CAST(:o AS uuid)"),
+                    {"k": code_right.SETTING_KEY, "o": org}).scalar())
+        finally:
+            tx.rollback()
     assert read == code_right.CodeSetting()
     assert refusal == "code_off"  # org A is paused, so a read of org A says code_paused
     assert old.writers == () and new.writers == (bob,)
-    assert _stored(world, world.a) == a_before
-    assert _stored(world, world.b) == {"writers": [bob], "paused_at": None, "paused_by": None}
+    assert seen[world.a] == a_before
+    assert seen[world.b] == {"writers": [bob], "paused_at": None, "paused_by": None}
+    # The rollback kept nothing, and each table has its FORCE flag back.
+    assert _stored(world, world.a) == a_before and _stored(world, world.b) is None
+    assert _forced(world) == forced_before
 
 
 # ── Finding 4: a write answers the stored writer and time ──────────────────
@@ -593,3 +644,103 @@ def test_r8_put_with_the_read_time_or_no_header_writes(world) -> None:
     assert second["changed"] is True and second["updated_at"] != first["updated_at"]
     assert third["writers"] == [_email("out")]
     assert _stored(world, world.a)["writers"] == [_email("out")]
+
+
+# ── Task 5540, D258: code opens to each holder of Studio (dark) ────────────
+
+
+_HOLDERS = ("admin", "ana", "gus", "out")
+
+
+def test_r8_the_open_flag_gives_code_to_each_studio_holder(
+        world, app_engine, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """On the real resolver, as the app role. Flag off: as before. Flag on
+    for org A: each active holder of the feature passes with no row, a
+    suspended member and a member with a deny do not. A pause answers
+    ``code_paused``. The flag of org B alone leaves org A as before."""
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", "")
+    off = _run(world, lambda: _answers(world))
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.b)
+    other = _run(world, lambda: _answers(world))
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+    on = _run(world, lambda: _answers(world))
+    mine = _run(world, lambda: _route("get_my_code_right", UserContext(
+        email=_email("out"), role=UserRole.EMPLOYEE,
+        access=build_access(["feature:studio"]), organization_id=world.a)))
+    read = _run(world, lambda: _route("get_code_setting", _admin(world.a)))
+
+    async def paused() -> Any:
+        await _route("post_code_pause", _admin(world.a))
+        return await _answers(world)
+
+    stopped = _run(world, paused)
+    assert off == {key: "code_off" for key in PEOPLE}
+    assert other == off, "the flag of org B opens nothing in org A"
+    assert on == {**{k: None for k in _HOLDERS}, "gone": "code_off", "nostudio": "code_off"}
+    assert mine == {"writable": True, "code": None}
+    assert read["restricted"] is False and read["writers"] == []
+    # The pause wrote the row, and it keeps the absent key (no new byte).
+    assert "restricted" not in _stored(world, world.a)
+    assert stopped == {key: "code_paused" for key in PEOPLE}
+    assert _stored(world, world.b) is None, "org B has no row"
+
+
+def test_r8_a_restricted_org_reads_the_list(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flag on. Restricted with an empty list is nobody. A save without the
+    key keeps the restriction. Opening again lets each holder in."""
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+
+    async def go() -> Any:
+        out: dict[str, Any] = {}
+        out["put"] = await _route("put_code_writers", _admin(world.a),
+                                  {"writers": [], "restricted": True})
+        out["nobody"] = await _answers(world)
+        await _route("put_code_writers", _admin(world.a), {"writers": [_email("ana")]})
+        out["listed"] = await _answers(world)
+        out["stored"] = _stored(world, world.a)
+        await _route("put_code_writers", _admin(world.a), {"writers": []})
+        out["emptied"] = await _answers(world)
+        out["reopen"] = await _route("put_code_writers", _admin(world.a),
+                                     {"writers": [], "restricted": False})
+        out["open"] = await _answers(world)
+        return out
+
+    got = _run(world, go)
+    assert got["put"]["restricted"] is True
+    assert got["nobody"] == {key: "code_off" for key in PEOPLE}
+    assert got["listed"] == {key: (None if key == "ana" else "code_off") for key in PEOPLE}
+    assert got["stored"] == {"writers": [_email("ana")], "paused_at": None,
+                             "paused_by": None, "restricted": True}
+    assert got["emptied"] == {key: "code_off" for key in PEOPLE}, \
+        "removing the last name never opens the org"
+    assert got["reopen"]["restricted"] is False
+    assert got["open"] == {**{k: None for k in _HOLDERS}, "gone": "code_off",
+                           "nostudio": "code_off"}
+
+
+def test_r8_a_list_from_before_the_flag_stays_restricted(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list that an admin saved with the flag off has no key. With the flag
+    on, its names keep the restriction. The flag off answers no key and
+    refuses one in a body."""
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", "")
+
+    async def before() -> Any:
+        saved = await _route("put_code_writers", _admin(world.a),
+                             {"writers": [f"group:{GROUP}"]})
+        try:
+            refused = await _route("put_code_writers", _admin(world.a),
+                                   {"writers": [], "restricted": False})
+        except HTTPException as exc:
+            refused = exc
+        return saved, refused
+
+    saved, refused = _run(world, before)
+    assert "restricted" not in saved
+    assert isinstance(refused, HTTPException) and refused.status_code == 422
+    assert _stored(world, world.a) == {"writers": [f"group:{GROUP}"], "paused_at": None,
+                                       "paused_by": None}
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+    on = _run(world, lambda: _answers(world))
+    assert on == {key: (None if key == "gus" else "code_off") for key in PEOPLE}

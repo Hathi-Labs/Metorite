@@ -31,6 +31,9 @@ of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
   as the words of another person (WS-WB WB-45, ``whatsapp_bots.md`` §14.3).
   Comma list, empty allows none, ``*`` allows every org. The flip is the
   owner's.
+* ``WHATSAPP_GROUP_READBACK_ORGS`` — the orgs where a team group reads back
+  its own messages (FO-74, ``front_office_apps.md`` §2.7, D250). Comma list,
+  empty allows none, ``*`` allows every org. The flip is the owner's.
 
 The organization always comes from the caller, who takes it from
 ``current_tenant()``. It never comes from request input (R5, R11).
@@ -96,6 +99,21 @@ def forward_guard_on(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     orgs = _parse_orgs(str(get_settings().whatsapp_forward_guard_orgs or ""))
+    return "*" in orgs or str(organization_id).strip().lower() in orgs
+
+
+def group_readback_on(organization_id: str | None) -> bool:
+    """True when a team group of *organization_id* may read back (FO-74).
+
+    ``WHATSAPP_GROUP_READBACK_ORGS``, default empty. ``readback.py`` asks it
+    before each read of group messages and before each voice transcription.
+    It reads the settings on each call, so a SIGHUP reload applies a change.
+    No org, or an org off the list, reads as off. The org comes from the
+    bound tenant of the run, never from request input.
+    """
+    if not organization_id:
+        return False
+    orgs = _parse_orgs(str(get_settings().whatsapp_group_readback_orgs or ""))
     return "*" in orgs or str(organization_id).strip().lower() in orgs
 
 

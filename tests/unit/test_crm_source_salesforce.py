@@ -1231,7 +1231,12 @@ def test_the_httpx_filter_redacts_each_query(caplog: pytest.LogCaptureFixture) -
     messages = [r.getMessage() for r in caplog.records]
     assert len(messages) == 2
     for m in messages:
-        assert "q=[redacted]" in m
+        # When acb_common.url_mask has put its filter on the httpx logger too,
+        # it runs after this filter and masks "[redacted]" again as "***".
+        # Either mask hides the query, so this checks that no query text is
+        # left (task 5380).
+        assert "q=[redacted]" in m or "q=***" in m, m
+        assert "SELECT" not in m and "FROM" not in m
         assert SENTINEL_FIELD not in m and SENTINEL_ID not in m
     assert sf.redact_queries("https://h/x?a=1&q=SELECT&b=2") == "https://h/x?a=1&q=[redacted]&b=2"
     assert sf.redact_queries("seq=5") == "seq=5"

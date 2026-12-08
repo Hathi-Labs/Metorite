@@ -62,8 +62,11 @@ const MODEL_ONLY = [/\bwhen you call the tool\b/i, /\bCall it when the member as
 const FRAME_MARKER = /^\s*<<<(?:END )?[A-Z][A-Z ]*[A-Z] [0-9a-f]{8,64}>>>\s*$/;
 const FRAME_NOTE = /<<<NAME [0-9a-f]{8,64}>>>/;
 
+/** The `[tr_0123abcd usable as input of compute_run]` line is for the model (SBX-UX1). */
+const REF_MARKER_LINE = /^\s*\[tr_[0-9a-f]{8}[^\]\n]*usable as input of compute_run\]\s*$/;
+
 export function isFrameLine(line: string): boolean {
-  return FRAME_MARKER.test(line) || FRAME_NOTE.test(line);
+  return FRAME_MARKER.test(line) || FRAME_NOTE.test(line) || REF_MARKER_LINE.test(line);
 }
 
 /** The text with each frame line removed. Pure, for a card that keeps its own lines. */

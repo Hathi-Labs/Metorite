@@ -62,6 +62,9 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
+from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
+from tests.unit._crm_form_fakes import form_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -206,6 +209,10 @@ def _setup(call: dict) -> Any:
     admin = setup_answer(call)
     if admin is not NOT_SETUP_ADMIN:
         return admin
+    # CRM-M10 S10b (task 5352): the mode with forms on, and the form routes.
+    form = form_answer(call)
+    if form is not NOT_FORM:
+        return form
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -566,6 +573,29 @@ _CALLS["crm_rename_records"] = lambda: said(
 _CARD_MUST_NAME["crm_rename_records"] = "«Projects»"               # the new name
 
 
+# CRM-M10 S10b (task 5352): the seven writes of the web forms. Each reads the
+# mode and the form first.
+_FORM_WRITES = ["crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+                "crm_close_form", "crm_new_form_link", "crm_delete_form"]
+_WRITE_TOOLS += _FORM_WRITES
+_CALLS["crm_create_form"] = lambda: _M.crm_create_form("Webinar sign-up", [
+    {"key": "email", "label": "Work email", "type": "email", "required": True,
+     "maps_to": {"target_id": "lead", "field_key": "email"}}])
+_CALLS["crm_update_form"] = lambda: _M.crm_update_form(_FORM_ID, {"name": "Demo requests"})
+_CALLS["crm_pause_form"] = lambda: _M.crm_pause_form(_FORM_ID)
+_CALLS["crm_publish_form"] = lambda: _M.crm_publish_form("Demo request")
+_CALLS["crm_close_form"] = lambda: _M.crm_close_form(_FORM_ID)
+_CALLS["crm_new_form_link"] = lambda: _M.crm_new_form_link(_FORM_ID)
+_CALLS["crm_delete_form"] = lambda: _M.crm_delete_form(_FORM_ID)
+_CARD_MUST_NAME["crm_create_form"] = "«Work email»"                  # each field, whole
+_CARD_MUST_NAME["crm_update_form"] = "«Demo request» → «Demo requests»"
+_CARD_MUST_NAME["crm_pause_form"] = "«Demo request»"                 # the form that pauses
+_CARD_MUST_NAME["crm_publish_form"] = "The public link takes posts from now on."
+_CARD_MUST_NAME["crm_close_form"] = "It cannot open again."
+_CARD_MUST_NAME["crm_new_form_link"] = "Each pasted code and each printed QR stops at once."
+_CARD_MUST_NAME["crm_delete_form"] = "The submissions stay."
+
+
 def test_the_call_table_covers_every_write_tool() -> None:
     annotations = pytest.importorskip("acb_skills.tool_annotations")
     declared = {
@@ -707,7 +737,9 @@ def test_the_confirmation_is_asked_for_before_the_write_is_issued(tool: str) -> 
     """
     fn = _tool_def(tool)
     confirmations = _call_lines(fn, {"request_confirmation"})
-    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put"})
+    # CRM-M10 S10b (task 5352): crm_delete_form sends its DELETE through
+    # ``_request`` itself, because the route answers 204 with no body.
+    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put", "_request"})
     assert confirmations, f"{tool} never asks for confirmation"
     assert mutations, f"{tool} issues no write at all — is it still a write tool?"
     assert min(confirmations) < min(mutations), (

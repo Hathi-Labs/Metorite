@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Read-only check of the whole sandbox box (task 5057). It changes nothing,
-# needs no gate, and prints one PASS or FAIL line per item. Run it as root on
-# the box, or through push.sh check. Exit 0 only when every item passes.
+# Check of the whole sandbox box (task 5057). It needs no gate, and prints
+# one PASS or FAIL line per item. It changes no setting of the box. When an
+# image is recorded, the compute proof starts one container and removes it
+# (task 5399). Run it as root on the box, or through push.sh check. Exit 0
+# only when every item passes.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -37,6 +39,15 @@ run bash "$here/egress_firewall.sh" --check
 run bash "$here/build_image.sh" --check
 run bash "$here/prune.sh" --check
 run bash "$here/docker_tls.sh" --check
+run bash "$here/wireguard.sh" --check
+# The compute proof starts one throwaway container, so it runs only when an
+# image is recorded. With no image.env, build_image.sh --check above already
+# fails, so this line skips and adds no second FAIL for the same cause.
+if [[ -f "$SANDBOX_BOX_ETC/image.env" ]]; then
+  run bash "$here/prove_compute.sh" --check
+else
+  echo "SKIP compute proof: no $SANDBOX_BOX_ETC/image.env yet (build_image.sh --apply, gate WS43-G2)"
+fi
 
 (( fail == 0 )) && echo "ALL PASS" || echo "SOME FAIL"
 exit "$fail"

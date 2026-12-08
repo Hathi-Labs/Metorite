@@ -28,7 +28,7 @@
    }
   },
   {
-   "name": "zoho books chat off",
+   "name": "zoho books chat on",
    "provider": "api:zoho_books",
    "apps": [],
    "templates": [],
@@ -36,8 +36,8 @@
     "label": "Zoho Books",
     "apps": [],
     "templates": [],
-    "mira": "The chat cannot read Zoho Books yet. That comes in a later release.",
-    "build_offer": false
+    "mira": "Mira can now use Zoho Books when you ask.",
+    "build_offer": true
    }
   },
   {
