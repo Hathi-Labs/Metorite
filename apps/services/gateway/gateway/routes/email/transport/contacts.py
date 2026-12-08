@@ -435,7 +435,7 @@ async def contact_card(
                        MIN(em.received_at) AS first_seen,
                        MAX(em.received_at) AS last_seen,
                        (ARRAY_AGG(em.from_address->>'name'
-                                  ORDER BY em.received_at DESC)
+                                  ORDER BY em.received_at DESC NULLS LAST)
                         FILTER (WHERE COALESCE(em.from_address->>'name', '') <> ''))[1]
                            AS display_name
                   FROM email_messages em
@@ -500,7 +500,7 @@ async def contact_card(
                        em.has_attachments, em.folder
                   FROM email_messages em
                  WHERE {from_them}
-                 ORDER BY em.received_at DESC
+                 ORDER BY em.received_at DESC NULLS LAST
                  LIMIT :scan"""
         ), {**params, "scan": scan})).fetchall()
 

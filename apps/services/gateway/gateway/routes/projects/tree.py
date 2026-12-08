@@ -96,7 +96,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
-from gateway.routes.projects.due_day import overdue_sql
+from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.tasks import _narrow_agent_body
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
@@ -227,15 +227,21 @@ async def _project_generation(db, node_id: str) -> int:
 #: The walk goes UP each node's ancestry over ``pm_projects``, because the
 #: generation is a structural fact. A node whose parent the caller cannot
 #: see is still a project or a subproject, not a space.
+#:
+#: AH-2 (task 5129) adds ``archived_line``: true when the node or any node
+#: above it is archived. ``attach_levels`` does not read it.
 _GENERATIONS_SQL = (
     "WITH RECURSIVE lineage AS ("
-    "  SELECT id AS node_id, id, parent_project_id, kind FROM pm_projects"
+    "  SELECT id AS node_id, id, parent_project_id, kind, archived_at"
+    "    FROM pm_projects"
     "    WHERE id = ANY(CAST(:ids AS uuid[]))"
     "  UNION ALL"
-    "  SELECT l.node_id, p.id, p.parent_project_id, p.kind FROM pm_projects p"
+    "  SELECT l.node_id, p.id, p.parent_project_id, p.kind, p.archived_at"
+    "    FROM pm_projects p"
     "    JOIN lineage l ON p.id = l.parent_project_id"
     ") SELECT node_id, count(*) FILTER ("
-    "    WHERE coalesce(kind, 'project') = 'project') AS generation"
+    "    WHERE coalesce(kind, 'project') = 'project') AS generation,"
+    "  bool_or(archived_at IS NOT NULL) AS archived_line"
     "  FROM lineage GROUP BY node_id"
 )
 
@@ -867,6 +873,233 @@ async def get_node(
         return result
 
 
+def portfolio_counts_sql(visibility_clause: str) -> str:
+    """The grouped read of :func:`get_portfolio_summary`: project by category.
+
+    Named so a test runs the REAL statement on a real database (R8).
+    ``overdue`` is the rule of ``due_day.overdue_sql``. AH-2 (task 5129) adds
+    ``due_next_7d``: open work due from the reader's today to six days later.
+    It is the rule of ``analytics.load_sql``, with the same ``:day_start``.
+    The new column changes no other number.
+    """
+    return (
+        "SELECT t.project_id, s.category, count(*) AS n,"
+        "       count(*) FILTER ("
+        "         WHERE t.due_at IS NOT NULL"
+        f"           AND {overdue_sql()}"
+        "           AND s.category <> ALL(CAST(:closed AS text[]))"
+        "       ) AS overdue,"
+        "       count(*) FILTER ("
+        f"         WHERE {not_overdue_sql()}"
+        "           AND t.due_at < CAST(:day_start AS timestamptz)"
+        "                          + interval '7 days'"
+        "           AND s.category <> ALL(CAST(:closed AS text[]))"
+        "       ) AS due_next_7d"
+        "  FROM pm_tasks t"
+        "  JOIN pm_task_statuses s ON s.id = t.status_id"
+        " WHERE t.archived_at IS NULL"
+        f"   AND ({visibility_clause})"
+        " GROUP BY t.project_id, s.category"
+    )
+
+
+def portfolio_projects(
+    roots: list[Any], by_parent: dict[str, list],
+    orphans: list[tuple[Any, int]] = (),
+) -> tuple[list[Any], dict[str, str]]:
+    """The PROJECTS of the forest (level ``project``, generation 2), and the
+    project that each node of the forest rolls up to.
+
+    Pure. It walks the rows that :func:`get_portfolio_summary` already read,
+    down from the roots. A folder adds no generation (``core.node_level``).
+    A node above the project level maps to nothing.
+
+    *orphans* are the visible rows whose parent the caller cannot see, each
+    with the count of PROJECT generations above it (``_GENERATIONS_SQL``).
+    The walk starts there too, so a project that the caller sees only
+    through its own grant gets a row (review of PR 3668). A subproject whose
+    parent is hidden is below the project level, and gets none. The caller
+    leaves out an orphan under an archived node.
+    """
+    tops: list[Any] = []
+    project_of: dict[str, str] = {}
+
+    def _walk(node: Any, above: int, top: str | None) -> None:
+        kind = node_kind(getattr(node, "kind", None))
+        generation = above + (0 if kind == "folder" else 1)
+        if top is None and node_level(kind, generation) == "project":
+            top = str(node.id)
+            tops.append(node)
+        if top is not None:
+            project_of[str(node.id)] = top
+        for child in by_parent.get(str(node.id), []):
+            _walk(child, generation, top)
+
+    for root in roots:
+        _walk(root, 0, None)
+    for node, above in orphans:
+        _walk(node, above, None)
+    return tops, project_of
+
+
+def fold_project_rows(
+    tops: list[Any],
+    project_of: dict[str, str],
+    space_of: dict[str, str],
+    counts: Any,
+    heads: dict[str, dict[str, Any]],
+    *,
+    with_updates: bool,
+) -> list[dict[str, Any]]:
+    """One row for each project, rolled up over its subtree. Pure.
+
+    A count row of a project outside the forest maps to no project and adds
+    to nothing, as it adds to no space. ``latest_update`` is there only when
+    ``with_updates`` holds and the project has a live update. It carries the
+    health and the time, never the body or the author.
+    """
+    per: dict[str, dict[str, Any]] = {}
+    for row in counts:
+        top = project_of.get(str(row.project_id))
+        if top is None:
+            continue
+        entry = per.setdefault(top, {
+            "tasks": 0, "overdue": 0, "due_next_7d": 0, "by_category": {},
+        })
+        category = str(row.category or "todo")
+        entry["tasks"] += int(row.n)
+        entry["overdue"] += int(row.overdue or 0)
+        entry["due_next_7d"] += int(getattr(row, "due_next_7d", 0) or 0)
+        entry["by_category"][category] = (
+            entry["by_category"].get(category, 0) + int(row.n)
+        )
+
+    out: list[dict[str, Any]] = []
+    for node in tops:
+        pid = str(node.id)
+        stats = per.get(pid, {})
+        item: dict[str, Any] = {
+            "id": pid,
+            "name": node.name,
+            "space_id": space_of.get(pid),
+            "parent_id": str(node.parent_project_id)
+            if node.parent_project_id is not None else None,
+            "status": node.status,
+            "lead": getattr(node, "lead", None),
+            "tasks": stats.get("tasks", 0),
+            "overdue": stats.get("overdue", 0),
+            "due_next_7d": stats.get("due_next_7d", 0),
+            "by_category": stats.get("by_category", {}),
+        }
+        head = heads.get(pid)
+        if with_updates and head is not None:
+            item["latest_update"] = {
+                "health": head["health"], "posted_at": head["posted_at"],
+            }
+        out.append(item)
+    return out
+
+
+async def _portfolio_orphans(
+    db: Any, rows: list[Any],
+) -> list[tuple[Any, int]]:
+    """The visible rows whose parent is not among *rows*, each with the count
+    of PROJECT generations above it. ONE read for all of them, or none.
+
+    An orphan with an archived node in its line is left out: an archived
+    project is out of the portfolio, and so is everything under it.
+    """
+    ids = {str(r.id) for r in rows}
+    orphans = [
+        r for r in rows
+        if r.parent_project_id is not None
+        and str(r.parent_project_id) not in ids
+    ]
+    if not orphans:
+        return []
+    lines = {
+        str(r.node_id): r
+        for r in (await db.execute(
+            text(_GENERATIONS_SQL), {"ids": [str(o.id) for o in orphans]},
+        )).fetchall()
+    }
+    out: list[tuple[Any, int]] = []
+    for node in orphans:
+        line = lines.get(str(node.id))
+        if line is None or line.archived_line:
+            continue
+        own = 0 if node_kind(getattr(node, "kind", None)) == "folder" else 1
+        out.append((node, int(line.generation or 0) - own))
+    return out
+
+
+async def portfolio_project_rows(
+    db: Any,
+    vis: Any,
+    rows: list[Any],
+    roots: list[Any],
+    by_parent: dict[str, list],
+    space_of: dict[str, str],
+    counts: Any,
+    project_of_out: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """AH-2 (task 5129, ``navigation_shell.md`` §4.6.7): the project rows of
+    ``GET /projects/summary``.
+
+    AH-3 (task 5130): *project_of_out*, when given, takes the map from each
+    node that rolls up to a row to that row's project, so the route can
+    count :func:`home_totals` over the same set with no second read.
+
+    The counts come from the grouped read that the route already ran. A
+    project under a hidden parent gets a row with ``space_id`` null
+    (:func:`_portfolio_orphans`, one read). The health comes from ONE
+    ``DISTINCT ON`` read
+    (``rollup.latest_update_heads``), only while ``PROJECTS_UPDATES_ORGS``
+    holds the org of the session. No statement runs for each project.
+    """
+    from gateway.routes.projects.rollup import latest_update_heads
+
+    orphans = await _portfolio_orphans(db, rows)
+    tops, project_of = portfolio_projects(roots, by_parent, orphans)
+    if project_of_out is not None:
+        project_of_out.update(project_of)
+    with_updates = updates_allowed(vis.organization_id)
+    heads = (
+        await latest_update_heads(db, vis, [str(t.id) for t in tops])
+        if with_updates and tops else {}
+    )
+    return fold_project_rows(
+        tops, project_of, space_of, counts, heads, with_updates=with_updates,
+    )
+
+
+def home_totals(
+    counts: Any,
+    space_of: dict[str, str],
+    project_of: dict[str, str],
+    project_rows: list[dict[str, Any]],
+) -> dict[str, int]:
+    """AH-3 (task 5130, ``navigation_shell.md`` §4.6.7): the figures of the
+    Projects Home, over ONE set. Pure.
+
+    The set is every task that the old totals count (a node of the visible
+    forest, ``space_of``) plus every task under a project row whose parent
+    the member cannot see (``project_of``). So each project row is part of
+    these totals, and a row never shows an overdue task that the totals
+    leave out. ``projects_active`` counts the rows with the status
+    ``active``. A task counts once, because a node maps to one id.
+    """
+    overdue = due = 0
+    for row in counts:
+        pid = str(row.project_id)
+        if pid not in space_of and pid not in project_of:
+            continue
+        overdue += int(row.overdue or 0)
+        due += int(getattr(row, "due_next_7d", 0) or 0)
+    active = sum(1 for r in project_rows if r.get("status") == "active")
+    return {"projects_active": active, "overdue": overdue, "due_next_7d": due}
+
+
 @router.get("/summary")
 async def get_portfolio_summary(
     user: UserContext = Depends(get_current_user),
@@ -881,6 +1114,14 @@ async def get_portfolio_summary(
     The scope here is the visible forest rather than one subtree, so
     `children` are the SPACES and `projects` counts every project under
     them.
+
+    AH-2 (task 5129) adds ``project_rows``: one row for each project of the
+    same forest, for the Projects Home (``navigation_shell.md`` §4.6.7).
+    ``projects`` stays the count. :func:`portfolio_project_rows` builds it.
+
+    AH-3 (task 5130) adds ``home_totals`` (:func:`home_totals`): the Home's
+    overdue, due-in-7-days and active counts over the old set plus the rows
+    under a hidden parent. The old ``overdue`` key does not change.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -888,7 +1129,7 @@ async def get_portfolio_summary(
         # count and its tasks. The sidebar tree still returns archived rows
         # on purpose (it splits them out), so the filter lives here.
         rows = [
-            r for r in await _visible_projects(db, user)
+            r for r in await _visible_projects(db, user, vis)
             if getattr(r, "archived_at", None) is None
         ]
 
@@ -911,22 +1152,16 @@ async def get_portfolio_summary(
             _claim(str(root.id), str(root.id))
 
         counts = (await db.execute(
-            text(
-                f"SELECT t.project_id, s.category, count(*) AS n,"
-                f"       count(*) FILTER ("
-                f"         WHERE t.due_at IS NOT NULL"
-                f"           AND {overdue_sql()}"
-                f"           AND s.category <> ALL(CAST(:closed AS text[]))"
-                f"       ) AS overdue"
-                f"  FROM pm_tasks t"
-                f"  JOIN pm_task_statuses s ON s.id = t.status_id"
-                f" WHERE t.archived_at IS NULL"
-                f"   AND ({task_visibility_clause(vis, 't')})"
-                f" GROUP BY t.project_id, s.category"
-            ),
+            text(portfolio_counts_sql(task_visibility_clause(vis, "t"))),
             {**vis.params, "closed": sorted(CLOSING_CATEGORIES),
              "day_start": await reader_day_start(db, vis.email)},
         )).fetchall()
+        # AH-2 (task 5129): one row per project, on the SAME forest.
+        project_of: dict[str, str] = {}
+        project_rows = await portfolio_project_rows(
+            db, vis, rows, roots, by_parent, space_of, counts,
+            project_of_out=project_of,
+        )
 
     totals: dict[str, int] = {}
     overdue_total = 0
@@ -983,6 +1218,9 @@ async def get_portfolio_summary(
             }
             for root in roots
         ],
+        "project_rows": project_rows,
+        # AH-3 (task 5130): the Home's figures, over the rows' set too.
+        "home_totals": home_totals(counts, space_of, project_of, project_rows),
     }
 
 

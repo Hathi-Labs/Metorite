@@ -70,6 +70,26 @@ the command it copies ``/workspace`` back out, as a tar on the stdout of
 ``docker exec``, and writes each changed file through the safe opener. Only
 the ``code_task`` target runs there. Outside dev (``acb_env``) the remote
 backend refuses ``runc``.
+
+**The broker socket (BH-3a, ``box_hardening.md`` §5 BH-3).** When the setting
+``sandbox_broker_socket`` names a path, this process is a CLIENT of the broker
+unit. Module :func:`run_compute` then sends its request through
+``orchestrator.sandbox_broker_client``, and :func:`start_sandbox_broker` does
+not sweep. ``acquire``, ``acquire_tool`` and ``grant_egress`` raise
+:class:`SandboxUnavailable`, and ``covers`` is False. So this process starts no
+container and removes none. The one-org lock of ``docker-remote`` and the
+sweep live in one process, the server's. The empty value (the default) keeps
+the in-process path. The server module ``orchestrator.sandbox_broker_server``
+marks its own broker with :meth:`SandboxBroker.serve_socket`. Fence:
+``tests/unit/test_sandbox_broker_socket.py``.
+
+**The tools target through the socket (BH-3b).** In client mode
+:meth:`SandboxBroker.acquire_tool` no longer raises. The broker unit starts
+the container, and the handle here holds its ``lease``. Each call on such a
+handle goes through ``orchestrator.sandbox_broker_client``. This process
+builds the copy-in archive and applies the copy-out archive (:class:`WireCopy`),
+and the broker unit runs each ``docker exec``. ``acquire`` (``code_task`` and
+``projects``) still raises :class:`SandboxUnavailable` in client mode.
 """
 from __future__ import annotations
 
@@ -168,7 +188,10 @@ MAF_CODING_TARGETS = frozenset(
 #: ``tests/unit/test_sandbox_broker_compute.py``.
 COMPUTE_AGENT = "compute"
 #: The tmpfs is owned by the run's uid, or the non-root user cannot write it.
-COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=64m"
+#: Task 5399: it holds the inputs (at most :data:`COMPUTE_MAX_INPUT_BYTES`),
+#: ``out/`` and the scratch files of the code, so it is larger than that cap.
+#: Its pages count against ``COMPUTE_MEMORY``, so it adds no memory to the box.
+COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=192m"
 COMPUTE_OUT_TARGET = "/workspace/out"
 COMPUTE_CPUS = "1"
 COMPUTE_MEMORY = "1g"
@@ -179,7 +202,9 @@ COMPUTE_STREAM_CAP = 256 * 1024
 COMPUTE_MAX_FILES = 5
 COMPUTE_MAX_FILE_BYTES = 1024 * 1024
 COMPUTE_MAX_TOTAL_BYTES = 3 * 1024 * 1024
-COMPUTE_MAX_INPUT_BYTES = 8 * 1024 * 1024
+#: Task 5399 (the owner table of task 5428): twice the 64 MiB bound of the
+#: ``compute_run`` tool (``acb_skills.compute_run.MAX_INPUT_BYTES``).
+COMPUTE_MAX_INPUT_BYTES = 128 * 1024 * 1024
 COMPUTE_OUT_SUFFIXES = frozenset({"csv", "png", "json", "txt"})
 _COMPUTE_INPUT_NAME = re.compile(r"^(main\.py|inputs/tr_[0-9a-f]{8}\.txt)$")
 _COMPUTE_OUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -349,6 +374,14 @@ _RUN_TIMEOUT_SECONDS = 60.0
 #: that timed out. The daemon can make it after the CLI died.
 _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
+#: Task 5399: the age at which the reaper takes a compute container for a
+#: crashed run. A run that works holds it at most for the put of the inputs
+#: (``_SMALL_TIMEOUT_SECONDS``), the script and its grace, and the collect
+#: of ``out/`` (``_SMALL_TIMEOUT_SECONDS``). One more grace covers the end.
+COMPUTE_STALE_AFTER_S = (
+    _SMALL_TIMEOUT_SECONDS + COMPUTE_MAX_TIMEOUT_S + _HOST_GRACE_SECONDS
+    + _SMALL_TIMEOUT_SECONDS + _HOST_GRACE_SECONDS
+)
 #: Task 4003: a container of ``docker run --rm`` that stopped is in removal
 #: by the daemon, so an ``rm -f`` answers "already in progress". The broker
 #: polls for at most that much time on its clock, in steps of
@@ -663,15 +696,28 @@ def _scrub(text: str, *, model: bool = False) -> str:
     for rx in (REDACTION_BEARER, *REDACTION_SHAPES):
         out = rx.sub("(secret)", out)
     if model:
-        # The model also gets no host of the sandbox box and no port.
+        # The model also gets no host of the sandbox box and no port. The
+        # dialled address goes first (task 4890): after the host swap, the
+        # \S+ of _DIAL ate only "(sandbox" and left "box):<port>".
+        out = _PORT_WORDS.sub(r"\1(port)", out)
+        out = _DIAL.sub(r"\1(sandbox box)", out)
         raw = str(getattr(settings, "sandbox_docker_host", "") or "").strip()
         with contextlib.suppress(ValueError):
             host = urlsplit(raw).hostname if raw else None
             if host:
                 out = re.sub(rf"(?<![\w.-]){re.escape(host)}(?![\w-]|\.[\w-])", "(sandbox box)", out)
-        out = _PORT_WORDS.sub(r"\1(port)", out)
-        out = _DIAL.sub(r"\1(sandbox box)", out)
     return out
+
+
+def scrub_for_model(text: str) -> str:
+    """*text* as the model may read it: :func:`_scrub` with ``model=True``.
+
+    Task 4890: the public door to the one scrub of the broker, for a caller
+    outside this module (the tool build session, and SBX-12 next). It adds
+    no rule of its own, so no second scrubber exists. Scrub the WHOLE text
+    first, and cut it after, so a cut never splits a secret out of its shape.
+    """
+    return _scrub(text, model=True)
 
 
 def _scrub_address(text: str, raw: str) -> str:
@@ -964,14 +1010,54 @@ def read_run_binding() -> RunBinding:
     org = _bound_org()
     if not org:
         raise SandboxRefused("This run has no organization, so no sandbox can start.")
-    from acb_skills.agent_paths import InvalidAgentName, require_agent_name
     from acb_skills.write_artifact import artifact_context
 
     ctx = artifact_context()
-    agent = str(ctx.get("agent_name") or "")
-    thread = str(ctx.get("session_id") or "")
-    workspace = str(ctx.get("workspace_root") or "")
-    instance = str(ctx.get("instance") or "")
+    return run_binding_for(
+        org=org,
+        agent=str(ctx.get("agent_name") or ""),
+        thread=str(ctx.get("session_id") or ""),
+        instance=str(ctx.get("instance") or ""),
+        workspace=str(ctx.get("workspace_root") or ""),
+        member=str(ctx.get("member") or ""),
+    )
+
+
+def run_keys() -> dict[str, str]:
+    """The six keys of the bound run, as the broker socket sends them (BH-3b).
+
+    They come from the run binding alone (R5). The broker unit checks each
+    one again with :func:`tool_binding_for`. Raises :class:`SandboxRefused`.
+    """
+    org = _bound_org()
+    if not org:
+        raise SandboxRefused("This run has no organization, so no sandbox can start.")
+    from acb_skills.write_artifact import artifact_context
+
+    ctx = artifact_context()
+    return {
+        "org": org,
+        "agent": str(ctx.get("agent_name") or ""),
+        "thread": str(ctx.get("session_id") or ""),
+        "instance": str(ctx.get("instance") or ""),
+        "workspace": str(ctx.get("workspace_root") or ""),
+        "member": str(ctx.get("member") or ""),
+    }
+
+
+def run_binding_for(
+    *, org: str, agent: str, thread: str, instance: str, workspace: str, member: str,
+) -> RunBinding:
+    """The checks of :func:`read_run_binding`, on keys that the caller read.
+
+    The in-process path reads them from the run binding. The broker unit
+    reads them from a socket frame, after :func:`tool_binding_for` checked
+    their shape (BH-3b). The mount source comes from
+    :func:`_mount_source_for`, so a working dir outside the sandbox roots is
+    refused. Raises :class:`SandboxRefused`.
+    """
+    from acb_skills.agent_paths import InvalidAgentName, require_agent_name
+
     if not (agent and thread and workspace):
         raise SandboxRefused("No run is bound on this frame, so no sandbox can start.")
     try:
@@ -981,7 +1067,7 @@ def read_run_binding() -> RunBinding:
     source = _mount_source_for(agent, instance, org, workspace)
     return RunBinding(
         org=org, agent=agent, thread=thread, instance=instance, workspace=source,
-        member=str(ctx.get("member") or ""),
+        member=member,
     )
 
 
@@ -1011,6 +1097,119 @@ def read_tool_binding() -> RunBinding:
     binding = replace(read_run_binding(), agent=USER_TOOL_AGENT)
     _require_thread_slug(binding)
     return binding
+
+
+#: BH-3a: the org of a broker-socket request. An org id is a UUID, so this
+#: refuses no real org, and it refuses ``*``, a space and a control byte.
+_SOCKET_ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+#: BH-3a: the longest thread id and member that a socket request may carry.
+_SOCKET_THREAD_MAX = 512
+_SOCKET_MEMBER_MAX = 320
+#: BH-3a: a compute container mounts nothing, so a socket binding names no
+#: working dir. This path is never read, written or mounted.
+_NO_WORKSPACE = Path(os.devnull)
+
+
+def compute_binding_for(org: object, member: object, thread: object) -> RunBinding:
+    """A ``compute`` binding from the keys of a broker-socket request (BH-3a).
+
+    The server process has no run binding. The gateway read the org, the
+    member and the thread from ITS run binding (R5), and the server checks
+    each value here. It never calls :func:`_mount_source_for`, because a
+    compute container mounts nothing. Raises :class:`SandboxRefused`.
+    """
+    if not isinstance(org, str) or not _SOCKET_ORG.fullmatch(org):
+        raise SandboxRefused("A compute run needs one valid organization.")
+    if (
+        not isinstance(thread, str) or not thread or len(thread) > _SOCKET_THREAD_MAX
+        or not thread.isprintable()
+    ):
+        raise SandboxRefused("A compute run needs one valid thread.")
+    if (
+        not isinstance(member, str) or len(member) > _SOCKET_MEMBER_MAX
+        or not member.isprintable()
+    ):
+        raise SandboxRefused("The member of this compute run is not valid.")
+    return RunBinding(
+        org=org, agent=COMPUTE_AGENT, thread=thread, instance="",
+        workspace=_NO_WORKSPACE, member=member,
+    )
+
+
+#: BH-3b: the longest agent name, store key and working dir of a socket request.
+_SOCKET_KEY_MAX = 512
+_SOCKET_PATH_MAX = 4096
+
+
+def _socket_text(value: object, limit: int, *, empty: bool) -> str:
+    """A text key of a socket request. Raises :class:`SandboxRefused`."""
+    if (
+        not isinstance(value, str) or len(value) > limit or not value.isprintable()
+        or (not empty and not value)
+    ):
+        raise SandboxRefused("A key of this sandbox request is not valid.")
+    return value
+
+
+def sandbox_binding_for(
+    org: object, agent: object, thread: object, instance: object,
+    workspace: object, member: object, *, what: str = "sandbox",
+) -> RunBinding:
+    """A run binding from the six keys of a broker-socket request (BH-3b2).
+
+    The gateway read the six keys from ITS run binding (:func:`run_keys`,
+    R5). The broker unit checks the shape of each, then runs the checks of
+    :func:`read_run_binding`: a valid agent name, and a working dir that
+    :func:`_mount_source_for` finds under the sandbox roots and of this org.
+    The ``acquire`` and ``end_run`` verbs use it. Raises :class:`SandboxRefused`.
+    """
+    if not isinstance(org, str) or not _SOCKET_ORG.fullmatch(org):
+        raise SandboxRefused(f"A {what} needs one valid organization.")
+    return run_binding_for(
+        org=org,
+        agent=_socket_text(agent, _SOCKET_KEY_MAX, empty=False),
+        thread=_socket_text(thread, _SOCKET_THREAD_MAX, empty=False),
+        instance=_socket_text(instance, _SOCKET_KEY_MAX, empty=True),
+        workspace=_socket_text(workspace, _SOCKET_PATH_MAX, empty=False),
+        member=_socket_text(member, _SOCKET_MEMBER_MAX, empty=True),
+    )
+
+
+def tool_binding_for(
+    org: object, agent: object, thread: object, instance: object,
+    workspace: object, member: object,
+) -> RunBinding:
+    """A ``tools`` binding from the keys of a broker-socket request (BH-3b).
+
+    The checks of :func:`sandbox_binding_for`, then the checks of
+    :func:`read_tool_binding`: the agent becomes ``user-tool``, and the
+    thread must name a folder. Raises :class:`SandboxRefused`.
+    """
+    from dataclasses import replace
+
+    binding = sandbox_binding_for(
+        org, agent, thread, instance, workspace, member, what="tool sandbox",
+    )
+    binding = replace(binding, agent=USER_TOOL_AGENT)
+    _require_thread_slug(binding)
+    return binding
+
+
+def broker_socket_path(settings: Any | None = None) -> str:
+    """The socket of the broker unit, or ``""`` for the in-process path (BH-3a).
+
+    A value makes this process a client of the broker unit. It reads the
+    setting on each call. Only the gateway side asks this. The server marks its
+    own broker with :meth:`SandboxBroker.serve_socket`, so the server never
+    becomes a client of itself.
+    """
+    source = settings if settings is not None else get_settings()
+    return str(getattr(source, "sandbox_broker_socket", "") or "").strip()
+
+
+SOCKET_MODE_UNAVAILABLE = (
+    "The sandbox runs in the broker unit, and this process starts no container."
+)
 
 
 def compute_enabled(org: str | None) -> bool:
@@ -1108,6 +1307,29 @@ def _compute_production_guard(settings: Any) -> None:
         raise SandboxRefused(
             "Compute runs in production only on a remote gVisor backend."
         )
+
+
+ACQUIRE_OUT_OF_SCOPE = (
+    "MAF_CODING_SCOPE does not name this target for this organization, "
+    "so the sandbox starts nothing."
+)
+
+
+def check_acquire_scope(binding: RunBinding) -> None:
+    """The scope of :meth:`SandboxBroker.acquire` for *binding*. Raises :class:`SandboxRefused`.
+
+    The ``compute`` and ``tools`` targets have their own way in. Each other
+    target needs ``MAF_CODING_SCOPE`` to name it for the org. It reads the
+    settings of THIS process. The in-process acquire calls it, and the broker
+    unit calls it again before any lock or Docker call (BH-3b2).
+    """
+    if binding.target == COMPUTE_TARGET:
+        raise SandboxRefused("The compute target starts only through run_compute.")
+    if binding.target == TOOLS_TARGET:
+        # SBX-4a: build_tool of SBX-4b is the one way in.
+        raise SandboxRefused("The tools target starts only through build_tool.")
+    if not maf_coding_scope_allows(binding.target, binding.org):
+        raise SandboxRefused(ACQUIRE_OUT_OF_SCOPE)
 
 
 TOOLS_PRODUCTION_ONLY_REMOTE = (
@@ -2038,7 +2260,33 @@ class CollectResult:
     stdout: bytes
     stderr: bytes
     timed_out: bool
+    #: True when the cap cut either stream. It is the OR of the two flags
+    #: below, so an older caller does not change.
     truncated: bool
+    #: Task 5376: which stream the cap cut.
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+
+
+#: The bytes of a token-like run, ``[A-Za-z0-9_\-.+/=~]`` (task 5354). A cut
+#: inside such a run leaves two fragments that no scrub shape matches, so
+#: :meth:`CappedOutput.text` drops the run on each side of the cut.
+_TOKEN_RUN_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.+/=~"
+)
+
+
+def _drop_cut_edge(head: bytes | bytearray) -> bytes:
+    """*head* with no token-like run at its end (tasks 5354 and 5376).
+
+    A caller passes the kept head of a stream that a cap cut. The cut can
+    leave the prefix of a secret, too short for its scrub shape. This drops
+    that prefix, so the scrub after it has no fragment to miss.
+    """
+    end = len(head)
+    while end and head[end - 1] in _TOKEN_RUN_BYTES:
+        end -= 1
+    return bytes(head[:end])
 
 
 class CappedOutput:
@@ -2069,13 +2317,29 @@ class CappedOutput:
         return self.total > len(self._head) + len(self._tail)
 
     def text(self) -> str:
-        head = self._head.decode("utf-8", errors="replace")
-        tail = self._tail.decode("utf-8", errors="replace")
+        """The kept output. An untruncated output keeps every byte.
+
+        Task 5354: a cut can split a secret in two, and then no scrub shape
+        matches either half. So a truncated output drops the token-like run
+        at the end of the head and at the start of the tail. The marker
+        names how many characters it dropped.
+        """
         if not self.truncated:
-            return head + tail
+            return (self._head.decode("utf-8", errors="replace")
+                    + self._tail.decode("utf-8", errors="replace"))
+        kept = _drop_cut_edge(self._head)
+        head_cut = len(self._head) - len(kept)
+        tail_cut = 0
+        while tail_cut < len(self._tail) and self._tail[tail_cut] in _TOKEN_RUN_BYTES:
+            tail_cut += 1
+        head = kept.decode("utf-8", errors="replace")
+        tail = self._tail[tail_cut:].decode("utf-8", errors="replace")
+        dropped = head_cut + tail_cut
+        note = (f" It drops {dropped} characters of a token-like run at the cut."
+                if dropped else "")
         marker = (
             f"\n... [output cut: {self.total} bytes in total. This shows the first "
-            f"{len(self._head)} and the last {len(self._tail)} bytes] ...\n"
+            f"{len(self._head)} and the last {len(self._tail)} bytes.{note}] ...\n"
         )
         return head + marker + tail
 
@@ -2204,11 +2468,16 @@ class DockerCLI:
             raise
         # SBX-15c: the compute run gives this stderr to the model. A dropped
         # ssh link puts the daemon address in it, so it is scrubbed here.
+        # Task 5376: a cut stderr first drops the token-like run at its edge.
+        # The stdout stays raw, because it can carry the tar of out/.
+        kept_err = _drop_cut_edge(err) if total[1] > cap else bytes(err)
         return CollectResult(
             rc=rc, stdout=bytes(out),
-            stderr=_scrub(err.decode("utf-8", errors="replace"), model=True).encode("utf-8"),
+            stderr=_scrub(kept_err.decode("utf-8", errors="replace"), model=True).encode("utf-8"),
             timed_out=timed_out,
             truncated=total[0] > cap or total[1] > cap,
+            stdout_truncated=total[0] > cap,
+            stderr_truncated=total[1] > cap,
         )
 
     async def stream(
@@ -2367,6 +2636,12 @@ class SandboxHandle:
     pushed: frozenset[str] = frozenset()
     #: The names that the last copy in did not send (:func:`unsent_note`).
     unsent: tuple[str, ...] = ()
+    #: BH-3b: the lease id in the broker unit, for a handle of the gateway in
+    #: client mode (``sandbox_broker_client.lease_tool``, and BH-3b2
+    #: ``lease_sandbox``). ``""`` for a
+    #: handle of this process. The broker sends each call on a leased handle
+    #: through the socket, so the caller sees one interface.
+    lease: str = ""
 
     @property
     def name(self) -> str:
@@ -2397,6 +2672,23 @@ class ExecResult:
     timed_out: bool = False
     restarted: bool = False
     message: str = ""
+
+
+@dataclass
+class WireCopy:
+    """The remote copy of one exec that the broker socket carries (BH-3b).
+
+    In the broker unit the host dir is not this process's to read or write.
+    The gateway builds the copy-in archive (:func:`write_push_archive`) and
+    sends it as *source*. The broker writes the copy-out archive to *sink*,
+    and the gateway applies it (:func:`apply_pull_archive`). Only the
+    ``docker exec`` of each copy runs here. *state* is ``none`` until the copy
+    out ran, then ``pulled`` or ``failed``.
+    """
+
+    source: BinaryIO
+    sink: BinaryIO
+    state: str = "none"
 
 
 # ── The remote copy (SBX-15) ─────────────────────────────────────────────────
@@ -3170,12 +3462,44 @@ class SandboxBroker:
         #: and the clock time until which the reaper looks for that container.
         #: An empty lookup keeps such an entry until then.
         self._late_starts: dict[str, float] = {}
+        #: BH-3a: True in the broker unit, the server of the broker socket.
+        #: There the socket setting never makes this broker a client.
+        self._serves = False
+        #: BH-3b: the (working dir, thread) of each run that leased a
+        #: ``tools`` container in the broker unit. Only its end sends
+        #: ``end_run`` through the socket, so a run of any other agent pays
+        #: nothing.
+        self._proxy_runs: set[tuple[Path, str]] = set()
+        #: BH-3b2: the ``covers`` answers of the broker unit, by (agent, org),
+        #: with the clock time of each answer. :meth:`_socket_covers` reads them.
+        self._cover_answers: dict[tuple[str, str], tuple[bool, float]] = {}
+        #: BH-3b2: each leased handle of this process, by its lease id. The
+        #: quota of :meth:`writes_refused` and the lock of a dir read it.
+        self._leased: dict[str, SandboxHandle] = {}
+        self._cover_probes: dict[tuple[str, str], asyncio.Task[bool]] = {}
 
     # ── settings and state ──────────────────────────────────────────────────
 
     @staticmethod
     def _settings() -> Any:
         return get_settings()
+
+    def serve_socket(self) -> None:
+        """Mark this broker as the one of the broker unit (BH-3a).
+
+        Only ``orchestrator.sandbox_broker_server`` calls it. The broker then
+        runs its containers in this process, whatever ``sandbox_broker_socket``
+        holds, because this process IS the end of that socket.
+        """
+        self._serves = True
+
+    def _client_mode(self) -> bool:
+        """True when the broker unit runs the sandbox, and this process may not (BH-3a)."""
+        return not self._serves and bool(broker_socket_path(self._settings()))
+
+    def _refuse_in_client_mode(self) -> None:
+        if self._client_mode():
+            raise SandboxUnavailable(SOCKET_MODE_UNAVAILABLE)
 
     def state_dir(self) -> Path:
         """The broker's own dir. It must lie outside every mount root."""
@@ -3390,6 +3714,27 @@ class SandboxBroker:
 
         *org* is the run's own tenant, from the run binding. ``*`` is never an
         organization here, so it is never covered.
+
+        BH-3b2: in client mode conditions 1 and 2 are the answer of the broker
+        unit (:meth:`_socket_covers`), with ITS settings. Condition 3 stays
+        here, because the seam is in this process.
+        """
+        if not agent or not org or org == "*":
+            return False
+        if target_for_agent(agent) != PROJECTS_TARGET:
+            return False
+        if self._client_mode():
+            if not self._socket_covers(agent, org):
+                return False
+        elif not self.covers_here(agent, org):
+            return False
+        return _host_shell_withheld(agent)
+
+    def covers_here(self, agent: str, org: str) -> bool:
+        """Conditions 1 and 2 of :meth:`covers`, in this process (BH-3b2).
+
+        The broker unit answers the ``covers`` verb with it. It does not
+        check condition 3, because the seam is in the gateway.
         """
         if not agent or not org or org == "*":
             return False
@@ -3399,9 +3744,50 @@ class SandboxBroker:
             return False
         if not self._target_runs_here(PROJECTS_TARGET):
             return False
-        if not self.healthy():
-            return False
-        return _host_shell_withheld(agent)
+        return self.healthy()
+
+    def _socket_covers(self, agent: str, org: str) -> bool:
+        """The ``covers`` answer of the broker unit (BH-3b2).
+
+        As :meth:`healthy`, the answer is cached for ``_HEALTH_TTL_SECONDS``.
+        A stale answer starts a probe in the background and is used until the
+        probe ends. Before the first answer, and after a probe that failed,
+        it is False, so a broker unit that is down fails closed.
+        """
+        key = (agent, org)
+        answer = self._cover_answers.get(key)
+        if answer is None or self._clock() - answer[1] > _HEALTH_TTL_SECONDS:
+            self._schedule_cover_probe(key)
+        return answer is not None and answer[0]
+
+    def _schedule_cover_probe(self, key: tuple[str, str]) -> None:
+        probe = self._cover_probes.get(key)
+        if probe is not None and not probe.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        probe = loop.create_task(self.probe_socket_covers(*key))
+        self._cover_probes[key] = probe
+
+        def _forget(done: asyncio.Task[bool]) -> None:
+            # Fix round 1: keep no task that is done, one per (agent, org).
+            if self._cover_probes.get(key) is done:
+                del self._cover_probes[key]
+
+        probe.add_done_callback(_forget)
+
+    async def probe_socket_covers(self, agent: str, org: str) -> bool:
+        """Ask the broker unit for its ``covers`` answer. Records and returns it.
+
+        A broker unit that does not answer gives False. Never raises.
+        """
+        from orchestrator import sandbox_broker_client
+
+        ok = await sandbox_broker_client.covers(self, agent, org)
+        self._cover_answers[(agent, org)] = (ok, self._clock())
+        return ok
 
     def _backend(self) -> str:
         """The backend of this broker now. Raises :class:`SandboxUnavailable`."""
@@ -3587,19 +3973,26 @@ class SandboxBroker:
         Cancel-safe (review P1-b): an error or a cancel at any step after the
         claim unregisters the new handle, or gives back the lease of a reused
         one. No handle stays ``starting`` and no slot of a cap stays taken.
+
+        BH-3b2: in client mode the broker unit runs it, through
+        ``sandbox_broker_client.lease_sandbox``. The handle that comes back
+        has the same interface, and each call on it goes through the socket.
         """
-        binding = read_run_binding()
-        if binding.target == COMPUTE_TARGET:
-            raise SandboxRefused("The compute target starts only through run_compute.")
-        if binding.target == TOOLS_TARGET:
-            # SBX-4a: the target is in the scope set, and nothing starts it
-            # yet. build_tool of SBX-4b is the one way in.
-            raise SandboxRefused("The tools target starts only through build_tool.")
-        if not maf_coding_scope_allows(target_for_agent(binding.agent), binding.org):
-            raise SandboxRefused(
-                "MAF_CODING_SCOPE does not name this target for this organization, "
-                "so the sandbox starts nothing."
-            )
+        if self._client_mode():
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.lease_sandbox(self)
+        return await self.acquire_bound(read_run_binding())
+
+    async def acquire_bound(self, binding: RunBinding) -> SandboxHandle:
+        """:meth:`acquire` for a *binding* that the caller built (BH-3b2).
+
+        The in-process path passes :func:`read_run_binding`. The broker unit
+        passes :func:`sandbox_binding_for`, from the keys that the gateway
+        sent. In client mode it raises :class:`SandboxUnavailable` first.
+        """
+        self._refuse_in_client_mode()
+        check_acquire_scope(binding)
         backend = self._backend()
         self._check_target(binding, backend)
         if binding.target == PROJECTS_TARGET:
@@ -3920,8 +4313,27 @@ class SandboxBroker:
         SBX-15b1 (§12.10 D6, D7): outside dev it refuses unless the backend is
         ``docker-remote`` under ``runsc``. On that backend the reuse and the
         claim compare ``remote``, so an idle remote container is reused.
+
+        BH-3b: in client mode the broker unit runs it, through
+        ``sandbox_broker_client.lease_tool``. The handle that comes back has
+        the same interface, and each call on it goes through the socket.
         """
-        binding = read_tool_binding()
+        if self._client_mode():
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.lease_tool(self)
+        return await self.acquire_tool_bound(read_tool_binding())
+
+    async def acquire_tool_bound(self, binding: RunBinding) -> SandboxHandle:
+        """:meth:`acquire_tool` for a *binding* that the caller built (BH-3b).
+
+        The in-process path passes :func:`read_tool_binding`. The broker unit
+        passes :func:`tool_binding_for`, from the keys that the gateway sent.
+        In client mode it raises :class:`SandboxUnavailable` first.
+        """
+        self._refuse_in_client_mode()
+        if binding.target != TOOLS_TARGET:
+            raise SandboxRefused("Only a tools binding starts here.")
         if not tools_enabled(binding.org):
             raise SandboxRefused(
                 "The tools target is off for this organization: MAF_CODING_SCOPE "
@@ -3969,6 +4381,11 @@ class SandboxBroker:
         It frees the (org, thread) of the build, and marks the container idle
         through :meth:`release`.
         """
+        if handle.lease:
+            from orchestrator import sandbox_broker_client
+
+            await sandbox_broker_client.release_lease(self, handle)
+            return
         self._tool_builds.discard((handle.org, handle.binding.thread))
         try:
             await self.release(handle)
@@ -3976,7 +4393,15 @@ class SandboxBroker:
             _log.warning("sandbox_broker.tool_release_failed", error=str(exc)[:300])
 
     async def release(self, handle: SandboxHandle) -> None:
-        """Mark the container idle. A container past its lifetime stops now."""
+        """Mark the container idle. A container past its lifetime stops now.
+
+        BH-3b: a leased handle ends its lease in the broker unit.
+        """
+        if handle.lease:
+            from orchestrator import sandbox_broker_client
+
+            await sandbox_broker_client.release_lease(self, handle)
+            return
         handle.leases = max(0, handle.leases - 1)
         handle.last_used = self._clock()
         lifetime = float(getattr(self._settings(), "sandbox_max_lifetime_seconds", 7200))
@@ -4165,9 +4590,12 @@ class SandboxBroker:
         """True while a container on *workspace* is over its quota (§7.1 rule 10).
 
         The file tools refuse a write then, and still allow a delete.
+        BH-3b2: a leased handle of this process counts too, because this
+        process measures its quota.
         """
         return any(
-            h.binding.mount_root == workspace and h.over_quota for h in self._live.values()
+            h.binding.mount_root == workspace and h.over_quota
+            for h in (*self._live.values(), *self._leased.values())
         )
 
     async def end_run(self) -> bool:
@@ -4190,10 +4618,14 @@ class SandboxBroker:
         WS-43g1 (§7.3): the run's end revokes each egress grant of its thread
         first, so no grant outlives its run, and the container is back on
         ``--network none``.
+
+        BH-3b: in client mode it deletes the run data that this process
+        recorded, and a run that leased a ``tools`` container sends
+        ``end_run`` to the broker unit.
         """
         if (
             not self._run_data and not any(h.remote for h in self._live.values())
-            and not self._grants
+            and not self._grants and not self._proxy_runs
         ):
             return False
         from acb_skills.write_artifact import artifact_context
@@ -4207,6 +4639,23 @@ class SandboxBroker:
             workspace = Path(raw).resolve()
         except (OSError, RuntimeError):
             return False
+        ended = False
+        if (workspace, thread) in self._proxy_runs:
+            # The broker unit first: it revokes the grants of the run, as the
+            # in-process path does before it deletes the run data.
+            from orchestrator import sandbox_broker_client
+
+            self._proxy_runs.discard((workspace, thread))
+            ended = await sandbox_broker_client.end_run(self)
+        return await self.end_run_for(workspace, thread) or ended
+
+    async def end_run_for(self, workspace: Path, thread: str) -> bool:
+        """:meth:`end_run` for the run of (*workspace*, *thread*) (BH-3b).
+
+        The in-process path reads both from the run binding. The broker unit
+        passes the keys of the gateway's ``end_run`` request, after
+        :func:`tool_binding_for` checked them.
+        """
         revoked = await self._revoke_for_run(workspace, thread) if self._grants else False
         rels = sorted(self._run_data.get((workspace, thread)) or ())
         remote = [
@@ -5006,7 +5455,28 @@ class SandboxBroker:
         SBX-15b2 (§12.10 D3): on ``docker-remote`` only a ``tools`` handle
         gets a grant. The broker pushes the grants file into the remote proxy,
         and a failed push raises, so no grant opens.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
+        BH-3b: a leased handle gets its grant in the broker unit.
         """
+        if handle is not None and handle.lease:
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.grant_egress(self, handle, reason, hosts)
+        return await self.grant_egress_bound(handle, reason, hosts)
+
+    async def grant_egress_bound(
+        self, handle: SandboxHandle, reason: str, hosts: Sequence[str],
+        *, inputs: tuple[str, str] | None = None,
+    ) -> EgressGrant:
+        """:meth:`grant_egress` with the run and the approver of the grant (BH-3b).
+
+        The in-process path passes no *inputs*, so :meth:`_grant_inputs`
+        reads them from the run binding. The broker unit has no run binding,
+        so it passes the two values that the gateway read from ITS binding.
+        In client mode it raises :class:`SandboxUnavailable` first.
+        """
+        self._refuse_in_client_mode()
         settings = self._settings()
         if not egress_enabled(settings):
             raise SandboxRefused(EGRESS_OFF)
@@ -5024,7 +5494,9 @@ class SandboxBroker:
             raise SandboxRefused(
                 f"The {handle.binding.target} target never gets network access."
             )
-        run, approver = self._grant_inputs(handle)
+        run, approver = inputs if inputs is not None else self._grant_inputs(handle)
+        if not run or not approver:
+            raise SandboxRefused("No member is bound to this run, so no one can approve egress.")
         names = check_grant_hosts(hosts, settings)
         ttl = int(getattr(settings, "sandbox_egress_grant_ttl_seconds", 1800))
         if ttl <= 0:
@@ -5095,7 +5567,13 @@ class SandboxBroker:
         The run's end calls it. The token dies in the file FIRST, then the
         container is recreated through :meth:`_restart` with every mount of
         §7.1 rule 5. Returns ``False`` when the handle had no grant.
+
+        BH-3b: a leased handle ends its grant in the broker unit.
         """
+        if handle.lease:
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.revoke_egress(self, handle)
         if handle.egress is None:
             return False
         async with handle.lock:
@@ -5218,7 +5696,7 @@ class SandboxBroker:
 
     async def exec(
         self, handle: SandboxHandle, command: str, timeout_s: float,
-        *, env_file: Mapping[str, str] | None = None,
+        *, env_file: Mapping[str, str] | None = None, copy: WireCopy | None = None,
     ) -> ExecResult:
         """Run one command in the container, under the lock of its mount source.
 
@@ -5239,7 +5717,19 @@ class SandboxBroker:
         only THEN frees the dir. This frame waits for that task and re-raises.
         A second cancel ends the wait early, and the dir stays locked until the
         sweep ends (review round 2).
+
+        BH-3b: a leased handle runs the command in the broker unit
+        (``sandbox_broker_client.tool_exec``). There the server passes
+        *copy*, so the copy in and the copy out of a remote container use
+        the archives that the socket carries, and this process neither reads
+        nor writes the host dir. The gateway then measures the quota.
         """
+        if handle.lease:
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.tool_exec(
+                self, handle, command, timeout_s, env_file=env_file,
+            )
         if not isinstance(command, str) or not command.strip():
             raise SandboxRefused("The command is empty.")
         if env_file is not None:
@@ -5261,7 +5751,7 @@ class SandboxBroker:
                     write_exec_env_file, self._egress_dir() / "env", env_file,
                 )
             try:
-                return await self._exec_locked(handle, command, timeout, env_path)
+                return await self._exec_locked(handle, command, timeout, env_path, copy)
             except BaseException:
                 handed_off = True
                 cleanup = self._spawn_background(self._clean_after_abort(handle))
@@ -5293,11 +5783,19 @@ class SandboxBroker:
 
     async def _exec_locked(
         self, handle: SandboxHandle, command: str, timeout: int, env_path: Path | None = None,
+        copy: WireCopy | None = None,
     ) -> ExecResult:
         cap = int(getattr(self._settings(), "sandbox_output_cap_bytes", 12288))
+        if copy is not None and not handle.remote:
+            raise SandboxUnavailable(
+                "The sandbox backend changed under this container, so nothing ran."
+            )
         if handle.remote:
             # SBX-15: the container sees the working dir only through a copy.
-            await self._push(handle)
+            if copy is None:
+                await self._push(handle)
+            else:
+                await self._push_wire(handle, copy)
         handle.last_used = self._clock()
         started = time.monotonic()
         result = await self._docker.stream(
@@ -5315,13 +5813,18 @@ class SandboxBroker:
             )
         restarted = not await self._kill_strays(handle)
         # The copy out comes BEFORE a restart: the tmpfs dies with the container.
-        copy_note = await self._pull(handle) if handle.remote else ""
+        copy_note = ""
+        if handle.remote:
+            copy_note = await (self._pull(handle) if copy is None else self._pull_wire(handle, copy))
         if restarted:
             await self._restart(handle, "survivor")
-        await self.measure_workspace(handle)
+        if copy is None:
+            # BH-3b: with a wire copy the gateway holds the host dir, and
+            # measures it after it applied the copy out.
+            await self.measure_workspace(handle)
         handle.last_used = self._clock()
         timed_out = result.host_timed_out or (result.rc == 137 and elapsed >= timeout - 0.5)
-        unsent = unsent_note(handle.unsent) if handle.remote else ""
+        unsent = unsent_note(handle.unsent) if handle.remote and copy is None else ""
         notes = [
             note for note in (SURVIVOR_MESSAGE if restarted else "", copy_note, unsent) if note
         ]
@@ -5439,6 +5942,69 @@ class SandboxBroker:
         )
         return stray_note(done.strays)
 
+    async def _push_wire(self, handle: SandboxHandle, copy: WireCopy) -> None:
+        """:meth:`_push` with the archive that the gateway built (BH-3b).
+
+        The broker unit runs only the ``docker exec``. A failure raises
+        :class:`SandboxUnavailable`, and the command does not run.
+        """
+        started = time.monotonic()
+        await asyncio.to_thread(copy.source.seek, 0)
+        result = await self._docker.transfer(
+            ["exec", "-i", handle.name, "bash", "-c", PUSH_SCRIPT],
+            timeout=_TRANSFER_TIMEOUT_SECONDS, source=copy.source,
+        )
+        if result.rc != 0:
+            _log.warning(
+                "sandbox_broker.push_failed", name=handle.name, rc=result.rc,
+                error=result.stderr[-300:],
+            )
+            raise SandboxUnavailable(
+                "The files of the working dir could not be copied into the sandbox, "
+                "so nothing ran."
+            )
+        nbytes = await asyncio.to_thread(copy.source.tell)
+        _log.info(
+            "sandbox_broker.pushed", name=handle.name, bytes=nbytes,
+            ms=int((time.monotonic() - started) * 1000),
+        )
+
+    async def _pull_wire(self, handle: SandboxHandle, copy: WireCopy) -> str:
+        """:meth:`_pull` into the sink of the gateway (BH-3b). Never raises a sandbox error.
+
+        It writes the copy-out archive to *copy.sink* and sets
+        *copy.state*. The gateway applies the archive, so a failure here
+        gives the note at once, and the gateway writes nothing.
+        """
+        size = self._remote_size_mb() * _MIB
+        started = time.monotonic()
+        copy.state = "failed"
+        try:
+            result = await self._docker.transfer(
+                ["exec", handle.name, "bash", "-c", PULL_SCRIPT],
+                timeout=_TRANSFER_TIMEOUT_SECONDS, sink=copy.sink,
+                limit=2 * size + 16 * _MIB,
+            )
+        except (SandboxError, OSError) as exc:
+            _log.warning(
+                "sandbox_broker.pull_failed", name=handle.name,
+                error=f"{type(exc).__name__}: {str(exc)[:200]}",
+            )
+            return REMOTE_COPY_FAILED
+        if result.rc != 0:
+            _log.warning(
+                "sandbox_broker.pull_failed", name=handle.name, rc=result.rc,
+                error=result.stderr[-300:],
+            )
+            return REMOTE_COPY_FAILED
+        copy.state = "pulled"
+        nbytes = await asyncio.to_thread(copy.sink.tell)
+        _log.info(
+            "sandbox_broker.pulled_to_client", name=handle.name, bytes=nbytes,
+            ms=int((time.monotonic() - started) * 1000),
+        )
+        return ""
+
     @contextlib.asynccontextmanager
     async def host_files(self, handle: SandboxHandle) -> AsyncIterator[SandboxHandle]:
         """Hold the mount source's lock while the host reads or writes it.
@@ -5446,7 +6012,16 @@ class SandboxBroker:
         No exec of ANY container on this dir runs inside the block, and the
         kill sweep of rule 9 left no process behind. So no sandbox process
         races a host file call (§7.5).
+
+        BH-3b: a leased handle has the lock of this process. Each exec of it
+        holds that lock, from the copy in to the end of the copy out. Its
+        container runs on ``docker-remote``, so no sandbox process sees the
+        host dir.
         """
+        if handle.lease:
+            async with handle.lock:
+                yield handle
+            return
         await self._wait_ready(handle)
         async with handle.lock:
             self._require_live(handle)
@@ -5535,6 +6110,21 @@ class SandboxBroker:
         the host.
         """
         binding = read_compute_binding()
+        return await self.run_compute_bound(binding, files, timeout_s=timeout_s)
+
+    async def run_compute_bound(
+        self, binding: RunBinding, files: dict[str, bytes], *, timeout_s: int,
+    ) -> ComputeResult:
+        """:meth:`run_compute` for a *binding* that the caller built (BH-3a).
+
+        The in-process path passes :func:`read_compute_binding`. The broker
+        server passes :func:`compute_binding_for`, from the keys that the
+        gateway sent. It refuses a binding that is not ``compute``, and in
+        client mode it raises :class:`SandboxUnavailable` before any check.
+        """
+        self._refuse_in_client_mode()
+        if binding.target != COMPUTE_TARGET:
+            raise SandboxRefused("Only a compute binding runs here.")
         tar_in = build_compute_tar(files)
         if not compute_enabled(binding.org):
             raise SandboxRefused("Compute is not enabled for this organization.")
@@ -5582,10 +6172,25 @@ class SandboxBroker:
         finally:
             self._compute_drop(handle)
             await asyncio.shield(self._spawn_background(self._remove(handle)))
+        # Task 5376: the stdout goes to the model, so it gets the one model
+        # scrub, as the stderr does in collect. Two events can cut a stream
+        # inside a token: the cap, and a run that ended early. A run ends
+        # early on a timeout, with no rc, or on a signal. `timeout -s KILL`
+        # passes on the signal of its child, so docker reports 128 + the
+        # signal (134, 137, 139, 143), or a negative rc. Python buffers a
+        # pipe, so such an end can stop the bytes mid-token. Then the stdout
+        # and the stderr each drop the token-like run at their edge. collect
+        # already did this for a stderr that the cap cut.
+        raw_out, raw_err = ran.stdout, ran.stderr
+        ended_early = ran.timed_out or ran.rc is None or ran.rc < 0 or ran.rc > 128
+        if ran.stdout_truncated or ended_early:
+            raw_out = _drop_cut_edge(raw_out)
+        if ended_early:
+            raw_err = _drop_cut_edge(raw_err)
         return ComputeResult(
             exit_code=None if (timed_out or killed or ran.rc is None) else ran.rc,
-            stdout=ran.stdout.decode("utf-8", errors="replace"),
-            stderr=ran.stderr.decode("utf-8", errors="replace"),
+            stdout=scrub_for_model(raw_out.decode("utf-8", errors="replace")),
+            stderr=raw_err.decode("utf-8", errors="replace"),
             timed_out=timed_out,
             files=out_files,
             duration_ms=int((self._clock() - began) * 1000),
@@ -5633,8 +6238,7 @@ class SandboxBroker:
                 h for h in self._compute_live.values()
                 if not h.starting and (
                     not compute_enabled(h.org)
-                    or now - h.started_at
-                    > COMPUTE_MAX_TIMEOUT_S + 2 * _HOST_GRACE_SECONDS + _SMALL_TIMEOUT_SECONDS
+                    or now - h.started_at > COMPUTE_STALE_AFTER_S
                 )
             ]
             for victim in stale:
@@ -5778,6 +6382,8 @@ class SandboxBroker:
 # ── The module seam ──────────────────────────────────────────────────────────
 
 _BROKER: SandboxBroker | None = None
+#: BH-3b: the ``hello`` task of :func:`start_sandbox_broker` in client mode.
+_HELLO: asyncio.Task[int] | None = None
 
 
 def get_broker() -> SandboxBroker:
@@ -5840,6 +6446,17 @@ async def run_compute(files: dict[str, bytes], *, timeout_s: int) -> ComputeResu
     Input names are ``main.py`` or ``inputs/tr_<8 hex>.txt``. The tenant comes
     from the run binding only. See :meth:`SandboxBroker.run_compute`.
     """
+    path = broker_socket_path()
+    if path:
+        # BH-3a: the broker unit runs it. A broker that does not answer gives
+        # SandboxUnavailable, and this process never falls back to its own.
+        from orchestrator import sandbox_broker_client
+
+        binding = read_compute_binding()
+        return await sandbox_broker_client.run_compute(
+            path, org=binding.org, member=binding.member, thread=binding.thread,
+            files=files, timeout_s=timeout_s,
+        )
     return await get_broker().run_compute(files, timeout_s=timeout_s)
 
 
@@ -5902,7 +6519,22 @@ async def end_sandbox_run() -> bool:
 
 
 def start_sandbox_broker() -> None:
-    """The gateway lifespan calls this at every startup (§7.1 rule 13)."""
+    """The gateway lifespan calls this at every startup (§7.1 rule 13).
+
+    BH-3a: in client mode the broker unit owns the containers and the sweep.
+    A sweep here would remove the containers of the broker unit, so this
+    process does not sweep. BH-3b: it sends ``hello`` with its boot id.
+    """
+    path = broker_socket_path()
+    if path:
+        _log.info("sandbox_broker.startup_skipped_client_mode")
+        # BH-3b fix round 1: tell the broker unit that this process started,
+        # so it releases each lease that the last process held.
+        from orchestrator import sandbox_broker_client
+
+        global _HELLO
+        _HELLO = asyncio.get_running_loop().create_task(sandbox_broker_client.hello(path))
+        return
     get_broker().start()
 
 

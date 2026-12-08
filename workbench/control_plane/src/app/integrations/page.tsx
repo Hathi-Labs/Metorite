@@ -52,6 +52,7 @@ import { canUseFeature } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 
 import AddMcpModal from "./components/AddMcpModal";
+import ConnectorPairModal from "./components/ConnectorPairModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
@@ -101,6 +102,13 @@ function IntegrationsPageInner() {
     router.replace(viewHref("agents"), { scroll: false });
   }, [accessLoading, hasFeature, requested, router]);
   const [addingMcp, setAddingMcp] = useState(false);
+  // LNK-4: the pairing dialog of a local connector.
+  const [pairing, setPairing] = useState(false);
+  // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
+  const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
+  const linkOn = mcpOpen && linkFlag.data === true;
+  // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
+  const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -239,6 +247,9 @@ function IntegrationsPageInner() {
             ...(mcpOpen
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
+            ...(linkOn
+              ? [{ kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) }]
+              : []),
             {
               kind: "item" as const,
               label: "API key",
@@ -252,6 +263,18 @@ function IntegrationsPageInner() {
         <ShellJob
           id="add-mcp"
           onOpen={() => setAddingMcp(true)}
+        />
+      )}
+
+      {pairing && (
+        <ConnectorPairModal
+          rows={list.data ?? null}
+          download={linkOn && downloadFlag.data === true}
+          onClose={() => setPairing(false)}
+          onPaired={() => {
+            invalidateConnections();
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+          }}
         />
       )}
 

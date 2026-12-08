@@ -324,3 +324,94 @@ def _held_problems(held: Server, every: Sequence[Server]) -> list[str]:
     except Exception as exc:  # the message of the error can hold a value
         return [f"the check raised {type(exc).__name__}"]
     return [f"faults: {faults}"] if faults else []
+
+
+# ── The map arm (SEM-20e, §10.13) ───────────────────────────────────────────
+
+#: The proposed bar: 5% or fewer of the MAPPED entities get a wrong type, in
+#: each arm. The owner sets the bar at the flip of ``connection.map_types``.
+MAP_BAR = 0.05
+
+#: The two arms of the map arm: ``connection.map_model`` off and on.
+MAP_ARMS = ("map_model_off", "map_model_on")
+
+
+def map_scores(rows: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    """Score ``(known, given)`` pairs. A given ``unmapped`` is neither right
+    nor wrong. Any other given type is right when it equals the known type,
+    else wrong. ``wrong_of_mapped`` is the share the bar reads."""
+    right = sum(1 for known, given in rows if given != "unmapped" and given == known)
+    wrong = sum(1 for known, given in rows if given != "unmapped" and given != known)
+    unmapped = len(rows) - right - wrong
+    mapped = right + wrong
+    return {
+        "entities": len(rows), "right": right, "wrong": wrong, "unmapped": unmapped,
+        "right_share": round(right / len(rows), 4) if rows else 0.0,
+        "wrong_share": round(wrong / len(rows), 4) if rows else 0.0,
+        "wrong_of_mapped": round(wrong / mapped, 4) if mapped else 0.0,
+    }
+
+
+def map_over_bar(scores: Mapping[str, Any]) -> bool:
+    """True when the wrong share of the mapped entities is over the bar."""
+    return float(scores["wrong_of_mapped"]) > MAP_BAR
+
+
+def map_baseline_problems(baseline: Mapping[str, Any] | None) -> list[str]:
+    """The faults of the stored baseline of the map arm. None is no baseline
+    yet, which is no fault: the live run writes it."""
+    if baseline is None:
+        return []
+    out: list[str] = []
+    if baseline.get("label") not in ("live", "scripted"):
+        out.append("the map baseline has no label, live or scripted")
+    arms = baseline.get("arms")
+    for arm in MAP_ARMS:
+        scores = arms.get(arm) if isinstance(arms, Mapping) else None
+        if not isinstance(scores, Mapping) or "wrong_of_mapped" not in scores:
+            out.append(f"the map baseline has no scores for {arm}")
+        elif map_over_bar(scores):
+            out.append(f"{arm}: the share of wrong types is over the bar")
+    return out
+
+
+def map_fixture_problems(servers: Sequence[Any], types: Mapping[str, str]) -> list[str]:
+    """The faults of the map fixture servers: a known type outside the list,
+    a twin id, or a string that looks real."""
+    out: list[str] = []
+    ids = [s.id for s in servers]
+    if len(ids) != len(set(ids)):
+        out.append("a map server id is used twice")
+    keys = [e.key for s in servers for e in s.entities]
+    if len(keys) != len(set(keys)):
+        out.append("an entity key is used twice")
+    for server in servers:
+        for entity in server.entities:
+            if entity.known != "unmapped" and entity.known not in types:
+                out.append(f"{server.id}: a known type is not in the list")
+    if not any(e.known == "unmapped" for s in servers for e in s.entities):
+        out.append("no entity has the known type unmapped")
+    found = refuse_real({"servers": [asdict(s) for s in servers], "types": dict(types)})
+    if found:
+        out.append(f"{len(found)} map strings look real")
+    return out
+
+
+def map_arm_scores_a_wrong_type_as_wrong() -> list[str]:
+    """The case of §14 (SEM-20e). A wrong type counts as wrong, an unmapped
+    entity counts as neither, and a share over the bar fails the check.
+    Mutation: count a wrong type as right, and this case fails."""
+    scores = map_scores([("invoice", "invoice"), ("person", "company"),
+                         ("company", "unmapped")])
+    out: list[str] = []
+    if (scores["right"], scores["wrong"], scores["unmapped"]) != (1, 1, 1):
+        out.append("a wrong type is not scored as wrong")
+    if not map_over_bar(scores):
+        out.append("a share of wrong types over the bar passes")
+    clean = map_scores([("invoice", "invoice")] * 20 + [("invoice", "unmapped")])
+    if map_over_bar(clean) or clean["wrong"] != 0:
+        out.append("a run with no wrong type fails the bar")
+    over = {"label": "scripted", "arms": {a: {"wrong_of_mapped": 0.5} for a in MAP_ARMS}}
+    if len(map_baseline_problems(over)) != len(MAP_ARMS):
+        out.append("a baseline over the bar passes")
+    return out

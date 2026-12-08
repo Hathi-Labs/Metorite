@@ -87,7 +87,15 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: needs no tool, and each new route is a row, so the reads count too. This
 #: is the recorded exception of crm_conversational.md CRM-M10, "S2 build
 #: notes", "Route ledger". S10 brings the ceiling down again.
-PLANNED_CEILING = 24
+#: CRM-FORMS S3 (task 4937) raised it by one, for the preview page of a form
+#: (24 to 25), as the "S3 build notes" record ("Page and preview").
+#: CRM-FORMS S6 (task 4939) raised it by two, for the codes and the QR image
+#: of a form (25 to 27). S10 (task 4943) pays both.
+#: CRM-M10 S10a (task 4943) paid the five reads of the web forms: the list,
+#: the targets, one form, the submissions and the codes (27 to 22).
+#: CRM-M10 S10b (task 5352) paid the seven writes of the web forms, and made
+#: the preview page and the QR image class X (22 to 13).
+PLANNED_CEILING = 13
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

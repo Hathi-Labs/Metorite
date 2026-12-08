@@ -26,6 +26,7 @@ CORE = CONTENT_DIR / "kit" / "agents-md.md"
 VERSION_LINE = re.compile(r"^kit_version: (\d+)$", re.M)
 # The files each client pack must hold. Add a row for a new client.
 CLIENT_FILES = {
+    "claude": ["README.md", "settings.json.example"],
     "codex": ["README.md", "config.toml.example"],
     "copilot": ["README.md", "copilot-instructions.md", "vscode-mcp.json.example", "coding-agent-mcp.json.example"],
     "gemini": ["README.md", "GEMINI.md", "settings.json.example"],

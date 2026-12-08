@@ -19,6 +19,10 @@ R7 fences named here:
   owner predicate, and the account reads return the two new fields (R8).
 * ``email-import-migration``: the migration applies to a fresh ladder and to a
   promoted catalog, and a second run changes nothing (R8).
+* WS-17 HIST-1 (§14.6.6, task 5262), section 10: ``window_policy`` is the one
+  owner of ``max_days``. A mailbox with ``window_chosen_at`` NULL keeps the
+  rolling floor of 180 days, and a member act never reaches past the window
+  of its mailbox. Section 11 holds its R8 half.
 
 The signed state and the authorize leg are fenced in
 ``test_email_oauth_state.py``.
@@ -34,6 +38,7 @@ Run (real Postgres)::
 """
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import os
@@ -67,7 +72,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit._email_fakes import bind_db
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    _exec_file,
+    create_scratch_db,
+    exec_ladder_files,
+    ladder,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
 # the import is load-bearing even though it reads as unused.
@@ -275,11 +287,13 @@ def core(monkeypatch):
     monkeypatch.setattr(sched, "upsert_message", _noop)
     monkeypatch.setattr(sched, "run_label_learn_hook", _noop)
 
-    async def _run(*, done: bool, import_since, **kw) -> dict:
+    async def _run(*, done: bool, import_since, window_chosen_at=None,
+                   **kw) -> dict:
         row = SimpleNamespace(
             id="log-1", provider="microsoft", credentials_encrypted="x",
             last_history_id=None, sync_interval_secs=300,
-            initial_sync_done=done, import_since=import_since)
+            initial_sync_done=done, import_since=import_since,
+            window_chosen_at=window_chosen_at)
         monkeypatch.setattr(sched, "tenant_session", _fake_sessions(row))
         res = await sched._sync_account("a0000000-0000-4000-8000-000000000001", organization_id=_ORG, **kw)
         assert "error" not in res, res
@@ -463,7 +477,7 @@ def upgraded():
     name = f"{admin_url.database}_emt6a_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -471,13 +485,13 @@ def upgraded():
         mig = _migration()
         files = [p for p in ladder() if os.path.basename(p) != mig.name]
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in files:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, files, init_schema=True)
         for phase in ("01_add_columns.sql", "02_backfill.sql",
                       "03_constraints.sql", "04_policies.sql"):
             with eng.begin() as conn:
                 _apply_generated_phase(conn, phase)
+        with eng.begin() as conn:
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         before = _columns(eng)
 
         org = str(uuid.uuid4())
@@ -492,10 +506,14 @@ def upgraded():
                 "CAST(:o AS uuid)) RETURNING id"), {"o": org}).scalar_one())
 
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         first = (_columns(eng), _row(eng, account), _checks(eng))
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         second = (_columns(eng), _row(eng, account), _checks(eng))
 
         yield SimpleNamespace(engine=eng, before=before, first=first,
@@ -1079,3 +1097,366 @@ async def test_outlook_sends_the_utc_wall_time_of_a_non_utc_since(core) -> None:
     want = asked.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert client.get.await_args.kwargs["params"]["$filter"] == (
         f"receivedDateTime ge {want}")
+
+
+# ── 10. HIST-1: one owner of max_days (§14.6.6, task 5262) ─────────────────
+#
+# Each fence imports CEILING_DAYS and MAX_WINDOW_DAYS from import_window and
+# holds no window literal of its own.
+
+from email_ingestion import window_policy  # noqa: E402
+
+CEILING_DAYS = import_window.CEILING_DAYS
+MAX_WINDOW_DAYS = import_window.MAX_WINDOW_DAYS
+DAYS_PER_MONTH = import_window.DAYS_PER_MONTH
+
+
+def _window_flags(monkeypatch, *, choice: bool, hot: bool) -> None:
+    """The flag of the window, and the two flags of ``html_tier.hot_only``."""
+    s = get_settings()
+    monkeypatch.setattr(s, "email_sync_window_choice", choice, raising=False)
+    monkeypatch.setattr(s, "email_html_from_provider", hot, raising=False)
+    monkeypatch.setattr(s, "email_html_hot_only", hot, raising=False)
+
+
+def _chosen(months: int, at: datetime | None = None) -> SimpleNamespace:
+    """A row with a window of ``months`` months, chosen at ``at``."""
+    at = at or _now()
+    return SimpleNamespace(
+        window_chosen_at=at,
+        import_since=at - timedelta(days=DAYS_PER_MONTH * months))
+
+
+def test_the_two_window_constants_are_named() -> None:
+    assert (CEILING_DAYS, MAX_WINDOW_DAYS) == (6 * DAYS_PER_MONTH, 730)
+    assert import_window.sync_floor.__kwdefaults__["max_days"] == CEILING_DAYS
+
+
+def test_sync_floor_with_ceiling_days_clamps_twelve_months() -> None:
+    twelve = NOW - timedelta(days=12 * DAYS_PER_MONTH)
+    for since, stored in ((None, twelve), (twelve, None)):
+        got = import_window.sync_floor(since=since, import_since=stored,
+                                       now=NOW, max_days=CEILING_DAYS)
+        assert got == NOW - timedelta(days=CEILING_DAYS)
+
+
+def test_sync_floor_rolls_with_max_days() -> None:
+    twelve = NOW - timedelta(days=12 * DAYS_PER_MONTH)
+    wide = 12 * DAYS_PER_MONTH
+    assert import_window.sync_floor(
+        since=None, import_since=twelve, now=NOW, max_days=wide) == twelve
+    # A start older than the window rolls with now, as the floor of today.
+    old = NOW - timedelta(days=MAX_WINDOW_DAYS + 50)
+    assert import_window.sync_floor(
+        since=None, import_since=old, now=NOW, max_days=MAX_WINDOW_DAYS) == (
+        NOW - timedelta(days=MAX_WINDOW_DAYS))
+
+
+def test_window_max_days_is_the_ceiling_while_hot_only_is_false(monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=False)
+    assert window_policy.window_max_days(_chosen(12)) == CEILING_DAYS
+    assert window_policy.window_max_days(_chosen(24)) == CEILING_DAYS
+
+
+def test_window_max_days_is_the_ceiling_while_the_flag_is_off(monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=False, hot=True)
+    assert window_policy.window_max_days(_chosen(12)) == CEILING_DAYS
+    assert window_policy.window_max_days(None) == CEILING_DAYS
+
+
+def test_window_max_days_of_a_row_with_no_choice_is_the_ceiling(monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=True)
+    no_choice = SimpleNamespace(window_chosen_at=None,
+                                import_since=_now() - timedelta(days=400))
+    assert window_policy.window_max_days(no_choice) == CEILING_DAYS
+    # A row that a fake reads with no such column at all.
+    assert window_policy.window_max_days(SimpleNamespace()) == CEILING_DAYS
+    no_start = SimpleNamespace(window_chosen_at=_now(), import_since=None)
+    assert window_policy.window_max_days(no_start) == CEILING_DAYS
+
+
+def test_window_max_days_of_a_chosen_window(monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=True)
+    assert window_policy.window_max_days(_chosen(12)) == 12 * DAYS_PER_MONTH
+    # Never below the ceiling, never above the bound.
+    assert window_policy.window_max_days(_chosen(1)) == CEILING_DAYS
+    assert window_policy.window_max_days(_chosen(30)) == MAX_WINDOW_DAYS
+    # A part of a day rounds up.
+    at = _now()
+    part = SimpleNamespace(window_chosen_at=at,
+                           import_since=at - timedelta(days=200, hours=1))
+    assert window_policy.window_max_days(part) == 201
+
+
+def test_window_max_days_with_no_row_is_the_bound_of_a_new_choice(monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=True)
+    assert window_policy.window_max_days(None) == MAX_WINDOW_DAYS
+    _window_flags(monkeypatch, choice=True, hot=False)
+    assert window_policy.window_max_days(None) == CEILING_DAYS
+
+
+async def test_a_mailbox_with_no_choice_keeps_the_rolling_floor(core, monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=True)
+    call = await core(done=True, import_since=_now() - timedelta(days=400))
+    assert _near(call["since"], _now() - timedelta(days=CEILING_DAYS))
+
+
+async def test_a_chosen_window_of_twelve_months_reaches_its_start(core, monkeypatch) -> None:
+    _window_flags(monkeypatch, choice=True, hot=True)
+    row = _chosen(12)
+    call = await core(done=True, import_since=row.import_since,
+                      window_chosen_at=row.window_chosen_at)
+    # The floor rolls: it is now - 360 days, a moment after the choice.
+    assert _near(call["since"], row.import_since)
+    assert _near(call["since"], _now() - timedelta(days=12 * DAYS_PER_MONTH))
+
+
+async def test_the_flag_off_keeps_the_floor_of_today_for_a_chosen_window(
+    core, monkeypatch,
+) -> None:
+    _window_flags(monkeypatch, choice=False, hot=True)
+    row = _chosen(12)
+    call = await core(done=True, import_since=row.import_since,
+                      window_chosen_at=row.window_chosen_at)
+    assert _near(call["since"], _now() - timedelta(days=CEILING_DAYS))
+
+
+async def test_process_past_of_a_one_month_mailbox_stops_at_the_ceiling(
+    core, monkeypatch,
+) -> None:
+    """A member act stays inside the window of its mailbox (§14.4.5 item 1)."""
+    _window_flags(monkeypatch, choice=True, hot=True)
+    row = _chosen(1)
+    call = await core(done=True, import_since=row.import_since,
+                      window_chosen_at=row.window_chosen_at, deep=True,
+                      since=_now() - timedelta(days=12 * DAYS_PER_MONTH))
+    assert _near(call["since"], _now() - timedelta(days=CEILING_DAYS))
+
+
+async def test_the_imap_import_takes_the_window_of_the_scheduler() -> None:
+    """The IMAP import clamps with ``window_max_days`` and no longer at 180."""
+    from tests.unit.test_email_imap_import import DatedImap, _daily
+    from tests.unit.test_email_imap_import import _provider as imap_provider
+
+    def _read(max_days: int | None) -> list:
+        server = DatedImap(_daily(400))
+        p = imap_provider(server)
+        if max_days is not None:
+            p.window_max_days = max_days
+
+        async def _all():
+            return [m async for b in p.import_batches(
+                _now() - timedelta(days=900)) for m in b]
+        return _all()
+
+    default = await _read(None)
+    assert len(default) == CEILING_DAYS
+    wide = await _read(12 * DAYS_PER_MONTH)
+    assert len(wide) == 12 * DAYS_PER_MONTH
+
+
+def _calls(path: Path, name: str):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            called = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if called == name:
+                yield node
+
+
+_EMAIL_TREES = (REPO / "apps/services/email_ingestion",
+                REPO / "apps/services/gateway/gateway/routes/email")
+
+
+def _email_sources() -> list[Path]:
+    return [p for root in _EMAIL_TREES for p in root.rglob("*.py")]
+
+
+def test_no_caller_picks_max_days_with_a_literal() -> None:
+    """Only ``window_policy`` picks the value (§14.6.6, structural)."""
+    bad: list[str] = []
+    for path in _email_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            for kw in node.keywords:
+                if kw.arg == "max_days" and isinstance(kw.value, ast.Constant):
+                    bad.append(f"{path.relative_to(REPO)}:{node.lineno}")
+        for call in _calls(path, "sync_floor"):
+            if len(call.args) > 0:
+                bad.append(f"{path.relative_to(REPO)}:{call.lineno} positional")
+    assert bad == [], bad
+
+
+def test_only_the_scheduler_and_the_estimate_ask_window_policy() -> None:
+    callers = sorted({
+        str(path.relative_to(REPO)) for path in _email_sources()
+        if path.name != "window_policy.py"
+        and list(_calls(path, "window_max_days"))})
+    assert callers == [
+        "apps/services/email_ingestion/email_ingestion/scheduler.py",
+        "apps/services/gateway/gateway/routes/email/transport/import_estimate.py",
+        # WS-17 HIST-2: the bound of an extend (§14.4.5b).
+        "apps/services/gateway/gateway/routes/email/transport/import_history.py",
+    ]
+
+
+def _imports(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.add(node.module or "")
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+    return {n.rsplit(".", 1)[-1] for n in names}
+
+
+def test_import_window_and_html_tier_do_not_import_each_other() -> None:
+    pkg = REPO / "apps/services/email_ingestion/email_ingestion"
+    assert "html_tier" not in _imports(pkg / "import_window.py")
+    assert "import_window" not in _imports(pkg / "html_tier.py")
+    assert {"html_tier", "import_window"} <= _imports(pkg / "window_policy.py")
+
+
+# ── 11. R8: the chosen window on a real database (HIST-1) ──────────────────
+
+
+def _window_migration() -> Path:
+    """Found by CONTENT, never by number: R1 can renumber it at merge."""
+    found = [p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
+             if "ADD COLUMN IF NOT EXISTS window_chosen_at"
+             in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, f"expected one window_chosen_at migration, got {found}"
+    return found[0]
+
+
+def test_the_window_migration_is_expand_only() -> None:
+    sql = _window_migration().read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines()
+                     if not line.lstrip().startswith("--"))
+    assert "ALTER TABLE email_accounts" in body
+    for word in ("DEFAULT", "NOT NULL", "CHECK", "UPDATE ", "DROP "):
+        assert word not in body.upper(), word
+
+
+def _seed_window(admin_engine, *, org: str, owner: str,
+                 import_since: datetime | None,
+                 window_chosen_at: datetime | None) -> str:
+    with admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO email_accounts (user_id, provider, email_address, "
+            "credentials_encrypted, initial_sync_done, import_since, "
+            "window_chosen_at, organization_id) "
+            "VALUES (:u, 'microsoft', :m, 'x', true, :since, :chosen, "
+            "CAST(:o AS uuid)) RETURNING id"),
+            {"u": owner, "m": f"box-{uuid.uuid4().hex[:8]}@hist-1.test",
+             "since": import_since, "chosen": window_chosen_at,
+             "o": org}).scalar_one())
+
+
+def _db_row(admin_engine, account_id: str):
+    with admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT window_chosen_at, import_since FROM email_accounts "
+            "WHERE id = CAST(:a AS uuid)"), {"a": account_id}).one()
+
+
+@_DB_GATE
+class TestTheChosenWindowOnARealDatabase:
+
+    def test_the_column_is_nullable_with_no_default(self, promoted):  # noqa: F811
+        with promoted.admin_engine.connect() as c:
+            col = c.execute(text(
+                "SELECT data_type, is_nullable, column_default "
+                "FROM information_schema.columns "
+                "WHERE table_name = 'email_accounts' "
+                "AND column_name = 'window_chosen_at'")).one()
+        assert tuple(col) == ("timestamp with time zone", "YES", None)
+
+    async def _sync(self, p, monkeypatch, account_id, recorder, **kw):
+        from acb_llm import key_store
+
+        monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+        monkeypatch.setattr(sched, "build_provider", lambda name, creds: recorder)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        token = clear_tenant()
+        try:
+            async with tenant_engine_scope(app_dsn):
+                return await sched._sync_account(
+                    account_id, organization_id=p.org_b, **kw)
+        finally:
+            release_tenant(token)
+
+    async def test_a_twelve_month_window_syncs_back_360_days_and_no_choice_keeps_180(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        _assert_non_priv(app_engine)
+        _window_flags(monkeypatch, choice=True, hot=True)
+        p = promoted
+        chosen_at = _now()
+        twelve = _seed_window(
+            p.admin_engine, org=p.org_b, owner="b@hist-1.test",
+            import_since=chosen_at - timedelta(days=12 * DAYS_PER_MONTH),
+            window_chosen_at=chosen_at)
+        plain = _seed_window(
+            p.admin_engine, org=p.org_b, owner="b@hist-1.test",
+            import_since=chosen_at - timedelta(days=12 * DAYS_PER_MONTH),
+            window_chosen_at=None)
+        try:
+            assert window_policy.window_max_days(
+                _db_row(p.admin_engine, twelve)) == 12 * DAYS_PER_MONTH
+            assert window_policy.window_max_days(
+                _db_row(p.admin_engine, plain)) == CEILING_DAYS
+
+            wide = _Recorder()
+            res = await self._sync(p, monkeypatch, twelve, wide)
+            assert "error" not in res, res
+            assert _near(wide.calls[0]["since"],
+                         _now() - timedelta(days=12 * DAYS_PER_MONTH), tol=60)
+            assert wide.window_max_days == 12 * DAYS_PER_MONTH
+
+            kept = _Recorder()
+            res = await self._sync(p, monkeypatch, plain, kept)
+            assert "error" not in res, res
+            assert _near(kept.calls[0]["since"],
+                         _now() - timedelta(days=CEILING_DAYS), tol=60)
+            assert kept.window_max_days == CEILING_DAYS
+        finally:
+            _delete_account(p.admin_engine, twelve)
+            _delete_account(p.admin_engine, plain)
+
+    async def test_process_past_of_a_one_month_mailbox_writes_no_older_row(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        _assert_non_priv(app_engine)
+        _window_flags(monkeypatch, choice=True, hot=True)
+        p = promoted
+        chosen_at = _now()
+        account_id = _seed_window(
+            p.admin_engine, org=p.org_b, owner="b@hist-1.test",
+            import_since=chosen_at - timedelta(days=DAYS_PER_MONTH),
+            window_chosen_at=chosen_at)
+        ignores_since = _Recorder([
+            _msg("inside", CEILING_DAYS - 10),
+            _msg("past-ceiling", CEILING_DAYS + 20),
+            _msg("a-year-back", 12 * DAYS_PER_MONTH - 5),
+        ])
+        try:
+            res = await self._sync(
+                p, monkeypatch, account_id, ignores_since, deep=True,
+                since=_now() - timedelta(days=12 * DAYS_PER_MONTH))
+            assert "error" not in res, res
+            assert _near(ignores_since.calls[0]["since"],
+                         _now() - timedelta(days=CEILING_DAYS), tol=60)
+            with p.admin_engine.connect() as c:
+                stored = sorted(c.execute(text(
+                    "SELECT provider_message_id FROM email_messages "
+                    "WHERE account_id = CAST(:a AS uuid)"),
+                    {"a": account_id}).scalars().all())
+            assert stored == ["inside"], "a member act wrote mail past its window"
+        finally:
+            _delete_account(p.admin_engine, account_id)

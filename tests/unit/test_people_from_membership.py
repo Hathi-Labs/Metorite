@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._tenant_ladder import apply_ladder, keep_function_bodies
 
 _URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
 
@@ -300,6 +300,13 @@ def test_the_migration_is_idempotent_and_backfills(eng) -> None:
     """
     sql = MIGRATION.read_text(encoding="utf-8")
     email = _address("backfill")
+    # 209 and 233 define people_row_from_member again, and no ledger runs them
+    # after this replay. So put the live body back (task 5295).
+    with keep_function_bodies(eng, MIGRATION):
+        _replay_and_backfill(eng, sql, email)
+
+
+def _replay_and_backfill(eng, sql: str, email: str) -> None:
     try:
         with eng.begin() as conn:
             org = _org(conn)
@@ -441,6 +448,13 @@ def test_the_trigger_fills_the_tenant_when_the_column_exists(eng) -> None:
     """
     sql = MIGRATION.read_text(encoding="utf-8")
     email = _address("tenanted")
+    # 209 and 233 define people_row_from_member again, and no ledger runs them
+    # after this replay. So put the live body back (task 5295).
+    with keep_function_bodies(eng, MIGRATION):
+        _replay_with_the_column(eng, sql, email)
+
+
+def _replay_with_the_column(eng, sql: str, email: str) -> None:
     try:
         with eng.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(

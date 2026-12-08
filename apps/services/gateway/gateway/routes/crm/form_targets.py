@@ -18,8 +18,27 @@ A contact needs a first name, so ``contact.first_name`` is required.
 :data:`CUSTOM_TYPES` takes the form types beside it. A multi-select and a
 lookup take no form field, so they are not in the list.
 
-S2 registers ``fields`` and ``dedupe_keys``, and no ``create``. ``lead`` is
-``publish_ready``. ``deal`` is not, until S7 adds its ``create``.
+**The picklist** (FX-6, CRM-M10-UX-1d). A custom field of the type
+``select`` carries the ``choices`` of its active options
+(``field_studio.option_choices``). No fixed column of a target has a
+picklist, so ``industry`` and ``lead_source`` take any text.
+
+S2 registers ``fields`` and ``dedupe_keys``. S3 (task 4937) gives ``lead``
+its ``create`` (``routes/crm/form_lead.py``). S7 (task 4940) gives ``deal``
+its ``create`` (``routes/crm/form_deal.py``). ``FormTarget`` is frozen, so
+each ``create`` is set where its target is built. Both are ``publish_ready``.
+
+**The publish rule of a deal** (S7 build notes, B3). A deal form needs a
+required form field mapped to one of :data:`DEAL_NAME_KEYS`, so each post
+names the contact by an email or a phone. ``contact.first_name`` stays a
+required field of the target. Publish also needs the pipeline and an open
+stage (``routes/crm/forms.py``, B2).
+
+**The publish rule of a lead** (S3 build notes). A lead form needs a
+required form field mapped to one of :data:`LEAD_NAME_KEYS`, so each post
+gives the lead a name, an email or a phone. :data:`LEAD_NAME_KEYS` is the
+``name_keys`` of ``LEAD``. Publish, resume and an edit of a live or paused
+form give 422 ``required_unmapped`` without one.
 
 Each read names a native entity in its SQL (``entity = 'lead'``), so the
 Salesforce copy never reaches it (``test_salesforce_mirror_fence.py``).
@@ -33,6 +52,9 @@ from typing import Any
 
 from gateway import form_targets
 from gateway.form_targets import FormTarget, TargetField
+from gateway.routes.crm.field_studio import CustomField, option_choices
+from gateway.routes.crm.form_deal import create_deal_from_form
+from gateway.routes.crm.form_lead import create_lead
 from sqlalchemy import text
 
 #: The form types that a text column takes.
@@ -90,17 +112,25 @@ CUSTOM_TYPES: dict[str, tuple[str, ...]] = {
 #: each read names its entity (the Salesforce fence).
 _DEFS_SQL: dict[str, str] = {
     "lead": (
-        "SELECT key, label, type, required, is_system FROM crm_field_defs "
+        "SELECT key, label, type, options, required, is_system FROM crm_field_defs "
         "WHERE entity = 'lead' AND retired_at IS NULL ORDER BY position, key"
     ),
     "deal": (
-        "SELECT key, label, type, required, is_system FROM crm_field_defs "
+        "SELECT key, label, type, options, required, is_system FROM crm_field_defs "
         "WHERE entity = 'deal' AND retired_at IS NULL ORDER BY position, key"
     ),
 }
 
 LEAD_DEDUPE: tuple[str, ...] = ("email", "phone", "mobile")
+
+#: The lead fields that give a lead its name, email or phone. A lead form
+#: needs a required form field mapped to one of them (S3 publish rule).
+LEAD_NAME_KEYS: tuple[str, ...] = ("first_name", "last_name", "email", "phone", "mobile")
 DEAL_DEDUPE: tuple[str, ...] = ("contact.email", "contact.phone", "contact.mobile")
+
+#: The deal fields that name the contact. A deal form needs a required form
+#: field mapped to one of them (S7, B3).
+DEAL_NAME_KEYS: tuple[str, ...] = ("contact.email", "contact.phone", "contact.mobile")
 
 
 async def _defs(db: Any, entity: str) -> list[Any]:
@@ -132,6 +162,8 @@ def _fields(fixed: Sequence[tuple[str, str, tuple[str, ...], bool]],
         out.append(TargetField(
             field_key=f"{custom_prefix}{r.key}", label=str(r.label or r.key),
             types=types, required=bool(getattr(r, "required", False)),
+            choices=(option_choices(CustomField.from_row(r).options)
+                     if r.type == "select" else None),
         ))
     return out
 
@@ -149,9 +181,11 @@ async def deal_fields(db: Any) -> list[TargetField]:
 
 
 LEAD = FormTarget(target_id="lead", label="Lead", fields=lead_fields,
-                  dedupe_keys=LEAD_DEDUPE, publish_ready=True)
+                  dedupe_keys=LEAD_DEDUPE, create=create_lead, publish_ready=True,
+                  name_keys=LEAD_NAME_KEYS)
 DEAL = FormTarget(target_id="deal", label="Deal", fields=deal_fields,
-                  dedupe_keys=DEAL_DEDUPE, publish_ready=False)
+                  dedupe_keys=DEAL_DEDUPE, create=create_deal_from_form, publish_ready=True,
+                  name_keys=DEAL_NAME_KEYS)
 
 
 def register() -> None:

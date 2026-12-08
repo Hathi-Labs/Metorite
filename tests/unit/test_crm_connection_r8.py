@@ -657,7 +657,7 @@ def test_the_migration_replays_with_no_change(ns) -> None:
             "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).first()
         policies = c.execute(text(
             # The tenant policy. 550 (AROH-1c) adds `<table>_definer_read` beside it.
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'integration_connections' "
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'integration_connections' "
             "AND policyname NOT LIKE '%\\_definer\\_read'"),
         ).scalar()
         forced = c.execute(text(

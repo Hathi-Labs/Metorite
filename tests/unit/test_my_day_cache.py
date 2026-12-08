@@ -1069,3 +1069,32 @@ class TestALearnedFaultIsNotAStateFault:
         monkeypatch.setattr(state, "_read_rows", broken)
         run = _bound(lambda: feed.feed_cards(member(*FULL)))
         assert run.joined.ok is False
+
+
+class TestTheRunAsConsentFlagInTheKey:
+    """STU-B6c-3b review R3. ``STUDIO_RUN_AS_CONSENT_ORGS`` adds the run-as
+    rows of the Studio needs source, so ``features_hash`` holds
+    ``run_as_consent=1`` while the flag lists the member's org. Any other org
+    keeps the bytes of before. Mutation: leave the part out -> the listed
+    case goes red. Add it for every org -> the unlisted cases go red."""
+
+    @pytest.mark.parametrize("listed", ["", "another-org"])
+    def test_the_key_of_an_unlisted_org_keeps_its_bytes(self, monkeypatch, listed):
+        import hashlib
+
+        _list(monkeypatch, "")
+        _learn(monkeypatch, "")
+        monkeypatch.setattr(get_settings(), "studio_run_as_consent_orgs", listed)
+        held = ",".join(sorted(f"feature:{f}" for f in FULL))
+        assert cache.features_hash(member(*FULL)) == \
+            hashlib.sha256(held.encode("utf-8")).hexdigest()[:16]
+
+    def test_the_key_of_a_listed_org_holds_the_part(self, monkeypatch):
+        import hashlib
+
+        _list(monkeypatch, "")
+        _learn(monkeypatch, "")
+        monkeypatch.setattr(get_settings(), "studio_run_as_consent_orgs", ORG)
+        held = ",".join([*sorted(f"feature:{f}" for f in FULL), "run_as_consent=1"])
+        assert cache.features_hash(member(*FULL)) == \
+            hashlib.sha256(held.encode("utf-8")).hexdigest()[:16]

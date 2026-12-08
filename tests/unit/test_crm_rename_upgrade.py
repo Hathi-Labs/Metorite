@@ -48,6 +48,7 @@ Run::
 
 from __future__ import annotations
 
+import contextlib
 import re
 import uuid
 from pathlib import Path
@@ -57,8 +58,10 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
 from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import member_in_tx
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
 # the import is load-bearing even though it reads as unused.
@@ -283,7 +286,12 @@ def test_241_declares_the_tenant_key_inline_and_never_as_org_fk():
 
 @pytest.fixture(scope="module")
 def eng():
-    engine = create_engine(_URL, future=True)
+    # NullPool: each arm gets a fresh session (task 5375). On a login that
+    # is not a superuser (Cloud SQL), 241 binds `app.tenant_id` LOCAL once
+    # for each organization. After that transaction ends the setting reads
+    # '' on the session, not NULL, and the next arm's column DEFAULT fails
+    # to cast it. A fresh session has no setting at all.
+    engine = create_engine(_URL, future=True, poolclass=NullPool)
     with engine.begin() as conn:
         apply_ladder(conn)
     yield engine
@@ -316,7 +324,7 @@ def _forced(conn, table: str) -> bool:
 
 def _policies(conn, table: str) -> list[str]:
     return list(conn.execute(text(
-        "SELECT policyname FROM pg_policies WHERE tablename = :t ORDER BY 1"),
+        "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t ORDER BY 1"),
         {"t": table}).scalars())
 
 
@@ -340,7 +348,7 @@ def _shape(conn) -> dict[str, list]:
         "policies": sorted(tuple(r) for r in conn.execute(text(
             "SELECT tablename, policyname, coalesce(qual, ''), "
             "       coalesce(with_check, '') "
-            "  FROM pg_policies WHERE tablename = ANY (:t)"),
+            "  FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = ANY (:t)"),
             {"t": tables}).all()),
         "rls": sorted(tuple(r) for r in conn.execute(text(
             "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class "
@@ -374,6 +382,27 @@ def _primary_key(conn, table: str) -> list[str]:
 def _run(conn, sql: str) -> None:
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(sql)
+
+
+@contextlib.contextmanager
+def _unforced(conn, *tables: str):
+    """Lift FORCE row level security from *tables* for the block, then put it
+    back on each table that had it (task 5375). FORCE binds the owner login
+    when it is not a superuser (Cloud SQL), so it may neither seed a row with
+    no tenant nor read a row whose tenant is NULL. Without FORCE the owner
+    is not bound. On a superuser the block behaves the same."""
+    forced = [t for t in tables if _forced(conn, t)]
+    for table in forced:
+        conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+    yield
+    for table in forced:
+        conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+
+
+def _bind(conn, org: str) -> None:
+    """Bind *org* for the rest of the arm's transaction, to read its rows
+    after the migrations ran. A superuser is not bound, and reads the same."""
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
 
 
 # -- (d) A fresh install ---------------------------------------------------
@@ -477,14 +506,18 @@ def test_an_existing_crm_upgrades_with_its_rows(eng, shape):
         tcol = ", organization_id" if production else ""
         tval = ", CAST(:o AS uuid)" if production else ""
 
-        company = str(conn.execute(text(
-            f"INSERT INTO {OLD_TABLE} (name, zoho_id{tcol}) "
-            f"VALUES ('Keep Ltd', 'z-keep-co'{tval}) RETURNING id"), tenant).scalar_one())
-        stage = str(conn.execute(text(
-            f"INSERT INTO crm_deal_statuses (name, position, type, "
-            f"required_fields{tcol}) VALUES ('T1 stage', 10, 'open', "
-            f"ARRAY['amount', 'organization_id']{tval}) RETURNING id"),
-            tenant).scalar_one())
+        # The seed runs with no tenant, as the deploy does. On Cloud SQL the
+        # owner login is bound by FORCE, so it is lifted for the seed only.
+        with _unforced(conn, OLD_TABLE, "crm_deal_statuses"):
+            company = str(conn.execute(text(
+                f"INSERT INTO {OLD_TABLE} (name, zoho_id{tcol}) "
+                f"VALUES ('Keep Ltd', 'z-keep-co'{tval}) RETURNING id"),
+                tenant).scalar_one())
+            stage = str(conn.execute(text(
+                f"INSERT INTO crm_deal_statuses (name, position, type, "
+                f"required_fields{tcol}) VALUES ('T1 stage', 10, 'open', "
+                f"ARRAY['amount', 'organization_id']{tval}) RETURNING id"),
+                tenant).scalar_one())
         contact = str(conn.execute(text(
             "INSERT INTO crm_contacts (first_name, organization_id, zoho_id) "
             "VALUES ('Kay', CAST(:c AS uuid), 'z-keep-ct') RETURNING id"),
@@ -500,6 +533,7 @@ def test_an_existing_crm_upgrades_with_its_rows(eng, shape):
 
         _run(conn, _no_txn(_text(_spine())))
         _run(conn, _no_txn(_text(_tenancy())))
+        _bind(conn, owner)  # every seeded row is the owner's after 241
 
         assert _exists(conn, NEW_TABLE), f"144 did not rename {OLD_TABLE}"
         assert not _exists(conn, OLD_TABLE), (
@@ -626,14 +660,19 @@ def test_with_no_clear_owner_the_table_stays_nullable_and_hidden(eng):
         # A table with no orphan row is NOT NULL all the same.
         assert not _nullable(conn, "crm_contacts")
         assert _forced(conn, NEW_TABLE) and len(_policies(conn, NEW_TABLE)) == 1
-        assert conn.execute(text(
-            f"SELECT organization_id FROM {NEW_TABLE} WHERE id = CAST(:c AS uuid)"),
-            {"c": company}).scalar_one() is None
+        # The row has no tenant, so no binding shows it to an owner that
+        # FORCE binds (Cloud SQL). Lift FORCE for the read only.
+        with _unforced(conn, NEW_TABLE):
+            assert conn.execute(text(
+                f"SELECT organization_id FROM {NEW_TABLE} WHERE id = CAST(:c AS uuid)"),
+                {"c": company}).scalar_one() is None
+        assert _forced(conn, NEW_TABLE)
 
         # A tenant session, as a role that cannot bypass RLS, sees none of it.
         some_org = str(conn.execute(text(
             "SELECT id FROM organization LIMIT 1")).scalar_one())
         conn.execute(text("CREATE ROLE crm_t1_probe NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+        member_in_tx(conn, "crm_t1_probe")  # SET ROLE on Cloud SQL
         conn.execute(text(f"GRANT SELECT ON {NEW_TABLE} TO crm_t1_probe"))
         conn.execute(text("SET LOCAL ROLE crm_t1_probe"))
         conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
@@ -667,6 +706,7 @@ def test_with_fracktalworks_the_orphans_are_its_rows_and_not_null(eng):
             "SELECT id FROM organization WHERE slug = 'fracktalworks'")).scalar_one())
 
         _apply_with_notices(conn)
+        _bind(conn, owner)
 
         for table in CRM_TABLES:
             assert not _nullable(conn, table), f"{table}.organization_id is nullable"
@@ -694,6 +734,7 @@ def test_with_exactly_one_organization_it_owns_the_orphans(eng):
         assert conn.execute(text("SELECT count(*) FROM organization")).scalar() == 1
 
         _apply_with_notices(conn)
+        _bind(conn, keep)
 
         for table in CRM_TABLES:
             assert not _nullable(conn, table), f"{table}.organization_id is nullable"

@@ -1076,7 +1076,7 @@ def test_r8_a_publish_and_a_draft_save_of_many_packages_never_deadlock(world) ->
 
 
 def test_r8_a_catalog_that_fails_is_503_and_writes_nothing(world, monkeypatch) -> None:
-    async def down() -> list[dict[str, Any]]:
+    async def down(**_k: Any) -> list[dict[str, Any]]:
         raise RuntimeError("the catalog is down")
 
     async def go() -> tuple[str, tuple[int, Any]]:

@@ -566,6 +566,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_skills": 2,
         # WS-STU AF-10a: her two private saved views.
         "studio_private_views": 2,
+        # WS-STU C23c: the fake holds no favourite code of the member.
+        "studio_code_favourites": 0,
         # WS-PKG PKG-4: her one private install that nobody else sees. The
         # claims go by cascade.
         "private_app_installs": 1,
@@ -1617,6 +1619,25 @@ def test_a_member_keyed_table_under_the_registry_cannot_be_forgotten() -> None:
 _PERSON_COLUMNS = frozenset({"member_email", "user_email", "owner_email", "user_id",
                              "run_as"})
 
+#: WS-DATA DATA-2a. The person-keyed tables whose one writer module runs the
+#: purge, and the function of that module. A table here may be named in its
+#: writer only, so ``_PURGE_DELETES`` cannot name it. ``purge_member_rows``
+#: calls the function in its transaction.
+_PURGED_THROUGH_A_STORE = {
+    "data_sets": "datasets_store.purge_member(db, org_id, addr)",
+}
+
+
+def test_a_store_purge_is_called_by_the_purge_body() -> None:
+    """Each entry of ``_PURGED_THROUGH_A_STORE`` is a call in
+    ``purge_member_rows``. The R8 case of ``test_datasets_r8.py`` proves the
+    rows go. Mutation: drop the call, and this test names the table."""
+    from gateway.routes.admin import members
+
+    body = inspect.getsource(members.purge_member_rows)
+    missing = sorted(t for t, call in _PURGED_THROUGH_A_STORE.items() if call not in body)
+    assert not missing, f"purge_member_rows does not purge: {missing}"
+
 #: The person-keyed tables that were on neither list when the rule below went
 #: schema-wide (WS-MDC CC-5a review F3, 2026-11-07). Each one is a finding: this
 #: change does not decide its purge rule (task 1993). A table leaves the set when
@@ -1659,7 +1680,7 @@ def test_every_table_with_a_person_column_is_on_a_list() -> None:
 
     keyed = {t for t in tables() if columns_of(t) & _PERSON_COLUMNS}
     sorted_out = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)} | set(
-        _PURGED_THROUGH_THE_REGISTRY)
+        _PURGED_THROUGH_THE_REGISTRY) | set(_PURGED_THROUGH_A_STORE)
     unsorted = sorted(keyed - sorted_out - _PERSON_TABLES_NOT_YET_SORTED)
     assert not unsorted, (
         f"these tables carry a person column and are on no list: {unsorted}. "
@@ -1728,6 +1749,9 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
     assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
             "ELSE NULL END") in store._SET_RUN_AS_SQL
     assert "member is not None and member == by" in inspect.getsource(store.set_run_as)
+    # STU-B6c-3b: the refusal is a column of the same row too. Each change of
+    # set_run_as clears it, so a purge never keeps a refusal.
+    assert "run_as_declined_at = NULL" in store._SET_RUN_AS_SQL
 
 
 async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:

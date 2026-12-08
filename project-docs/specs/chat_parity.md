@@ -65,6 +65,30 @@ tool, no pack, no flag and no migration.** The owner answer 5072291e on task
 `file-upload` exemptions. The people ceiling goes from 5 to 1, the email
 ceiling from 2 to 1, and the chat ceiling from 3 to 1. §6.4 holds the row.
 
+**PAR-13b (task 4948, the `member-only` kind) is BUILT, 2026-12-04, with no
+tool, no pack, no flag and no migration.** Ruling 2 of the owner answer
+144a6c64 on task 4920 added the exempt kind `member-only` (§2). Two rows are
+`member-only` exemptions: the agent-access switch and the WhatsApp link code.
+The settings ceiling goes from 6 to 5, and the whatsapp ceiling from 6 to 5.
+§6.4 holds the row.
+
+**PAR-14 (task 5117, the profile deletes) is BUILT, 2026-12-04, dark, with no
+migration.** The owner answer cda8cbf1 (option a_allow_card) lets the chat
+delete the assistant profile. ONE card names the count of what goes. The new
+tool `profile_delete` of the pack `settings` pays five rows. They are Forget
+everything, the interview reset, the reset of one area, and the two summary
+deletes. The settings ceiling goes from 5 to 0.
+
+The flag `ASSISTANT_PROFILE_CHAT_DELETES_ORGS` is off by default. Off, the tool
+refuses, and the gateway answers each chat call of the five routes with 422.
+On, the gateway takes a chat call only with `X-Profile-Offer: 1`, the yes of
+the card. A WhatsApp call stays a 422. Each other route that refuses
+`X-Profile-Via` still refuses it. A held chat drops the tool
+(`egress.HELD_OFF_PACK_WRITES`).
+
+Fences: `tests/unit/test_profile_chat_delete.py` and
+`tests/unit/test_profile_chat_delete_r8.py` (R8). §6.4 holds the row.
+
 The tool reads the install terms of the consent screen first. It always shows
 them on one card, in every chat. Then it sends the POST with the
 `consent_hash` and the `version` of that read. An org install of a version
@@ -95,11 +119,12 @@ to the default look, the number system of the organization or the logo shows
 one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
-- Forget everything, the interview reset and the summary deletes stay because
-  `personalization.md` makes each one a Settings act. The gateway refuses a
-  chat write of them with 422. The owner decides first.
-- The write of the agent switch stays because EA-6h says that only the member
-  sets it, in Metorite. The owner decides first.
+- Forget everything, the interview reset and the summary deletes stayed
+  because `personalization.md` made each one a Settings act. The gateway
+  refused a chat write of them with 422. The owner answer cda8cbf1 allowed
+  them behind one card, and PAR-14 (task 5117) paid all five.
+- The write of the agent switch stayed because EA-6h says that only the member
+  sets it, in Metorite. PAR-13b (task 4948) later exempted it as `member-only`.
 - `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
   paid them.
 
@@ -911,6 +936,7 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `secret` | The member types a password, a key or a token |
 | `device` | An act of one device. Only the browser holds the push address and its key |
 | `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
+| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access or makes a credential |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
 
@@ -931,6 +957,14 @@ uploads, the email signature image and the two file uploads of the chat.
 
 The avatar clear removes the picture that the member uploaded from the device. Its paired
 upload is an act of the UI, so the owner ruled that the clear goes with it.
+
+**The `member-only` kind** (ruling 2 of the owner answer 144a6c64, task 4920,
+2026-12-04). Only the member does this act, in Metorite, and never an agent.
+Two rows are `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
+the agent-access switch (EA-6h), and a model must never change its own access.
+`POST /api/me/whatsapp-link/code` makes the link code of the phone, and that
+code is a credential. WhatsApp stays under the D115 freeze, so only the label
+of the row changes.
 
 ## 3. The fence and the ratchet (R7)
 
@@ -1027,11 +1061,11 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload` |
+| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
-| whatsapp | 25 | 25 | P-4 | 3113 |
-| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload` |
+| whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
+| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
 | workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |
@@ -1039,7 +1073,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
 | shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device` |
-| settings | 21 | 30 | P-8 | 3108, 4662 |
+| settings | 21 | 30 | P-8 | 3108, 4662. PAR-13b exempted the agent-access switch as `member-only`. PAR-14 (task 5117) paid the five profile deletes |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
@@ -1090,11 +1124,11 @@ off, each write keeps its card. Fences:
 
 **P-4b, the facts for the owner.**
 
-- **The link code stays debt.** `POST /api/me/whatsapp-link/code` returns a
-  single-use code. The person who sends it from a phone links that phone to the
-  member (`whatsapp_assistant_channel.md` §5.2). So it is a credential, and no
-  tool sends it. No kind of §2 fits a route that makes a credential. Decide: a
-  ruling that `secret` covers it, or a HIGH slice.
+- **The link code is a `member-only` exemption.** `POST /api/me/whatsapp-link/code`
+  returns a single-use code. The person who sends it from a phone links that
+  phone to the member (`whatsapp_assistant_channel.md` §5.2). So it is a
+  credential, and no tool sends it. PAR-13b (task 4948) exempted it as
+  `member-only` (§2), so the whatsapp ceiling went from 6 to 5.
 - **A category policy sends nothing today.** Only the rule preview reads the
   three policies. The card says so, and says what `holding` permits later. A test
   fails when a new reader appears.
@@ -1477,10 +1511,17 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 95, the sum of its rows on
-2026-12-04 after task 4727, task 4018, task 4816 (PAR-9b), task 1531 (SW-31c),
-task 4834 (PAR-10b-2a), task 4928 (PAR-13a) and task 5006 (PAR-13c). The code
-of main summed to 102 before PAR-13c. PAR-13c takes 7 off. PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
+from 11 to 9.
+
+The total of `DEBT_CEILING` is 101. PAR-14 (task 5117) counted it from the code
+on 2026-12-04. The code of main summed to 106 before PAR-14. So the total 93 of
+an earlier version of this sentence was wrong. PAR-14 took settings from 5
+to 0.
+
+Before PAR-14, eight tasks changed the total: 4727, 4018, 4816 (PAR-9b), 1531
+(SW-31c), 4834 (PAR-10b-2a), 4928 (PAR-13a), 5006 (PAR-13c) and 4948 (PAR-13b).
+PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
+PAR-13b took settings from 6 to 5 and whatsapp from 6 to 5.
 PAR-10b-2a took agents from 9 to 6.
 The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
@@ -2000,6 +2041,18 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   kind `file-upload`. Seven upload rows are `file-upload` exemptions. People
   goes from 5 to 1, email from 2 to 1, and chat from 3 to 1. Fence:
   `test_chat_parity.py`.
+- **PAR-13b (task 4948) is BUILT, 2026-12-04, with no tool, no pack, no flag
+  and no migration.** Ruling 2 of the owner answer 144a6c64 on task 4920
+  added the exempt kind `member-only`. The agent-access switch and the
+  WhatsApp link code are `member-only` exemptions. Settings goes from 6 to 5,
+  and whatsapp from 6 to 5. Fence: `test_chat_parity.py`.
+- **PAR-14 (task 5117) is BUILT, 2026-12-04, dark, with no migration.** The
+  owner answer cda8cbf1 allowed the profile deletes behind one card.
+  `profile_delete` of the pack `settings` pays the five DELETE rows of
+  `/api/auth/me/assistant-profile`, and settings goes from 5 to 0. The flag is
+  `ASSISTANT_PROFILE_CHAT_DELETES_ORGS`, off by default. The demo needs the
+  owner to approve the card, then to add the org to the flag and `settings` to
+  `TOOL_PACKS`. Fences: `test_profile_chat_delete.py` and its R8 twin.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
@@ -2754,13 +2807,45 @@ routes stay off the door. The owner decided it on task 4128 (activity
   `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
   Each route sits on the router of its app, so the access rules of that app
   hold.
-- A `rows` source (at most 500 rows) holds a small table that the model already
-  has. One file takes CRM sources, or task sources, or rows.
+- A `rows` source (at most 5,000 rows) holds a small table that the model
+  already has. One file takes CRM sources, or task sources, or rows and stored
+  sources.
+- **CAPS-4 PR 1 (task 5431): BUILT 2026-12-06.** A `stored` source names the
+  ref (`tr_…`) of a stored tool result, such as an `api_read` answer. The skill
+  reads the rows from the spill store with the spill's own owner key: the org,
+  the member and the thread of the run. A ref of another member, org or thread
+  gets the same "not found" as a ref that is gone. The model passes the ref
+  only, and the answer holds counts and the file, never the rows. A result
+  that is no JSON list of objects fails with the shape that it needs.
+- **The bound of one file (CAPS-4).** A file of a `stored` source holds up to
+  200,000 rows and 2,000,000 cells, when the stored entry fits. Today a stored
+  entry keeps at most 2,000,000 characters, about 10,000 rows of 10 columns.
+  A larger entry is not cut: the answer says that the data is too big for one
+  file, and it gives the number of characters. A `stored` source over the row
+  or cell bound is cut, and the answer says "the first N of M stored rows". A
+  build holds every row in memory, and these values fit a budget of 512 MB.
+  A build of more than 20,000 rows or 200,000 cells is large. The gateway
+  runs at most 2 large builds at once, and the thread of a build holds its
+  slot until the build ends, also when the chat stops waiting. A third large
+  build gets "Another large export is running. Try again in a minute." A
+  smaller file never waits. The gateway runs one uvicorn process, so the
+  bound of 2 holds for the whole gateway. With more workers, it holds for
+  each worker. The CRM page read takes no slot, because its size is known
+  only after it. The CRM row cap and the cell check before each page bound
+  that read. The `rows` sources of one file hold at most 10,000 rows in all,
+  and more is refused. Fences:
+  `test_xlsx_export.py` and `test_make_spreadsheet_stored.py`.
+- **Follow-ups (CAPS-4).** The CRM sources keep 10,000 rows and the task
+  sources keep 5,000 rows until a measured streaming read raises them. CAPS-2 (task 5429) raises the spill
+  store, and so the real size of a `stored` source. The cells and headers of
+  a `stored` source come from outside keys and reach the model with no frame,
+  as the output of `compute_run` does.
 - There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
   Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
-- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
-  5,000 rows, the cap of the Projects export route. Over the cap, the answer
-  says so and gives no partial file.
+- **The cap.** A file of a core CRM entity holds at most 10,000 rows, the cap
+  of the CRM export route. A file of a CRM module holds at most the bound of
+  the writer. A task file holds at most 5,000 rows, the cap of the Projects
+  export route. Over the cap, the answer says so and gives no partial file.
 - A filter or a field that does not exist is refused by name. A filter is never
   dropped.
 
@@ -2769,6 +2854,9 @@ routes stay off the door. The owner decided it on task 4128 (activity
 - `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
   the shape and the cap.
 - `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_stored.py`: the `stored` source (CAPS-4).
+- `tests/unit/test_crm_spreadsheet_cell_bound.py`: the cell bound of the CRM
+  module route counts only the columns that the file writes (CAPS-4).
 - `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
   never gets it.
 

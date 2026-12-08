@@ -17,7 +17,7 @@ import { mcpCatalog } from "@/lib/connectors";
 
 import { NOT_CONNECTED_YET, SIGNIN_OFF, WAY_OFF_LINE, buildCards } from "../lib/catalog";
 import type { Connection } from "../lib/connections";
-import { ONLY_A_MANAGER_CONNECTS, ProviderCard, YourServers, type CardActions } from "./CatalogView";
+import { API_AGAIN_BUTTON, ONLY_A_MANAGER_CONNECTS, ProviderCard, YourServers, type CardActions } from "./CatalogView";
 import { McpConnectForm, McpConnectResult } from "./McpConnectPanel";
 
 const noop = () => undefined;
@@ -102,6 +102,33 @@ describe("the Salesforce card (C2, task 4670)", () => {
     expect(html).not.toContain("Connect by API</");
     expect(html).toContain("Connect by MCP");
     honest(html);
+  });
+});
+
+describe("the Zoho Books card after a disconnect (task 5232)", () => {
+  const books = (status: Connection["status"]): Connection =>
+    row("zoho_books", { id: "api:zoho_books:1", kind: "oauth", provider: "api:zoho_books", status });
+
+  it("offers Connect by API, not Manage API, for a disconnected row", () => {
+    const html = drawCard("Zoho Books", [books("disconnected")]);
+    expect(html).toContain("Connect by API");
+    expect(html).not.toContain("Manage API");
+  });
+
+  it("offers Connect again for a row that needs a reconnect", () => {
+    const html = drawCard("Zoho Books", [books("needs_reconnect")]);
+    expect(html).toContain(API_AGAIN_BUTTON);
+    expect(html).not.toContain("Manage API");
+  });
+
+  it("keeps Manage API for a connected row", () => {
+    const html = drawCard("Zoho Books", [books("connected")]);
+    expect(html).toContain("Manage API");
+    expect(html).not.toContain("Connect by API");
+  });
+
+  it("no longer says that the chat cannot read Zoho Books", () => {
+    expect(drawCard("Zoho Books", [])).not.toContain("cannot read Zoho Books");
   });
 });
 
@@ -245,7 +272,10 @@ describe("the connect panel (C4 and C5)", () => {
     expect(panel).toContain("onConfirm={() => void remove()}");
     expect(panel).toContain("rowId: replaced ? null : (row?.id ?? null)");
     // An add ends an old pass before its own Test.
-    expect(panel).toMatch(/await api\.addMcp\(mcpBody\(form\)\);[\s\S]{0,160}onTested\(form\.name, false\);/);
+    // Task 5186: a "taken" answer returns before it, because nothing was added.
+    expect(panel).toMatch(
+      /await api\.addMcpServer\(mcpBody\(form\), \{ replacing \}\)\) === "taken"\) \{[\s\S]{0,200}return;\s*\}\s*\/\/[^\n]*\n\s*onTested\(form\.name, false\);/,
+    );
     expect(panel).toContain("onTested(added, test.ok);");
   });
 

@@ -1011,8 +1011,15 @@ The count is a prediction, and the bound is the guarantee. `main` replaces
 each litellm resolver of a `$ref` at each binding with a bounded copy. These
 are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
 expansion runs with a byte budget and is measured, and past the cap no body
-is sent. `customer_console/schema_budget.py` holds both, and
+is sent. `packages/acb_schema_budget` holds both, and
 `tests/unit/test_router_schema_budget.py` is the fence.
+
+**The tenant side gets the bound too (task 4949, BUILT).** The gateway `/v1`
+door and the direct arms of `acb_llm` call litellm with no Console in the
+process. So the count and the bound moved, unchanged, into
+`packages/acb_schema_budget`, a package with no dependency. The Console and
+`acb_llm` both depend on it. `acb_llm` installs the bound when it loads.
+Fence: `tests/unit/test_schema_budget_tenant_bound.py`.
 
 ### 4.3 Identity and attribution
 
@@ -3607,6 +3614,11 @@ features" are struck from clause 7's deployment side.
    `tests/unit/test_db_engine_seam.py` — the failure mode is a *new* import,
    which no runtime assertion sees until the container is built.
    Fence: `test_no_tenant_module_imports_customer_console`.
+
+   *Edge note (task 4949, 2026-12-04).* Both sides use the schema budget of
+   §4.2, so it lives in `packages/acb_schema_budget` and not in the Console.
+   The gateway reaches it through `acb_llm`, and no tenant module imports
+   `customer_console` for it. The two fences above still pass unchanged.
 
 Both are **ratchets** in the established style of `test_db_engine_seam.py`, so
 they pass on day one — that is the point, and it is not evidence they work.
@@ -11438,7 +11450,7 @@ deployment key needs `serve`.
 **Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
 `test_console_dependency_boundary.py` admits the one new client.
 
-### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806)
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806). Not used in the mode `included` (task 5511, 2026-12-06)
 
 `agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
 Console routes. Sandbox time is AI work, so it meters through the one usage
@@ -11495,6 +11507,14 @@ the Internal token of the Router only.
 one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
 (R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
 `test_customer_console_resolve.py`.
+
+**Not used in the mode `included` (task 5511, 2026-12-06).** The owner said on
+2026-12-06: "sandbox is part of everyones subscription. only the AI usage is
+mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
+`included`. In that mode the gateway calls neither door, the sandbox card
+`(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
+The doors and the card stay as they are, for the mode `on`.
+`agent_sandbox.md` §12.9 decision 9 owns the rule.
 
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 

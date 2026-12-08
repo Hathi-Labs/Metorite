@@ -14,7 +14,11 @@
  * delete, because that field is the member's data model to change.
  * What happens at publish is in `publishEffect`.
  */
+import { mainViewOf, pruneBulk } from "./bulkEdit";
+import { computedKeys } from "./inlineEdit";
 import { PRESET_REGIONS, type FieldType, type LayoutName } from "./manifest";
+import { fieldSpecs, formFields } from "./packagePreview";
+import { viewObjectName } from "./pageModel";
 
 /** Every string inside a rule, for a scan. */
 function ruleStrings(v: unknown, out: string[] = []): string[] {
@@ -221,18 +225,31 @@ function dropViews(m: Obj, ids: ReadonlySet<string>): Obj {
   return out;
 }
 
-/** The references to a set of actions: view `actions`, `submit` and `source.action`, and the skill. */
+/** The references to a set of actions: view `actions`, `submit` and `source.action`, page `bulk`, and the skill. */
 function dropActions(m: Obj, gone: ReadonlySet<string>, object?: string): Obj {
   // A skill names an action by its id, or by its `uses` (such as `object:visit.create`).
   const isGone = (a: unknown) => gone.has(str(a)) || (object !== undefined && usesObject(a, object));
   if (gone.size === 0 && object === undefined) return m;
   const out: Obj = { ...m };
+  // STU-LY-2b: the bulk bar of a page names action ids. An empty list goes with its key.
+  if (Array.isArray(m.pages)) {
+    out.pages = m.pages.map((p) => {
+      if (!isObj(p) || !Array.isArray(p.bulk) || !p.bulk.some((a) => gone.has(str(a)))) return p;
+      const { bulk: _b, ...rest } = p;
+      void _b;
+      const left = p.bulk.filter((a) => !gone.has(str(a)));
+      return left.length > 0 ? { ...rest, bulk: left } : rest;
+    });
+  }
   if (Array.isArray(m.views)) {
     out.views = m.views.map((v) => {
       if (!isObj(v)) return v;
       const next: Obj = { ...v };
       if (Array.isArray(v.actions)) next.actions = v.actions.filter((a) => !gone.has(str(a)));
       if (gone.has(str(v.submit))) delete next.submit;
+      // STU-LY-5a: a form that got its object from a deleted action keeps no step.
+      const lost = gone.has(str(v.submit)) || (isObj(v.source) && gone.has(str(v.source.action)));
+      if (lost && !str(v.object) && !(isObj(v.source) && str(v.source.object))) delete next.steps;
       if (isObj(v.source) && gone.has(str(v.source.action))) {
         const { action: _a, ...rest } = v.source;
         void _a;
@@ -306,6 +323,40 @@ export interface FieldPatch {
 
 const fieldsOf = (o: Obj): Obj[] => list(o.fields);
 
+/**
+ * STU-LY-5a: keep the `steps` of the forms of an object valid after an edit of one field. A field
+ * that the form no longer asks for leaves its step, and a step with no field goes. A field that the
+ * form now asks for, and that no step holds, joins the last step. A view with no step left loses
+ * `steps`. `_check_form_steps` of the server gives the same set of fields.
+ */
+function syncSteps(m: unknown, object: string, key: string): unknown {
+  if (!isObj(m) || !Array.isArray(m.views)) return m;
+  const o = objectsOf(m).find((x) => str(x.name) === object);
+  if (!o) return m;
+  const specs = fieldSpecs({ fields: fieldsOf(o) } as unknown as Parameters<typeof fieldSpecs>[0]);
+  const computed = computedKeys(o.rules);
+  const actions = list(m.actions).map((a) => ({ id: str(a.id), uses: str(a.uses) }));
+  return {
+    ...m,
+    views: m.views.map((v) => {
+      if (!isObj(v) || v.block !== "form" || !Array.isArray(v.steps)) return v;
+      if (viewObjectName(v as Parameters<typeof viewObjectName>[0], actions) !== object) return v;
+      const named = specs.filter((f) => Array.isArray(v.fields) && v.fields.includes(f.key));
+      const wanted = formFields(named.length ? named : specs, computed).some((f) => f.key === key);
+      const held = v.steps.some((s) => isObj(s) && Array.isArray(s.fields) && s.fields.includes(key));
+      if (wanted === held) return v;
+      if (wanted) {
+        const last = v.steps.length - 1;
+        return { ...v, steps: v.steps.map((s, i) => (i === last && isObj(s) && Array.isArray(s.fields) ? { ...s, fields: [...s.fields, key] } : s)) };
+      }
+      const steps = v.steps
+        .map((s) => (isObj(s) && Array.isArray(s.fields) ? { ...s, fields: s.fields.filter((x) => x !== key) } : s))
+        .filter((s) => !isObj(s) || !Array.isArray(s.fields) || s.fields.length > 0);
+      return steps.length > 0 ? { ...v, steps } : withoutKey(v, "steps");
+    }),
+  };
+}
+
 /** Add a field to an object. A select field starts with two options, so it validates. */
 export function addField(m: unknown, object: string, label: string, type: FieldType = "text"): { manifest: unknown; key: string | null } {
   const o = objectsOf(m).find((x) => str(x.name) === object);
@@ -314,15 +365,15 @@ export function addField(m: unknown, object: string, label: string, type: FieldT
   const key = nameFrom(shown, new Set(fieldsOf(o).map((f) => str(f.key))), "field");
   const field: Obj = { key, type, ...(shown ? { label: shown } : {}) };
   if (type === "select" || type === "multiSelect") field.options = ["Option 1", "Option 2"];
-  return {
-    manifest: mapObject(m, object, (x) => ({ ...x, fields: [...(Array.isArray(x.fields) ? x.fields : []), field] })),
-    key,
-  };
+  const added = mapObject(m, object, (x) => ({ ...x, fields: [...(Array.isArray(x.fields) ? x.fields : []), field] }));
+  return { manifest: syncSteps(added, object, key), key };
 }
 
 /** Change the label, the type, the required flag or the options of one field. */
 export function updateField(m: unknown, object: string, key: string, patch: FieldPatch): unknown {
-  const out = changeField(m, object, key, patch);
+  const changed = changeField(m, object, key, patch);
+  // STU-LY-5a: a type change can move a field into or out of the fields that a form asks for.
+  const out = patch.type === undefined ? changed : syncSteps(changed, object, key);
   // A Board groups by a select field. A field that stops being one cannot be the lanes.
   if (patch.type === undefined || patch.type === "select" || !isObj(out) || !Array.isArray(out.views)) return out;
   return {
@@ -381,6 +432,8 @@ export function removeField(m: unknown, object: string, key: string): unknown {
     fields: (Array.isArray(o.fields) ? o.fields : []).filter((f) => !(isObj(f) && str(f.key) === key)),
   })) as Obj;
   // An action of this object may name the field in its `set`. The check refuses a key that is no field.
+  // STU-LY-2b: an action that loses its whole `set` can no longer run from the bulk bar.
+  const emptied = new Set<string>();
   const cleaned: Obj = Array.isArray(removed.actions)
     ? {
         ...removed,
@@ -388,14 +441,20 @@ export function removeField(m: unknown, object: string, key: string): unknown {
           if (!isObj(a) || !usesObject(a.uses, object) || !isObj(a.set) || !(key in a.set)) return a;
           const set = { ...a.set };
           delete set[key];
-          return Object.keys(set).length > 0 ? { ...a, set } : withoutKey(a, "set");
+          if (Object.keys(set).length > 0) return { ...a, set };
+          emptied.add(str(a.id));
+          return withoutKey(a, "set");
         }),
       }
     : removed;
-  if (!Array.isArray(cleaned.views)) return cleaned;
-  return {
-    ...cleaned,
-    views: cleaned.views.map((v) => {
+  const fit = (next: Obj): unknown => (emptied.size === 0 ? next
+    : pruneBulk(next, (p) => Array.isArray(p.bulk) && p.bulk.some((a) => emptied.has(str(a)))));
+  if (!Array.isArray(cleaned.views)) return fit(cleaned);
+  // STU-LY-5a: the steps drop the key first, and then the other names of the view go.
+  const stepped = syncSteps(cleaned, object, key) as Obj;
+  return fit({
+    ...stepped,
+    views: (stepped.views as unknown[]).map((v) => {
       if (!isObj(v) || viewObject(v) !== object) return v;
       const next: Obj = { ...v };
       for (const a of ["fields", "columns"] as const) if (Array.isArray(v[a])) next[a] = v[a].filter((x) => x !== key);
@@ -408,7 +467,7 @@ export function removeField(m: unknown, object: string, key: string): unknown {
       }
       return next;
     }),
-  };
+  });
 }
 
 // ── Views ───────────────────────────────────────────────────────────────────
@@ -428,7 +487,7 @@ function viewShape(m: unknown, block: string, object: string, base: Obj): Obj {
   const o = objectsOf(m).find((x) => str(x.name) === object);
   const next: Obj = { ...base, block, source: { object } };
   delete next.object;
-  for (const k of ["group_by", "card", "fields", "columns", "sort", "start", "end"]) delete next[k];
+  for (const k of ["group_by", "card", "fields", "columns", "sort", "start", "end", "steps"]) delete next[k];
   if (block === "board") {
     const lane = laneField(o);
     const first = o ? fieldsOf(o).find((f) => str(f.type) === "text" || str(f.type) === "longText") : undefined;
@@ -447,10 +506,14 @@ export function addView(m: unknown, block: ViewBlock, object: string, title: str
   return { manifest: { ...m, views: [...(Array.isArray(m.views) ? m.views : []), view] }, id };
 }
 
-/** Change the title or the object of a view. A new object resets the fields that name the old one. */
+/**
+ * Change the title or the object of a view. A new object resets the fields that name the old one, and
+ * a page that shows the view as its `main` table drops each `bulk` id that no longer fits (STU-LY-2b).
+ */
 export function updateView(m: unknown, id: string, patch: { title?: string; object?: string }): unknown {
   if (!isObj(m) || !Array.isArray(m.views)) return m;
-  return {
+  let moved = false;
+  const next = {
     ...m,
     views: m.views.map((v) => {
       if (!isObj(v) || str(v.id) !== id) return v;
@@ -462,10 +525,12 @@ export function updateView(m: unknown, id: string, patch: { title?: string; obje
       }
       if (patch.object !== undefined && patch.object !== viewObject(v) && objectsFor(m, str(v.block)).includes(patch.object)) {
         next = viewShape(m, str(v.block), patch.object, next);
+        moved = true;
       }
       return next;
     }),
   };
+  return moved ? pruneBulk(next, (p) => mainViewOf(p) === id) : next;
 }
 
 /** Delete a view, and the page cells that show it. */
@@ -529,4 +594,24 @@ export const isLiveObject = (live: readonly LiveObject[], name: string): boolean
 export function commitText(shown: string, typed: string): string | null {
   const next = typed.replace(/\s+/g, " ").trim();
   return next === shown.trim() ? null : next;
+}
+
+// ── One item in place (ONE-4) ───────────────────────────────────────────────
+
+/** The lists whose items a file form edits, and the key that names an item of each. */
+export const ITEM_KEYS = { objects: "name", views: "id", pages: "id" } as const;
+export type ItemList = keyof typeof ITEM_KEYS;
+
+/**
+ * Put `item` in the place of the item of `list` that has the name `name` (ONE-4, the code view of a
+ * file form). The name must stay, because other parts and records name the item. A new name, an
+ * absent item or a manifest of a bad shape gives the same manifest back. The order of the list stays.
+ */
+export function replaceItem(m: unknown, list: ItemList, name: string, item: unknown): unknown {
+  const key = ITEM_KEYS[list];
+  if (!isObj(m) || !Array.isArray(m[list]) || !isObj(item) || str(item[key]) !== name) return m;
+  const items = m[list] as unknown[];
+  const at = items.findIndex((x) => isObj(x) && str(x[key]) === name);
+  if (at < 0) return m;
+  return { ...m, [list]: items.map((x, i) => (i === at ? item : x)) };
 }

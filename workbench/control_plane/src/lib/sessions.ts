@@ -12,6 +12,7 @@
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { clearCachedLayouts, clearNudgeMarks } from "@/lib/shell/shellCache";
 import { clearSidebarFolds } from "@/lib/shell/sidebarFolds";
+import { clearLastRoutes } from "@/lib/shell/lastRoute";
 import { clearComposerHeights } from "@/app/email/lib/composerSize";
 import { clearMapLayouts } from "@/app/projects/lib/agentMapLayout";
 import { serializeReasoning, parseReasoning } from "@/lib/chatStream";
@@ -119,9 +120,11 @@ const NS_PREFIX = "cc-chat::";
 /**
  * What a namespaced key holds. `unread` is the member's chats with a reply
  * they have not read, and `open` the heartbeat of the chats that show in a
- * visible tab (WS-51 S5, `lib/runSignals.ts`).
+ * visible tab (WS-51 S5, `lib/runSignals.ts`). `studioIde` is the layout of
+ * the Studio IDE that a member keeps, such as the Files fold (ONE-1a,
+ * `lib/studio/oneIdeLayout.ts`).
  */
-export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant";
+export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde";
 
 /**
  * The window event that says the unread map changed in THIS tab. Another tab
@@ -369,6 +372,8 @@ export function clearSignedOutAccount(): void {
       clearNudgeMarks([email]);
       // Map or List of the Agents map (AMR-21).
       clearMapLayouts([email]);
+      // The last route of each app with a Home (AH-1, "Where I left off").
+      clearLastRoutes([email]);
     }
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
@@ -403,6 +408,7 @@ export function clearAccountNamespaces(emails: readonly string[]): void {
     clearComposerHeights(emails);
     clearNudgeMarks(emails);
     clearMapLayouts(emails);
+    clearLastRoutes(emails);
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
     /* storage unavailable: nothing is stored */

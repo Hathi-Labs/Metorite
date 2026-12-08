@@ -285,8 +285,13 @@ describe("the stat tile", () => {
   it("writes a number through the one formatter, in the member's system", () => {
     // WS-47 follow-up of #1154: `toLocaleString(undefined)` grouped by the
     // browser's locale, so a member on lakh and crore saw 1,234,567.
-    const src = readFileSync(fileURLToPath(new URL("./genUITemplates.tsx", import.meta.url)), "utf-8");
-    const tile = src.slice(src.indexOf("function StatTile("), src.indexOf("function StatDashboard("));
+    // AH-1 moved the one tile to `ui/StatTile.tsx`, and the templates import it.
+    const src = readFileSync(fileURLToPath(new URL("./ui/StatTile.tsx", import.meta.url)), "utf-8");
+    const tile = src.slice(src.indexOf("export function StatTile("));
+    expect(tile).not.toBe("");
+    const templates = readFileSync(fileURLToPath(new URL("./genUITemplates.tsx", import.meta.url)), "utf-8");
+    expect(templates).toContain('from "@/components/ui/StatTile"');
+    expect(templates).not.toContain("function StatTile(");
     expect(tile).toContain("useNumberSystem()");
     expect(tile).toContain("groupedNumber(animated, numbering, decimals)");
     expect(tile).not.toContain("toLocaleString(");

@@ -14,6 +14,7 @@
 import type { FieldSpec } from "./fieldCheck";
 import { tableBlock } from "./blocks";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
+import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
@@ -22,7 +23,10 @@ import {
 } from "./packagePreview";
 import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
+import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 import { resolveMe } from "./meToken";
+import { rowActionsFor } from "./rowAction";
+import { bulkActionsFor } from "./bulkAction";
 import {
   NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, verbMap, type DeclaredAction, type ObjectRow,
 } from "./realDoor";
@@ -38,6 +42,8 @@ export interface ViewMapContext {
   owner: boolean;
   /** The list bar's choices for one view. Absent when the bar is off. */
   lens?: ViewLens | null;
+  /** The bulk bar of a table workspace (STU-LY-2b): its main table and the action ids of the page. */
+  bulk?: { view: string; ids: readonly string[]; page?: string } | null;
   /** The email of the signed-in member. It replaces the `me` token of a view filter (STU-AF3b). */
   email?: string | null;
   /** The start of the record link for rows of an object (STU-AF5), or null. Absent when the frame has no record page. */
@@ -65,8 +71,13 @@ export interface ViewNode {
 export interface ViewForm {
   kind: "form";
   fields: FieldSpec[];
-  /** The typed action of the submit: `object:<name>.create`, or the id of a declared logic action. */
+  /**
+   * The action of the submit. It is the declared `submit` id when the view names one, a create
+   * action or a logic action. Else it is the typed verb `object:<name>.create`.
+   */
   action: string;
+  /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
+  view: string;
   title: string;
   /**
    * STU task 4848. Set for a form whose `submit` is a logic action: its own inputs, its lines
@@ -135,7 +146,39 @@ export interface ViewTree {
   update: string | null;
 }
 
-export type ViewModel = ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree;
+/**
+ * The recordPdf block (STU-D13d). One button makes the PDF of the picked record into one file field,
+ * and one link opens it. The block reads the picked record through `get`, and never the first record.
+ */
+export interface ViewRecordPdf {
+  kind: "recordPdf";
+  title: string;
+  object: string;
+  /** The one file field of the view. It holds one file. */
+  field: string;
+  /** The read of one record: `object:<name>.get`. The block adds the id. */
+  get: string;
+  /** The render verb, `object:<name>.render`, when the app declares it and the member owns the app. Else null. */
+  render: string | null;
+  /** The member owns the app. A viewer gets the link only. */
+  owner: boolean;
+}
+
+/**
+ * The code block (L1b D1). The view names its screen, the file `screens/<Name>.tsx` (L1b-2 D9) of the files of the
+ * version. `CodeScreenCell` reads the files and draws them through `CustomScreen`. It reads no object.
+ */
+export interface ViewCode {
+  kind: "code";
+  title: string;
+  screen: string;
+}
+
+export type ViewModel =
+  | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf | ViewCode;
+
+/** What a code view says when it names no screen (L1b D1). The server refuses such a manifest. */
+export const CODE_SCREEN_SENTENCE = "This code view names no screen.";
 
 /** What a tree view says when its object has no hierarchy rule. */
 export const TREE_RULE_SENTENCE = "This tree needs an object with a hierarchy rule.";
@@ -190,6 +233,44 @@ const WRITE_CREATE = /^object:[a-z][a-z0-9_]{0,47}\.create$/;
 /** STU task 4848. The `uses` of an action that runs a logic module. */
 const LOGIC_USES = /^logic:[a-z][a-z0-9_]{0,47}$/;
 
+/** A card of a card list shows this many fields under its title (`studio_layouts.md` §11.4). */
+export const CARD_LIST_FIELDS = 2;
+
+/**
+ * STU-LOOK-2c. The Gallery node of a table view with `emphasis: "card"`. The title is `card.title`, else
+ * the first text field of the view. The card shows the next two fields of the view. A file is never a
+ * card field. The cover comes from `cover` only: a card list with no `cover` draws no image box. A
+ * member who hides a column hides it on the cards too (`hideNode`), and a hidden cover drops the box.
+ */
+export function cardListBlock(
+  view: Pick<ViewDef, "card" | "cover">,
+  specs: readonly FieldSpec[],
+  shown: readonly FieldSpec[],
+  source: { action: string; args?: Record<string, unknown> },
+  title: string,
+  openBase: string | undefined,
+): ViewNode["node"] {
+  const titleKey = specs.find((f) => f.key === view.card?.title)?.key
+    ?? shown.find((f) => f.type === "text" && !f.many)?.key;
+  const cardFields = tableFields(shown)
+    .filter((f) => f.key !== titleKey && f.type !== "file")
+    .slice(0, CARD_LIST_FIELDS)
+    .map((f) => f.key);
+  const cover = view.cover ? specs.find((f) => f.key === view.cover && f.type === "file")?.key : undefined;
+  // The fields of the view, and the title and the cover when the view does not name them.
+  const fields = [...shown];
+  for (const key of [titleKey, cover]) {
+    const f = key ? specs.find((x) => x.key === key) : undefined;
+    if (f && !fields.includes(f)) fields.push(f);
+  }
+  return galleryBlock({
+    fields, cardFields, title, cardList: true,
+    ...(titleKey ? { titleField: titleKey } : {}),
+    ...(cover ? { coverField: cover } : {}),
+    ...(openBase ? { openBase } : {}),
+  }, source);
+}
+
 /**
  * The block of one view, or `null` when its kind is not built. Never throws.
  */
@@ -198,8 +279,12 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   // The layout switch moves the same rows between a table and a board.
   const block = lens?.layout ?? view.block;
   const label = view.title?.trim() || view.id;
-  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree"];
+  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree", "recordPdf", "code"];
   if (!kinds.includes(view.block)) return null;
+  // L1b D1: a code view reads no object and declares no source. The screen reads through the door itself.
+  if (view.block === "code") {
+    return view.screen ? { kind: "code", title: label, screen: view.screen } : problem(CODE_SCREEN_SENTENCE);
+  }
 
   // The door guard: a source that names an undeclared action is refused, and no read is made.
   const sourceAction = view.source?.action;
@@ -215,7 +300,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const logic = logicFormSpec(view);
     // A2 refuses a logic form with no inputs and no lines. The renderer draws nothing for one.
     if (logic.fields.length === 0 && !logic.lines) return null;
-    return { kind: "form", fields: logic.fields, action: view.submit, title: label, logic };
+    return { kind: "form", fields: logic.fields, action: view.submit, view: view.id, title: label, logic };
   }
 
   if (view.block === "chart" || view.block === "stat") {
@@ -252,6 +337,20 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
     };
   }
+  if (view.block === "recordPdf") {
+    // The view names exactly one file field that holds one file (`_check_record_pdf` of A2).
+    const keys = view.fields ?? [];
+    const file = keys.length === 1 ? specs.find((f) => f.key === keys[0]) : undefined;
+    if (!file || file.type !== "file" || file.many) return problem(RECORD_PDF_FIELD_SENTENCE);
+    const get = `object:${name}.get`;
+    if (verbs[get] === undefined) return problem(NOT_DECLARED_SENTENCE);
+    // A viewer holds the reads only (J2a), so a viewer never gets the render verb.
+    const render = `object:${name}.render`;
+    return {
+      kind: "recordPdf", title: view.title ?? object.label ?? object.name, object: name, field: file.key, get,
+      render: ctx.owner && verbs[render] !== undefined ? render : null, owner: ctx.owner,
+    };
+  }
   // The view's own filter and sort come first. The list bar adds its filter to it, and its sort wins.
   const listed = view.block === "table" || view.block === "board";
   if (listed && waitsForEmail(view, object.fields, ctx.email)) return { kind: "loading" };
@@ -270,11 +369,23 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
 
   switch (block) {
     case "table": {
+      // STU-LOOK-2c: a card list draws the Gallery block (D19a). A member who picks the table layout in the
+      // list bar gets the table. So does the main table of a `bulk` page (task 5156): a card list has no ticks.
+      // The test reads `ctx.bulk` and not the eligible actions, so a viewer and a writer see the same table.
+      if (view.emphasis === "card" && lens?.layout !== "table" && ctx.bulk?.view !== view.id) {
+        return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
+      }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
+      // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
+      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key), specs);
+      // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
+      const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
       return {
         kind: "node",
         node: tableBlock(tableFields(shown), list, view.title ?? object.label ?? object.name,
-          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined }),
+          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined, rowActions, bulk,
+            // The page and the view: each pair keeps its own selection.
+            bulkScope: ctx.bulk?.page ? `${ctx.bulk.page}:${view.id}` : undefined }),
       };
     }
     case "board": {
@@ -308,11 +419,17 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     }
     case "form": {
       if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
-      const submit = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
+      const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.
-      if (!submit || !WRITE_CREATE.test(submit)) return null;
-      return { kind: "form", fields: formFields(shown, computed), action: submit, title: view.title ?? `New ${object.label ?? object.name}` };
+      if (!uses || !WRITE_CREATE.test(uses)) return null;
+      // STU-E3-2a fix: a declared submit sends its own action id. The verb map picks the first
+      // plain action of a verb and skips an action with a `set`, so it can name another action.
+      // The gateway checks that the action of a form view is its `submit`.
+      return {
+        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, view: view.id,
+        title: view.title ?? `New ${object.label ?? object.name}`,
+      };
     }
     default:
       return null;

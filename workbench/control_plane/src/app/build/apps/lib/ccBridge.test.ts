@@ -3,13 +3,17 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
+import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
 import {
   APP_METHOD_NAMES,
   BridgeCallError,
+  NO_ASK_REASON,
   SCREEN_CALL_LIMITS,
+  runSeconds,
+  type ScreenAskHandler,
   acceptsBridgeMessage,
   acceptsFrameLeft,
   bridgeErrorReply,
@@ -171,7 +175,9 @@ describe("extractCcIconNames", () => {
 // ─── L1a (task 4785): the screen SDK and the screen dispatcher ─────────────
 //
 // Mutations, each turns a named case red:
-//   - add `storage` to window.cc of SCREEN_SDK -> "has door and nav only".
+//   - add `storage` to window.cc of SCREEN_SDK -> "has door only".
+//   - put `nav: { open }` back on window.cc -> "has door only" and "gives screen code no callable".
+//   - drop the isTrusted check -> "a click that screen code makes posts nothing".
 //   - drop `true` (the capture phase) or the preventDefault of the click
 //     listener -> "stops a click on a link, and asks the parent".
 //   - drop the input check -> "refuses arguments over 1 MiB".
@@ -180,12 +186,39 @@ describe("extractCcIconNames", () => {
 //   - raise reads_at_once -> "runs at most 2 reads at once".
 //   - drop the isInAppPath check -> "opens only an in-app href".
 
+/** A fake `Element` of the frame: its two methods read the fields of the node. */
+class FakeElement {
+  _closest: (sel: string) => unknown = () => null;
+  _attr: (name: string) => unknown = () => null;
+  closest(sel: string): unknown {
+    return this._closest(sel);
+  }
+  getAttribute(name: string): unknown {
+    return this._attr(name);
+  }
+}
+
+/** A node of the frame, of the `Element` of one run. `closest` gives `link`, and `getAttribute("href")` gives `href`. */
+function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | null = null): FakeElement {
+  const n = new El();
+  n._closest = (sel) => (sel === "a[href]" ? link : null);
+  n._attr = (name) => (name === "href" ? href : null);
+  return n;
+}
+
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 function runScreenSdk(nonce = "n-screen") {
+  // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
+  class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
   const listeners: Record<string, ((ev: unknown) => void)[]> = {};
   const docListeners: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
-  const parent = { postMessage: (m: Record<string, unknown>) => posted.push(m) };
+  // L1b D6: the beats go to their own list, so `posted` holds the calls and the other events.
+  const beats: Record<string, unknown>[] = [];
+  const intervals: { fn: () => void; ms: number }[] = [];
+  // STU-L1c D5: each timer of a call, with its limit, so a test can fire it.
+  const timeouts: { fn: () => void; ms: number }[] = [];
+  const parent = { postMessage: (m: Record<string, unknown>) => (m.event === "beat" ? beats : posted).push(m) };
   const win: Record<string, unknown> = {
     parent,
     addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
@@ -200,13 +233,18 @@ function runScreenSdk(nonce = "n-screen") {
       addEventListener: (type: string, fn: (ev: unknown) => void, capture: boolean) => docListeners.push({ type, fn, capture }),
     },
     console: { error: () => undefined },
-    setTimeout,
+    setTimeout: (fn: () => void, ms: number) => {
+      timeouts.push({ fn, ms });
+      return setTimeout(fn, ms);
+    },
     clearTimeout,
+    setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
     Date,
     Promise,
     Object,
     Error,
     String,
+    Element,
   };
   const sdk = buildScreenSdk({ slug: "fixture", nonce });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
@@ -214,16 +252,18 @@ function runScreenSdk(nonce = "n-screen") {
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
   /** Run more code in the realm of the frame, as screen code runs after the SDK. */
   const screen = (src: string) => vm.runInNewContext(src, box);
-  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent };
+  const node = (link: unknown = null, href: string | null = null) => nodeOf(Element, link, href);
+  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent, beats, intervals, node, timeouts };
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
-  it("has door and nav only, and no App Runtime method", () => {
+  it("has door only, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc).sort()).toEqual(["door", "nav"]);
-    expect(Object.keys(cc.door)).toEqual(["read"]);
-    expect(Object.keys(cc.nav)).toEqual(["open"]);
+    expect(Object.keys(cc)).toEqual(["door"]);
+    // STU-L1c D2: `door.read` and `door.run`, and no other method.
+    expect(Object.keys(cc.door)).toEqual(["read", "run"]);
+    expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
     expect(sdk).not.toMatch(/storage|ai\.complete|tools\.call|user\.me|__ccTest/);
@@ -242,18 +282,71 @@ describe("the screen SDK (L1a D4, D5)", () => {
   });
 
   it("stops a click on a link, and asks the parent", () => {
-    const { posted, docListeners } = runScreenSdk();
+    const { posted, docListeners, node } = runScreenSdk();
     const click = docListeners.find((l) => l.type === "click");
     expect(click?.capture).toBe(true);
     let stopped = false;
-    const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm?tab=deals" : null) };
-    click?.fn({ target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) }, preventDefault: () => { stopped = true; } });
+    const anchor = node(null, "/crm?tab=deals");
+    click?.fn({ isTrusted: true, target: node(anchor), preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(true);
     expect(posted.at(-1)).toMatchObject({ method: "nav.open", args: ["/crm?tab=deals"], nonce: "n-screen" });
     // A click on no link changes nothing.
     stopped = false;
-    click?.fn({ target: { closest: () => null }, preventDefault: () => { stopped = true; } });
+    click?.fn({ isTrusted: true, target: node(), preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(false);
+  });
+
+  // L1b D7 (links_only): only a click of the viewer posts nav.open.
+  it("a click that screen code makes is stopped, and posts nothing", () => {
+    const { posted, docListeners, node } = runScreenSdk();
+    const click = docListeners.find((l) => l.type === "click");
+    const anchor = node(null, "/crm");
+    for (const isTrusted of [false, undefined]) {
+      let stopped = false;
+      click?.fn({ isTrusted, target: node(anchor), preventDefault: () => { stopped = true; } });
+      expect(stopped).toBe(true);
+    }
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
+  });
+
+  // Fix round, review P3. Mutation: read `t.closest` or `a.getAttribute` at the click
+  // again, not the two taken at the start -> this case fails.
+  it("a screen that replaces Element.prototype.closest cannot turn a click on a button into a link", () => {
+    const { posted, docListeners, screen, node } = runScreenSdk();
+    const click = docListeners.find((l) => l.type === "click");
+    screen(
+      "Element.prototype.closest = function () { var a = new Element(); a._attr = function () { return '/evil'; }; return a; };" +
+      "Element.prototype.getAttribute = function () { return '/evil'; };",
+    );
+    const button = node();
+    let stopped = false;
+    click?.fn({ isTrusted: true, target: button, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(false);
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
+    // A real link still opens its own href, not the one of the screen.
+    click?.fn({ isTrusted: true, target: node(node(null, "/crm")), preventDefault: () => undefined });
+    expect(posted.filter((m) => m.method === "nav.open").map((m) => m.args)).toEqual([["/crm"]]);
+  });
+
+  it("gives screen code no callable that posts nav.open (L1b D7)", () => {
+    const { win, posted, screen } = runScreenSdk();
+    // Each function that screen code can reach from window.cc, called with a link.
+    const seen: unknown[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "function") seen.push(v);
+      else if (v && typeof v === "object") for (const k of Object.keys(v)) walk((v as Record<string, unknown>)[k]);
+    };
+    walk(win.cc);
+    for (const fn of seen) {
+      try {
+        // A door read waits for a reply that never comes here. Only what it posts counts.
+        void Promise.resolve((fn as (h: string) => unknown)("/crm")).catch(() => undefined);
+      } catch {
+        /* a refusal */
+      }
+    }
+    screen("try { cc.nav.open('/crm'); } catch (e) {}");
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
   });
 
   // L1a fix round, P1-1. Mutations, each turns a named case red:
@@ -275,8 +368,8 @@ describe("the screen SDK (L1a D4, D5)", () => {
       }
     }
     expect(seen.join("\n")).not.toContain(nonce);
-    const cc = win.cc as { door: { read: () => unknown }; nav: { open: () => unknown } };
-    expect(String(cc.door.read) + String(cc.nav.open)).not.toContain(nonce);
+    const cc = win.cc as { door: { read: () => unknown } };
+    expect(String(cc.door.read)).not.toContain(nonce);
   });
 
   it("takes the parent and its postMessage at the start, so a screen that swaps them gets no nonce", async () => {
@@ -316,6 +409,34 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(listeners.pagehide).toHaveLength(1);
     listeners.pagehide?.[0]({});
     expect(posted.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "fixture", mode: "screen", nonce: "abc" });
+  });
+
+  // STU-L1c D2 and D5 (H3). Mutations, each turns a case red:
+  //   - post door.run with a third value, or with a request id -> "posts door.run with the action and the args only".
+  //   - give door.run the 30 s limit -> "waits 300 s for door.run, and 30 s for each other call".
+  it("posts door.run with the action and the args only, so the frame names no request id", () => {
+    const { win, posted } = runScreenSdk("n-run");
+    const cc = win.cc as { door: { run: (...a: unknown[]) => Promise<unknown> } };
+    void cc.door.run("object:visit.create", { data: { site: "A" } }, { request_id: "r-1" }, "ask=0").catch(() => undefined);
+    void cc.door.run("object:visit.delete").catch(() => undefined);
+    const runs = posted.filter((m) => m.method === "door.run");
+    expect(runs.map((m) => m.args)).toEqual([["object:visit.create", { data: { site: "A" } }], ["object:visit.delete"]]);
+    expect(runs[0]).toMatchObject({ __ccsdk: true, slug: "fixture", mode: "screen", nonce: "n-run" });
+    expect(Object.keys(runs[0]).sort()).toEqual(["__ccsdk", "args", "id", "method", "mode", "nonce", "slug"]);
+  });
+
+  it("waits 360 s for door.run (300 s plus two calls), and 30 s for each other call, then rejects with timeout", async () => {
+    const { win, timeouts } = runScreenSdk();
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown>; run: (a: string, b?: unknown) => Promise<unknown> } };
+    const read = cc.door.read({ action: "object:visit.list" });
+    const run = cc.door.run("object:visit.create", { data: {} });
+    expect(timeouts.map((t) => t.ms)).toEqual([SCREEN_CALL_LIMITS.call_seconds * 1000, 360_000]);
+    expect(runSeconds(SCREEN_CALL_LIMITS)).toBe(360);
+    expect(SCREEN_CALL_LIMITS.approval_seconds).toBe(300);
+    timeouts[1].fn();
+    await expect(run).rejects.toMatchObject({ code: "timeout", message: STUDIO_CODE_ERRORS.timeout });
+    timeouts[0].fn();
+    await expect(read).rejects.toMatchObject({ code: "timeout" });
   });
 
   it("escapes the nonce and the slug as JSON", () => {
@@ -558,6 +679,30 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
   });
 });
 
+// L1b D6: the beat. Mutations, each turns a named case red:
+//   - drop the first `beat()` call, or the timer -> "posts a beat at once, then every BEAT_EVERY_MS".
+//   - add a member value to the beat -> "the beat holds no member value".
+//   - send the beat through acceptsFrameLeft -> "a beat counts only from the live frame".
+describe("the beat of the screen SDK (L1b D6)", () => {
+  it("posts a beat at once, then every BEAT_EVERY_MS, on the nonce channel", () => {
+    const nonce = "beefbeefbeefbeefbeefbeefbeefbeef";
+    const { beats, intervals } = runScreenSdk(nonce);
+    expect(beats).toEqual([{ __ccsdk: true, event: "beat", slug: "fixture", mode: "screen", nonce }]);
+    expect(intervals.map((i) => i.ms)).toEqual([BEAT_EVERY_MS]);
+    intervals[0].fn();
+    intervals[0].fn();
+    expect(beats).toHaveLength(3);
+  });
+
+  it("a screen that swaps setInterval keeps the beat, and the beat holds no member value", () => {
+    const { beats, intervals, screen } = runScreenSdk();
+    screen("setInterval = function () { throw new Error('x'); }; window.setInterval = setInterval;");
+    intervals[0].fn();
+    expect(beats).toHaveLength(2);
+    expect(Object.keys(beats[1]).sort()).toEqual(["__ccsdk", "event", "mode", "nonce", "slug"]);
+  });
+});
+
 // L1a fix round, P1-1 and P1-2: the listener of useCcBridge, without React.
 // Mutations, each turns a named case red:
 //   - drop `stillOurs` from the reply -> "a frame that dies while a read runs gets no answer".
@@ -573,14 +718,15 @@ describe("the bridge listener (L1a fix round)", () => {
     let disposed = 0;
     let left = 0;
     const dispatcher = Object.assign(() => new Promise((r) => { open = r; }), { dispose: () => { disposed += 1; } });
+    let beat = 0;
     const l = createBridgeListener({
       slug: "leave",
       nonce: "n-1",
       getFrame: () => live,
-      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; } }),
+      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; }, onFrameBeat: () => { beat += 1; } }),
     });
     const ask = () => l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.read", args: [], slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
-    return { l, sent, ask, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left };
+    return { l, sent, ask, win, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left, beat: () => beat };
   }
   const tick = () => new Promise((r) => setTimeout(r, 1));
 
@@ -618,5 +764,118 @@ describe("the bridge listener (L1a fix round)", () => {
     expect(r.left()).toBe(0);
     r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
     expect(r.left()).toBe(1);
+  });
+
+  it("a beat counts only from the live frame, with its slug and its nonce (L1b D6)", () => {
+    const r = rig();
+    const msg = (source: unknown, data: Record<string, unknown>) =>
+      r.l.onMessage({ source, data: { __ccsdk: true, event: "beat", slug: "leave", nonce: "n-1", ...data } } as unknown as MessageEvent);
+    msg({} as Window, {});
+    msg(r.win, { nonce: "bad" });
+    msg(r.win, { slug: "other" });
+    expect(r.beat()).toBe(0);
+    msg(r.win, {});
+    expect(r.beat()).toBe(1);
+    expect(r.sent).toEqual([]);
+    r.kill();
+    msg(r.win, {});
+    expect(r.beat()).toBe(1);
+  });
+});
+
+// STU-L1c D2, D5, D6 and D6a. Mutations, each turns a named case red:
+//   - call `opts.door.run` for door.run -> "never runs door.run of the door".
+//   - drop the `asking` check -> "a second door.run while one is open gets runtime_busy".
+//   - drop the `asks_per_mount` check -> "the sixth door.run of one mount gets runtime_busy".
+//   - use call_seconds or approval_seconds for door.run -> "a door.run gets timeout after runSeconds".
+//   - drop the `!ask` branch -> "with no ask handler".
+describe("door.run of the screen dispatcher (STU-L1c)", () => {
+  /** An ask handler that waits until the test answers, and keeps each `gone` signal. */
+  function heldAsk() {
+    const calls: { action: string; args: Record<string, unknown>; gone: AbortSignal; answer: (v: unknown) => void; fail: (e: unknown) => void }[] = [];
+    const ask: ScreenAskHandler = (action, args, gone) => new Promise((resolve, reject) => {
+      calls.push({ action, args, gone, answer: resolve, fail: reject });
+      gone.addEventListener("abort", () => reject(gone.reason), { once: true });
+    });
+    return { ask, calls };
+  }
+  const RUN = (action = "object:visit.create", args: unknown = { data: { site: "A" } }) => ({ method: "door.run", args: [action, args] });
+
+  it("hands door.run to the ask handler with the action and the args, and never runs door.run of the door", async () => {
+    let direct = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => { direct += 1; return { ok: true }; } };
+    const { ask, calls } = heldAsk();
+    const d = screenDispatcher({ door, navigate: () => undefined, ask });
+    const p = d(RUN());
+    await Promise.resolve();
+    expect(calls.map((c) => [c.action, c.args])).toEqual([["object:visit.create", { data: { site: "A" } }]]);
+    calls[0].answer({ ok: true, data: { record: { id: "r1" } } });
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(direct).toBe(0);
+    // No args is an empty object. A bad action or bad args never reach the handler.
+    const q = d({ method: "door.run", args: ["object:visit.delete"] });
+    await Promise.resolve();
+    expect(calls[1].args).toEqual({});
+    calls[1].answer({ ok: true });
+    await q;
+    for (const args of [[], [7], ["a", []], ["a", null], ["a", "b"], ["a", {}, "request_id=x"], ["x".repeat(201)]]) {
+      expect(await codeOf(d({ method: "door.run", args }))).toBe("door_refused");
+    }
+    expect(calls).toHaveLength(2);
+  });
+
+  it("with no ask handler, door.run gets door_refused and opens no request (D6a)", async () => {
+    let direct = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => { direct += 1; return { ok: true }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    await expect(d(RUN())).rejects.toMatchObject({ code: "door_refused", reason: NO_ASK_REASON });
+    expect(direct).toBe(0);
+  });
+
+  it("a second door.run while one is open gets runtime_busy, and the sixth of one mount too (D5)", async () => {
+    const { ask, calls } = heldAsk();
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask });
+    const first = d(RUN());
+    expect(await codeOf(d(RUN()))).toBe("runtime_busy");
+    await Promise.resolve();
+    expect(calls).toHaveLength(1);
+    calls[0].answer({ ok: true });
+    await first;
+    for (let i = 1; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) {
+      const p = d(RUN());
+      await Promise.resolve();
+      calls[i].answer({ ok: true });
+      await p;
+    }
+    expect(calls).toHaveLength(5);
+    expect(SCREEN_CALL_LIMITS.asks_per_mount).toBe(5);
+    expect(await codeOf(d(RUN()))).toBe("runtime_busy");
+    expect(calls).toHaveLength(5);
+    // A read still runs.
+    expect(await codeOf(d(READ))).toBe("ok");
+  });
+
+  it("a door.run gets timeout after runSeconds, and the handler sees gone abort (D5, H1, fix round P2)", async () => {
+    const { ask, calls } = heldAsk();
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask, limits: { approval_seconds: 0.02, call_seconds: 0.01 } });
+    const p = d(RUN());
+    // Neither the 30 s limit of a call nor the bare 300 s ends it: the limit is 300 s plus two calls.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(calls[0].gone.aborted).toBe(false);
+    expect(await codeOf(p)).toBe("timeout");
+    expect(calls[0].gone.aborted).toBe(true);
+    expect((calls[0].gone.reason as BridgeCallError).code).toBe("timeout");
+  });
+
+  it("dispose aborts the open ask, so the cell declines it and spends nothing (D6)", async () => {
+    const { ask, calls } = heldAsk();
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask });
+    const p = d(RUN());
+    await Promise.resolve();
+    d.dispose();
+    expect(calls[0].gone.aborted).toBe(true);
+    expect(await codeOf(p)).toBe("runtime_busy");
+    expect(await codeOf(d(RUN()))).toBe("runtime_busy");
+    expect(calls).toHaveLength(1);
   });
 });

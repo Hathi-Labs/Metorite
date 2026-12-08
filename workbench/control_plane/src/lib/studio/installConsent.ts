@@ -6,6 +6,10 @@
  * `consent_hash` of the answer that the installer read. A 409 `consent_changed` means that the
  * live version asks for more than the answer showed, so the flow reads the consent again.
  *
+ * STU-CF-1a: the POST also carries the `version` and the `files_sha256` of that answer. Where the
+ * organization lets the owner approve their own version, the gateway approves it with them, and
+ * the org install goes on with no second approver.
+ *
  * This module holds NO list of capabilities. `sectionsOf` walks the answer, and a new key in the
  * answer draws as a new section with no change here. `LABELS` only gives a heading to a key that
  * it knows, and every other key gets its own name as its heading.
@@ -24,6 +28,8 @@ export interface ConsentAnswer {
   consent_hash: string;
   /** What the live version adds to the installed one. Null when the scope holds no install. */
   widens: string[] | null;
+  /** The hash of the files of the live version (STU-CF-1a). Null for no files, or an older gateway. */
+  files_sha256: string | null;
 }
 
 export type ConsentRead =
@@ -36,7 +42,10 @@ export type InstallResult =
   | { kind: "installed"; created: boolean; version: number | null }
   /** 202: the org install waits for a review. Nothing is installed. */
   | { kind: "pending" }
-  /** 409 `consent_changed`: the consent moved after the read. */
+  /**
+   * 409 `consent_changed`: the consent moved after the read. 409 `version_changed` (STU-CF-1a):
+   * a new version went live after the read. In both, the flow reads the terms again.
+   */
   | { kind: "changed"; message: string }
   | { kind: "error"; status: number; message: string };
 
@@ -67,6 +76,8 @@ export function parseConsent(body: unknown): ConsentAnswer | null {
     consent: body.consent,
     consent_hash: hash,
     widens,
+    files_sha256: typeof body.files_sha256 === "string" && /^[0-9a-f]{64}$/.test(body.files_sha256)
+      ? body.files_sha256 : null,
   };
 }
 
@@ -101,15 +112,32 @@ export async function getConsent(pkg: string, scope: string, fetchImpl: typeof f
   }
 }
 
-/** Install at the scope. `hash` is the `consent_hash` of the answer that the installer read. */
+/**
+ * The 409 codes that mean "the answer on screen is old". The install always sends the `version`
+ * of the read (STU-CF-1a), so a publish while the screen is open gives `version_changed`. Each
+ * code makes the flow read the terms again, so the next press installs what the screen shows.
+ */
+const RE_READ_CODES = new Set(["consent_changed", "version_changed"]);
+
+/** What the install sends back from the answer that the installer read. */
+export type InstallRead = Pick<ConsentAnswer, "consent_hash" | "version" | "files_sha256">;
+
+/** The body of the POST: the scope, and the hash, the version and the files hash of the read. */
+export function installBody(scope: string, read: InstallRead): Record<string, unknown> {
+  const body: Record<string, unknown> = { scope, consent_hash: read.consent_hash, version: read.version };
+  if (read.files_sha256) body.files_sha256 = read.files_sha256;
+  return body;
+}
+
+/** Install at the scope, with what the installer read (`installBody`). */
 export async function installPackage(
-  pkg: string, scope: string, hash: string, fetchImpl: typeof fetch = fetch,
+  pkg: string, scope: string, read: InstallRead, fetchImpl: typeof fetch = fetch,
 ): Promise<InstallResult> {
   try {
     const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/install`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scope, consent_hash: hash }),
+      body: JSON.stringify(installBody(scope, read)),
     });
     const body = await res.json().catch(() => null);
     if (res.status === 202) return { kind: "pending" };
@@ -121,7 +149,7 @@ export async function installPackage(
         version: install && typeof install.version === "number" ? install.version : null,
       };
     }
-    if (res.status === 409 && codeOf(body) === "consent_changed") {
+    if (res.status === 409 && RE_READ_CODES.has(codeOf(body) ?? "")) {
       return { kind: "changed", message: sentenceOf(body) ?? CHANGED_LINE };
     }
     return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE };
@@ -284,9 +312,10 @@ export interface InstallFlow {
 }
 
 /**
- * The flow of one screen. `install` sends the hash of the answer that the screen shows. On a 409 it
- * reads the consent again, shows the new answer with `changed` set, and sends nothing more. The
- * installer then reads the new terms and presses the button again.
+ * The flow of one screen. `install` sends the hash, the version and the files hash of the answer
+ * that the screen shows. On a 409 `consent_changed` or `version_changed` it reads the consent
+ * again, shows the new answer with `changed` set, and sends nothing more. The installer then reads
+ * the new terms and presses the button again.
  */
 export function createInstallFlow(
   pkg: string, scope: string,
@@ -317,7 +346,7 @@ export function createInstallFlow(
       const shown = view.answer;
       if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return;
       set({ busy: true, problem: null, changed: false, result: null });
-      const out = await installPackage(pkg, scope, shown.consent_hash, fetchImpl);
+      const out = await installPackage(pkg, scope, shown, fetchImpl);
       if (out.kind === "changed") {
         const read = await getConsent(pkg, scope, fetchImpl);
         if (read.kind === "hidden") {
@@ -337,5 +366,202 @@ export function createInstallFlow(
         apply(read, { busy: false, result: { kind: "installed", version: out.version } });
       }
     },
+  };
+}
+
+// ── The consent of the named member (STU-B6c-3, task 5025, D248.3) ───────────
+//
+// Another person can name a member as `run_as` of an install (B6c-2). That member must consent
+// before a run uses their name. One read answers "which installs name me": the same read feeds the
+// Studio needs item (`routes/shell/needs.py`) and the line on the J6 screen. The gateway serves it
+// (STU-B6c-3b, `packages.list_run_as_consent`), behind STUDIO_RUN_AS_CONSENT_ORGS.
+//
+//   GET /api/studio/run-as/consent  ->  { items: [{ package_id, scope, run_as, set_by, consented, declined }] }
+//
+// `run_as` is the session member. `set_by` is the address of the person who named them.
+// Consent and withdraw are the B6c-2 routes: `POST` and `DELETE`
+// `/api/studio/packages/<id>/install/run-as/consent` with the body `{scope}`. The DELETE is also
+// the decline of a member who never consented. It stamps `declined`, so the needs item goes.
+// Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
+
+/** One install that names the session member. */
+export interface RunAsWait {
+  package_id: string;
+  scope: string;
+  run_as: string;
+  set_by: string | null;
+  consented: boolean;
+  /** The member withdrew or declined (STU-B6c-3b). An older gateway leaves it out: false. */
+  declined: boolean;
+}
+
+export const RUN_AS_FAILED_LINE = "The consent did not save. Try again.";
+export const RUN_AS_READ_FAILED_LINE = "Your consent for this app did not load. Try again.";
+export const RUN_AS_CONSENTED_LINE = "You consented. A run of this app can use your name.";
+export const RUN_AS_WITHDRAWN_LINE = "You withdrew your consent. A run of this app cannot use your name.";
+export const RUN_AS_DECLINED_LINE = "You declined. A run of this app cannot use your name.";
+
+/** The flag of the slice. It is off unless the build sets it to 1. */
+export const runAsConsentOn = (value: string | undefined): boolean => value === "1";
+
+/** Read the install list of the answer. A row that is not whole is left out. */
+export function parseRunAsWaits(body: unknown): RunAsWait[] {
+  const items = isObject(body) && Array.isArray(body.items) ? body.items : [];
+  const out: RunAsWait[] = [];
+  for (const row of items) {
+    if (!isObject(row)) continue;
+    const pkg = text(row.package_id);
+    const scope = text(row.scope);
+    const runAs = text(row.run_as);
+    if (!pkg || !scope || !runAs) continue;
+    out.push({
+      package_id: pkg, scope, run_as: runAs, set_by: text(row.set_by),
+      consented: row.consented === true, declined: row.declined === true,
+    });
+  }
+  return out;
+}
+
+/** The members named by another person. A member who named self has no item. */
+export const namedByOther = (w: RunAsWait): boolean => w.set_by !== null && w.set_by !== w.run_as;
+
+/** The items of the needs list: named by another person, with no consent and no refusal. */
+export const pendingWaits = (waits: RunAsWait[]): RunAsWait[] =>
+  waits.filter((w) => namedByOther(w) && !w.consented && !w.declined);
+
+/** The wait that holds this install, or null. */
+export const waitAt = (waits: RunAsWait[], pkg: string, scope: string): RunAsWait | null =>
+  waits.find((w) => w.package_id === pkg && w.scope === scope) ?? null;
+
+/**
+ * The short name of who set the `run_as`: the local part of an address, and an agent's name. It
+ * matches `_who` of `routes/shell/needs.py`, so the needs row and the line say the same word
+ * (STU-B6c-3c). One gap: an `mcp:<slug>` stamp shows raw here and as the client name there. A
+ * `run_as` is set by a member, so no such stamp reaches this line today.
+ */
+export function setterLabel(setBy: string | null): string {
+  const raw = (setBy ?? "").trim();
+  if (!raw) return "Somebody";
+  if (raw.startsWith("agent:")) return raw.slice("agent:".length) || raw;
+  const at = raw.indexOf("@");
+  return at > 0 ? raw.slice(0, at) : raw;
+}
+
+/** The one line of the J6 screen. It names who set the `run_as`. */
+export function runAsLine(w: RunAsWait): string {
+  return `${setterLabel(w.set_by)} named you to run this app as you.`;
+}
+
+export type RunAsRead = { ok: true; waits: RunAsWait[] } | { ok: false; message: string };
+
+/**
+ * The read of the named member. A 401, 403 or 404 is a switch that is off or a member with no
+ * access, so it reads as no install. Each other failure is an error that the line says (review R4).
+ */
+export async function readRunAsWaits(fetchImpl: typeof fetch = fetch, pkg?: string): Promise<RunAsRead> {
+  try {
+    // The page asks for its own app, so an install past the newest 50 still shows (STU-B6c-3c).
+    const query = pkg ? `?package=${encodeURIComponent(pkg)}` : "";
+    const res = await fetchImpl(`/api/studio/run-as/consent${query}`);
+    if (res.status === 401 || res.status === 403 || res.status === 404) return { ok: true, waits: [] };
+    if (!res.ok) return { ok: false, message: RUN_AS_READ_FAILED_LINE };
+    return { ok: true, waits: parseRunAsWaits(await res.json().catch(() => null)) };
+  } catch {
+    return { ok: false, message: OFFLINE_LINE };
+  }
+}
+
+/** The waits only, with an error read as none. */
+export async function getRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsWait[]> {
+  const read = await readRunAsWaits(fetchImpl);
+  return read.ok ? read.waits : [];
+}
+
+export type RunAsWrite = { ok: true } | { ok: false; message: string };
+
+/** Record (`consent` true) or withdraw (`consent` false) the consent of the session member. */
+export async function writeRunAsConsent(
+  pkg: string, scope: string, consent: boolean, fetchImpl: typeof fetch = fetch,
+): Promise<RunAsWrite> {
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/install/run-as/consent`, {
+      method: consent ? "POST" : "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope }),
+    });
+    if (res.ok) return { ok: true };
+    const body = await res.json().catch(() => null);
+    return { ok: false, message: sentenceOf(body) ?? RUN_AS_FAILED_LINE };
+  } catch {
+    return { ok: false, message: OFFLINE_LINE };
+  }
+}
+
+export interface RunAsView {
+  /** `error`: the read failed. `problem` holds the sentence, and the line offers Retry. */
+  phase: "loading" | "hidden" | "ready" | "error";
+  wait: RunAsWait | null;
+  busy: boolean;
+  problem: string | null;
+  /**
+   * What the last write did, or the state that the page loaded in. The item leaves the needs list
+   * after each one. A load of a consented install reads `consented`, and a declined one `declined`.
+   */
+  done: "consented" | "withdrawn" | "declined" | null;
+}
+
+export const INITIAL_RUN_AS_VIEW: RunAsView = { phase: "loading", wait: null, busy: false, problem: null, done: null };
+
+export interface RunAsFlow {
+  /** The read. Retry calls it again. */
+  load: () => Promise<void>;
+  consent: () => Promise<void>;
+  /** The DELETE. After a consent it is a withdraw, and before one it is a decline. */
+  withdraw: () => Promise<void>;
+  dispose: () => void;
+  view: () => RunAsView;
+}
+
+/**
+ * The flow of the consent line. `load` shows the line only when another person named the member.
+ * A member who named self gets `hidden`. A write that succeeds sets `done` and flips `consented`.
+ * `onDone` lets the page tell the shell to read the needs list again.
+ */
+export function createRunAsFlow(
+  pkg: string, scope: string,
+  opts: { onChange: (v: RunAsView) => void; onDone?: () => void; fetchImpl?: typeof fetch },
+): RunAsFlow {
+  const fetchImpl = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  let view = INITIAL_RUN_AS_VIEW;
+  let alive = true;
+  const set = (patch: Partial<RunAsView>) => {
+    if (!alive) return;
+    view = { ...view, ...patch };
+    opts.onChange(view);
+  };
+  const write = async (consent: boolean) => {
+    const w = view.wait;
+    if (!w || view.busy) return;
+    set({ busy: true, problem: null });
+    const out = await writeRunAsConsent(pkg, scope, consent, fetchImpl);
+    if (!out.ok) { set({ busy: false, problem: out.message }); return; }
+    const done = consent ? "consented" : w.consented ? "withdrawn" : "declined";
+    set({ busy: false, wait: { ...w, consented: consent, declined: !consent }, done });
+    opts.onDone?.();
+  };
+  return {
+    view: () => view,
+    dispose: () => { alive = false; },
+    async load() {
+      if (view.phase === "error") set({ phase: "loading", problem: null });
+      const read = await readRunAsWaits(fetchImpl, pkg);
+      if (!read.ok) { set({ phase: "error", wait: null, problem: read.message }); return; }
+      const w = waitAt(read.waits, pkg, scope);
+      if (!w || !namedByOther(w)) set({ phase: "hidden", wait: null });
+      // A page that loads after an answer says the answer (review P3).
+      else set({ phase: "ready", wait: w, done: w.consented ? "consented" : w.declined ? "declined" : null });
+    },
+    consent: () => write(true),
+    withdraw: () => write(false),
   };
 }

@@ -70,6 +70,7 @@ def test_nested_interface_keys_match_the_schema():
         "ObjectDef": "ObjectDef",
         "ActionDef": "ActionDef",
         "ViewDef": "ViewDef",
+        "StepDef": "StepDef",
         "WorkflowDef": "WorkflowDef",
         "Skill": "Skill",
         "Shell": "Shell",
@@ -211,3 +212,62 @@ def test_the_logic_form_types_and_caps_equal_the_ts_twin():
     assert schema["$defs"]["LinesDef"]["properties"]["max"]["maximum"] == sm.MAX_FORM_LINES
     assert _interface_types("ViewDef")["lines"] == "LinesDef | null"
     assert _interface_types("ViewDef")["inputs"] == "FormInputDef[]"
+
+
+def test_the_row_action_caps_equal_the_ts_twin():
+    """STU task 4849. The caps of the row actions of a table view are the same in
+    `manifest.ts`, `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    for name in ("MAX_ROW_ACTIONS", "MAX_ROW_ARGS", "MAX_ROW_FIXED", "MAX_FIXED_CHARS"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    assert schema["$defs"]["ViewDef"]["properties"]["row_actions"]["maxItems"] == sm.MAX_ROW_ACTIONS
+    assert schema["$defs"]["RowActionDef"]["properties"]["args"]["maxProperties"] == sm.MAX_ROW_ARGS
+    assert _interface_types("ViewDef")["row_actions"] == "RowActionDef[]"
+    assert schema["$defs"]["RowActionDef"]["properties"]["fixed"]["maxProperties"] == sm.MAX_ROW_FIXED
+    m = re.search(r"export const ROW_RESERVED_NAMES = \[(.*?)\]", _ts(), re.S)
+    assert m and set(re.findall(r'"([a-z_]+)"', m.group(1))) == set(sm.ROW_RESERVED_NAMES)
+
+
+def test_the_row_action_words_equal_the_ts_twin():
+    """OPM-1e-4. The question text cap and the two keys of the question are the same in
+    `manifest.ts`, `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    m = re.search(r"export const MAX_CONFIRM_TEXT_CHARS = (\d+);", _ts())
+    assert m and int(m.group(1)) == sm.MAX_CONFIRM_TEXT_CHARS
+    props = schema["$defs"]["RowActionDef"]["properties"]
+    assert props["confirm_text"]["anyOf"][0]["maxLength"] == sm.MAX_CONFIRM_TEXT_CHARS
+    assert {"subject", "confirm_text"} <= _interface_keys("RowActionDef") == set(props)
+    assert _interface_types("RowActionDef")["subject"] == "string | null"
+    assert _interface_types("RowActionDef")["confirm_text"] == "string | null"
+
+
+def test_the_form_step_caps_equal_the_ts_twin():
+    """STU-LY-5a. The caps of the steps of a form view are the same in `manifest.ts`,
+    `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    for name in ("MAX_FORM_STEPS", "MAX_STEP_TITLE"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    steps = schema["$defs"]["ViewDef"]["properties"]["steps"]["anyOf"][0]
+    assert steps["maxItems"] == sm.MAX_FORM_STEPS and steps["minItems"] == 1
+    assert schema["$defs"]["StepDef"]["properties"]["title"]["maxLength"] == sm.MAX_STEP_TITLE
+    assert _interface_types("ViewDef")["steps"] == "StepDef[] | null"
+
+
+def test_the_bulk_cap_equals_the_ts_twin():
+    """STU-LY-2b. The most bulk actions of a page, in `manifest.ts`, `studio_manifest.py` and the
+    schema file."""
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert schema["$defs"]["PageDef"]["properties"]["bulk"]["maxItems"] == MAX_BULK_ACTIONS
+    m = re.search(r"export const MAX_BULK_ACTIONS = (\d+);", _ts())
+    assert m and int(m.group(1)) == MAX_BULK_ACTIONS
+    assert _interface_types("PageDef")["bulk"] == "string[]"

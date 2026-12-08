@@ -20,9 +20,21 @@ import type { UndoEntry } from "@/lib/undo";
 import type { CrmAccess } from "./access";
 import { CrmError } from "./api";
 import { orderLanes } from "./board";
+import { restoreLayout } from "./cardSaves";
+import {
+  AUTO,
+  rowsWith,
+  type ConversionMapping,
+  type MapEntity,
+  type MappingRow,
+} from "./convertMapping";
+import type { FieldDef } from "./fields";
+import type { FieldLayout } from "./fieldLayout";
+import type { LayoutBody } from "./fieldStudio";
 import { labelsBody, rowsOf, type NameRows } from "./recordNames";
 import { ruleError, type BusinessRule, type RuleScope } from "./rules";
 import { applyPatches, renumber, type PositionPatch } from "./settings";
+import { holdFailureMessage } from "./syncHealth";
 import type { LostReason, Status, StatusKind } from "./types";
 import { keepInScope } from "./undoScope";
 import type { SourceLabels } from "./views";
@@ -321,5 +333,146 @@ export function reasonRenameSpec(opts: {
     },
     undo: putBack(put, reason.label, label, `renamed "${reason.label}"`),
     failure: RENAME_FAILED,
+  });
+}
+
+// ── Conversion mapping, Sync health and the field studio (CRM-U17b-2c) ─────
+
+export const MAPPING_FAILED = "The change did not save. Try again.";
+export const LEAD_FIELD_GONE = "That lead field is gone. Reload the page to see the fields.";
+export const RESTORE_FIELD_FAILED = "The field did not come back. Try again.";
+
+export type MappingApi = {
+  get: () => Promise<ConversionMapping>;
+  put: (rows: MappingRow[]) => Promise<ConversionMapping>;
+};
+
+/** The write of one card: the act, with the controls off, then the re-read. It throws on a failed act. */
+export type CardWrite = (work: () => Promise<unknown>) => Promise<void>;
+
+/**
+ * One cell of "When a lead converts". The route writes the whole map, so each
+ * write reads the map first and changes this cell only. `before` null: the
+ * cell held a broken target. The route refuses it as a new row, so there is
+ * no Undo.
+ */
+export function mappingSpec(opts: {
+  api: MappingApi;
+  write: CardWrite;
+  source: string;
+  label: string;
+  entity: MapEntity;
+  before: string | null;
+  after: string;
+  onMap: (map: ConversionMapping) => void;
+}): ActionSpec<void> {
+  const { api, write, source, label, entity, before, after, onMap } = opts;
+  const put = (choice: string) =>
+    write(async () => {
+      const map = await api.get();
+      if (!map.fields.some((f) => f.key === source)) throw new Error(LEAD_FIELD_GONE);
+      onMap(await api.put(rowsWith(map, { source, entity, choice })));
+    });
+  const what = `mapped ${label} to ${entity}${after === AUTO ? " as Auto" : ""}`;
+  return keepInScope({
+    write: () => put(after),
+    undo: before === null ? undefined : putBack(put, before, after, what),
+    failure: MAPPING_FAILED,
+  });
+}
+
+export type HoldApi = { setModuleSync: (key: string, sync: boolean) => Promise<unknown> };
+
+/**
+ * The Sync box of one module, and "Pause syncing this". `before` is the stored value.
+ *
+ * `stored`: the key had a hold entry before the write. With none, there is NO
+ * Undo. The route cannot remove an entry, and the auto-hold of the sync engine
+ * skips each key that has one. An Undo would write `held: false`, and the next
+ * run would then import a large module in full.
+ */
+export function holdSpec(opts: {
+  api: HoldApi;
+  write: CardWrite;
+  key: string;
+  name: string;
+  before: boolean;
+  after: boolean;
+  stored: boolean;
+  onSaved: (sync: boolean) => void;
+  optimistic?: ActionSpec["optimistic"];
+}): ActionSpec<void> {
+  const { api, write, key, name, before, after, stored, onSaved, optimistic } = opts;
+  const put = (sync: boolean) =>
+    write(async () => {
+      try {
+        await api.setModuleSync(key, sync);
+      } catch (err) {
+        const e = err instanceof CrmError ? err : null;
+        throw new Error(holdFailureMessage(e?.status ?? 0, e?.code));
+      }
+      onSaved(sync);
+    });
+  return keepInScope({
+    write: () => put(after),
+    optimistic,
+    undo: stored ? putBack(put, before, after, `${after ? "synced" : "held"} ${name}`) : undefined,
+    failure: holdFailureMessage(0, undefined),
+  });
+}
+
+export type LayoutApi = {
+  read: () => Promise<FieldLayout>;
+  put: (body: LayoutBody) => Promise<FieldLayout>;
+};
+
+/**
+ * A move of a field or a section. `before` is the stored order. Undo and redo
+ * read the layout first, so a field that came or went does not fail them
+ * (`restoreLayout`).
+ */
+export function fieldOrderSpec(opts: {
+  api: LayoutApi;
+  write: CardWrite;
+  before: LayoutBody;
+  after: LayoutBody;
+  current: (layout: FieldLayout) => LayoutBody;
+  onLayout: (layout: FieldLayout) => void;
+  optimistic?: ActionSpec["optimistic"];
+}): ActionSpec<void> {
+  const { api, write, before, after, current, onLayout, optimistic } = opts;
+  const put = (wanted: LayoutBody) =>
+    write(async () => onLayout(await api.put(restoreLayout(wanted, current(await api.read())))));
+  return keepInScope({
+    write: () => write(async () => onLayout(await api.put(after))),
+    optimistic,
+    undo: putBack(put, before, after, "moved the fields"),
+    failure: ORDER_FAILED,
+  });
+}
+
+/** Restore of a retired field. Undo retires it again: the records keep their values. */
+export function fieldRestoreSpec(opts: {
+  api: { restore: () => Promise<unknown>; retire: () => Promise<unknown> };
+  write: CardWrite;
+  def: Pick<FieldDef, "label">;
+  onRestored: () => void;
+  onRetired: () => void;
+}): ActionSpec<void> {
+  const { api, write, def, onRestored, onRetired } = opts;
+  const restore = () =>
+    write(async () => {
+      await api.restore();
+      onRestored();
+    });
+  const retire = () =>
+    write(async () => {
+      await api.retire();
+      onRetired();
+    });
+  return keepInScope({
+    write: restore,
+    undo: { label: `restored "${def.label}"`, undo: retire, redo: restore },
+    failure: RESTORE_FIELD_FAILED,
   });
 }

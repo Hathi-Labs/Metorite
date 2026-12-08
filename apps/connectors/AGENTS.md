@@ -32,3 +32,4 @@ Build brief of the first one: `docs/tally_bridge_brief.md`.
 
 - `tally_bridge/`: the Tally bridge (TLY-1, task 3656). Its README lists what
   is built, and the Tally answers to record on a real TallyPrime.
+- `tally_bridge/update/`: the signed update (LNK-5, task 3662). `verify.py` is pure: Ed25519 over the exact manifest bytes, the version rules and the sha256 of the installer. `check.py` is the once-a-day check, with the clock, the HTTP client, the state and the install step behind seams. `pinned.py` holds the public key and ships EMPTY, so updates are off. The package imports nothing else of the program, and it holds no private key. Fence: `tests/unit/test_tally_bridge_update.py`.

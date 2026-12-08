@@ -1225,3 +1225,74 @@ def test_only_persist_tool_writes_files() -> None:
         todo.extend(n for n in uses.get(name, ()) if n in uses)
     assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
     assert "_persist" not in reached and "persist_tool" not in reached
+
+
+# ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────
+#
+# L1b-2 D9 (task 5543): a screen file is each ``.ts`` or ``.tsx`` file outside
+# ``modules/``. Mutation: put back the ``screens/<name>/`` rule of L1b D3 in
+# ``is_screen_source`` -> the Mira shape ``screens/App.tsx`` and its helper
+# file fail the first case.
+
+
+@pytest.mark.parametrize("path", [
+    "screens/App.tsx", "lib/helpers.ts", "screens/App/parts/Tile.tsx", "Main.tsx",
+    "screens/kiosk/index.tsx", "screens/kiosk/parts/Tile.tsx", "screens/k_1-a/util.ts",
+    "screens/" + "k" * 48 + "/index.tsx", "screens/Kiosk/index.tsx", "Screens/kiosk/index.tsx",
+    "a/" * 7 + "x.tsx",
+])
+def test_l1b_is_screen_source_takes_each_ts_file_outside_modules(path: str) -> None:
+    assert store.is_screen_source(path)
+
+
+@pytest.mark.parametrize("path", [
+    "screens/kiosk/.tsx", "screens/kiosk/index.js", "screens/kiosk/kit.css", "AGENTS.md",
+    "screens/kiosk/../x.tsx", "screens/kiosk//x.tsx", "screens/kiosk/a:b.tsx",
+    "screens/kiosk/a\\b.tsx", "screens/kiosk/con.tsx", "/screens/kiosk/index.tsx",
+    "modules/count/main.py", "modules/count/x.ts", "Modules/count/x.ts", "MODULES/x.tsx",
+    "a/" * 8 + "x.tsx", "screens/kiosk/" + "a" * 200 + ".tsx", "screens/-a.tsx",
+    "screens/a\x01.tsx", "", None, 7,
+])
+def test_l1b_is_screen_source_refuses_each_other_path(path: Any) -> None:
+    assert not store.is_screen_source(path)
+
+
+_MOD = ["modules/count/SKILL.md", "modules/count/main.py"]
+_SCR = ["screens/kiosk/index.tsx"]
+#: The Mira shape (G16 B): one screen file and a helper file beside it.
+_MIRA = ["screens/App.tsx", "lib/helpers.ts"]
+
+
+@pytest.mark.parametrize("paths,approval,screens,waits", [
+    (_SCR, True, True, False),
+    (_SCR + _MOD, True, True, False),
+    (_SCR + _MOD, True, False, True),
+    (_SCR + _MOD, False, True, True),
+    (_SCR, 1, True, True),
+    (_SCR, True, 1, True),
+    (_MOD, True, False, False),
+    (_MIRA, True, True, False),
+    ([*_MIRA, *_MOD, "AGENTS.md"], True, True, False),
+    ([*_SCR, *_MIRA], True, True, False),
+    (_MIRA, True, False, True),
+    (_MIRA, False, True, True),
+    ([*_MOD, "AGENTS.md"], True, False, True),
+    ([*_MIRA, "screens/App.js"], True, True, True),
+    ([*_MIRA, "docs/AGENTS.md"], True, True, True),
+    ([*_MIRA, "modules/count/x.ts"], True, True, True),
+])
+def test_l1b_review_waits_opens_a_screen_version_only_with_both_flags(
+        paths: list[str], approval: Any, screens: Any, waits: bool) -> None:
+    assert store._review_waits(paths, approval, screens) is waits
+
+
+def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> None:
+    found = (_SCR, "a" * 64)
+    store._check_code_approve(found, "pending", True, "a" * 64, True)
+    for sent in (None, "b" * 64):
+        with pytest.raises(store.ApprovalConflict) as err:
+            store._check_code_approve(found, "pending", True, sent, True)
+        assert str(err.value) == store.FILES_NOT_READ
+    with pytest.raises(store.ApprovalConflict) as err:
+        store._check_code_approve(found, "pending", True, "a" * 64, False)
+    assert str(err.value) == store.SCREEN_REVIEW_WAITS

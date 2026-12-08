@@ -14,12 +14,16 @@ What it pins:
 * Every failure is the same flat 404: an unknown token, a forged token, a bad
   shape, a closed row, an org off ``PUBLIC_DOOR_ORGS``, a token of another org,
   a kind with no handler and a handler that fails. The body, the status and
-  the headers are the same bytes, and nothing counts in Redis.
+  the headers are the same bytes, and nothing counts in Redis. A post gets
+  the JSON body. A page read gets one static HTML page (CRM-FORMS S3).
 * An Origin that is not on the list gives 403 ``{"error":"origin"}``.
 * A body over 16 KiB gives 413 ``{"error":"too_large"}``, before the lookup.
 * The door reads no cookie and sets none, and each answer is ``no-store``.
 * The 11th post in a minute from one address gives 429 with ``Retry-After``.
 * The table keeps only the SHA-256 of a token.
+* CRM-FORMS S13a (B7): the kind ``mail_optout`` skips ``PUBLIC_DOOR_ORGS``,
+  so it works while the list is empty or does not hold the org. Every other
+  kind keeps the flat 404. A rotate and a close never touch a standing door.
 """
 
 from __future__ import annotations
@@ -47,6 +51,12 @@ ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
 KIND = "test_form"
 NOW = 1_800_000_030.0  # 30 s into a minute, so a minute window has 30 s left
+
+#: The flat 404 of each action: status, body, content type, cache, cookie.
+FLAT_404 = {
+    "submit": (404, b'{"error":"not_found"}', "application/json", "no-store", None),
+    "view": (404, public_door.NOT_FOUND_PAGE, "text/html; charset=utf-8", "no-store", None),
+}
 
 
 # ── Fakes ───────────────────────────────────────────────────────────────────
@@ -211,23 +221,74 @@ def test_every_failure_is_the_same_flat_404(world, action: str) -> None:
                          res.headers.get("content-type"), res.headers.get("cache-control"),
                          res.headers.get("set-cookie"))
     first = next(iter(answers.values()))
-    assert first == (404, b'{"error":"not_found"}', "application/json", "no-store", None)
+    assert first == FLAT_404[action]
     assert all(a == first for a in answers.values()), answers
     assert world.handler.seen == [], "no failure reaches a handler"
     assert world.sessions == [], "no failure opens a tenant session"
     assert world.raw.data == {}, "no failure counts in Redis"
 
 
-def test_an_empty_flag_is_the_flat_404_with_no_lookup(world, monkeypatch) -> None:
-    """While no org has a door, an anonymous request costs no query. Each
-    failure kind still gets the same bytes."""
+def test_an_empty_flag_is_the_flat_404_for_every_kind_but_the_optout(world, monkeypatch) -> None:
+    """While no org has a door, each failure kind gets the same bytes, and no
+    request reaches a handler or counts. CRM-FORMS S13a (B7): the lookup runs
+    now, because only the row names its kind, and the kind ``mail_optout``
+    must pass."""
     tokens = [world.add(ORG_A), public_door.mint_token(), "abc"]
     for raw in ("", " , "):
         monkeypatch.setattr(get_settings(), "public_door_orgs", raw)
-        answers = {(r.status_code, r.content, r.headers.get("cache-control"))
-                   for t in tokens for r in (world.client.get(f"/f/{t}"), _submit(world, t))}
-        assert answers == {(404, b'{"error":"not_found"}', "no-store")}
-    assert world.lookups == [] and world.raw.data == {} and world.handler.seen == []
+        views = {(r.status_code, r.content, r.headers.get("cache-control"))
+                 for r in (world.client.get(f"/f/{t}") for t in tokens)}
+        posts = {(r.status_code, r.content, r.headers.get("cache-control"))
+                 for r in (_submit(world, t) for t in tokens)}
+        assert views == {(404, public_door.NOT_FOUND_PAGE, "no-store")}
+        assert posts == {(404, b'{"error":"not_found"}', "no-store")}
+    assert world.raw.data == {} and world.handler.seen == []
+
+
+@pytest.mark.parametrize("flag", ["", " , ", "ORG_B_ONLY"])
+def test_the_optout_kind_skips_the_door_flag(world, monkeypatch, flag: str) -> None:
+    """CRM-FORMS S13a, B7. A link in a sent mail works when the door is off
+    for the org. A form door of the same org in the same state stays the flat
+    404. Mutation: drop ``mail_optout`` from ``FLAG_EXEMPT_KINDS``. This test
+    fails."""
+    optout = _Handler()
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", optout)
+    monkeypatch.setattr(get_settings(), "public_door_orgs",
+                        ORG_B if flag == "ORG_B_ONLY" else flag)
+    link = world.add(ORG_A, kind="mail_optout")
+    form = world.add(ORG_A)
+    for res, action in ((world.client.get(f"/f/{link}?u=x"), "view"),
+                        (_submit(world, link, b"u=x"), "submit")):
+        assert res.status_code == 200, res.text
+        assert res.json() == {"ok": True, "org": ORG_A, "action": action}
+        assert res.headers["cache-control"] == "no-store"
+    view, post = optout.seen
+    assert view.path == f"/f/{link}" and post.path == f"/f/{link}/submit"
+    assert view.query == {"u": "x"}
+    assert world.client.get(f"/f/{form}").status_code == 404
+    assert _submit(world, form).status_code == 404
+    assert world.handler.seen == []
+
+
+def test_the_optout_kind_keeps_the_limit_and_the_origin_rule(world, monkeypatch) -> None:
+    """The exemption skips the flag only. The Origin rule and the rate limit
+    still apply."""
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", _Handler())
+    monkeypatch.setattr(get_settings(), "public_door_orgs", "")
+    link = world.add(ORG_A, kind="mail_optout", origins=("https://shop.example",))
+    assert _submit(world, link, Origin="https://evil.example").status_code == 403
+    codes = [_submit(world, link).status_code for _ in range(11)]
+    assert codes[:10] == [200] * 10 and codes[10] == 429
+
+
+def test_the_exempt_and_standing_kinds_are_the_optout_only() -> None:
+    """A new exempt kind skips the owner's flag of the door. It joins this
+    list in a reviewed PR."""
+    assert frozenset({"mail_optout"}) == public_door.FLAG_EXEMPT_KINDS
+    assert frozenset({"mail_optout"}) == public_door.STANDING_KINDS
+    for sql in (public_door._ROTATE_SQL, public_door._CLOSE_SQL, public_door._ORIGINS_SQL):
+        for kind in public_door.STANDING_KINDS:
+            assert f"kind <> '{kind}'" in sql
 
 
 def test_a_bad_shape_still_runs_one_lookup_of_a_hash_no_row_holds(world) -> None:
@@ -249,8 +310,43 @@ def test_the_flag_off_is_the_flat_404_and_on_opens_the_org(world, monkeypatch) -
 
 def test_a_handler_that_fails_is_the_flat_404(world, monkeypatch) -> None:
     monkeypatch.setitem(public_door._SURFACES, KIND, _Handler(fail=True))
-    res = _submit(world, world.add(ORG_A))
+    token = world.add(ORG_A)
+    res = _submit(world, token)
     assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    page = world.client.get(f"/f/{token}")
+    assert (page.status_code, page.content) == (404, public_door.NOT_FOUND_PAGE)
+
+
+def test_the_404_page_names_nothing_and_runs_nothing(world) -> None:
+    """CRM-FORMS S3 "Plain pages": one static page, no org, no form, no
+    product name, no script. A frame may show it."""
+    res = world.client.get(f"/f/{public_door.mint_token()}")
+    assert res.status_code == 404
+    assert b"This page is not available" in res.content
+    assert b"<script" not in res.content.lower()
+    csp = res.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "frame-ancestors" not in csp
+    for word in (b"Metorite", b"Aroh", b"form"):
+        assert word.lower() not in res.content.lower(), word
+
+
+def test_the_handler_runs_with_the_org_of_the_row_bound(world, monkeypatch) -> None:
+    """S3: the door binds the org of the token row for the handler, so a CRM
+    helper that reads ``current_tenant()`` sees it. The bind ends with the
+    request."""
+    from acb_common.db import current_tenant
+
+    seen: list[str | None] = []
+
+    class _Bound(_Handler):
+        def _answer(self, req: public_door.DoorRequest) -> JSONResponse:
+            seen.append(current_tenant())
+            return JSONResponse({"ok": True})
+
+    monkeypatch.setitem(public_door._SURFACES, KIND, _Bound())
+    assert _submit(world, world.add(ORG_A)).status_code == 200
+    assert seen == [ORG_A]
+    assert current_tenant() is None
 
 
 _REAL_DOOR_FOR_TOKEN = public_door._door_for_token
@@ -285,11 +381,10 @@ def test_a_database_fault_in_the_lookup_is_the_flat_404(world, monkeypatch) -> N
     monkeypatch.setattr(public_door, "_log", _Log())
     token = public_door.mint_token()
     want = world.client.get(f"/f/{public_door.mint_token()}")
-    for res in (world.client.get(f"/f/{token}"), _submit(world, token)):
+    for res, action in ((world.client.get(f"/f/{token}"), "view"), (_submit(world, token), "submit")):
         assert (res.status_code, res.content, res.headers.get("content-type"),
-                res.headers.get("cache-control")) == (
-            404, b'{"error":"not_found"}', "application/json", "no-store")
-        assert res.content == want.content
+                res.headers.get("cache-control"), res.headers.get("set-cookie")) == FLAT_404[action]
+    assert world.client.get(f"/f/{token}").content == want.content
     assert closed and all(closed), "the session closes after the fault"
     faults = [kw for event, kw in logged if event == "public_door.lookup_failed"]
     assert faults and all(kw == {"error_class": "OperationalError"} for kw in faults)
@@ -391,7 +486,9 @@ def test_the_door_reads_no_cookie(world) -> None:
     assert res.status_code == 200
     req = world.handler.seen[0]
     fields = set(public_door.DoorRequest.__dataclass_fields__)
-    assert fields == {"door", "action", "db", "body", "query", "origin", "address"}
+    # CRM-FORMS S13a adds ``path``: the URL path, never a header or a cookie.
+    assert fields == {"door", "action", "db", "body", "query", "origin", "address", "path"}
+    assert req.path == f"/f/{token}"
     assert "secret-value" not in repr(req)
 
 
@@ -563,13 +660,97 @@ def test_the_migration_keeps_a_hash_and_forces_rls() -> None:
     assert "REVOKE ALL ON FUNCTION public.public_door_for_token(text) FROM PUBLIC" in sql
 
 
-def test_the_routes_are_the_two_public_templates() -> None:
+def test_the_routes_are_the_three_public_templates() -> None:
+    """The page, the post, and the embed script of CRM-FORMS S6 (task 4939)."""
     import gateway.main as main
 
     from tests.unit._routes import served_routes
 
-    assert {"/f/{token}", "/f/{token}/submit"} == routes.PUBLIC_ROUTES
+    assert {"/f/{token}", "/f/{token}/submit", "/f/embed.js"} == routes.PUBLIC_ROUTES
     assert routes.PUBLIC_ROUTES <= main.PUBLIC_ROUTES
     served = {(m, r.path) for r in served_routes(main.app.routes)
               if getattr(r, "path", "") in routes.PUBLIC_ROUTES for m in r.methods}
-    assert served == {("GET", "/f/{token}"), ("POST", "/f/{token}/submit")}
+    assert served == {("GET", "/f/{token}"), ("POST", "/f/{token}/submit"),
+                      ("GET", "/f/embed.js"), ("HEAD", "/f/embed.js")}
+    paths = [getattr(r, "path", "") for r in served_routes(main.app.routes)]
+    assert paths.index("/f/embed.js") < paths.index("/f/{token}")
+
+
+# ── CRM-FORMS S13a: a page for a person, and the standing door ──────────────
+
+
+def _optout_world(world, monkeypatch) -> str:
+    from gateway import mail_optout
+
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", mail_optout.SURFACE)
+    monkeypatch.setattr(get_settings(), "public_door_orgs", "")
+    token = world.add(ORG_A, kind="mail_optout", origins=("https://shop.example",))
+    world.rows[public_door.hash_token(token)].ref_id = ORG_A  # a standing door: ref = org
+    return token
+
+
+def _is_page(res, status: int, text: str) -> None:
+    assert res.status_code == status, res.text
+    assert res.headers["content-type"].startswith("text/html")
+    assert res.headers["cache-control"] == "no-store"
+    assert "default-src 'none'" in res.headers["content-security-policy"]
+    assert text in res.text and "{" not in res.text and "set-cookie" not in res.headers
+
+
+def test_the_optout_refusals_are_pages_with_a_next_step(world, monkeypatch) -> None:
+    """A person opens the link from a mail. A 403, a 429, a 503 and a fault
+    of the handler each show a plain page with the same status, never JSON.
+    Mutation: drop ``error_page`` from ``OptoutSurface``. This test fails."""
+    from gateway import mail_optout
+
+    token = _optout_world(world, monkeypatch)
+    u = "A" * 43
+    _is_page(_submit(world, token, origin="https://evil.example"), 403, mail_optout.ERROR_TEXT)
+    # The fake tenant session has no execute, so the handler fails (a fault).
+    _is_page(world.client.post(f"/f/{token}/submit?u={u}"), 404, mail_optout.ERROR_TEXT)
+    for _ in range(9):
+        world.client.post(f"/f/{token}/submit?u={u}")
+    busy = world.client.post(f"/f/{token}/submit?u={u}")
+    _is_page(busy, 429, mail_optout.BUSY_TEXT)
+    assert int(busy.headers["retry-after"]) > 0
+    world.raw.down = True
+    _is_page(world.client.post(f"/f/{token}/submit?u={u}"), 503, mail_optout.ERROR_TEXT)
+    _is_page(world.client.get(f"/f/{token}?u={u}"), 503, mail_optout.ERROR_TEXT)
+
+
+def test_a_kind_with_no_error_page_keeps_its_json_bytes(world, monkeypatch) -> None:
+    """The page of the opt-out kind changes no byte of another kind."""
+    token = world.add(ORG_A, origins=("https://shop.example",))
+    res = _submit(world, token, origin="https://evil.example")
+    assert (res.status_code, res.content) == (403, b'{"error":"origin"}')
+    monkeypatch.setitem(public_door._SURFACES, KIND, _Handler(fail=True))
+    res = _submit(world, world.add(ORG_A))
+    assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    page = world.client.get(f"/f/{world.add(ORG_A)}")
+    assert (page.status_code, page.content) == (404, public_door.NOT_FOUND_PAGE)
+    world.raw.down = True
+    res = _submit(world, world.add(ORG_A))
+    assert (res.status_code, res.content) == (503, b'{"error":"unavailable"}')
+
+
+@pytest.mark.parametrize("u", [None, "", "abc", "A" * 42, "A" * 44, "A" * 42 + "!"])
+def test_a_cut_or_missing_u_shows_the_incomplete_page(world, monkeypatch, u) -> None:
+    """P1 of the review: the door never says "done" when it did nothing. A
+    bad shape needs no database, so the fake session is never used."""
+    from gateway import mail_optout
+
+    token = _optout_world(world, monkeypatch)
+    q = "" if u is None else f"?u={u}"
+    _is_page(world.client.get(f"/f/{token}{q}"), 200, mail_optout.INCOMPLETE_TEXT)
+    post = world.client.post(f"/f/{token}/submit{q}", content=b"x=1")
+    _is_page(post, 200, mail_optout.INCOMPLETE_TEXT)
+    assert mail_optout.DONE_TEXT not in post.text
+
+
+async def test_create_door_refuses_a_standing_kind() -> None:
+    class _Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise AssertionError("no insert for a standing kind")
+
+    with pytest.raises(ValueError, match="standing"):
+        await public_door.create_door(_Db(), kind="mail_optout", ref_id=str(uuid.uuid4()))

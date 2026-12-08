@@ -5,13 +5,13 @@
  *
  * A free entry (`busy` false) is lighter. A tentative one has a dashed border.
  * One that I have not accepted is dashed with a light fill, `--external-pending`
- * (CE-18). A declined one is muted and struck, with no stripe.
+ * (CE-18). A declined or a cancelled one is muted and struck, with no stripe.
  */
 const STRIPES =
   "bg-[image:repeating-linear-gradient(135deg,var(--hatch-stripe)_0_2px,transparent_2px_7px)]";
 
-export function externalLook(e: { free: boolean; tentative: boolean; pending?: boolean; declined?: boolean }): string {
-  if (e.declined) return "bg-[var(--external-pending)] border border-border text-muted-foreground line-through";
+export function externalLook(e: { free: boolean; tentative: boolean; pending?: boolean; declined?: boolean; cancelled?: boolean }): string {
+  if (e.declined || e.cancelled) return "bg-[var(--external-pending)] border border-border text-muted-foreground line-through";
   return [
     e.pending ? "bg-[var(--external-pending)]" : e.free ? "bg-muted/40" : "bg-muted",
     STRIPES,

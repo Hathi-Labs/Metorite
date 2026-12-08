@@ -75,8 +75,12 @@ def _user(*granted: str, org: str | None = ORG) -> SimpleNamespace:
 def world(monkeypatch):
     w = SimpleNamespace(servers=[_server()], reads=[], registry=0, untrusted=False)
 
-    async def _meta(org: str) -> list[Any]:
+    async def _meta(org: str, *, link_filter: str = "fresh") -> list[Any]:
         assert org == ORG
+        # LNK-4b part b: the facts make no call through the link, so they
+        # take the flag only. The owner confirmed this choice on
+        # 5 Dec 2026 (task 5190).
+        assert link_filter == "flag"
         w.registry += 1
         return list(w.servers)
 
@@ -195,7 +199,7 @@ def test_no_control_or_format_character_gets_into_a_row() -> None:
 
 
 async def test_a_registry_fault_gives_nothing(on, monkeypatch) -> None:
-    async def _boom(org: str) -> list[Any]:
+    async def _boom(org: str, **_k: Any) -> list[Any]:
         raise RuntimeError("down")
 
     monkeypatch.setattr(mcp_registry, "enabled_meta", _boom)

@@ -124,6 +124,128 @@ def ladder() -> tuple[str, ...]:
     return tuple(path for _, path in sorted(found))
 
 
+# ── A replay on the shared base (AROH-1i 2c-i, task 5295) ───────────────────
+#
+# A file of the ladder can hold its own ``COMMIT`` (207, 272, 296 and 413 do).
+# So a caller's rollback does not undo a partial replay. On Cloud SQL the old
+# one-transaction harness replayed 179 to 281 on the shared base, and 282 then
+# failed. The COMMIT of 272 kept 200's body of ``provision_org_roles`` plus the
+# rewrite of 272. The ledger then skipped 296 and 413 for good, so a new
+# organization lost ``email:shared:manage`` and ``studio:publish``.
+#
+# Two rules stop it, and ``test_r8_shared_base_replay.py`` fences both:
+#
+# 1. :func:`exec_ladder_files` keeps no ledger, so it refuses the shared base.
+# 2. :func:`_exec_file` refuses, on the shared base, a file whose function a
+#    later file defines again or rewrites (:func:`superseded_definers`).
+#    :func:`apply_ladder` is exempt: it runs the whole ladder in order, and it
+#    follows the ledger for a login that is not a superuser.
+
+#: ``CREATE [OR REPLACE] FUNCTION [public.]name(``.
+_FUNCTION_DEF = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?\"?(\w+)\"?\s*\(", re.I)
+#: A text rewrite of a live body names the function in ``proname = '...'``.
+_FUNCTION_REWRITE = re.compile(r"\bproname\s*=\s*'(\w+)'", re.I)
+_SQL_LINE_COMMENT = re.compile(r"--[^\n]*")
+
+#: True while :func:`apply_ladder` or :func:`exec_ladder_files` runs files.
+_IN_LADDER_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tenant_ladder_run", default=False)
+
+
+class SharedBaseReplay(RuntimeError):
+    """A test tried to replay ladder files on the shared R8 base database."""
+
+
+def _functions_of(sql: str) -> tuple[set[str], set[str]]:
+    """The functions that *sql* defines, and the ones whose body it rewrites."""
+    code = _SQL_LINE_COMMENT.sub("", sql)
+    rewrites = set(_FUNCTION_REWRITE.findall(code)) if "pg_get_functiondef" in code else set()
+    return set(_FUNCTION_DEF.findall(code)), rewrites
+
+
+_SUPERSEDED: dict[tuple[str, ...], dict[str, dict[str, str]]] = {}
+
+
+def superseded_definers() -> dict[str, dict[str, str]]:
+    """``{file: {function: the last later file that defines or rewrites it}}``.
+
+    A replay of such a file puts back an older body of the function, and no
+    ledger runs the later file again. Found by content, never by number (R1).
+    """
+    files = ladder()
+    if files not in _SUPERSEDED:
+        touched = []
+        for path in files:
+            with open(path, encoding="utf-8") as fh:
+                touched.append(_functions_of(fh.read()))
+        found: dict[str, dict[str, str]] = {}
+        for i, path in enumerate(files):
+            for name in sorted(touched[i][0]):
+                later = [os.path.basename(files[j]) for j in range(i + 1, len(files))
+                         if name in touched[j][0] or name in touched[j][1]]
+                if later:
+                    found.setdefault(os.path.basename(path), {})[name] = later[-1]
+        _SUPERSEDED.clear()
+        _SUPERSEDED[files] = found
+    return _SUPERSEDED[files]
+
+
+def _current_database(conn) -> str:
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute("SELECT current_database()")
+        row = cur.fetchone()
+    return str(row[0]) if row else ""
+
+
+def _on_shared_base(conn) -> bool:
+    base = ladder_base()
+    return bool(base) and _current_database(conn) == base
+
+
+def _refuse_superseded_on_base(conn, path: str) -> None:
+    later = superseded_definers().get(os.path.basename(path))
+    if later and _on_shared_base(conn):
+        raise SharedBaseReplay(
+            f"{os.path.basename(path)} defines {sorted(later)}, and a later file "
+            f"defines or rewrites each one ({later}). A replay here puts an old "
+            "body back on the shared R8 base, and the ledger never runs the later "
+            "file again (task 5295). Replay it on a scratch database: "
+            "create_scratch_db or the promoted fixture.")
+
+
+_FUNCTION_DEFS_SQL = (
+    "SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+    "WHERE n.nspname = current_schema() AND p.prokind = 'f' "
+    "AND p.proname = ANY(%s) ORDER BY p.oid"
+)
+
+
+@contextlib.contextmanager
+def keep_function_bodies(engine, path):
+    """Put back, on exit, the live body of each function that *path* defines.
+
+    For a test that must replay an old migration on the shared base (task
+    5295). It saves ``pg_get_functiondef`` of each such function before the
+    block, and it runs each saved definition again in a ``finally``. A function
+    that the block makes and that was absent before stays.
+    """
+    with open(path, encoding="utf-8") as fh:
+        names = sorted(_functions_of(fh.read())[0])
+    with engine.connect() as c:
+        with c.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_FUNCTION_DEFS_SQL, (names,))
+            saved = [str(row[0]) for row in cur.fetchall()]
+        c.rollback()
+    try:
+        yield
+    finally:
+        with engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
+            for definition in saved:
+                cur.execute(definition)
+
+
 _CONCURRENTLY = re.compile(r"(?i)\b(CREATE\s+(?:UNIQUE\s+)?INDEX)\s+CONCURRENTLY\b")
 
 
@@ -160,7 +282,12 @@ def _exec_file(conn, path: str) -> None:
 
     The cursor comes from the connection the caller already opened, so this
     still runs inside the caller's transaction.
+
+    Outside :func:`apply_ladder` and :func:`exec_ladder_files`, it refuses a
+    file of :func:`superseded_definers` on the shared base (task 5295).
     """
+    if not _IN_LADDER_RUN.get():
+        _refuse_superseded_on_base(conn, path)
     with open(path, encoding="utf-8") as fh:
         sql = _without_concurrently(fh.read())
     with conn.connection.dbapi_connection.cursor() as cur:
@@ -184,6 +311,11 @@ _PER_FILE_LOCK_TIMEOUT = "SET lock_timeout = '60s'"
 
 
 def _rls_binds_owner(conn) -> bool:
+    """Does RLS bind the LOGIN role (no superuser, no BYPASSRLS)?
+
+    It reports the role's power, not what the role can see. After
+    :func:`owner_parity` the login sees every row of a scratch database, and
+    this still returns True (AROH-1i, task 5058)."""
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(_RLS_BINDS_SQL)
         row = cur.fetchone()
@@ -291,6 +423,68 @@ def _ledger_txn(engine):
         yield led
 
 
+def _exec_file_alone(engine, path: str) -> None:
+    """Run one file on a new connection of ``engine``, in its own transaction."""
+    with engine.begin() as file_conn:
+        with file_conn.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_PER_FILE_LOCK_TIMEOUT)
+        _exec_file(file_conn, path)
+
+
+def exec_ladder_files(conn, paths, *, init_schema: bool = False) -> None:
+    """Run some files of the ladder, in the order given, as :func:`apply_ladder`
+    runs a file. It keeps no ledger. A suite that builds only part of the ladder,
+    or runs it in two parts around a seed, uses this, not its own loop.
+
+    For a superuser or BYPASSRLS login each file runs on *conn*, inside the
+    caller's transaction. When RLS binds the login, each file runs on a new
+    connection and commits on its own (:func:`_apply_per_file` gives the
+    reason: after 241 the setting reads ``''`` on one connection, and 282 then
+    fails with 22P02). ``init_schema=True`` runs ``01_schema.sql`` first.
+
+    On that bound branch the files cannot see uncommitted work on *conn*, and
+    they wait on its locks until the lock timeout. So commit each earlier
+    write on *conn* (a seed, or ``owner_parity(conn, drop=True)``) in its own
+    transaction before the call.
+
+    It refuses the shared R8 base with :class:`SharedBaseReplay` (task 5295).
+    It keeps no ledger, and a file can COMMIT on its own, so a part of the
+    ladder there can put an old function body back for good.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    if _on_shared_base(conn):
+        raise SharedBaseReplay(
+            "exec_ladder_files runs part of the ladder with no ledger. On the "
+            "shared R8 base that can put an old function body back for good, "
+            "because a file can COMMIT on its own (task 5295). Run it on a "
+            "database of create_scratch_db.")
+    files = ([INIT_SCHEMA] if init_schema else []) + [str(p) for p in paths]
+    with _ladder_run():
+        if conn.dialect.is_async or not _rls_binds_owner(conn):
+            for path in files:
+                _exec_file(conn, path)
+            return
+        engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+        try:
+            for path in files:
+                _exec_file_alone(engine, path)
+        finally:
+            engine.dispose()
+
+
+@contextlib.contextmanager
+def _ladder_run():
+    """Mark the files that run inside as a ladder run, which
+    :func:`_exec_file` does not check."""
+    token = _IN_LADDER_RUN.set(True)
+    try:
+        yield
+    finally:
+        _IN_LADDER_RUN.reset(token)
+
+
 def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     """Run each file on a NEW connection, in its own transaction.
 
@@ -317,10 +511,7 @@ def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
 
     def run(path: str) -> None:
-        with engine.begin() as file_conn:
-            with file_conn.connection.dbapi_connection.cursor() as cur:
-                cur.execute(_PER_FILE_LOCK_TIMEOUT)
-            _exec_file(file_conn, path)
+        _exec_file_alone(engine, path)
 
     try:
         if init_schema:
@@ -404,20 +595,21 @@ def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     ledger = ledger_applies(conn)
     if per_file is None:
         per_file = conn.dialect.is_async is False and _rls_binds_owner(conn)
-    if per_file:
-        _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
-        return
-    if not already_built:
-        _exec_file(conn, INIT_SCHEMA)
-    recorded = _read_ledger(conn) if ledger else None
-    for path in ladder():
-        checksum = _checksum(path)
-        if _is_recorded(recorded, path, checksum):
-            continue
-        started = time.monotonic()
-        _exec_file(conn, path)
-        if recorded is not None:
-            _record(conn, path, checksum, started)
+    with _ladder_run():
+        if per_file:
+            _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
+            return
+        if not already_built:
+            _exec_file(conn, INIT_SCHEMA)
+        recorded = _read_ledger(conn) if ledger else None
+        for path in ladder():
+            checksum = _checksum(path)
+            if _is_recorded(recorded, path, checksum):
+                continue
+            started = time.monotonic()
+            _exec_file(conn, path)
+            if recorded is not None:
+                _record(conn, path, checksum, started)
 
 
 @contextlib.asynccontextmanager
@@ -629,3 +821,162 @@ def triggers_off(conn, *tables: str):
             restore()
         raise
     restore()
+
+
+# ── Owner parity on a platform with no bypass (AROH-1i, task 5058) ───────────
+#
+# The R8 fixtures seed and read tenant rows through the LOGIN's own engine, with
+# no tenant bound. In CI the login is a superuser, so RLS does not apply to it.
+# On Cloud SQL the login (`postgres`) has no superuser and no BYPASSRLS, and no
+# grant can give it BYPASSRLS. It owns the tables, and FORCE RLS binds the
+# owner, so each unbound seed is refused and each unbound read sees no row.
+#
+# `owner_parity` gives that login the view of a superuser, in an R8 SCRATCH
+# database only: one permissive policy per RLS table, TO the login and to no
+# other role. Policies OR together, so the login sees and writes every row.
+# FORCE stays on and every product policy stays as it is, so a suite app role
+# (acb_app_*) is still bound. For a superuser or BYPASSRLS login it makes
+# nothing, so CI tests the same catalog as before. Decision: Vijay,
+# answer f85b6b99 on task 5058 (plan v2). Fence: tests/unit/test_r8_owner_parity.py.
+
+#: The one harness-only policy name. A test that reads the exact policy set of a
+#: table filters it out with :func:`product_policies`.
+HARNESS_POLICY = "r8_owner_parity"
+
+#: The comment that marks an R8 scratch database. Only the harness writes it,
+#: with :func:`mark_scratch`, on a database that it created.
+SCRATCH_COMMENT = "r8-scratch"
+
+
+class NotScratch(RuntimeError):
+    """owner_parity refused a database that is not an R8 scratch database."""
+
+
+def ladder_base() -> str:
+    """The database name of the R8 ladder DSN: the base of every scratch name.
+
+    It reads the DSN as ``test_h3_rls_promotion_rehearsal`` does: the snapshot
+    taken at launch first, then ``TENANT_LADDER_DATABASE_URL``."""
+    from sqlalchemy.engine import make_url
+
+    snap = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
+    url = (snap if snap is not None else os.environ.get("TENANT_LADDER_DATABASE_URL", "")).strip()
+    return (make_url(url).database or "") if url else ""
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def mark_scratch(conn, database: str) -> None:
+    """Mark ``database`` as an R8 scratch database. Call it right after the
+    CREATE DATABASE of a scratch copy. CREATE DATABASE ... TEMPLATE does not
+    copy a database comment, so each copy needs its own mark."""
+    from sqlalchemy import text
+
+    conn.execute(text(
+        f"COMMENT ON DATABASE {_quote_ident(database)} IS '{SCRATCH_COMMENT}'"))
+
+
+def create_scratch_db(conn, database: str, *, owner: str | None = None) -> None:
+    """CREATE DATABASE ``database`` and mark it with :func:`mark_scratch`.
+
+    ``conn`` is an AUTOCOMMIT connection to the server (the ladder base). The
+    caller builds the schema in the new database, then calls
+    :func:`owner_parity` on a connection to it before a seed or a read that RLS
+    would bind. ``owner`` (a role name, not a value from input) then gets the
+    database. The mark comes first, while the login of ``conn`` still owns the
+    database, so it does not need the INHERIT right on ``owner``. Fence 7
+    (``test_r8_owner_parity_static.py``) counts a call of this function as a
+    database of the file's own."""
+    from sqlalchemy import text
+
+    conn.execute(text(f"CREATE DATABASE {_quote_ident(database)}"))
+    mark_scratch(conn, database)
+    if owner:
+        conn.execute(text(
+            f"ALTER DATABASE {_quote_ident(database)} OWNER TO {_quote_ident(owner)}"))
+
+
+def _guard_scratch(conn, base: str) -> None:
+    from sqlalchemy import text
+
+    db, comment = conn.execute(text(
+        "SELECT d.datname, shobj_description(d.oid, 'pg_database') "
+        "FROM pg_catalog.pg_database d WHERE d.datname = current_database()")).one()
+    why = None
+    if not base:
+        why = "the R8 ladder DSN is unset, so no scratch base is known"
+    elif db == base:
+        why = f"it is the ladder base database {base!r} itself"
+    elif not db.startswith(base + "_"):
+        why = f"its name does not start with {base + '_'!r}"
+    elif comment != SCRATCH_COMMENT:
+        why = f"it has no {SCRATCH_COMMENT!r} comment (mark_scratch)"
+    if why:
+        raise NotScratch(f"owner_parity refuses database {db!r}: {why}.")
+
+
+def owner_parity(conn, *, drop: bool = False, base: str | None = None) -> int:
+    """Give the LOGIN of ``conn`` the RLS view of a superuser, in an R8 scratch
+    database, when RLS binds that login. ``drop=True`` takes it away again.
+
+    Returns the number of policies made (or dropped). It returns 0 and makes
+    nothing for a superuser or BYPASSRLS login. For a bound login it first
+    refuses, with :class:`NotScratch`, a database that is the ladder base, that
+    is not named ``<base>_...``, or that has no :data:`SCRATCH_COMMENT`.
+
+    ``drop=True`` is for a suite that tests an owner path that production runs
+    as the owner (the tenant-bound SECURITY DEFINER functions), so that its
+    owner stays bound as on Cloud SQL. Slice 2b of task 5058 adds those calls.
+    """
+    from sqlalchemy import text
+
+    if not _rls_binds_owner(conn):
+        return 0
+    _guard_scratch(conn, ladder_base() if base is None else base)
+    if drop:
+        rels = conn.execute(text(
+            "SELECT CAST(p.polrelid AS regclass)::text FROM pg_catalog.pg_policy p "
+            "WHERE p.polname = :n ORDER BY 1"), {"n": HARNESS_POLICY}).scalars().all()
+        for rel in rels:
+            conn.execute(text(f"DROP POLICY {HARNESS_POLICY} ON {rel}"))
+        return len(rels)
+    login = conn.execute(text("SELECT session_user")).scalar_one()
+    rows = conn.execute(text(
+        "SELECT CAST(c.oid AS regclass)::text, "
+        "       pg_catalog.pg_get_userbyid(c.relowner) = session_user "
+        "  FROM pg_catalog.pg_class c "
+        "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        " WHERE c.relrowsecurity AND c.relkind IN ('r', 'p') "
+        "   AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' "
+        " ORDER BY 1")).all()
+    made, not_owned = 0, []
+    for rel, owned in rows:
+        if not owned:
+            not_owned.append(rel)
+            continue
+        conn.execute(text(f"DROP POLICY IF EXISTS {HARNESS_POLICY} ON {rel}"))
+        conn.execute(text(
+            f"CREATE POLICY {HARNESS_POLICY} ON {rel} AS PERMISSIVE FOR ALL "
+            f"TO {_quote_ident(login)} USING (true) WITH CHECK (true)"))
+        made += 1
+    if not_owned:
+        import warnings
+
+        warnings.warn(
+            f"owner_parity: {login} does not own {len(not_owned)} RLS table(s), so "
+            f"they keep the bound view: {', '.join(not_owned[:10])}", stacklevel=2)
+    return made
+
+
+def product_policies(conn, table: str) -> list[str]:
+    """The names of the product policies on ``table``: every policy but
+    :data:`HARNESS_POLICY`. A test that asserts the exact policy set of a table
+    reads it through here, so owner parity on Cloud SQL does not change it."""
+    from sqlalchemy import text
+
+    return list(conn.execute(text(
+        "SELECT policyname FROM pg_catalog.pg_policies "
+        "WHERE tablename = :t AND policyname <> :h ORDER BY 1"),
+        {"t": table, "h": HARNESS_POLICY}).scalars().all())

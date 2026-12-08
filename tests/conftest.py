@@ -727,6 +727,47 @@ def _restore_the_database_url():
         os.environ["DATABASE_URL"] = before
 
 
+# ── The tier rule of R8 scale and timing cases (task 5372) ───────────────────
+#
+# The owner's rule (answer 31e0f78e, 2026-12-06): a scale or timing case of an
+# R8 file carries ``@pytest.mark.r8_scale``. It SKIPS when the R8 database has
+# under ``R8_SCALE_MIN_VCPU`` vCPU, and it runs everywhere else.
+#
+# ``scripts/aroh/sql_test.sh r8`` exports ``R8_DB_VCPU`` and ``R8_DB_TIER`` for
+# the Cloud SQL test tier. CI and the local slots set neither, so they run each
+# case in full. ``cmd_summary`` counts these skips apart. Measured on
+# db-custom-1-3840: the 20 000-row seed of test_email_fts_column_r8 takes 88 s,
+# and its filled-or-NULL case needs over 410 s (200 s on CI).
+#
+# Mark a case only for its size or its clock, never for a defect.
+# Fence: tests/unit/test_r8_scale_rule.py.
+R8_SCALE_MIN_VCPU = 2
+
+
+def r8_scale_skip_reason(environ) -> str | None:
+    """The skip reason of an ``r8_scale`` case, or None when it must run.
+
+    It skips only on a whole number of vCPU under the minimum. A value that is
+    not a whole number runs the case, so a typo never hides a test.
+    """
+    raw = (environ.get("R8_DB_VCPU") or "").strip()
+    if not raw.isdigit() or int(raw) >= R8_SCALE_MIN_VCPU:
+        return None
+    tier = (environ.get("R8_DB_TIER") or "").strip() or "unnamed"
+    return (f"r8_scale: the R8 database has {int(raw)} vCPU (tier {tier}), under "
+            f"{R8_SCALE_MIN_VCPU}. Scale and timing cases run on CI (task 5372).")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Skip a marked case before its fixtures, so its seed never runs."""
+    if item.get_closest_marker("r8_scale") is None:
+        return
+    reason = r8_scale_skip_reason(os.environ)
+    if reason:
+        pytest.skip(reason)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     # CIV-15b (task 2187). pyproject.toml sets ``timeout_method = "signal"``,
@@ -740,6 +781,11 @@ def pytest_configure(config):
         "markers",
         "direct_arm_guard: the test runs the real guard of the direct AI arm "
         "(task 3554), so _allow_the_direct_ai_arm does not replace it",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sandbox_meter_guard: the test runs the real production rule of the "
+        "sandbox meter (SBX-7b), so _the_sandbox_meter_reads_dev does not replace it",
     )
 
 
@@ -770,6 +816,31 @@ def _allow_the_direct_ai_arm(request, monkeypatch):
         yield
         return
     monkeypatch.setattr(routed, "direct_arm_allowed", lambda: True)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _the_sandbox_meter_reads_dev(request, monkeypatch):
+    """Let a sandbox step run with the meter off, as before SBX-7b (task 3806).
+
+    ``acb_skills.sandbox_meter.metered_step`` refuses each step outside
+    ``ACB_ENV=dev`` while ``SANDBOX_METER_MODE`` is off, and the suite runs as
+    production. The tests of the broker and the step engine stub the broker
+    and predate the meter, so this fixture makes the meter read dev. It does
+    NOT set ``ACB_ENV=dev``, for the reason of ``_allow_the_direct_ai_arm``.
+
+    A test that proves the production refusal carries the
+    ``sandbox_meter_guard`` marker. Fence: tests/unit/test_sandbox_metering.py.
+    """
+    if request.node.get_closest_marker("sandbox_meter_guard") is not None:
+        yield
+        return
+    try:
+        from acb_skills import sandbox_meter
+    except ImportError:  # acb_skills unavailable: no meter to relax
+        yield
+        return
+    monkeypatch.setattr(sandbox_meter, "_production", lambda: False)
     yield
 
 

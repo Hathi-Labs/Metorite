@@ -219,7 +219,7 @@ def test_r8_the_table_has_its_columns_rls_indexes_and_trigger(world) -> None:
             "WHERE oid = 'studio_skill_runs'::regclass")).one()
         policies = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'studio_skill_runs'")).all()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'studio_skill_runs'")).all()
         indexes = dict(c.execute(text(
             "SELECT indexname, indexdef FROM pg_indexes "
             "WHERE tablename = 'studio_skill_runs'")).all())

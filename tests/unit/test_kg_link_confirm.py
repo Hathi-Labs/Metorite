@@ -310,8 +310,9 @@ def test_a_hidden_set_gives_no_row_and_no_count(world: dict[str, Any]) -> None:
     got = client.get("/knowledge/graph/review").json()
     assert got == {"sets": [{"source": {"kind": "email", "id": "m001"},
                              "relation": "participant", "confidence": 0.5,
+                             "suggestion": None,
                              "candidates": [{"edge_id": "e1", "kind": "person", "id": "p1",
-                                             "kept": False}]}],
+                                             "kept": False, "score": 0.5}]}],
                    "count": 1, "more": False, "next": None}
 
 

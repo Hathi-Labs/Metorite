@@ -132,6 +132,11 @@ class FakeRedis:
         self.data[key] = int(self.data.get(key, 0)) + amount
         return int(self.data[key])
 
+    async def decrby(self, key: str, amount: int = 1) -> int:
+        self._check()
+        self.data[key] = int(self.data.get(key, 0)) - amount
+        return int(self.data[key])
+
     async def ttl(self, key: str) -> int:
         self._check()
         return self.ttls.get(key, -1)
@@ -191,12 +196,15 @@ class Wire:
 
     answer: Any = None
     sent: list[Sent] = field(default_factory=list)
+    #: The ``max_bytes`` of each request, or None (API-10c-P).
+    caps: list[int | None] = field(default_factory=list)
 
     async def send(self, target: outbound_guard.Target, method: str, *,
                    headers: dict[str, str] | None = None, content: Any = None,
-                   json: Any = None) -> outbound_guard.Answer:
+                   json: Any = None, max_bytes: int | None = None) -> outbound_guard.Answer:
         self.sent.append(Sent(host=target.host, ip=target.ip, method=method,
                               url=str(target.url), headers=dict(headers or {})))
+        self.caps.append(max_bytes)
         answer = self.answer
         if callable(answer):
             answer = answer(self.sent[-1])
@@ -377,7 +385,9 @@ async def call(who: Any, method: str, path: str, *, body: Any = None,
 
 def read(op: str = "list_invoices", **kw: Any) -> dict[str, Any]:
     total = kw.pop("total", False)
-    return {"op": op, "args": kw, **({"total": True} if total else {})}
+    summary = kw.pop("summary", None)
+    return {"op": op, "args": kw, **({"total": True} if total else {}),
+            **({"summary": summary} if summary is not None else {})}
 
 
 def use_template(monkeypatch: Any, template: Any) -> None:

@@ -68,7 +68,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_rule": ("delete my email rule for invoices",),
     "forget_pattern": ("forget the learned email rule pattern",),
     "generate_writing_style": ("learn my writing style from my sent emails",),
-    "get_rules_and_settings": ("show my email rules",),
+    "get_rules_and_settings": ("show the estimate of mail to import older mail in my mailbox",
+                               "show my email rules",),
     "install_default_rules": ("install the default email rules",),
     "learn_rule_pattern": ("learn an email rule from this",),
     "list_knowledge": ("list the email knowledge you saved",),
@@ -82,7 +83,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_sender_status": ("mark this sender as a newsletter in my inbox",),
     "test_rule_match": ("test if this email rule matches the email",),
     "unsubscribe_sender": ("unsubscribe me from this sender",),
-    "update_account": ("rename my mailbox account to Sales mail",),
+    # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+    "update_account": ("rename my mailbox account to Sales mail",
+                       "import older mail for the last 6 months into my mailbox",
+                       "stop the import of older mail",
+                       "extend my mail history to 12 months"),
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
@@ -334,6 +339,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                      "show me the screen files of my studio app"),
     "studio_file_save": ("fix the screen code of my studio app",
                          "write a custom screen for the scanner"),
+    # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
+    "studio_check_screen": ("does the custom screen of my studio app compile",
+                            "check the screen code of my studio app"),
+    # -- studio-look, the dark pack of the look check (WS-STU LOOK-4c-1) --
+    "studio_check_look": ("check the look of my studio app",
+                          "does my app looks good on a phone",
+                          "read the layout report of the first page"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -416,6 +428,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "people_me": ("show my person record", "what does my people profile say?"),
     "people_work": ("what is on the plate of a colleague? show the work of a colleague",),
     "reach_preview": ("show me the reach preview", "what would reach send me now?"),
+    # ACC-3c (task 5235): the member's own access to each integration.
+    "people_my_integrations": ("which integrations may I use?",
+                               "show my access to integrations"),
     # -- people: five self writes of my own record (P-5b-2, task 3943) --
     "update_my_profile": ("set my pronouns to she/her", "change my people record",
                           "update my emergency contact"),
@@ -502,6 +517,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),
@@ -570,6 +586,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # PAR-14 (task 5117): the deletes of the assistant profile.
+    "profile_delete": ("forget everything about me", "delete my chat summaries"),
     # SW-31c (task 1531): the agent guidance of Settings, Agents.
     "agent_guidance": ("show the agent guidance of the Website project",
                        "what are the rules for agents in Marketing?"),
@@ -737,3 +755,26 @@ def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: 
     """Task 4662. Mutation: put back the bare words "my access", "my roles",
     "my rights", "my permissions", "model tier" or "llm settings" -> red."""
     assert "settings" not in _chosen(words), (words, _chosen(words))
+
+
+#: Review of task 5235: turns that name "my access" but are not about the
+#: member's integrations. A bare "my access" loaded the people pack in each.
+PEOPLE_NOT_ASKED = (
+    "my access card", "restore my access", "renew my access pass",
+    "I need my access reset on the vpn", "give Kim my access to the CRM",
+    "mail Ravi that I lost my access to the drive",
+)
+
+
+@pytest.mark.parametrize("words", PEOPLE_NOT_ASKED)
+def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
+    """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
+    assert "people" not in _chosen(words), words
+
+
+def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
+    """HIST-3b (task 5383): "my email history with Anita" is a read of mail. It
+    loads no setup pack. Mutation: add "email history" to the words of
+    ``email-setup`` -> red."""
+    assert "email-setup" not in _chosen("show my email history with Anita")
+    assert "email-setup" in _chosen("extend the mail history of my mailbox")

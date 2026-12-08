@@ -9,6 +9,8 @@
  *        create  POST /api/workflows
  */
 
+import CardMenu from "@/components/studio/CardMenu";
+import { useConfirmedDelete } from "@/components/studio/useConfirmedDelete";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -16,10 +18,10 @@ import { useRouter } from "next/navigation";
 import FilterPills from "@/components/FilterPills";
 import {
   createWorkflow,
-  deleteWorkflow,
   duplicateWorkflow,
   listWorkflows,
 } from "@/app/workflows/lib/api";
+import { workflowDeleteCopy, workflowDeleteUrl } from "@/lib/studio/libraryDelete";
 import type { WorkflowSummary } from "@/app/workflows/lib/types";
 
 const STATUS_BADGE: Record<string, string> = {
@@ -34,6 +36,97 @@ const RUN_DOT: Record<string, string> = {
   running: "bg-primary animate-pulse",
 };
 
+/**
+ * One workflow card. The "…" menu sits beside the open control and not inside
+ * it, so a click or an Enter on the menu never opens the workflow (task 5280).
+ */
+function WorkflowCard({
+  wf,
+  busy,
+  onOpen,
+  onDuplicate,
+  onDeleted,
+}: {
+  wf: WorkflowSummary;
+  busy: boolean;
+  onOpen: () => void;
+  onDuplicate: () => void;
+  onDeleted: () => void;
+}) {
+  const remove = useConfirmedDelete(workflowDeleteUrl(wf.id), workflowDeleteCopy(wf.name), onDeleted);
+  return (
+    <div className="relative flex" data-workflow-card={wf.id}>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onOpen}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onOpen();
+        }}
+        className="w-full min-w-0 text-left rounded-xl border border-border bg-card p-4 hover:border-primary/40 tech-transition group cursor-pointer"
+      >
+        <div className="flex items-start justify-between gap-2 pr-9">
+          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-primary/20 to-accent/15 flex items-center justify-center shrink-0">
+            <Icon name="Workflow" className="w-5 h-5 text-primary" />
+          </div>
+          <span
+            className={`text-[10px] px-2 py-0.5 rounded-full border ${STATUS_BADGE[wf.status] ?? STATUS_BADGE.draft}`}
+          >
+            {wf.status}
+          </span>
+        </div>
+        <div className="mt-3 font-medium text-sm text-foreground group-hover:text-primary tech-transition truncate">
+          {wf.name}
+        </div>
+        <div className="text-xs text-muted-foreground mt-0.5 line-clamp-2 min-h-[2rem]">
+          {wf.description || "No description"}
+        </div>
+        {wf.status === "disabled" && wf.disabled_reason && (
+          <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/20 bg-warning/10 px-2 py-1.5 text-[10px] leading-snug text-warning">
+            <Icon name="AlertTriangle" className="w-3 h-3 shrink-0 mt-px" />
+            <span className="line-clamp-2">{wf.disabled_reason}</span>
+          </div>
+        )}
+        <div className="mt-3 flex items-center gap-3 text-[10px] text-muted-foreground">
+          {wf.owner_email && (
+            <span className="truncate">by {wf.owner_email.split("@")[0]}</span>
+          )}
+          <span className="flex items-center gap-1">
+            <Icon name="Zap" className="w-3 h-3" />
+            {wf.trigger_count ?? 0} trigger
+            {(wf.trigger_count ?? 0) === 1 ? "" : "s"}
+          </span>
+          {wf.last_run_status && (
+            <span className="flex items-center gap-1.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${RUN_DOT[wf.last_run_status] ?? "bg-muted-foreground"}`}
+              />
+              {wf.last_run_status}
+            </span>
+          )}
+          {wf.updated_at && (
+            <span className="flex items-center gap-1 ml-auto">
+              <Icon name="Clock" className="w-3 h-3" />
+              {new Date(wf.updated_at).toLocaleDateString()}
+            </span>
+          )}
+        </div>
+      </div>
+      <CardMenu
+        name={wf.name}
+        busy={busy}
+        className="absolute top-3 right-3"
+        items={[
+          { label: "Open", icon: "ExternalLink", onSelect: onOpen },
+          { label: "Duplicate", icon: "Copy", onSelect: onDuplicate },
+          { label: "Delete", icon: "Trash2", onSelect: remove.ask, danger: true },
+        ]}
+      />
+      {remove.dialog}
+    </div>
+  );
+}
+
 export default function WorkflowsGallery() {
   const router = useRouter();
   const [rows, setRows] = useState<WorkflowSummary[]>([]);
@@ -43,7 +136,6 @@ export default function WorkflowsGallery() {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [actioning, setActioning] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   // Fetch-on-mount wiring: same pattern (and lint carve-out) as
   // build/apps/page.tsx.
@@ -92,8 +184,7 @@ export default function WorkflowsGallery() {
   }, [router]);
 
   const onDuplicate = useCallback(
-    async (e: React.MouseEvent, id: string) => {
-      e.stopPropagation();
+    async (id: string) => {
       setActioning(id);
       try {
         const copy = await duplicateWorkflow(id);
@@ -104,28 +195,6 @@ export default function WorkflowsGallery() {
       }
     },
     [router],
-  );
-
-  // Two-click delete: first click arms the button, second click deletes.
-  const onDelete = useCallback(
-    async (e: React.MouseEvent, id: string) => {
-      e.stopPropagation();
-      if (confirmDelete !== id) {
-        setConfirmDelete(id);
-        return;
-      }
-      setConfirmDelete(null);
-      setActioning(id);
-      try {
-        await deleteWorkflow(id);
-        await load();
-      } catch (err) {
-        setError(String(err instanceof Error ? err.message : err));
-      } finally {
-        setActioning(null);
-      }
-    },
-    [confirmDelete, load],
   );
 
   return (
@@ -237,92 +306,14 @@ export default function WorkflowsGallery() {
               {!loading && !error && filtered.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                   {filtered.map((wf) => (
-                    <div
+                    <WorkflowCard
                       key={wf.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => router.push(`/studio/workflows/${wf.id}`)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") router.push(`/studio/workflows/${wf.id}`);
-                      }}
-                      onMouseLeave={() => {
-                        if (confirmDelete === wf.id) setConfirmDelete(null);
-                      }}
-                      className="text-left rounded-xl border border-border bg-card p-4 hover:border-primary/40 tech-transition group cursor-pointer"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-primary/20 to-accent/15 flex items-center justify-center shrink-0">
-                          <Icon name="Workflow" className="w-5 h-5 text-primary" />
-                        </div>
-                        <div className="flex items-center gap-1">
-                          {actioning === wf.id ? (
-                            <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
-                          ) : (
-                            <span className="hidden group-hover:flex items-center gap-1">
-                              <Button variant="ghost" size="icon-xs" radius="keep" layout="" onClick={(e) => onDuplicate(e, wf.id)} title="Duplicate workflow" className="rounded-md">
-                                <Icon name="Copy" className="w-3.5 h-3.5" />
-                              </Button>
-                              <button
-                                onClick={(e) => onDelete(e, wf.id)}
-                                title={
-                                  confirmDelete === wf.id
-                                    ? "Click again to delete permanently"
-                                    : "Delete workflow"
-                                }
-                                className={`p-1 rounded-md tech-transition ${
-                                  confirmDelete === wf.id
-                                    ? "text-destructive bg-destructive/10 ring-1 ring-destructive/40"
-                                    : "text-muted-foreground hover:text-destructive hover:bg-secondary"
-                                }`}
-                              >
-                                <Icon name="Trash2" className="w-3.5 h-3.5" />
-                              </button>
-                            </span>
-                          )}
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full border ${STATUS_BADGE[wf.status] ?? STATUS_BADGE.draft}`}
-                          >
-                            {wf.status}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="mt-3 font-medium text-sm text-foreground group-hover:text-primary tech-transition truncate">
-                        {wf.name}
-                      </div>
-                      <div className="text-xs text-muted-foreground mt-0.5 line-clamp-2 min-h-[2rem]">
-                        {wf.description || "No description"}
-                      </div>
-                      {wf.status === "disabled" && wf.disabled_reason && (
-                        <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/20 bg-warning/10 px-2 py-1.5 text-[10px] leading-snug text-warning">
-                          <Icon name="AlertTriangle" className="w-3 h-3 shrink-0 mt-px" />
-                          <span className="line-clamp-2">{wf.disabled_reason}</span>
-                        </div>
-                      )}
-                      <div className="mt-3 flex items-center gap-3 text-[10px] text-muted-foreground">
-                        {wf.owner_email && (
-                          <span className="truncate">by {wf.owner_email.split("@")[0]}</span>
-                        )}
-                        <span className="flex items-center gap-1">
-                          <Icon name="Zap" className="w-3 h-3" />
-                          {wf.trigger_count ?? 0} trigger
-                          {(wf.trigger_count ?? 0) === 1 ? "" : "s"}
-                        </span>
-                        {wf.last_run_status && (
-                          <span className="flex items-center gap-1.5">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${RUN_DOT[wf.last_run_status] ?? "bg-muted-foreground"}`}
-                            />
-                            {wf.last_run_status}
-                          </span>
-                        )}
-                        {wf.updated_at && (
-                          <span className="flex items-center gap-1 ml-auto">
-                            <Icon name="Clock" className="w-3 h-3" />
-                            {new Date(wf.updated_at).toLocaleDateString()}
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                      wf={wf}
+                      busy={actioning === wf.id}
+                      onOpen={() => router.push(`/studio/workflows/${wf.id}`)}
+                      onDuplicate={() => void onDuplicate(wf.id)}
+                      onDeleted={() => setRows((prev) => prev.filter((r) => r.id !== wf.id))}
+                    />
                   ))}
                 </div>
               )}

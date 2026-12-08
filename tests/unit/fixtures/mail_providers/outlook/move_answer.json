@@ -1,0 +1,53 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/api/message-move?view=graph-rest-1.0"
+  },
+  "request": {
+    "path": "/me/messages/AAMkAGZpeHR1cmU-msg_0001AAA=/move",
+    "body": {
+      "destinationId": "archive"
+    }
+  },
+  "status": 201,
+  "response": {
+    "@odata.type": "#microsoft.graph.message",
+    "@odata.etag": "W/\"fixture-etag-1\"",
+    "id": "AAMkAGZpeHR1cmU-moved_0001AAA=",
+    "internetMessageId": "<outlook-0001@mail.example.com>",
+    "subject": "Site visit on Friday",
+    "from": {
+      "emailAddress": {
+        "name": "Meera Nair",
+        "address": "meera@example.org"
+      }
+    },
+    "toRecipients": [
+      {
+        "emailAddress": {
+          "name": "Asha Rao",
+          "address": "asha@example.com"
+        }
+      }
+    ],
+    "ccRecipients": [],
+    "bccRecipients": [],
+    "receivedDateTime": "2026-11-01T09:15:00Z",
+    "isRead": false,
+    "isDraft": false,
+    "hasAttachments": false,
+    "flag": {
+      "flagStatus": "notFlagged"
+    },
+    "bodyPreview": "Invented preview 1.",
+    "categories": [],
+    "parentFolderId": "AAMkAGZpeHR1cmU-folder_archiveAAA=",
+    "conversationId": "AAQkAGZpeHR1cmU-conv_0001=",
+    "importance": "normal",
+    "body": {
+      "contentType": "html",
+      "content": "<html><body>Invented body 1.</body></html>"
+    },
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#message"
+  }
+}

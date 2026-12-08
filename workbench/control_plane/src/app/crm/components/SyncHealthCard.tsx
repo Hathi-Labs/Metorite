@@ -10,7 +10,10 @@
  *
  * Since WS-53 CRM-Q17b item 8 the card opens with "Needs you" (`needsYou`):
  * the modules that Zoho refuses, the held modules and the large ones, each
- * with one action. Since CRM-Q32-4 it also names the open questions about
+ * with one action. Since CRM-U17b-2c each Sync box, and "Pause syncing
+ * this", saves through `useAction` and shows a `SaveMark` (`holdSpec`). The
+ * mark offers Undo only when the key already had a hold entry. A sync run is not a save, so it keeps its toast.
+ * Since CRM-Q32-4 it also names the open questions about
  * the data, and "Answer" opens Settings → Open questions. The table of counts and the list of Zoho modules fold
  * under "Details". The Sync switch of a turned-off module is disabled.
  */
@@ -22,7 +25,8 @@ import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
-import { Fragment, useId, useState } from "react";
+import { useAction } from "@/lib/useAction";
+import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { pushView } from "../lib/history";
 import { DEFAULT_VIEW, selectSection, viewHref } from "../lib/urlState";
 import * as api from "../lib/api";
@@ -36,7 +40,7 @@ import {
   difference,
   differenceLabel,
   entityLabel,
-  holdFailureMessage,
+  holdsOf,
   isHeld,
   isHoldable,
   isRunning,
@@ -55,11 +59,18 @@ import {
   type NeedsYouItem,
   type SyncHealth,
 } from "../lib/syncHealth";
+import { withHeld } from "../lib/cardSaves";
+import { writeBusy } from "../lib/pipelineSaves";
+import { holdSpec, type CardWrite } from "../lib/saveUndo";
+import MarkLine from "./MarkLine";
 import { invalidateCrmMode, useSyncHealth } from "../lib/useCrmMode";
 import { Card } from "./SettingsCards";
 import { productName } from "@/lib/brand";
 
 const NOTE = "The Zoho count against ours, records left out and the last error.";
+
+/** `busyKey` while a hold write runs. No entity key starts with `@`. */
+const HOLD_WRITE = "@hold";
 
 /** CRM-Q17b: the badge of each kind of "Needs you" item. */
 const NEEDS_YOU_BADGES: Record<
@@ -84,6 +95,69 @@ const ACTIVITY_BADGES: Record<ActivityLine["kind"], { tone: "warning" | "neutral
 const th = "px-2 py-1.5 text-left text-[10px] font-medium uppercase tracking-wide text-muted-foreground";
 const td = "px-2 py-1.5 text-xs text-foreground tabular-nums";
 
+/** What a hold control needs from the card. */
+export type HoldWrites = {
+  write: CardWrite;
+  /** The value on screen: the written one, or its rollback. */
+  onSaved: (key: string, sync: boolean) => void;
+  /** The server holds an entry for the key. */
+  hasEntry: (key: string) => boolean;
+  /** A write landed, so the key has an entry from now on. */
+  onStored: (key: string) => void;
+};
+
+const NO_HOLD_WRITES: HoldWrites = {
+  write: async (work) => void (await work()),
+  onSaved: () => {},
+  hasEntry: () => false,
+  onStored: () => {},
+};
+
+/**
+ * One hold control with its own save: `render` draws the control and the mark
+ * line. `set` saves the new value, and Undo writes the stored one.
+ */
+function HoldControl({
+  holdKey,
+  name,
+  synced,
+  writes,
+  markClass,
+  render,
+}: {
+  holdKey: string;
+  name: string;
+  /** The stored value. */
+  synced: boolean;
+  writes: HoldWrites;
+  /** Layout only: the side of the mark. */
+  markClass?: string;
+  render: (set: (sync: boolean) => void, running: boolean, mark: ReactNode) => ReactNode;
+}) {
+  const action = useAction();
+  const set = (sync: boolean) =>
+    void action.run(
+      holdSpec({
+        api,
+        write: writes.write,
+        key: holdKey,
+        name,
+        before: synced,
+        after: sync,
+        stored: writes.hasEntry(holdKey),
+        onSaved: (value) => {
+          writes.onStored(holdKey);
+          writes.onSaved(holdKey, value);
+        },
+        optimistic: {
+          apply: () => writes.onSaved(holdKey, sync),
+          rollback: () => writes.onSaved(holdKey, synced),
+        },
+      }),
+    );
+  return <>{render(set, writeBusy(false, action.phase), <MarkLine action={action} at="bare" className={markClass} />)}</>;
+}
+
 /** The card, drawn from a health answer that the caller already holds. */
 export function SyncHealthCardView({
   health,
@@ -91,7 +165,7 @@ export function SyncHealthCardView({
   syncing = false,
   onSyncNow,
   busyKey = null,
-  onSetSync = () => undefined,
+  holds = NO_HOLD_WRITES,
   onSyncOnly = () => undefined,
   detailsOpen = false,
   rowsOpen = false,
@@ -104,8 +178,8 @@ export function SyncHealthCardView({
   onSyncNow: () => void;
   /** CRM-Q16: the key of a hold write or a one-module run that is in flight. */
   busyKey?: string | null;
-  /** CRM-Q16: `false` holds the key, `true` releases it. */
-  onSetSync?: (key: string, sync: boolean) => void;
+  /** CRM-Q16: the write of a hold. `false` holds the key, `true` releases it. */
+  holds?: HoldWrites;
   /** CRM-Q16: sync this one key on its own. */
   onSyncOnly?: (key: string) => void;
   /** CRM-Q17b item 8: the table of counts starts open. A test opens it. */
@@ -130,10 +204,10 @@ export function SyncHealthCardView({
   const activities = activityLines(health);
   /** The one button of a "Needs you" item. */
   const act = (item: NeedsYouItem) => {
-    if (item.action === "hold") onSetSync(item.key, false);
+    // "hold" is a save, and its row runs it (`HoldControl`).
+    if (item.action !== "reconnect" && item.action !== "answer") onSyncOnly(item.key);
     else if (item.action === "reconnect") onReconnect();
     else if (item.action === "answer") onAnswer();
-    else onSyncOnly(item.key);
   };
 
   return (
@@ -173,30 +247,46 @@ export function SyncHealthCardView({
                 const blocked =
                   (busyKey !== null && busyKey !== item.key) || (item.kind !== "large" && running);
                 return (
-                  <li key={item.key} className="flex flex-wrap items-center gap-2 text-xs">
-                    <Badge tone={badge.tone}>{badge.label}</Badge>
-                    {item.name && <span className="font-medium text-foreground">{item.name}</span>}
-                    {item.text && (
-                      // A whole line of its own on a phone, so the words never
-                      // squeeze between the badge and the button.
-                      <span className="min-w-0 basis-full text-muted-foreground sm:flex-1 sm:basis-auto">
-                        {item.text}
-                      </span>
+                  <HoldControl
+                    key={item.key}
+                    holdKey={item.key}
+                    name={label(item.key)}
+                    synced={!isHeld(health, item.key)}
+                    writes={holds}
+                    render={(set, running_, mark) => (
+                      <li className="text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={badge.tone}>{badge.label}</Badge>
+                          {item.name && <span className="font-medium text-foreground">{item.name}</span>}
+                          {item.text && (
+                            // A whole line of its own on a phone, so the words never
+                            // squeeze between the badge and the button.
+                            <span className="min-w-0 basis-full text-muted-foreground sm:flex-1 sm:basis-auto">
+                              {item.text}
+                            </span>
+                          )}
+                          {item.action ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="ml-auto shrink-0"
+                              loading={busyKey === item.key}
+                              // A link to another section waits for no run.
+                              disabled={
+                                item.action === "reconnect" || item.action === "answer"
+                                  ? false
+                                  : blocked || running_
+                              }
+                              onClick={() => (item.action === "hold" ? set(false) : act(item))}
+                            >
+                              {NEEDS_YOU_ACTIONS[item.action]}
+                            </Button>
+                          ) : null}
+                        </div>
+                        {mark}
+                      </li>
                     )}
-                    {item.action ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="ml-auto shrink-0"
-                        loading={busyKey === item.key}
-                        // A link to another section waits for no run.
-                        disabled={item.action === "reconnect" || item.action === "answer" ? false : blocked}
-                        onClick={() => act(item)}
-                      >
-                        {NEEDS_YOU_ACTIONS[item.action]}
-                      </Button>
-                    ) : null}
-                  </li>
+                  />
                 );
               })}
             </ul>
@@ -290,7 +380,17 @@ export function SyncHealthCardView({
                         ["Did not fit", unmappedCount(entity)],
                       ];
                       return (
-                        <Fragment key={entity.key}>
+                        <HoldControl
+                          key={entity.key}
+                          holdKey={entity.key}
+                          name={label(entity.key)}
+                          synced={!heldRow}
+                          writes={holds}
+                          // The table scrolls sideways on a phone. The box is in the last
+                          // column, so its mark sits at that end.
+                          markClass="justify-end"
+                          render={(set, running_, mark) => (
+                        <Fragment>
                           <tr aria-label={label(entity.key)}>
                             <td className="px-2 py-1.5 text-xs font-medium text-foreground">
                               <Button
@@ -321,10 +421,10 @@ export function SyncHealthCardView({
                                   size="sm"
                                   className="align-middle disabled:bg-muted"
                                   checked={!heldRow}
-                                  disabled={off || busyKey === entity.key}
+                                  disabled={off || busyKey !== null || running_}
                                   title={off ? "Turned off in your Zoho" : undefined}
                                   aria-label={`Sync ${label(entity.key)}`}
-                                  onChange={(e) => onSetSync(entity.key, e.currentTarget.checked)}
+                                  onChange={(e) => set(e.currentTarget.checked)}
                                 />
                               ) : (
                                 "—"
@@ -343,7 +443,15 @@ export function SyncHealthCardView({
                               </td>
                             </tr>
                           )}
+                          {/* The mark has its own row, with no height while idle. */}
+                          <tr>
+                            <td colSpan={5} className="p-0">
+                              {mark}
+                            </td>
+                          </tr>
                         </Fragment>
+                          )}
+                        />
                       );
                     })}
                   </tbody>
@@ -407,6 +515,17 @@ export default function SyncHealthCard() {
   const { health, loading, refresh } = useSyncHealth(true);
   const [syncing, setSyncing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // What the card wrote, until a re-read brings a new answer. So a failed
+  // re-read leaves no old value for the next Undo. Set during the render.
+  const [served, setServed] = useState(health);
+  const [held, setHeld] = useState<Record<string, boolean>>({});
+  // The keys that this card wrote. The server has an entry for each, also
+  // when the re-read after the write failed. No route removes an entry.
+  const wrote = useRef(new Set<string>());
+  if (served !== health) {
+    setServed(health);
+    setHeld({});
+  }
 
   async function syncNow() {
     setSyncing(true);
@@ -426,29 +545,16 @@ export default function SyncHealthCard() {
     }
   }
 
-  /** CRM-Q16: hold a key (`sync: false`) or release it (`sync: true`). */
-  async function setSync(key: string, sync: boolean) {
-    const name = entityLabel(key, health?.modules);
-    setBusyKey(key);
+  /** CRM-Q16: a hold write, or its Undo. Each hold control waits while it runs. */
+  const write: CardWrite = async (work) => {
+    setBusyKey(HOLD_WRITE);
     try {
-      await api.setModuleSync(key, sync);
-      toast.show({
-        key: "crm-sync-hold",
-        variant: "success",
-        title: sync ? `${name} syncs with the rest` : `${name} is held`,
-      });
-    } catch (err) {
-      const e = err instanceof CrmError ? err : null;
-      toast.show({
-        key: "crm-sync-hold",
-        variant: "error",
-        title: holdFailureMessage(e?.status ?? 0, e?.code),
-      });
+      await work();
     } finally {
       setBusyKey(null);
       invalidateCrmMode();
     }
-  }
+  };
 
   /** CRM-Q16: one key on its own, also when it is held. */
   async function syncOnly(key: string) {
@@ -492,11 +598,17 @@ export default function SyncHealthCard() {
   }
   return (
     <SyncHealthCardView
-      health={health}
+      health={withHeld(health, held)}
       syncing={syncing}
       onSyncNow={syncNow}
       busyKey={busyKey}
-      onSetSync={setSync}
+      holds={{
+        write,
+        onSaved: (key, sync) => setHeld((was) => ({ ...was, [key]: !sync })),
+        // The SERVED health, and not the one with the written values over it.
+        hasEntry: (key) => wrote.current.has(key) || key in holdsOf(health),
+        onStored: (key) => void wrote.current.add(key),
+      }}
       onSyncOnly={syncOnly}
     />
   );

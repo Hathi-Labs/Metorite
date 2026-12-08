@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/integrations_console.md`` §3.2, §3.5, §4 and §7.2.
 
     GET   /integrations/connections
+    GET   /integrations/connections/{id}/users      (IN-10a, dark)
     POST  /integrations/connections/{id}/disconnect
     POST  /integrations/mcp/{name}/test
 
@@ -25,6 +26,12 @@ consent. With the flag off, both keep their defaults, so the row is the row
 of IN-4. The Test of an OAuth row refreshes a token that is due, by the rule
 of a run (``mcp.oauth_test_header``).
 
+**The last Test (INT-WALK-2, task 5187).** The Test of an MCP row writes its
+result on the row (``mcp.record_test``), and the list returns it as
+``last_test``. ``test_state`` on each MCP row says whether
+``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
+read. Only with it does the console say "Not tested yet" or "Test failed".
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -39,6 +46,12 @@ is the API keys view of the console, with the WhatsApp tile named in the link,
 and only the owner of the number gets the link (D241.18, QW-4). An org number
 (WS-WB) has no member owner. Its 409 has the code ``org_number`` and a
 message, because its full disconnect is WB-3.
+
+**The state of an API row (FLOW-1, §3.11.3).** Each ``api:`` row carries
+``attention``, ``reasons`` and ``missing`` from ``connect.attention``, the
+one function. Each other row has ``attention`` ``None``. The list never
+sends ``finishing``, and never a pick choice. ``status`` and ``last_error``
+stay as they were (R6).
 
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
@@ -59,7 +72,7 @@ from acb_auth import (
     require_feature_router,
     require_permission,
 )
-from acb_common import get_logger
+from acb_common import get_logger, get_settings
 from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.connections import store
@@ -159,6 +172,14 @@ def _row_href(app: str, owner: str | None, user: UserContext) -> str | None:
     return _SETUP_HREF[app]
 
 
+class LastTestOut(BaseModel):
+    """The last console Test of an MCP server. A short code, never a message."""
+
+    ok: bool
+    code: str | None = None
+    at: str
+
+
 class Row(BaseModel):
     """One connection. It holds no credential, ever (spec §3.2)."""
 
@@ -182,12 +203,42 @@ class Row(BaseModel):
     #: IN-8c: the caller may start an OAuth consent for this MCP row. Only
     #: with the flag on, and only for ``integrations:manage``.
     can_connect: bool = False
+    #: INT-WALK-2 (task 5187): the last console Test of an MCP row, as
+    #: ``mcp.StoredServer.last_test`` reads it. ``None`` on every other row,
+    #: and on an MCP row that no Test reached since its last save.
+    last_test: LastTestOut | None = None
+    #: INT-WALK-2: ``MCP_TEST_STATE_ORGS`` holds the org of the session. On an
+    #: MCP row only. The console then reads ``last_test`` for the state chip.
+    #: The flag rides on the row, so the console needs no second read.
+    test_state: bool = False
+    #: WS-STU I9b-2: the registry id and the consent of an ORG row of the
+    #: registry, which the body of an account approval names
+    #: (``POST /studio/packages/{id}/versions/{n}/approval/account``).
+    #: ``None`` on a member row and on each row outside the registry. Neither
+    #: is a secret.
+    connection_id: str | None = None
+    consent_id: str | None = None
+    #: FLOW-1 (§3.11.3): the state of an ``api:`` row, from
+    #: ``connect.attention``. ``None`` on each other row. Never ``finishing``.
+    attention: str | None = None
+    #: The reason codes of the closed list. Empty for ``none`` and ``None``.
+    reasons: list[str] = Field(default_factory=list)
+    #: ``{"scopes": [{id, title}], "operations": [{id, title}]}``. Both
+    #: lists are empty unless ``attention`` is ``more_access``.
+    missing: dict[str, list[dict[str, str]]] = Field(default_factory=lambda: {
+        "scopes": [], "operations": []})
 
 
 class ConnectionsOut(BaseModel):
     connections: list[Row]
     #: The sources that could not be read, by name. Empty when all five read.
     unavailable: list[str] = Field(default_factory=list)
+    #: LNK-4: ``LINK_CONNECTOR_ORGS`` holds the org of the session. The console
+    #: shows "Pair a local connector" only when this is true.
+    link_connectors: bool = False
+    #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
+    #: button only when this is true.
+    link_download: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -221,6 +272,78 @@ def _host_only(url: str | None) -> str:
         return ""
 
 
+# ── API-10a-ui: an API connection whose template gained ops ────────────────
+
+#: ``last_error`` of an API row that the admin must approve again (§2.2).
+_ERR_OPS_CHANGED = "operations_changed"
+#: ``last_error`` of an API row whose template does not load.
+_ERR_NO_TEMPLATE = "template_unavailable"
+
+
+async def _api_templates_of(db: Any, org: str,
+                            conns: list[store.Connection]) -> dict[str, Any]:
+    """``{template id: template or None}`` for each ``api:`` row, with ONE
+    read (``api_org_templates.load_many``)."""
+    names = sorted({c.provider.removeprefix("api:") for c in conns
+                    if c.provider.startswith("api:")})
+    if not names:
+        return {}
+    from gateway.connections import api_org_templates
+
+    return await api_org_templates.load_many(db, org, names)
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection],
+                     templates: dict[str, Any] | None = None) -> dict[str, str]:
+    """``{row id: code}`` for each connected API row that serves no call.
+
+    The call route answers 409 ``operations_changed`` when the row did not
+    approve the ops of its template, and 404 when the template does not load.
+    The list must not read such a row as usable, so it fails closed.
+    *templates* is the answer of :func:`_api_templates_of`, when the caller
+    has read it already.
+    """
+    api_rows = [c for c in conns
+                if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
+    if not api_rows:
+        return {}
+    from gateway.routes.api_connections import ops_approved
+
+    if templates is None:
+        templates = await _api_templates_of(db, org, api_rows)
+    out: dict[str, str] = {}
+    for conn in api_rows:
+        template = templates.get(conn.provider.removeprefix("api:"))
+        if template is None:
+            out[conn.id] = _ERR_NO_TEMPLATE
+        elif not ops_approved(conn, template):
+            out[conn.id] = _ERR_OPS_CHANGED
+    return out
+
+
+def _with_attention(row: Row, conn: store.Connection, templates: dict[str, Any]) -> Row:
+    """*row* with the three keys of §3.11.3 when *conn* is an ``api:`` row.
+
+    ``connect.attention`` is the one rule. The list never passes
+    ``finishing``. Each other row keeps ``attention`` ``None``."""
+    if not conn.provider.startswith("api:"):
+        return row
+    from gateway.connections.api import connect
+
+    found = connect.attention(conn.status, conn.last_error,
+                              templates.get(conn.provider.removeprefix("api:")),
+                              conn.provider_meta, conn.scopes)
+    return row.model_copy(update=found.keys())
+
+
+def _unapproved(row: Row, code: str | None) -> Row:
+    """*row* as the console shows it when *code* says that no call works."""
+    if code is None:
+        return row
+    status = store.STATUS_NEEDS_RECONNECT if code == _ERR_OPS_CHANGED else "error"
+    return row.model_copy(update={"status": status, "last_error": code})
+
+
 # ── The five sources ────────────────────────────────────────────────────────
 
 
@@ -237,6 +360,19 @@ def _registry_label(provider: str) -> str:
         if row is not None:
             return str(row["label"])
     return provider.replace("_", " ").title()
+
+
+def _api_scope_missing(conn: store.Connection) -> bool:
+    """True for a connected ``api:`` row of a T1 template whose consent lacks
+    the scope of an op (API-10c). The row then reads ``needs_reconnect``, as
+    in the status route of API-2, so the console offers "Connect again".
+    ``connect.missing_scopes`` is the one rule."""
+    if conn.status != store.STATUS_CONNECTED or not conn.provider.startswith("api:"):
+        return False
+    from gateway.connections.api import connect
+
+    template = _api_templates().template(conn.provider[len("api:"):])
+    return template is not None and bool(connect.missing_scopes(template, conn.scopes))
 
 
 def _registry_row(conn: store.Connection, user: UserContext) -> Row:
@@ -260,8 +396,11 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         # CRM-X0: `needs_reset` is the CRM's own state. The console has one
         # word for "an admin must act in the app". Its link opens the CRM,
         # and the CRM's banner leads to the setup hub and the start over.
+        # API-10c: an API row whose consent lacks the scope of an op reads
+        # ``needs_reconnect`` too.
         status=(
-            store.STATUS_NEEDS_RECONNECT if conn.status == store.STATUS_NEEDS_RESET
+            store.STATUS_NEEDS_RECONNECT
+            if conn.status == store.STATUS_NEEDS_RESET or _api_scope_missing(conn)
             else conn.status
         ),
         last_sync_at=_iso(conn.last_sync_at),
@@ -270,6 +409,8 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         can_disconnect=org_scope and conn.status != store.STATUS_DISCONNECTED
         and _can_manage(user),
         detail=detail,
+        connection_id=conn.id if org_scope else None,
+        consent_id=conn.consent_id if org_scope else None,
     )
 
 
@@ -381,11 +522,16 @@ def _mcp_can_connect(srv: Any, user: UserContext, oauth_on: bool) -> bool:
     return bool(srv.oauth) or not srv.header_names
 
 
+#: The keys of ``provider_meta.connector`` that a link row sends to the console.
+_LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
+
+
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     """The MCP servers of *org*, from the registry (IN-4). Never a header."""
     from gateway.connections import mcp as mcp_registry
 
     oauth_on = _mcp_oauth_on()
+    test_on = mcp_test_state_allowed(org)
     out: list[Row] = []
     for srv in await mcp_registry.list_servers(org):
         detail = {
@@ -403,6 +549,12 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
         host = _host_only(srv.url)
         if host:
             detail["host"] = host
+        if srv.transport == mcp_registry.LINK_TRANSPORT:
+            # LNK-4: the facts the console draws on the row of a local
+            # connector. Display facts only, never a credential (§3.8.3).
+            for key in _LINK_DETAIL_KEYS:
+                if srv.connector.get(key):
+                    detail[key] = srv.connector[key]
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -422,6 +574,10 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             # IN-8c (D98): who the connection acts as. Dark with the flag.
             acts_as=(srv.connected_by or None) if oauth_on and srv.oauth else None,
             can_connect=_mcp_can_connect(srv, user, oauth_on),
+            last_test=LastTestOut(**srv.last_test) if srv.last_test else None,
+            test_state=test_on,
+            connection_id=srv.connection_id or None,
+            consent_id=srv.consent_id or None,
         ))
     return out
 
@@ -493,8 +649,11 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
+            templates = await _api_templates_of(db, org, conns)
+            stale = await _approvals(db, org, conns, templates)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_registry_row(c, user) for c in conns if not _is_mcp(c)]
+        return [_with_attention(_unapproved(_registry_row(c, user), stale.get(c.id)), c, templates)
+                for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
         async with tenant_session(org) as db:
@@ -535,7 +694,107 @@ async def list_connections(
     No credential, no message and no free text from a provider.
     """
     rows, unavailable = await build_rows(_org(user), user)
-    return ConnectionsOut(connections=rows, unavailable=unavailable)
+    from acb_auth import connector_download, connector_pairing
+
+    return ConnectionsOut(
+        connections=rows, unavailable=unavailable,
+        link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
+        link_download=connector_download.download_on(),
+    )
+
+
+def mcp_test_state_allowed(organization_id: object) -> bool:
+    """``MCP_TEST_STATE_ORGS`` holds the org, or ``*`` (INT-WALK-2).
+
+    The ONE reader of the flag. Default off. The org comes from the session,
+    never from the request (R5). It reads the value on each call, so a SIGHUP
+    reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "mcp_test_state_orgs", "") or "")
+    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return "*" in listed or org in listed
+
+
+# ── Used by (IN-10a) ────────────────────────────────────────────────────────
+
+#: The row kinds that carry no connection name: no list exists for them.
+_NO_NAME_PREFIXES = frozenset({"mailbox", "whatsapp", "key"})
+
+
+def _users_out(found: Any | None) -> dict[str, Any]:
+    """The answer of the used-by read. *found* is a ``used_by.UsedBy``, or
+    None for a row with no connection name (``listable`` false)."""
+    from gateway.connections import used_by
+
+    if found is None:
+        zero = dict.fromkeys(used_by.KINDS, 0)
+        return {"available": True, "listable": False, "items": [],
+                "total": zero, "hidden": dict(zero)}
+    return {
+        "available": True, "listable": True,
+        "items": [{"kind": i.kind, "id": i.id, "name": i.name} for i in found.items],
+        "total": dict(found.total), "hidden": dict(found.hidden),
+    }
+
+
+async def _named_row(db: Any, org: str, connection_id: str) -> Any | None:
+    """The registry row of *connection_id* in *org*, as the list shows it, or
+    None. An MCP row is ``mcp:<name>``. Each other row is
+    ``<provider>:<uuid>``, and an MCP row never answers to that form."""
+    provider, key = _split_id(connection_id)
+    if provider == "mcp":
+        from gateway.connections import mcp as mcp_registry
+
+        rows = await store.list_by_prefix(db, org, mcp_registry.PREFIX, mcp_registry.OWNING_APP)
+        return next((c for c in rows if c.provider == connection_id), None)
+    conn = await store.get_by_id(db, org, key)
+    if conn is None or conn.provider != provider or _is_mcp(conn):
+        return None
+    return conn
+
+
+@router.get(
+    "/connections/{connection_id}/users",
+    dependencies=[require_permission(READ_PERMISSION)],
+)
+async def connection_users(
+    connection_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Each app, workflow and skill of the org that names this connection
+    (IN-10a, spec §3.7 rule 2).
+
+    Dark: while ``STUDIO_CONNECTION_GATE_ORGS`` does not hold the org, it
+    answers ``{"available": false}`` and reads nothing. A mailbox, a WhatsApp
+    number and a key row have no connection name, so ``listable`` is false.
+    The caller sees the name of an item only when the reader of that item
+    lets the caller open it. Each other item is a count in ``hidden``
+    (``connections/used_by.py``). An id of another org is 404.
+    """
+    from acb_common.studio_flags import connection_gate_on
+    from gateway.connections import used_by
+
+    org = _org(user)
+    if not connection_gate_on(org):
+        return {"available": False}
+    provider, _key = _split_id(connection_id)
+    if provider in _NO_NAME_PREFIXES:
+        return _users_out(None)
+    async with tenant_session(org) as db:
+        conn = await _named_row(db, org, connection_id)
+        if conn is None:
+            raise _not_found()
+        kind = "mcp" if _is_mcp(conn) else "oauth"
+        name = used_by.connection_name_of(
+            {"id": connection_id, "kind": kind, "provider": conn.provider})
+        if name is None:
+            return _users_out(None)
+        found = await used_by.read_used_by(
+            db, name, viewer=user.email,
+            can_open_workflows=bool(user.can_use_feature(used_by.WORKFLOWS_FEATURE)))
+    return _users_out(found)
 
 
 # ── Disconnect ──────────────────────────────────────────────────────────────
@@ -647,7 +906,11 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
             after = await store.disconnect(db, org, conn.id)
     if after is None:
         raise _not_found()
-    return _registry_row(after, user)
+    # FLOW-1: a T1 template loads with no read. The row is disconnected now,
+    # so the state does not depend on an org template.
+    name = after.provider.removeprefix("api:")
+    return _with_attention(_registry_row(after, user), after,
+                           {name: _api_templates().template(name)})
 
 
 async def _disconnect_keys(org: str, service: str, user: UserContext) -> dict[str, Any]:
@@ -714,7 +977,7 @@ async def disconnect_connection(
         # IN-4: the registry row and any old ``mcp_servers`` row of the org.
         from gateway.connections import mcp as mcp_registry
 
-        if not await mcp_registry.remove(org, key):
+        if not await mcp_registry.remove(org, key, actor=user.email):
             raise _not_found()
         result: Any = {"removed": True}
     elif provider == "key":
@@ -773,6 +1036,7 @@ async def run_stored_mcp_test(
             _log.warning("mcp.test_read_failed", name=name, error=type(exc).__name__)
             return McpTestOut(ok=False, error="request_failed")
         if bearer == mcp_registry.TEST_BEARER_EXPIRED:
+            await _record_test(org, srv, ok=False, code=mcp_registry.TEST_BEARER_EXPIRED)
             return McpTestOut(ok=False, error="token_expired")
         headers.update(extra)
     # Task 4625: a real MCP handshake through the pinned client. A plain GET
@@ -783,5 +1047,21 @@ async def run_stored_mcp_test(
         code = mcp_probe.failure_code(exc)
         _log.warning("mcp.test_failed", name=name, code=code, error=type(exc).__name__,
                      actor=user.email)
+        await _record_test(org, srv, ok=False, code=code)
         return McpTestOut(ok=False, error=code)
+    await _record_test(org, srv, ok=True)
     return McpTestOut(ok=True, tools=tools)
+
+
+async def _record_test(org: str, srv: Any, *, ok: bool, code: str | None = None) -> None:
+    """INT-WALK-2 (task 5187): keep the result on the row, for the console.
+
+    A failed write logs the class only and never changes the answer of the
+    Test. A read failure, a stdio row and a row with no URL record nothing,
+    because no Test of the server ran."""
+    from gateway.connections import mcp as mcp_registry
+
+    try:
+        await mcp_registry.record_test(org, srv, ok=ok, code=code)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.test_record_failed", name=srv.name, error=type(exc).__name__)

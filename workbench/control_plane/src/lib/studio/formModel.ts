@@ -12,7 +12,7 @@
  */
 import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
-import { doorPrefix, type StudioDataDoor } from "./dataDoor";
+import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, validateRecord } from "./fieldCheck";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
@@ -170,8 +170,10 @@ export function readRefusal(data: unknown): Refusal {
 export function statusLines(
   fields: readonly FieldSpec[],
   out: { message: string | null; fieldErrors: Record<string, string>; rule?: string | null },
+  /** OPM-1e-3. More keys that show at their own input: the line inputs of a logic form. */
+  placed: Readonly<Record<string, true>> = {},
 ): string[] {
-  const known = new Set(fields.map((f) => f.key));
+  const known = new Set([...fields.map((f) => f.key), ...Object.keys(placed)]);
   const lines: string[] = [];
   if (out.rule) lines.push(`Refused by ${out.rule}: ${out.message ?? ACTION_FAILED}`);
   for (const [k, v] of Object.entries(out.fieldErrors)) if (!known.has(k)) lines.push(`${k}: ${v}`);
@@ -227,15 +229,19 @@ export function afterSend(
   };
 }
 
-/** Send a checked record through the door. A second call while one is pending is `busy`. */
+/**
+ * Send a checked record through the door. A second call while one is pending is `busy`. STU-E3-2a:
+ * `opts.view` is the id of the form view that sends it. A dialog with no view sends none.
+ */
 export async function sendRecord(
   door: StudioDataDoor,
   action: string,
   value: Record<string, unknown>,
   busy: { current: boolean },
   extra?: Record<string, unknown>,
+  opts?: RunOptions,
 ): Promise<SendResult> {
-  return sendArgs(door, action, { ...extra, data: value }, busy);
+  return sendArgs(door, action, { ...extra, data: value }, busy, opts);
 }
 
 /**
@@ -248,11 +254,13 @@ export async function sendArgs(
   action: string,
   args: Record<string, unknown>,
   busy: { current: boolean },
+  opts?: RunOptions,
 ): Promise<SendResult> {
   let result: SendResult = { kind: "busy" };
   await pressOnce(busy, async () => {
     try {
-      const res = await door.run(action, args);
+      // STU-E3-2a: only a form view passes a view id, so each other send calls the door as before.
+      const res = opts?.view ? await door.run(action, args, { view: opts.view }) : await door.run(action, args);
       if (res && res.ok === true) {
         invalidate(doorPrefix(door));
         result = { kind: "sent", ok: true, message: typeof res.message === "string" ? res.message : null, fieldErrors: {} };
@@ -497,11 +505,51 @@ export function afterLogicSend(
   }
   const shown = shownFields(spec, state.drafts, state.drafts);
   const known = new Set(shown.map((f) => f.key));
-  const mine = Object.fromEntries(Object.entries(out.fieldErrors).filter(([k]) => known.has(k)));
-  const lines = statusLines(shown, out);
+  // An edit while the send was pending may have moved the rows, so a line then shows in the status line.
+  const same = opts.sentKey === undefined || state.key === opts.sentKey;
+  const placed = logicFieldErrors(spec, state, out.fieldErrors, same);
+  const mine = Object.fromEntries(Object.entries(placed.errors).filter(([k]) => known.has(k) || k in placed.rows));
+  const lines = statusLines(shown, { ...out, fieldErrors: placed.errors }, placed.rows);
+  const order = [...shown.map((f) => f.key), ...Object.keys(placed.rows)];
   return {
     state, errors: mine, toast: null,
     status: lines.length > 0 ? { ok: false, text: lines.join(" ") } : null,
-    focus: shown.find((f) => f.key in mine)?.key ?? null,
+    focus: order.find((k) => k in mine) ?? null,
   };
+}
+
+/** The door names an input of a line as `<lines key>.<index>.<key>` (OPM-1e-3, the `bad_input` of a logic module). */
+const LINE_FIELD = /^([a-z][a-z0-9_]*)\.(\d{1,3})\.([a-z][a-z0-9_]*)$/;
+
+/**
+ * OPM-1e-3. Place each `fieldErrors` key of a logic refusal. A key of an input of a line that
+ * shows now becomes its `rowFieldKey`, so the sentence shows under that input of that line.
+ * `rows` holds those keys. A line input that does not show, or any line input when `same` is
+ * false (the rows changed after the send), keeps a key that `statusLines` words as "Line <n>".
+ * Each other key stays as it came.
+ */
+export function logicFieldErrors(
+  spec: LogicFormSpec, state: LogicState, fieldErrors: Record<string, string>, same = true,
+): { errors: Record<string, string>; rows: Record<string, true> } {
+  const errors: Record<string, string> = {};
+  const rows: Record<string, true> = {};
+  for (const [k, v] of Object.entries(fieldErrors)) {
+    const m = LINE_FIELD.exec(k);
+    const lines = spec.lines;
+    if (!m || !lines || m[1] !== lines.key) {
+      errors[k] = v;
+      continue;
+    }
+    const i = Number(m[2]);
+    const row = state.rows[i];
+    const shown = same && row ? shownFields(lines, row.drafts, state.drafts).some((f) => f.key === m[3]) : false;
+    if (shown) {
+      const key = rowFieldKey(lines.key, i, m[3]);
+      errors[key] = v;
+      rows[key] = true;
+    } else {
+      if (!(`Line ${i + 1}` in errors)) errors[`Line ${i + 1}`] = v;
+    }
+  }
+  return { errors, rows };
 }

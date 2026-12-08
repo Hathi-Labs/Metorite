@@ -88,6 +88,10 @@ class ContextPack:
     past: list[str] = field(default_factory=list)      # Layer 2
     open_actions: list[str] = field(default_factory=list)
     systems: dict[str, str] = field(default_factory=dict)  # Layer 3
+    #: True when ``build`` failed and gave this empty pack (task 5004).
+    #: ``get`` keeps no failed pack in the cache, so the next read builds
+    #: again. It is not a layer, so it is not in the prompt.
+    failed: bool = field(default=False, compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -346,7 +350,7 @@ async def build(
             "notes.copilot_context_failed",
             meeting_id=meeting_id, error=str(exc)[:200],
         )
-        return ContextPack()
+        return ContextPack(failed=True)
 
 
 async def get(
@@ -357,13 +361,21 @@ async def get(
     ``db`` is the tenant-bound session of a route that already checked the
     owner, or of the copilot task in the org of the meeting (task 4778
     slice C). The copilot task asks with ``deep=False`` and runs the agent
-    fan-out after its session closes."""
+    fan-out after its session closes.
+
+    A failed build gives an empty pack and stores nothing (task 5004). In
+    the copilot task, one failed statement aborts the shared transaction, so
+    each later read fails. A stored pack would then show an empty, bound
+    pack until a brief edit or ``stop``.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
     key = _cache_key(meeting_id)
     bound = db is not None
     cached = _CACHE.get(key)
     if cached is not None and (cached[1] or not bound):
         return cached[0]
     pack = await build(meeting_id, deep=deep, db=db)
+    if pack.failed:
+        return pack
     if bound or cached is None:
         _CACHE[key] = (pack, bound)
     return pack
@@ -427,6 +439,9 @@ async def get_context(
         "open_actions": pack.open_actions,
         "systems": pack.systems,
         "is_empty": pack.is_empty,
+        # True when the build failed (task 5061). The pack is then empty
+        # because the read failed, not because no context exists yet.
+        "failed": pack.failed,
     }
 
 

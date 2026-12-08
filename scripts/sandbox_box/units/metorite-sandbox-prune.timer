@@ -1,0 +1,12 @@
+# Task 5057: run metorite-sandbox-prune.service each hour.
+[Unit]
+Description=Hourly prune of the sandbox box
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

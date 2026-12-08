@@ -57,6 +57,12 @@ version refuse each control character (Cc) and each format character (Cf),
 such as a bidi override, in the model (``agent_oauth.box_text_refused``) and
 in the CHECK ``agent_box_health_labels``.
 
+**Room for N (MCAP-4, ``agent_coordination.md`` §3.12.19).** Each row of the
+read holds ``room_for`` (an int or null) and ``room_limit`` (the limit that
+binds). ``acb_common.capacity_advice.machine_room`` computes both, once, on
+the server. No client copies the formula. Fence:
+``tests/unit/test_capacity_advice.py`` and ``test_agent_box_health_r8.py``.
+
 **The limits (LIMIT-1b, ``agent_coordination.md`` §3.12.20).** A report may
 hold ``limits``: the Claude capacity that the machine ran out of. Each item
 holds a kind, the time it started, the time it resets, a masked account and
@@ -64,6 +70,15 @@ the lanes that stopped (``BoxLimitIn``). ``AGENT_LIMIT_ALERTS_ORGS``
 (``agent_oauth.limit_alerts_allowed``) gates the whole part. Off, each write
 sets the three limit columns to NULL. On, a report with ``limits`` stores
 the list and sets ``limits_at``, and a report without it keeps all three.
+FLEET-3 (task 5083) adds the kind ``signed_out`` and its optional item key
+``sign_in`` (``claude``, ``metorite``). It has its own bell and "back" texts.
+
+**The last switch (FLEET-9, ``agent_coordination.md`` §3.14 rule F7).** Each
+row of the read holds ``last_switch``: ``None``, or the newest switch record
+of a ``report_job`` of kind ``account_switch``. The record must be of the
+same organization and the same member, and its ``switch_box`` must equal the
+``host_label`` of the machine after trim and lower case. This module writes
+no switch and never writes ``agent_box_health`` for one.
 
 **One bell for each incident.** An incident is a kind with its ``since``.
 The write order holds it under two concurrent first reports: the upsert,
@@ -93,6 +108,8 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger
+from acb_common.brand import product_name
+from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
@@ -107,6 +124,7 @@ from pydantic import (
     StrictStr,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from sqlalchemy import text
 
@@ -177,11 +195,35 @@ class BoxLimitIn(BaseModel):
     resets_at: StrictStr | None = None
     account_masked: StrictStr | None = None
     lanes: list[StrictStr] = Field(max_length=agent_oauth.BOX_LIMIT_LANES_MAX)
+    # FLEET-3 (task 5083): the sign-ins of a `signed_out` item. Only that
+    # kind takes the key (:meth:`_sign_in_kind`).
+    sign_in: list[StrictStr] | None = Field(
+        default=None, min_length=1, max_length=len(agent_oauth.BOX_LIMIT_SIGN_INS))
 
     @field_validator("kind")
     @classmethod
     def _kind(cls, value: str) -> str:
         return _closed(value, agent_oauth.BOX_LIMIT_KINDS, "kind")
+
+    @field_validator("sign_in")
+    @classmethod
+    def _sign_in(cls, value: list[str] | None) -> list[str] | None:
+        """FLEET-3. Each sign-in is a word of ``BOX_LIMIT_SIGN_INS``, once.
+        The stored list is sorted."""
+        if value is None:
+            return None
+        for word in value:
+            _closed(word, agent_oauth.BOX_LIMIT_SIGN_INS, "sign_in")
+        if len(set(value)) != len(value):
+            raise ValueError("sign_in holds a word twice")
+        return sorted(value)
+
+    @model_validator(mode="after")
+    def _sign_in_kind(self) -> BoxLimitIn:
+        """FLEET-3. Only a `signed_out` item holds `sign_in`."""
+        if self.sign_in is not None and self.kind != agent_oauth.BOX_LIMIT_SIGNED_OUT:
+            raise ValueError("only a signed_out limit holds sign_in")
+        return self
 
     @field_validator("since", "resets_at")
     @classmethod
@@ -435,8 +477,12 @@ def _limits_of(payload: BoxHealthIn) -> list[dict[str, Any]] | None:
     out = []
     for item in sorted(payload.limits, key=lambda one: one.kind):
         lanes = list(dict.fromkeys(item.lanes))
-        out.append({"kind": item.kind, "since": item.since, "resets_at": item.resets_at,
-                    "account_masked": item.account_masked, "lanes": lanes})
+        stored: dict[str, Any] = {
+            "kind": item.kind, "since": item.since, "resets_at": item.resets_at,
+            "account_masked": item.account_masked, "lanes": lanes}
+        if item.sign_in is not None:  # FLEET-3: a signed_out item only
+            stored["sign_in"] = item.sign_in
+        out.append(stored)
     return out
 
 
@@ -524,6 +570,8 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     """The excerpt of the bell of an open limit. Server text and the display
     data of the box, never an error text."""
     account = item.get("account_masked") or "an unknown account"
+    if item["kind"] == agent_oauth.BOX_LIMIT_SIGNED_OUT:
+        return _signed_out_text(item, account, machine)
     if item["kind"] == "api_credits":
         words = f"The API credits of {account} ran out on {machine}."
     else:
@@ -534,8 +582,25 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     return words + " The agents of its lanes wait."
 
 
+def _signed_out_text(item: dict[str, Any], account: str, machine: str) -> str:
+    """FLEET-3. The excerpt of the bell of a `signed_out` limit. It names
+    each sign-in that is gone. It has no reset time, because a person must
+    sign in again."""
+    sign_in = item.get("sign_in") or []
+    words = []
+    if "claude" in sign_in:
+        words.append(f"The Claude login of {account} expired on {machine}.")
+    if "metorite" in sign_in:
+        words.append(f"The {product_name()} sign-in of a lane on {machine} is gone.")
+    if not words:
+        words.append(f"A sign-in on {machine} is gone.")
+    return " ".join(words) + " A person must sign in again. The agents of its lanes wait."
+
+
 def _back_text(kind: str, machine: str) -> str:
     """The excerpt of the "back" bell of a recovery."""
+    if kind == agent_oauth.BOX_LIMIT_SIGNED_OUT:
+        return f"{machine} is signed in again. The agents of its lanes can go on."
     what = "API credits" if kind == "api_credits" else "Claude capacity"
     return f"{machine} has {what} again. The agents of its lanes can go on."
 
@@ -671,24 +736,52 @@ async def report_box_health(
 #: checks it again. ``:all`` is true only for a holder of ``data:org:read``.
 #: ``:now`` is ``NULL`` in production, so the database clock that stamped
 #: ``reported_at`` decides "offline". A test passes a fixed clock.
+#:
+#: FLEET-9 (``agent_coordination.md`` §3.14 rule F7): ``last_switch`` is the
+#: newest switch record (migration ``agent_run_account_switch``) of the same
+#: organization and the same member whose ``switch_box`` equals the label of
+#: the machine after trim and lower case. The read finds a record by
+#: ``switch_box IS NOT NULL`` and never names the job kind. A record of
+#: another member never shows on this machine.
 _MACHINES_SQL = """
-SELECT CAST(connection_id AS text) AS connection_id, member_email, reported_at,
-       reported_at < COALESCE(CAST(:now AS timestamptz), now())
-                     - CAST(:offline_s AS integer) * interval '1 second' AS offline,
-       mem_free_mb, disk_free_mb, load_1m, sessions, sign_in_state, account_state,
-       quota_state, ci_lane_busy, leases, idle_counts, mem_total_mb,
-       mem_free_min_15m_mb, cpu_count, cpu_pct, cpu_pct_peak_15m, disk_total_mb,
-       disk_busy_pct, os, host_label, reporter_version,
+WITH last_switch AS (
+  SELECT DISTINCT ON (s.member_email, lower(btrim(s.switch_box)))
+         s.member_email, lower(btrim(s.switch_box)) AS box_key,
+         s.ended_at AS switch_at, s.switch_from, s.switch_to, s.switch_test,
+         s.status AS switch_status
+    FROM pm_agent_runs s
+   WHERE s.organization_id = CAST(:org AS uuid)
+     AND s.switch_box IS NOT NULL
+     AND (CAST(:all AS boolean) OR s.member_email = :member)
+   ORDER BY s.member_email, lower(btrim(s.switch_box)),
+            s.ended_at DESC NULLS LAST, s.id DESC
+)
+SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reported_at,
+       h.reported_at < COALESCE(CAST(:now AS timestamptz), now())
+                       - CAST(:offline_s AS integer) * interval '1 second' AS offline,
+       h.mem_free_mb, h.disk_free_mb, h.load_1m, h.sessions, h.sign_in_state,
+       h.account_state, h.quota_state, h.ci_lane_busy, h.leases, h.idle_counts,
+       h.mem_total_mb, h.mem_free_min_15m_mb, h.cpu_count, h.cpu_pct,
+       h.cpu_pct_peak_15m, h.disk_total_mb, h.disk_busy_pct, h.os, h.host_label,
+       h.reporter_version,
        CASE WHEN CAST(:limits_on AS boolean)
-                 AND limits_at >= COALESCE(CAST(:now AS timestamptz), now())
-                                  - CAST(:fresh_s AS integer) * interval '1 second'
-            THEN limits END AS limits
-  FROM agent_box_health
- WHERE organization_id = CAST(:org AS uuid)
-   AND (CAST(:all AS boolean) OR member_email = :member)
- ORDER BY reported_at DESC, connection_id
+                 AND h.limits_at >= COALESCE(CAST(:now AS timestamptz), now())
+                                    - CAST(:fresh_s AS integer) * interval '1 second'
+            THEN h.limits END AS limits,
+       ls.switch_at, ls.switch_from, ls.switch_to, ls.switch_test, ls.switch_status
+  FROM agent_box_health h
+  LEFT JOIN last_switch ls
+    ON ls.member_email = h.member_email
+   AND ls.box_key = lower(btrim(h.host_label))
+ WHERE h.organization_id = CAST(:org AS uuid)
+   AND (CAST(:all AS boolean) OR h.member_email = :member)
+ ORDER BY h.reported_at DESC, h.connection_id
  LIMIT :cap
 """
+
+#: FLEET-9. The run status of a final switch job, as the state of
+#: ``last_switch`` (``agent_runs.JOB_STATUS``, read back).
+_SWITCH_STATE: dict[str, str] = {"completed": "passed", "failed": "failed"}
 
 #: SW-77b. The fixed clock of a test, or ``None`` for the database clock.
 _fixed_now: datetime | None = None
@@ -708,14 +801,33 @@ def _limits_out(value: Any) -> list[dict[str, Any]] | None:
             for item in value if isinstance(item, dict)]
 
 
+def _last_switch(row: Any) -> dict[str, Any] | None:
+    """FLEET-9. The newest switch record of the machine of *row*, or
+    ``None``: the time it ended, the masked names, the test and the state.
+    Each value is display data that the orchestrator sent."""
+    to = getattr(row, "switch_to", None)
+    if to is None:
+        return None
+    at = getattr(row, "switch_at", None)
+    return {
+        "at": at.isoformat() if at is not None else None,
+        "from": getattr(row, "switch_from", None),
+        "to": to,
+        "test": getattr(row, "switch_test", None),
+        "state": _SWITCH_STATE.get(getattr(row, "switch_status", None) or ""),
+    }
+
+
 def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
-    capacity fields, and each is ``None`` when the box sent none. LIMIT-1b
+    capacity fields, and each is ``None`` when the box sent none. FLEET-9
+    adds ``last_switch`` (:func:`_last_switch`). LIMIT-1b
     adds ``limits`` only while ``AGENT_LIMIT_ALERTS_ORGS`` holds the org
     (*limits_on*): the fresh open limits, or ``None`` for no fresh state. An
     empty list means no limit. Off, the key is absent, so a flag-off wire is
-    unchanged."""
+    unchanged. MCAP-4 adds ``room_for`` and ``room_limit``
+    (``capacity_advice.machine_room``), computed here once for each row."""
     out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
@@ -741,7 +853,13 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
         "os": row.os,
         "host_label": row.host_label,
         "reporter_version": row.reporter_version,
+        # FLEET-9: the newest switch of this machine, or None.
+        "last_switch": _last_switch(row),
     }
+    # MCAP-4: room for N more agents, from the ONE pure function.
+    room = machine_room(machine_of(out))
+    out["room_for"] = room.room_for
+    out["room_limit"] = room.room_limit
     if limits_on:
         out["limits"] = _limits_out(getattr(row, "limits", None))
     return out

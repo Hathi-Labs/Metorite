@@ -9,9 +9,6 @@ each register a surface handler here.
 **The order of one request** (each step is a test in
 ``tests/unit/test_public_door.py``):
 
-0. **The empty flag.** While ``PUBLIC_DOOR_ORGS`` is empty, every request
-   gets the flat 404 at once, with no lookup. So an anonymous request costs
-   no database query while the door is dark for every org.
 1. **The size cap.** A post body is read as a stream and stops at
    :data:`BODY_MAX_BYTES` (16 KiB): 413 ``{"error":"too_large"}``.
 2. **The token.** The shape is checked, and the SHA-256 of the token goes to
@@ -21,7 +18,14 @@ each register a surface handler here.
    runs one lookup, of a hash that no row holds, so its time is near the
    time of a forged token. No live row: the flat 404.
 3. **The flag.** :func:`door_allowed` reads ``PUBLIC_DOOR_ORGS`` for the org
-   of the row. Off: the flat 404.
+   of the row. Off: the flat 404. A kind in :data:`FLAG_EXEMPT_KINDS`
+   (``mail_optout``) skips this step (CRM-FORMS S13a, B7). An opt-out link
+   in a sent mail must work when the forms and the door are off for the
+   org. So the lookup of step 2 runs while ``PUBLIC_DOOR_ORGS`` is empty
+   too. With the list empty, each anonymous request of a good token shape
+   now costs one indexed database query, and B7 accepts that cost. The
+   limiter does not guard it, because the limiter counts only after the
+   lookup finds a live row.
 4. **The surface.** No handler for the kind of the row: the flat 404.
 5. **The Origin.** See "The Origin rule" below. A refusal is 403
    ``{"error":"origin"}``.
@@ -30,13 +34,27 @@ each register a surface handler here.
    ``{"error":"rate_limited"}`` with ``Retry-After``. A Redis fault: 503
    ``{"error":"unavailable"}`` (it fails closed).
 7. **The handler.** It runs in ``tenant_session(org)`` and gets a
-   :class:`DoorRequest`. Any error in it: the flat 404, and a log line.
+   :class:`DoorRequest`. The org of the row is bound for the time of the
+   handler (``bind_tenant``), so ``current_tenant()`` names it. Any error in
+   it: the flat 404, and a log line.
+
+**A page for a person.** A handler may have the method ``error_page(status,
+code, headers)``. Then the refusals of steps 5 to 7 (403, 429, 503 and the
+404 of a handler fault) give that page, with the same status and the same
+``Retry-After``. ``mail_optout`` has one, because a person opens its link
+from a mail and must not see raw JSON (CRM-FORMS S13a). A kind with no
+``error_page`` keeps the JSON bytes and the flat 404 below.
 
 **The flat 404.** Every failure of steps 2 to 4 and 7 gives the same status
-and the same body, ``{"error":"not_found"}``: an unknown token, a forged
-token, a closed row, an org off the flag, a kind with no handler and a bad
-shape. A token of org A never reaches org B, because the org comes only from
-the token row. The browser never names the org (R5, contract R11).
+and the same bytes: an unknown token, a forged token, a closed row, an org
+off the flag, a kind with no handler and a bad shape. A post gets the JSON
+body ``{"error":"not_found"}``. A page read gets one static HTML page,
+:data:`NOT_FOUND_PAGE` ("This page is not available"), that names no org and
+no form (CRM-M10 "S3 build notes", "Plain pages"). A handler that refuses a
+request calls :func:`not_found` with its action, so it gives the same bytes.
+An origin refusal, a rate limit and a server fault keep their JSON answers.
+A token of org A never reaches org B, because the org comes only from the
+token row. The browser never names the org (R5, contract R11).
 
 **The Origin rule.** A post from the hosted page or from its iframe carries
 the Origin of the host that serves the door, not the Origin of the parent
@@ -53,14 +71,23 @@ header, so the check guards browsers only. The same list is the
 
 **Notes for a handler (S3 and later).** A handler must return a response.
 An ``HTTPException`` that a handler raises becomes the flat 404, as any other
-error does. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
+error does, and the transaction rolls back. A handler that refuses returns
+``not_found(req.action)``. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
 or the token route takes the path.
 
 **The writes of a door row.** Only this module runs SQL on ``public_doors``.
 :func:`create_door` opens a row, :func:`rotate_door` writes a new token hash,
 :func:`close_door` closes it and :func:`set_door_origins` writes its origins
-(CRM-FORMS S2, task 4936). Each takes the caller's ``tenant_session``, so RLS
-keeps it in the bound org, and the caller commits.
+(CRM-FORMS S2, task 4936). :func:`standing_door` opens or reads the one door
+of a kind in :data:`STANDING_KINDS` (CRM-FORMS S13a). Each takes the caller's
+``tenant_session``, so RLS keeps it in the bound org, and the caller commits.
+
+**A standing door** (``mail_optout``). One row for each org, with ``ref_id``
+the org id. A rotate and a close never touch it, because a sent mail holds
+its token. The row keeps the plain token in ``public_token`` (migration 633),
+because every mail prints it again. The token of a standing door is not a
+secret. The value ``u`` of each link is the secret
+(``gateway/mail_suppression.py``).
 
 **No cookie.** The door never reads a cookie: a handler gets no headers and
 no cookies. :func:`finish` strips every ``Set-Cookie`` from a door answer,
@@ -93,11 +120,11 @@ from urllib.parse import urlsplit
 
 from acb_common import door_limiter, get_logger, get_settings
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import text
 from starlette.responses import Response
 
-from gateway.db import get_db, tenant_session
+from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 
 _log = get_logger("gateway.public_door")
 
@@ -112,8 +139,22 @@ TOKEN_RE = re.compile(r"\A[A-Za-z0-9_-]{43}\Z")
 VIEW = "view"
 SUBMIT = "submit"
 
-#: The answer of every failure that must not say why.
+#: The answer of every failure of a post that must not say why.
 NOT_FOUND_BODY: dict[str, str] = {"error": "not_found"}
+
+#: The answer of every failure of a page read that must not say why. Static
+#: bytes: no org, no form, no product name. A frame may show it, so it sets
+#: no ``frame-ancestors``.
+NOT_FOUND_PAGE: bytes = (
+    b'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    b'<meta name="viewport" content="width=device-width, initial-scale=1">'
+    b'<meta name="robots" content="noindex">'
+    b"<title>Not available</title></head>"
+    b"<body><p>This page is not available</p></body></html>"
+)
+
+#: The CSP of :data:`NOT_FOUND_PAGE`: the page loads nothing and runs nothing.
+NOT_FOUND_PAGE_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'"
 
 #: Headers on every door answer.
 DOOR_HEADERS: dict[str, str] = {
@@ -137,6 +178,15 @@ _INSERT_SQL = (
 )
 
 _KIND_RE = re.compile(r"\A[a-z][a-z0-9_]{0,39}\Z")
+
+#: The kinds that skip the flag of step 3 (CRM-FORMS S13a, B7). An opt-out
+#: link must work while the forms and the door are off for the org.
+FLAG_EXEMPT_KINDS: frozenset[str] = frozenset({"mail_optout"})
+
+#: The kinds with one standing door for each org. A rotate and a close never
+#: touch such a door. The SQL of :data:`_ROTATE_SQL` and :data:`_CLOSE_SQL`
+#: names the same kind, and a test checks that the two agree.
+STANDING_KINDS: frozenset[str] = frozenset({"mail_optout"})
 
 
 # ── The token ───────────────────────────────────────────────────────────────
@@ -169,6 +219,8 @@ async def create_door(
     commits."""
     if not _KIND_RE.match(kind):
         raise ValueError("bad door kind")
+    if kind in STANDING_KINDS:
+        raise ValueError("a standing door opens through standing_door")
     token = mint_token()
     door_id = (await db.execute(text(_INSERT_SQL), {
         "kind": kind,
@@ -182,22 +234,58 @@ async def create_door(
 
 _ROTATE_SQL = (
     "UPDATE public_doors SET token_hash = :hash, rotated_at = now() "
-    "WHERE id = CAST(:id AS uuid) AND status = 'live' RETURNING id"
+    "WHERE id = CAST(:id AS uuid) AND status = 'live' AND kind <> 'mail_optout' RETURNING id"
 )
 
 _CLOSE_SQL = (
     "UPDATE public_doors SET status = 'closed', closed_at = COALESCE(closed_at, now()) "
-    "WHERE id = CAST(:id AS uuid) RETURNING id"
+    "WHERE id = CAST(:id AS uuid) AND kind <> 'mail_optout' RETURNING id"
 )
 
 _ORIGINS_SQL = (
     "UPDATE public_doors SET allowed_origins = CAST(:origins AS text[]) "
-    "WHERE id = CAST(:id AS uuid) RETURNING id"
+    "WHERE id = CAST(:id AS uuid) AND kind <> 'mail_optout' RETURNING id"
 )
 
 
 class DoorMissing(LookupError):
-    """The door row is not in the bound org, or a rotate found it closed."""
+    """The door row is not in the bound org, a rotate found it closed, or the
+    row is a standing door."""
+
+
+_STANDING_INSERT_SQL = (
+    "INSERT INTO public_doors (kind, ref_id, token_hash, public_token) "
+    "VALUES (:kind, CAST(:ref AS uuid), :hash, :token) "
+    "ON CONFLICT (organization_id, kind, ref_id) DO NOTHING RETURNING id"
+)
+
+_STANDING_READ_SQL = (
+    "SELECT id, public_token FROM public_doors "
+    "WHERE kind = :kind AND ref_id = CAST(:ref AS uuid) AND status = 'live'"
+)
+
+
+async def standing_door(db: Any, *, kind: str, ref_id: str) -> tuple[str, str]:
+    """The one door of a kind in :data:`STANDING_KINDS` for *ref_id*, as
+    ``(door_id, token)``. The first call opens it, and each later call reads
+    the same row. Two calls at once give one row (the unique key of the kind
+    and the record).
+
+    *db* is the caller's ``tenant_session(org)``, and the caller commits.
+    Raises :class:`DoorMissing` when the row is closed or holds no token."""
+    if kind not in STANDING_KINDS:
+        raise ValueError("not a standing door kind")
+    ref = str(uuid.UUID(str(ref_id)))
+    token = mint_token()
+    row = (await db.execute(text(_STANDING_INSERT_SQL), {
+        "kind": kind, "ref": ref, "hash": hash_token(token), "token": token,
+    })).first()
+    if row is not None:
+        return str(row.id), token
+    found = (await db.execute(text(_STANDING_READ_SQL), {"kind": kind, "ref": ref})).first()
+    if found is None or not found.public_token:
+        raise DoorMissing("no live standing door")
+    return str(found.id), str(found.public_token)
 
 
 async def rotate_door(db: Any, door_id: str) -> str:
@@ -314,15 +402,6 @@ def door_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
-def _any_door_open() -> bool:
-    """False while ``PUBLIC_DOOR_ORGS`` is empty: no org has a door, so the door
-    answers the flat 404 with no lookup. A fault reads as closed."""
-    try:
-        return bool(_parse_orgs(str(getattr(get_settings(), "public_door_orgs", "") or "")))
-    except Exception:
-        return False
-
-
 # ── The surfaces ────────────────────────────────────────────────────────────
 
 
@@ -333,7 +412,9 @@ class DoorRequest:
     ``db`` is the ``tenant_session`` of the org of the door. ``body`` is the
     raw post body (at most 16 KiB), empty for a page read. ``query`` is the
     query string. ``origin`` is the ``Origin`` header, already checked.
-    ``address`` is the hashed client address."""
+    ``address`` is the hashed client address. ``path`` is the URL path of
+    the request (``/f/<token>``, plus ``/submit`` for a post), so a page with
+    no script can post to its own door (CRM-FORMS S13a)."""
 
     door: Door
     action: str
@@ -342,6 +423,7 @@ class DoorRequest:
     query: Mapping[str, str]
     origin: str | None
     address: str
+    path: str = ""
 
 
 class SurfaceHandler(Protocol):
@@ -350,6 +432,10 @@ class SurfaceHandler(Protocol):
     async def view(self, req: DoorRequest) -> Response: ...
 
     async def submit(self, req: DoorRequest) -> Response: ...
+
+    # Optional: ``def error_page(self, status: int, code: str,
+    # headers: dict[str, str] | None) -> Response``. See "A page for a
+    # person" in the module docstring.
 
 
 _SURFACES: dict[str, SurfaceHandler] = {}
@@ -373,7 +459,9 @@ def surface_for(kind: str) -> SurfaceHandler | None:
 
 
 def finish(resp: Response) -> Response:
-    """Every door answer passes here: no ``Set-Cookie``, and ``no-store``."""
+    """Every door answer passes here: no ``Set-Cookie``, and ``no-store``.
+    It keeps the ``background`` of the answer, so a task of a handler runs
+    after :func:`serve` commits and releases the tenant (CRM-FORMS S3b)."""
     while "set-cookie" in resp.headers:
         del resp.headers["set-cookie"]
     for name, value in DOOR_HEADERS.items():
@@ -381,8 +469,12 @@ def finish(resp: Response) -> Response:
     return resp
 
 
-def not_found() -> Response:
-    """The flat 404. The same status and body for every failure."""
+def not_found(action: str = SUBMIT) -> Response:
+    """The flat 404. The same status and bytes for every failure of one
+    action: the JSON body for a post, the static page for a page read."""
+    if action == VIEW:
+        return finish(HTMLResponse(NOT_FOUND_PAGE, status_code=404,
+                                   headers={"Content-Security-Policy": NOT_FOUND_PAGE_CSP}))
     return finish(JSONResponse(NOT_FOUND_BODY, status_code=404))
 
 
@@ -492,8 +584,6 @@ def client_address(request: Request) -> str:
 
 async def serve(request: Request, token: str, action: str) -> Response:
     """Run one door request through steps 1 to 7 of the module docstring."""
-    if not _any_door_open():
-        return not_found()
     body = b""
     if action == SUBMIT:
         try:
@@ -502,15 +592,24 @@ async def serve(request: Request, token: str, action: str) -> Response:
             return _error(413, "too_large")
 
     door = await resolve(token)
-    if door is None or not door_allowed(door.organization_id):
-        return not_found()
+    if door is None:
+        return not_found(action)
+    if door.kind not in FLAG_EXEMPT_KINDS and not door_allowed(door.organization_id):
+        return not_found(action)
     handler = surface_for(door.kind)
     if handler is None:
-        return not_found()
+        return not_found(action)
+
+    page = getattr(handler, "error_page", None)
+
+    def refuse(status: int, code: str, headers: Mapping[str, str] | None = None) -> Response:
+        if page is None:
+            return not_found(action) if status == 404 else _error(status, code, headers)
+        return finish(page(status, code, dict(headers or {})))
 
     origin = request.headers.get("origin")
     if not origin_ok(origin, door.allowed_origins, own_origins(request)):
-        return _error(403, "origin")
+        return refuse(403, "origin")
 
     addr = door_limiter.address_hash(door.id, client_address(request))
     windows = door_limiter.SUBMIT_WINDOWS if action == SUBMIT else door_limiter.VIEW_WINDOWS
@@ -518,15 +617,17 @@ async def serve(request: Request, token: str, action: str) -> Response:
         verdict = await door_limiter.take(door.organization_id, door.id, action, addr, windows)
     except door_limiter.LimiterUnavailable as exc:
         _log.warning("public_door.limiter_unavailable", error=str(exc), kind=door.kind)
-        return _error(503, "unavailable")
+        return refuse(503, "unavailable")
     if not verdict.allowed:
-        return _error(429, "rate_limited", {"Retry-After": str(verdict.retry_after)})
+        return refuse(429, "rate_limited", {"Retry-After": str(verdict.retry_after)})
 
+    bound = bind_tenant(door.organization_id)
     try:
         async with tenant_session(door.organization_id) as db:
             req = DoorRequest(
                 door=door, action=action, db=db, body=body,
-                query=dict(request.query_params), origin=origin, address=addr)
+                query=dict(request.query_params), origin=origin, address=addr,
+                path=request.url.path)
             if action == SUBMIT:
                 resp = await handler.submit(req)
             else:
@@ -534,14 +635,20 @@ async def serve(request: Request, token: str, action: str) -> Response:
     except Exception as exc:
         _log.warning("public_door.handler_failed", kind=door.kind, action=action,
                      error=type(exc).__name__)
-        return not_found()
+        return refuse(404, "not_found")
+    finally:
+        release_tenant(bound)
     return finish(resp)
 
 
 __all__ = [
     "BODY_MAX_BYTES",
     "DOOR_HEADERS",
+    "FLAG_EXEMPT_KINDS",
     "NOT_FOUND_BODY",
+    "NOT_FOUND_PAGE",
+    "NOT_FOUND_PAGE_CSP",
+    "STANDING_KINDS",
     "SUBMIT",
     "TOKEN_RE",
     "VIEW",
@@ -565,5 +672,6 @@ __all__ = [
     "rotate_door",
     "serve",
     "set_door_origins",
+    "standing_door",
     "surface_for",
 ]

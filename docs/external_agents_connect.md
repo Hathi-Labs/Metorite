@@ -19,13 +19,18 @@ The **AI agents** view of the Integrations app shows this address, with a copy b
 1. In a terminal, run this command:
 
    ```
-   claude mcp add --transport http metorite https://mcp.metorite.com/mcp
+   claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp
    ```
 
-2. In Claude Code, run `/mcp`. Choose **metorite**, then **Authenticate**.
+   Use the name that the AI agents view shows. The name has the form `metorite-<your organization>`. Each organization gets its own name.
+
+   The command writes `.mcp.json` in your repo. That file holds only the server name and address, and no token, so it is safe to commit.
+
+2. In Claude Code, run `/mcp`. Choose **metorite-hathi**, then **Authenticate**.
 3. Your browser opens the Metorite consent page. Sign in if Metorite asks.
 4. Read the page. Its headline names the verified host of the agent. The name that the agent gives itself shows second, as "It calls itself".
 5. Make your choices on the page (see below), then select **Approve**.
+6. Optional: if you already connected another organization, turn its server off for this project in `/mcp`.
 
 ## Work on a task from Claude Code
 
@@ -190,6 +195,18 @@ When your organization has project templates turned on, one more tool shows:
 | `list_templates` | The project templates of your organization, or one template by its id. Each template gives its name, its description and how many statuses, task types, fields, tags and starter tasks it holds. Every member sees the same list. An agent that you pinned to some projects sees only a template whose source project it can see |
 
 The agent cannot save a template or make a project from one. Do that in Metorite, in the chat or in the app.
+
+### Studio apps
+
+When your organization has Studio folders turned on, three tools let a coding agent build a Studio app as a folder of files. They need the scope **Build your Studio apps** (`studio:write`). The agent must ask for `studio:write` by name, because a request with no scope never includes it. Its switch on the consent page starts off, so you turn it on. No other scope gives it, so a connection that you made before this scope existed shows none of the three tools. Connect the agent again to give it.
+
+| Tool | What it does |
+|---|---|
+| `studio_pull` | It lists your Studio drafts. With `package_id`, it gives the draft as a folder, with `files` (path to text), `tree_sha` and `studio_url`. It changes nothing |
+| `studio_check` | It checks a folder and saves nothing. With `package_id`, send only the changed files, and `null` deletes a file. Without it, send the whole folder with `app.json`. Each problem names its file, its line, the JSON path and a message. `other_paths` lists the files that Studio keeps and does not read. A folder with files that you may not save gets the problem `code_off` or `code_paused`, as the push would |
+| `studio_push` | It saves a folder as a new draft revision, with you as the author. Send `package_id`, `base` (the `tree_sha` that `studio_pull` gave) and the changed files. When the draft changed after the agent read it, nothing is saved. To make a new private draft, send `new_name` and the whole folder. With the same `idempotency_key`, a second call gives back the first push |
+
+**No tool publishes.** The agent gives you `studio_url`. Open it, look at the app in Studio, and publish it there. No tool installs or shares an app either. Each check and each push counts toward the write limit of a connection.
 
 ## Ask an agent in Metorite
 

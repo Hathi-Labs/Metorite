@@ -77,8 +77,67 @@ describe("StudioStat target (STU-LOOK-2b)", () => {
     expect(html).toContain('aria-valuenow="50"');
     expect(html).toContain("Target 50");
   });
+  it("writes the target in the words of its measure, as the value is written (task 3320)", () => {
+    expect(draw({ label: "Deals", target: 1500000 })).toContain("Target 15,00,000");
+    const money = { ...AGG, measures: [{ op: "sum", field: "amount" }], currencies: ["INR"] };
+    const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Value", target: 5000 }, rows: [money] }));
+    expect(html).toContain("Target ₹5,000.00");
+    // The long caption can wrap, so it does not push the percent out of the tile.
+    expect(html).toContain("[overflow-wrap:anywhere]");
+  });
   it("caps the bar at 100 percent when the value passes the target", () => {
     expect(draw({ label: "Deals", target: 10 })).toContain('aria-valuenow="100"');
+  });
+  // Task 4149. AGG has the value 25.
+  const over = (html: string) => html.slice(html.indexOf("data-stat-over"));
+  const money = (minor: number, data: Record<string, unknown>) => renderToStaticMarkup(createElement(StudioStat, {
+    data: { label: "Value", ...data },
+    rows: [{ ...AGG, measures: [{ op: "sum", field: "amount" }], currencies: ["INR"], groups: [], total: g(null, 1, minor) }],
+  }));
+  it("makes a value past its target look different from one on it", () => {
+    const on = draw({ label: "Deals", target: 25 });
+    expect(on).toContain(">100%<");
+    expect(on).not.toContain("data-stat-over");
+    expect(on).not.toContain("aria-valuetext");
+    const past = draw({ label: "Deals", target: 10 });
+    expect(past).toContain(">250%<");
+    expect(past).toContain('aria-valuetext="250%"');
+    expect(over(past)).toContain("Over target by 15");
+    expect(over(past)).toContain("<svg");
+  });
+  it("draws no over line for a value under its target", () => {
+    expect(draw({ label: "Deals", target: 50 })).not.toContain("data-stat-over");
+  });
+  it("takes the hue of the good direction", () => {
+    expect(draw({ target: 10 })).toMatch(/data-stat-over="" class="[^"]*text-success/);
+    expect(draw({ target: 10, good: "down" })).toMatch(/data-stat-over="" class="[^"]*text-destructive/);
+  });
+  it("writes the amount past a money target in its currency", () => {
+    const html = money(650_000, { target: 5000 });
+    expect(html).toContain("Target ₹5,000.00");
+    expect(over(html)).toContain("Over target by ₹1,500.00");
+  });
+  it("reads past by less than 1% as more than 100%, and float noise as on the target", () => {
+    const past = money(500_001, { target: 5000 });
+    expect(past).toContain("&gt;100%");
+    expect(over(past)).toContain("₹0.01");
+    const noise = money(30, { target: 0.1 + 0.2 - 1e-12 });
+    expect(noise).not.toContain("data-stat-over");
+  });
+  it("shows the true share of a negative value, with an empty bar and no over line", () => {
+    const html = money(-250_000, { target: 5000 });
+    expect(html).toContain('aria-valuenow="0"');
+    expect(html).toContain(">-50%<");
+    expect(html).not.toContain("data-stat-over");
+    expect(money(-1e12, { target: 1 })).toContain("&lt;-999%");
+  });
+  it("handles a target of 1e12, under it and far past a small one", () => {
+    const html = money(2500, { target: 1e12 });
+    expect(html).toContain(`Target ₹${new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2 }).format(1e12)}`);
+    expect(html).toContain(">0%<");
+    expect(html).not.toContain("data-stat-over");
+    expect(money(2e14, { target: 1e12 })).toContain(">200%<");
+    expect(money(1e14, { target: 10 })).toContain("&gt;999%");
   });
   it("draws no bar for no target, a target of 0 or less, or a value that is not a number", () => {
     for (const target of [undefined, null, 0, -5, "50", Number.NaN]) {

@@ -2,9 +2,10 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
-> **Built 2026-12-02, CRM-U17b-1 (task 1318), not merged:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen uses them yet. Frontend only.
-> **Built 2026-12-02, CRM-U17b-2a (task 4929), not merged:** Access and Record names use `useAction` and `SaveMark`, on branch `crm-u17b2a-mt-5ff3692a` (§20.21). The two "saved" toasts are gone. Frontend only.
-> **Built 2026-12-04, CRM-U17b-2b (task 4930), not merged:** the controls of the pipeline settings that save on change use `useAction` and `SaveMark`, on branch `crm-u17b2b-mt-db408493` (§20.21). Frontend only.
+> **Built 2026-12-02, CRM-U17b-1 (task 1318), merged in PR 3496:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen used them in that PR. Frontend only.
+> **Built 2026-12-02, CRM-U17b-2a (task 4929), merged in PR 3511:** Access and Record names use `useAction` and `SaveMark`, on branch `crm-u17b2a-mt-5ff3692a` (§20.21). The two "saved" toasts are gone. Frontend only.
+> **Built 2026-12-04, CRM-U17b-2c (task 4931), merged in PR 3628:** the lead-conversion selects, the Sync health boxes and the field studio order and Restore use `useAction` and `SaveMark`, on branch `crm-u17b2c-mt-42b5f760` (§20.21). Frontend only.
+> **Built 2026-12-04, CRM-U17b-2b (task 4930), merged in PR 3603:** the controls of the pipeline settings that save on change use `useAction` and `SaveMark`, on branch `crm-u17b2b-mt-db408493` (§20.21). Frontend only.
 > **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
@@ -1043,6 +1044,7 @@ must go through the meter before it ships, or it is free forever.
 | `search` | `crm`. A server provider that searches the four entities in the caller's tenant |
 | `needs` | `crm`. Stale deals, deals assigned to me, a connection that needs a reconnect (admins only) |
 | `cards` | Pipeline summary for Home (later) |
+| `home` | `/crm/home`, behind `APP_HOME_ORGS`. `navigation_shell.md` §4.6.9a owns the CRM Home. AH-4 built its read, `GET /crm/home`. AH-5 draws the page |
 | `agent` | `crm-assistant` |
 
 The jobs go into both lists, `src/lib/shell/registry.ts` and
@@ -13050,7 +13052,7 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 
 ### 20.21 CRM-U17: one way to save, one set of words, and three defects (2026-11-01)
 
-**Status.** PR 1611 merged CRM-U17a on 2026-11-02. CRM-U17b-1, the shared parts, is built on branch `crm-u17b1-mt-6b2c2bd8` (2026-12-02), not merged, and no screen uses them yet. U17b-2a is built on branch `crm-u17b2a-mt-5ff3692a` (2026-12-02), not merged. U17b-3 is built on branch `crm-u17b3-mt-2430f530` (2026-12-04), not merged. U17b-2b is built on branch `crm-u17b2b-mt-db408493` (2026-12-04), not merged. U17b-2c is not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
+**Status.** PR 1611 merged CRM-U17a on 2026-11-02. All five slices of CRM-U17b are merged: U17b-1 (PR 3496), U17b-2a (PR 3511), U17b-3 (PR 3575), U17b-2b (PR 3603) and U17b-2c (PR 3628). The last one merged on 2026-12-04. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
 
 **Gate.** AGENT-SAFE. No flag and no migration. One gateway change: the label of one system field (`routes/crm/core.py:706`). Everything else is frontend.
 
@@ -13067,11 +13069,11 @@ U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice af
 
 | Slice | What | Task | Tier | Review |
 |---|---|---|---|---|
-| CRM-U17b-1 | The shared parts: `SaveMark`, `useAction` and `failureWords`. No screen uses them. ✅ Built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged | 1318 | STANDARD, Opus builder | Nothing to see |
-| CRM-U17b-2a | Access and Record names use the parts. The two "saved" toasts go | 4929 | STANDARD | The owner sees a preview first |
-| CRM-U17b-2b | PipelineSettings: the order of stages and lost reasons, the Hidden boxes, Column order "Custom", and the rename of a lost reason. ✅ Built 2026-12-04 on `crm-u17b2b-mt-db408493`, not merged | 4930 | STANDARD | D200, after 2a |
-| CRM-U17b-2c | The selects of "When a lead converts", the Sync health boxes, and the field studio order and Restore | 4931 | STANDARD | D200, after 2a |
-| CRM-U17b-3 | Business rules: "Remove" offers Undo. ✅ Built 2026-12-04 on `crm-u17b3-mt-2430f530`, not merged | 4932 | STANDARD | D200 |
+| CRM-U17b-1 | The shared parts: `SaveMark`, `useAction` and `failureWords`. No screen used them in that PR. ✅ Merged, PR 3496 | 1318 | STANDARD, Opus builder | Nothing to see |
+| CRM-U17b-2a | Access and Record names use the parts. The two "saved" toasts go. ✅ Merged, PR 3511 | 4929 | STANDARD | The owner sees a preview first |
+| CRM-U17b-2b | PipelineSettings: the order of stages and lost reasons, the Hidden boxes, Column order "Custom", and the rename of a lost reason. ✅ Merged, PR 3603 | 4930 | STANDARD | D200, after 2a |
+| CRM-U17b-2c | The selects of "When a lead converts", the Sync health boxes, and the field studio order and Restore. ✅ Merged, PR 3628 | 4931 | STANDARD | D200, after 2a |
+| CRM-U17b-3 | Business rules: "Remove" offers Undo. ✅ Merged, PR 3575 | 4932 | STANDARD | D200 |
 
 #### CRM-U17a
 
@@ -13135,6 +13137,15 @@ U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice af
    - What each control decides is in `lib/pipelineSaves.ts`. After a failed re-read, the next Undo puts back what the screen wrote.
    - A mark has its own line (`markLineClass`) and lies over nothing. An idle line has no height, so each row and header keeps its size from before this slice. The `SaveMark` stays mounted in that line, with its live region. A row grows while its mark shows, and the rows below it move back when the mark goes.
    - A failed mark scrolls its line into view, once (`revealFailedMark`). A write that runs or succeeds scrolls nothing. The scroll does not animate, and it stops above the ask bar of the shell.
+   - **Built, U17b-2c (2026-12-04).** Each cell of "When a lead converts" has a `SaveMark`. So do each Sync box and "Pause syncing this". The field studio has one mark for the order, one for Restore, and one for retire and section delete. The specs are in `lib/saveUndo.ts`, and what each card decides is in `lib/cardSaves.ts`. The marks share `components/MarkLine.tsx`.
+     - A cell write reads the map first and changes its own cell only. So an Undo keeps a later change of another cell. A cell with a broken target offers no Undo, because the route refuses that target as a new row.
+     - An order Undo reads the layout first (`restoreLayout`). A Restore Undo retires the field again, and the records keep their values.
+     - A change of record type tab clears the undo entries, also those of Record names in the same section. A mark shows only on its own tab.
+     - The studio banner stays only for a refusal that comes after its dialog closed. Retire and section delete show their result in the mark, with no Undo.
+     - "Sync now" and "Sync only" start a run and save nothing, so they keep their toasts.
+     - A hold write offers Undo only when the key had a hold entry before it. With no entry, the mark shows "Saved ✓" alone, and Ctrl+Z writes nothing. So "Pause syncing this" never offers Undo. The reason: the route cannot remove an entry, and the auto-hold of the engine skips each key that has one. An Undo would turn off that protection, and the next run would import the module in full.
+     - Limits. A cell mark goes when its section closes. The studio marks are at the foot of a long list.
+     - Fence: `crmU17b2cScreen.test.ts`.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
    - **Built, U17b-3 (2026-12-04).** "Remove" runs at once through `useAction` (`removeRuleSpec`, `lib/saveUndo.ts`). One `SaveMark` serves the card. It sits in the heading of the list that held the rule, so it stays when the last row goes. It shows the last removal only, and Ctrl+Z steps back through each removal, the newest first. The two Remove toasts are gone, and `ruleError` now cleans a `CrmError` through `failureWords`.
    - The create route takes the words and the scope only. So the rule that comes back has a new id, a new by-line and a new time, and it goes to the end of its list. Its origin reads as the settings, so "in the chat" or "on WhatsApp" is lost. Its slug comes from the words again, so it can differ for a rule that changed after its create.
@@ -13231,7 +13242,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
-| **CRM-U17b** One save mark (U17b-1 ✅ built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged. U17b-2b ✅ built 2026-12-04 on `crm-u17b2b-mt-db408493`, not merged. U17b-3 ✅ built 2026-12-04 on `crm-u17b3-mt-2430f530`, not merged) | 1318 | STANDARD | §20.21 states it | §20.21 |
+| **CRM-U17b** One save mark (✅ merged: PRs 3496, 3511, 3575, 3603 and 3628) | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
 | **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 

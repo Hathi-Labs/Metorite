@@ -9,10 +9,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import acb_schema_budget as schema_budget
 import pytest
 from customer_console import main as console_main
 from customer_console import router as router_mod
-from customer_console import schema_budget
 from customer_console.router import ResolvedTier, UpstreamFailed, walk_chain
 
 BEDROCK = "bedrock/anthropic.claude-sonnet-4"
