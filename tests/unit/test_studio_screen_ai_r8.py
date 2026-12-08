@@ -444,7 +444,15 @@ def test_r8_a_stranded_reservation_is_a_full_month_not_a_busy_one(aiworld) -> No
     flight, so the answer is ``ai_budget_exhausted`` and never ``ai_busy``."""
     w = aiworld
     cap = screen_ai.MONTH_TOKENS
-    old = f"{screen_ai.BUSY_WINDOW_S + 100} seconds"
+    # The window stays near the call timeout: a call ends in about 60 s, and a
+    # stranded row must stop being "busy" within minutes, not hours.
+    assert 2 * screen_ai.CALL_TIMEOUT_S <= screen_ai.BUSY_WINDOW_S < 200
+    old = "200 seconds"
+    with w.p.admin_engine.connect() as c:
+        into_month = c.execute(text(
+            "SELECT extract(epoch FROM now() - date_trunc('month', now()))")).scalar_one()
+    if into_month < 300:
+        pytest.skip("the stranded row would fall in the month before")
     _seed(w, w.a, w.pkg, ANA, cap - 10)                                  # settled, just under
     _seed(w, w.a, w.pkg, ANA, 500, ago=old, outcome="reserved")          # stranded
 
