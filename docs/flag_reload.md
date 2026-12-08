@@ -772,6 +772,19 @@ read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`EMAIL_IMAP_THREADING_ORGS` turns on the threading of IMAP mail
+(`email_app_master_plan.md` §25, task 5648). For each listed org, a new IMAP
+mail takes the thread of its conversation from `References` and
+`In-Reply-To`, and a parent that arrives late pulls its replies in. `*` lists
+every org, and the default is empty. Empty keeps the thread of before: the
+mail's own Message-ID. `scripts/rethread_imap_mail.py` refuses an org that the
+flag does not list.
+
+Its one reader is `email_ingestion.imap_threads.imap_threading_on`. Each
+write of a mail asks it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`). An empty flag after a flip leaves the joined
+threads as they are.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new

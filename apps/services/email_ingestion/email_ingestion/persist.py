@@ -29,7 +29,7 @@ from uuid import uuid4
 from acb_common.pg_text import storable
 from sqlalchemy import text
 
-from email_ingestion import html_tier
+from email_ingestion import html_tier, imap_threads
 from email_ingestion.body_backfill import _html_to_text
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ _INSERT = """INSERT INTO email_messages
      cc_addresses, bcc_addresses, subject,
      body_text, body_html, snippet,
      has_attachments, is_read, is_starred, is_flagged,
-     unsubscribe_link, received_at, synced_at, invite_tries)
+     unsubscribe_link, received_at, synced_at, invite_tries, thread_refs)
    VALUES
     (:id, :account_id, :provider_id, :internet_message_id, :thread_id,
      :folder, :labels, :categories, :importance,
@@ -81,7 +81,8 @@ _INSERT = """INSERT INTO email_messages
      :cc_addrs, :bcc_addrs, :subject,
      :body_text, :body_html, :snippet,
      :has_attachments, :is_read, :is_starred, :is_flagged,
-     :unsubscribe_link, :received_at, now(), :invite_tries)
+     :unsubscribe_link, :received_at, now(), :invite_tries,
+     CAST(:thread_refs AS text[]))
 """
 
 # On re-sync, refresh every column from the provider EXCEPT keep an already-stored
@@ -106,7 +107,13 @@ _INSERT = """INSERT INTO email_messages
 _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("internet_message_id",
      "COALESCE(EXCLUDED.internet_message_id, email_messages.internet_message_id)"),
-    ("thread_id", "EXCLUDED.thread_id"),
+    # Task 5648 (§25, D-EM-76): under EMAIL_IMAP_THREADING_ORGS a stored IMAP
+    # row keeps its thread. Only the late-parent pull and the re-thread job
+    # move it, so a re-sync never splits a joined thread.
+    ("thread_id", "CASE WHEN :keep_thread "
+                  "THEN COALESCE(email_messages.thread_id, EXCLUDED.thread_id) "
+                  "ELSE EXCLUDED.thread_id END"),
+    ("thread_refs", "COALESCE(EXCLUDED.thread_refs, email_messages.thread_refs)"),
     ("folder", "EXCLUDED.folder"),
     ("labels", "EXCLUDED.labels"),
     ("categories", "CASE WHEN :categories_authoritative "
@@ -277,6 +284,12 @@ def _message_params(
         "provider_id": strip_nul(msg.provider_message_id),
         "internet_message_id": getattr(msg, "internet_message_id", None),
         "thread_id": msg.thread_id,
+        # Task 5648: bound for the insert-only path too. ``upsert_message``
+        # sets the IMAP thread and ``keep_thread`` under the flag.
+        "thread_refs": (list(strip_nul(msg.thread_refs))
+                        if getattr(msg, "thread_refs", None) is not None
+                        else None),
+        "keep_thread": False,
         "folder": msg.folder or "INBOX",
         "labels": msg.labels,
         "categories": _canon_categories(getattr(msg, "categories", [])),
@@ -434,10 +447,22 @@ async def upsert_message(
             {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
              "imid": strip_nul(imid)})
 
+    params = _message_params(account_id, msg, mark_invite=mark_invite)
+    # Task 5648 (§25, D-EM-76): the thread of an IMAP mail is the root of its
+    # conversation. Only the IMAP parse sets ``thread_refs``.
+    own = None
+    threaded = params["thread_refs"] is not None and imap_threads.imap_threading_on()
+    if threaded:
+        own = imap_threads.own_ref(imid)
+        params["thread_id"] = await imap_threads.key_for(
+            db, account_id, own, params["thread_refs"], params["thread_id"])
+        params["keep_thread"] = True
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
-    res = await db.execute(text(_INSERT + conflict + _RETURNING),
-                           _message_params(account_id, msg, mark_invite=mark_invite))
+    res = await db.execute(text(_INSERT + conflict + _RETURNING), params)
     written = _returned_a_row(res)
+    if threaded and written:
+        await imap_threads.pull_late_replies(
+            db, account_id, params["provider_id"], own)
     for att in msg.attachments:
         await db.execute(
             text(_ATTACHMENT_INSERT),

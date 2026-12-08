@@ -66,6 +66,7 @@ from ..addresses import (
     parse_sender,
     raw_header_values,
 )
+from ..imap_threads import own_ref, reference_ids
 from .base import (
     Attachment,
     BaseEmailProvider,
@@ -1060,6 +1061,20 @@ class IMAPProvider(BaseEmailProvider):
         imap = await self._get_imap()
         return await asyncio.to_thread(step, imap, *args)
 
+    async def fetch_thread_headers(
+        self, provider_message_ids: list[str],
+    ) -> dict[str, tuple[str | None, list[str]]]:
+        """The own Message-ID and the references of each stored mail (task
+        5648, §25.3). It reads three header fields with ``BODY.PEEK``, so
+        each mail stays unread. A UID that the server no longer holds is not
+        in the answer. A folder that the server refuses is skipped."""
+        by_box: dict[str, dict[str, str]] = {}
+        for pid in provider_message_ids:
+            box, uid = split_imap_message_id(pid)
+            if uid.isdigit():
+                by_box.setdefault(box, {})[uid] = pid
+        return await self._in_imap(_fetch_thread_headers, by_box)
+
     async def get_attachment(
         self, provider_message_id: str, provider_attachment_id: str
     ) -> bytes:
@@ -1267,6 +1282,48 @@ def _fetch_planned(
                     mailbox, m.provider_message_id)
         messages += found
     return messages
+
+
+_THREAD_ITEMS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])"
+
+
+def _fetch_thread_headers(
+    imap: Any, by_box: dict[str, dict[str, str]],
+) -> dict[str, tuple[str | None, list[str]]]:
+    """``{provider id: (own Message-ID, references)}`` for each UID of each
+    mailbox (task 5648). A server can name the UID before the literal or
+    after it, so each part reads the line of its literal and the next one."""
+    out: dict[str, tuple[str | None, list[str]]] = {}
+    for box, uids in by_box.items():
+        status, _ = imap.select(
+            "INBOX" if box.upper() == "INBOX" else _imap_quote(box),
+            readonly=True)
+        if status != "OK":
+            continue
+        typ, data = imap.uid("FETCH", ",".join(uids), _THREAD_ITEMS)
+        if typ != "OK":
+            raise RuntimeError(f"IMAP UID FETCH answered {typ}")
+        parts = list(data or [])
+        for i, part in enumerate(parts):
+            if not (isinstance(part, tuple) and len(part) >= 2
+                    and isinstance(part[1], bytes)):
+                continue
+            after = parts[i + 1] if i + 1 < len(parts) else b""
+            around = b" ".join(x for x in (part[0], after)
+                               if isinstance(x, bytes))
+            m = re.search(r"\bUID\s+(\d+)",
+                          around.decode("ascii", errors="replace"))
+            if not m or m.group(1) not in uids:
+                continue
+            headers = email_lib.message_from_bytes(part[1])
+
+            def _all(name: str, h: Any = headers) -> str:
+                return " ".join(str(v) for v in h.get_all(name) or [])
+
+            out[uids[m.group(1)]] = (
+                own_ref(_all("Message-ID")),
+                reference_ids(_all("References"), _all("In-Reply-To")))
+    return out
 
 
 def _fetch_full(imap: Any, uids: list[int]) -> list[EmailMessage]:
@@ -1683,6 +1740,10 @@ def _parse_imap_raw_message(
     bcc_addrs = parse_address_list(first_raw_header(parsed, "Bcc"))
     thread_id_raw = str(parsed.get("Message-ID", "")).strip()
     in_reply_to = str(parsed.get("In-Reply-To", "")).strip()
+    # Task 5648 (§25): the conversation of the mail. ``persist`` decides the
+    # thread from it when EMAIL_IMAP_THREADING_ORGS lists the org.
+    refs = reference_ids(" ".join(raw_header_values(parsed, "References")),
+                         " ".join(raw_header_values(parsed, "In-Reply-To")))
 
     # Body
     body_text = ""
@@ -1776,6 +1837,7 @@ def _parse_imap_raw_message(
         is_flagged=is_flagged,
         unsubscribe_link=unsubscribe_link,
         received_at=_parse_imap_internaldate(internaldate),
+        thread_refs=refs,
     )
 
 

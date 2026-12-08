@@ -1,0 +1,189 @@
+"""IMAP threading, the parse and the key rule (task 5648, §25, D-EM-76).
+
+The R8 proof of the insert rule, the late parent and the re-thread job is
+``test_imap_threading_r8.py``. This file needs no database.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from acb_common.settings import Settings, get_settings
+from email_ingestion import imap_threads as it
+from email_ingestion.providers.imap import (
+    _fetch_thread_headers,
+    _parse_imap_raw_message,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+ORG = "11111111-1111-1111-1111-111111111111"
+
+
+def _mail(mid: str, refs: str = "", irt: str = "") -> str:
+    head = f"Message-ID: {mid}\r\nSubject: Re: Q\r\nFrom: a@b.example\r\n"
+    if refs:
+        head += f"References: {refs}\r\n"
+    if irt:
+        head += f"In-Reply-To: {irt}\r\n"
+    return head + "\r\nhello"
+
+
+def test_the_parse_keeps_references_then_in_reply_to_in_order() -> None:
+    m = _parse_imap_raw_message(
+        _mail("<C@x>", "<A@X>\r\n <B@x>", "<B@x>"), "9", [], "")
+    assert m.thread_refs == ["<A@X>", "<B@x>"]
+    assert m.internet_message_id == "<C@x>"
+    assert m.thread_id == "<C@x>"  # the id of before, until persist decides
+
+
+def test_a_mail_with_no_reference_has_an_empty_list() -> None:
+    m = _parse_imap_raw_message(_mail("<A@x>"), "1", [], "")
+    assert m.thread_refs == []
+
+
+def test_reference_ids_drop_repeats_and_cap_the_list() -> None:
+    assert it.reference_ids("<a@x> <b@x> <a@x>", "<b@x>") == ["<a@x>", "<b@x>"]
+    many = " ".join(f"<m{i}@x>" for i in range(80))
+    got = it.reference_ids(many, "")
+    assert len(got) == it.MAX_REFS
+    assert got[0] == "<m0@x>" and got[-1] == "<m79@x>"
+
+
+def test_the_key_is_normalised() -> None:
+    assert it.thread_key(" <AbC@X.example> ") == "abc@x.example"
+    assert it.own_ref("<A@x> (comment)") == "<A@x>"
+    assert it.own_ref("bare@x") == "<bare@x>"
+    assert it.own_ref("") is None
+    assert it.own_key("<C@x>", ["<A@x>", "<B@x>"]) == "a@x"
+    assert it.own_key("<C@x>", []) == "c@x"
+    assert it.own_key(None, []) is None
+
+
+def _row(rid: str, own: str, refs: list[str], day: int, thread: str) -> SimpleNamespace:
+    return SimpleNamespace(id=rid, internet_message_id=own, thread_refs=refs,
+                           received_at=day, thread_id=thread)
+
+
+def test_a_conversation_with_a_late_parent_plans_one_thread() -> None:
+    """An original, a reply, a reply to the reply, and a middle mail whose
+    reply named only it. Every row ends in the thread of the root."""
+    rows = [
+        _row("1", "<A@x>", [], 1, "<A@x>"),
+        _row("2", "<B@x>", ["<A@x>"], 2, "<B@x>"),
+        _row("3", "<C@x>", ["<A@x>", "<B@x>"], 3, "<C@x>"),
+        _row("4", "<D@x>", ["<C@x>"], 4, "<D@x>"),  # a client that cut References
+        _row("5", "<Z@x>", [], 5, "<Z@x>"),  # another conversation
+    ]
+    plan = it.plan_threads(rows)
+    keys = {r.id: plan.get(r.id, r.thread_id) for r in rows}
+    assert {keys[i] for i in "1234"} == {"a@x"}
+    assert keys["5"] == "z@x"
+    # A second plan over the moved rows changes nothing.
+    moved = [_row(r.id, r.internet_message_id, r.thread_refs, r.received_at,
+                  keys[r.id]) for r in rows]
+    assert it.plan_threads(moved) == {}
+
+
+def test_the_key_of_a_group_is_that_of_its_oldest_mail() -> None:
+    """The root was never stored: the key is the first reference of the
+    oldest mail, as the insert rule gives a new reply."""
+    rows = [_row("2", "<B@x>", ["<A@x>"], 2, "<B@x>"),
+            _row("3", "<C@x>", ["<A@x>", "<B@x>"], 3, "<C@x>")]
+    plan = it.plan_threads(rows)
+    assert plan == {"2": "a@x", "3": "a@x"}
+
+
+class _FakeImap:
+    """One FETCH answer, with the UID after the literal for one mail."""
+
+    def __init__(self) -> None:
+        self.selected: list[tuple[str, bool]] = []
+
+    def select(self, box: str, readonly: bool = False):
+        self.selected.append((box, readonly))
+        return "OK", [b"2"]
+
+    def uid(self, cmd: str, uids: str, items: str):
+        assert cmd == "FETCH" and "BODY.PEEK[HEADER.FIELDS" in items
+        return "OK", [
+            (b"1 (UID 7 BODY[HEADER.FIELDS (MESSAGE-ID)] {40}",
+             b"Message-ID: <B@x>\r\nReferences: <A@x>\r\n\r\n"),
+            b")",
+            (b"2 (BODY[HEADER.FIELDS (MESSAGE-ID)] {20}",
+             b"Message-ID: <Q@x>\r\n\r\n"),
+            b" UID 8)",
+            (b"3 (UID 99 BODY[HEADER.FIELDS (MESSAGE-ID)] {20}",
+             b"Message-ID: <W@x>\r\n\r\n"),
+            b")",
+        ]
+
+
+def test_the_header_read_peeks_and_maps_each_uid() -> None:
+    imap = _FakeImap()
+    got = _fetch_thread_headers(imap, {"INBOX": {"7": "7", "8": "8"}})
+    assert imap.selected == [("INBOX", True)]
+    assert got == {"7": ("<B@x>", ["<A@x>"]), "8": ("<Q@x>", [])}
+
+
+def test_the_flag_default_is_empty_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.model_fields["email_imap_threading_orgs"].default == ""
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "")
+    assert it.imap_threading_on(ORG) is False
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", ORG.upper())
+    assert it.imap_threading_on(ORG) is True
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "*")
+    assert it.imap_threading_on(ORG) is True
+
+
+def test_a_fault_reads_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    import acb_common
+
+    def _boom() -> None:
+        raise RuntimeError("settings fault")
+
+    monkeypatch.setattr(acb_common, "get_settings", _boom)
+    assert it.imap_threading_on(ORG) is False
+
+
+def test_the_flag_reloads_and_stays_operator_only() -> None:
+    from acb_common.env_guard import is_platform_env
+    from gateway import flag_reload as fr
+
+    assert fr.reloadable("EMAIL_IMAP_THREADING_ORGS")
+    assert is_platform_env("EMAIL_IMAP_THREADING_ORGS")
+    doc = (ROOT / "docs" / "flag_reload.md").read_text(encoding="utf-8")
+    assert "`EMAIL_IMAP_THREADING_ORGS`" in doc and "imap_threading_on" in doc
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "\nEMAIL_IMAP_THREADING_ORGS=\n" in example
+
+
+def test_one_reader_of_the_setting() -> None:
+    hits = []
+    for base in (ROOT / "packages", ROOT / "apps"):
+        for p in base.rglob("*.py"):
+            if ".venv" in p.parts:
+                continue
+            if "email_imap_threading_orgs" in p.read_text(encoding="utf-8", errors="replace"):
+                hits.append(p.relative_to(ROOT).as_posix())
+    assert sorted(hits) == [
+        "apps/services/email_ingestion/email_ingestion/imap_threads.py",
+        "packages/acb_common/acb_common/flag_registry.py",
+    ]
+
+
+def test_only_imap_sets_thread_refs() -> None:
+    """Outlook and Gmail keep their provider thread (rule 4)."""
+    providers = ROOT / "apps/services/email_ingestion/email_ingestion/providers"
+    for p in providers.glob("*.py"):
+        src = p.read_text(encoding="utf-8")
+        if p.name in ("imap.py", "base.py"):
+            continue
+        assert "thread_refs" not in src, p.name
+
+
+def test_the_script_is_a_dry_run_by_default_and_refuses_outside_the_flag() -> None:
+    src = (ROOT / "scripts" / "rethread_imap_mail.py").read_text(encoding="utf-8")
+    assert '"--apply", action="store_true"' in src
+    assert "imap_threading_on(org)" in src
+    assert "ignore" not in src.lower()

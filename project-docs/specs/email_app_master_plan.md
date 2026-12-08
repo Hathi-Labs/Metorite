@@ -18945,6 +18945,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-60** | **A second mailbox goes through the same flow, plus one choice.** The member copies the rules of a mailbox that they pick, or sets up new rules. The copy keeps each folder and label name. The answer names each name that the new mailbox does not hold, and the provider makes it on first use. (Owner, 2026-10-07. The rule for a missing name is an agent decision.) |
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
 | **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
+| **D-EM-76** | **The thread of an IMAP mail is the root of its conversation (task 5648, 2026-12-08).** The IMAP parse reads `References` and `In-Reply-To`. The insert takes the thread of a stored reference, and a late parent pulls its replies in. Outlook and Gmail keep the provider thread. Dark behind `EMAIL_IMAP_THREADING_ORGS`. §25 |
 
 ### 14.4 The design
 
@@ -25198,3 +25199,93 @@ timeout 300 uv run python scripts/affected_tests.py --gate --base origin/main
 ```
 
 A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list that file in `files`. Read it only for that, and do not run the set.
+
+## 25. IMAP threading: a reply joins its conversation (task 5648, Rung 0, 2026-12-08)
+
+**Status:** specified 2026-12-08. The spec-auditor gave GO-NARROWED, and its five edits are in this text. Built on the branch `imapthread-5648`, not merged, dark behind `EMAIL_IMAP_THREADING_ORGS`. Tier HIGH: the ingest path, migration 657, and a data repair on production.
+
+| Slice | Gate | Rung | What |
+|---|---|---|---|
+| IMT-1 (task 5648) | AGENT-SAFE | Rung 0 | D-EM-76 rules 1 to 4, migration 657, the job script (a dry run by default), the fences. The flag stays empty |
+| IMT-2 | OWNER-GATE (`enforcement-flip`, §6 D4) | Rung 0 demo | The flag flip and the production run of §25.6, by metorite-78 |
+
+**Non-goals.** Outlook and Gmail threads. A merge of threads by subject. A re-thread of mail with no Message-ID.
+
+### 25.1 The defect
+
+On production at 12:10 UTC on 2026-12-08, IMAP mail had 1.00 mails per thread (56,300 mails, 56,210 threads). Outlook had 1.62 and Gmail had 1.30. `providers/imap.py` gives a mail its OWN Message-ID as `thread_id`. So a reply never joins the thread of its parent. The read path ignores `References`, and it reads `In-Reply-To` only when the mail has no Message-ID.
+
+The effects for the member:
+
+- `read_thread` shows one mail, not the conversation.
+- Reply Zero cannot see that a customer answered. So "awaiting reply" and the follow-ups are wrong.
+- The Email app lists each reply as its own thread.
+- A thread summary and the facts of a thread see one mail.
+
+### 25.2 The decision (D-EM-76)
+
+**D-EM-76.** The thread of an IMAP mail is the root of its conversation. Outlook and Gmail keep the thread id of the provider. The rule has four parts.
+
+1. **The references.** The IMAP parse reads `References` and then `In-Reply-To`, in that order, with no duplicate. It keeps each id as `<id>`, with its case. The list goes on the mail as `thread_refs`. Only the IMAP parse sets it. For every other provider it is `None`, and nothing in this section applies.
+2. **The key at insert.** `persist.upsert_message` looks up the stored mails of the mailbox whose `internet_message_id` is in `thread_refs`. The first match in list order gives its `thread_id`. With no match, the key is the first reference. With no reference, it is the mail's own Message-ID. A key that the rule makes is normalised: no angle brackets, no white space, lower case. A mail with no Message-ID and no reference keeps the id of before.
+3. **A parent that arrives late.** After the insert, the stored mails whose thread is the normalised own id of the new mail move to the thread of the new mail. The status row, the AI draft, the assignment and the task origins of the old thread move with them (25.4). The pull reads the thread ids only, through `idx_email_messages_thread`. It does not scan `thread_refs`, so it does not see a stored reply that joined a thread of before (`<A>`). The job of 25.3 joins that case, and it can run again at any time.
+4. **A stored thread does not change at a re-sync.** Under the flag, the update of a stored IMAP row keeps its `thread_id`. Only the rule of point 3 and the re-thread job (25.3) change it. So a re-sync never splits a thread that the job joined.
+
+`thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 657, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
+
+**The flag.** `EMAIL_IMAP_THREADING_ORGS` is a reloadable `*_ORGS` list, and `*` lists each org. Its default is empty. Empty means that points 2 to 4 do not run, and `thread_id` is the id of before. The one reader is `imap_threads.imap_threading_on`. A flip is an enforcement-flip (`work_plan.md` §6 D4).
+
+### 25.3 The re-thread of stored mail
+
+`scripts/rethread_imap_mail.py` repairs the mail that is already stored. It is a dry run by default, and `--apply` writes. It refuses an org that the flag does not list, because a re-sync with the flag off writes the old ids back. It reads no body, and it prints no address and no subject.
+
+1. **Read the headers.** For each IMAP mailbox of the org, it takes the rows with `thread_refs` NULL and a Message-ID, in batches. It asks the server for `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]` of each UID, so the mail stays unread. It writes `thread_refs` only when the Message-ID of the answer matches the stored `internet_message_id`. Otherwise (a UID that is gone, or a new UIDVALIDITY), it writes an empty array, and the mail keeps its own thread. `--max-mails` bounds one run. A run that stops resumes at the next NULL row.
+2. **Join the threads.** The job joins a mailbox only when it has no NULL row left. In memory, for one mailbox at a time, the job joins each mail to each of its references (union-find). The key of a group is `own_key` of its oldest mail: the first reference of that mail, else its own id, normalised, with NO lookup. The oldest is the least `(received_at, id)`. Each row whose key changes moves, with the side rows of 25.4.
+
+   The job normalises the key of almost each thread of before (`<A>` becomes `a`). So on the largest tenant it rewrites about 56,000 rows and their side rows, one time.
+
+A second run with no new mail changes nothing. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
+
+### 25.4 The rows that follow a thread
+
+When the last mail of a thread moves to another thread:
+
+- **`email_thread_status`.** If the target thread has no status row, the row of the old thread takes the new key. Otherwise the old row is deleted. The kept row names a `last_message_id` that is not the latest mail of the joined thread, so `_maybe_classify_threads` determines it again, under its own floor and its own Auto-run rule. The job sends no label and calls no model.
+- **`email_ai_drafts`.** The same rule: it moves when the target has none, else the old draft is deleted.
+- **`email_thread_assignments`.** The same rule.
+- **`pm_tasks.origin`.** A task made from a mail holds `origin.email_id` (the row id) and `origin.thread_id`. Each moved mail sets `origin.thread_id` of its tasks to the new key, so the digest and the task card still find the thread.
+- **Not moved, on purpose.** `email_executed_rules`, `email_rule_patterns` and `email_rule_guidance` hold `thread_id` next to `message_id`, as the record of where a run or a pattern came from. Each reader joins on `message_id`. `snoozed_until` is a column of each message, so a joined thread can be snoozed in part. That is the same as for an Outlook thread.
+
+**The cost for Reply Zero.** Each moved status row names an old `last_message_id`. So `_maybe_classify_threads` (`replyzero.py`) determines the thread again, at most its cap in each cycle. A thread with its latest mail above the floor of the oldest enabled rule can cost one model call and one IMAP label write. A thread below the floor is not selected.
+
+### 25.5 Fences (R7)
+
+- `tests/unit/test_imap_threading.py`: the parse (the list order, the case, the duplicates) and the key rule. A conversation of an original, a reply, a reply to the reply, and a parent that arrives late gives ONE thread. The flag is empty by default, and it has one reader.
+- `tests/unit/test_imap_threading_r8.py` (R8, real Postgres, the non-privileged role): the insert rule, the late parent with its status row, a re-sync that keeps the thread, the flag off as before, Outlook untouched, the re-thread job twice with the same result, and the job bound to its tenant.
+- **Reply Zero (in place of a check on the local stack).** `dev_up.sh` has no IMAP server. So an R8 test sends the sent original and then the customer's reply through `upsert_message` with the flag on. It asserts ONE thread, and that the status row of the thread names a message that is not the latest, so `_backfill_candidates_sql` selects the thread again.
+
+**Verify with:**
+
+```bash
+export METORITE_SCRATCH_SLOT=<n>
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -n 2 -q -rs tests/unit/test_imap_threading.py tests/unit/test_imap_threading_r8.py tests/unit/test_email_upsert_guard.py tests/unit/test_email_imap_folder_ids.py
+timeout 120 uv run ruff check apps/services/email_ingestion/email_ingestion/imap_threads.py scripts/rethread_imap_mail.py
+```
+
+A skip in the R8 file is a fail.
+
+### 25.6 After the merge (metorite-78)
+
+1. Put the org of the largest IMAP tenant in `EMAIL_IMAP_THREADING_ORGS` (an enforcement-flip, owner approval).
+2. On the box: `uv run python scripts/rethread_imap_mail.py --org <uuid>` (dry run), then with `--apply`, then again until it reads no NULL row.
+3. Check that the mails per thread of the IMAP mail rise above 1.0 (the query of 25.1).
+
+### 25.7 Known limits
+
+- A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
+- A mail with no Message-ID and no reference keeps a thread of its own.
+- **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
+- A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
+- Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.
+- The re-thread reads one mailbox at a time over one IMAP connection. On the largest tenant, 56,300 headers take about 300 batches of 200.

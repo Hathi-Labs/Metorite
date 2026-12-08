@@ -247,6 +247,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # §18.10: the orgs whose chat shows a new mail on the card that the member
     # edits. It changes the card of a send, so only the operator writes it.
     "EMAIL_EDIT_CARD_ORGS",
+    # Task 5648: the orgs whose IMAP mail takes the thread of its
+    # conversation. It changes the thread of stored mail, so only the
+    # operator writes it.
+    "EMAIL_IMAP_THREADING_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it
