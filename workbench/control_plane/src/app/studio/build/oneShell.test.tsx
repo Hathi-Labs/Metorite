@@ -40,7 +40,7 @@ function draw(load: Load, filesOn = true): string {
     files: draftFiles(load), tabs: initialTabs(), onTab: () => {}, onCloseTab: () => {}, onPick: () => {}, onAddFile: () => {},
     editor: null, bars: null, panel: { problems: [] }, problemCount: 0, problemsOpen: false, onProblemsOpen: () => {},
     change: null, changed: false, versions: null, publishBlock: null, onPublish: () => {}, onRun: () => {}, menu: [], menuBusy: false,
-    rail: { open: true, onToggle: () => {}, noun: "the files" }, phone: false, view: "app", onView: () => {}, dialogs: null,
+    rail: { open: true, onToggle: () => {}, noun: "the files" }, phone: false, view: "app", onView: () => {}, dialogs: null, onLogoChanged: () => {},
   };
   return renderToStaticMarkup(createElement(OneShell, props));
 }

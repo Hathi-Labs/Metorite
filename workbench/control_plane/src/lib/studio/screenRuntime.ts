@@ -49,14 +49,29 @@ function reportRender(painted: boolean, note?: string): void {
   }
 }
 
-/** After the first commit, one frame later: report whether `#root` holds a painted screen. */
+/** How long the beacon waits for an animation frame before it reports anyway. */
+const BEACON_FALLBACK_MS = 500;
+
+/**
+ * After the first commit, one frame later: report whether `#root` holds a painted screen. A frame that the
+ * browser does not draw (off screen, or in a hidden tab) gets no animation frame, so a timer reports too.
+ * The first of the two reports, once. `rootPainted` reads the DOM only, so it needs no drawn frame.
+ */
 function RenderBeacon(): null {
   React.useEffect(() => {
-    const id = requestAnimationFrame(() => {
+    let done = false;
+    const report = () => {
+      if (done) return;
+      done = true;
       const root = document.getElementById("root");
       reportRender(!!root && rootPainted(root), root && rootPainted(root) ? undefined : "The screen drew nothing.");
-    });
-    return () => cancelAnimationFrame(id);
+    };
+    const id = requestAnimationFrame(report);
+    const timer = setTimeout(report, BEACON_FALLBACK_MS);
+    return () => {
+      cancelAnimationFrame(id);
+      clearTimeout(timer);
+    };
   }, []);
   return null;
 }

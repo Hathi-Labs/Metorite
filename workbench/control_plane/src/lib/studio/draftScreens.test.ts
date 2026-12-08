@@ -32,7 +32,7 @@ import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import {
-  CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
+  CHECK_FRAME_BOX, CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
   MAX_RUNTIME_LINES, NO_PAINT_LINE, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRender, withRuntimeErrors,
@@ -472,5 +472,18 @@ describe("the render verdict (STU-CF-R3)", () => {
     expect(rootPainted({ childElementCount: 1, textContent: " Hello " })).toBe(true);
     expect(rootPainted({ childElementCount: 0, textContent: "" })).toBe(false);
     expect(rootPainted({ childElementCount: 2, textContent: "  " })).toBe(false);
+  });
+});
+
+describe("CHECK_FRAME_BOX (task 5554, round 2)", () => {
+  // Chrome does not draw an off-screen cross-origin frame, so its paint report never came and every
+  // screen read as blank. The box must stay inside the window and must not hide the frame from layout.
+  const tokens = CHECK_FRAME_BOX.split(/\s+/);
+  it("keeps the check frame inside the window", () => {
+    expect(tokens.filter((t) => /^-(left|top|right|bottom|inset)-/.test(t))).toEqual([]);
+    expect(tokens).toEqual(expect.arrayContaining(["fixed", "opacity-0", "pointer-events-none"]));
+  });
+  it("never removes the frame from layout", () => {
+    expect(tokens.filter((t) => t === "hidden" || t === "invisible" || t === "w-0" || t === "h-0")).toEqual([]);
   });
 });

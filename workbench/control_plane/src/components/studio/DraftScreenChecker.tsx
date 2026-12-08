@@ -25,7 +25,7 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, NO_SENDS, RUNTIME_SETTLE_MS, answerCheck, checkBody, draftScreenPaths, dueChecks, keptRead,
-  mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
+  CHECK_FRAME_BOX, mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import type { ScreenCompileOutcome } from "@/lib/studio/screenCompile";
@@ -34,8 +34,6 @@ import { useCachedResource } from "@/lib/useCachedResource";
 /** The files are read this often while the IDE is open, so a save of Mira is checked within a few seconds. */
 export const IDE_CHECK_POLL_MS = 3_000;
 
-/** The size of a frame: a screen with a canvas, such as 3D, needs a real size to draw. */
-const FRAME_BOX = "pointer-events-none fixed top-0 -left-[10000px] h-[480px] w-[720px] overflow-hidden opacity-0";
 
 interface ProbeProps {
   entry: string;
@@ -179,7 +177,7 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   if (!held || !held.sha || !detail.data || !screens.length || !mayStoreChecks(held)) return null;
   const door = keeper(pkg, detail.data.actions);
   return (
-    <div aria-hidden="true" data-draft-checker={held.sha} className={FRAME_BOX}>
+    <div aria-hidden="true" inert data-draft-checker={held.sha} className={CHECK_FRAME_BOX}>
       {screens.map((entry) => (
         <Probe key={`${held.sha}\n${entry}`} entry={entry} basedOn={held.sha as string} files={held.files} door={door} report={report} />
       ))}
