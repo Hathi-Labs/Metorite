@@ -1606,6 +1606,10 @@ async def _connection_breaks(user: UserContext) -> Found:
 # They are derived on each read, so the public door does nothing for them.
 
 FORM_KINDS = frozenset({"form_record"})
+#: The most notice rows, so they never push each record row out of the source.
+FORM_NOTICE_MAX = 5
+#: Seconds the notice read may take inside the provider.
+FORM_NOTICE_TIMEOUT_S = 1.0
 
 
 def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
@@ -1644,10 +1648,6 @@ async def _crm_forms(user: UserContext) -> Found:
         if exc.status_code == 403:
             raise SourceAbsent("the CRM access rule refuses the member") from None
         raise
-    # The notices of an admin come first, so new records never push them out.
-    notices = []
-    if user.has_permission(access.ADMIN_PERMISSION):
-        notices = _form_notice_items(await forms.my_form_notices(user, limit=PER_APP + 1))
     found = await activities.my_form_records(user, limit=PER_APP + 1)
     records = [
         _item(id=f"crm_forms:{row['record_kind']}:{row['record_id']}", app="crm",
@@ -1655,11 +1655,23 @@ async def _crm_forms(user: UserContext) -> Found:
               href=crm_href(row["record_kind"], row["record_id"]), at=row.get("created_at"))
         for row in found
     ]
-    items = _sort(notices) + _sort(records)
+    notices: list[Item] = []
+    if user.has_permission(access.ADMIN_PERMISSION):
+        # Its own session and its own time limit: a fault here costs only the
+        # notices, never the record rows. The log holds the error type only.
+        try:
+            notices = _sort(_form_notice_items(await asyncio.wait_for(
+                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+        except Exception as exc:
+            logger.warning("shell.needs form notices failed",
+                           extra={"provider": "crm_forms", "error": type(exc).__name__})
+    # The notices come first, so new records never push them out.
+    items = notices[:FORM_NOTICE_MAX] + _sort(records)
     shown = _sort(items[:PER_APP])
     # Each read asks for one row more than the cap, so more rows than the cap
     # make the count a floor.
-    return Found(shown, len(shown), capped=len(items) > PER_APP)
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
 
 
 # Approvals runs LAST of the needs providers (the module note). Three of them

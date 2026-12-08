@@ -859,7 +859,8 @@ async def _load(db: Any, form_id: str, *, lock: bool = False) -> Any:
 #: The notices of the forms of one org (UX-1c, task 5558): each live or old
 #: form with a ``failed`` submission of the last :data:`FAILED_NOTICE_DAYS`
 #: days, and each live form whose stored posts of this UTC day reached its
-#: daily cap. The day is the day of the cap count of ``public_form``. One row
+#: daily cap. A form past ``closes_at`` takes no post, so it is never full.
+#: The day is the day of the cap count of ``public_form``. One row
 #: for each form. It reads no answer and no visitor value. The join and the
 #: filter name the organization, and ``crm_form_submissions_form_idx`` serves
 #: the range of each form.
@@ -868,7 +869,8 @@ _NOTICES_SQL = (
     "(date_trunc('day', now() AT TIME ZONE 'UTC'))::date AS day, "
     "count(*) FILTER (WHERE s.outcome = 'failed') AS failed, "
     "max(s.created_at) FILTER (WHERE s.outcome = 'failed') AS failed_at, "
-    "(f.status = 'live' AND count(*) FILTER (WHERE s.created_at >= "
+    "(f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
+    "  AND count(*) FILTER (WHERE s.created_at >= "
     "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "
     "  AS full_today, "
     "max(s.created_at) AS last_at "
@@ -878,7 +880,8 @@ _NOTICES_SQL = (
     "WHERE f.organization_id = CAST(:org AS uuid) AND f.deleted_at IS NULL "
     "GROUP BY f.id "
     "HAVING count(*) FILTER (WHERE s.outcome = 'failed') > 0 "
-    "  OR (f.status = 'live' AND count(*) FILTER (WHERE s.created_at >= "
+    "  OR (f.status = 'live' AND (f.closes_at IS NULL OR f.closes_at > now()) "
+    "  AND count(*) FILTER (WHERE s.created_at >= "
     "  (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) >= f.daily_cap) "
     "ORDER BY max(s.created_at) DESC, f.id LIMIT :limit"
 )

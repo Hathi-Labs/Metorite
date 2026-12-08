@@ -2069,6 +2069,46 @@ class TestTheFormBell:
         assert "crm_forms:failed:f-1" in [r["id"] for r in self._mine(answer)]
         assert len(self._mine(answer)) == shell.PER_APP and "crm_forms" in answer["capped"]
 
+    def test_a_failed_notice_read_keeps_the_record_rows(self, monkeypatch, caplog):
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [self._row("lead", "l-1", NOW)])
+
+        async def broken(user, *, limit):
+            raise RuntimeError("Asha asha@shop.test")
+
+        monkeypatch.setattr(crm_forms, "my_form_notices", broken)
+        answer = run(self._crm_admin())
+        assert answer["sources"]["crm_forms"] == "ok"
+        assert [r["id"] for r in self._mine(answer)] == ["crm_forms:lead:l-1"]
+        (line,) = [r for r in caplog.records if r.message == "shell.needs form notices failed"]
+        assert line.error == "RuntimeError" and "asha" not in str(line.__dict__).lower()
+
+    def test_a_slow_notice_read_keeps_the_record_rows(self, monkeypatch):
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [self._row("lead", "l-1", NOW)])
+
+        async def slow(user, *, limit):
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(crm_forms, "my_form_notices", slow)
+        monkeypatch.setattr(shell, "FORM_NOTICE_TIMEOUT_S", 0.05)
+        answer = run(self._crm_admin())
+        assert [r["id"] for r in self._mine(answer)] == ["crm_forms:lead:l-1"]
+
+    def test_the_notice_rows_have_their_own_cap(self, monkeypatch):
+        rows = [self._row("lead", f"l-{n:02d}", NOW - timedelta(minutes=n)) for n in range(4)]
+        self._on(monkeypatch, rows, notices=[
+            self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW - timedelta(hours=n))
+            for n in range(shell.PER_APP + 1)])
+        answer = run(self._crm_admin())
+        ids = [r["id"] for r in self._mine(answer)]
+        assert sorted(i for i in ids if ":failed:" in i) == [
+            f"crm_forms:failed:f-{n}" for n in range(shell.FORM_NOTICE_MAX)]
+        assert len([i for i in ids if ":lead:" in i]) == 4
+        assert shell.FORM_NOTICE_MAX == 5 and "crm_forms" in answer["capped"]
+
     def test_the_admin_grant_is_part_of_the_cache_key(self):
         assert shell.REGISTRY["crm_forms"].hash_permission == "admin:access:manage"
 

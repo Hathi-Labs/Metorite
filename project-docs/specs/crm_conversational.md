@@ -1548,7 +1548,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values and `is_test`) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
 | CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
 | CRM-M10-UX-1b (task 5557) | Store first and retry: the submission row goes in before the target write, and a job retries a failed write with back-off | HIGH (public door, a job, a migration for the outcome values) | FX-57 | Gateway |
-| CRM-M10-UX-1c (task 5558) | The fallback owner and the bell rows for a failed submission and a full form (see UX-1c build notes). The banners of FX-7 to FX-11 are not in it | STANDARD | FX-10, FX-11 server half, FX-17 notice, FX-57 notice | Gateway. BUILT 2026-12-07, in review, no migration |
+| CRM-M10-UX-1c (task 5558) | The fallback owner and the bell rows for a failed submission and a full form (see UX-1c build notes). The banners of FX-7 to FX-11 are not in it | HIGH (public door owner pick, grants) | FX-10, FX-11 server half, FX-17 notice, FX-57 notice | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save (see UX-1d build notes) | STANDARD | FX-6 | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
@@ -1617,16 +1617,23 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 **The bell rows.** The needs source `crm_forms` gives them, with the kind `form_record`, so the client does not change. `forms.my_form_notices` reads them. They are derived on each read, so the public door does no more work.
 
+**Limits.** The source gives 5 notice rows at most. A failed or slow notice read keeps the record rows.
+
 | Row | Id | Shows when | Leaves when |
 |---|---|---|---|
 | Failed answers, one for each form | `crm_forms:failed:<form id>` | The form has a `failed` submission of the last 7 days | The 7 days end, or an admin deletes the form |
-| Full today, one for each form and UTC day | `crm_forms:full:<form id>:<day>` | The stored posts of a live form reached `daily_cap` today | The day ends, or the cap goes up, or the form is not live |
+| Full today, one for each form and UTC day | `crm_forms:full:<form id>:<day>` | The stored posts of a live form reached `daily_cap` today | The day ends, or the cap goes up, or the form is not live, or `closes_at` passes |
 
 **Who.** Only a CRM admin (`admin:access:manage`) of the org gets these rows, because only an admin can change a live form (FX-13). The forms flag and the CRM access rule of S8 apply first. A row holds the form name and a count. It holds no answer of a visitor. It opens the form (`/crm?tab=forms&form=<id>`).
 
 **The cache.** As in S8, the public door bumps no feed version, so `MY_DAY_CACHE` can show a new row late. The admin grant is part of the cache key (`hash_permission`).
 
-**Not built.** The banners of FX-7 to FX-11 are a UI gap. The rows have no dismiss and no Retry. The editor shows no failed answer, so UX-2 (the Submissions tab) and UX-1b (the retry) close that.
+**Not built.** The banners of FX-7 to FX-11 are a UI gap. The rows have no dismiss and no Retry.
+
+**Before the `CRM_FORMS_ORGS` flip.** Two gaps block it.
+
+- The bell labels these rows "New from a form". `lib/shell/myDay.ts` and `lib/shell/feed.ts` need a new label.
+- The failed row opens an editor that shows no failed answer. UX-2 (the Submissions tab) and UX-1b (the retry) close that.
 
 **Fence.** `tests/unit/test_crm_public_form_r8.py` and `test_crm_public_form_deal.py` (the fallback, two orgs), `tests/unit/test_crm_form_bell_r8.py` (the rows, two orgs) and `TestTheFormBell` in `tests/unit/test_shell_needs.py`.
 

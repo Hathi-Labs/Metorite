@@ -604,18 +604,21 @@ _ACTIVE_SQL = (
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
     "AND lower(email) = ANY(CAST(:emails AS text[]))"
 )
-#: The candidates of the fallback owner (UX-1c), the earliest member first. The
-#: permission test of this read is a wider net only: a member who can hold
-#: ``admin:access:manage`` has ``*`` or an ``admin:`` grant. The matcher of
-#: ``acb_auth`` decides (:func:`_first_admin`).
+#: The only grants that can match ``admin:access:manage``
+#: (``acb_auth.permissions.permission_matches``).
+_ADMIN_GRANTS_SQL = "('*', 'admin:*', 'admin:access:*', 'admin:access:manage')"
+#: The candidates of the fallback owner (UX-1c), the earliest member first:
+#: each active member with such a grant. So an org with no admin runs no grant
+#: read for its other members. The matcher of ``acb_auth`` still decides,
+#: because a deny can take the grant away (:func:`_first_admin`).
 _ADMIN_CANDIDATES_SQL = (
     "SELECT lower(email) AS email FROM app_user u "
     f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
     "AND (EXISTS (SELECT 1 FROM user_role ur "
     "  JOIN org_role_permission rp ON rp.role_id = ur.role_id "
-    "  WHERE ur.user_id = u.id AND (rp.permission = '*' OR rp.permission LIKE 'admin:%')) "
+    f"  WHERE ur.user_id = u.id AND lower(rp.permission) IN {_ADMIN_GRANTS_SQL}) "
     " OR EXISTS (SELECT 1 FROM user_permission_override o WHERE o.user_id = u.id "
-    "  AND o.effect = 'allow' AND (o.permission = '*' OR o.permission LIKE 'admin:%'))) "
+    f"  AND o.effect = 'allow' AND lower(o.permission) IN {_ADMIN_GRANTS_SQL})) "
     "ORDER BY COALESCE(joined_at, created_at), lower(email)"
 )
 _CURSOR_SQL = "SELECT rr_cursor FROM crm_forms WHERE id = CAST(:f AS uuid)"
