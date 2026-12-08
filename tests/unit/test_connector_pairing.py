@@ -285,6 +285,7 @@ async def test_a_device_code_of_another_shape_is_expired_with_no_read(bad: Any, 
 async def test_a_credential_of_another_shape_is_refused_with_no_read(bad: Any, fake_run) -> None:
     assert await cp.lookup_link_credential(bad) is None
     assert await cp.revoke_link_credential(bad, reason=cp.REVOKE_PROGRAM) is False
+    assert await cp.revoke_link(bad, reason=cp.REVOKE_PROGRAM) is None
     assert fake_run == []
 
 
