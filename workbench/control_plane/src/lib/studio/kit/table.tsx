@@ -46,10 +46,11 @@ export function TableHead({ className, ...rest }: KitHeadProps): ReactElement {
 /** A text with no space and no more than 40 characters: an id, a date, a code. It never wraps. */
 const SHORT_WORD = /^\S{1,40}$/;
 
+/** A cell is never narrower than 7rem, so a text never breaks to one word on a line. A wide table scrolls in its box. */
 export function TableCell({ className, truncate, children, ...rest }: KitCellProps): ReactElement {
   const word = typeof children === "string" && SHORT_WORD.test(children);
   return (
-    <td {...rest} className={cx("px-3 py-2 align-middle", (word || truncate) && "whitespace-nowrap", truncate && "max-w-[20rem]", className)}>
+    <td {...rest} className={cx("min-w-[7rem] px-3 py-2 align-middle", (word || truncate) && "whitespace-nowrap", truncate && "max-w-[20rem]", className)}>
       {truncate ? <OverflowTip>{children}</OverflowTip> : children}
     </td>
   );
