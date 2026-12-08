@@ -246,6 +246,20 @@ def test_the_copy_request_asks_the_allocations_and_the_two_flags():
         assert field in fetch
 
 
+def test_the_live_voucher_requests_keep_the_proven_fetch():
+    """The live reads keep the shape that a real TallyPrime proved (run 5).
+    Only the copy request asks the unproven allocations and flags."""
+    for request in (
+        envelope.vouchers_in_range(date(2026, 1, 1), date(2026, 1, 31), company=CO),
+        envelope.voucher("74ccd082-0000-0000-0000-000000000000-0000ad16", company=CO),
+        envelope.voucher_by_number("Sales", "1", company=CO),
+        envelope.ledger_vouchers("Cash", date(2026, 1, 1), date(2026, 1, 31), company=CO),
+    ):
+        fetch = SafeET.fromstring(request).findtext(".//COLLECTION/FETCH")
+        for field in envelope.COPY_VOUCHER_EXTRA:
+            assert field not in fetch
+
+
 def test_an_item_invoice_gives_the_right_closing_of_the_sales_ledger(store):
     books = Books()
     asyncio.run(sync_company(books, store, CO, today=TODAY))

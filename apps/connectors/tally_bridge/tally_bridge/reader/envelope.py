@@ -296,7 +296,7 @@ def vouchers_since(
     """The vouchers of one date range whose AlterID is above *after_alter_id*,
     and not above *upto_alter_id* when it is given (R13b)."""
     formula = since_filter(after_alter_id, upto_alter_id)
-    fetch = (*VOUCHER_FETCH, "Guid", "AlterID")
+    fetch = (*VOUCHER_FETCH, *COPY_VOUCHER_EXTRA, "Guid", "AlterID")
     return _voucher_collection(_SINCE, from_date, to_date, company, fetch, formula)
 
 
@@ -387,8 +387,14 @@ VOUCHER_FETCH = (
     "Narration",
     "AllLedgerEntries",
     "AllInventoryEntries",
-    # TLY-4b: the ledger rows of an item invoice, and the two flags that make
-    # a voucher move no balance. RERECORD.md holds the check on a real Tally.
+)
+
+# TLY-4b: the copy also asks for the ledger rows of an item invoice, and the two
+# flags that make a voucher move no balance. Only the copy request sends them.
+# The live reads keep VOUCHER_FETCH, the shape that a real TallyPrime proved.
+# RERECORD.md holds the check of this shape on a real Tally. Until then, a
+# voucher whose rows do not sum to zero stops every balance of the copy.
+COPY_VOUCHER_EXTRA = (
     "AllInventoryEntries.AccountingAllocations",
     "IsCancelled",
     "IsOptional",
