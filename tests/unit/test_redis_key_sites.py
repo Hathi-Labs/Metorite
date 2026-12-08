@@ -115,10 +115,16 @@ ALLOWED: dict[str, Allow] = {
     f"{_RL}::stop_instance_heartbeat": Allow(
         "b", "", {"key:delete": 1}, "deletes the process heartbeat cc:instance:<id>"),
     f"{_RL}::record_instance_run": Allow(
-        "b", "", {"key:hset": 1, "key:expire": 1},
+        "b", "", {"key:hset": 1},
         "cc:instance-runs:<id> holds the runs of MANY tenants that one "
         "process holds, so no single tenant can prefix it. It holds org and "
         "row ids, no member email",
+    ),
+    f"{_RL}::keep_instance_runs": Allow(
+        "b", "", {"key:expire": 1},
+        "pushes out the life of this process's cc:instance-runs:<id>. The "
+        "EXPIRE moved here from record_instance_run in slice 2b-2b, so the "
+        "holder keep-alive can call it too and the count did not move",
     ),
     f"{_RL}::forget_instance_run": Allow(
         "b", "", {"key:hdel": 1}, "drops one run from cc:instance-runs:<id> (process-scoped)"),

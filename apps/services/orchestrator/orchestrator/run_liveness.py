@@ -246,9 +246,24 @@ async def record_instance_run(thread_id: str, record: dict[str, Any]) -> None:
         r = await _client()
         k = instance_runs_key(INSTANCE_ID)
         await r.hset(k, thread_id, json.dumps(record, default=str))
-        await r.expire(k, 2 * stream_relay.STREAM_TTL_SECONDS)
+        await keep_instance_runs(r)
     except Exception:
         _log.warning("run_liveness.record_failed", thread_id=thread_id[:12])
+
+
+async def keep_instance_runs(r: Any = None) -> None:
+    """Push out the life of this process's run records, ``2 * STREAM_TTL``.
+
+    :func:`record_instance_run` calls it, and so does
+    ``stream_relay._keep_holder_alive`` with the holder, at most once a
+    minute for each thread (MT-1e slice 2b-2b). So the record of a run of
+    more than two hours does not lapse while its holder lives. The
+    stale-holder rule (C6) reads a holder with no record and no heartbeat as
+    absent, so a lapsed record and a late beat must never meet. EXPIRE never
+    makes a key. A Redis fault raises.
+    """
+    client = r if r is not None else await _client()
+    await client.expire(instance_runs_key(INSTANCE_ID), 2 * stream_relay.STREAM_TTL_SECONDS)
 
 
 async def forget_instance_run(thread_id: str) -> None:

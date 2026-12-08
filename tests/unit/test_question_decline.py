@@ -341,10 +341,14 @@ def test_the_control_bus_carries_the_decline():
 
 @pytest.mark.asyncio
 async def test_a_decline_answers_the_sdk_ask_user_with_the_decline_text(monkeypatch):
-    async def _push(_tid: str, _line: str) -> None:
+    async def _push(_tid: str, _line: str, *, organization_id: str | None = None) -> None:
+        # MT-1e slice 2b-2b: the handler gives the org it captured on the
+        # frame where it was built (B9).
+        assert organization_id == build_org, (organization_id, build_org)
         return None
 
     monkeypatch.setattr(executor, "_push_sse_to_stream", _push)
+    build_org = executor.run_org_for_thread("t-sdk")
     handler = executor._make_user_input_handler("t-sdk")
 
     async def _decline() -> None:

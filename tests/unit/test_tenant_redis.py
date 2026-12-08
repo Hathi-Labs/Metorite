@@ -1067,3 +1067,27 @@ def test_the_cc_root_is_written_in_exactly_one_place() -> None:
         f"tenant_redis.py contains a hand-written 'cc:' key literal: {literals}. "
         "The root belongs in KEY_ROOT and nowhere else."
     )
+
+
+async def test_a_failed_subscribe_closes_its_pubsub() -> None:
+    """MT-1e slice 2b-2b (task 4923): ``TenantRedis.subscribe`` takes a
+    pubsub, and so a connection, before it subscribes. When the subscribe
+    raises, the caller gets no handle to close, so the wrapper closes the
+    pubsub and the connection goes back to the pool. Red when it does not."""
+    closed: list[bool] = []
+
+    class _BadPubSub:
+        async def subscribe(self, *_channels: str) -> None:
+            raise ConnectionError("redis went away")
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    class _Client:
+        def pubsub(self) -> _BadPubSub:
+            return _BadPubSub()
+
+    client = TenantRedis(_Client())
+    with organization_scope(ORG_A), pytest.raises(ConnectionError):
+        await client.subscribe(client.key("control", "t1"))
+    assert closed == [True]

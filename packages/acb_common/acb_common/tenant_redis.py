@@ -91,7 +91,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
@@ -749,9 +749,19 @@ class TenantRedis:
         return await self._client.publish(self._raw(channel), message)
 
     async def subscribe(self, *channels: TenantKey) -> Any:
-        """Return a redis-py pubsub already subscribed to tenant-scoped channels."""
+        """Return a redis-py pubsub already subscribed to tenant-scoped channels.
+
+        When the subscribe raises, the pubsub is closed before the error goes
+        on, so the connection that it took goes back to the pool (MT-1e slice
+        2b-2b: the caller never gets a handle to close)."""
         pubsub = self._client.pubsub()
-        await pubsub.subscribe(*(self._raw(c) for c in channels))
+        try:
+            await pubsub.subscribe(*(self._raw(c) for c in channels))
+        except BaseException:
+            # The first error is the one to raise.
+            with suppress(Exception):
+                await pubsub.aclose()
+            raise
         return pubsub
 
     # -- scan ---------------------------------------------------------------

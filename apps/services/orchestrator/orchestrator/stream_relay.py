@@ -396,6 +396,12 @@ async def _keep_holder_alive(thread_id: str) -> None:
     r = await _get_client()
     await r.expire(run_owner_key(thread_id), STREAM_TTL_SECONDS)
     note_holder_pushed(thread_id)
+    # The record of the run in this process's ``cc:instance-runs`` gets the
+    # same push (MT-1e slice 2b-2b), so a run of more than two hours keeps it
+    # and the stale-holder rule never reads its live holder as absent.
+    from orchestrator.run_liveness import keep_instance_runs
+
+    await keep_instance_runs()
 
 
 async def replay_events(
@@ -2709,9 +2715,10 @@ async def cancel_run(thread_id: str, *, organization_id: str | None) -> bool:
     * A LOCAL task of another org (``_DETACHED_ORGS``) is refused too, even
       when the verdict reads ``idle`` (slice 2b-1). ``None`` never matches a
       run.
-    * ``None``: a live run reads ``foreign``, so the call returns False,
-      cancels nothing and writes no mark and no terminal event. With no live
-      run it goes on, and writes no mark.
+    * ``None`` (or an org that is not legal): the verdict reads ``foreign``
+      with no read (slice 2b-2b), so the call returns False at once. It
+      cancels nothing, and writes no mark and no terminal event, with a live
+      run or with none.
     * A ``str``: a run that is not ``foreign`` is stopped, and the Stop mark
       is ``cc:<org>:steer-stopped:<thread>``.
 

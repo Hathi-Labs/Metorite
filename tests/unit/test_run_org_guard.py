@@ -823,15 +823,21 @@ def test_the_holder_expire_goes_out_at_most_once_a_minute(monkeypatch):
             await stream_relay.push_event(
                 _TID, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=_ORG_A)
         first = r.expires.get(owner, 0)
+        records = run_liveness.instance_runs_key(run_liveness.INSTANCE_ID)
+        records_first = r.expires.get(records, 0)
         r.advance(stream_relay.HOLDER_PUSH_EVERY_SECONDS)
         await stream_relay.push_event(
             _TID, {"type": "TEXT_MESSAGE_CONTENT"}, organization_id=_ORG_A)
+        records_after = r.expires.get(records, 0)
         await stream_relay.mark_inactive(_TID, organization_id=_ORG_A)
-        return first, r.expires.get(owner, 0)
+        return first, r.expires.get(owner, 0), records_first, records_after
 
-    first, after = asyncio.run(_go())
+    first, after, records_first, records_after = asyncio.run(_go())
     assert first == 0, "the claim gave the holder its life, so no event pushed it again"
     assert after == 1, "a minute later one event pushes the holder out once"
+    # MT-1e slice 2b-2b: the run records of this process get the same push,
+    # so a run of more than two hours keeps its record (the rule C6).
+    assert (records_first, records_after) == (0, 1)
     assert _TID not in stream_relay._HOLDER_PUSHED, "the throttle entry outlived the run"
 
 

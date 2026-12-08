@@ -2669,6 +2669,22 @@ constructed without one **refuses to run** rather than defaulting.
 >   refused first, and still does. This keeps the second check of task 4831.
 > - `scripts/_test_reconnect_e2e.py` is a manual script (class `c`). It still reads the old
 >   raw keys. No service runs it.
+> - Review fix (P1): a callback with no ContextVar of its run. The Copilot SDK calls the
+>   native `ask_user` handler from its JSON-RPC reader thread, so the handler had an empty
+>   context, no org, and its card was not written. `executor._make_user_input_handler` now
+>   captures the run's org and context on the run's frame, and runs each request in a copy
+>   of that context. `executor.run_org_for_thread` reads the run's own record
+>   `_RUN_ORG[thread]` after the ambient org, for `_push_sse_to_stream`, the heartbeat of
+>   `wait_user_future` and the steer discard (`steer._forget_durable`). Fences:
+>   `test_hitl_both_runtimes.py` (`test_the_native_ask_user_card_*`,
+>   `test_the_wait_heartbeat_*`), `test_steer_tenant.py`
+>   (`test_the_discard_of_a_read_steer_*`).
+> - `TenantRedis.subscribe` closes its pubsub when the subscribe raises, so the control
+>   listener strands no pool connection.
+> - `run_liveness.keep_instance_runs` pushes out the life of the process's run records with
+>   the holder, at most once a minute. A run of more than two hours keeps its record, so the
+>   rule C6 never reads its live holder as absent after a late heartbeat. The EXPIRE moved
+>   from `record_instance_run`, so the ratchet stays at 61.
 >
 > **Costs of slice 2b-2b that a member can see.**
 >
