@@ -19,7 +19,7 @@ import {
 } from "./agentMachines";
 
 export const ACCOUNT_DOUBLE_USE_TEXT =
-  "This account is live on two or more machines. Both draw on one limit. Switch one machine to another account.";
+  "This account is live on two or more machines. They draw on one limit. Switch one machine to another account.";
 export const ACCOUNT_NONE_TEXT = "No account on this machine";
 export const ACCOUNT_NO_LIVE_TEXT = "No live account";
 
@@ -134,17 +134,38 @@ export function accountRoom(m: Pick<AgentMachine, "accounts">): number | null {
   return best > 0 ? best : rooms.includes(null) ? null : 0;
 }
 
+/** At this account room or less, the account is nearly used up. */
+export const ACCOUNT_LOW_PCT = 10;
+
+const isLow = (m: Pick<AgentMachine, "accounts">): boolean => {
+  const room = accountRoom(m);
+  return room !== null && room <= ACCOUNT_LOW_PCT;
+};
+
+/**
+ * A box that cannot take work now: signed out, rate limited, or with a limit
+ * that its row shows. The server's `_idle` rule refuses the first two too
+ * (`capacity_advice.py`). An unknown state does not block.
+ */
+function isBlocked(m: Pick<AgentMachine, "sign_in_state" | "account_state" | "limits">): boolean {
+  return m.sign_in_state === "signed_out" || m.account_state === "rate_limited" || (m.limits?.length ?? 0) > 0;
+}
+
 /**
  * The box with the most room: the `room_for` of the server (MCAP-4, machine
- * load and the quota state), only on a box with account room (FLEET-8).
- * An offline box, a null room, a room of 0 and an account room of 0 never win.
- * A tie goes to the most account room (a known figure first), then the label,
- * then the connection id. Advice only: nothing starts.
+ * load and the quota state), only on a box that can take work.
+ * An offline box, a null room, a room of 0, a blocked box (`isBlocked`) and an
+ * account room of 0 never win. A box with a nearly used-up account ranks after
+ * every other box. Then the most `room_for` wins. A tie goes to the most
+ * account room (a known figure first), then the label, then the connection id.
+ * Advice only: nothing starts.
  */
 export function bestRoomAdvice(machines: readonly AgentMachine[]): RoomAdvice | null {
   const ranked = machines
-    .filter((m) => !m.offline && typeof m.room_for === "number" && m.room_for > 0 && accountRoom(m) !== 0)
+    .filter((m) => !m.offline && typeof m.room_for === "number" && m.room_for > 0 && !isBlocked(m) && accountRoom(m) !== 0)
     .sort((a, b) => {
+      const low = Number(isLow(a)) - Number(isLow(b));
+      if (low !== 0) return low;
       if (a.room_for !== b.room_for) return (b.room_for ?? 0) - (a.room_for ?? 0);
       const account = (accountRoom(b) ?? -1) - (accountRoom(a) ?? -1);
       if (account !== 0) return account;

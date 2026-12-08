@@ -187,8 +187,29 @@ describe("bestRoomAdvice", () => {
     const low = r("a", 3, { accounts: [acct(A, { session_pct: 90 })] });
     const high = r("b", 3, { accounts: [acct(B, { session_pct: 20 })] });
     expect(bestRoomAdvice([low, high])?.connection_id).toBe("b");
-    expect(bestRoomAdvice([r("a", 3), low])?.connection_id).toBe("a");
+    expect(bestRoomAdvice([r("c", 3), high])?.connection_id).toBe("b");
     expect(bestRoomAdvice([r("a", 3), r("b", 3, { accounts: [acct(A)] })])?.connection_id).toBe("b");
+  });
+  it("never picks a box that is signed out, rate limited or held by a limit", () => {
+    const rest = r("z", 1);
+    for (const over of [
+      { sign_in_state: "signed_out" },
+      { account_state: "rate_limited" },
+      { limits: [{ kind: "signed_out", sign_in: ["metorite"] }] },
+      { limits: [{ kind: "subscription" }] },
+      { limits: [{ kind: "api_credits" }] },
+    ]) {
+      expect(bestRoomAdvice([r("a", 9, over), rest])?.connection_id).toBe("z");
+      expect(bestRoomAdvice([r("a", 9, over)])).toBeNull();
+    }
+    expect(bestRoomAdvice([r("a", 9, { sign_in_state: "unknown", account_state: "unknown", limits: [] })])?.connection_id).toBe("a");
+  });
+  it("ranks a nearly used-up account after every other box", () => {
+    const spent = r("a", 5, { accounts: [acct(A, { weekly_pct: 99 })] });
+    const free = r("b", 4, { accounts: [acct(B, { weekly_pct: 5, session_pct: 5 })] });
+    expect(bestRoomAdvice([spent, free])?.connection_id).toBe("b");
+    expect(bestRoomAdvice([spent, r("c", 1)])?.connection_id).toBe("c");
+    expect(bestRoomAdvice([spent])?.connection_id).toBe("a");
   });
   it("uses the singular for room for 1", () => {
     expect(bestRoomAdvice([r("a", 1)])?.text).toBe("Most room: Box a, room for 1 more agent");

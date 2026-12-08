@@ -1980,7 +1980,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **FLEET-11 (task 5093) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, built 2026-12-06 on top of FLEET-8.** Each machine row of the Machines panel shows the live account (provider, plan and hub id), the 5-hour and weekly use, and the reset times. A value that the box does not report reads "Not reported", never zero.
 
-The panel names the machine with the most room, from `room_for` of MCAP-4 and the account room of FLEET-8. A machine with no room, no figure or no live account never wins. A used-up or signed-out account, and an offline machine, never win. An unknown account use does not remove a machine. A tie goes to the most account room. The advice starts and assigns nothing (D237.5).
+The panel names the machine with the most room, from `room_for` of MCAP-4 and the account room of FLEET-8. An offline machine, and a machine with no room or no figure, never win. A signed-out, rate-limited or limit-held machine never wins. A used-up account, or an account list with no live account, never wins. A machine with 10 percent of account room or less ranks last. An unknown account state or use does not remove a machine. The advice starts and assigns nothing (D237.5).
 
 The key of an account is the 12-hex hub id. A row shows the double-use warning when its live hub id is live on a second machine too. The warning proves only that two machines report the same hub id as live in their last list. It cannot prove that both lanes run now. It cannot see a machine with no list or a list older than 30 minutes. A saved account (not live) never counts.
 
