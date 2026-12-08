@@ -494,6 +494,7 @@ function Ide({ pkg }: { pkg: string }) {
         change={changeBar} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
+        onLogoChanged={watch.refresh}
         menu={[
           // A menu item is no link, so the leave guard cannot see it: the page asks first.
           { label: "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },

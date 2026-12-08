@@ -1892,6 +1892,19 @@
       "title": "Kind",
       "type": "string"
     },
+    "logo": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Logo"
+    },
     "name": {
       "anyOf": [
         {

@@ -871,6 +871,11 @@ class Manifest(_Strict):
     name: str | None = None
     purpose: str | None = None
     team: str | None = None
+    #: STU-LOGO (task 5588). The stamp of the app logo: the first 12 hex digits of the SHA-256
+    #: of the 256 px PNG. The bytes live in `studio_package_logos`, never in the manifest, so
+    #: the stamp is no URL and no data. The route that writes the logo writes the stamp, and a
+    #: manifest with no `logo` shows the glyph that the UI draws today.
+    logo: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
     #: STU-I1a. The registry connections that the app needs. `_check_connections`
     #: holds the grammar, and an unmet name makes the install `needs_setup`.
     #: STU-I9a: an item is a name, or ``{name, as, scopes}``. A plain name is
@@ -2441,7 +2446,15 @@ def manifest_hash(manifest: Any) -> str:
     zero. The sorted keys and the written zero cover both. A float keeps its
     shortest decimal text, and the store refuses an exponent, a NaN and a
     float of 10^15 or more (``packages_store.first_bad_value``). Fences: the
-    R8 tests a and g of ``test_studio_chat_build_r8.py``."""
+    R8 tests a and g of ``test_studio_chat_build_r8.py``.
+
+    **The key ``logo`` is left out (STU-LOGO).** The stamp of the app logo is
+    set by the logo route, after a plan card was approved, and by no manifest
+    edit. A hash that counted it would void the approved plan and the
+    ``based_on`` of an open save each time a logo was made. A manifest with no
+    ``logo`` hashes as it did before."""
+    if isinstance(manifest, dict) and "logo" in manifest:
+        manifest = {k: v for k, v in manifest.items() if k != "logo"}
     text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, default=repr)
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()

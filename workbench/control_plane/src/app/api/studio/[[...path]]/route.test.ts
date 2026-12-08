@@ -499,3 +499,34 @@ POST
     expect(res.headers.get("x-other")).toBeNull();
   });
 });
+
+describe("the logo of an app (STU-LOGO)", () => {
+  it("sends the bytes of a PUT to packages/<id>/logo as they are", async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+    await PUT(req("http://x/api/studio/packages/p/logo", { method: "PUT", body: bytes }), ctx(["packages", "p", "logo"]));
+    const sent = seen[0].init;
+    expect(new Uint8Array(sent.body as ArrayBuffer)).toEqual(bytes);
+    expect((sent.headers as Record<string, string>)["Content-Type"]).toBe("application/octet-stream");
+  });
+  it("keeps a PUT to another path JSON", async () => {
+    await PUT(req("http://x/api/studio/packages/p/draft", { method: "PUT", body: "{\"a\":1}" }), ctx(["packages", "p", "draft"]));
+    expect(seen[0].init.body).toBe('{"a":1}');
+  });
+  it("passes a PNG answer through as bytes, with a short private cache", async () => {
+    reply = () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "Content-Type": "image/png", "Set-Cookie": "x=1" } });
+    const res = await GET(req("http://x/api/studio/packages/p/logo?size=64"), ctx(["packages", "p", "logo"]));
+    expect(res.headers.get("Content-Type")).toBe("image/png");
+    expect(res.headers.get("Cache-Control")).toBe("private, max-age=300");
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
+  });
+  it("lets a PNG from any other path fall to the JSON path", async () => {
+    reply = () => new Response(new Uint8Array([1]), { status: 200, headers: { "Content-Type": "image/png" } });
+    const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
+    expect(res.headers.get("Content-Type")).toMatch(/json/);
+  });
+  it("waits longer for the picture of a logo than for any other call", () => {
+    const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 190_000 : 60_000/);
+  });
+});

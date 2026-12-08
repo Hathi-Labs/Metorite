@@ -430,7 +430,7 @@ _LIST_SQL = (
 #: manifests. ``manifest_id`` is the id inside the manifest.
 _SUMMARY_SQL = (
     "SELECT id::text, slug, name, description, status, live_version, created_at, "
-    "updated_at, manifest->>'id' FROM apps "
+    "updated_at, manifest->>'id', manifest->>'logo' FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
     "AND owner_email = :m ORDER BY updated_at DESC, id"
 )
@@ -954,6 +954,8 @@ class PackageSummary:
     created_at: datetime
     updated_at: datetime
     manifest_id: str
+    #: STU-LOGO. The stamp of the app logo (``manifest.logo``), or "" for none.
+    logo: str = ""
 
 
 @dataclass(frozen=True)
@@ -1297,7 +1299,8 @@ async def list_summaries(db: Any, member: str) -> list[PackageSummary]:
     return [PackageSummary(
         id=str(r[0]), slug=str(r[1]), name=str(r[2]), description=str(r[3] or ""),
         status=str(r[4]), live_version=None if r[5] is None else int(r[5]),
-        created_at=r[6], updated_at=r[7], manifest_id=str(r[8] or "")) for r in rows]
+        created_at=r[6], updated_at=r[7], manifest_id=str(r[8] or ""),
+        logo=str(r[9] or "")) for r in rows]
 
 
 def _jsonb(value: Any) -> Any:
@@ -1444,6 +1447,12 @@ async def update_manifest(db: Any, member: str, package_id: str,
     _expect(current.manifest, expected_hash)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    # STU-LOGO: a save that names no logo keeps the stamp of the stored one. The hash leaves the
+    # key out, so a save that read the draft before the logo was made still passes its check.
+    kept = current.manifest.get("logo")
+    if kept and "logo" not in manifest:
+        manifest = {**manifest, "logo": kept}
+        encoded = check_manifest(manifest, held=asked)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {

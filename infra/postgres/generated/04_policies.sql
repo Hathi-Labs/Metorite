@@ -2051,3 +2051,10 @@ DROP POLICY IF EXISTS team_channel_policies_tenant_isolation ON team_channel_pol
 CREATE POLICY team_channel_policies_tenant_isolation ON team_channel_policies
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_package_logos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_package_logos FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_package_logos_tenant_isolation ON studio_package_logos;
+CREATE POLICY studio_package_logos_tenant_isolation ON studio_package_logos
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

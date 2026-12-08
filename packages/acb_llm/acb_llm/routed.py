@@ -57,6 +57,7 @@ __all__ = [
     "RouterStreamParser",
     "completion_on_router",
     "direct_arm_allowed",
+    "image_on_router",
     "refuse_direct_arm",
     "router_wired",
     "routing_is_on",
@@ -415,6 +416,71 @@ async def completion_on_router(
     used = str(getattr(resp, "model", "") or body.get("model", tier))
     note_empty_answer(resp, model=used, job=job, max_tokens=max_tokens)
     return resp, used
+
+
+async def image_on_router(prompt: str, *, source: str | None = None) -> bytes:
+    """One picture, served and BILLED by the Console. Returns the image bytes.
+
+    STU-LOGO (task 5588). The tier is ``tier-image``, ``n`` is 1, and the
+    body holds no ``size`` and no ``response_format``: the Console door
+    refuses any field that it does not name, because a size has its own
+    price. The answer must hold ``data[0].b64_json``. A URL is never fetched,
+    so the tenant plane makes no request to a host that a vendor names.
+
+    The routed arm goes to the Console (:func:`routing_is_on`). With no
+    routing, a dev box takes the direct arm to the local LiteLLM router
+    (``litellm_base_url``), and any other box is refused
+    (:func:`refuse_direct_arm`), as every other seam is. D57.7 holds: a routed
+    call that fails, fails.
+
+    Raises:
+        RoutedRefusal: the Router answered and refused, or answered with no picture.
+        ConsoleRouterUnavailable: no answer was produced.
+    """
+    import base64
+
+    from acb_auth.console_resolve import IMAGE_TIER, images_on_console
+
+    payload = {"model": IMAGE_TIER, "prompt": prompt, "n": 1}
+    if routing_is_on():
+        attribution = run_attribution(module_slug=source)
+        status, body = await images_on_console(payload, **attribution)
+    else:
+        refuse_direct_arm("image_on_router")
+        status, body = await _image_on_local_router(payload)
+    if status >= 400:
+        raise _refusal(IMAGE_TIER, status, body)
+    data = body.get("data") if isinstance(body, dict) else None
+    first = data[0] if isinstance(data, list) and data else None
+    b64 = first.get("b64_json") if isinstance(first, dict) else None
+    if not isinstance(b64, str) or not b64:
+        raise RoutedRefusal(502, "The picture service returned no image.")
+    try:
+        return base64.b64decode(b64, validate=False)
+    except Exception:  # a bad payload is a refusal, never a crash
+        raise RoutedRefusal(502, "The picture service returned an unreadable image.") from None
+
+
+async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """The dev arm of :func:`image_on_router`: the LiteLLM router of the dev box."""
+    import httpx
+    from acb_auth.console_resolve import ConsoleRouterUnavailable
+    from acb_common.settings import get_settings
+
+    settings = get_settings()
+    base = str(settings.litellm_base_url).rstrip("/")
+    headers = {"Authorization": f"Bearer {settings.litellm_master_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(f"{base}/v1/images/generations",
+                                         headers=headers, json=payload)
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
 
 
 def _router_call(

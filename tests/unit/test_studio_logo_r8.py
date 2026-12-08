@@ -1,0 +1,255 @@
+"""WS-STU STU-LOGO (task 5588) — the logo store and its three routes, on a real database (R8).
+
+Code: ``gateway/routes/studio/logo.py``, ``gateway/studio/logo_store.py`` and the
+migration that adds ``studio_package_logos`` (652 at build), found by its CONTENT
+(R1). The hermetic twin is ``tests/unit/test_studio_logo.py``.
+
+The real routes run on a phase-4 promoted scratch database, as the
+non-privileged app role, so FORCE RLS binds each statement. Org A has Owen (the
+owner of a package) and Ana. Org B has Zed. The picture call is the one stub:
+no model runs.
+
+Run (a PRIVATE ladder database, one R8 suite at a time)::
+
+    export TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:<port>/<private db>
+    uv run pytest tests/unit/test_studio_logo_r8.py -v -rs
+
+Without the database every test here SKIPS, and the run reads green. A skip is
+not a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_auth import UserContext, UserRole, build_access
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_manifest import manifest_hash
+from fastapi import HTTPException
+from gateway.routes.studio import logo, packages
+from gateway.studio import logo_store
+from PIL import Image
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+TAG = uuid.uuid4().hex[:8]
+OWEN = f"owen.{TAG}@logo.test"
+ANA = f"ana.{TAG}@logo.test"
+ZED = f"zed.{TAG}@logo.test"
+_EMAIL_LIKE = f"%.{TAG}@logo.test"
+_SLUG_LIKE = f"logo{TAG}-%"
+STUDIO = ("feature:studio",)
+NOT_FOUND = "Not found"
+
+
+def _picture(color: tuple[int, int, int] = (200, 40, 40)) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (512, 512), color).save(out, format="PNG")
+    return out.getvalue()
+
+
+def _user(org: str, email: str) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE,
+                       access=build_access(list(STUDIO)), organization_id=org)
+
+
+class _Request:
+    def __init__(self, raw: bytes = b"") -> None:
+        self._raw = raw
+        self.headers: dict[str, str] = {}
+
+    async def stream(self) -> Any:
+        yield self._raw
+
+
+def _manifest(mid: str) -> dict[str, Any]:
+    return {"studio": 1, "id": mid, "name": "Purchase tracker",
+            "purpose": "Track purchase requests."}
+
+
+async def _as(org: str, fn: Callable[[], Awaitable[Any]]) -> tuple[int, Any]:
+    token = bind_tenant(org)
+    try:
+        return 200, await fn()
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
+    async def go() -> Any:
+        async with tenant_engine_scope(world.p.app_url.render_as_string(hide_password=False)):
+            return await fn()
+    return asyncio.run(go())
+
+
+@pytest.fixture
+def world(promoted, monkeypatch):  # noqa: F811
+    p = promoted
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    with p.admin_engine.begin() as c:
+        for email, org in ((OWEN, p.org_a), (ANA, p.org_a), (ZED, p.org_b)):
+            c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :e, 'employee', 'active', :org)"), {"e": email, "org": org})
+    w = SimpleNamespace(p=p, a=p.org_a, b=p.org_b, calls=0)
+    logo._last.clear()
+
+    async def _fake(prompt: str, *, source: str | None = None) -> bytes:
+        w.calls += 1
+        w.prompt = prompt
+        return _picture()
+
+    from acb_llm import routed
+
+    monkeypatch.setattr(routed, "image_on_router", _fake)
+
+    async def setup() -> None:
+        status, got = await _as(w.a, lambda: packages.create_package(
+            request=_Request(json.dumps(_manifest(f"logo{TAG}-one")).encode()),
+            user=_user(w.a, OWEN)))
+        assert status == 200, got
+        w.pid = str(got["package"]["id"])
+
+    _run(w, setup)
+    yield w
+    with p.admin_engine.begin() as c:
+        ids = [str(r[0]) for r in c.execute(text(
+            "SELECT id FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE}).all()]
+        c.execute(text("DELETE FROM studio_package_logos WHERE package_id = ANY(CAST(:ids AS uuid[]))"),
+                  {"ids": ids})
+        c.execute(text("DELETE FROM app_audit WHERE app_id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids})
+        c.execute(text("DELETE FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE})
+        c.execute(text("DELETE FROM app_user WHERE email LIKE :e"), {"e": _EMAIL_LIKE})
+
+
+def _admin(world: Any, sql: str, **params: Any) -> Any:
+    with world.p.admin_engine.begin() as c:
+        res = c.execute(text(sql), params)
+        return res.all() if res.returns_rows else []
+
+
+def _generate(w: Any, org: str, email: str, pid: str) -> tuple[int, Any]:
+    return _run(w, lambda: _as(org, lambda: logo.generate_logo(
+        pid, _Request(b'{"hint": "a basket"}'), user=_user(org, email))))
+
+
+def _read(w: Any, org: str, email: str, pid: str, size: str = "256") -> tuple[int, Any]:
+    return _run(w, lambda: _as(org, lambda: logo.get_logo(
+        pid, _Request(), size=size, user=_user(org, email))))
+
+
+def test_r8_the_table_forces_rls(world) -> None:
+    rows = _admin(world, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                         "WHERE oid = 'studio_package_logos'::regclass")
+    assert tuple(rows[0]) == (True, True)
+
+
+def test_r8_a_generate_stores_two_sizes_and_the_stamp_in_the_draft(world) -> None:
+    status, got = _generate(world, world.a, OWEN, world.pid)
+    assert status == 200, got
+    stamp = got["logo"]
+    assert world.calls == 1 and "a basket" in world.prompt
+    rows = _admin(world, "SELECT stamp, source, octet_length(png_256) > 0, octet_length(png_64) > 0, "
+                         "organization_id::text FROM studio_package_logos WHERE package_id = CAST(:p AS uuid)",
+                  p=world.pid)
+    assert [tuple(r) for r in rows] == [(stamp, "generated", True, True, world.a)]
+    manifest = _admin(world, "SELECT manifest->>'logo' FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
+    assert manifest[0][0] == stamp
+    status, resp = _read(world, world.a, OWEN, world.pid, "64")
+    assert status == 200 and resp.media_type == "image/png"
+    assert Image.open(io.BytesIO(resp.body)).size == (64, 64)
+    assert Image.open(io.BytesIO(_read(world, world.a, OWEN, world.pid)[1].body)).size == (256, 256)
+
+
+def test_r8_a_logo_keeps_the_hash_and_a_save_with_no_logo_keeps_the_stamp(world) -> None:
+    before = manifest_hash(_manifest(f"logo{TAG}-one"))
+    status, got = _generate(world, world.a, OWEN, world.pid)
+    assert status == 200 and got["manifest_hash"] == before
+    stamp = got["logo"]
+
+    async def save() -> Any:
+        return await _as(world.a, lambda: packages.save_draft(
+            world.pid, _Request(json.dumps(_manifest(f"logo{TAG}-one")).encode()),
+            user=_user(world.a, OWEN), based_on=before))
+
+    status, saved = _run(world, save)
+    assert status == 200, saved
+    assert saved["package"]["manifest"]["logo"] == stamp
+    assert saved["package"]["manifest_hash"] == before
+    rows = _admin(world, "SELECT manifest->>'logo' FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
+    assert rows[0][0] == stamp
+
+
+def test_r8_the_list_of_packages_carries_the_stamp(world) -> None:
+    stamp = _generate(world, world.a, OWEN, world.pid)[1]["logo"]
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            return await packages.store.list_summaries(db, OWEN)
+
+    found = _run(world, go)
+    assert [s.logo for s in found if s.id == world.pid] == [stamp]
+
+
+def test_r8_another_org_and_a_non_owner_get_404_and_cost_no_picture(world) -> None:
+    assert _generate(world, world.b, ZED, world.pid) == (404, NOT_FOUND)
+    assert _generate(world, world.a, ANA, world.pid) == (404, NOT_FOUND)
+    assert world.calls == 0
+    assert _generate(world, world.a, OWEN, world.pid)[0] == 200
+    assert _read(world, world.b, ZED, world.pid) == (404, NOT_FOUND)
+    assert _read(world, world.a, ANA, world.pid) == (404, NOT_FOUND)
+
+
+def test_r8_a_second_logo_replaces_the_first(world) -> None:
+    first = _generate(world, world.a, OWEN, world.pid)[1]["logo"]
+    logo._last.clear()
+
+    async def blue() -> Any:
+        return await _as(world.a, lambda: logo.upload_logo(
+            world.pid, _Request(_picture((10, 20, 200))), user=_user(world.a, OWEN)))
+
+    status, got = _run(world, blue)
+    assert status == 200 and got["source"] == "uploaded" and got["logo"] != first
+    rows = _admin(world, "SELECT stamp, source FROM studio_package_logos")
+    assert [tuple(r) for r in rows] == [(got["logo"], "uploaded")]
+
+
+def test_r8_org_b_cannot_write_a_row_for_a_package_of_org_a(world) -> None:
+    async def go() -> None:
+        async with tenant_session(world.b) as db:
+            await logo_store.put_logo(db, ZED, package_id=world.pid, stamp="0123456789ab",
+                                      png_256=b"x", png_64=b"x", source="generated")
+
+    with pytest.raises(SQLAlchemyError):  # the composite key names org B and a package of org A
+        _run(world, go)
+    assert _admin(world, "SELECT count(*) FROM studio_package_logos")[0][0] == 0
+
+
+def test_r8_a_deleted_package_takes_its_logo(world) -> None:
+    _generate(world, world.a, OWEN, world.pid)
+    assert _admin(world, "SELECT count(*) FROM studio_package_logos")[0][0] == 1
+    _admin(world, "DELETE FROM app_audit WHERE app_id = CAST(:p AS uuid)", p=world.pid)
+    _admin(world, "DELETE FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
+    assert _admin(world, "SELECT count(*) FROM studio_package_logos")[0][0] == 0

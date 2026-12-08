@@ -664,8 +664,10 @@ export interface PackageSummary {
   live_version: number | null;
   /** The last change, as the gateway writes it. Null when the answer has none. */
   updated_at: string | null;
-  /** What the app is for, as its owner wrote it. Empty when the answer has none (STORE-1 P1-1). */
+  /** The purpose of the app, as its manifest says it. Empty when the answer has none. */
   description?: string;
+  /** The stamp of the app logo (STU-LOGO), or "" for none. */
+  logo?: string;
 }
 
 export interface ObjectRow {
@@ -779,6 +781,7 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
     live_version: typeof p.live_version === "number" ? p.live_version : null,
     updated_at: typeof p.updated_at === "string" ? p.updated_at : null,
     description: typeof p.description === "string" ? p.description : "",
+    logo: typeof p.logo === "string" ? p.logo : "",
   }));
 }
 

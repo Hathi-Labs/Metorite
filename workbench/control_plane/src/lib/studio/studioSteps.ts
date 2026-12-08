@@ -315,6 +315,11 @@ export function describeStudioStep(
       return { kind: "think", label: running ? "Planning the questions" : "Planned the questions" };
     case "studio_plan":
       return { kind: "think", label: running ? "Showing the plan" : "Showed the plan" };
+    case "studio_logo":
+      if (!running && resultOk(result) === false) {
+        return { kind: "edit", label: "Could not make the app logo", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Making the app logo" : "Made the app logo", status };
     case "studio_describe":
     case "studio_list_actions":
       return { kind: "read", label: running ? "Looking up the Studio parts" : "Looked up the Studio parts" };
