@@ -4,12 +4,14 @@ WS-17 EM-T14a. Spec: ``project-docs/specs/email_app_master_plan.md`` §13.3,
 §13.4, §13.5 items 6 and 9, and §13.9.1. Decisions D-EM-39, D-EM-41, D-EM-42
 and D-EM-44.
 
-This module holds three things, and nothing calls them yet. EM-T14b-2 adds the
-job that calls :func:`write_facts`. It ships dark.
+This module holds four things. The job of EM-T14b-2
+(``insights_job.py``) calls :func:`write_facts`. It ships dark.
 
 * :func:`insights_enabled` — the ONE reader of ``EMAIL_INSIGHTS`` and
   ``EMAIL_INSIGHTS_ORGS``. The organization comes from ``current_tenant()``,
   never from request input (R11).
+* :func:`opt_in_sql` — the ONE text of the opt-in of a mailbox (D-EM-75,
+  owner 2026-12-08). Insights is ON unless the member chose OFF.
 * :data:`FACT_FIELDS` — the closed list of fact types of §13.4, with the fields
   of each type. The write path refuses any other type, so a new type needs no
   migration. A later slice imports this list. It never keeps a copy.
@@ -24,7 +26,8 @@ job that calls :func:`write_facts`. It ships dark.
 0. cleans every fact, before any SQL runs. So no value can raise after the
    DELETE of step 2 (review round 1).
 1. checks that the message is in the mailbox, that the file is in the message,
-   and that the opt-in of the mailbox still holds. A miss writes nothing.
+   and that the opt-in of the mailbox still holds (:func:`opt_in_sql`). A
+   miss writes nothing.
 2. deletes the facts of that message and source with an OLDER version of the
    same extractor. A fact whose key the new write carries again stays, so the
    upsert keeps its ``state``.
@@ -73,6 +76,7 @@ __all__ = [
     "clean_text",
     "dedupe_key",
     "insights_enabled",
+    "opt_in_sql",
     "write_facts",
 ]
 
@@ -194,6 +198,24 @@ def insights_enabled() -> bool:
     return ALL_ORGS in orgs or str(org) in orgs
 
 
+def opt_in_sql(alias: str = "s") -> str:
+    """The SQL test that Insights is ON for the mailbox of the settings row
+    ``alias`` (D-EM-75, owner 2026-12-08, amends D-EM-39 and D-EM-44).
+
+    Insights is ON by default. Only a member who chose OFF on purpose keeps
+    it off: a row with a stamp in ``insights_chosen_at`` AND
+    ``insights_enabled = false``. A missing row, which a LEFT JOIN reads as
+    NULLs, is ON. A row with no stamp is ON, because a save of another field
+    writes ``insights_enabled = false`` from the column default (migration
+    657). Each reader of the opt-in uses this text, so no two readers can
+    disagree. Fence: ``tests/unit/test_email_insights_job.py``.
+    """
+    if not alias.isidentifier():
+        raise ValueError("opt_in_sql takes a plain table alias")
+    return (f"({alias}.insights_chosen_at IS NULL "
+            f"OR {alias}.insights_enabled IS NOT FALSE)")
+
+
 #: The categories that ``clean_text`` removes: control, format, a lone
 #: surrogate, private use and unassigned. A lone surrogate cannot encode to
 #: UTF-8, so it would raise in the driver or in the hash (review round 1).
@@ -310,9 +332,11 @@ _FILE_SQL = text(
     "SELECT 1 FROM email_attachments "
     "WHERE id = CAST(:att AS uuid) AND message_id = CAST(:mid AS uuid)")
 
+# D-EM-75: no settings row reads ON, so the read always gives one row.
 _OPT_IN_SQL = text(
-    "SELECT insights_enabled FROM email_assistant_settings "
-    "WHERE account_id = CAST(:aid AS uuid)")
+    f"SELECT {opt_in_sql('s')} AS insights_enabled "
+    "FROM (SELECT CAST(:aid AS uuid) AS aid) a "
+    "LEFT JOIN email_assistant_settings s ON s.account_id = a.aid")
 
 # Same extractor, LOWER number, same message and source, and a key that this
 # write does not carry again. The CASE keeps the cast away from a version that
@@ -380,7 +404,7 @@ async def write_facts(
     ``_tenant_session()``. The caller commits it.
 
     A message that is not in the mailbox, a file that is not in the message,
-    or a mailbox whose opt-in is off writes nothing, and ``refused`` names
+    or a mailbox whose member chose OFF writes nothing, and ``refused`` names
     the check. A fact that the write path refuses counts in ``dropped``.
 
     Raises:

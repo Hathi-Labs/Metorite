@@ -1,0 +1,455 @@
+"""Automation · Insights — the job that reads mail and writes facts.
+
+WS-17 EM-T14b-2. Spec: ``project-docs/specs/email_app_master_plan.md``
+§13.5 items 1 to 4, 8 and 10, §13.6 and §13.9.2. Decisions D-EM-37,
+D-EM-41, D-EM-43 and D-EM-75 (owner 2026-12-08: ON by default, and the
+job reads imported history too).
+
+**The gate.** :func:`extract_insights` is the post-sync hook. It reads
+:func:`job_ready` FIRST, and returns before it opens any session or reads the
+mailbox owner. With ``EMAIL_INSIGHTS`` off, or the screen feature
+``email.insights_screen`` not ``on``, nothing runs. The flag is the one dark
+gate. The screen mode is checked here too, because a screen that does not
+answer is a skip (D-EM-8), and the job must not count a try for each mail
+while the screen is off.
+
+**One batch** (:func:`run_batch`), in this order:
+
+1. One read session. It reads the opt-in of the mailbox
+   (``insights_store.opt_in_sql``), the owner for the screen
+   (``engine._decide_member``), at most ``limit`` messages and their files.
+   Each message has ``insights_at IS NULL`` and fewer than
+   :data:`MAX_TRIES` tries. History is in (D-EM-75). A message waits for
+   the rules for :data:`RULES_GRACE_MINUTES`, so its labels exist. After that
+   it qualifies with or without a rules stamp, because the rules never stamp
+   history or a mailbox with Auto-run off. Mail of the last
+   :data:`RECENT_HOURS` hours goes first, newest first. The backlog follows,
+   OLDEST first (§13.9.2 item 6, key squatting).
+2. The free filters of §13.5 item 3 mark a message read with no model call.
+3. For each other message: fetch and parse up to
+   ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
+   parse with no session), then the screen (stage 1), then one extraction
+   for each file and the body LAST (stage 2), each written in its own
+   session through ``write_facts``, the ONE writer of ``email_insights``.
+
+🔴 **No session is open during a model call or a parse.** Each write opens a
+new session, so a failed write never aborts a session that another write
+then commits (H-249).
+
+**The budget (§13.6).** ``llm_cap.calls_today`` reads the one counter. At
+100 % of ``EMAIL_LLM_DAILY_CALLS`` the job makes no call. At 50 % or more,
+or when the count is unknown, it reads mail of the last 24 hours only. The
+backfill script passes ``backlog=True``, ``daily_cap=False`` and a hard
+``max_calls`` instead.
+
+The log line ``email.insights.batch`` holds counts only, never mail text and
+never an amount (§13.5 item 10).
+
+Fence: ``tests/unit/test_email_insights_job.py`` (R8).
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+from acb_common import get_settings
+from gateway import decide_features
+from gateway.routes.email.automation import insights_screen
+from gateway.routes.email.automation.identity import SELF_ADDRESSES_SQL
+from gateway.routes.email.automation.insights_extract import (
+    EXTRACT_SUFFIXES,
+    VERSION,
+    Source,
+    body_source,
+    build_prompt,
+    check_answer,
+    file_source,
+)
+from gateway.routes.email.automation.insights_store import (
+    insights_enabled,
+    opt_in_sql,
+    write_facts,
+)
+from gateway.routes.email.core import _log, _tenant_session
+from sqlalchemy import text
+
+__all__ = [
+    "BATCH",
+    "DOMAINS",
+    "MAX_TRIES",
+    "BatchStats",
+    "extract_insights",
+    "job_ready",
+    "run_batch",
+]
+
+#: Messages in one batch (§13.5 item 2).
+BATCH = 10
+#: After this many failures the job marks a message read with no facts.
+MAX_TRIES = 3
+#: Mail of the last this many hours always goes first (§13.6).
+RECENT_HOURS = 24
+#: A message with no rules stamp waits this long for the rules (D-EM-75).
+RULES_GRACE_MINUTES = 60
+#: The share of the daily calls under which the job reads the backlog.
+BACKLOG_SHARE = 0.5
+#: Finance first (D-EM-37).
+DOMAINS: tuple[str, ...] = ("finance",)
+#: The output cap of one extraction call: 10 facts of about 100 tokens.
+EXTRACT_MAX_TOKENS = 1500
+#: The labels that mark a message read with no model call (§13.5 item 3).
+#: ``Receipt`` stays in, because a receipt is a finance fact.
+SKIP_LABELS: tuple[str, ...] = (
+    "Newsletter", "Marketing", "Notification", "Calendar", "Cold Email")
+#: The files that the job reads: the extraction suffixes with no image,
+#: because the job parses with no OCR (a short budget, as the drafter).
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+FILE_SUFFIXES = frozenset(EXTRACT_SUFFIXES - _IMAGE_SUFFIXES)
+
+
+@dataclass
+class BatchStats:
+    """The counts of one batch, for the log line and the backfill script.
+    Counts only, never mail text."""
+
+    read: int = 0
+    skipped: Counter[str] = field(default_factory=Counter)
+    screen: Counter[str] = field(default_factory=Counter)
+    calls: int = 0
+    facts: int = 0
+    kept: int = 0
+    drops: Counter[str] = field(default_factory=Counter)
+    failed: int = 0
+    busy: int = 0
+    stopped: str | None = None
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "read": self.read, "calls": self.calls, "facts": self.facts,
+            "kept": self.kept, "failed": self.failed, "busy": self.busy,
+            "stopped": self.stopped,
+            **{f"skip_{k}": v for k, v in sorted(self.skipped.items())},
+            **{f"screen_{k}": v for k, v in sorted(self.screen.items())},
+            **{f"drop_{k}": v for k, v in sorted(self.drops.items())},
+        }
+
+
+class _Busy(Exception):
+    """The shared reader is busy. The message waits for the next cycle and
+    counts no try (§13.5 item 4)."""
+
+
+class _OptedOut(Exception):
+    """The member turned Insights off during the batch."""
+
+
+def job_ready() -> bool:
+    """True when the job may run: the flag of the bound organization is on,
+    and the screen feature is ``on``. Reads settings only, never a session."""
+    if not insights_enabled():
+        return False
+    return decide_features.mode_for(insights_screen.FEATURE) == "on"
+
+
+async def extract_insights(account_id: str) -> BatchStats | None:
+    """The post-sync hook (§13.5 item 1). The gate runs BEFORE
+    ``as_mailbox_owner``, because ``mailbox_owner`` opens a session."""
+    if not job_ready():
+        return None
+    from gateway.routes.email.scheduler_hooks import as_mailbox_owner
+
+    return await as_mailbox_owner(run_batch)(account_id)
+
+
+_OPT_IN_SQL = text(
+    f"SELECT {opt_in_sql('s')} AS on_ "
+    "FROM (SELECT CAST(:aid AS uuid) AS aid) a "
+    "LEFT JOIN email_assistant_settings s ON s.account_id = a.aid")
+
+_RECENT = f"COALESCE(em.received_at >= now() - interval '{RECENT_HOURS} hours', false)"
+
+# The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
+# The order of the CASE gives one reason for each skip.
+_BATCH_SQL = text(
+    "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
+    "em.received_at, em.body_text, em.insights_tries, "
+    f"{_RECENT} AS recent, "
+    "CASE "
+    " WHEN LOWER(COALESCE(em.folder, '')) NOT IN ('inbox', 'archive') THEN 'folder' "
+    f" WHEN LOWER(em.from_address->>'email') IN ({SELF_ADDRESSES_SQL}) THEN 'self' "
+    " WHEN em.categories && CAST(:skip_labels AS text[]) THEN 'label' "
+    " WHEN EXISTS (SELECT 1 FROM email_cold_senders c "
+    "   WHERE c.account_id = em.account_id AND c.status = 'AI_LABELED_COLD' "
+    "   AND LOWER(c.from_email) = LOWER(em.from_address->>'email')) THEN 'cold' "
+    " WHEN EXISTS (SELECT 1 FROM email_newsletters n "
+    "   WHERE n.account_id = em.account_id "
+    "   AND LOWER(n.email) = LOWER(em.from_address->>'email')) THEN 'newsletter' "
+    " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
+    "   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id) "
+    "   THEN 'unsubscribe' "
+    "END AS skip "
+    "FROM email_messages em "
+    "WHERE em.account_id = CAST(:aid AS uuid) "
+    "AND em.insights_at IS NULL AND em.insights_tries < :max_tries "
+    "AND (em.rules_processed_at IS NOT NULL "
+    "     OR em.received_at < now() - make_interval(mins => :grace)) "
+    f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
+    f"ORDER BY {_RECENT} DESC, "
+    f"CASE WHEN {_RECENT} THEN em.received_at END DESC NULLS LAST, "
+    "em.received_at ASC NULLS LAST, em.id "
+    "LIMIT :limit")
+
+_FILES_SQL = text(
+    "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
+    "FROM email_attachments ea "
+    "WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) "
+    "ORDER BY ea.message_id, ea.created_at, ea.id")
+
+# A mark with no facts: a free filter, a screen with no domain, or the last
+# failed try. Only the job's own progress columns (D-EM-42).
+_MARK_READ_SQL = text(
+    "UPDATE email_messages SET insights_at = now() "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND insights_at IS NULL")
+
+_ADD_TRY_SQL = text(
+    "UPDATE email_messages SET insights_tries = insights_tries + 1, "
+    "insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN now() "
+    "ELSE insights_at END "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
+    "RETURNING insights_tries")
+
+
+def _suffix(name: Any) -> str:
+    name = str(name or "")
+    return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
+
+
+def _daily_limit() -> int:
+    try:
+        return int(get_settings().email_llm_daily_calls or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _budget(account_id: str) -> tuple[bool, bool]:
+    """``(may_call, backlog)`` from the one counter (§13.6)."""
+    from email_ingestion.llm_cap import calls_today
+
+    count = await calls_today(account_id)
+    limit = _daily_limit()
+    if count is None:
+        return True, False
+    if limit >= 1 and count >= limit:
+        return False, False
+    return True, limit < 1 or count < limit * BACKLOG_SHARE
+
+
+async def _mark_read(account_id: str, ids: list[str]) -> None:
+    if not ids:
+        return
+    async with _tenant_session() as db:
+        await db.execute(_MARK_READ_SQL, {"aid": account_id, "ids": ids})
+
+
+async def _add_try(account_id: str, message_id: str) -> int:
+    async with _tenant_session() as db:
+        row = (await db.execute(_ADD_TRY_SQL, {
+            "aid": account_id, "mid": message_id, "max_tries": MAX_TRIES,
+        })).fetchone()
+    return int(row.insights_tries) if row is not None else 0
+
+
+async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | None:
+    """``(id, name, text, cut)`` of one file, or None when it gives no text.
+
+    The fetch runs in its own session. The parse runs with no session.
+    Raises :class:`_Busy` when the reader is busy."""
+    from acb_skills.attachment_text import ReaderBusy, text_state
+    from acb_skills.attachment_tools import parse_bounded
+    from gateway.routes.email.transport.attachments import (
+        MAX_TEXT_INPUT_BYTES,
+        fetch_attachment_for_account,
+    )
+
+    async with _tenant_session() as db:
+        got = await fetch_attachment_for_account(
+            db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
+    if got is None or not got.content:
+        return None
+    parsed = await parse_bounded(got.content, _suffix(att.filename), ocr=False)
+    if isinstance(parsed, ReaderBusy):
+        raise _Busy
+    if isinstance(parsed, str) or text_state(parsed) != "words":
+        return None
+    return str(att.id), str(att.filename or ""), parsed.text, bool(parsed.stopped)
+
+
+async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) -> list[Any]:
+    """One stage 2 call, with no session open, and its checks."""
+    from gateway.routes.email.automation.assistant import EMAIL_TASK_TIERS
+    from gateway.routes.email.core import _llm_json
+
+    stats.calls += 1
+    data, _content, _used = await _llm_json(
+        EMAIL_TASK_TIERS["insights"], build_prompt(source, domains=domains),
+        max_tokens=EXTRACT_MAX_TOKENS, feature="insights_extract")
+    checked = check_answer(data, source, domains=domains)
+    stats.drops.update(checked.drops)
+    return checked.facts
+
+
+async def _write(account_id: str, message_id: str, attachment_id: str | None,
+                 facts: list[Any], stats: BatchStats) -> None:
+    """One write, in its OWN session, through the one writer (H-249)."""
+    async with _tenant_session() as db:
+        result = await write_facts(db, account_id, message_id, attachment_id,
+                                   VERSION, facts)
+    if result.refused == "not_opted_in":
+        raise _OptedOut
+    stats.facts += result.written
+    stats.kept += result.kept
+    stats.drops["write_dropped"] += result.dropped
+
+
+async def _one_message(account_id: str, row: Any, files: list[Any],
+                       owner: str | None, stats: BatchStats) -> None:
+    """Stage 1 and stage 2 of one message. Raises on a failure."""
+    mid = str(row.id)
+    read = []
+    for att in files:
+        got = await _read_file(account_id, att)
+        if got is not None:
+            read.append(got)
+    state = insights_screen.screen_state(
+        subject=row.subject, sender=row.sender,
+        date=row.received_at.isoformat() if row.received_at else "",
+        body=row.body_text, files=[(name, body) for _i, name, body, _c in read])
+    stats.calls += 1
+    passed = await insights_screen.screen(account_id, mid, state, DOMAINS,
+                                          member=owner)
+    if passed is None:
+        # Undecided is never a yes (D-EM-8): one more try, no facts.
+        stats.screen["undecided"] += 1
+        await _add_try(account_id, mid)
+        return
+    domains = tuple(d for d in DOMAINS if d in passed)
+    if not domains:
+        stats.screen["no_domain"] += 1
+        await _mark_read(account_id, [mid])
+        return
+    stats.screen["passed"] += 1
+    for att_id, name, body, cut in read:
+        facts = await _extract(file_source(name, body, truncated=cut), domains, stats)
+        await _write(account_id, mid, att_id, facts, stats)
+    # The body LAST: each write sets insights_at (§13.9.2 item 5).
+    facts: list[Any] = []
+    if (row.body_text or "").strip():
+        facts = await _extract(
+            body_source(row.subject, row.sender, row.received_at, row.body_text),
+            domains, stats)
+    await _write(account_id, mid, None, facts, stats)
+
+
+async def _plan(
+    account_id: str, *, limit: int, backlog: bool, stats: BatchStats,
+) -> tuple[str | None, list[tuple[Any, list[Any]]]] | None:
+    """The read session of a batch, then the marks of the free filters.
+
+    Returns None when the member chose OFF. Else the owner for the screen,
+    and each message that passed the free filters with its files."""
+    from gateway.routes.email.automation.engine import _decide_member
+
+    async with _tenant_session() as db:
+        opted = (await db.execute(_OPT_IN_SQL, {"aid": account_id})).fetchone()
+        if opted is None or not opted.on_:
+            return None
+        owner = await _decide_member(db, account_id, insights_screen.FEATURE)
+        rows = (await db.execute(_BATCH_SQL, {
+            "aid": account_id, "max_tries": MAX_TRIES,
+            "grace": RULES_GRACE_MINUTES, "backlog": backlog,
+            "skip_labels": list(SKIP_LABELS), "limit": limit,
+        })).fetchall()
+        ids = [str(r.id) for r in rows if r.skip is None]
+        file_rows = (await db.execute(_FILES_SQL, {"ids": ids})).fetchall() if ids else []
+
+    files: dict[str, list[Any]] = {}
+    for f in file_rows:
+        if _suffix(f.filename) in FILE_SUFFIXES:
+            files.setdefault(str(f.message_id), []).append(f)
+
+    skip_ids: list[str] = []
+    todo: list[tuple[Any, list[Any]]] = []
+    for r in rows:
+        stats.read += 1
+        mine = files.get(str(r.id), [])[: insights_screen.FILE_LIMIT]
+        reason = r.skip
+        if reason is None and not (r.body_text or "").strip() and not mine:
+            reason = "empty"
+        if reason is not None:
+            stats.skipped[reason] += 1
+            skip_ids.append(str(r.id))
+        else:
+            todo.append((r, mine))
+    await _mark_read(account_id, skip_ids)
+    return owner, todo
+
+
+async def run_batch(
+    account_id: str, *, limit: int = BATCH, backlog: bool | None = None,
+    max_calls: int | None = None, daily_cap: bool = True,
+) -> BatchStats:
+    """One batch of one mailbox. The caller binds the tenant and the owner
+    (``as_mailbox_owner``). ``backlog`` None follows the throttle of §13.6.
+    ``max_calls`` is a hard cap on the model calls of this batch, screen
+    and extraction both. ``daily_cap`` False skips the 100 % stop (the
+    backfill script, which carries its own cap)."""
+    from email_ingestion.llm_cap import LLMBudgetExhausted
+
+    stats = BatchStats()
+    may_call, under_share = await _budget(account_id)
+    if daily_cap and not may_call:
+        stats.stopped = "daily_cap"
+        _log.info("email.insights.batch", account_id=account_id, **stats.fields())
+        return stats
+    read_backlog = under_share if backlog is None else backlog
+
+    plan = await _plan(account_id, limit=limit, backlog=read_backlog, stats=stats)
+    if plan is None:
+        stats.stopped = "opted_out"
+        return stats
+    owner, todo = plan
+
+    for r, mine in todo:
+        # The hard cap: a screen, each file and the body.
+        if max_calls is not None and stats.calls + 2 + len(mine) > max_calls:
+            stats.stopped = "max_calls"
+            break
+        if daily_cap and stats.calls and not (await _budget(account_id))[0]:
+            stats.stopped = "daily_cap"
+            break
+        try:
+            await _one_message(account_id, r, mine, owner, stats)
+        except LLMBudgetExhausted:
+            stats.stopped = "budget"
+            break
+        except _OptedOut:
+            stats.stopped = "opted_out"
+            break
+        except _Busy:
+            stats.busy += 1
+        except Exception as exc:  # one message, never the batch
+            stats.failed += 1
+            _log.warning("email.insights.message_failed", account_id=account_id,
+                         message_id=str(r.id), error_type=type(exc).__name__)
+            try:
+                tries = await _add_try(account_id, str(r.id))
+                if tries >= MAX_TRIES:
+                    _log.info("email.insights.gave_up", account_id=account_id,
+                              message_id=str(r.id), tries=tries)
+            except Exception as exc2:  # the next cycle tries again
+                _log.warning("email.insights.try_not_counted", account_id=account_id,
+                             error_type=type(exc2).__name__)
+    _log.info("email.insights.batch", account_id=account_id, **stats.fields())
+    return stats

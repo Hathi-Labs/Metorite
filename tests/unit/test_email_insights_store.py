@@ -23,8 +23,9 @@ R7 fences named here:
 * ``email-insights-cascade`` (R8): a delete of the message deletes its facts.
   A delete of the mailbox deletes its facts.
 * ``email-insights-opt-in`` (R8): the column is NOT NULL with a default of
-  false, and a mailbox with no settings row reads ``insights_enabled`` false
-  through the real GET handler.
+  false, and ``insights_chosen_at`` (migration 657) is nullable. D-EM-75
+  (owner 2026-12-08): a mailbox with no settings row reads ``insights_enabled``
+  true through the real GET handler, and only a stamped choice turns it OFF.
 
 **R8.** The real SQL against the phase-4-promoted two-org catalog of
 ``test_h3_rls_promotion_rehearsal``, as the role ``acb_app_h3rls``
@@ -423,8 +424,10 @@ def _attachment(admin, *, org: str, message_id: str) -> str:
 def _opt_in(admin, *, org: str, account_id: str, on: bool = True) -> None:
     with admin.begin() as c:
         c.execute(text(
+            # D-EM-75: a stored choice carries its stamp (migration 657).
             "INSERT INTO email_assistant_settings (account_id, insights_enabled, "
-            "organization_id) VALUES (CAST(:a AS uuid), :on, CAST(:o AS uuid))"),
+            "insights_chosen_at, organization_id) "
+            "VALUES (CAST(:a AS uuid), :on, now(), CAST(:o AS uuid))"),
             {"a": account_id, "on": on, "o": org})
 
 
@@ -808,20 +811,34 @@ class TestTheMailboxCheck:
         finally:
             _purge(p.admin_engine, f"%-{tag}@t14a.test")
 
-    async def test_a_mailbox_that_is_not_opted_in_writes_nothing(
+    async def test_a_mailbox_whose_member_chose_off_writes_nothing(
         self, promoted, app_engine,  # noqa: F811
     ):
+        """D-EM-75 (owner 2026-12-08): no settings row, and a row with no
+        stamp, read ON. Only a stamped false (the member's choice) is OFF."""
         p, tag = promoted, uuid.uuid4().hex[:8]
         no_row = _mailbox(p, p.org_a, tag, opted_in=False)
+        unstamped = _mailbox(p, p.org_a, tag, opted_in=False)
         off = _mailbox(p, p.org_a, tag, opted_in=False)
+        with p.admin_engine.begin() as c:
+            # A save of another field writes false with no stamp.
+            c.execute(text(
+                "INSERT INTO email_assistant_settings (account_id, "
+                "insights_enabled, organization_id) "
+                "VALUES (CAST(:a AS uuid), false, CAST(:o AS uuid))"),
+                {"a": unstamped.aid, "o": p.org_a})
         _opt_in(p.admin_engine, org=p.org_a, account_id=off.aid, on=False)
         try:
-            for box in (no_row, off):
+            for box in (no_row, unstamped):
                 mail = _message(p.admin_engine, org=p.org_a, account_id=box.aid)
                 res = await _write(p, p.org_a, box.aid, mail, None, "fin-1",
                                    [_invoice()])
-                assert res.refused == "not_opted_in"
-                assert _facts(p.admin_engine, account_id=box.aid) == []
+                assert res.refused is None and res.written == 1
+            mail = _message(p.admin_engine, org=p.org_a, account_id=off.aid)
+            res = await _write(p, p.org_a, off.aid, mail, None, "fin-1",
+                               [_invoice()])
+            assert res.refused == "not_opted_in"
+            assert _facts(p.admin_engine, account_id=off.aid) == []
         finally:
             _purge(p.admin_engine, f"%-{tag}@t14a.test")
 
@@ -965,7 +982,7 @@ class TestTheOptIn:
         assert (tries.is_nullable, tries.column_default) == ("NO", "0")
         assert "WHERE (insights_at IS NULL)" in index
 
-    async def test_a_missing_settings_row_reads_false(
+    async def test_a_missing_settings_row_reads_on(
         self, promoted, app_engine,  # noqa: F811
     ):
         p, tag = promoted, uuid.uuid4().hex[:8]
@@ -975,13 +992,26 @@ class TestTheOptIn:
             async with _as_member(p, p.org_b):
                 body = await assistant_mod.get_assistant_settings(
                     account_id=box.aid, user=user)
-                assert body["insights_enabled"] is False
+                # D-EM-75: ON by default.
+                assert body["insights_enabled"] is True
+                # A body with no marker changes no choice.
                 req = assistant_mod.AssistantSettingsModel.model_validate(
-                    {**body, "insights_enabled": True})
+                    {**body, "insights_enabled": False})
                 put = await assistant_mod.put_assistant_settings(req=req, user=user)
                 assert put["insights_enabled"] is True
+                # The member's own act, with the marker, turns it OFF.
+                req = assistant_mod.AssistantSettingsModel.model_validate(
+                    {**body, "insights_enabled": False, "insights_choice": True})
+                put = await assistant_mod.put_assistant_settings(req=req, user=user)
+                assert put["insights_enabled"] is False
                 again = await assistant_mod.get_assistant_settings(
                     account_id=box.aid, user=user)
-                assert again["insights_enabled"] is True
+                assert again["insights_enabled"] is False
+                # A later save of another field keeps the choice.
+                req = assistant_mod.AssistantSettingsModel.model_validate(again)
+                await assistant_mod.put_assistant_settings(req=req, user=user)
+                kept = await assistant_mod.get_assistant_settings(
+                    account_id=box.aid, user=user)
+                assert kept["insights_enabled"] is False
         finally:
             _purge(p.admin_engine, f"%-{tag}@t14a.test")

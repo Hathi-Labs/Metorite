@@ -124,13 +124,18 @@ class ImportEstimateModel(BaseModel):
     source: str = "provider"
 
 
-_ACCOUNT_SQL = (
-    "SELECT ea.id, ea.provider, ea.credentials_encrypted, "
-    "COALESCE(s.insights_enabled, false) AS insights_opt_in "
-    "FROM email_accounts ea "
-    "LEFT JOIN email_assistant_settings s ON s.account_id = ea.id "
-    "WHERE ea.id = CAST(:id AS uuid) AND "
-)
+def _account_sql() -> str:
+    """The read of the mailbox, with its Insights opt-in through the ONE text
+    ``insights_store.opt_in_sql`` (D-EM-75). A missing row reads ON."""
+    from gateway.routes.email.automation.insights_store import opt_in_sql
+
+    return (
+        "SELECT ea.id, ea.provider, ea.credentials_encrypted, "
+        f"{opt_in_sql('s')} AS insights_opt_in "
+        "FROM email_accounts ea "
+        "LEFT JOIN email_assistant_settings s ON s.account_id = ea.id "
+        "WHERE ea.id = CAST(:id AS uuid) AND "
+    )
 
 
 def _windows(now: datetime, bound: int, custom: datetime | None) -> list[tuple[int | None, datetime]]:
@@ -296,7 +301,7 @@ async def import_estimate(
     # and a refused connect reach the handlers of main.py.
     async with _tenant_session() as db:
         row = (await db.execute(
-            text(_ACCOUNT_SQL + mailbox_predicate("ea", uid="uid")),
+            text(_account_sql() + mailbox_predicate("ea", uid="uid")),
             {"id": aid, "uid": owner},
         )).fetchone()
     if row is None:

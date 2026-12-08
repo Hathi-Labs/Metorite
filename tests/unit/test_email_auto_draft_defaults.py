@@ -235,8 +235,8 @@ async def test_the_get_for_a_new_mailbox_answers_the_shared_fixture() -> None:
     # on ON, so these lines pin the decision itself (D-EM-6).
     assert _FIXTURE["draft_replies"] is False
     assert _FIXTURE["follow_up_auto_draft"] is False
-    # Insights is OFF for a new mailbox (D-EM-39, EM-T14a).
-    assert _FIXTURE["insights_enabled"] is False
+    # Insights is ON for a new mailbox (D-EM-75, owner 2026-12-08).
+    assert _FIXTURE["insights_enabled"] is True
     # Auto-run is OFF for a new GMAIL mailbox (WS-17 EM-G11c2, G2).
     assert _FIXTURE["auto_run"] is False
     model = AssistantSettingsModel(account_id="a0000000-0000-4000-8000-00000000000a")
@@ -284,15 +284,23 @@ async def test_the_put_answer_keeps_morning_brief_enabled() -> None:
 
 
 async def test_the_put_stores_and_answers_insights_enabled() -> None:
-    """EM-T14a: the PUT binds the opt-in, and the answer carries it back."""
+    """EM-T14b-2 (D-EM-75): the PUT writes the choice only with the marker
+    ``insights_choice``, and the answer carries the stored rule back. A body
+    with no marker keeps the stored value and its stamp."""
     db = _db()
-    res = await _put(db, {"insights_enabled": True})
+    await _put(db, {"insights_enabled": False, "insights_choice": True})
     (sql, insert), = _executed(db, "INSERT INTO email_assistant_settings")
-    assert insert["ins"] is True
-    assert "insights_enabled = EXCLUDED.insights_enabled" in sql
-    assert res["insights_enabled"] is True
+    assert insert["ins"] is False and insert["ins_choice"] is True
+    assert "THEN EXCLUDED.insights_enabled" in sql
+    assert "ELSE email_assistant_settings.insights_enabled END" in sql
+    assert "ELSE email_assistant_settings.insights_chosen_at END" in sql
+    plain = _db()
+    await _put(plain, {"insights_enabled": False})
+    (_sql, params), = _executed(plain, "INSERT INTO email_assistant_settings")
+    assert params["ins_choice"] is False
+    # No stamp RETURNed reads ON (the fake row of ``_db`` has none).
     off = await _put(_db(), {})
-    assert off["insights_enabled"] is False
+    assert off["insights_enabled"] is True
 
 
 # ── generate_writing_style can create the first settings row ────────────────

@@ -2693,6 +2693,15 @@ async def _account_sync_loop(
                             "sync.classify_threads_failed account_id=%s error=%s",
                             account_id, str(exc),
                         )
+                # WS-17 EM-T14b-2: the Insights job, every cycle. Its gate
+                # (EMAIL_INSIGHTS) runs before any session opens.
+                try:
+                    await run_hook(hooks.extract_insights, account_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "sync.extract_insights_failed account_id=%s error=%s",
+                        account_id, str(exc),
+                    )
                 # Send a scheduled digest if one is due (opt-in per account).
                 try:
                     await run_hook(hooks.send_digest, account_id)

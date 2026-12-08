@@ -376,9 +376,12 @@ def _mailbox(admin, *, org: str, owner: str, label: str,
             {"u": owner, "m": f"{label}-{owner}", "o": org,
              "pooled": pooled}).scalar_one())
         c.execute(text(
+            # D-EM-75: OFF is a stamped choice of the member (migration 657).
             "INSERT INTO email_assistant_settings (account_id, "
-            "insights_enabled, organization_id) "
-            "VALUES (CAST(:a AS uuid), :on, CAST(:o AS uuid))"),
+            "insights_enabled, insights_chosen_at, organization_id) "
+            "VALUES (CAST(:a AS uuid), :on, "
+            "CASE WHEN CAST(:on AS boolean) THEN NULL ELSE now() END, "
+            "CAST(:o AS uuid))"),
             {"a": aid, "on": opted_in, "o": org})
         mid = str(c.execute(text(
             "INSERT INTO email_messages (account_id, provider_message_id, "

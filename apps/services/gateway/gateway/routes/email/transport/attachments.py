@@ -244,6 +244,24 @@ async def _fetch_owned_attachment(
     if max_bytes is not None and (row.size_bytes or 0) > max_bytes:
         raise HTTPException(status_code=413, detail=_too_large(max_bytes))
 
+    return await _bytes_of_row(
+        db, row, org_id=user.organization_id,
+        user_email=user.email or "anonymous", max_bytes=max_bytes)
+
+
+async def _bytes_of_row(
+    db: Any, row: Any, *, org_id: Any, user_email: str | None,
+    max_bytes: int | None,
+) -> _OwnedAttachment:
+    """The bytes of an attachment row that a caller already proved it may
+    read: the cache, then the provider, then a cache write.
+
+    The ONE inner fetch of :func:`_fetch_owned_attachment` (the owner proof of
+    a member) and :func:`fetch_attachment_for_account` (the account proof of
+    a background job). Both share the cache and its caps (§13.5 item 4).
+    ``user_email`` None selects the unscoped loader of ``provider_session``,
+    which the background jobs use.
+    """
     # ── Ownership confirmed — NOW it's safe to serve from the Redis cache.
     #    Reading the cache before this check was an IDOR: any caller who knew
     #    an attachment_id could pull another user's cached bytes. ──
@@ -254,7 +272,6 @@ async def _fetch_owned_attachment(
     #    The key holds the id of the ROW, never the path text (review round
     #    1): `uuid.UUID` and asyncpg read an upper-case id and extra hyphens,
     #    and each spelling used to write its own 15 MB entry.
-    org_id = user.organization_id
     use_cache = bool(org_id)
     cached: bytes | None = None
     if use_cache:
@@ -274,7 +291,7 @@ async def _fetch_owned_attachment(
     # 401'd) and never persisting a rotated refresh token (silently dropped,
     # so the NEXT request re-authed from a stale token).
     async with provider_session(
-        db, user.email or "anonymous", account_id=str(row.account_id),
+        db, user_email, account_id=str(row.account_id),
     ) as sess:
         content = await sess.provider.get_attachment(
             row.provider_message_id, row.provider_attachment_id
@@ -298,6 +315,46 @@ async def _fetch_owned_attachment(
             pass
 
     return _OwnedAttachment(row=row, content=content or b"")
+
+
+#: The columns that :func:`_bytes_of_row` reads, by the ACCOUNT of a job.
+_ACCOUNT_FILE_SQL = text(
+    """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
+              ea.provider_attachment_id, ea.storage_path,
+              em.provider_message_id, em.account_id, p.provider
+       FROM email_attachments ea
+       JOIN email_messages em ON ea.message_id = em.id
+       JOIN email_accounts p ON em.account_id = p.id
+       WHERE ea.id = CAST(:aid AS uuid)
+         AND em.account_id = CAST(:account_id AS uuid)""")
+
+
+async def fetch_attachment_for_account(
+    db: Any, attachment_id: str, account_id: str, *, max_bytes: int,
+) -> _OwnedAttachment | None:
+    """The row and the bytes of a file of the mailbox ``account_id``, or None.
+
+    WS-17 EM-T14b-2 (§13.5 item 4). A background job holds an account id
+    from the loop, never a member request. The SQL binds the account, so a
+    file of another mailbox answers None (fence: M6 of §13.9.2). Row level
+    security binds the organization, which comes from ``current_tenant()``.
+    A file over ``max_bytes`` by its stored size answers None before the
+    cache and the provider. The caller opens the tenant session. The
+    provider fetch runs inside it, as for the route.
+    """
+    from gateway.db import current_tenant
+
+    aid = _canonical_uuid(attachment_id)
+    acc = _canonical_uuid(account_id)
+    if aid is None or acc is None:
+        return None
+    row = (await db.execute(
+        _ACCOUNT_FILE_SQL, {"aid": aid, "account_id": acc})).fetchone()
+    if row is None or (row.size_bytes or 0) > max_bytes:
+        return None
+    org = current_tenant()
+    return await _bytes_of_row(db, row, org_id=str(org) if org else None,
+                               user_email=None, max_bytes=max_bytes)
 
 
 @router.get("/attachments/{attachment_id}/download")
