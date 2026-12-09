@@ -52,6 +52,7 @@ def build_address_app(
     machine_check: Callable[[Settings], str | None] | None = None,
     build_mcp: Callable[[Any, LiveSettings, CopyStore | None], Any] | None = None,
     credentials: Any = None,
+    setup_key_check: Callable[[str], bool] | None = None,
 ) -> ASGIApp:
     """The app of address mode: ``/mcp``, ``/health`` and the setup page.
 
@@ -65,6 +66,10 @@ def build_address_app(
 
     BC-OP-4b: *credentials* is the store of the BC credential, or None. Only
     the setup page writes it (``setup/bc_routes.py``).
+
+    CONN-7h: *setup_key_check* is True for a live key of the setup pipe of the
+    Windows service, or None. The setup guard takes it beside the stored
+    setup secret.
     """
     live = settings if isinstance(settings, LiveSettings) else LiveSettings(settings)
     settings = live.current
@@ -102,6 +107,7 @@ def build_address_app(
             on_machine_saved=on_machine_saved,
             machine_check=machine_check,
             credentials=credentials,
+            extra_setup_key=setup_key_check,
         )
     )
     guard = BearerGuard(app, secrets)

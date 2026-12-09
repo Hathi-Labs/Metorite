@@ -1465,6 +1465,10 @@ Flip it together with `STUDIO_REVISIONS_ORGS`, for the same orgs. The rules of
 the pack tell the member that each file save writes a draft revision that they
 can undo. Only `STUDIO_REVISIONS_ORGS` opens the save history and the revert.
 
+This flag alone also puts the `purpose` of an installed app into its nav entry.
+The store build flag can stay off. A flip back to off does not remove the
+purposes that earlier installs wrote.
+
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin

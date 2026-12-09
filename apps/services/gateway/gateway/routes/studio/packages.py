@@ -773,7 +773,8 @@ def _store_errors() -> Iterator[None]:
             "Nothing was published.",
             "problems": [
                 {"kind": p.kind, "object": p.object, "field": p.field, "rule": p.rule,
-                 "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
+                 "message": p.message, "budget": bool(p.budget)}
+                for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
         detail = {"code": DRAFT_CHANGED, "message": str(exc)}
@@ -997,6 +998,17 @@ def _draft_author(user: UserContext) -> store.Author:
     return store.member_author(user.email)
 
 
+def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
+    """The flags of the session org for the keys that an org off them may not add (STU-LAND, task 5554).
+    The org is the session's, never input (R5). ``store.dark_key_errors`` holds the rule.
+    ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``.
+    """
+    org = user.organization_id
+    keys: dict[str, bool] = {}
+    keys["samples"] = code_first_on(org)
+    return {"open_keys": keys}
+
+
 async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], *,
                           resume: bool = False) -> tuple[store.Package, bool]:
     """Create a private draft package of the caller from *manifest*, in the
@@ -1033,7 +1045,8 @@ async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], 
             "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
             "that one member holds."})
     # The author comes from the session and the bound stamp (G17, R5).
-    package = await store.create_package(db, user.email, manifest, author=_draft_author(user))
+    package = await store.create_package(db, user.email, manifest, author=_draft_author(user),
+                                         **_dark_keys_open(user))
     return package, True
 
 
@@ -1156,11 +1169,22 @@ async def list_packages(
     return out
 
 
+def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
+    """*manifest* with no ``samples`` of an object. The sample rows fill the preview of the owner's draft
+    (STU-CF-R3), so a viewer never reads them (STU-LAND review P2.6, ``studio_consent.NO_REACH``)."""
+    objects = manifest.get("objects")
+    if not isinstance(objects, list) or not any(isinstance(o, dict) and "samples" in o for o in objects):
+        return manifest
+    return {**manifest, "objects": [{k: v for k, v in o.items() if k != "samples"} if isinstance(o, dict)
+                                    else o for o in objects]}
+
+
 def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
-    version and its manifest. It names no owner, no slug and no draft."""
+    version and its manifest, with no sample rows. It names no owner, no slug
+    and no draft. The hash is the hash of the installed version."""
     return {"id": app.id, "name": app.name, "description": app.description,
-            "access": viewer.VIEWER, "version": app.version, "manifest": app.manifest,
+            "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
             "manifest_hash": manifest_hash(app.manifest)}
 
 
@@ -1220,7 +1244,7 @@ async def save_draft(
             # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
                                                   author=_draft_author(user),
-                                                  expected_hash=expected)
+                                                  expected_hash=expected, **_dark_keys_open(user))
         if package is None:
             raise _not_found()
     return {"package": _package_out(package),
@@ -1613,8 +1637,10 @@ async def save_draft_tree(
     line, path, message}``. A changed file under ``logic/`` is 409
     ``module_read_only``. A path that no round trip keeps is 409
     ``path_collision``. The code-right gate runs only when the file set
-    changed (403). Each refusal writes nothing. Only the owner saves, and
-    each other caller gets the one 404 body. Answers the new ``tree_sha``."""
+    changed (403). A key that the org may not add off its flag is 422, as in
+    ``PUT /draft`` (``_dark_keys_open``, STU-LAND). Each refusal writes nothing.
+    Only the owner saves, and each other caller gets the one 404 body. Answers
+    the new ``tree_sha``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
@@ -1637,7 +1663,7 @@ async def save_draft_tree(
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
                     db, user.email, pid, manifest, files, base=base,
-                    author=_draft_author(user), studio_held=held)
+                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record}
@@ -1808,8 +1834,11 @@ async def save_screen_check(
     pid = _package_id(package_id)
     raw = await _raw_body(request, screen_checks.MAX_CHECK_BODY_BYTES,
                           screen_checks.CHECK_BODY_OVER_CAP)
+    # STU-LAND (task 5554): the folder screen of STU-CF-R2 is for an org on STUDIO_CODE_FIRST_ORGS. Each
+    # other org keeps main's one shape and main's words.
+    folder = code_first_on(user.organization_id)
     try:
-        check = screen_checks.parse_check(_parse_json(raw))
+        check = screen_checks.parse_check(_parse_json(raw), folder=folder)
     except screen_checks.CheckRefused as exc:
         raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
     found = await _checked_draft(user, pid)
@@ -1818,8 +1847,8 @@ async def save_screen_check(
             "code": DRAFT_CHANGED,
             "message": "The draft files changed after the compile. Nothing was stored."})
     if check.entry not in found.files:
-        raise _unprocessable(screen_checks.CHECK_NOT_A_SCREEN, [
-            {"path": "$.entry", "message": screen_checks.CHECK_NOT_A_SCREEN}])
+        raise _unprocessable(screen_checks.not_a_screen(folder), [
+            {"path": "$.entry", "message": screen_checks.not_a_screen(folder)}])
     try:
         await screen_checks.store_check(str(user.organization_id), user.email, pid, check)
     except screen_checks.CheckUnavailable:
@@ -1842,12 +1871,13 @@ async def get_screen_checks(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     found = await _checked_draft(user, pid)
-    screens = screen_checks.screen_paths(found.files)
+    folder = code_first_on(user.organization_id)
+    screens = screen_checks.screen_paths(found.files, folder=folder)
     results: dict[str, dict[str, Any]] = {}
     if found.sha256 is not None and screens:
         try:
             results = await screen_checks.read_checks(
-                str(user.organization_id), user.email, pid, found.sha256, screens)
+                str(user.organization_id), user.email, pid, found.sha256, screens, folder=folder)
         except screen_checks.CheckUnavailable:
             raise _check_unavailable() from None
     return {"based_on": found.sha256, "screens": screens, "results": results}

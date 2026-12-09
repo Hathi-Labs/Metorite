@@ -28,11 +28,17 @@ export interface RevisionsPanelProps {
   filesBasedOn?: string | null;
   /** A restore landed. The page adopts the draft and reloads. */
   onRestored: (next: PackageDraft) => void;
+  /** STU-CF-R2: the panel sits in a sheet that has its own title, so it draws no heading and no top rule. */
+  bare?: boolean;
+  /** STU-CF-R2: one press on "Undo last step" asks to restore the version before the current one. */
+  undoStep?: boolean;
+  /** STU-CF-R2: the words for an org with the revisions off. Absent, the panel draws nothing. */
+  offLine?: string;
 }
 
 type View = { kind: "loading" } | { kind: "off" } | { kind: "failed" } | { kind: "rows"; rows: Revision[]; next: number | null };
 
-export default function RevisionsPanel({ pkg, draft, dirty, filesBasedOn = null, onRestored }: RevisionsPanelProps) {
+export default function RevisionsPanel({ pkg, draft, dirty, filesBasedOn = null, onRestored, bare = false, undoStep = false, offLine }: RevisionsPanelProps) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [more, setMore] = useState(false);
   const [asked, setAsked] = useState<Revision | null>(null);
@@ -92,11 +98,19 @@ export default function RevisionsPanel({ pkg, draft, dirty, filesBasedOn = null,
     setLines(end.problems);
   }
 
+  if (view.kind === "off" && offLine) return <p role="status" className="px-3 py-2 text-xs text-muted-foreground">{offLine}</p>;
   if (view.kind === "off" || view.kind === "loading") return null;
   const copy = asked ? restoreCopy(asked, dirty) : null;
   return (
-    <section aria-label="History" className="border-t border-border" data-revisions>
-      <h3 className="px-3 pt-2 text-xs font-medium text-muted-foreground">History</h3>
+    <section aria-label="History" className={bare ? undefined : "border-t border-border"} data-revisions>
+      {bare ? null : <h3 className="px-3 pt-2 text-xs font-medium text-muted-foreground">History</h3>}
+      {undoStep && view.kind === "rows" && view.rows.length > 1 ? (
+        <div className="px-3 pt-2">
+          <Button variant="secondary" size="sm" icon="Undo2" onClick={() => { setProblem(null); setLines([]); setAsked(view.rows[1]); }}>
+            Undo last step
+          </Button>
+        </div>
+      ) : null}
       {view.kind === "failed" ? (
         <div className="space-y-1 px-3 py-2">
           <p role="status" className="text-xs text-muted-foreground">{LIST_FAILED}</p>
