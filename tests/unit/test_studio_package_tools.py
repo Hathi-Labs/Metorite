@@ -2641,14 +2641,37 @@ async def test_one_build_refuses_a_second_app_with_another_manifest_id(gw, code_
         first = await _save(_visit("visits", name="Install visits"))
         out = await st.studio_save(_visit("visit-log", name="Visit log"))
         assert out["ok"] is False and out["package_id"] == first["package_id"]
-        assert _msg(out) == ("This build already made the app «Install visits». Finish that app here, "
-                             "or start a new chat for another app.")
+        assert _msg(out) == st._ONE_BUILD_ONE_APP.format(name="«Install visits»")
+        assert "send its package_id" in _msg(out) and "start a new chat" in _msg(out)
         assert len(gw.packages) == 1
         assert gw.packages[first["package_id"]]["manifest"]["name"] == "Install visits"
     with artifact_context_scope():
         bind_artifact_context(no_egress=False, run_id="run-another")
         await _save(_visit("tickets", name="Tickets"))
     assert len(gw.packages) == 2
+
+
+async def test_a_new_app_draft_that_kept_its_id_takes_both_ids_of_the_build(gw, code_first) -> None:
+    """STU-LAND re-review P1 of PR 4138. The dock binds the "New app" draft ``app-x1``. Mira saves ``visits``
+    into it, and ``_keep_draft_id`` keeps ``app-x1``. A later save with no package id names the same app by
+    the kept id or by the id that Mira sent, so neither is refused. Mutation: remember only the sent id
+    -> the save of ``app-x1`` is refused -> red."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    blank = await _save(_visit("app-x1", name="New app"))
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-new-app", studio_package_id=blank["package_id"])
+        first = await st.studio_save(_visit("visits", name="Install visits"), "", blank["based_on"])
+        assert first["ok"], first
+        assert gw.packages[blank["package_id"]]["manifest"]["id"] == "app-x1"
+        kept = await st.studio_save(_visit("app-x1", name="Install visits 2"))
+        assert kept["ok"], kept
+        sent = await st.studio_save(_visit("visits", name="Install visits 3"))
+        assert sent["ok"], sent
+        other = await st.studio_save(_visit("tickets", name="Tickets"))
+        assert other["ok"] is False and other["package_id"] == blank["package_id"]
+    assert len(gw.packages) == 1
+    assert gw.packages[blank["package_id"]]["manifest"]["name"] == "Install visits 3"
 
 
 async def test_a_second_save_of_the_same_app_goes_into_the_one_package(gw, code_first) -> None:
