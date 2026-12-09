@@ -629,22 +629,34 @@ def _is_oauth(conn: store.Connection) -> bool:
     return (conn.provider_meta or {}).get("auth") == store.AUTH_OAUTH
 
 
-def _link_kind(conn: store.Connection) -> str:
-    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
-    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
-    facts = (conn.provider_meta or {}).get("connector")
-    if not isinstance(facts, dict):
+def _kind_of(facts: Any) -> str:
+    """The ``kind`` of a ``connector`` fact map, trimmed and in lower case,
+    or an empty text. The one reader of the kind (BC-OP-4a, §3.8.15.1)."""
+    if not isinstance(facts, Mapping):
         return ""
     return str(facts.get("kind") or "").strip().lower()
 
 
-def _kind_dark(org: str, conn: store.Connection) -> bool:
-    """True when the kind of the ``link`` row is gated off for *org*: the
-    kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The run
-    read and the meta read then drop the row (§3.8.15.7)."""
+def _link_kind(conn: store.Connection) -> str:
+    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
+    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
+    return _kind_of((conn.provider_meta or {}).get("connector"))
+
+
+def _kind_gated_off(org: str, facts: Any) -> bool:
+    """True when the kind in the ``connector`` facts is gated off for *org*:
+    the kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The one
+    copy of the gate: the run read, the meta read and the console list call it
+    (§3.8.15.7)."""
     from acb_auth import connector_pairing
 
-    return not connector_pairing.connector_kind_allowed(_link_kind(conn), org)
+    return not connector_pairing.connector_kind_allowed(_kind_of(facts), org)
+
+
+def _kind_dark(org: str, conn: store.Connection) -> bool:
+    """True when the kind of the ``link`` row is gated off for *org*. The run
+    read and the meta read then drop the row (§3.8.15.7)."""
+    return _kind_gated_off(org, (conn.provider_meta or {}).get("connector"))
 
 
 def _is_link(conn: store.Connection) -> bool:
@@ -1514,12 +1526,14 @@ async def link_display_state(org: str, srv: StoredServer,
     of the live credential. So the console and the run read share one rule.
 
     The result is a :class:`LinkView` only when the target status is
-    ``connected``. Its code is the code of the target, so a fresh poll with
-    Tally down shows as a ``connected`` row does. A revoked credential, an
-    old poll (a poll from before the claim) or a stale health gives ``None``.
-    ``None`` also means: the stored row is not ``needs_reconnect``, the org is
-    off ``LINK_CONNECTOR_ORGS``, the kind is gated off for the org
-    (:func:`_kind_dark`), or a Redis fault. The org comes from the session,
+    ``connected``. Its code is the code of the target: ``None`` for a fresh
+    poll with Tally up, and :data:`LINK_SOURCE_DOWN` with Tally down. A
+    revoked credential, an old poll (a poll from before the claim) or a stale
+    health gives ``None``. ``None`` also means: the stored row is not
+    ``needs_reconnect``, the org is off ``LINK_CONNECTOR_ORGS``, the kind is
+    gated off for the org (:func:`_kind_gated_off`), a Redis fault, or a
+    fault of the credential read. A fault never raises, because a raise
+    would drop every MCP row of the list. The org comes from the session,
     never from a request input (R5).
 
     Cost: one health read under a link slot (one Redis ``GET``) for each
@@ -1531,15 +1545,21 @@ async def link_display_state(org: str, srv: StoredServer,
     if (srv.status != store.STATUS_NEEDS_RECONNECT or not srv.connection_id
             or srv.transport != LINK_TRANSPORT
             or not connector_pairing.link_connector_allowed(org)
-            or not connector_pairing.connector_kind_allowed(
-                str(srv.connector.get("kind") or "").strip().lower(), org)):
+            or _kind_gated_off(org, srv.connector)):
         return None
     health = await _read_link_health(org, srv.connection_id, srv.name)
     when = time.time() if now is None else now
     if health is _HEALTH_FAULT or not _link_write_wanted(srv, health, when):
         return None
-    async with tenant_session(org) as db:
-        since = await connector_pairing.live_credential_at(db, org, srv.connection_id)
+    try:
+        async with tenant_session(org) as db:
+            since = await connector_pairing.live_credential_at(db, org, srv.connection_id)
+    except Exception as exc:  # the class only: a message can echo a value
+        # A display fault must never drop the MCP rows of the list: the
+        # source would read as unavailable. The stored row stays.
+        _log.warning("mcp.link_display_unavailable", name=srv.name,
+                     error=type(exc).__name__)
+        return None
     target = _link_target(srv, since, health, when)
     if target is None or target[0] != store.STATUS_CONNECTED:
         return None

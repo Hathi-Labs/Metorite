@@ -248,7 +248,8 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
  *
  * The row is the one that the approval wrote, found by its name. While it
  * waits for the customer, the line says so. A `connected` row with no error
- * and a poll time means that the program polled with its source up. A row
+ * and a poll time means that the program polled with its source up. So does a
+ * `needs_reconnect` row with `link_first_poll_at` (LCJ-1b). A row
  * older than the approval (`approvedAtMs`) is a past pairing, so the line waits. Any other state takes the
  * line of the connection list (`linkStateLine`), so the two never disagree.
  */
@@ -268,12 +269,16 @@ export function liveLine(
     const stamp = Date.parse(String(row.detail?.notice_accepted_at ?? ""));
     if (Number.isNaN(stamp) || stamp < approvedAtMs) return waiting;
   }
+  const connectedLine = kind === BC_KIND ? "Connected. Business Central answers." : "Connected. TallyPrime is open.";
+  // LCJ-1b: a row that is still `needs_reconnect` in the store, with a first poll
+  // after this approval. The next run read saves it as `connected`.
+  if (row.link_first_poll_at) return connectedLine;
   if (row.status === "needs_reconnect") {
     const line = linkStateLine(row, nowMs);
     return line === "Pair this machine again." ? line : waiting;
   }
   if (row.status === "connected" && row.last_sync_at) {
-    return kind === BC_KIND ? "Connected. Business Central answers." : "Connected. TallyPrime is open.";
+    return connectedLine;
   }
   return linkStateLine(row, nowMs) ?? waiting;
 }

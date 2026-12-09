@@ -49,6 +49,12 @@ export interface Connection {
   owner: string | null;
   status: ConnectionStatus;
   last_sync_at: string | null;
+  /**
+   * LCJ-1b (task 5826): the program polled, and the next run read saves the
+   * row as `connected`. An ISO time on a `link` row that is `needs_reconnect`
+   * in the store. Only the connect guide reads it.
+   */
+  link_first_poll_at?: string | null;
   last_error: string | null;
   setup_href: string | null;
   can_disconnect: boolean;

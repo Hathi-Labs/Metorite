@@ -1,9 +1,10 @@
-"""R8 — the console shows a paired link row as ``connected`` at its first
-fresh poll, with no agent run (LCJ-1b, task 5826).
+"""R8 — the console list carries the first poll of a paired link row, with no
+agent run (LCJ-1b, task 5826).
 
 Spec: ``project-docs/specs/integrations_console.md`` §3.8.6 (D9). The console
 list (``integrations_connections._mcp_rows``) derives the state that the run
-read would write (``mcp.link_display_state``). It writes nothing. The tests
+read would write (``mcp.link_display_state``). The row keeps its stored
+status, and the derived fact rides in ``link_first_poll_at``. It writes nothing. The tests
 run on a phase-4-promoted catalog with two orgs, as the NON-privileged app
 role. A real pairing mints each credential, and the real edge door writes the
 health key. The fixtures are the ones of ``test_connector_link_transport_r8``.
@@ -71,15 +72,19 @@ def _stamp(p: Any, org: str, name: str) -> tuple[Any, Any]:
     return row["updated_at"], row["last_sync_at"]
 
 
-async def test_a_paired_row_shows_connected_at_its_first_fresh_poll(run) -> None:  # noqa: F811
+async def test_a_paired_row_carries_its_first_fresh_poll(run) -> None:  # noqa: F811
     name = _name("a")
     credential, _, _ = await _pair(run, run.org_a, name)
     waiting = (await _console(run.org_a))[name]
-    assert (waiting.status, waiting.last_sync_at) == ("needs_reconnect", None)
+    assert (waiting.status, waiting.last_sync_at, waiting.link_first_poll_at) == (
+        "needs_reconnect", None, None)
     assert (await _poll_once(credential)).status_code == 200
     shown = (await _console(run.org_a))[name]
-    assert (shown.status, shown.last_error) == ("connected", None)
-    assert shown.last_sync_at is not None
+    # The status and the error stay as the Test and the run filters read them.
+    assert (shown.status, shown.last_error, shown.last_sync_at) == (
+        "needs_reconnect", None, None)
+    assert shown.link_first_poll_at is not None
+    assert "link_first_poll_at" not in shown.detail
     # The stored row still waits. Only a run read writes it.
     assert _row(run, run.org_a, name)["status"] == "needs_reconnect"
 
@@ -100,7 +105,7 @@ async def test_the_console_read_writes_nothing(run, monkeypatch) -> None:  # noq
             monkeypatch.setattr(store, fn, _boom)
     monkeypatch.setattr(mcp, "_write_link_state", _boom)
     for _ in range(2):
-        assert (await _console(run.org_a))[name].status == "connected"
+        assert (await _console(run.org_a))[name].link_first_poll_at is not None
     assert _row(run, run.org_a, name) == before_row
     assert _stamp(run, run.org_a, name) == before_stamp
     assert before_row["status"] == "needs_reconnect" and before_row["last_sync_at"] is None
@@ -112,7 +117,7 @@ async def test_a_stale_health_stays_not_connected(run) -> None:  # noqa: F811
     await _poll_once(credential)
     await _age_health(run.org_a, connection_id)
     shown = (await _console(run.org_a))[name]
-    assert (shown.status, shown.last_sync_at) == ("needs_reconnect", None)
+    assert (shown.status, shown.link_first_poll_at) == ("needs_reconnect", None)
 
 
 @pytest.mark.parametrize("how", ["revoke", "idle"])
@@ -120,18 +125,21 @@ async def test_an_ended_credential_stays_needs_reconnect(run, how: str) -> None:
     name = _name(f"d{how[:2]}")
     credential, connection_id, _ = await _pair(run, run.org_a, name)
     await _poll_once(credential)
-    assert (await _console(run.org_a))[name].status == "connected"
+    assert (await _console(run.org_a))[name].link_first_poll_at is not None
     _end_credential(run, connection_id, how)
     shown = (await _console(run.org_a))[name]
-    assert (shown.status, shown.last_sync_at) == ("needs_reconnect", None)
+    assert (shown.status, shown.link_first_poll_at) == ("needs_reconnect", None)
 
 
-async def test_tally_down_shows_the_code_of_a_connected_row(run) -> None:  # noqa: F811
+async def test_tally_down_at_the_first_poll_carries_no_first_poll(run) -> None:  # noqa: F811
+    """The guide says "TallyPrime is open". A poll with the source down must
+    not carry the field."""
     name = _name("t")
     credential, _, _ = await _pair(run, run.org_a, name)
     await _poll_once(credential, tally="down")
     shown = (await _console(run.org_a))[name]
-    assert (shown.status, shown.last_error) == ("error", "link_source_down")
+    assert (shown.status, shown.last_error, shown.link_first_poll_at) == (
+        "needs_reconnect", None, None)
 
 
 async def test_a_read_of_org_b_never_reads_or_shows_a_row_of_org_a(run) -> None:  # noqa: F811
@@ -141,8 +149,8 @@ async def test_a_read_of_org_b_never_reads_or_shows_a_row_of_org_a(run) -> None:
     await _poll_once(cred_a)
     rows_b = await _console(run.org_b, ADMIN_B)
     assert name_a not in rows_b
-    assert rows_b[name_b].status == "needs_reconnect"
-    assert (await _console(run.org_a))[name_a].status == "connected"
+    assert (rows_b[name_b].status, rows_b[name_b].link_first_poll_at) == ("needs_reconnect", None)
+    assert (await _console(run.org_a))[name_a].link_first_poll_at is not None
     assert _row(run, run.org_b, name_b)["status"] == "needs_reconnect"
 
 
@@ -162,7 +170,7 @@ async def test_an_org_off_the_flag_makes_no_health_read(run, monkeypatch) -> Non
 
     monkeypatch.setattr(mcp, "_read_link_health", _count)
     shown = (await _console(run.org_a))[name]
-    assert (shown.status, shown.last_sync_at) == ("needs_reconnect", None)
+    assert (shown.status, shown.link_first_poll_at) == ("needs_reconnect", None)
     assert reads == []
 
 
@@ -194,3 +202,29 @@ async def test_the_display_and_the_run_read_write_decide_the_same(run, case: str
         assert view is not None and view.code == written.last_error
         assert view.polled_at == written.last_sync_at
     assert (view is not None) == (case in ("fresh", "down"))
+
+
+async def test_a_repair_after_the_last_poll_carries_no_first_poll(run) -> None:  # noqa: F811
+    """A credential claimed AFTER the last poll: that poll came from the
+    credential before it. The display shows nothing, and the run read writes
+    nothing (``_link_target``)."""
+    from acb_auth import connector_link as link
+    from gateway.connections import mcp, store
+    from gateway.db import tenant_session
+    from sqlalchemy import text
+
+    name = _name("rp")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    await _poll_once(credential)
+    assert (await _console(run.org_a))[name].link_first_poll_at is not None
+    with run.admin_engine.begin() as c:
+        c.execute(text("UPDATE connector_link_credential SET created_at = now() + interval '1 hour' "
+                       "WHERE connection_id = CAST(:id AS uuid)"), {"id": connection_id})
+    shown = (await _console(run.org_a))[name]
+    assert (shown.status, shown.link_first_poll_at) == ("needs_reconnect", None)
+    before = _row(run, run.org_a, name)
+    health = await link.read_health(run.org_a, connection_id)
+    async with tenant_session(run.org_a) as db:
+        [conn] = [c for c in await store.list_all(db, run.org_a) if c.id == connection_id]
+    assert await mcp._write_link_state(run.org_a, conn, health, time.time()) is None
+    assert _row(run, run.org_a, name) == before
