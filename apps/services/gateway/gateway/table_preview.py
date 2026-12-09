@@ -10,11 +10,12 @@ reader, slot pool and deadline as the chat text.
 """
 from __future__ import annotations
 
-from acb_skills.attachment_tools import slides_bounded, table_bounded
+from acb_skills.attachment_text import TEXT_PREVIEW_SUFFIXES, unsupported_sentence
+from acb_skills.attachment_tools import parse_bounded, slides_bounded, table_bounded
 from fastapi.responses import JSONResponse
 
-
 #: The two sentences of ``attachment_tools._parse_text`` that mean "try again".
+LEGACY = frozenset({".doc", ".xls", ".ppt"})
 _RETRY = ("Another file is being read now", "Reading this file took too long")
 
 
@@ -33,8 +34,26 @@ async def slides_response(data: bytes, suffix: str) -> JSONResponse:
     return JSONResponse(content={"slides": got.slides, "total": got.total, "stopped": got.stopped})
 
 
+async def text_response(data: bytes, suffix: str) -> JSONResponse:
+    """``{text, stopped}`` for an OpenDocument text file, or the refusal (FV-4).
+
+    An older Office kind (``.doc``, ``.xls``, ``.ppt``) and any other kind get
+    the 422 and the sentence of ``unsupported_sentence``, so the viewer shows
+    a sentence and a Download button, never hex.
+    """
+    kind = (suffix or "").lower()
+    if kind not in TEXT_PREVIEW_SUFFIXES or kind in LEGACY:
+        return JSONResponse(status_code=422, content={"detail": unsupported_sentence(kind)})
+    got = await parse_bounded(data, kind, ocr=False)
+    if isinstance(got, str):
+        return _refusal(got)
+    return JSONResponse(content={"text": got.text, "stopped": got.stopped})
+
+
 async def preview_response(fmt: str, data: bytes, suffix: str) -> JSONResponse:
-    """The preview of *fmt* (``table`` or ``slides``) for the bytes of a file."""
+    """The preview of *fmt* (``table``, ``slides`` or ``text``) for the bytes of a file."""
+    if fmt == "text":
+        return await text_response(data, suffix)
     if fmt == "slides":
         return await slides_response(data, suffix)
     return await table_response(data, suffix)

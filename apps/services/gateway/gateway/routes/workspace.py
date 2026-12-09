@@ -1898,7 +1898,7 @@ async def get_workspace_tree(
 async def get_workspace_file(
     session_id: str,
     path: str = Query(..., description="Relative path within the workspace"),
-    format_: Literal["pdf", "table", "slides"] | None = Query(
+    format_: Literal["pdf", "table", "slides", "text"] | None = Query(
         None,
         alias="format",
         description=(
@@ -1977,7 +1977,7 @@ async def get_workspace_file(
             detail=f"File too large ({file_size} bytes). Maximum is {_MAX_FILE_BYTES} bytes.",
         )
 
-    if format_ in ("table", "slides"):
+    if format_ in ("table", "slides", "text"):
         return await _file_as_preview(workspace, rel, name, format_)
 
     mime, _ = mimetypes.guess_type(name)
@@ -3063,7 +3063,7 @@ async def get_artifacts(
 async def get_artifact_file(
     agent: str = Query(..., description="Agent name"),
     path: str = Query(..., description="Relative path within the workspace"),
-    format_: Literal["table", "slides"] | None = Query(
+    format_: Literal["table", "slides", "text"] | None = Query(
         None,
         alias="format",
         description="`table` (FV-1) gives a sheet as JSON. `slides` (FV-2) gives a deck as JSON",
@@ -3110,7 +3110,7 @@ async def get_artifact_file(
         )
 
     name = rel.rsplit("/", 1)[-1]
-    if format_ in ("table", "slides"):
+    if format_ in ("table", "slides", "text"):
         return await _file_as_preview(workspace, rel, name, format_)
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"

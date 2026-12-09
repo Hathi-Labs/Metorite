@@ -378,16 +378,21 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
 
     (async () => {
       try {
-        if (kind === "sheet" || kind === "deck") {
+        if (kind === "sheet" || kind === "deck" || kind === "office") {
           // The server parses the file and the answer is the grid or the
           // slides, so the raw bytes are never fetched for one (FV-1, FV-2).
-          const preview = await fetch(previewUrl(fileUrl, kind === "deck" ? "slides" : "table"));
+          const preview = await fetch(previewUrl(fileUrl, kind === "deck" ? "slides" : kind === "office" ? "text" : "table"));
           if (preview.status === 422) {
             if (!cancelled) setState({ status: "sheet-refused", message: refusalSentence(await preview.text()) });
             return;
           }
           if (!preview.ok) throw new Error(`HTTP ${preview.status} ${preview.statusText}`);
-          if (kind === "deck") {
+          if (kind === "office") {
+            // FV-4: an OpenDocument text shows as read-only text. An older
+            // Office file got the 422 sentence above.
+            const { text } = (await preview.json()) as { text: string };
+            if (!cancelled) setState({ status: "text", content: text });
+          } else if (kind === "deck") {
             const answer = (await preview.json()) as SlidesAnswer;
             if (!cancelled) setState({ status: "deck", answer });
           } else {
