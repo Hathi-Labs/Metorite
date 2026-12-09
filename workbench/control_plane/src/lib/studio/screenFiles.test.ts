@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { compileWithEsbuild } from "./screenCompile";
-import { SCREEN_READ_FAILED, loadScreen, screenSource, screenUrl } from "./screenFiles";
+import { SCREEN_READ_FAILED, loadScreen, screenCacheKey, screenSource, screenUrl } from "./screenFiles";
 
 const FILES = {
   "screens/kiosk/index.tsx": "export default () => null",
@@ -57,6 +57,13 @@ function fake(status: number, body: unknown, seen: string[] = []): typeof fetch 
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   }) as unknown as typeof fetch;
 }
+
+describe("screenCacheKey", () => {
+  it("changes with the draft files sha, so a screen written after the mount reads again", () => {
+    expect(screenCacheKey("p1", "owner", "main", "aa")).not.toBe(screenCacheKey("p1", "owner", "main", "bb"));
+    expect(screenCacheKey("p1", "owner", "main", null)).toBe(screenCacheKey("p1", "owner", "main"));
+  });
+});
 
 describe("screenUrl", () => {
   it("a viewer reads /screen, and the owner reads the draft files of G8a", () => {

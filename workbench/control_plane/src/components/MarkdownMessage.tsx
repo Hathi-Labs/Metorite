@@ -37,6 +37,7 @@ import { FencedName } from "@/components/FencedText";
 import { ControlLink } from "@/components/ControlLink";
 import MarkdownImage from "@/components/MarkdownImage";
 import Badge from "@/components/ui/Badge";
+import Icon from "@/components/Icon";
 import { useOverflowTip } from "@/components/ui/OverflowTip";
 import Button from "@/components/ui/Button";
 import {
@@ -158,6 +159,33 @@ interface MarkdownMessageProps {
   /** A read's receipt for its step in the trail (`ThinkingContainer`,
    *  spec `projects_ai_chat.md` §24 rule 2). `MessageBubble` supplies it. */
   evidenceFor?: (event: ToolEvent) => React.ReactNode | null;
+  /** Task 5843 (§24.13): the step lines of a turn that still works. Each
+   *  draws on its own muted line in the flow, under the trail. */
+  stepLines?: string[];
+  /** Task 5843 (§24.13): the step lines of a finished turn, by segment index
+   *  (`splitStepLines().trail`). They draw in the trail, beside their steps. */
+  stepTrail?: string[];
+}
+
+/**
+ * The step lines of a turn that still works (task 5843, §24.13): one muted
+ * line each, in the flow under the trail. A status region, so a screen
+ * reader says each new line (M9).
+ */
+function StepLines({ lines }: { lines: string[] }) {
+  return (
+    <ul data-step-lines="" role="status" aria-live="polite" className="mb-3 space-y-1">
+      {lines.map((line, i) => (
+        <li
+          key={i}
+          className="flex min-w-0 items-start gap-2 text-xs text-muted-foreground leading-relaxed break-words glass:text-caption"
+        >
+          <Icon name="CornerDownRight" size={12} className="mt-0.5 shrink-0" aria-hidden />
+          <span className="min-w-0">{line}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -658,6 +686,8 @@ export default function MarkdownMessage({
   wordForm,
   evidenceFor,
   linkChips,
+  stepLines,
+  stepTrail,
 }: MarkdownMessageProps) {
   // The names this message's tools printed, for the pills (WS-27bm S9).
   const entityIndex = useMemo(
@@ -685,14 +715,16 @@ export default function MarkdownMessage({
     ? (segments!.map((s) => s.text).filter((t) => t.trim()).join("\n\n")
         || content)
     : content;
-  // Assistant text NEVER goes to the ThinkingContainer anymore — it's body.
-  const narrationSegments: string[] = [];
+  // Assistant text is body. The one exception is a step line of a finished
+  // turn with the step-line mark (task 5843, §24.13): `MessageBubble` blanks
+  // it in `segments` and hands it here, by index, for the trail.
+  const narrationSegments: string[] = stepTrail ?? [];
 
   const hasTools =
     (toolEvents && toolEvents.length > 0) ||
     (progressLines && progressLines.length > 0);
   const hasReasoning = !!(reasoningBlocks && reasoningBlocks.length > 0);
-  const hasNarration = false;
+  const hasNarration = narrationSegments.some((s) => s.trim().length > 0);
   // Show the ThinkingContainer for the ENTIRE active phase (not just until the
   // first token). The container disappears mid-stream if we gate on content===""
   // — the user sees "Thinking…" flash then nothing while text is still arriving.
@@ -719,6 +751,8 @@ export default function MarkdownMessage({
           />
         </div>
       )}
+
+      {stepLines && stepLines.length > 0 && <StepLines lines={stepLines} />}
 
       {/* Markdown body — the one renderer, shared with GenerativeUINode. */}
       <MarkdownBody

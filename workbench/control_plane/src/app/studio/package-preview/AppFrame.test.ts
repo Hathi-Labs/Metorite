@@ -462,7 +462,7 @@ describe("the code view (L1b)", () => {
     const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
     const frame = src("app/studio/package-preview/AppFrame.tsx");
     const cell = src("components/studio/CodeScreenCell.tsx");
-    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} screen=\{model\.screen\} door=\{door\} \/>/);
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : null\} \/>/);
     for (const text of [frame, cell]) {
       expect(text).not.toMatch(/SandboxedHtml|<iframe|srcDoc|useCcBridge|screenDispatcher|screenCompile"|esbuild|createRealDoor|createDoorKeeper/);
     }

@@ -31,6 +31,37 @@ export interface CalendarConnection {
   entry_count: number;
   /** Do the task blocks of the member go out to this calendar? Absent on the wire means yes. */
   push_tasks: boolean;
+  /** CE-10e: the calendars of this account that the sync may read, primary first. Empty until the first sync. */
+  calendars: CalendarChoice[];
+}
+
+/** One row of the tick list of a connection (CE-10e). */
+export interface CalendarChoice {
+  id: string;
+  name: string;
+  primary: boolean;
+  on: boolean;
+}
+
+/** The title above the tick list. */
+export const CALENDARS_TITLE = "Calendars to show";
+/** The line under an unticked calendar. */
+export const CALENDAR_OFF_NOTE = "Its events leave your calendar at the next sync.";
+export const CALENDAR_TICK_FAILED_LINE = "The change did not save. Try again.";
+
+function parseChoices(v: unknown): CalendarChoice[] {
+  if (!Array.isArray(v)) return [];
+  const out: CalendarChoice[] = [];
+  for (const c of v) {
+    if (!isObject(c) || typeof c.id !== "string" || !c.id || c.id.length > 1024) continue;
+    out.push({
+      id: c.id,
+      name: typeof c.name === "string" && c.name ? c.name : "Calendar",
+      primary: c.primary === true,
+      on: c.on !== false,
+    });
+  }
+  return out.slice(0, 50);
 }
 
 /** A connected mailbox of the member that has no calendar connection yet (CE-10d). */
@@ -381,6 +412,7 @@ function parseRow(v: unknown): CalendarConnection | null {
     metorite_calendar: v.metorite_calendar === true,
     entry_count: typeof v.entry_count === "number" ? v.entry_count : 0,
     push_tasks: v.push_tasks !== false,
+    calendars: parseChoices(v.calendars),
   };
 }
 
@@ -514,6 +546,31 @@ export async function setPushTasks(
     return { kind: "ok", connection, note };
   } catch {
     return { kind: "error", message: PUSH_FAILED_LINE };
+  }
+}
+
+/**
+ * CE-10e: tick or untick one calendar of a connection. The answer is the row again. An
+ * unticked calendar loses its events at the next sync.
+ */
+export async function setCalendarTick(
+  id: string,
+  calendarId: string,
+  on: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ kind: "ok"; connection: CalendarConnection } | { kind: "error"; message: string }> {
+  if (!isConnectionId(id)) return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+  try {
+    const res = await fetchImpl(`/api/calendar/connections/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ calendars: [{ id: calendarId, on }] }),
+    });
+    if (!res.ok) return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+    const connection = parseRow(await res.json().catch(() => null));
+    return connection ? { kind: "ok", connection } : { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
+  } catch {
+    return { kind: "error", message: CALENDAR_TICK_FAILED_LINE };
   }
 }
 

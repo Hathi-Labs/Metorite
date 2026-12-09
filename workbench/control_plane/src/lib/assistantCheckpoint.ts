@@ -24,6 +24,7 @@
  */
 
 import { serializeReasoning } from "@/lib/chatStream";
+import { STEP_NARRATION_EVENT } from "@/lib/stepNarration";
 import { ROUTE_EVENT } from "@/lib/tierRouting";
 
 export interface AssistantCheckpoint {
@@ -63,9 +64,10 @@ export function checkpointAgent(requested: string, message: string): string | un
  * The custom events that only label a turn. A row of labels alone is no
  * answer (AO-3, incident 2026-11-17): a failed turn still sent its tier
  * label, and the saved row then drew an empty reply. The twin is
- * `LABEL_EVENTS` in `gateway/chat_fold.py`.
+ * `LABEL_EVENTS` in `gateway/chat_fold.py`. The step-line mark is a label
+ * too (task 5843, `lib/stepNarration.ts`).
  */
-export const LABEL_EVENTS: ReadonlySet<string> = new Set([ROUTE_EVENT]);
+export const LABEL_EVENTS: ReadonlySet<string> = new Set([ROUTE_EVENT, STEP_NARRATION_EVENT]);
 
 /** True when the turn holds nothing worth a row. A label alone is nothing. */
 export function checkpointIsEmpty(c: AssistantCheckpoint): boolean {

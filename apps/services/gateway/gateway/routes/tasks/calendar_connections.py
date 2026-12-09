@@ -30,6 +30,7 @@ the row lock that a sync takes before it writes. It sends no revoke (see
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from dataclasses import replace
@@ -148,7 +149,19 @@ def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
         "metorite_calendar": connections.metorite_calendar_id(conn) is not None,
         "push_tasks": connections.push_tasks_enabled(conn),
         "entry_count": count,
+        "calendars": calendar_choices(conn),
     }
+
+
+def calendar_choices(conn: store.Connection) -> list[dict[str, Any]]:
+    """CE-10e. The tick list of a connection: each calendar the sync may read,
+    primary first, and whether the member left it ticked. Empty until the first
+    sync lists them."""
+    off = connections.calendars_off(conn)
+    return [{"id": c["id"], "name": c["name"] or ("Calendar" if not c["primary"] else
+                                                  "Main calendar"),
+             "primary": c["primary"], "on": c["id"] not in off}
+            for c in connections.stored_calendars(conn) or ()]
 
 
 async def _own(db: Any, org: str, me: str, connection_id: str) -> store.Connection:
@@ -328,12 +341,19 @@ async def finish_consent(
         before = await store.get(db, org, prov.provider, OWNING_APP,
                                  scope_kind=store.SCOPE_MEMBER, member_email=me)
         switch: Any = connections.ABSENT
+        unticked: Any = connections.ABSENT
         if before is not None:
             # The row lock a PATCH takes, so a switch that commits during the
             # callback is read here and not lost.
             held = await store.lock_by_id(db, org, before.id)
             switch = (held or before).provider_meta.get(connections.META_PUSH_TASKS,
                                                        connections.ABSENT)
+            # CE-10e. The calendars the member unticked stay unticked across a
+            # reconnect of the SAME account. Another account has other ids.
+            same = (held or before).provider_meta.get(connections.META_ACCOUNT_ID)
+            if same == who.account_id:
+                unticked = (held or before).provider_meta.get(
+                    connections.META_CALENDARS_OFF, connections.ABSENT)
         if before is not None:
             old = before.provider_meta.get(connections.META_ACCOUNT_ID)
             if old and old != who.account_id:
@@ -352,14 +372,28 @@ async def finish_consent(
             # it, and a token refresh would merge "False" back).
             await store.merge_provider_meta(
                 db, org, saved.id, {connections.META_PUSH_TASKS: switch})
+        if isinstance(unticked, str) and unticked:
+            await store.merge_provider_meta(
+                db, org, saved.id, {connections.META_CALENDARS_OFF: unticked})
     return RedirectResponse(f"{base}{RETURN_OK}{word}", status_code=302)
 
 
-class ConnectionSettings(BaseModel):
-    """The member's settings of one calendar connection (CE-13d)."""
+class CalendarTick(BaseModel):
+    """One row of the tick list (CE-10e)."""
 
     model_config = ConfigDict(extra="forbid")
-    push_tasks: StrictBool
+    id: str = Field(min_length=1, max_length=1024)
+    on: StrictBool
+
+
+class ConnectionSettings(BaseModel):
+    """The member's settings of one calendar connection (CE-13d, CE-10e).
+
+    Each field is optional. A body with neither is a 422."""
+
+    model_config = ConfigDict(extra="forbid")
+    push_tasks: StrictBool | None = None
+    calendars: list[CalendarTick] | None = Field(default=None, max_length=50)
 
 
 #: What the member is told when the write-out goes off. The events stay.
@@ -380,21 +414,43 @@ async def update_connection(
     writes) and then reads the switch. Turning it off deletes nothing."""
     org, me = _scope(user)
     cid = _connection_id(connection_id)
+    if body.push_tasks is None and body.calendars is None:
+        raise HTTPException(status_code=422, detail="nothing_to_change")
     async with _tenant_session() as db:
         await _own(db, org, me, cid)
         locked = await store.lock_by_id(db, org, cid)
         if locked is None or locked.status == store.STATUS_DISCONNECTED:
             raise HTTPException(status_code=404, detail="Connection not found.")
-        await store.merge_provider_meta(
-            db, org, cid, {connections.META_PUSH_TASKS: bool(body.push_tasks)})
+        meta: dict[str, Any] = {}
+        if body.push_tasks is not None:
+            meta[connections.META_PUSH_TASKS] = bool(body.push_tasks)
+        if body.calendars is not None:
+            meta[connections.META_CALENDARS_OFF] = _ticks(locked, body.calendars)
+        await store.merge_provider_meta(db, org, cid, meta)
         conn = await store.get_by_id(db, org, cid)
         counts = await connections.entry_counts(db, org, [cid])
     if conn is None:
         raise HTTPException(status_code=404, detail="Connection not found.")
     out = connection_dict(conn, counts.get(cid, 0))
-    if not body.push_tasks:
+    if body.push_tasks is False:
         out["note"] = PUSH_OFF_NOTE
     return out
+
+
+def _ticks(conn: store.Connection, ticks: list[CalendarTick]) -> str:
+    """The new unticked set, as stored (CE-10e). Only an id of the stored list
+    counts, so a body cannot plant a value. An id the body does not name keeps
+    its state. The rows of an unticked calendar go at the next sync."""
+    known = {c["id"] for c in connections.stored_calendars(conn) or ()}
+    off = connections.calendars_off(conn) & known
+    for tick in ticks:
+        if tick.id not in known:
+            raise HTTPException(status_code=422, detail="unknown_calendar")
+        if tick.on:
+            off.discard(tick.id)
+        else:
+            off.add(tick.id)
+    return json.dumps(sorted(off))
 
 
 @router.post("/calendar/connections/{connection_id}/sync", dependencies=_ON)

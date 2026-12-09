@@ -49,11 +49,20 @@ CHECK_ERROR_CHARS = 300
 MAX_CHECK_BODY_BYTES = 16 * 1024
 #: The path of a screen: one name directly under ``screens/``. The same
 #: shape as ``SCREEN_PATH`` of ``workbench/.../studio/draftScreens.ts``.
-SCREEN_PATH = re.compile(r"screens/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx", re.ASCII)
+#: STU-CF-R2: two shapes. ``screens/<Name>.tsx`` is the flat screen of G16b-2,
+#: and ``screens/<name>/index.tsx`` is the folder screen that a ``code`` view names.
+SCREEN_PATH = re.compile(
+    r"screens/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*/index\.tsx)", re.ASCII)
+#: STU-LAND (task 5554): main's one shape, ``screens/<Name>.tsx``, for an org off
+#: ``STUDIO_CODE_FIRST_ORGS``. The routes pass ``folder=code_first_on(org)``.
+FLAT_SCREEN_PATH = re.compile(r"screens/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx", re.ASCII)
 #: A short version token, such as ``esbuild-wasm@0.28.1``.
 VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
-_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors"})
+#: Main's six keys of a check result. STU-CF-R3 adds ``rendered``, only for an org on
+#: ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND review P2.2): the routes pass ``folder=code_first_on(org)``.
+_MAIN_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors"})
+_KEYS = _MAIN_KEYS | {"rendered"}
 
 #: The refusal of a body with a character that no person sees. The rule is
 #: the rule behind ``packages_store.FILE_HIDDEN_TEXT``. It echoes no text.
@@ -62,8 +71,11 @@ CHECK_HIDDEN_TEXT = ("A check result holds a character that no person sees, such
 CHECK_BODY_OVER_CAP = ("The check result is too large. Send at most 20 errors. Nothing was "
                        "stored.")
 #: The 422 of an entry that is not a screen of the current draft.
-CHECK_NOT_A_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx. "
-                      "Nothing was stored.")
+CHECK_NOT_A_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx or "
+                      "screens/<name>/index.tsx. Nothing was stored.")
+#: Main's words of the same 422, for an org off ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND).
+CHECK_NOT_A_FLAT_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx. "
+                           "Nothing was stored.")
 #: The 503 of a Redis fault. It names no key and no fault.
 CHECK_UNAVAILABLE = "The check results cannot be read or stored now. Try again."
 
@@ -92,22 +104,35 @@ class ScreenCheck:
     runtime: str | None
     ok: bool
     errors: tuple[str, ...]
+    #: STU-CF-R3. True when the screen mounted and painted in the browser of the author, with no runtime
+    #: error before the first beat. None for a browser that sends no verdict: it never counts as a pass.
+    rendered: bool | None = None
 
     def stored(self) -> dict[str, Any]:
         """The value of the hash field. The hash and the entry are in the key
         and the field, so the value holds neither."""
-        return {"compiler": self.compiler, "runtime": self.runtime, "ok": self.ok,
-                "errors": list(self.errors)}
+        out: dict[str, Any] = {"compiler": self.compiler, "runtime": self.runtime, "ok": self.ok,
+                               "errors": list(self.errors)}
+        if self.rendered is not None:
+            out["rendered"] = self.rendered
+        return out
 
 
-def is_screen_path(path: object) -> bool:
-    """True when *path* is ``screens/<Name>.tsx``."""
-    return isinstance(path, str) and SCREEN_PATH.fullmatch(path) is not None
+def is_screen_path(path: object, *, folder: bool = True) -> bool:
+    """True when *path* is ``screens/<Name>.tsx`` or ``screens/<name>/index.tsx``.
+    With *folder* false (an org off ``STUDIO_CODE_FIRST_ORGS``), only main's flat shape."""
+    shape = SCREEN_PATH if folder else FLAT_SCREEN_PATH
+    return isinstance(path, str) and shape.fullmatch(path) is not None
 
 
-def screen_paths(files: Mapping[str, Any]) -> list[str]:
-    """The screens of *files*, in sorted order."""
-    return sorted(p for p in files if is_screen_path(p))
+def screen_paths(files: Mapping[str, Any], *, folder: bool = True) -> list[str]:
+    """The screens of *files*, in sorted order. *folder* as :func:`is_screen_path`."""
+    return sorted(p for p in files if is_screen_path(p, folder=folder))
+
+
+def not_a_screen(folder: bool) -> str:
+    """The words of the 422 of an entry that is not a screen, for the shapes of the org."""
+    return CHECK_NOT_A_SCREEN if folder else CHECK_NOT_A_FLAT_SCREEN
 
 
 def _hidden(body: Mapping[str, Any]) -> bool:
@@ -120,7 +145,7 @@ def _hidden(body: Mapping[str, Any]) -> bool:
                for v in values if isinstance(v, str))
 
 
-def parse_check(body: object) -> ScreenCheck:
+def parse_check(body: object, *, folder: bool = True) -> ScreenCheck:
     """The result of *body*, or :class:`CheckRefused`.
 
     The body holds the six keys ``based_on``, ``entry``, ``compiler``,
@@ -130,23 +155,28 @@ def parse_check(body: object) -> ScreenCheck:
     load the runtime asset (``ScreenCheck.runtime`` of G16b-2). ``ok`` is a
     boolean. ``errors`` is a list of at most :data:`MAX_CHECK_ERRORS`
     strings. ``ok: true`` holds no error, and ``ok: false`` holds one or
-    more. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
+    more. ``rendered`` is optional (STU-CF-R3): true or false, and only with
+    *folder* (an org on ``STUDIO_CODE_FIRST_ORGS``). Off, it is an unknown key, as on
+    main. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
     anywhere is refused first, before any other rule."""
     if not isinstance(body, Mapping):
         raise CheckRefused("$", "The check result is a JSON object.")
     if _hidden(body):
         raise CheckRefused("$", CHECK_HIDDEN_TEXT)
-    extra = sorted(str(k) for k in body if k not in _KEYS)
-    if extra:
+    extra = sorted(str(k) for k in body if k not in (_KEYS if folder else _MAIN_KEYS))
+    if extra and not folder:
         raise CheckRefused("$", "The check result holds only based_on, entry, compiler, "
                                 "runtime, ok and errors.")
+    if extra:
+        raise CheckRefused("$", "The check result holds only based_on, entry, compiler, "
+                                "runtime, ok, errors and rendered.")
     based_on = body.get("based_on")
     if not isinstance(based_on, str) or not _HASH.fullmatch(based_on):
         raise CheckRefused("$.based_on", "based_on is the draft_files_sha256 of the read: 64 "
                                          "hexadecimal digits.")
     entry = body.get("entry")
-    if not is_screen_path(entry):
-        raise CheckRefused("$.entry", CHECK_NOT_A_SCREEN)
+    if not is_screen_path(entry, folder=folder):
+        raise CheckRefused("$.entry", not_a_screen(folder))
     compiler = body.get("compiler")
     if not isinstance(compiler, str) or not VERSION_TOKEN.fullmatch(compiler):
         raise CheckRefused("$.compiler", "compiler is a short version token, such as "
@@ -163,12 +193,18 @@ def parse_check(body: object) -> ScreenCheck:
         raise CheckRefused("$.errors", "errors is a list of text.")
     if len(errors) > MAX_CHECK_ERRORS:
         raise CheckRefused("$.errors", f"errors holds at most {MAX_CHECK_ERRORS} lines.")
+    rendered = body.get("rendered") if folder else None
+    if rendered is not None and not isinstance(rendered, bool):
+        raise CheckRefused("$.rendered", "rendered is true or false.")
+    if ok and rendered is False:
+        raise CheckRefused("$.rendered", "A result with ok true has painted, so rendered is not false.")
     if ok and errors:
         raise CheckRefused("$.errors", "A result with ok true holds no error.")
     if not ok and not errors:
         raise CheckRefused("$.errors", "A result with ok false holds one error or more.")
     return ScreenCheck(based_on=based_on, entry=str(entry), compiler=compiler, runtime=runtime,
-                       ok=ok, errors=tuple(e[:CHECK_ERROR_CHARS] for e in errors))
+                       ok=ok, errors=tuple(e[:CHECK_ERROR_CHARS] for e in errors),
+                       rendered=rendered)
 
 
 def _member_part(member: str) -> str:
@@ -212,15 +248,18 @@ def _result_of(raw: Any) -> dict[str, Any] | None:
     errors = value.get("errors")
     if not isinstance(errors, list) or not all(isinstance(e, str) for e in errors):
         return None
+    rendered = value.get("rendered")
     return {"ok": value["ok"], "errors": errors[:MAX_CHECK_ERRORS],
-            "compiler": value.get("compiler"), "runtime": value.get("runtime")}
+            "compiler": value.get("compiler"), "runtime": value.get("runtime"),
+            "rendered": rendered if isinstance(rendered, bool) else None}
 
 
 async def read_checks(org: str, member: str, package_id: str, sha: str,
-                      screens: list[str]) -> dict[str, dict[str, Any]]:
+                      screens: list[str], *, folder: bool = True) -> dict[str, dict[str, Any]]:
     """The stored results of the hash *sha*, for each path of *screens* that
     has one. A field that is not a screen of the draft is left out. A Redis
-    fault raises :class:`CheckUnavailable`."""
+    fault raises :class:`CheckUnavailable`. With *folder* false (an org off
+    ``STUDIO_CODE_FIRST_ORGS``), a result holds main's four keys, with no ``rendered``."""
     try:
         with organization_scope(org):
             found = await get_tenant_redis().hgetall(_key(member, package_id, sha))
@@ -235,5 +274,7 @@ async def read_checks(org: str, member: str, package_id: str, sha: str,
             continue
         result = _result_of(raw)
         if result is not None:
+            if not folder:
+                result.pop("rendered", None)
             out[name] = result
     return out

@@ -55,12 +55,16 @@ export interface AppPreviewProps {
   manifest: unknown;
   /** The draft hash. A new hash is a new door, so the sample rows read again. */
   hash: string;
+  /** The `sha` of the stored draft files. A code view reads its screen again when it changes. */
+  filesKey?: string | null;
   pkg: string;
   /**
    * STU-I11b. True only while the working copy is the stored draft (no unsaved edit). Then a
    * declared `mcp:` read goes to the live preview read of the gateway. False: every read is a sample.
    */
   live?: boolean;
+  /** STU-CF-R2: the one IDE holds the Desktop and Phone switch. With it, the pane draws no switch of its own. */
+  device?: PreviewDevice;
 }
 
 /** The `actions` of a draft manifest, or none. */
@@ -74,8 +78,9 @@ export function clearLive(cur: { key: string; server: string } | null, key: stri
   return cur?.key === key && cur.server === server ? null : cur;
 }
 
-export default function AppPreview({ manifest, hash, pkg, live = false }: AppPreviewProps) {
-  const [device, setDevice] = useState<PreviewDevice>("desktop");
+export default function AppPreview({ manifest, hash, filesKey = null, pkg, live = false, device: outer }: AppPreviewProps) {
+  const [own, setDevice] = useState<PreviewDevice>("desktop");
+  const device = outer ?? own;
   const detail = useMemo(() => draftDetail(pkg, manifest), [pkg, manifest]);
   const controls = useMemo(() => frameControls(detail), [detail]);
   // The server of the last live answer. A new draft (a new hash) or a new package drops it.
@@ -102,8 +107,10 @@ export default function AppPreview({ manifest, hash, pkg, live = false }: AppPre
   return (
     <div className="flex h-full min-h-0 flex-col" data-app-preview={device}>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
-          variant="segmented" chrome="inline" />
+        {outer ? null : (
+          <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
+            variant="segmented" chrome="inline" />
+        )}
         <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
         {/* Always mounted, so a screen reader hears the line arrive. In a narrow pane the line can still wrap to a second row. */}
         <span role="status" className="text-xs text-muted-foreground">{liveServer ? liveLine(liveServer) : ""}</span>
@@ -114,7 +121,7 @@ export default function AppPreview({ manifest, hash, pkg, live = false }: AppPre
           style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT, contain: "layout paint" } : undefined}>
           <ModalContainerContext.Provider value={phone ? phoneBox : null}>
             <ViewModeScope mobile={phone}>
-              <AppFrame draft pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
+              <AppFrame draft filesKey={filesKey} pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
             </ViewModeScope>
           </ModalContainerContext.Provider>
         </div>
