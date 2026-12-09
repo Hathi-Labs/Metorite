@@ -876,6 +876,99 @@ async def test_a_program_mark_keeps_an_email_mark_that_came_in_the_gap(
     assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is False
 
 
+# ── LNK-OPEN-m2 round 2: the web card, the withheld reason, the cut refusal ──
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | W1 | ``_untrusted_answer_card`` puts back the email literal | the web card test |
+# | W2 | ``_egress_withheld_result`` always gives the mail reason | the withheld test |
+# | W3 | ``cut_refusal`` gives the email words for *program* | the cut test |
+# | W4 | ``held_cut_refusal`` passes ``program=False`` | the cut test and the cut caller test |
+# | W5 | ``skill_projects.writes`` calls ``cut_refusal`` again | the cut caller test |
+
+
+async def _web_card_detail(monkeypatch: Any) -> str:
+    """The detail line of the web card of one egress call, read at the card."""
+    from acb_skills import ask_tools
+    from orchestrator import _tool_injection as ti
+
+    seen: list[str] = []
+
+    async def _confirm(_title: str, detail: str, _view: str, **_k: Any) -> bool:
+        seen.append(detail)
+        return False
+
+    monkeypatch.setattr(ti, "_untrusted_answer_card_refusal", lambda: None)
+    monkeypatch.setattr(ask_tools, "request_confirmation", _confirm)
+    assert await ti._untrusted_answer_card("fetch_page", {"url": "https://example.com"}) is False
+    [detail] = seen
+    return detail
+
+
+async def test_the_web_card_and_whatsapp_give_one_reason_by_the_source(
+    chat, monkeypatch,
+) -> None:
+    """Review P2 of round 1: the web card named the email assistant for a
+    program mark. The web and WhatsApp now read one pair."""
+    from acb_skills import egress, whatsapp_acts
+
+    assert whatsapp_acts.EGRESS_DETAIL is egress.EGRESS_CARD_DETAIL
+    assert whatsapp_acts.EGRESS_DETAIL_PROGRAM is egress.EGRESS_CARD_DETAIL_PROGRAM
+    await _program_answer_marks(chat)
+    detail = await _web_card_detail(monkeypatch)
+    assert detail == egress.EGRESS_CARD_DETAIL_PROGRAM == whatsapp_acts.egress_detail()
+    assert _PROGRAM_WORDS in detail and "mail" not in detail.lower()
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert await _web_card_detail(monkeypatch) == egress.EGRESS_CARD_DETAIL
+
+
+async def test_the_withheld_reason_of_a_copilot_run_names_the_source(chat) -> None:
+    from acb_skills import permission_policy as pp
+
+    await _program_answer_marks(chat)
+    said = pp._egress_withheld_result().feedback
+    assert pp.EGRESS_WITHHELD_PROGRAM_REASON in said and "email" not in said
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert pp.EGRESS_WITHHELD_MAIL_REASON in pp._egress_withheld_result().feedback
+
+
+def _cut_body() -> Any:
+    from acb_common import card_body as cb
+
+    body = cb.card_body("Note.", [("description", "description: «" + "d" * 5000 + "»")])
+    assert cb.is_cut(body)
+    return body
+
+
+async def test_the_cut_refusal_names_the_source(chat) -> None:
+    from acb_common import card_body as cb
+    from acb_skills import egress
+
+    body = _cut_body()
+    program = cb.cut_refusal(body, program=True)
+    assert "read text from a connected program" in program and "email" not in program
+    assert "Shorten description to about" in program
+    assert _MAIL_REASON in cb.cut_refusal(body)
+    await _program_answer_marks(chat)
+    assert egress.held_cut_refusal(body) == program
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.held_cut_refusal(body) == cb.cut_refusal(body)
+
+
+async def test_a_caller_of_the_cut_refusal_gives_the_program_words(chat) -> None:
+    """``skill_projects.writes`` refuses a cut card in a held chat. Its words
+    come through ``egress.held_cut_refusal``."""
+    pytest.importorskip("skill_projects")
+    from acb_common import card_body as cb
+    from skill_projects import writes
+
+    await _program_answer_marks(chat)
+    assert writes._cut_refusal_words(_cut_body()) == cb.cut_refusal(_cut_body(), program=True)
+
+
 def test_a_tool_with_no_link_key_reads_as_a_url_row() -> None:
     from orchestrator import _maf_mcp
 

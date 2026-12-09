@@ -1030,6 +1030,12 @@ EGRESS_WITHHELD_MAIL_REASON = (
     "This run works for a conversation that read email from outside "
     "senders, so it may not send data off the platform, EM-G11d"
 )
+#: :data:`EGRESS_WITHHELD_MAIL_REASON` for a conversation whose mark came from
+#: a connected program only (LNK-OPEN-m2, ``egress.mark_is_program``).
+EGRESS_WITHHELD_PROGRAM_REASON = (
+    "This run works for a conversation that read text from a connected "
+    "program, so it may not send data off the platform, EM-G11d"
+)
 
 #: The request kinds that a ``no_egress`` run may still make.
 _NO_EGRESS_KINDS = frozenset({"read", "write", "custom-tool"})
@@ -1070,9 +1076,14 @@ def _egress_withheld_result() -> Any:
     """The SDK refusal for an H-236 request. No person can approve it."""
     from copilot.generated.rpc import PermissionDecisionReject
 
-    from acb_skills.egress import hold_is_for_mail
+    from acb_skills.egress import hold_is_for_mail, mark_is_program
 
-    reason = EGRESS_WITHHELD_MAIL_REASON if hold_is_for_mail() else EGRESS_WITHHELD_REASON
+    if not hold_is_for_mail():
+        reason = EGRESS_WITHHELD_REASON
+    else:
+        # LNK-OPEN-m2: the source of the mark picks the words only.
+        reason = (EGRESS_WITHHELD_PROGRAM_REASON if mark_is_program()
+                  else EGRESS_WITHHELD_MAIL_REASON)
     return PermissionDecisionReject(
         feedback=(
             branded("Blocked by Metorite: ") + reason + ". Read and "

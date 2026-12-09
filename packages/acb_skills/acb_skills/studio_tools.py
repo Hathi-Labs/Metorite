@@ -94,7 +94,6 @@ from acb_common.card_body import (
     CardBody,
     CardWontFit,
     card_body,
-    cut_refusal,
     is_cut,
     one_line,
 )
@@ -2742,7 +2741,9 @@ async def _card(note: str, rows: list[tuple[str, str]], wont_fit: str = _WONT_FI
         return made
     made = _named_cut(made, rows, names)
     if await _chat_is_held():
-        raise _Refused(cut_refusal(made))
+        from acb_skills.egress import held_cut_refusal  # the words of the mark's source
+
+        raise _Refused(held_cut_refusal(made))
     return made
 
 

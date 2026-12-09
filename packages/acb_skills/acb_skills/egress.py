@@ -82,6 +82,8 @@ __all__ = [
     "DELEGATION_TOOLS",
     "EGRESS_HELD_MAIL_ANSWER",
     "EGRESS_HELD_MAIL_ANSWER_CARDS",
+    "EGRESS_CARD_DETAIL",
+    "EGRESS_CARD_DETAIL_PROGRAM",
     "EGRESS_HELD_PACK_ANSWER",
     "EGRESS_HELD_PACK_ANSWER_CARDS",
     "EGRESS_HELD_PACK_ANSWER_NO_WRITES",
@@ -165,6 +167,9 @@ __all__ = [
     "is_held_run_off",
     "is_platform_read",
     "mark_run_outside_text",
+    "egress_card_detail",
+    "held_cut_refusal",
+    "mark_is_program",
     "mark_source",
     "mark_untrusted_answer",
     "mark_untrusted_session",
@@ -986,6 +991,43 @@ def mark_source(ctx: Mapping[str, Any] | None = None) -> str:
     return MARK_SOURCE_PROGRAM if source == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
 
 
+def mark_is_program(ctx: Mapping[str, Any] | None = None) -> bool:
+    """True when the mark of the chat came from a connected program only
+    (:func:`mark_source`, LNK-OPEN-m2). It picks words only, never an effect.
+    A fault reads False, so the caller keeps the email text of before."""
+    try:
+        return mark_source(ctx) == MARK_SOURCE_PROGRAM
+    except Exception:
+        return False
+
+
+#: The detail line of the card of an egress call after an untrusted answer,
+#: on the web and on WhatsApp (``whatsapp_acts.EGRESS_DETAIL``). One pair, so
+#: both channels give the member the same reason (LNK-OPEN-m2, task 5809).
+#: :func:`egress_card_detail` picks the form.
+EGRESS_CARD_DETAIL = ("This chat read an answer from the email assistant, which reads "
+                      "mail from outside. A mail could ask for this call.")
+#: :data:`EGRESS_CARD_DETAIL` for a chat whose mark came from a connected
+#: program only.
+EGRESS_CARD_DETAIL_PROGRAM = ("This chat read an answer from a connected program. Text "
+                              "from that program could ask for this call.")
+
+
+def egress_card_detail(ctx: Mapping[str, Any] | None = None) -> str:
+    """The detail line of an egress card, in the words of the source of the
+    mark (:func:`mark_is_program`)."""
+    return EGRESS_CARD_DETAIL_PROGRAM if mark_is_program(ctx) else EGRESS_CARD_DETAIL
+
+
+def held_cut_refusal(body: object, ctx: Mapping[str, Any] | None = None) -> str:
+    """``acb_common.card_body.cut_refusal`` for a held chat, in the words of
+    the source of the mark (LNK-OPEN-m2). ``acb_common`` does not import this
+    package, so the source goes in as an argument."""
+    from acb_common.card_body import cut_refusal
+
+    return cut_refusal(body, program=mark_is_program(ctx))
+
+
 def store_write_refused_text(tool: str, ctx: Mapping[str, Any] | None = None) -> str:
     """The answer of a :data:`STORE_WRITES` call in a run that holds mail
     (:func:`run_holds_mail`), in the words of the source of the mark."""
@@ -1555,10 +1597,7 @@ def _by_source(ctx: Mapping[str, Any] | None, mail: str, program: str) -> str:
     """*program* when the mark of the chat came from a connected program only
     (:func:`mark_source`), else *mail*. It picks words only. A fault gives
     *mail*, the text from before LNK-OPEN-m."""
-    try:
-        return program if mark_source(ctx) == MARK_SOURCE_PROGRAM else mail
-    except Exception:
-        return mail
+    return program if mark_is_program(ctx) else mail
 
 
 def hold_is_for_mail(ctx: Mapping[str, Any] | None = None) -> bool:

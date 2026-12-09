@@ -1786,15 +1786,16 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
         return False
     try:
         from acb_skills.ask_tools import request_confirmation
-        from acb_skills.egress import egress_call_view
+        from acb_skills.egress import egress_call_view, egress_card_detail
 
         view = egress_call_view(tool_name, call_kwargs, WEB_CALL_VIEW_CHARS)
         if view is None:
             _log.info("permission.untrusted_answer_refused", tool=tool_name,
                       outcome="view_too_long")
             return False
-        detail = ("This chat read an answer from the email assistant, which reads "
-                  "outside email. A mail could ask for this call.")
+        # LNK-OPEN-m2: the one pair of both channels, in the words of the
+        # source of the mark. The source picks words only.
+        detail = egress_card_detail()
         if reach:
             # The reach comes first, and the warning of the mark stays whole.
             detail = f"{reach} {detail}"
