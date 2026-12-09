@@ -113,7 +113,7 @@ import { pickWordsOf } from "@/lib/studio/filePick";
 
 const H = window.__harness;
 const door = createRealDoor({ packageId: H.pkg, actions: [{ id: "list_expense", uses: "object:expense.list" }] });
-const words = pickWordsOf("Expense claims", [{ name: "expense", fields: [{ key: "receipt", label: "Receipt" }] }]);
+const words = pickWordsOf("Expense claims", [{ name: "expense", fields: [{ key: "receipt", label: "Receipt", type: "file" }] }]);
 const cell = (id, files) => h("section", { id, className: "rounded-xl border border-border bg-card p-3" },
   h(ScreenCellBoundary, null, h(CustomScreen, { screenId: id, files, door, onNavigate: () => undefined, pickWords: words })));
 function Page() {

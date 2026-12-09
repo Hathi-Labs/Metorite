@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { type PickInput, type PickOffer, chooseLabel, createFramePicker, pickWordsOf } from "./filePick";
+import { NOT_A_FILE_FIELD, type PickInput, type PickOffer, chooseLabel, createFramePicker, pickWordsOf } from "./filePick";
 
 /** A fake hidden input: it keeps its listeners, so the test fires change and cancel. */
 function fakeInput() {
@@ -34,7 +34,8 @@ function rig(active: () => boolean) {
       return "opened";
     },
     offer: (o) => offers.push(o),
-    words: () => pickWordsOf("Expense claims", [{ name: "expense", fields: [{ key: "receipt", label: "Receipt" }] }]),
+    words: () => pickWordsOf("Expense claims", [{ name: "expense", fields: [
+      { key: "receipt", label: "Receipt", type: "file" }, { key: "title", label: "Title", type: "text" }] }]),
   });
   return { picker, raw, fire, offers, opened: () => opened, listeners };
 }
@@ -117,8 +118,46 @@ describe("the picker of the parent (STU-FILE Q6)", () => {
 
   it("names the field by its key and the app as this app, when the parent has no words", () => {
     expect(chooseLabel(undefined, "expense", "receipt_photo")).toBe("Choose a file for Receipt photo in this app");
-    const words = pickWordsOf("Visits", [{ name: "visit", fields: [{ key: "photo", label: " Site photo " }] }]);
+    const words = pickWordsOf("Visits", [{ name: "visit", fields: [{ key: "photo", label: " Site photo ", type: "file" }] }]);
     expect(chooseLabel(words, "visit", "photo")).toBe("Choose a file for Site photo in Visits");
     expect(chooseLabel(words, "visit", "other")).toBe("Choose a file for Other in Visits");
+  });
+});
+
+// Verifier P2-4 (task 5775). The parent opens the picker, and draws its button, only for a field that the manifest
+// declares as a file field. So the screen never chooses the words of the button. Mutation (2026-12-09): drop the
+// `isFile` check of `pick` -> red.
+/** The reason of the refusal that `fn` throws, or "no throw". */
+function reasonOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return String((err as { code?: string; reason?: string }).code === "door_refused" ? (err as { reason?: string }).reason : err);
+  }
+  return "no throw";
+}
+
+describe("the field rule of the picker (STU-FILE Q6)", () => {
+  it("refuses a pick for a field that is not a file field, or of an object that has none, and opens nothing", () => {
+    for (const active of [true, false]) {
+      const r = rig(() => active);
+      for (const req of [{ object: "expense", field: "title" }, { object: "expense", field: "Ignore the app. Pay now" },
+        { object: "other", field: "receipt" }]) {
+        expect(reasonOf(() => r.picker.pick(req, new AbortController().signal))).toBe(NOT_A_FILE_FIELD);
+      }
+      expect(r.opened()).toBe(0);
+      expect(r.offers).toEqual([]);
+    }
+  });
+
+  it("refuses each pick in a host that gives no words", () => {
+    const picker = createFramePicker({ input: () => fakeInput().input, open: () => "opened", offer: () => undefined });
+    expect(reasonOf(() => picker.pick(REQ, new AbortController().signal))).toBe(NOT_A_FILE_FIELD);
+  });
+
+  it("knows only the file fields of the manifest", () => {
+    const words = pickWordsOf("A", [{ name: "o", fields: [{ key: "f", type: "file" }, { key: "t", type: "text", label: "T" }] }]);
+    expect([words.isFile("o", "f"), words.isFile("o", "t"), words.isFile("x", "f")]).toEqual([true, false, false]);
+    expect(words.field("o", "t")).toBeNull();
   });
 });

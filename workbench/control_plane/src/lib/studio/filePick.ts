@@ -11,35 +11,51 @@
  * screen. The button names the app and the field: "Choose a file for Receipt in Expense claims". Its click
  * opens the picker from the click of the member. That button belongs to the parent too.
  *
+ * THE FIELD RULE (verifier P2-4). The parent opens the picker only for a field that the manifest declares as a
+ * `file` field of the object (`PickWords.isFile`). So the screen never chooses the words of the button: they
+ * name a real file field of the app. A host with no words refuses each pick.
+ *
  * THE QUIET RULE. The `cancel` event answers null. After a cancel, the parent shows no button until a pick
  * opens the picker again, which needs a new click in the frame. So a screen cannot show the button in a loop:
  * a pick with no activation while it is quiet answers null at once.
  *
  * Fence: `filePick.test.ts`, and `e2e/studio-pick-file.spec.ts` in a real Chromium.
  */
-import type { ScreenFilePicker } from "@/app/build/apps/lib/ccBridge";
+import { BridgeCallError, type ScreenFilePicker } from "@/app/build/apps/lib/ccBridge";
 import type { PickRequest } from "./fileRef";
 
 /** The words of the fallback button: the name of the app, and the label of a field of an object. */
 export interface PickWords {
   app: string;
   field: (object: string, field: string) => string | null | undefined;
+  /** True when the manifest declares `field` as a `file` field of `object`. */
+  isFile: (object: string, field: string) => boolean;
 }
+
+/** STU-FILE Q6 (verifier P2-4). The reason of a pick for a field that is not a file field of the app. */
+export const NOT_A_FILE_FIELD = "This screen picks a file only for a file field of the app.";
 
 /**
  * The words of the button from the parent's own read: the app name, and the fields of each object, as the
  * package answer (`ObjectRow`) or the draft manifest (`frameDoorFields`) holds them.
  */
 export function pickWordsOf(
-  app: string, objects: Iterable<{ name: string; fields: readonly { key: string; label?: string | null }[] }>,
+  app: string, objects: Iterable<{ name: string; fields: readonly { key: string; label?: string | null; type?: string }[] }>,
 ): PickWords {
   const labels = new Map<string, string>();
+  const files = new Set<string>();
   for (const o of objects) {
     for (const f of o.fields ?? []) {
+      if (f.type !== "file") continue;
+      files.add(`${o.name}\u0000${f.key}`);
       if (typeof f.label === "string" && f.label.trim()) labels.set(`${o.name}\u0000${f.key}`, f.label.trim());
     }
   }
-  return { app, field: (object, field) => labels.get(`${object}\u0000${field}`) ?? null };
+  return {
+    app,
+    field: (object, field) => labels.get(`${object}\u0000${field}`) ?? null,
+    isFile: (object, field) => files.has(`${object}\u0000${field}`),
+  };
 }
 
 /** A field key as words, for a field with no label: `receipt_photo` reads "Receipt photo". */
@@ -103,6 +119,9 @@ export function createFramePicker(env: FramePickerEnv): ScreenFilePicker & { qui
   return {
     quiet: () => quiet,
     pick(req: PickRequest, gone: AbortSignal): Promise<File | null> {
+      // The field rule comes first: no picker and no button for a field that is not a file field.
+      const words = env.words?.();
+      if (!words || !words.isFile(req.object, req.field)) throw new BridgeCallError("door_refused", NOT_A_FILE_FIELD);
       const input = env.input();
       if (!input) return Promise.resolve(null);
       return new Promise<File | null>((resolve) => {
