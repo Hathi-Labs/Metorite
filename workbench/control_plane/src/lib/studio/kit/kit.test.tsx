@@ -527,6 +527,29 @@ describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 
   });
 });
 
+describe("KanbanBoard cue and card (task 5761, STU-R4-FIX)", () => {
+  it("draws the more-stages cue in its own row, and never on top of a lane title", () => {
+    const text = readFileSync(path.join(DIR, "kanban.tsx"), "utf8");
+    expect(text).toContain("data-kanban-cue");
+    // The old cue was an absolute chip at the top right of the board, over the next lane title.
+    expect(text).not.toMatch(/absolute right-1 top-1/);
+    expect(text).not.toMatch(/absolute left-1 top-1/);
+  });
+
+  it("gives the card title, subtitle, meta and chips a tooltip, and wraps the chip row", () => {
+    const html = renderToStaticMarkup(
+      <blocks.KanbanBoard
+        columns={[{ id: "a", title: "A", items: [{ id: 1, title: "Teak dining table for the showroom", subtitle: "Showroom", meta: "Due 2026-12-22", chips: ["Manager approval"], assignee: "Asha Rao" }] }]}
+      />,
+    );
+    expect(html).toContain('title="Teak dining table for the showroom"');
+    expect(html).toContain('title="Due 2026-12-22"');
+    expect(html).toContain('title="Manager approval"');
+    expect(html).toMatch(/flex-wrap items-center justify-between/);
+    expect(html).toMatch(/<span title="Manager approval"[^>]*truncate/);
+  });
+});
+
 describe("the prop names of Mira (STU-CF-R3, task 5554)", () => {
   const draw = (node: React.ReactElement) => renderToStaticMarkup(createElement(ToastProvider, null, node));
 
