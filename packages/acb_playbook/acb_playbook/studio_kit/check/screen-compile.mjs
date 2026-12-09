@@ -154,6 +154,7 @@ var NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${SCREEN_PATH
 var FLAT_NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${FLAT_SCREEN_PATH_SHAPE} of the draft files.`;
 var MAX_CHECK_BODY_BYTES = 16 * 1024;
 var CHECK_RESEND_MS = 90 * 6e4;
+var PROBE_START = Object.freeze({ outcome: null, render: null, runtime: Object.freeze([]), sent: false });
 
 // src/lib/studio/limits.ts
 var STUDIO_LIMITS = {
@@ -194,7 +195,9 @@ var SCREEN_ALLOWED_IMPORTS = Object.freeze([
 var SCREEN_VENDOR_IMPORTS = Object.freeze([
   { spec: "recharts", version: "3.11.3", needs: [] },
   { spec: "date-fns", version: "4.4.0", needs: [] },
-  { spec: "zod", version: "3.25.76", needs: [] },
+  // STU-LAND review of PR 4156: zod 4 from the alias `zod4`. GHSA-mrhx-c7xc-m3w5 affects zod 3, and a saved screen
+  // locks to the major of its library. The `zod` of the app (openai) stays zod 3.
+  { spec: "zod", pkg: "zod4", version: "4.6.7", needs: [] },
   { spec: "react-hook-form", version: "7.93.0", needs: [] },
   { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
   { spec: "papaparse", version: "5.7.1", needs: [] },
