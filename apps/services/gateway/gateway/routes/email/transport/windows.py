@@ -5,7 +5,7 @@ row of the mailbox (about 19 s cold on 56k mails). The index
 ``idx_email_messages_received_nl (account_id, received_at DESC NULLS LAST, id
 DESC)`` serves a ``received_at`` range, and a timestamptz comparison is
 leakproof, so it can be an index condition. So the read goes in windows of
-``received_at``, newest first: 30 days, 90 days, 365 days, then the rest (older
+``received_at``, newest first: one month, three months, one year, then the rest (older
 mail, and mail with no date). Each window is one query. The windows do not
 overlap, so their rows join in order with no sort.
 

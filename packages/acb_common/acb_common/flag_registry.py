@@ -1599,7 +1599,7 @@ class FlagRegistry(BaseSettings):
 
     # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
     # whose chat full-text mail read goes in windows of `received_at`, newest
-    # first (30, 90 and 365 days, then the rest), within a time budget. `*`
+    # first (one month, three months, one year, then the rest), within a time budget. `*`
     # opens every org. Empty: off, the default, and the read is the old one.
     # Only the chat's `query_inbox` asks for it (`newest_first_budget_ms`), so
     # the Mail UI list never changes. The one reader is
