@@ -274,8 +274,13 @@ _DROP_SQL = (
 #: ⚠️ ``'upload'`` is a SQL literal, never a bind: ``->>`` is not leakproof,
 #: so the planner can use the partial index only when it proves the predicate
 #: of the index from this text, and a generic plan has no value of a bind.
-#: The R8 test reads the plan of this exact statement as the app role. The
-#: caller passes *me* in the form that it writes to ``user_email``.
+#: The R8 test reads the plan of this exact statement as the app role.
+#: ⚠️ The member compares as plain text, never as ``lower(user_email)``. The
+#: upload route (slice 2) writes ``user_email`` lower-cased and trimmed, and
+#: :func:`upload_rate` binds *me* the same way. ``lower()`` on the column is
+#: not leakproof, so under FORCE RLS it is a filter and never an index
+#: condition, also with an index on ``lower(user_email)``
+#: (``docs/rls_and_indexes.md``, measured in the R8 test).
 UPLOAD_RATE_SQL = (
     "SELECT count(*) FILTER (WHERE at > now() - interval '1 minute'), count(*) "
     "FROM app_audit "
@@ -526,12 +531,10 @@ async def org_bytes(db: Any) -> int:
 async def upload_rate(db: Any, member: str, *, package_id: str) -> tuple[int, int]:
     """STU-FILE Q5. The ``ok`` uploads of *member* in the package *package_id*
     in the last minute and in the last day, from ``app_audit``
-    (:data:`UPLOAD_RATE_SQL`). *member* is in the form that the caller
-    writes to ``user_email``."""
-    if not isinstance(member, str) or not member.strip():
-        raise FileStoreError("A rate needs the member.")
+    (:data:`UPLOAD_RATE_SQL`). The member binds lower-cased and trimmed, the
+    form in which the upload route writes ``user_email``."""
     row = (await db.execute(text(UPLOAD_RATE_SQL), {
-        "pid": _id(package_id, "package_id"), "me": member})).one()
+        "pid": _id(package_id, "package_id"), "me": _member(member)})).one()
     return int(row[0]), int(row[1])
 
 

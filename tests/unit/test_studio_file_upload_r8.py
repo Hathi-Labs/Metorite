@@ -44,6 +44,8 @@ h. A replace and a clear release the old upload, and keep a render row. A
 i. A ``many`` file field refuses a 21st file. An append-only object claims on
    a create, and refuses each update.
 j. The audit row of the door holds the counts of the claim and the release.
+   A card that the uploader asks and spends claims the upload. A card that
+   another member spends on that upload is refused, and the row stays staged.
 
 **Slice 4 (task 5772).**
 
@@ -88,6 +90,8 @@ from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
 from fastapi import HTTPException, Response
+from fastapi.responses import JSONResponse
+from gateway import app_requests
 from gateway.routes.studio import files, invoke, packages
 from gateway.studio import files_store, objects_store
 from sqlalchemy import create_engine, text
@@ -697,7 +701,7 @@ def _seed_audit(world: Any) -> None:
                 "INSERT INTO app_audit (app_id, user_email, kind, detail, at, organization_id) "
                 "VALUES (CAST(:pid AS uuid), :me, 'action', CAST(:d AS jsonb), "
                 "now() - CAST(:ago AS interval), CAST(:org AS uuid))"),
-                {"pid": pid, "me": ANA, "ago": ago, "org": world.a,
+                {"pid": pid, "me": ANA_LOW, "ago": ago, "org": world.a,
                  "d": json.dumps({"op": "upload", "outcome": outcome})})
     with world.p.admin_engine.connect() as c:
         c.execution_options(isolation_level="AUTOCOMMIT").execute(text("ANALYZE app_audit"))
@@ -726,12 +730,12 @@ def test_r8_the_rate_count_reads_the_partial_index_as_the_app_role(world) -> Non
             other = await files_store.upload_rate(db, BEN, package_id=world.pid)
             custom = "\n".join(str(r[0]) for r in (await db.execute(
                 text("EXPLAIN " + files_store.UPLOAD_RATE_SQL),
-                {"pid": world.pid, "me": ANA})).all())
+                {"pid": world.pid, "me": ANA_LOW})).all())
             await db.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
             await db.execute(text(
                 f"PREPARE stufile_rate(text, text) AS {_generic(files_store.UPLOAD_RATE_SQL)}"))
             generic = "\n".join(str(r[0]) for r in (await db.execute(text(
-                f"EXPLAIN EXECUTE stufile_rate('{world.pid}', '{ANA}')"))).all())
+                f"EXPLAIN EXECUTE stufile_rate('{world.pid}', '{ANA_LOW}')"))).all())
             await db.execute(text("DEALLOCATE stufile_rate"))
         async with tenant_session(world.b) as db:
             org_b = await files_store.upload_rate(db, ANA, package_id=world.pid)
@@ -742,6 +746,47 @@ def test_r8_the_rate_count_reads_the_partial_index_as_the_app_role(world) -> Non
     assert other == (0, 0) and org_b == (0, 0)
     assert "studio_upload_rate_idx" in custom, custom
     assert "studio_upload_rate_idx" in generic, generic
+    # The member is an index condition, not a filter, for the app role.
+    assert "user_email" in _index_cond(custom) and "user_email" in _index_cond(generic)
+
+
+def _index_cond(plan: str) -> str:
+    """The ``Index Cond`` lines of a plan, joined."""
+    return "\n".join(line for line in plan.splitlines() if "Index Cond:" in line)
+
+
+def test_r8_lower_of_the_column_gives_the_app_role_no_index_condition(world) -> None:
+    """Why the rate compares the member as plain text (task 5769). ``lower()``
+    is not leakproof. So under FORCE RLS the app role gets no index condition
+    on ``lower(user_email)``, also from an index whose key is
+    ``lower(user_email)``: the compare runs as a filter on each upload row of
+    the package. The plain compare of ``UPLOAD_RATE_SQL`` is an index
+    condition (the case above). So the upload route writes ``user_email``
+    lower-cased, and the rate binds the member lower-cased."""
+    _seed_audit(world)
+    lower_sql = files_store.UPLOAD_RATE_SQL.replace("user_email = :me", "lower(user_email) = :me")
+    assert lower_sql != files_store.UPLOAD_RATE_SQL
+    _admin(world, "CREATE INDEX stufile_r8_lower_idx ON app_audit "
+                  "(app_id, lower(user_email), at) WHERE detail->>'op' = 'upload'")
+    try:
+        with world.p.admin_engine.connect() as c:
+            c.execution_options(isolation_level="AUTOCOMMIT").execute(text("ANALYZE app_audit"))
+
+        async def go() -> str:
+            async with tenant_session(world.a) as db:
+                await db.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
+                await db.execute(text(f"PREPARE stufile_lower(text, text) AS {_generic(lower_sql)}"))
+                plan = "\n".join(str(r[0]) for r in (await db.execute(text(
+                    f"EXPLAIN EXECUTE stufile_lower('{world.pid}', '{ANA_LOW}')"))).all())
+                await db.execute(text("DEALLOCATE stufile_lower"))
+                return plan
+
+        plan = _run(world, go)
+    finally:
+        _admin(world, "DROP INDEX IF EXISTS stufile_r8_lower_idx")
+    assert "Index Cond" in plan, plan
+    assert "lower(user_email)" not in _index_cond(plan), plan
+    assert "lower(user_email) = $2" in plan, plan
 
 
 def test_r8_the_rate_migration_runs_twice(world) -> None:
@@ -1029,6 +1074,96 @@ def test_r8_the_audit_row_of_the_door_counts_the_claim_and_the_release(world) ->
     assert (second["files_claimed"], second["files_released"]) == (1, 1)
     text_of = json.dumps(_audits(world))
     assert "Receipt 1.pdf" not in text_of and "studio-files" not in text_of
+
+
+# ── j2. The card spend path (STU-L1c) ──────────────────────────────────────
+#
+# A custom screen writes with ``door.run``, and the parent asks the member on a
+# card. The spend runs the stored call as the member who spends it
+# (``invoke._run_spend`` passes the session member to ``_do_object_write``).
+
+
+@pytest.fixture
+def cards(world, monkeypatch):
+    """The request store on for each org. A call with no proof is delegated,
+    and ``ask=1`` opens a card."""
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    yield world
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' "
+                       "AND member_email LIKE :e"), {"e": _EMAIL_LIKE})
+
+
+async def _delegated(world: Any, email: str, action: str, payload: Any,
+                     request_id: str | None = None) -> tuple[int, Any]:
+    """The real door with NO proof, so the call is delegated. With no
+    *request_id* it asks (``ask=1``). With one, it spends that request."""
+    query = {"ask": "1"} if request_id is None else {"request_id": request_id}
+    request = _Request(payload, path=f"/studio/apps/{world.pid}/actions/{action}",
+                       query=query)
+    token = bind_tenant(world.a)
+    try:
+        found = await invoke.invoke_action(world.pid, action, request=request,
+                                           user=_user(world.a, email))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    if isinstance(found, JSONResponse):
+        return found.status_code, json.loads(found.body)
+    return 200, found
+
+
+async def _ask_and_spend(world: Any, email: str, payload: Any) -> tuple[int, Any, str]:
+    """*email* asks a card for ``change``, approves it on the card, and spends
+    it. Answers the status and the answer of the spend, and the request id."""
+    invoke._IN_FLIGHT.clear()
+    status, asked = await _delegated(world, email, "change", payload)
+    assert status == 202, asked
+    rid = str(asked["request_id"])
+    async with tenant_session(world.a) as db:
+        await app_requests.decide(db, org=world.a, member=email, request_id=rid,
+                                  decision="approve", idempotency_key=uuid.uuid4().hex)
+    invoke._IN_FLIGHT.clear()
+    status, got = await _delegated(world, email, "change", None, rid)
+    return status, got, rid
+
+
+def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, cards) -> None:
+    """STU-FILE Q3 on the card path. Owen stages an upload, asks a card whose
+    write names it, approves it and spends it: the spend writes as Owen, so it
+    claims the row, and its audit row counts the claim. Then Owen asks and
+    spends a card that names a staged upload of Ben. The claim binds the member
+    who spends, so the write is refused with the one sentence, the row of Ben
+    stays staged, and the request stays approved (a refused write spends
+    nothing). Only the owner writes through the door of a package (J2a), so
+    the member who spends is the owner here, and Ben is the other member.
+    Mutation: drop the member bind of ``_CLAIM_SQL``, and the second spend
+    claims the row of Ben."""
+    async def go() -> dict[str, Any]:
+        mine = await _stage(world.a, OWEN, world.pid, world.inv, "pdf")
+        bens = await _stage(world.a, BEN, world.pid, world.inv, "pdf")
+        ok = await _ask_and_spend(world, OWEN, {"id": world.r1, "data": {"pdf": {"id": mine}}})
+        refused = await _ask_and_spend(world, OWEN,
+                                       {"id": world.r2, "data": {"pdf": {"id": bens}}})
+        async with tenant_session(world.a) as db:
+            state = await app_requests.read_request(db, org=world.a, member=OWEN,
+                                                    request_id=refused[2])
+        return {"mine": mine, "bens": bens, "ok": ok, "refused": refused, "state": state}
+
+    got = _run(world, go)
+    status, answer, _ = got["ok"]
+    assert status == 200, answer
+    assert _row(world, got["mine"])["record_id"] == world.r1
+    assert _data(world, world.r1)["pdf"] == {"id": got["mine"]}
+    status, detail, _ = got["refused"]
+    assert (status, detail["code"]) == (422, "field_invalid"), detail
+    assert detail["fieldErrors"] == [{"field": "pdf", "message": NOT_CLAIMED.format(key="pdf")}]
+    assert _row(world, got["bens"])["record_id"] is None
+    assert "pdf" not in _data(world, world.r2)
+    assert got["state"] is not None and got["state"]["state"] == "approved"
+    spends = [a for a in _audits(world) if a.get("request_id") and a["outcome"] == "ran"]
+    assert [(a["files_claimed"], a["files_released"]) for a in spends] == [(1, 0)]
 
 
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────
