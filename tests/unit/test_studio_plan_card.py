@@ -7,6 +7,7 @@ action id and no hidden character reaches it. The card event carries it beside t
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from acb_skills import studio_tools as st
@@ -101,6 +102,7 @@ FULL: dict[str, Any] = {
               {"id": "printers", "title": "Printers", "block": "table", "object": "printer"}],
     "workflows": [{"id": "quote-follow-up", "title": "Quote follow-up"}, {"id": "daily-digest"}],
     "skill": {"actions": ["send"]},
+    "connections": [{"name": "gmail", "as": "sales@print.test"}],
 }
 
 #: The sections of the outline that hold a count, and the key of each twin in the plan.
@@ -120,6 +122,9 @@ def _twin(line: str, plan: dict[str, Any]) -> str | None:
         shown = len(plan[key]) + plan.get(f"{key}_more", 0)
         # The record actions of one object fold into one line, so the count of actions is a floor.
         assert (shown >= 1) if head == "Actions" else (shown == n), (line, plan[key])
+        # STU-LAND review P2.3: the account of a connection shows in the plan as in the text.
+        for account in re.findall(r" as «([^»]*)»", line) if head == "Connections" else []:
+            assert any(c.endswith(f" as {account}") for c in plan["connections"]), (line, plan["connections"])
         return head
     checks = {
         "Nav:": ("nav", lambda: plan["nav"] == "1 menu section, 1 menu row"),
@@ -180,3 +185,16 @@ def test_record_actions_of_one_object_fold_into_one_line() -> None:
     lines, _more = _actions(manifest)
     assert lines[0] == "Add, change, delete and list purchase requests"
     assert lines[1:] == ["Approve"]
+
+
+
+def test_a_custom_piece_past_the_cap_still_shows_as_more() -> None:
+    """STU-LAND review P2.3. The plan holds at most 12 custom pieces, and ``custom_more`` counts the rest, so the
+    card never hides a custom piece that Approve builds. Mutation: drop ``custom_more`` -> red."""
+    from acb_skills.studio_plan_card import MAX_CUSTOM
+
+    pieces = [{"need": f"Screen {i}", "source": "custom", "kind": "screen", "gap": "No piece does it."}
+              for i in range(MAX_CUSTOM + 3)]
+    plan = plan_card_data(MANIFEST, pieces=pieces)
+    assert len(plan["custom"]) == MAX_CUSTOM and plan["custom_more"] == 3
+    assert plan_card_data(MANIFEST, pieces=pieces[:2])["custom_more"] == 0

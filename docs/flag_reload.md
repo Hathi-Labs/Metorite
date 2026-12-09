@@ -1429,6 +1429,10 @@ Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
 each save ask it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
+Flip it together with `STUDIO_REVISIONS_ORGS`, for the same orgs. The rules of
+the pack tell the member that each file save writes a draft revision that they
+can undo. Only `STUDIO_REVISIONS_ORGS` opens the save history and the revert.
+
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin

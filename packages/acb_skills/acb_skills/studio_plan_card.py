@@ -124,11 +124,15 @@ def _data(manifest: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
 
 
 def _connections(manifest: dict[str, Any]) -> tuple[list[str], int]:
+    """Each connection, with its account when it declares one (STU-I9a), as the text of the card shows it:
+    the member sees whose account the app uses (STU-LAND review P2.3)."""
     out: list[str] = []
     for c in manifest.get("connections") or []:
         name = readable(c) if isinstance(c, str) else _named(c, "name")
-        if name:
-            out.append(name)
+        if not name:
+            continue
+        account = _one(c.get("as"), 80) if isinstance(c, dict) and isinstance(c.get("as"), str) else ""
+        out.append(f"{name} as {account}" if account else name)
     return _capped(out, MAX_CONNECTIONS)
 
 
@@ -171,7 +175,9 @@ def _actions(manifest: dict[str, Any]) -> tuple[list[str], int]:
     return _capped(lines, MAX_ACTIONS)
 
 
-def _pieces(pieces: Any) -> tuple[list[dict[str, str]], list[str]]:
+def _pieces(pieces: Any) -> tuple[list[dict[str, str]], int, list[str]]:
+    """The custom pieces (at most :data:`MAX_CUSTOM`), the count of the custom pieces past the cap, and the
+    ready-made needs. The count keeps the card honest: a custom piece past the cap still shows as "more"."""
     custom: list[dict[str, str]] = []
     ready: list[str] = []
     for p in pieces if isinstance(pieces, list) else []:
@@ -184,7 +190,8 @@ def _pieces(pieces: Any) -> tuple[list[dict[str, str]], list[str]]:
         else:
             custom.append({"kind": _one(p.get("kind"), 20) or "screen", "need": _one(p.get("need"), MAX_LINE_CHARS),
                            "gap": _one(p.get("gap"), MAX_GAP_CHARS)})
-    return custom[:MAX_CUSTOM], ready[:MAX_READY]
+    shown, more = _capped(custom, MAX_CUSTOM)
+    return shown, more, ready[:MAX_READY]
 
 
 def _icon(manifest: dict[str, Any]) -> str | None:
@@ -275,7 +282,7 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
     connections, connections_more = _connections(doc)
     workflows, workflows_more = _workflows(doc)
     views, views_more = _views(doc)
-    custom, ready = _pieces(pieces)
+    custom, custom_more, ready = _pieces(pieces)
     notes: list[str] = []
     if added:
         names = list(dict.fromkeys(readable(a["uses"][len("object:"):].split(".")[0]) for a in added))
@@ -298,7 +305,7 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
         "parts": parts if isinstance(parts, int) and parts > 0 else 0,
         "tables": _one(tables, MAX_LINE_CHARS) if isinstance(tables, str) else "",
         "audience": _one(audience, 120) if isinstance(audience, str) else "",
-        "custom": custom, "ready_made": ready,
+        "custom": custom, "custom_more": custom_more, "ready_made": ready,
         "files": _files(files),
         "files_summary": _files_summary(files),
         "notes": notes,

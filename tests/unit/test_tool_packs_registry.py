@@ -1059,6 +1059,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # STU-AF10b-3: the dark studio-views sits before the share pack.
     # WS-STU G16a: the dark studio-code sits after it, before the share pack.
     # WS-STU LOOK-4c-1: the dark studio-look sits after studio-code, before the share pack.
+    assert list(tp.PACKS)[-17:-7] == list(STUDIO_PACKS)
     assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
                                    "chat-threads", "chat-files", "agent-registry"]
     assert "studio-share" not in tp.FOLLOWS

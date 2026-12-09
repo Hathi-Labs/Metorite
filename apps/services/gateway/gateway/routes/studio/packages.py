@@ -1167,11 +1167,22 @@ async def list_packages(
     return out
 
 
+def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
+    """*manifest* with no ``samples`` of an object. The sample rows fill the preview of the owner's draft
+    (STU-CF-R3), so a viewer never reads them (STU-LAND review P2.6, ``studio_consent.NO_REACH``)."""
+    objects = manifest.get("objects")
+    if not isinstance(objects, list) or not any(isinstance(o, dict) and "samples" in o for o in objects):
+        return manifest
+    return {**manifest, "objects": [{k: v for k, v in o.items() if k != "samples"} if isinstance(o, dict)
+                                    else o for o in objects]}
+
+
 def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
-    version and its manifest. It names no owner, no slug and no draft."""
+    version and its manifest, with no sample rows. It names no owner, no slug
+    and no draft. The hash is the hash of the installed version."""
     return {"id": app.id, "name": app.name, "description": app.description,
-            "access": viewer.VIEWER, "version": app.version, "manifest": app.manifest,
+            "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
             "manifest_hash": manifest_hash(app.manifest)}
 
 
@@ -1598,8 +1609,10 @@ async def save_draft_tree(
     line, path, message}``. A changed file under ``logic/`` is 409
     ``module_read_only``. A path that no round trip keeps is 409
     ``path_collision``. The code-right gate runs only when the file set
-    changed (403). Each refusal writes nothing. Only the owner saves, and
-    each other caller gets the one 404 body. Answers the new ``tree_sha``."""
+    changed (403). A key that the org may not add off its flag is 422, as in
+    ``PUT /draft`` (``_dark_keys_open``, STU-LAND). Each refusal writes nothing.
+    Only the owner saves, and each other caller gets the one 404 body. Answers
+    the new ``tree_sha``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
@@ -1622,7 +1635,7 @@ async def save_draft_tree(
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
                     db, user.email, pid, manifest, files, base=base,
-                    author=_draft_author(user), studio_held=held)
+                    author=_draft_author(user), studio_held=held, **_dark_keys_open(user))
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record}
@@ -1828,12 +1841,13 @@ async def get_screen_checks(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     found = await _checked_draft(user, pid)
-    screens = screen_checks.screen_paths(found.files, folder=code_first_on(user.organization_id))
+    folder = code_first_on(user.organization_id)
+    screens = screen_checks.screen_paths(found.files, folder=folder)
     results: dict[str, dict[str, Any]] = {}
     if found.sha256 is not None and screens:
         try:
             results = await screen_checks.read_checks(
-                str(user.organization_id), user.email, pid, found.sha256, screens)
+                str(user.organization_id), user.email, pid, found.sha256, screens, folder=folder)
         except screen_checks.CheckUnavailable:
             raise _check_unavailable() from None
     return {"based_on": found.sha256, "screens": screens, "results": results}

@@ -4894,6 +4894,16 @@ def _keep_empty_note(notes: list[str], build: PackBuild | None) -> None:
         notes.append(build.empty_note)
 
 
+def _asked_for(choice: Any, slug: str, words: str) -> bool:
+    """STU-CF-R2, dark by STU-LAND (task 5554): True when the turn asked for pack *slug*, so the note of
+    its empty build shows. For an org on STUDIO_CODE_FIRST_ORGS, ``studio-code`` has the surface of
+    Studio, so it loads in each Studio turn. A load by the surface alone shows no note of the code-off
+    drop. A load by another layer, or a word of the pack in the member's words, shows it."""
+    from acb_skills import tool_packs
+
+    return choice.layers.get(slug) != "surface" or tool_packs.matched_layer(slug, words) is not None
+
+
 def _with_empty_notes(persona: str, notes: Sequence[str]) -> str:
     """Task 5540. *persona* with each note of an empty build at its end. The
     turn asked for the pack, so the model gets the reason and the next step in
@@ -6067,10 +6077,7 @@ async def _apply_tool_packs(
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
-        # STU-CF-R2: for an org on STUDIO_CODE_FIRST_ORGS, ``studio-code`` has the surface of Studio,
-        # so it loads in each Studio turn. The note of the code-off drop shows only when the member
-        # or the loader asked for it.
-        if choice.layers.get(slug) != "surface" or tool_packs.matched_layer(slug, turn.words) is not None:
+        if _asked_for(choice, slug, turn.words):
             _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue

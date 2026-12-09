@@ -2649,13 +2649,51 @@ async def test_one_build_makes_one_package_even_when_the_manifest_id_changes(gw,
 
 
 async def test_a_save_with_no_id_uses_the_package_that_the_dock_is_bound_to(gw, code_first) -> None:
+    """The dock binds a package that this run did not save. A save with no based_on gets the stale refusal
+    and writes nothing, so it never overwrites the draft unread (STU-LAND review P2.1). With the based_on
+    of a read, the save goes into the dock's package. Mutation: send the hash of the draft now -> red."""
     from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
     first = await _save(_visit("visits"))
+    before = copy.deepcopy(gw.packages[first["package_id"]]["manifest"])
     with artifact_context_scope():
         bind_artifact_context(no_egress=False, run_id="run-dock", studio_package_id=first["package_id"])
-        out = await _save(_visit("visits-2", name="Other"))
+        unread = await st.studio_save(_visit("visits-2", name="Other"))
+        assert unread["ok"] is False and _msg(unread) == st._PKG_STALE
+        assert gw.packages[first["package_id"]]["manifest"] == before
+        out = await st.studio_save(_visit("visits-2", name="Other"), "", first["based_on"])
+    assert out["ok"], out
     assert out["package_id"] == first["package_id"] and len(gw.packages) == 1
+
+
+async def test_an_edit_between_two_saves_of_a_build_is_not_overwritten(gw, code_first) -> None:
+    """STU-LAND review P2.1. A second save of the build with no based_on sends the hash of the last good save
+    of THIS run. The member edits the draft in the IDE between the two saves, so the second save gets the
+    stale refusal and the edit stays. Mutation: send the hash of the draft now -> the edit is lost -> red."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-edit")
+        first = await _save(_visit("visits", name="Install visits"))
+        edited = {**copy.deepcopy(gw.packages[first["package_id"]]["manifest"]), "name": "Edited in the IDE"}
+        gw.packages[first["package_id"]]["manifest"] = edited
+        out = await st.studio_save(_visit("visits", name="Visit log"))
+    assert out["ok"] is False and _msg(out) == st._PKG_STALE
+    assert gw.packages[first["package_id"]]["manifest"]["name"] == "Edited in the IDE"
+
+
+async def test_the_package_of_a_build_is_kept_by_org_member_and_run(gw, code_first, monkeypatch) -> None:
+    """STU-LAND review P2.5. A request may set its own run id. Another member with the same run id does
+    not reach the package of the first member's build: its save with no id makes its own package.
+    Mutation: key ``_RUN_PACKAGE`` by the run id alone -> one package -> red."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-shared")
+        first = await _save(_visit("visits", name="Install visits"))
+        monkeypatch.setattr(st, "_member_part", lambda: "another-member")
+        second = await _save(_visit("tickets", name="Tickets"))
+    assert second["package_id"] != first["package_id"] and len(gw.packages) == 2
 
 
 async def test_off_the_code_first_flag_each_save_with_no_id_makes_a_package(gw) -> None:

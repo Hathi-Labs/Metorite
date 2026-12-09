@@ -412,3 +412,42 @@ def test_r8_a_lone_surrogate_is_422_and_the_answer_encodes(world) -> None:  # no
         assert found.detail["errors"][0]["message"] == packages.NOT_UTF8
     assert _revisions(world, pid) == before
     assert _stored(world, pid) == (None, None)
+
+
+# ── 10. The keys that an org off its flag may not add (STU-LAND review P1) ─
+
+
+def test_r8_off_code_first_a_folder_save_may_not_add_samples(world, monkeypatch) -> None:  # noqa: F811
+    """STU-LAND review P1 (task 5554), on the real store. The folder save of the IDE and of an MCP push runs
+    the key gate of a manifest save. Off STUDIO_CODE_FIRST_ORGS a folder that adds ``samples`` to an object
+    gets main's refusal (422) and writes nothing. On the flag the same save passes, so a publish copies
+    only samples that the flag let in. Mutation: drop ``**_dark_keys_open(user)`` from the route -> red."""
+    ana = _user("ana", world.a)
+    with_samples = {**CREW, "samples": [{"who": "Ana"}]}
+
+    async def go() -> Any:
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+        pid = await _create(ana)
+        read = await _get_tree(ana, pid)
+        plain = await _put_tree(ana, pid, read["tree_sha"], {"data/crew.json": json.dumps(CREW, indent=2)})
+        read = await _get_tree(ana, pid)
+        before = _revisions(world, pid)
+        off = await _put_tree(ana, pid, read["tree_sha"],
+                              {"data/crew.json": json.dumps(with_samples, indent=2)})
+        kept, revs = _manifest_of(world, pid), _revisions(world, pid)
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
+        on = await _put_tree(ana, pid, read["tree_sha"],
+                             {"data/crew.json": json.dumps(with_samples, indent=2)})
+        return pid, plain, before, off, kept, revs, on
+
+    pid, plain, before, off, kept, revs, on = _run(world, go)
+    assert not isinstance(plain, HTTPException), plain.detail
+    assert _is_http(off, 422), off
+    [error] = off.detail["errors"]
+    assert error["path"].startswith("$.objects[") and error["path"].endswith("].samples"), error
+    assert error["message"] == "`samples` is not a v1 manifest key. Remove it."
+    assert revs == before
+    assert [o for o in kept["objects"] if "samples" in o] == []
+    assert not isinstance(on, HTTPException), on.detail
+    [crew] = [o for o in _manifest_of(world, pid)["objects"] if o["name"] == "crew"]
+    assert crew["samples"] == [{"who": "Ana"}]
