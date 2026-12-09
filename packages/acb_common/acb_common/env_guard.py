@@ -348,6 +348,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
+    # windows, with a time budget. It changes what the read returns, so only
+    # the operator writes it.
+    "MAIL_SEARCH_WINDOWS_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
