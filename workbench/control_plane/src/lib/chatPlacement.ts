@@ -137,6 +137,8 @@ const EVIDENCE: readonly string[] = [
   "waiting_agent_requests",
   "needs_attention",
   "agent_questions",
+  // SW-121c (task 5039): who answers for the member, a read.
+  "answer_stand_ins",
   "report_render",
   "open_in_app",
   "show_view",
@@ -273,6 +275,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // SW-121c (task 5039): the member names or ends a stand-in, one card each.
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
   "complete",
   "defer",
   "unarchive_task",

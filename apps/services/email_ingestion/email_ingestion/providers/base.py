@@ -26,6 +26,13 @@ from ..import_window import CEILING_DAYS
 logger = logging.getLogger(__name__)
 
 
+class ProviderListRefused(Exception):
+    """The provider itself refused a one-time list with an answer that does
+    not change on a second try: a 400, a 403 or a 404 (CE-16h2). A refused
+    token refresh is not this error, so a mailbox that connects again still
+    gets its list."""
+
+
 class ProviderRateLimited(Exception):
     """A provider refused a request for a rate limit, and its tries are spent.
 

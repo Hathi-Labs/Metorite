@@ -5411,9 +5411,10 @@ class _StreamBinding:
     nothing, and the replay acts as before.
 
     The head read is ``stream_relay.stream_head_ms``, one XRANGE of one
-    entry per read batch. ⚠️ A reset inside the same millisecond as the
-    last entry read is not seen. Task 4348 slice 2b (the relay keys under
-    the tenant prefix) closes it.
+    entry per read batch, of the binding org's own stream. Since MT-1e slice
+    2b-2b (task 4923) only a run of that org can reset the stream. ⚠️ A
+    reset by a run of the SAME org inside the same millisecond as the last
+    entry read is not seen.
     """
 
     def __init__(

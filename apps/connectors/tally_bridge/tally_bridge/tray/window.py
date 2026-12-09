@@ -1,0 +1,263 @@
+"""The window of the connector (CONN-7g, task 5757). It hosts the existing
+setup page (``setup.html`` and ``setup.js``) in a desktop window, so the
+person never sees a browser or a command. There is no second UI.
+
+``SetupWindow`` holds the logic and takes the window as an argument, so a test
+on Linux runs it with a fake. ``run_window_tray`` is the Windows entry. It
+imports ``webview`` (pywebview, WebView2 back end) and ``pystray`` there and
+nowhere else.
+
+**Safety.** The window loads only a local setup address (``_is_local`` in
+``tray.app``). It gets no Python bridge (no ``js_api``), so the page can do
+nothing that it cannot do in a browser. The setup guard stays as it is:
+WebView2 is Chromium, so it sends the same ``Origin`` and ``Sec-Fetch-Site``
+headers as a browser.
+
+**Close and Quit.** Close hides the window, and the tray icon stays. Quit in
+the tray menu ends the program. When WebView2 is not on the PC, the program
+keeps the old way: Open starts the browser (``tray.app.run_tray``).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+from tally_bridge.brand import connector_name
+
+log = logging.getLogger("tally_bridge.tray")
+
+WIDTH = 560
+#: The wished height. ``place`` makes it shorter on a small screen.
+HEIGHT = 720
+MIN_SIZE = (440, 560)
+#: The registry key of the WebView2 runtime (Evergreen). The value ``pv`` is
+#: its version, and "0.0.0.0" or an empty value means that it is not there.
+WEBVIEW2_CLIENT = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+WEBVIEW2_KEYS = (
+    ("HKLM", rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    ("HKLM", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    ("HKCU", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+)
+
+
+#: The gap kept free above and below the window, in pixels.
+MARGIN = 16
+
+
+def place(
+    work: tuple[int, int, int, int] | None,
+) -> tuple[int | None, int | None, int, int]:
+    """The x, y, width and height of the window inside *work*, the work area
+    (left, top, right, bottom) of the main screen, which leaves out the
+    taskbar. The window keeps its size when it fits, and gets shorter (never
+    under the minimum) when it does not. None for *work* lets Windows place it."""
+    if work is None:
+        return None, None, WIDTH, HEIGHT
+    left, top, right, bottom = work
+    free_w, free_h = right - left, bottom - top
+    width = max(MIN_SIZE[0], min(WIDTH, free_w - 2 * MARGIN))
+    height = max(MIN_SIZE[1], min(HEIGHT, free_h - 2 * MARGIN))
+    x = left + max(0, (free_w - width) // 2)
+    y = top + max(0, (free_h - height) // 2)
+    return x, y, width, height
+
+
+def work_area() -> tuple[int, int, int, int] | None:  # pragma: no cover - Windows only
+    """The work area of the main screen, or None when Windows does not say."""
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+class Window(Protocol):
+    """The part of a pywebview window that ``SetupWindow`` uses."""
+
+    def load_url(self, url: str) -> None: ...
+    def show(self) -> None: ...
+    def hide(self) -> None: ...
+    def restore(self) -> None: ...
+    def destroy(self) -> None: ...
+
+
+class SetupWindow:
+    """The state of the one window.
+
+    ``open`` shows the window. It makes a new setup address (``make_url``,
+    which may show a consent prompt) only when the window holds no page yet,
+    so a second Open shows the page that is there. ``closing`` is the handler
+    of the close button: it hides the window and keeps the program, unless
+    Quit started the close."""
+
+    def __init__(self, window: Window, make_url: Callable[[], tuple[str | None, str | None]]):
+        self._window = window
+        self._make_url = make_url
+        self.url: str | None = None
+        self.quitting = False
+        self.note: str | None = None
+
+    def show_url(self, url: str) -> None:
+        """Load *url* (a checked local address) and show the window."""
+        self.url = url
+        self._window.load_url(url)
+        self.show()
+
+    def show(self) -> None:
+        self._window.show()
+        self._window.restore()
+
+    def open(self) -> str | None:
+        """The Open item of the tray. Returns the sentence of a failure."""
+        if self.url is None:
+            url, note = self._make_url()
+            self.note = note
+            if url is None:
+                return note
+            self.show_url(url)
+            return None
+        self.note = None
+        self.show()
+        return None
+
+    def closing(self) -> bool:
+        """True lets the window close. False keeps it, hidden."""
+        if self.quitting:
+            return True
+        self._window.hide()
+        return False
+
+    def quit(self) -> None:
+        self.quitting = True
+        self._window.destroy()
+
+
+def webview2_version(read: Callable[[str, str], str | None] | None = None) -> str | None:
+    """The version of the WebView2 runtime, or None when it is not there.
+    *read* takes a hive name and a key path and returns the value ``pv``."""
+    read = read or _read_pv
+    for hive, key in WEBVIEW2_KEYS:
+        try:
+            value = read(hive, key)
+        except OSError:
+            continue
+        if value and value.strip() and value.strip() != "0.0.0.0":
+            return value.strip()
+    return None
+
+
+def _read_pv(hive: str, key: str) -> str | None:  # pragma: no cover - Windows only
+    import winreg
+
+    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    with winreg.OpenKey(root, key) as handle:
+        value, _kind = winreg.QueryValueEx(handle, "pv")
+    return str(value)
+
+
+def run_window_tray(
+    status_path: Path, launch: Any, open_url: str | None = None
+) -> int:  # pragma: no cover - Windows only
+    """The tray program with its window. It runs until the person picks Quit.
+    A second copy exits at once (the mutex of ``tray.app``). *open_url* is the
+    address that the installer made, shown at start."""
+    import threading
+    import webbrowser
+
+    import pystray
+    import webview
+
+    from tally_bridge.tray.app import (
+        Tray,
+        _image,
+        _is_local,
+        open_setup_page,
+        release_mutex,
+        take_mutex,
+        title,
+    )
+
+    first = open_url if open_url is not None and _is_local(open_url) else None
+    mutex = take_mutex()
+    if mutex is None:
+        # Another copy runs in this sign-in session. The installer kills every
+        # copy first, so this is rare. Its address must still open somewhere.
+        if first is not None:
+            webbrowser.open(first)
+        return 0
+    made: list[str] = []
+
+    def make_url() -> tuple[str | None, str | None]:
+        made.clear()
+        note = open_setup_page(launch, open_url=made.append)
+        return (made[0] if made else None), note
+
+    # A hidden window still fires "shown" once (pywebview shows and hides it at
+    # start), so a later load_url or show from the tray thread does not wait.
+    x, y, width, height = place(work_area())
+    window = webview.create_window(
+        connector_name(),
+        url=first,
+        html=None if first else "",
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        min_size=MIN_SIZE,
+        hidden=first is None,
+        # The pairing code and the error text may need a copy.
+        text_select=True,
+    )
+    setup = SetupWindow(window, make_url)
+    setup.url = first
+    window.events.closing += setup.closing
+    tray = Tray(status_path, setup.open)
+    stop = threading.Event()
+
+    def quit_all(icon: Any) -> None:
+        stop.set()
+        icon.stop()
+        setup.quit()
+
+    icon = pystray.Icon(
+        "tally_bridge",
+        _image(tray.state),
+        title(tray.state, tray.closed),
+        menu=pystray.Menu(
+            pystray.MenuItem("Open", lambda *_: tray.click(), default=True),
+            pystray.MenuItem("Quit", lambda icon, *_: quit_all(icon)),
+        ),
+    )
+
+    def poll() -> None:
+        while not stop.wait(2.0):
+            state = tray.tick()
+            if state is not None:
+                icon.icon = _image(state)
+                icon.title = title(state, tray.closed)
+
+    icon.run_detached()
+    threading.Thread(target=poll, daemon=True).start()
+    try:
+        webview.start(gui="edgechromium", private_mode=True)
+    finally:
+        stop.set()
+        icon.stop()
+        release_mutex(mutex)
+    return 0
+
+
+__all__ = ["SetupWindow", "run_window_tray", "webview2_version"]

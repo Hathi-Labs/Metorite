@@ -308,6 +308,7 @@ _READERS = {
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
+    "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
@@ -319,6 +320,7 @@ _READERS = {
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (
         "gateway.routes.whatsapp.org_events", "channel_events_enabled",

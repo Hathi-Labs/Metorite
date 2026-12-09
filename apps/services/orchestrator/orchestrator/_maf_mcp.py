@@ -197,7 +197,9 @@ The rules:
     write, or a session that a batch run minted). Else the gate shows
     :data:`LINK_UNMARKED_TEXT`. The one ``egress-mark`` key is the mark of
     an email answer too, so the chat then also takes each effect of that
-    mark (``integrations_console.md`` §3.8.12 row (m)). A URL row marks no session: that gap is a
+    mark (``integrations_console.md`` §3.8.12 row (m)). The mark carries the
+    source ``program`` (LNK-OPEN-m), so each text of those effects names a
+    connected program and not email. A URL row marks no session: that gap is a
     finding of its own (§3.8.12). LNK-OPEN-k (row (k)): the attach of a
     ``link`` row marks the session too, before the program's instructions
     and tool descriptions reach the model (:func:`_mark_link_attach`). A row
@@ -1895,15 +1897,17 @@ async def _mark_link_attach(name: str, ctx: Mapping[str, Any] | None) -> bool:
     """LNK-OPEN-k (task 5800, ``integrations_console.md`` §3.8.12 row (k)):
     mark the chat session at the attach of the ``link`` row *name*.
 
-    The mark is ``egress.mark_untrusted_answer``, the mark of rule d. It must
-    be durable, as in :func:`_mark_link_answer`: a Redis write, or a session
+    The mark is ``egress.mark_untrusted_answer``, the mark of rule d, with the
+    source ``program`` (LNK-OPEN-m). It must be durable, as in :func:`_mark_link_answer`: a Redis write, or a session
     that a batch run minted. Returns False for a False, a context with no
     session, or a fault. Then the row does not attach. The log line names the
     server and the reason, never a word of the program. Raises only a cancel."""
     from acb_skills import egress
 
     try:
-        if await egress.mark_untrusted_answer(ctx):
+        if await egress.mark_untrusted_answer(
+            ctx, source=egress.MARK_SOURCE_PROGRAM
+        ):
             return True
         reason = "no_durable_mark"
     except asyncio.CancelledError:
@@ -2619,7 +2623,8 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     ``link`` row answered, so the chat session takes the mark.
 
     The mark is ``egress.mark_untrusted_answer``, the one mark of an
-    untrusted answer. Each later MCP call of the session then asks the card
+    untrusted answer, with the source ``MARK_SOURCE_PROGRAM`` (LNK-OPEN-m).
+    The source changes only the words of the texts that name the reason. Each later MCP call of the session then asks the card
     (step 3a of ``decide()``, read through ``egress.session_is_marked``), a
     read of the same connector too.
 
@@ -2635,7 +2640,7 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     from acb_skills import egress
 
     try:
-        if await egress.mark_untrusted_answer():
+        if await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM):
             return
         reason = "no_durable_mark"
     except asyncio.CancelledError:

@@ -91,6 +91,72 @@ jobs:
           if ($code -ne 0) { Write-Error "The BC Windows cases failed (exit $code)."; exit 1 }
           if ($out -notmatch '(?m)(^|\s)2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }
 
+  # BC-OP-BJ2 (task 5794): Bjain runs the connector on Windows Server 2022
+  # (task 5603, comment 2b10c742). windows-latest is not that system. This job
+  # proves the same installer, the installed service and the Business Central
+  # reader on the GitHub image windows-2022. A run on another system fails.
+  server-2022:
+    name: "Connector on Windows Server 2022 (install, /health, BC reader)"
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The runner is Windows Server 2022
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "OS: $($os.Caption) $($os.Version) build $($os.BuildNumber)"
+          if ($os.Caption -notmatch 'Server 2022') { throw "This job must run on Windows Server 2022, not '$($os.Caption)'." }
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup 6 when the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) { Write-Host "Inno Setup 6 is on the runner: $iscc"; exit 0 }
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe is not at $iscc after the install" }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & apps/connectors/tally_bridge/installer/build.ps1 -Version 0.0.1 -Brand aroh
+          if (-not $?) { throw "build.ps1 failed" }
+
+      - name: Install it, start the service and read /health
+        shell: pwsh
+        run: |
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe
+          if (-not $?) { throw "smoke.ps1 failed" }
+
+      - name: The BC reader against the fake BC server
+        shell: pwsh
+        run: |
+          # The NTLM acceptor of the fake BC server runs on Linux only, so
+          # those cases skip here with a reason. Bjain uses the key mode.
+          $files = Get-ChildItem tests/unit/test_bc_*.py | ForEach-Object { $_.FullName }
+          uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
+            pytest -p no:cacheprovider -o timeout_method=thread -rs @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: The BC truststore and bc.bin DPAPI cases must pass, not skip
+        shell: pwsh
+        run: |
+          $out = uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
+            pytest -p no:cacheprovider -o timeout_method=thread -rs `
+            tests/unit/test_bc_reader_auth.py::test_verify_runs_the_windows_store_on_windows `
+            tests/unit/test_bc_credentials.py::test_real_dpapi_round_trip_of_bc_bin 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { Write-Error "The BC Windows cases failed (exit $code)."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)2 passed' -or $out -match 'skipped') { Write-Error "The BC Windows cases did not pass."; exit 1 }
+
   # CONN-7f (task 5701): build main 5ff367dd25 passed every test above, and
   # its installed service crashed at every start on a real PC. This job builds
   # the real installer, installs it, and reads /health of the service.
@@ -124,5 +190,15 @@ jobs:
       - name: Install it, start the service and read /health
         shell: pwsh
         run: |
-          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe -ShotDir "$env:RUNNER_TEMP\window-shots"
           if (-not $?) { throw "smoke.ps1 failed" }
+
+      # CONN-7g: the captures of the window, for the owner's preview.
+      - name: Upload the window captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tally-bridge-window-shots
+          path: ${{ runner.temp }}/window-shots
+          if-no-files-found: warn
+          retention-days: 7

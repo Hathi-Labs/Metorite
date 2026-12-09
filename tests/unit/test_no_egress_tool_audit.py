@@ -148,6 +148,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "change_agent_answer",
         # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
         "ask_person", "withdraw_ask",
+        # SW-121c (task 5039): a stand-in is a grant, so its two writes are
+        # class C (D169), as grant_access and revoke_access are.
+        "add_answer_stand_in", "remove_answer_stand_in",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.
@@ -733,7 +736,8 @@ async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
 
 #: Each text that a held run reads. None may claim what the code does not do.
 _HELD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
-               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER")
+               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER",
+               "EGRESS_HELD_PROGRAM_ANSWER")
 
 
 @pytest.mark.parametrize("name", _HELD_TEXTS)
