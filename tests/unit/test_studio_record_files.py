@@ -22,6 +22,11 @@ h. D13c-3, slice 4771b. A viewer reads a file only when its row holds the
    live version. A row of another version, or with no version, is 404 for a
    viewer, also when it is newer than the publish. The migration that adds
    ``app_version`` is expand only, and found by its CONTENT.
+i. STU-FILE slice 1 (task 5769). The upload migration is expand only, and the
+   rate index builds CONCURRENTLY with no transaction. Each statement of the
+   store binds the org. No statement changes the name, the type, the size, the
+   key or the digest of a row, also through an upsert. The stale sweep holds
+   its predicate outside the subselect too.
 """
 
 from __future__ import annotations
@@ -489,8 +494,9 @@ def test_the_store_writes_and_reads_the_version() -> None:
     version. ``read_file`` selects it and returns it, and NULL reads as None.
     Mutation: drop ``app_version`` from the INSERT or the SELECT, and this
     goes red."""
-    assert "app_version) " in files_store._INSERT_SQL and ":version)" in files_store._INSERT_SQL
-    assert "created_at, app_version " in files_store._READ_SQL
+    assert "created_by, app_version, source) " in files_store._INSERT_SQL
+    assert ":version, 'render')" in files_store._INSERT_SQL
+    assert "created_at, app_version, object_key" in files_store._READ_SQL
     seen: dict[str, Any] = {}
 
     class _Db:
@@ -507,7 +513,8 @@ def test_the_store_writes_and_reads_the_version() -> None:
             name="a.pdf", mime="application/pdf", content=b"x", app_version=version))
         assert fid == FID and seen["version"] == version
         got = asyncio.run(files_store.read_file(
-            _Db((FID, "a.pdf", "application/pdf", 1, b"x", PUBLISHED, version)),
+            _Db((FID, "a.pdf", "application/pdf", 1, b"x", PUBLISHED, version,
+                 None, "render", None, None)),
             package_id=PID, object_id=OID, record_id=RID, field_key="pdf", file_id=FID))
         assert got is not None and got.app_version == version
 
@@ -612,3 +619,317 @@ def test_a_viewer_takes_the_field_type_of_the_installed_version(world) -> None:
     assert "file" not in world.trace
     world.reach = _owner()
     assert _call()[0] == 200
+
+
+# ── i. STU-FILE slice 1: the upload columns, the migrations and the store ───
+#
+# Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``, slice 1 (task 5769).
+# The R8 twin is ``tests/unit/test_studio_file_upload_r8.py``.
+
+#: STU-FILE slice 1: the file that adds the upload columns, found by content (R1).
+_UPLOAD_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS object_key"
+    in p.read_text(encoding="utf-8"))
+#: STU-FILE slice 1: the file of the rate index, found by content (R1).
+_RATE_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "CREATE INDEX CONCURRENTLY IF NOT EXISTS studio_upload_rate_idx"
+    in p.read_text(encoding="utf-8"))
+_STORE = _ROOT / "apps/services/gateway/gateway/studio/files_store.py"
+KEY = f"{ORG}/studio-files/{'a' * 32}"
+SHA = "b" * 64
+
+
+def _sql_body(path: Path) -> str:
+    """The SQL of a migration with each ``--`` comment removed."""
+    return "\n".join(re.sub(r"--.*$", "", line)
+                     for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def test_the_upload_migration_is_expand_only() -> None:
+    """STU-FILE Q4 (R6). Four nullable columns with no default, exactly the two
+    ``DROP NOT NULL`` lines of the row, eight CHECKs that each go in only
+    while ``pg_constraint`` lacks the name, three indexes, and lock_timeout
+    before the first ALTER. No SET NOT NULL, no RENAME, no DROP COLUMN, no
+    TYPE change, no backfill and no new table. The file does not hold the
+    texts by which the tests find 523 and 595. Mutation: add ``SET NOT
+    NULL`` or a third ``DROP NOT NULL``, and this goes red."""
+    raw = _UPLOAD_MIGRATION.read_text(encoding="utf-8")
+    assert _UPLOAD_MIGRATION not in (_MIGRATION, _VERSION_MIGRATION)
+    assert "CREATE TABLE IF NOT EXISTS studio_record_files" not in raw
+    assert "ADD COLUMN IF NOT EXISTS app_version" not in raw
+    body = _sql_body(_UPLOAD_MIGRATION)
+    upper = body.upper()
+    assert upper.index("SET LOCAL LOCK_TIMEOUT") < upper.index("ALTER TABLE")
+    for column, kind in (("source", "TEXT"), ("object_key", "TEXT"), ("sha256", "TEXT"),
+                         ("released_at", "TIMESTAMPTZ")):
+        assert (f"ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS {column} {kind};"
+                in body), column
+    drops = re.findall(r"ALTER COLUMN (\w+) DROP NOT NULL", body)
+    assert drops == ["content", "record_id"]
+    assert upper.count("NOT NULL") == upper.count("DROP NOT NULL") + upper.count(
+        "IS NOT NULL")
+    for word in (r"SET\s+NOT\s+NULL", r"\bRENAME\b", r"DROP\s+COLUMN", r"\bTYPE\b",
+                 r"\bDEFAULT\b", r"DROP\s+TABLE", r"DROP\s+INDEX", r"DROP\s+CONSTRAINT",
+                 r"\bUPDATE\b", r"\bDELETE\b", r"CREATE\s+TABLE", r"\bINSERT\b"):
+        assert re.search(word, upper) is None, word
+    for check in ("source IS NULL OR source IN ('render', 'upload')",
+                  "(content IS NULL) <> (object_key IS NULL)",
+                  "object_key IS NULL OR object_key ~ "
+                  "'^[0-9a-f-]{36}/studio-files/[0-9a-f]{32}$'",
+                  "object_key IS NULL OR split_part(object_key, '/', 1) = "
+                  "organization_id::text",
+                  "record_id IS NOT NULL OR source IS NOT DISTINCT FROM 'upload'",
+                  "released_at IS NULL OR source IS NOT DISTINCT FROM 'upload'",
+                  "(source IS NOT DISTINCT FROM 'upload') = (object_key IS NOT NULL)",
+                  "sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'"):
+        assert check in body, check
+    # A NULL source is a render from before 660. A rule on the source that
+    # compares with `=` gives NULL for it, and a CHECK passes on NULL.
+    assert re.search(r"OR source = 'upload'", body) is None
+    assert "FROM pg_constraint" in body and "conname = c.name" in body
+    names = re.findall(r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", body)
+    assert names == ["studio_upload_key_idx", "studio_upload_staged_idx",
+                     "studio_upload_released_idx"]
+    assert not any(n.startswith("studio_record_files") for n in names)
+    assert "ON studio_record_files (object_key) WHERE object_key IS NOT NULL" in body
+    assert ("ON studio_record_files (organization_id, created_by, created_at)\n"
+            "    WHERE record_id IS NULL") in body
+    assert ("ON studio_record_files (organization_id, released_at)\n"
+            "    WHERE released_at IS NOT NULL") in body
+
+
+def test_the_rate_migration_builds_concurrently_with_no_transaction() -> None:
+    """STU-FILE Q4. ``app_audit`` takes a row for each action of the door, so
+    the rate index builds CONCURRENTLY, in a file with no BEGIN, as 635. A DO
+    block drops an INVALID leftover first, and lock_timeout rises for the
+    build. The predicate of the index is the text of ``UPLOAD_RATE_SQL``."""
+    body = _sql_body(_RATE_MIGRATION)
+    assert _RATE_MIGRATION != _UPLOAD_MIGRATION
+    assert re.search(r"^\s*(BEGIN|COMMIT)\s*;", body, re.MULTILINE | re.IGNORECASE) is None
+    create = body.index("CREATE INDEX CONCURRENTLY IF NOT EXISTS studio_upload_rate_idx")
+    assert body.index("NOT i.indisvalid") < body.index("SET lock_timeout = '10min';") < create
+    assert body.index("RESET lock_timeout;") > create
+    assert ("ON app_audit (app_id, user_email, at)\n    WHERE detail->>'op' = 'upload';"
+            in body)
+    assert "detail->>'op' = 'upload'" in files_store.UPLOAD_RATE_SQL
+    upper = body.upper()
+    for word in ("DROP TABLE", "DROP COLUMN", "ALTER TABLE", "RENAME", "UPDATE ", "DELETE "):
+        assert word not in upper, word
+
+
+def _sql_constants() -> dict[str, str]:
+    """Each module-level SQL text of the store, by name."""
+    return {k: v for k, v in vars(files_store).items()
+            if isinstance(v, str) and k.endswith("_SQL")}
+
+
+def test_each_sql_text_is_a_module_constant() -> None:
+    """Each ``text(...)`` of the store takes a module constant, so the scans
+    below see every statement. Mutation: inline a statement into a call, and
+    this goes red."""
+    tree = ast.parse(_STORE.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "text"]
+    assert calls
+    names = set(_sql_constants())
+    for call in calls:
+        assert len(call.args) == 1 and isinstance(call.args[0], ast.Name), ast.unparse(call)
+        assert call.args[0].id in names, call.args[0].id
+
+
+_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+studio_record_files\b")
+
+
+def test_each_upload_statement_names_the_bound_org() -> None:
+    """R5. Each statement that reads, changes or deletes rows of the table
+    filters on the bound org, once for each place that names the table (a
+    subselect too). No INSERT names the org: the column DEFAULT reads the bound
+    tenant. Mutation: drop the org filter of the subselect of the stale sweep,
+    and this goes red."""
+    bound = f"organization_id = {files_store._BOUND_ORG}"
+    seen = 0
+    for name, sql in _sql_constants().items():
+        if "studio_record_files" not in sql:
+            continue
+        seen += 1
+        if sql.startswith("INSERT INTO studio_record_files"):
+            columns = sql[sql.index("(") + 1:sql.index(")")]
+            assert "organization_id" not in columns, name
+            assert bound not in sql, name
+            continue
+        refs = len(_TABLE_REF.findall(sql))
+        assert refs >= 1 and sql.count(bound) >= refs, name
+    assert seen >= 13
+
+
+#: The columns that no statement may change once a row exists (STU-FILE Q3).
+_FROZEN = ("name", "mime", "size_bytes", "object_key", "sha256")
+_SET_CLAUSE = re.compile(
+    r"\b(?:UPDATE\s+\w+|DO\s+UPDATE)\s+SET\s+(.*?)(?=\bWHERE\b|\bRETURNING\b|\bFROM\b|$)",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _frozen_writes(sql: str) -> list[str]:
+    """The frozen columns that a SET of *sql* assigns: a plain UPDATE, and an
+    upsert with ``ON CONFLICT ... DO UPDATE SET``."""
+    hits: list[str] = []
+    for clause in _SET_CLAUSE.findall(sql):
+        for column in _FROZEN:
+            if re.search(rf"(?:^|[\s,(]){column}\s*=", clause, re.IGNORECASE):
+                hits.append(column)
+    return hits
+
+
+def test_the_frozen_scan_sees_each_form() -> None:
+    """The scan of the next test, on texts that must be red and texts that
+    must stay green. A column in a WHERE is no write."""
+    for bad in ("UPDATE studio_record_files SET name = :n WHERE id = :i",
+                "UPDATE studio_record_files SET record_id = :r, mime = :m WHERE id = :i",
+                "update studio_record_files set size_bytes=1",
+                "INSERT INTO studio_record_files (id, name) VALUES (:i, :n) "
+                "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
+                "INSERT INTO studio_record_files (id) VALUES (:i) ON CONFLICT (object_key) "
+                "DO UPDATE SET object_key = EXCLUDED.object_key, sha256 = EXCLUDED.sha256 "
+                "RETURNING id"):
+        assert _frozen_writes(bad), bad
+    for good in ("UPDATE studio_record_files SET record_id = :r WHERE name = :n "
+                 "AND mime = :m RETURNING name, size_bytes",
+                 "UPDATE studio_record_files SET released_at = now() WHERE sha256 = :s",
+                 "INSERT INTO studio_record_files (name, mime) VALUES (:n, :m) "
+                 "ON CONFLICT DO NOTHING"):
+        assert _frozen_writes(good) == [], good
+
+
+def test_no_statement_updates_the_name_type_or_size() -> None:
+    """STU-FILE Q3. No statement of the store changes the name, the type, the
+    size, the key or the digest of a row, also through an upsert. So the names
+    of ``card.files`` match the rows that the write claims. Mutation: give
+    ``_STAGE_SQL`` an ``ON CONFLICT (object_key) DO UPDATE SET name =
+    EXCLUDED.name``, and this goes red."""
+    hits = {name: _frozen_writes(sql) for name, sql in _sql_constants().items()}
+    assert {k: v for k, v in hits.items() if v} == {}
+    updates = [n for n, sql in _sql_constants().items() if re.search(r"\bUPDATE\b", sql)]
+    assert sorted(updates) == ["_CLAIM_SQL", "_DROP_RELEASED_SQL", "_DROP_STALE_SQL",
+                               "_RELEASE_SQL"]
+
+
+@pytest.mark.parametrize("name", ["_DROP_STALE_SQL", "_DROP_RELEASED_SQL"])
+def test_the_stale_sql_holds_its_predicate_outside_the_subselect(name) -> None:
+    """STU-FILE Q9. The predicate goes in the OUTER WHERE and in the subselect,
+    and the subselect skips a locked row. So after a wait on a claim, the outer
+    predicate reads the row again, and the sweep never deletes a row that a
+    claim committed. Mutation: drop the outer ``record_id IS NULL``, and this
+    goes red."""
+    sql = getattr(files_store, name)
+    outer, inner = sql.split("AND id = ANY(ARRAY(", 1)
+    pred = ("record_id IS NULL AND created_at < :cutoff" if name == "_DROP_STALE_SQL"
+            else "released_at IS NOT NULL AND released_at < :cutoff")
+    bound = f"organization_id = {files_store._BOUND_ORG}"
+    assert outer.startswith("DELETE FROM studio_record_files ")
+    assert pred in outer and bound in outer
+    assert pred in inner and bound in inner
+    assert inner.rstrip(")").endswith("LIMIT :n FOR UPDATE SKIP LOCKED")
+
+
+def test_the_claim_binds_each_column_and_the_member() -> None:
+    """STU-FILE Q3. The claim binds the org, the package, the object, the field
+    of each id and the member, and takes a staged, unreleased upload only.
+    The R8 twin runs each bind on a real database."""
+    sql = files_store._CLAIM_SQL
+    assert sql.startswith("UPDATE studio_record_files SET record_id = CAST(:rid AS uuid) ")
+    for part in (f"organization_id = {files_store._BOUND_ORG}",
+                 "package_id = CAST(:pid AS uuid)", "object_id = CAST(:oid AS uuid)",
+                 "record_id IS NULL", "source = 'upload'", "released_at IS NULL",
+                 "created_by = lower(:me)", "id = ANY(CAST(:fids AS uuid[]))",
+                 files_store._PAIRS):
+        assert part in sql, part
+    release = files_store._RELEASE_SQL
+    for part in ("record_id = CAST(:rid AS uuid)", "source = 'upload'",
+                 "released_at IS NULL", files_store._PAIRS):
+        assert part in release, part
+    assert "released_at IS NULL" in files_store._HELD_SQL
+    assert "released_at IS NULL" in files_store._READ_SQL
+
+
+def test_the_read_takes_the_bytes_of_a_render_row_only() -> None:
+    """STU-FILE Q7. The read selects ``content`` only for a row with no key,
+    so the bytes of an upload never pass through Postgres."""
+    sql = files_store._READ_SQL
+    assert "CASE WHEN object_key IS NULL THEN content END" in sql
+    assert re.search(r"(?<!THEN )\bcontent\b(?! END)", sql) is None
+
+
+def test_the_store_writes_each_source() -> None:
+    assert "'render')" in files_store._INSERT_SQL and "object_key" not in files_store._INSERT_SQL
+    assert "NULL, 'upload', :object_key, :sha256)" in files_store._STAGE_SQL
+    assert "VALUES (CAST(:pid AS uuid), CAST(:oid AS uuid), NULL," in files_store._STAGE_SQL
+    assert files_store.UPLOAD_SLUG == "studio-files"
+
+
+class _NoDb:
+    async def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover
+        raise AssertionError("no statement")
+
+
+def _stage(**change: Any) -> Any:
+    base = dict(package_id=PID, object_id=OID, field_key="pdf", name="a.pdf",
+                mime="application/pdf", size_bytes=3, object_key=KEY, sha256=SHA)
+    return files_store.stage_file(_NoDb(), ANA, **{**base, **change})
+
+
+@pytest.mark.parametrize("change", [
+    {"mime": "image/svg+xml"}, {"size_bytes": 10_000_001}, {"size_bytes": -1},
+    {"size_bytes": True}, {"name": ""}, {"name": "x" * 256}, {"field_key": "Bad"},
+    {"package_id": "x"}, {"object_key": f"{ORG}/tasks/{'a' * 32}"},
+    {"object_key": f"{ORG}/studio-files/{'a' * 32}.pdf"}, {"object_key": None},
+    {"sha256": "B" * 64}, {"sha256": "b" * 63}])
+def test_stage_file_refuses_a_bad_upload_before_a_statement(change) -> None:
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(_stage(**change))
+
+
+def test_stage_file_refuses_no_member() -> None:
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(files_store.stage_file(
+            _NoDb(), " ", package_id=PID, object_id=OID, field_key="pdf", name="a.pdf",
+            mime="application/pdf", size_bytes=3, object_key=KEY, sha256=SHA))
+
+
+def test_stage_file_binds_the_member_in_lower_case_and_the_key() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params, sql=str(stmt))
+            return SimpleNamespace(first=lambda: (FID,))
+
+    got = asyncio.run(files_store.stage_file(
+        _Db(), "Ana@Example.Test", package_id=PID, object_id=OID, field_key="pdf",
+        name="a.pdf", mime="image/png", size_bytes=3, object_key=KEY, sha256=SHA))
+    assert got == FID and seen["sql"] == files_store._STAGE_SQL
+    assert (seen["me"], seen["object_key"], seen["sha256"], seen["size"]) == (
+        "ana@example.test", KEY, SHA, 3)
+
+
+def test_each_pair_function_runs_no_statement_with_no_pair_and_refuses_a_bad_id() -> None:
+    base = {"package_id": PID, "object_id": OID}
+    assert asyncio.run(files_store.claim_staged(_NoDb(), ANA, **base, record_id=RID,
+                                                wanted=[])) == set()
+    assert asyncio.run(files_store.release_files(_NoDb(), **base, record_id=RID,
+                                                 released=[])) == 0
+    assert asyncio.run(files_store.describe(_NoDb(), ANA, **base, wanted=[])) == []
+    assert asyncio.run(files_store.held_keys(_NoDb(), [])) == set()
+    for call in (
+            files_store.claim_staged(_NoDb(), ANA, **base, record_id=RID, wanted=[("pdf", "x")]),
+            files_store.claim_staged(_NoDb(), ANA, **base, record_id="x", wanted=[("pdf", FID)]),
+            files_store.claim_staged(_NoDb(), "", **base, record_id=RID, wanted=[("pdf", FID)]),
+            files_store.release_files(_NoDb(), **base, record_id=RID, released=[("Bad", FID)]),
+            files_store.describe(_NoDb(), ANA, **base, wanted=[("pdf", "x")]),
+            files_store.held_keys(_NoDb(), [KEY] * 1001),
+            files_store.drop_stale_staged(_NoDb(), cutoff=PUBLISHED, limit=501),
+            files_store.drop_released(_NoDb(), cutoff=PUBLISHED, limit=0)):
+        with pytest.raises(files_store.FileStoreError):
+            asyncio.run(call)
+
