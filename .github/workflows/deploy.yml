@@ -625,6 +625,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Task 5796 (LNK-R8P). pr-check's Redis 7, for the real-Redis class of
+      # the link suites. The run step sets LINK_R8_REDIS_URL.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       CUSTOMER_CONSOLE_DATABASE_URL: postgresql+psycopg://cc:cc@127.0.0.1:5433/cc_platform
       # ⚠️⚠️ THIS IS NOT `DATABASE_URL`, AND THE TWO MUST NOT BE MERGED.
@@ -697,6 +708,7 @@ jobs:
       # flake gets a second try. The split is pr-check's, by duration.
       - name: Run the R8 suites (this shard)
         env:
+          LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
           GUARD_ALSO: >-
             tests/unit/test_billing_proxy_route.py
             tests/unit/test_invite_console_mirror.py

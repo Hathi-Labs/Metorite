@@ -474,6 +474,21 @@ async def _plan_check(world: Any, app_engine: Any) -> None:  # noqa: F811
     assert scans <= owner | {"calendar_entries_pkey"}, plan
     assert "calendar_entry_attendees_member_idx" in plan, plan
     assert "Seq Scan" not in plan and "Bitmap" not in plan, plan
+    # CE-16k: the read with the invite rules keeps both arms. Each EXISTS of a
+    # rule is a filter on the UNION, never an OR inside it.
+    full = ce._read_sql(True)
+    for name, value in (
+        (":me", f"'{BOB}'"), (":start_date", "DATE '2026-03-08'"),
+        (":end_date", "DATE '2026-03-17'"),
+        (":start", "TIMESTAMPTZ '2026-03-09T00:00:00Z'"),
+        (":end", "TIMESTAMPTZ '2026-03-16T00:00:00Z'"),
+    ):
+        full = full.replace(name, value)
+    plan = _plan(app_engine, world.org, full)
+    assert set(re.findall(r"Scan using (\w+) on calendar_entries ", plan)) & owner, plan
+    assert "calendar_entry_attendees_member_idx" in plan, plan
+    assert "Seq Scan" not in plan, plan
+    assert ce._NOT_TWIN_INVITE in ce._read_sql(True)
     route_sql = ce._select_sql(ce._WINDOW)
     assert " OR a.id" not in route_sql
     assert ce.OWNER_ARM in route_sql and ce.ATTENDEE_ARM in route_sql
