@@ -882,6 +882,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_send_once.py.
     chat_send_once_orgs: str = ""
 
+    # ── The step lines of a long chat turn (task 5843, projects_ai_chat.md §24.13)
+    #
+    # CHAT_STEP_NARRATION_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and each run sends the bytes and the prompt
+    # that it sent before. On, a web chat run of the orchestrator reads one
+    # more rule (`acb_llm.voice.STEP_NARRATION_RULE`): in a request of three or
+    # more steps, one short line between the steps. The run also sends the
+    # CUSTOM event `step_narration`, and the chat shows each line while the
+    # run works and folds the lines into the step trail after the answer.
+    # The one reader is `acb_skills.step_narration.step_narration_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A production
+    # flip is gate `enforcement-flip`. Fence: tests/unit/test_step_narration.py.
+    chat_step_narration_orgs: str = ""
+
     # ── The topics of the chat list (chat_organization.md §6, WS-CO CO-2a) ─
     #
     # `chat_topics_orgs` lists the organization ids where the routes of
@@ -2169,6 +2183,21 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
+
+    # STU-CF-R2 (task 5548), dark by STU-LAND (task 5554):
+    # STUDIO_CODE_FIRST_ORGS lists the org ids where Mira builds code first.
+    # There the `studio-code` pack follows `studio` and has the Studio
+    # surface, so each Studio turn of a code writer holds the code tools, and
+    # a file save of a draft shows no card (owner Q5, 2026-12-07). `*` opens
+    # every org. Empty opens none: the pack is on only by a line of the pack list,
+    # and each file save shows its card, as before. The code right still
+    # gates each save. Reader: `acb_common.studio_flags.code_first_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 6.3. This flag alone also puts the `purpose` of an installed app into
+    # its nav entry, with the store build flag off. A flip back to off does
+    # not remove the purposes that installs wrote.
+    studio_code_first_orgs: str = ""
 
     # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
     # member who holds feature:studio writes code in Studio, until an admin

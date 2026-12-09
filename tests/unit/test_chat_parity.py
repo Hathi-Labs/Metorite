@@ -716,7 +716,7 @@ def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPat
     ]
 
 
-#: PAR-13c (task 5006, owner answer 5072291e on task 4920): the seven rows whose
+#: PAR-13c (task 5006, owner answer 5072291e on task 4920): the rows whose
 #: bytes come from the member's device, and the app of each.
 UPLOAD_ROWS = {
     "POST /api/people/{}/avatar": "people",
@@ -726,11 +726,14 @@ UPLOAD_ROWS = {
     "POST /api/email/signature/images": "email",
     "POST /api/agent/artifacts/upload": "chat",
     "POST /api/agent/workspace/{}/upload": "chat",
+    # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
+    "POST /api/studio/folder/check": "studio",
+    "POST /api/studio/packages/tree": "studio",
 }
 
 
 def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mutation: drop ``file-upload`` from EXEMPT_KINDS -> the seven rows fail by name."""
+    """Mutation: drop ``file-upload`` from EXEMPT_KINDS -> each of these rows fails by name."""
     assert "file-upload" in cp.EXEMPT_KINDS
     for key, app in UPLOAD_ROWS.items():
         assert cp.EXEMPT[key][0] == "file-upload" and key not in cp.DEBT, key

@@ -60,7 +60,7 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
     // The approval time is `notice_accepted_at`, a fact that the server sends.
     const since = row.detail?.notice_accepted_at;
     const then = since ? new Date(since).getTime() : Number.NaN;
-    if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Pair this machine again.";
+    if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Connect this computer again.";
     return `Waiting for ${machine}. The customer confirms there.`;
   }
   if (row.status === "error" && row.last_error === "link_source_down") {

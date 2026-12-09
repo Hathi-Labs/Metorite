@@ -161,8 +161,8 @@ describe("the Add-menu entries", () => {
     expect(connectGuideOf({})).toBe(false);
     expect(connectGuideOf(null)).toBe(false);
   });
-  it("sit after Pair a local connector, which keeps its own gate", () => {
-    const pair = PAGE_TSX.indexOf('label: "Pair a local connector"');
+  it("sit after Connect a computer, which keeps its own gate", () => {
+    const pair = PAGE_TSX.indexOf('label: "Connect a computer"');
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
@@ -279,6 +279,6 @@ describe("the live line after the approval", () => {
     ).toBe("TallyPrime is closed on OFFICE-PC.");
     expect(
       liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("needs_reconnect")], Date.parse("2026-12-09T10:30:00Z")),
-    ).toBe("Pair this machine again.");
+    ).toBe("Connect this computer again.");
   });
 });

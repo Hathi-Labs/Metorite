@@ -337,10 +337,16 @@ class OutlookProvider:
     async def list_calendars(self, cred: SourceCredential) -> list[CalendarInfo]:
         out: list[CalendarInfo] = []
         for cal in await self._all_calendars(cred):
+            primary = bool(cal.get("isDefaultCalendar"))
             out.append(CalendarInfo(
                 id=cal["id"], name=str(cal.get("name") or ""),
-                primary=bool(cal.get("isDefaultCalendar")),
+                primary=primary,
                 writable=bool(cal.get("canEdit", True)),
+                # CE-10e. Outlook's "Birthdays" calendar, and each calendar
+                # that Outlook keeps for itself (it cannot be removed).
+                special=not primary and (
+                    cal.get("isRemovable") is False
+                    or str(cal.get("name") or "").strip().lower() == "birthdays"),
             ))
         return out
 
@@ -495,6 +501,12 @@ def factory() -> OutlookProvider | None:
 
 
 __all__ = [
-    "META_ACCOUNT_EMAIL", "META_ACCOUNT_ID", "OUTLOOK_HOSTS", "OutlookProvider",
-    "PROVIDER", "SCOPES", "SOURCE", "factory",
+    "META_ACCOUNT_EMAIL",
+    "META_ACCOUNT_ID",
+    "OUTLOOK_HOSTS",
+    "PROVIDER",
+    "SCOPES",
+    "SOURCE",
+    "OutlookProvider",
+    "factory",
 ]

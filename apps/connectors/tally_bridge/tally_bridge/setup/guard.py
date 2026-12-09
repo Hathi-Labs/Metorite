@@ -13,7 +13,9 @@ every request to ``/setup`` passes four checks, and fails closed:
    makes a random secret, stores only its SHA-256, and opens the page with the
    secret in the address. The page sends it on each API call in the
    ``X-Setup-Key`` header. The comparison runs in constant time. With no stored
-   secret, setup is closed.
+   secret, setup is closed. CONN-7h: an *extra_key* check may also pass a
+   key. The Windows service passes the live key of its setup pipe
+   (``windows/setup_pipe.py``). The stored secret works as before.
 4. **Origin.** A POST (a write) carries ``Origin: http://127.0.0.1:<port>``,
    and no other. Browsers send ``Origin`` on every POST. A GET (the page, its
    assets, the state read) may carry no ``Origin``, because a browser sends
@@ -25,6 +27,8 @@ A refusal says only "refused", so it tells a probe nothing.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -58,11 +62,22 @@ def refused(status: int = 403) -> Response:
     return JSONResponse({"error": "refused"}, status_code=status, headers=SECURITY_HEADERS)
 
 
+#: CONN-7h: ``extra_key(key)`` is True when *key* is a live key of another
+#: source. It must compare in constant time and check its own expiry.
+ExtraKey = Callable[[str], bool]
+
+
 class SetupGuard:
-    def __init__(self, port: int, secrets: SecretStore) -> None:
+    def __init__(self, port: int, secrets: SecretStore, extra_key: ExtraKey | None = None) -> None:
         self.origin = f"http://127.0.0.1:{port}"
         self._host = f"127.0.0.1:{port}"
         self._secrets = secrets
+        self._extra_key = extra_key
+
+    def _key_matches(self, key: str) -> bool:
+        if token_matches(key, self._secrets.setup_secret_sha256()):
+            return True
+        return bool(key) and self._extra_key is not None and self._extra_key(key)
 
     def check(self, request: Request, *, key: str, write: bool) -> Response | None:
         """None when the request may go on, or the refusal to send."""
@@ -79,6 +94,6 @@ class SetupGuard:
             return refused()
         if headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             return refused()
-        if not token_matches(key, self._secrets.setup_secret_sha256()):
+        if not self._key_matches(key):
             return refused()
         return None

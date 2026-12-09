@@ -310,7 +310,7 @@ describe("ONE-4: the wiring", () => {
   });
 
   it("draws the form tab only in the one IDE", () => {
-    expect(page).toContain('const tab = ONE_IDE ? (ideForm !== null ? "form" :');
+    expect(page).toContain('const tab = one ? (ideForm !== null ? "form" :');
     expect(page).toContain("else if (p.part) { const part = p.part; setIdeTabs((s) => openForm(s, part)); }");
   });
 });
