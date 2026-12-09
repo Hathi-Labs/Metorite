@@ -12,6 +12,10 @@ Run::
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
+
+PR 4172 review P1-2: each test runs twice, for an org on
+``STUDIO_CODE_FIRST_ORGS`` and for an org off it. Off, the routes refuse a
+curated library with main's words, as the browser compile of that org does.
 """
 
 from __future__ import annotations
@@ -52,7 +56,9 @@ def _folder_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
 
 
-def test_r8_both_check_routes_name_a_refused_import(world) -> None:  # noqa: F811
+@pytest.mark.parametrize("code_first", [True, False], ids=["code-first org", "org off code first"])
+def test_r8_both_check_routes_name_a_refused_import(world, monkeypatch, code_first) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "*" if code_first else "")
     ana = _user("ana", world.a)
 
     async def go() -> Any:
@@ -67,10 +73,15 @@ def test_r8_both_check_routes_name_a_refused_import(world) -> None:  # noqa: F81
     for found in (tree, fine, whole):
         assert not isinstance(found, HTTPException), found.detail
     want = {"file": "pages/visits/index.tsx", "line": 2, "path": None,
-            "message": refusal("left-pad", "index.tsx", {})}
+            "message": refusal("left-pad", "index.tsx", {}, vendors=code_first)}
     for found in (tree, whole):
         assert found["ok"] is False
         assert found["problems"] == [want], found["problems"]
-    assert fine["ok"] is True, fine["problems"]
+    if code_first:
+        assert fine["ok"] is True, fine["problems"]
+    else:
+        # Off the code-first fact, the curated library is refused, with main's words.
+        assert fine["problems"] == [{**want, "message": refusal("date-fns", "index.tsx", {}, vendors=False)}]
+        assert "or @cc/ui/blocks." in fine["problems"][0]["message"]
     # A check writes nothing.
     assert _revisions(world, pid) == before
