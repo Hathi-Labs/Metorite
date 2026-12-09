@@ -478,7 +478,7 @@ export function DraftCard({
     }
   };
   // Task 5783: a drop or a paste goes through the same add path as the button.
-  const drop = useFileDrop({ enabled: !sending, onFiles: (f) => void addFiles(f) });
+  const drop = useFileDrop({ enabled: !sending, guardWindow: true, onFiles: (f) => void addFiles(f) });
   // EM-G3a-f7: the HTML that the card read for a Gmail draft with none, a
   // save that answered `lost`, and a stopped send. The member saw the notice
   // after a stop, so the next press sends the text only (D-G3a-f7-11, -12).

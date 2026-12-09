@@ -44,26 +44,34 @@ export function dragHasFiles(types: Types): boolean {
 type Options = {
   /** False while the zone cannot take files, for example while it sends. */
   enabled: boolean;
+  /** Stop the browser from opening a file that drops outside the zone. Give
+   *  true while a mail composer is open, also while it sends (item 4). */
+  guardWindow?: boolean;
   /** Called with the files of a drop or of a paste. */
   onFiles: (files: File[], via: "drop" | "paste") => void;
 };
 
-export function useFileDrop({ enabled, onFiles }: Options) {
+export function useFileDrop({ enabled, guardWindow = false, onFiles }: Options) {
   const [over, setOver] = useState(false);
   const onFilesRef = useRef(onFiles);
   useEffect(() => { onFilesRef.current = onFiles; });
 
   // A drop outside the zone must not open the file in the tab (item 4).
   useEffect(() => {
-    if (!enabled) return;
-    const stop = (e: DragEvent) => { if (dragHasFiles(e.dataTransfer?.types)) e.preventDefault(); };
+    if (!guardWindow) return;
+    const stop = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer?.types)) return;
+      // A native file input fills itself from a drop: leave that alone.
+      if (e.target instanceof Element && e.target.closest('input[type="file"]')) return;
+      e.preventDefault();
+    };
     window.addEventListener("dragover", stop);
     window.addEventListener("drop", stop);
     return () => {
       window.removeEventListener("dragover", stop);
       window.removeEventListener("drop", stop);
     };
-  }, [enabled]);
+  }, [guardWindow]);
 
   const zoneProps = {
     onDragOver: (e: React.DragEvent) => {

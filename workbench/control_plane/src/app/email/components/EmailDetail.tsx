@@ -1208,7 +1208,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   };
 
   // Task 5783: a drop or a paste goes through the same add path as the button.
-  const drop = useFileDrop({ enabled: replyMode !== null && !sending, onFiles: (f) => void addReplyFiles(f) });
+  const drop = useFileDrop({ enabled: replyMode !== null && !sending, guardWindow: replyMode !== null, onFiles: (f) => void addReplyFiles(f) });
 
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */

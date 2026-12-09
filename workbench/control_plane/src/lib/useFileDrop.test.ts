@@ -59,6 +59,7 @@ describe("the composers", () => {
   ])("%s attaches a drop and a paste with %s", (path, add) => {
     const src = read(path);
     expect(src).toContain("useFileDrop(");
+    expect(src).toContain("guardWindow:");
     expect(src).toContain(`onFiles: (f) => void ${add}(f)`);
     expect(src).toContain("{...drop.zoneProps}");
     expect(src).toContain("onPaste={drop.onPaste}");

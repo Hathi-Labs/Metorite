@@ -315,7 +315,7 @@ export function ComposePanel({
   };
 
   // Task 5783: a drop or a paste goes through the same add path as the button.
-  const drop = useFileDrop({ enabled: open && !sending, onFiles: (f) => void addFiles(f) });
+  const drop = useFileDrop({ enabled: open && !sending, guardWindow: open, onFiles: (f) => void addFiles(f) });
 
   // Debounced auto-save once the user edits the draft.
   useEffect(() => {
