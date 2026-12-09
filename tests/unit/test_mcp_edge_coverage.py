@@ -873,9 +873,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # CIV-14c. The edge picks the page size and pages the timeline itself.
     ("get_task_context", "comments"),
     # MCP-G20, MCP-G28b. The edge sends the list as the `items` of the batch
-    # route, one item for each entry. Each entry is the input of
-    # `update_task`, and the edge refuses each field outside the seven plain
-    # fields (`test_rule_4_each_item_of_update_tasks_is_an_update_task_input`).
+    # route, one item for each entry. Each entry holds the task, its version
+    # and the seven plain fields, each with the rule of `update_task`
+    # (`test_rule_4_each_item_of_update_tasks_is_an_update_task_input`).
     ("update_tasks", "updates"),
     # MCP-G9. The slot of `add_comment`, keyed by the tool name. The comment
     # routes take no such field.
@@ -1226,8 +1226,9 @@ def test_rule_4_only_update_task_sends_a_write_in_place_of_its_own():
 
 
 def test_rule_4_each_item_of_update_tasks_is_an_update_task_input():
-    """MCP-G20, MCP-G28b (§9.2). Its one input ``updates`` is a list of the
-    input of ``update_task``. It writes through the batch route only, and
+    """MCP-G20, MCP-G28b (§9.2). Its one input ``updates`` is a list of
+    items. Each item holds the task, its version and the seven plain fields,
+    each the same rule as in the input of ``update_task``. It writes through the batch route only, and
     each field that an item sends is one of the seven plain fields, each a
     field of the PATCH of ``update_task``. Mutation: add a key to the item
     schema, give the tool another route, or add a field to
@@ -1235,7 +1236,11 @@ def test_rule_4_each_item_of_update_tasks_is_an_update_task_input():
     from agent_edge.tools import BATCH_FIELDS, BATCH_ROUTE, TOOLS
 
     bulk, one = TOOLS["update_tasks"], TOOLS["update_task"]
-    assert bulk.input_schema["properties"]["updates"]["items"] is one.input_schema
+    item = bulk.input_schema["properties"]["updates"]["items"]
+    assert set(item["properties"]) == {"task_id", "expected_version", *BATCH_FIELDS}
+    assert all(rule is one.input_schema["properties"][name]
+               for name, rule in item["properties"].items())
+    assert item["additionalProperties"] is False
     assert set(bulk.input_schema["properties"]) == {"updates"}
     assert (bulk.method, bulk.route) == ("POST", BATCH_ROUTE)
     assert bulk.alt_writes == () and bulk.prior_writes == () and bulk.params == {}

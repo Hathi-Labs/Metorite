@@ -10,8 +10,8 @@ Four gaps, one file.
   of ``update_task``. MCP-G28b: the edge sends the whole call as ONE signed
   write to ``POST /projects/tasks/batch``. Each item keeps its own version,
   and a failed item never stops the others. An item may change only the
-  seven plain fields, and any other field fails that item with a text that
-  names ``update_task``. One call costs N rows and ceil(N/50) calls
+  seven plain fields. Its schema lists no other field, so an item with any
+  other field refuses the call before any request. One call costs N rows and ceil(N/50) calls
   (``tests/unit/test_mcp_write_limit.py``).
 * **The cap is a setting.** ``AGENT_WRITE_CAP`` and ``AGENT_WRITE_WINDOW_S``,
   defaults 120 and 600. MCP-G28a adds ``AGENT_WRITE_ROW_CAP``, default 5000.
@@ -41,7 +41,8 @@ speed budget, the lock order) is ``tests/unit/test_mcp_batch_path_r8.py``.
 * B4. ``A/deps.py``: ``_claim_write`` reads ``WRITE_CAP`` and not ``write_cap()``. ``test_the_call_cap_is_the_setting``.
 * B5. ``E/tools.py``: ``_update_tasks`` raises the first item error. ``test_a_failed_item_never_stops_the_others``.
 * B6. ``G/tasks.py``: ``create_task`` keeps the parent lane for an agent. ``test_an_agent_subtask_starts_in_the_default_status``.
-* B7. ``E/tools.py``: ``_batch_item`` sends a field outside ``BATCH_FIELDS``. ``test_an_item_with_another_field_names_update_task``.
+* B7. ``E/tools.py``: ``_batch_item`` sends a field outside ``BATCH_FIELDS``. ``test_the_second_guard_names_update_task``.
+* B8. ``E/tools.py``: ``_BATCH_ITEM_INPUT`` lists a field of ``update_task`` outside ``BATCH_FIELDS``. ``test_the_schema_and_the_refusal_agree_for_each_field`` and ``test_the_items_are_the_input_of_update_task``.
 """
 from __future__ import annotations
 
@@ -217,7 +218,42 @@ class TestTheToolRecord:
         assert updates["maxItems"] == tools.MAX_BULK_UPDATES == 50
         assert tools.MAX_BULK_UPDATES == agent_oauth.WRITE_ROWS_PER_CALL
         assert updates["minItems"] == 1
-        assert updates["items"] == tools.UPDATE_TASK.describe()["inputSchema"]
+        # MCP-G28b (P2-3 of review round 1): the item lists the task, its
+        # version and the seven fields, each with the rule of update_task.
+        item = updates["items"]
+        one = tools.UPDATE_TASK.describe()["inputSchema"]
+        assert list(item["properties"]) == ["task_id", "expected_version", *tools.BATCH_FIELDS]
+        for name, rule in item["properties"].items():
+            assert rule == one["properties"][name], name
+        assert item["required"] == ["task_id", "expected_version"]
+        assert item["additionalProperties"] is False
+        description = tools.TOOLS["update_tasks"].describe()["description"]
+        assert "refuses the call" in description and "with update_task" in description
+
+    @pytest.mark.parametrize("field", sorted(
+        set(tools.UPDATE_TASK.input_schema["properties"])
+        - {"task_id", "expected_version", *tools.BATCH_FIELDS}))
+    async def test_the_schema_and_the_refusal_agree_for_each_field(self, edge, field):
+        """Each field of update_task that the item schema leaves out refuses
+        the call before any request, and its text names that field."""
+        board = _Board(2)
+        value = {"tags": ["a"], "custom_fields": {"size": 1}, "type_id": _id(90),
+                 "parent_task_id": _id(1), "epic_contract": {"outcome": "x"},
+                 "check": "uv run pytest -q"}[field]
+        with gateway_client.use_transport(httpx.ASGITransport(app=board)):
+            result = await _tool("update_tasks", {"updates": [
+                _item(_id(0), title="plain"), _item(_id(1), **{field: value})]})
+        assert result["isError"] is True
+        assert _text(result) == f"The input updates[1].{field} is not known."
+        assert board.writes == 0
+
+    @pytest.mark.parametrize("field", tools.BATCH_FIELDS)
+    def test_each_listed_field_passes_the_check_of_an_item(self, field):
+        values = {"task_id": _id(0), "expected_version": V1, "title": "t",
+                  "description": "d", "importance": 2, "leveraged": True,
+                  "due_at": "2026-12-24", "start_date": "2026-12-01", "estimate_mins": 30}
+        item = {"task_id": _id(0), "expected_version": V1, field: values[field]}
+        assert tools._batch_item(tools.check_input(tools._BATCH_ITEM_INPUT, item))
 
     def test_it_writes_through_the_one_batch_route(self):
         """MCP-G28b (decision 1): one POST of the batch pair, which is in
@@ -341,26 +377,13 @@ class TestOneWriteForTheCall:
             tools.TEXT_BULK_EMPTY, tools.text_nul("title"), tools.TEXT_START_DATE]
         assert board.writes == 0
 
-    async def test_an_item_with_another_field_names_update_task(self, edge):
-        """Decision 6. Each field outside the seven plain fields fails its
-        item before any request, with a text that names ``update_task``. The
-        other items still go out, in one write."""
-        board = _Board(7)
-        others = [{"tags": ["a"]}, {"custom_fields": {"size": 1}},
-                  {"type_id": _id(90)}, {"parent_task_id": _id(5)},
-                  {"title": "t", "parent_task_id": None},
-                  {"check": "uv run pytest -q"}]
-        with gateway_client.use_transport(httpx.ASGITransport(app=board)):
-            rows = _results(await _tool("update_tasks", {"updates": [
-                *[_item(_id(i), **fields) for i, fields in enumerate(others)],
-                _item(_id(6), title="plain"),
-            ]}))
-        assert [r["error"] for r in rows[:6]] == [tools.TEXT_BULK_FIELD] * 6
+    def test_the_second_guard_names_update_task(self):
+        """B7. The schema refuses another field first. ``_batch_item`` still
+        refuses it, with the text that names update_task."""
+        with pytest.raises(tools.ToolError) as raised:
+            tools._batch_item({"task_id": _id(0), "expected_version": V1, "tags": ["a"]})
+        assert raised.value.text == tools.TEXT_BULK_FIELD
         assert "update_task" in tools.TEXT_BULK_FIELD
-        assert rows[6]["ok"] is True
-        assert board.writes == 1
-        assert [i["task_id"] for i in board.sent[0][3]["items"]] == [_id(6)]
-        assert board.tasks[_id(0)]["tags"] == [] and board.tasks[_id(3)]["parent_task_id"] is None
 
     async def test_a_title_comes_back_as_untrusted_text(self, edge):
         board = _Board(1)
@@ -518,24 +541,24 @@ class TestBulkUpdatesOnARealDatabase:
         assert done == 100
 
     async def test_a_field_outside_the_batch_is_refused_before_any_write(self, live):
-        """Decision 6 through the real gateway: a type, a parent and the tags
-        fail their own item with the text that names update_task. The plain
-        item lands, and the refused tasks keep each value."""
+        """Decision 6 through the real gateway: an item with a type, a parent
+        or tags refuses the call before any request. No task changes."""
         kind = _type(live)
         tasks = [live.task(live.team, live.s.todo, f"g28b field {i}") for i in range(4)]
         versions = [await _version(live, task) for task in tasks]
-        rows = _results(await _bulk(live, [
-            {"task_id": tasks[0], "expected_version": versions[0], "type_id": kind},
-            {"task_id": tasks[1], "expected_version": versions[1], "parent_task_id": tasks[3]},
-            {"task_id": tasks[2], "expected_version": versions[2], "tags": ["g28b"]},
-            {"task_id": tasks[3], "expected_version": versions[3], "title": "g28b field 3, new"},
-        ]))
-        assert [r.get("error") for r in rows] == [
-            tools.TEXT_BULK_FIELD, tools.TEXT_BULK_FIELD, tools.TEXT_BULK_FIELD, None]
+        for index, extra in ((0, {"type_id": kind}), (1, {"parent_task_id": tasks[3]}),
+                             (2, {"tags": ["g28b"]})):
+            result = await _bulk(live, [
+                {"task_id": tasks[index], "expected_version": versions[index], **extra},
+                {"task_id": tasks[3], "expected_version": versions[3],
+                 "title": "g28b field 3, new"},
+            ])
+            assert result["isError"] is True, result
+            assert _text(result) == f"The input updates[0].{next(iter(extra))} is not known."
         assert _row(live, tasks[0]).type_id is None
         assert _row(live, tasks[1]).parent_task_id is None
         assert list(_row(live, tasks[2]).tags or []) == []
-        assert _row(live, tasks[3]).title == "g28b field 3, new"
+        assert _row(live, tasks[3]).title == "g28b field 3"
 
     async def test_a_hidden_task_reads_as_a_task_that_does_not_exist(self, live):
         seeder = live.seeder

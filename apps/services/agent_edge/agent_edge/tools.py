@@ -8564,6 +8564,18 @@ BATCH_ITEM_TEXTS: Mapping[str, str] = MappingProxyType({
     "busy": TEXT_BUSY,
 })
 
+#: MCP-G28b (decision 6). One item of ``update_tasks``: the task, its
+#: version and the seven fields of :data:`BATCH_FIELDS`, each with the rule
+#: of ``update_task``. The schema lists no field that the tool refuses, and
+#: the edge refuses any other key before any request.
+_BATCH_ITEM_INPUT: dict[str, Any] = {
+    **_UPDATE_INPUT,
+    "properties": {
+        name: _UPDATE_INPUT["properties"][name]
+        for name in ("task_id", "expected_version", *BATCH_FIELDS)
+    },
+}
+
 _BULK_UPDATE_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -8572,8 +8584,10 @@ _BULK_UPDATE_INPUT: dict[str, Any] = {
             "description": "The changes, one item for each task. Each item takes"
                            " task_id, expected_version and the fields to change:"
                            " title, description, importance, leveraged, due_at,"
-                           " start_date or estimate_mins.",
-            "items": _UPDATE_INPUT,
+                           " start_date or estimate_mins. An item with any other"
+                           " field refuses the call. Send that change with"
+                           " update_task.",
+            "items": _BATCH_ITEM_INPUT,
         },
     },
     "required": ["updates"],
@@ -8612,13 +8626,14 @@ def _bulk_failure(task_id: str, text: str, *, tried: bool,
 
 
 def _batch_item(args: dict[str, Any]) -> dict[str, Any]:
-    """One item of the batch body, from an item that matched the input of
-    ``update_task`` (MCP-G28b), or raise the fixed text of this item.
+    """One item of the batch body, from an item that matched
+    :data:`_BATCH_ITEM_INPUT` (MCP-G28b), or raise the fixed text of this
+    item.
 
-    Decision 6: only the fields of :data:`BATCH_FIELDS`. Any other field
-    (a tag, a custom field, a type, a parent, a Check or an epic contract)
-    is refused here, before any request, with a text that names
-    ``update_task``. The body holds the named fields only (edge rule 18).
+    Decision 6: only the fields of :data:`BATCH_FIELDS`. The schema of the
+    tool already refuses any other key for the whole call, and the check
+    here is the second guard, with a text that names ``update_task``. The
+    body holds the named fields only (edge rule 18).
     """
     _refuse_nul(args, BATCH_FIELDS)
     _refuse_bad_start_date(args)
@@ -8670,9 +8685,9 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``update_tasks``: the whole call as ONE signed write to the batch
     path of the gateway (MCP-G28b, §9.2).
 
-    Each item is checked against the input of ``update_task`` and then
-    against :func:`_batch_item`, so a failed item fails alone, before any
-    request. The items that pass go out in one POST of
+    The schema of the tool refuses the whole call when an item holds a key
+    outside :data:`_BATCH_ITEM_INPUT`. Then each item is checked against
+    :func:`_batch_item`, so a failed item fails alone, before any request. The items that pass go out in one POST of
     :data:`BATCH_ROUTE`. The gateway checks who may see and change each task
     in one transaction, and a failed item never stops the others. Branch 0
     counts the call as N rows and ceil(N/50) calls (``rows_of_write``), so
@@ -8692,7 +8707,7 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     sent: list[tuple[int, dict[str, Any]]] = []
     for index, item in enumerate(raw):
         try:
-            sent.append((index, _batch_item(check_input(_UPDATE_INPUT, item))))
+            sent.append((index, _batch_item(check_input(_BATCH_ITEM_INPUT, item))))
         except ToolError as exc:
             results[index] = _bulk_failure(ids[index], exc.text, tried=True)
     landed = await _send_batch(ctx, ids, sent, results) if sent else []
@@ -8722,7 +8737,8 @@ UPDATE_TASKS = Tool(
         branded("Change up to 50 tasks in one call, for a clean-up of a board. Each item"
         " of updates takes task_id, expected_version and the fields to change:"
         " title, description, importance, leveraged, due_at, start_date or"
-        " estimate_mins. Send tags, custom fields, a type, a parent, a Check or an"
+        " estimate_mins. An item with any other field refuses the call. Send tags,"
+        " custom fields, a status, assignees, a type, a parent, a Check or an"
         " epic contract with update_task. Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"
         " stops the others. The result lists each item: ok true with the task and"
