@@ -8,11 +8,17 @@ for the From domain of the stored mail:
 
 * ``pass``: DMARC passed for the From domain, or (with no DMARC result) DKIM or
   SPF passed for a domain that aligns with it.
-* ``fail``: no aligned pass, and DMARC, DKIM or SPF says fail, softfail or
-  permerror. The writer then treats the invite as a stranger's.
-* ``none``: no header, or only results such as ``none``, ``neutral`` or
-  ``temperror``. Mail inside one organization often has no check. The writer
-  keeps its other rules for it.
+* ``fail``: no aligned pass, and one of these is true. DMARC, DKIM, SPF or
+  Microsoft ``compauth`` says fail, softfail or permerror. Or a check passed
+  for ANOTHER domain: a forger signs and sends with a domain of their own.
+  The writer then treats the invite as a stranger's.
+* ``none``: no header, or only results that are neither a pass nor a fail,
+  such as ``none``, ``neutral`` or ``temperror``. Mail inside one organization
+  often has no check. The writer keeps its other rules for it.
+
+**The parse.** Quoted strings and comments (nested too) go first, because a
+receiver can echo text of the sender in them. A DMARC fail wins over a DMARC
+pass.
 
 **Which header.** Only the FIRST ``Authentication-Results`` header counts. The
 receiving service adds its header above each header that the mail already
@@ -33,10 +39,23 @@ WORDS = frozenset({PASS, FAIL, NONE})
 HEADER_MAX = 8192
 
 _FAILS = frozenset({"fail", "softfail", "permerror", "hardfail"})
-_RESULT = re.compile(r"^\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE)
+_RESULT = re.compile(r"^\s*(dmarc|dkim|spf|compauth)\s*=\s*([a-z]+)", re.IGNORECASE)
 _PROP = re.compile(r"\b(header\.from|header\.d|header\.i|smtp\.mailfrom)\s*=\s*([^\s;()]+)",
                    re.IGNORECASE)
 _COMMENT = re.compile(r"\([^()]*\)")
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"?')
+
+
+def _clean(results: str) -> str:
+    """The header with no quoted string and no comment, nested or not."""
+    text = _QUOTED.sub('""', results[:HEADER_MAX].replace("\\(", "").replace("\\)", ""))
+    for _ in range(50):
+        cut = _COMMENT.sub(" ", text)
+        if cut == text:
+            break
+        text = cut
+    # An open comment with no end hides the rest of the header.
+    return text.split("(", 1)[0] if "(" in text else text
 
 
 def _domain(value: str | None) -> str | None:
@@ -59,7 +78,7 @@ def verdict(results: str | None, from_email: str | None) -> str:
     sender = _domain(from_email)
     if not results or not sender:
         return NONE
-    text = _COMMENT.sub(" ", results[:HEADER_MAX])
+    text = _clean(results)
     # The first part is the id of the service that checked the mail. Microsoft
     # 365 writes no id, so its first part is a result. Each part that is not a
     # result is skipped.
@@ -73,10 +92,12 @@ def verdict(results: str | None, from_email: str | None) -> str:
     if not found:
         return NONE
     dmarc = [(r, p) for m, r, p in found if m == "dmarc"]
+    if any(r in _FAILS for r, _ in dmarc):
+        return FAIL
     for result, props in dmarc:
         if result == "pass" and _aligned(_domain(props.get("header.from")) or sender, sender):
             return PASS
-    if any(r in _FAILS for r, _ in dmarc):
+    if any(m == "compauth" and r in _FAILS for m, r, _ in found):
         return FAIL
     for method, result, props in found:
         if result != "pass":
@@ -86,7 +107,9 @@ def verdict(results: str | None, from_email: str | None) -> str:
             return PASS
         if method == "spf" and _aligned(_domain(props.get("smtp.mailfrom")), sender):
             return PASS
-    if any(r in _FAILS for _, r, _ in found):
+    # No aligned pass. A fail, or a pass for another domain, is a forgery.
+    if any(r in _FAILS or (r == "pass" and m in ("dkim", "spf", "dmarc"))
+           for m, r, _ in found):
         return FAIL
     return NONE
 

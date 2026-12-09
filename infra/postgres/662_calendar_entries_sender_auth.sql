@@ -14,8 +14,9 @@
 -- Depends on: the calendar_entries migrations of WS-CAL (CE-16a).
 --
 -- Expand only (R6): a nullable column with no default, so the ADD COLUMN
--- rewrites no row, and old code never writes it. The CHECK is added NOT VALID
--- and then validated. Each value is NULL, so the scan is short.
+-- rewrites no row, and old code never writes it. The CHECK is added and
+-- checked at once. The ADD COLUMN already holds the ACCESS EXCLUSIVE lock, so
+-- NOT VALID gains nothing. Each value is NULL, so the scan is short.
 -- Tenancy (R5): no new table. `calendar_entries` keeps its FORCE row level
 -- security and its policy.
 -- Idempotent per infra/postgres/README.md: ADD COLUMN IF NOT EXISTS, and the
@@ -38,13 +39,10 @@ BEGIN
                    WHERE conname = 'calendar_entries_sender_auth'
                      AND conrelid = 'calendar_entries'::regclass) THEN
         ALTER TABLE calendar_entries ADD CONSTRAINT calendar_entries_sender_auth
-            CHECK (sender_auth IS NULL OR sender_auth IN ('pass', 'fail', 'none'))
-            NOT VALID;
+            CHECK (sender_auth IS NULL OR sender_auth IN ('pass', 'fail', 'none'));
     END IF;
 END
 $sender_auth$;
-
-ALTER TABLE calendar_entries VALIDATE CONSTRAINT calendar_entries_sender_auth;
 
 COMMENT ON COLUMN calendar_entries.sender_auth IS
     'CE-16i: the sender check of a mailed invite for its From domain: '

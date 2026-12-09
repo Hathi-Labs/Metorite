@@ -19,6 +19,10 @@ promoted scratch database as the app role. No test calls Google or Microsoft.
   ``trusted_invite``. ``test_r8_a_forged_invite_never_matches_a_synced_copy``.
 * M5. ``outlook.py``: call ``_mail_invite`` on the loop, not in a thread.
   ``test_a_big_outlook_mail_parses_off_the_loop``.
+* M6. ``sender_auth.py``: drop the pass of another domain from the last
+  ``FAIL``. ``test_a_pass_for_another_domain_is_a_forgery``.
+* M7. ``invites.py``: drop ``None if forged else`` from the choice carry.
+  ``test_r8_a_forged_date_never_takes_my_choice``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -80,6 +84,36 @@ def test_a_pass_must_align_with_the_from_domain() -> None:
     assert verdict("x; dmarc=pass header.from=evil.test; spf=fail", "a@host.test") == FAIL
 
 
+def test_a_pass_for_another_domain_is_a_forgery() -> None:
+    """Review round 1 P1: the forger signs and sends with a domain of their own,
+    and the From domain has no DMARC record."""
+    gmail = ("mx.google.com; dkim=pass header.i=@evil.test; spf=pass (google.com: "
+             "domain of x@evil.test designates 6.6.6.6 as permitted sender) "
+             "smtp.mailfrom=x@evil.test")
+    microsoft = ("spf=pass (sender IP is 6.6.6.6) smtp.mailfrom=evil.test; dkim=pass "
+                 "(signature was verified) header.d=evil.test;dmarc=none action=none "
+                 "header.from=host.test;compauth=fail reason=001")
+    assert verdict(gmail, "boss@host.test") == FAIL
+    assert verdict(microsoft, "boss@host.test") == FAIL
+    assert verdict("x; compauth=fail reason=001", "boss@host.test") == FAIL
+
+
+def test_text_of_the_sender_in_a_comment_or_a_quote_counts_for_nothing() -> None:
+    """Review round 1 P2: a receiver echoes the envelope address in a comment."""
+    echoed = ('mx.google.com; spf=softfail (google.com: domain of '
+              '"a)b;dmarc=pass header.from=host.test;(c"@evil.test does not designate '
+              '6.6.6.6) smtp.mailfrom=x@evil.test; dmarc=fail header.from=host.test')
+    assert verdict(echoed, "boss@host.test") == FAIL
+    nested = ("mx.google.com; spf=none (a (dmarc=pass header.from=host.test) b) "
+              "smtp.mailfrom=x@evil.test")
+    assert verdict(nested, "boss@host.test") == NONE
+    # A DMARC fail wins over a DMARC pass in the same header.
+    both = "x; dmarc=pass header.from=host.test; dmarc=fail header.from=host.test"
+    assert verdict(both, "boss@host.test") == FAIL
+    unclosed = "x; spf=none (dmarc=pass header.from=host.test"
+    assert verdict(unclosed, "boss@host.test") == NONE
+
+
 def test_only_the_first_header_counts() -> None:
     # The receiving service adds its header on top. A header lower down is the
     # sender's own text.
@@ -139,7 +173,7 @@ def test_the_migration_is_expand_only() -> None:
                if "calendar_entries_sender_auth" in p.read_text(encoding="utf-8"))
     body = sql.split("BEGIN;")[1]
     assert "ADD COLUMN IF NOT EXISTS sender_auth TEXT NULL" in body
-    assert "lock_timeout" in body and "NOT VALID" in body
+    assert "lock_timeout" in body and "calendar_entries_sender_auth" in body
     assert "UPDATE " not in body and "DEFAULT" not in body
 
 
@@ -244,6 +278,29 @@ async def test_r8_a_forged_mail_never_changes_or_cancels_a_checked_entry(mail) -
     # A forged cancel of a forged row writes nothing either.
     assert await _apply(mail, ics(uid="y@x.test", method="CANCEL"), "fail") == "skipped"
     assert len(_stored(mail)) == 2
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_forged_date_never_takes_my_choice(mail) -> None:
+    """Review round 1 P1: I added a series of a stranger. A forged new date of
+    it must not take my choice, so it stays off the grid."""
+    from tests.unit.test_calendar_mail_invites import STRANGER
+
+    series = ics(uid="s@x.test", host=STRANGER, extra="RRULE:FREQ=WEEKLY")
+    assert await _apply(mail, series, "pass", sender=STRANGER) == "added"
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET member_choice = 'added' "
+                       "WHERE owner_email = :m AND ical_uid = 's@x.test'"), {"m": ANA})
+    one = ics(uid="s@x.test", host=STRANGER, extra="RECURRENCE-ID:20261127T090000Z")
+    assert await _apply(mail, one, "fail", sender=STRANGER) == "added"
+    with mail.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT recurrence_id, member_choice, invite_list FROM calendar_entries "
+            "WHERE owner_email = :m AND ical_uid = 's@x.test' ORDER BY recurrence_id "
+            "NULLS FIRST"), {"m": ANA}).fetchall()
+    assert [(r.member_choice, r.invite_list) for r in rows] == [
+        ("added", "new"), (None, "new")]
 
 
 @pytest.mark.asyncio

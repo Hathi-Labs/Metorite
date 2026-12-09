@@ -242,8 +242,10 @@ async def _write(
     if over and not cancel:
         return "skipped"
     # CE-16f: a new date of one series from one sender keeps my choice.
-    choice = next((r.member_choice for r in sorted(rows, key=lambda r: r.recurrence_id is not None)
-                   if r.member_choice), None)
+    # A forged mail never takes my choice, so it never reaches the grid.
+    choice = None if forged else next(
+        (r.member_choice for r in sorted(rows, key=lambda r: r.recurrence_id is not None)
+         if r.member_choice), None)
     made = await _insert(db, org, box, account_id, invite, sender, message_id, choice, auth)
     if made is None:
         return None
