@@ -727,6 +727,8 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", _DISPATCH_REASON),
     # WS-MCP SW-64 (task 5462): a steer or a pause to a running agent, by a person.
     Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", _NOTICE_REASON),
+    # WS-MCP EOS-3 (task 5463): one steer or pause to each run of a target.
+    Route("POST", "/projects/agent-notices", "", "X", _NOTICE_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
