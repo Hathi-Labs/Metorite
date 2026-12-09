@@ -30,8 +30,9 @@ export type { StudioBoardProps } from "@/components/studio/StudioBoard";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
 // STU-CF-R1 (task 5547): the shadcn/ui parts of the studio kit, built on the own parts and tokens of
 // the app. They come after the blocks of the app, and `lib/studio/kit/partNames.ts` names them.
-export { TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabs";
-export type { TabsContentProps, TabsListProps, TabsRootProps, TabsTriggerProps } from "@/lib/studio/kit/tabs";
+export { TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabsParts";
+export type { TabsContentProps, TabsListProps, TabsTriggerProps } from "@/lib/studio/kit/tabsParts";
+export type { TabsRootProps } from "@/lib/studio/kit/tabs";
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/lib/studio/kit/card";
 export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/lib/studio/kit/table";
 export { DataTable } from "@/lib/studio/kit/dataTable";

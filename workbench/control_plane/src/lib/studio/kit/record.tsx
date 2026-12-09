@@ -19,7 +19,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { itemOf, kitItems, kitProps } from "./kitProps";
 import type { ItemSpec, PartSpec } from "./kitProps";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
+import { Tabs } from "./tabs";
+import { TabsContent, TabsList, TabsTrigger } from "./tabsParts";
 import "./utilities";
 
 export interface RecordField {
