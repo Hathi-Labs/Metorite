@@ -113,7 +113,7 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
         </Section>
       )}
 
-      {(plan.custom.length > 0 || plan.readyMade.length > 0 || plan.files.length > 0) && (
+      {(plan.custom.length > 0 || plan.customMore > 0 || plan.readyMade.length > 0 || plan.files.length > 0) && (
         <Section id="custom" title="Custom code">
           <ul className="space-y-1.5">
             {plan.custom.map((c, i) => (
@@ -123,6 +123,7 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
                 {c.gap && <p className="text-[11px] text-muted-foreground">Why: {c.gap}</p>}
               </li>
             ))}
+            <More n={plan.customMore} />
             {plan.readyMade.length > 0 && (
               <li className="break-words text-muted-foreground">Ready-made parts: {plan.readyMade.join(", ")}</li>
             )}

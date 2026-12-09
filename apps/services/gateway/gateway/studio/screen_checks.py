@@ -59,7 +59,10 @@ FLAT_SCREEN_PATH = re.compile(r"screens/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx", re.ASC
 #: A short version token, such as ``esbuild-wasm@0.28.1``.
 VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
-_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors", "rendered"})
+#: Main's six keys of a check result. STU-CF-R3 adds ``rendered``, only for an org on
+#: ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND review P2.2): the routes pass ``folder=code_first_on(org)``.
+_MAIN_KEYS = frozenset({"based_on", "entry", "compiler", "runtime", "ok", "errors"})
+_KEYS = _MAIN_KEYS | {"rendered"}
 
 #: The refusal of a body with a character that no person sees. The rule is
 #: the rule behind ``packages_store.FILE_HIDDEN_TEXT``. It echoes no text.
@@ -152,13 +155,18 @@ def parse_check(body: object, *, folder: bool = True) -> ScreenCheck:
     load the runtime asset (``ScreenCheck.runtime`` of G16b-2). ``ok`` is a
     boolean. ``errors`` is a list of at most :data:`MAX_CHECK_ERRORS`
     strings. ``ok: true`` holds no error, and ``ok: false`` holds one or
-    more. ``rendered`` is optional (STU-CF-R3): true or false. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
+    more. ``rendered`` is optional (STU-CF-R3): true or false, and only with
+    *folder* (an org on ``STUDIO_CODE_FIRST_ORGS``). Off, it is an unknown key, as on
+    main. Each error is cut at :data:`CHECK_ERROR_CHARS`. A hidden character
     anywhere is refused first, before any other rule."""
     if not isinstance(body, Mapping):
         raise CheckRefused("$", "The check result is a JSON object.")
     if _hidden(body):
         raise CheckRefused("$", CHECK_HIDDEN_TEXT)
-    extra = sorted(str(k) for k in body if k not in _KEYS)
+    extra = sorted(str(k) for k in body if k not in (_KEYS if folder else _MAIN_KEYS))
+    if extra and not folder:
+        raise CheckRefused("$", "The check result holds only based_on, entry, compiler, "
+                                "runtime, ok and errors.")
     if extra:
         raise CheckRefused("$", "The check result holds only based_on, entry, compiler, "
                                 "runtime, ok, errors and rendered.")
@@ -185,7 +193,7 @@ def parse_check(body: object, *, folder: bool = True) -> ScreenCheck:
         raise CheckRefused("$.errors", "errors is a list of text.")
     if len(errors) > MAX_CHECK_ERRORS:
         raise CheckRefused("$.errors", f"errors holds at most {MAX_CHECK_ERRORS} lines.")
-    rendered = body.get("rendered")
+    rendered = body.get("rendered") if folder else None
     if rendered is not None and not isinstance(rendered, bool):
         raise CheckRefused("$.rendered", "rendered is true or false.")
     if ok and rendered is False:
@@ -247,10 +255,11 @@ def _result_of(raw: Any) -> dict[str, Any] | None:
 
 
 async def read_checks(org: str, member: str, package_id: str, sha: str,
-                      screens: list[str]) -> dict[str, dict[str, Any]]:
+                      screens: list[str], *, folder: bool = True) -> dict[str, dict[str, Any]]:
     """The stored results of the hash *sha*, for each path of *screens* that
     has one. A field that is not a screen of the draft is left out. A Redis
-    fault raises :class:`CheckUnavailable`."""
+    fault raises :class:`CheckUnavailable`. With *folder* false (an org off
+    ``STUDIO_CODE_FIRST_ORGS``), a result holds main's four keys, with no ``rendered``."""
     try:
         with organization_scope(org):
             found = await get_tenant_redis().hgetall(_key(member, package_id, sha))
@@ -265,5 +274,7 @@ async def read_checks(org: str, member: str, package_id: str, sha: str,
             continue
         result = _result_of(raw)
         if result is not None:
+            if not folder:
+                result.pop("rendered", None)
             out[name] = result
     return out

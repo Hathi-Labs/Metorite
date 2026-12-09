@@ -83,6 +83,23 @@ def test_samples_give_no_reach():
     assert FIELD_PARTS["ObjectDef"]["samples"] == "none" and "ObjectDef.samples" in NO_REACH
 
 
+def test_a_viewer_reads_the_installed_version_with_no_sample_rows():
+    """STU-LAND review P2.6. A member who does not own the app reads the installed version (J2a), and never the
+    sample rows of the owner's preview. The hash stays the hash of the version. Mutation: answer
+    ``app.manifest`` as it is -> red."""
+    from acb_common.studio_manifest import manifest_hash
+    from gateway.package_host import viewer
+    from gateway.routes.studio.packages import _viewer_out
+
+    m = _manifest([{"title": "Printer jam"}])
+    out = _viewer_out(viewer.InstalledApp(id="app-1", version=2, manifest=m))
+    assert [o for o in out["manifest"]["objects"] if "samples" in o] == []
+    assert out["manifest_hash"] == manifest_hash(m)
+    assert m["objects"][0]["samples"] == [{"title": "Printer jam"}], "the read leaves the version as it is"
+    plain = _manifest()
+    assert _viewer_out(viewer.InstalledApp(id="app-2", version=1, manifest=plain))["manifest"] == plain
+
+
 def test_a_sample_row_may_use_a_field_key_that_looks_like_style():
     m = _manifest()
     m["objects"][0]["fields"].append({"key": "colour", "type": "text"})

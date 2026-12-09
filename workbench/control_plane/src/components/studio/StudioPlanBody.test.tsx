@@ -33,6 +33,14 @@ describe("StudioPlanBody", () => {
   it("shows the whole gap of a custom piece", () => {
     expect(html).toContain("with a margin.");
   });
+  it("counts the custom pieces past the cap of the server (STU-LAND review P2.3)", () => {
+    expect(plan.customMore).toBe(0);
+    const capped = planFromEvent({ ...plan, name: "STL Cost Calculator", custom_more: 3, custom: [] })!;
+    expect(capped.customMore).toBe(3);
+    const body = renderToStaticMarkup(createElement(StudioPlanBody, { plan: capped }));
+    expect(body).toContain('data-plan-section="custom"');
+    expect(body).toContain("and 3 more");
+  });
   it("shows no mark, no id and no count blob", () => {
     expect(html).not.toMatch(/[«»]/);
     expect(html).not.toMatch(/Actions \(\d+\)|Nav:|estimate_aggregate/);

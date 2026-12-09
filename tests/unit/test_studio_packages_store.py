@@ -1350,10 +1350,37 @@ def test_off_the_logo_flag_a_new_logo_gets_mains_refusal() -> None:
         "$.logo"]
 
 
+def _folder_save(open_keys: dict[str, bool]) -> tuple[Any, _FakeDb]:
+    """One folder save (``save_draft_tree``) of :func:`_samples_draft` over a stored draft with no samples, on
+    the fake database. Answers the refusal or None, and the database."""
+    stored = copy.deepcopy(_DARK_BASE)
+    base = store._draft_tree(stored, {}, None, split=False).tree_sha
+    db = _FakeDb((*_pkg_row(stored), None, None))
+    try:
+        _run(store.save_draft_tree(db, "ana@x.test", str(uuid.uuid4()), _samples_draft(), {}, base=base,
+                                   author=store.NO_HISTORY, studio_held=True, open_keys=open_keys))
+    except store.PackageStoreError as exc:
+        return exc, db
+    return None, db
+
+
+def test_off_code_first_a_folder_save_may_not_add_samples() -> None:
+    """STU-LAND review P1 (task 5554). The folder save of the IDE and of an MCP push (``save_draft_tree``)
+    runs the key gate of a manifest save. Off STUDIO_CODE_FIRST_ORGS a folder that adds ``samples`` gets
+    main's refusal of an unknown key under the row lock, and nothing is written. On the flag it saves.
+    Mutation: drop the ``_refuse_new_dark_keys`` call from ``save_draft_tree`` -> red."""
+    refused, db = _folder_save({"samples": False})
+    assert refused is not None and [(e.path, e.message) for e in refused.errors] == [
+        ("$.objects[0].samples", _main_unknown_key("$.objects[0].samples", "samples"))]
+    assert [c[0] for c in db.calls] == [store._DRAFT_TREE_LOCK_SQL]
+    passed, db = _folder_save({"samples": True})
+    assert passed is None and [c[0] for c in db.calls] == [store._DRAFT_TREE_LOCK_SQL, store._UPDATE_SQL]
+
+
 @pytest.mark.parametrize("on", [True, False])
-def test_both_routes_that_take_a_manifest_pass_the_flags_of_the_session_org(monkeypatch, on: bool) -> None:
-    """The create and the save of a draft pass the flags of the session org to the store. Mutation: drop
-    ``**_dark_keys_open(user)`` from either call, or pass True -> red."""
+def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(monkeypatch, on: bool) -> None:
+    """The create, the save of a draft and the folder save pass the flags of the session org to the store.
+    Mutation: drop ``**_dark_keys_open(user)`` from any of the three calls, or pass True -> red."""
     from acb_auth import UserContext, UserRole, build_access
     from acb_common import get_settings
     from gateway.routes.studio import packages as route
@@ -1368,5 +1395,6 @@ def test_both_routes_that_take_a_manifest_pass_the_flags_of_the_session_org(monk
     assert keys["samples"] is on
     assert keys["logo"] is on
     src = inspect.getsource(route)
-    assert src.count("**_dark_keys_open(user)") == 2
+    assert src.count("**_dark_keys_open(user)") == 3
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src
+    assert "author=_draft_author(user), studio_held=held, **_dark_keys_open(user))" in src

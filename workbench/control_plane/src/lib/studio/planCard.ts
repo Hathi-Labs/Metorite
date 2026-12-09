@@ -41,6 +41,8 @@ export interface PlanCard {
   filesSummary: PlanFilesSummary | null;
   audience: string;
   custom: PlanCustom[];
+  /** STU-LAND review P2.3: the custom pieces past the cap of the server, so the card hides none. */
+  customMore: number;
   readyMade: string[];
   files: PlanFile[];
   notes: string[];
@@ -109,6 +111,7 @@ export function planFromEvent(raw: unknown): PlanCard | undefined {
     audience: text(raw.audience, 200),
     custom: list(raw.custom, 20, (x) => (isObject(x) && (text(x.need) || text(x.gap))
       ? { kind: text(x.kind, 20) || "screen", need: text(x.need, 300), gap: text(x.gap, 400) } : null)),
+    customMore: count(raw.custom_more),
     readyMade: list(raw.ready_made, 20, (x) => text(x, 300) || null),
     files: list(raw.files, 30, (x) => (isObject(x) && text(x.path, 160) ? { path: text(x.path, 160), lines: count(x.lines) } : null)),
     notes: list(raw.notes, 10, (x) => text(x, 300) || null),

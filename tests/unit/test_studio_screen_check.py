@@ -335,3 +335,27 @@ def test_main_words_of_the_flat_screen_refusal() -> None:
     assert screen_checks.is_screen_path("screens/a/index.tsx") is True
     assert screen_checks.is_screen_path("screens/a/index.tsx", folder=False) is False
     assert screen_checks.is_screen_path("screens/A.tsx", folder=False) is True
+
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_render_verdict_is_for_a_code_first_org_only(api: SimpleNamespace, monkeypatch, on: bool) -> None:
+    """STU-LAND review P2.2. Off STUDIO_CODE_FIRST_ORGS a check result keeps main's six keys: a PUT with
+    ``rendered`` is 422 with main's words, and the read gives main's four keys of a result, also for a
+    result that a code-first browser stored before a flip. On the flag the verdict is stored and read.
+    Mutation: drop ``folder`` from the key set of ``parse_check`` or from ``read_checks`` -> red."""
+    api.state["draft"][MEMBER] = store.DraftFiles(files=FILES, sha256=SHA, refusal=None)
+    painted = {**_body(entry="screens/Visits.tsx", ok=True, errors=[]), "rendered": True}
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    off = api.client().put(_url(), json=painted)
+    assert off.status_code == 422 and api.redis.hashes == {}
+    assert off.json()["detail"]["message"] == ("The check result holds only based_on, entry, compiler, "
+                                               "runtime, ok and errors.")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+    assert api.client().put(_url(), json=painted).status_code == 200
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG if on else "")
+    result = api.client().get(_url()).json()["results"]["screens/Visits.tsx"]
+    if on:
+        assert result["rendered"] is True
+    else:
+        assert set(result) == {"ok", "errors", "compiler", "runtime"}, result

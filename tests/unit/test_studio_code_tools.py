@@ -640,6 +640,18 @@ def test_the_note_of_an_empty_build_is_kept_once() -> None:
     assert ti._with_empty_notes("persona", []) == "persona"
 
 
+def test_the_code_off_note_shows_only_when_the_turn_asked_for_the_pack() -> None:
+    """STU-LAND review P2.7. On STUDIO_CODE_FIRST_ORGS the code pack loads by the Studio surface in each
+    Studio turn, so a surface load alone keeps no code-off note. A load by another layer, or a word of the
+    pack in the member's words, keeps it. Mutation: keep the note for each load -> red."""
+    surface = SimpleNamespace(layers={"studio-code": "surface"})
+    loaded = SimpleNamespace(layers={"studio-code": "words"})
+    assert ti._asked_for(surface, "studio-code", "what is the weather") is False
+    assert ti._asked_for(loaded, "studio-code", "what is the weather") is True
+    assert ti._asked_for(surface, "studio-code", "change the custom screen of my app") is True
+    assert "if _asked_for(choice, slug, turn.words):" in inspect.getsource(ti._apply_tool_packs)
+
+
 async def test_a_network_fault_no_org_or_no_run_key_drop_both_tools(
     builder: SimpleNamespace, monkeypatch,
 ) -> None:
@@ -1519,6 +1531,10 @@ def test_the_pack_rules_name_the_check() -> None:
     rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     assert "studio_check_screen" in rules
     assert "Never say that a screen works unless its answer is ok." in rules
+    # STU-LAND review P2.7: the rules of an org off STUDIO_CODE_FIRST_ORGS keep main's check line.
+    off = " ".join(tp.PACKS["studio-code"].rules.split())
+    assert "studio_check_screen" in off
+    assert "Never say that a screen compiles unless its answer is ok." in off
     assert "studio-code" in sf.SKILL_FAMILIES and "studio_check_screen" in st.STUDIO_CODE_NAMES
     for slug in ("studio", "studio-more"):
         assert "studio_check_screen" not in sf.SKILL_FAMILIES[slug]["tools"], slug
@@ -1670,7 +1686,8 @@ def test_the_publish_calls_the_screen_gate_after_the_plan_and_before_the_card() 
     assert ready.index("_plan_on_record") < ready.index("_screen_gate(pid)")
 
 
-def test_a_full_workspace_says_what_happened_and_what_to_do() -> None:
+def test_a_full_workspace_says_what_happened_and_what_to_do(monkeypatch) -> None:
+    monkeypatch.setattr(st, "_run_org", lambda: ORG)  # the org of the run is on STUDIO_CODE_FIRST_ORGS
     reply = st._Reply(409, {"detail": {"code": st._OUT_OF_SYNC, "problems": [
         {"kind": "store_refused", "object": "visit", "field": None, "rule": None, "budget": True,
          "message": "An organization holds at most 200 objects"}]}})
@@ -1679,6 +1696,18 @@ def test_a_full_workspace_says_what_happened_and_what_to_do() -> None:
     assert "workspace is full" in msg and "delete an old app" in msg and "ask an admin" in msg
     assert "A limit stopped it" not in msg
     assert len(msg) <= st.MAX_ERROR_MESSAGE_CHARS
+
+
+def test_off_code_first_a_full_workspace_keeps_mains_words(card_mode, monkeypatch) -> None:
+    """STU-LAND review P2.2. The limit words of STU-CF-R3 reach only an org on STUDIO_CODE_FIRST_ORGS. Each
+    other org gets main's words of the kind. Mutation: drop ``_code_first()`` from the gate -> red."""
+    monkeypatch.setattr(st, "_run_org", lambda: ORG)  # the org of the run, off the flag (card_mode)
+    reply = st._Reply(409, {"detail": {"code": st._OUT_OF_SYNC, "problems": [
+        {"kind": "store_refused", "object": "visit", "field": None, "rule": None, "budget": True,
+         "message": "An organization holds at most 200 objects"}]}})
+    msg = st._problems(reply, {"objects": []})["errors"][0]["message"]
+    assert "workspace is full" not in msg
+    assert st._KIND_WORDS["store_refused"] in msg and st._FIX_LINES["store_refused"] in msg
 
 
 def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:

@@ -4133,7 +4133,8 @@ def _code_files(files: Mapping[str, str]) -> dict[str, str]:
 async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
                           files: Mapping[str, str], *, base: str,
                           author: Author | _NoHistory,
-                          studio_held: bool | None) -> DraftTree | None:
+                          studio_held: bool | None,
+                          open_keys: Mapping[str, bool] | None = None) -> DraftTree | None:
     """Save a joined folder as the draft of the package *package_id* of
     *member*: the manifest and the files, under ONE row lock, with ONE
     revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
@@ -4146,7 +4147,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
        *manifest* (as :func:`update_manifest`).
     2. The row lock (:data:`_DRAFT_TREE_LOCK_SQL`). A stored draft whose
        ``tree_sha`` is not *base* raises :class:`DraftChanged`.
-    3. The id rule (:data:`ID_FIXED`) and the held targets (:func:`_check_held`).
+    3. The id rule (:data:`ID_FIXED`), the keys that an org off their flag may not add
+       (:func:`dark_key_errors` with *open_keys*, STU-LAND), and the held targets (:func:`_check_held`).
     4. Only when the file map changed: the module files must stay byte-equal
        (:class:`ModuleReadOnly`), the code-right gate runs when the code files
        (:func:`_code_files`) changed and are not empty (:class:`CodeRefused`),
@@ -4174,6 +4176,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
         raise DraftChanged(DRAFT_CHANGED_TEXT)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    _refuse_new_dark_keys(manifest, current.manifest, open_keys)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored

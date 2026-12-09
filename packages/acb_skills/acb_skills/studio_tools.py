@@ -3853,7 +3853,8 @@ _FIX_LINES = {
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
-#: member cannot fix it by editing the manifest. The words say what happened and the two ways out.
+#: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
+#: STU-LAND (review P2.2): only an org on STUDIO_CODE_FIRST_ORGS gets them. Each other org gets main's words.
 _LIMIT_WORDS = "The workspace is full, so the app is not published. The draft is safe."
 _LIMIT_FIX = ("Tell the member: delete an old app that they do not use, then publish again, or ask "
               "an admin to remove one. Do not retry before.")
@@ -4443,12 +4444,15 @@ async def studio_save(
     based = str(based_on or "").strip().lower()
     try:
         if not pid and _code_first():
-            pid = _bound_package()
+            pid, last = _bound_package()
             if pid:
                 # STU-CF-R3 (M5), dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS one
                 # build makes one package. A save with no id goes into the package that this build made,
                 # or that the dock is bound to, and never makes a twin. Each other org creates, as before.
-                based = based or await _stored_digest(pid)
+                # A save with no based_on sends the hash of the last good save of THIS run there, never the
+                # hash of the draft now. So an edit in the IDE, or by another writer, since that save gets
+                # the stale refusal, and the save does not overwrite it (STU-LAND review P2.1).
+                based = based or last
         if not pid:
             out = await _create(doc)
         else:
@@ -4457,44 +4461,43 @@ async def studio_save(
         return _refusal(str(exc))
     if out.get("ok"):
         out.update(_record_extra(added, skipped))
-        _remember_package(out.get("package_id"))
+        _remember_package(out.get("package_id"), out.get("based_on"))
     return out
 
 
-#: The package that each run made or was bound to, by run id. The oldest entry goes first.
-_RUN_PACKAGE: dict[str, str] = {}
+#: The package that each run made or was bound to, and the hash of the last good save of the run there, by
+#: the key of the run (:func:`_run_scope`). The oldest entry goes first.
+_RUN_PACKAGE: dict[str, tuple[str, str]] = {}
 _RUN_PACKAGE_KEPT = 2048
 
 
-def _bound_package() -> str:
-    """The package of this build, or "". The dock of the IDE binds ``studio_package_id`` in the artifact
-    context, and the first save of a run remembers its package. A frame with no run knows none."""
+def _bound_package() -> tuple[str, str]:
+    """The package of this build and the hash of the last good save of THIS run there, or ("", "").
+
+    The dock of the IDE binds ``studio_package_id`` in the artifact context, and the first save of a run
+    remembers its package. A dock package that this run did not save gets "" for the hash, so a save with
+    no based_on gets the stale refusal, and Mira reads the draft first. A frame with no run knows none."""
     from acb_skills.write_artifact import artifact_context
 
     ctx = artifact_context()
     bound = _skill_path(ctx.get("studio_package_id")) if ctx.get("studio_package_id") else None
+    key = _run_scope()
+    pid, last = _RUN_PACKAGE.get(key, ("", "")) if key else ("", "")
     if bound:
-        return bound
-    return _RUN_PACKAGE.get(_run_key(), "") if _run_key() else ""
+        return bound, last if pid == bound else ""
+    return pid, last
 
 
-def _remember_package(package_id: Any) -> None:
-    """Keep the package of a good save for the later saves of the same run."""
-    key = _run_key()
+def _remember_package(package_id: Any, based_on: Any) -> None:
+    """Keep the package of a good save, and the hash that the save wrote, for the later saves of the run."""
+    key = _run_scope()
     pid = _skill_path(package_id) if package_id else None
     if not key or not pid:
         return
     _RUN_PACKAGE.pop(key, None)
-    _RUN_PACKAGE[key] = pid
+    _RUN_PACKAGE[key] = (pid, str(based_on or ""))
     while len(_RUN_PACKAGE) > _RUN_PACKAGE_KEPT:
         _RUN_PACKAGE.pop(next(iter(_RUN_PACKAGE)))
-
-
-async def _stored_digest(pid: str) -> str:
-    """The hash of the stored draft of *pid* now, for a save of the same build. "" when it cannot be read."""
-    current = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
-    stored = _package_of(current).get("manifest") if current.ok else None
-    return manifest_hash(stored) if isinstance(stored, dict) else ""
 
 
 async def _create(doc: dict[str, Any]) -> dict[str, Any]:
@@ -4727,7 +4730,7 @@ def _problems(reply: _Reply, manifest: dict[str, Any]) -> dict[str, Any]:
                 where.append(f"{label} {_problem_name(p.get(label))}")
         words = _KIND_WORDS.get(kind, _OTHER_WORDS)
         fix = _FIX_LINES.get(kind, _OTHER_FIX)
-        if p.get("budget") is True:
+        if p.get("budget") is True and _code_first():
             words, fix = _LIMIT_WORDS, _LIMIT_FIX
         errors.append({
             "path": _problem_path(manifest, p.get("object"), p.get("field"), p.get("rule")),
@@ -11162,7 +11165,8 @@ async def _code_plan(pid: str) -> str | dict[str, Any]:
     return _app_line(pid, found)
 
 
-#: STU-CF-R4. What this run knows of the draft files, by run id. ``_OWN_SAVES[run]`` maps the hash that
+#: STU-CF-R4. What this run knows of the draft files, by the key of the run (:func:`_run_scope`: the org, the
+#: member and the run id). ``_OWN_SAVES[run]`` maps the hash that
 #: a save was based on to the hash that the save wrote: a chain of the saves of THIS run. ``_SEEN[run]``
 #: maps a hash that the run read or wrote to the hash of each file then, so a refusal can name the paths
 #: that another writer changed. Both hold no file text. The oldest run goes first.
@@ -11190,7 +11194,7 @@ def _touch(table: dict[str, Any], key: str) -> Any:
 
 def _see_draft(draft: _Draft) -> None:
     """Remember the file hashes of a draft that this run read."""
-    key = _run_key()
+    key = _run_scope()
     if not key:
         return
     seen = _touch(_SEEN, key)
@@ -11203,7 +11207,7 @@ def _see_draft(draft: _Draft) -> None:
 def _own_saves_only(want: str, now: str) -> bool:
     """True when the files moved from *want* to *now* by saves of THIS run only. Each save of a run was
     based on the draft at its time, so a chain of own saves from *want* to *now* has no other writer."""
-    key = _run_key()
+    key = _run_scope()
     edges = _OWN_SAVES.get(key) if key else None
     if not edges:
         return False
@@ -11219,7 +11223,7 @@ def _own_saves_only(want: str, now: str) -> bool:
 
 
 def _note_own_save(was: str, now: str) -> None:
-    key = _run_key()
+    key = _run_scope()
     if not key or was == now:
         return
     edges = _touch(_OWN_SAVES, key)
@@ -11231,7 +11235,7 @@ def _note_own_save(was: str, now: str) -> None:
 def _changed_paths(want: str, draft: _Draft) -> list[str]:
     """The paths that differ between the files at *want* (when this run read them) and the draft now.
     With no record of *want*, every path of the draft, because any may have changed."""
-    key = _run_key()
+    key = _run_scope()
     before = (_SEEN.get(key) or {}).get(want) if key else None
     now = _path_hashes(draft.files)
     if before is None:
@@ -11243,7 +11247,7 @@ def _moved_by_other(pid: str, want: str, draft: _Draft) -> dict[str, Any]:
     """The refusal for a stale based_on that THIS run cannot trace to its own saves: the fresh based_on and
     the changed paths. A *want* that the run never read or wrote (a manifest hash, an old session) gets the
     plainer sentence, because no writer is known to have changed anything."""
-    key = _run_key()
+    key = _run_scope()
     known = not key or want == EMPTY_DRAFT or want in (_SEEN.get(key) or {})
     return _refusal(_FILES_MOVED_BY_OTHER if known else _FILES_WRONG_BASED_ON, status=409,
                     code=_DRAFT_CHANGED, package_id=pid, based_on=draft.based_on,
@@ -11727,6 +11731,17 @@ def _run_key() -> str:
     from acb_skills.write_artifact import artifact_context
 
     return str(artifact_context().get("run_id") or "").strip()
+
+
+def _run_scope() -> str:
+    """The key of the memories of a build (``_RUN_PACKAGE``, ``_OWN_SAVES``, ``_SEEN``): the org, the member
+    and the run id, or "" for a frame with no run. A request may set its own run id, so the id alone never
+    reaches the memory of another org or member (STU-LAND review P2.5). The org and the member come from the
+    run binding, never from a tool argument (R5)."""
+    run = _run_key()
+    if not run:
+        return ""
+    return "|".join((_run_org(), _member_part(), run))
 
 
 def _take_check_round() -> int:
