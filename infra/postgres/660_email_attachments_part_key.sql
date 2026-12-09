@@ -104,6 +104,13 @@ BEGIN
         RETURN;
     END IF;
 
+    -- One temp table for every pass. It goes at the end of this block's
+    -- transaction (ON COMMIT DROP), so the file holds no table drop.
+    CREATE TEMP TABLE att_660_map (
+        id uuid, keep_id uuid, newest_handle text, storage_path text,
+        created_at timestamptz
+    ) ON COMMIT DROP;
+
     FOR org IN SELECT NULL::uuid UNION ALL
                SELECT id FROM organization
                 WHERE bound_passes
@@ -112,9 +119,10 @@ BEGIN
             PERFORM set_config('app.tenant_id', org::text, true);
         END IF;
 
-        DROP TABLE IF EXISTS pg_temp.att_660_map;
+        TRUNCATE att_660_map;
         -- The copies of one Gmail file: each row with the row that stays.
-        CREATE TEMP TABLE att_660_map AS
+        INSERT INTO att_660_map (id, keep_id, newest_handle, storage_path,
+                                 created_at)
         WITH gmail_rows AS (
             SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes,
                    ea.mime_type, ea.created_at, ea.provider_attachment_id,
@@ -185,7 +193,6 @@ BEGIN
            AND m.newest_handle IS NOT NULL
            AND ea.provider_attachment_id IS DISTINCT FROM m.newest_handle;
 
-        DROP TABLE pg_temp.att_660_map;
     END LOOP;
     -- Reset only after a bind (see the header).
     IF bound_passes THEN
