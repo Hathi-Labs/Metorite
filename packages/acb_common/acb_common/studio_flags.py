@@ -22,9 +22,11 @@ means that each ``mcp:`` action of a preview stays ``source_not_open``.
 ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R2, task 5548, dark by STU-LAND, task
 5554) makes Mira build code first: :func:`code_first_on`. The tool packs
 (``acb_skills.tool_packs``) and the file save (``acb_skills.studio_tools``)
-read it, and neither may import the routes layer. Default OFF, and off means
-that the ``studio-code`` pack has no surface and follows no pack, and each
-file save of a draft shows its card.
+read it, and neither may import the routes layer. The screen read of the
+gateway (``get_screen_files``) reads it too: there the owner of a private app
+reads its screens with no approval. Default OFF, and off means that the
+``studio-code`` pack has no surface and follows no pack, each file save of a
+draft shows its card, and the owner waits on the approval.
 """
 
 from __future__ import annotations
