@@ -1578,15 +1578,67 @@ def test_the_core_interview_is_code_first_only_on_the_flag(monkeypatch) -> None:
 # STU-CF-R3 (tasks 5548, 5554): the render verdict, the publish gate, the limit words and the build rules.
 
 
-async def test_an_ok_result_with_no_render_verdict_is_never_ok(screens: Gateway) -> None:
+async def test_an_ok_result_with_no_render_verdict_is_never_ok(screens: Gateway, code_first: None) -> None:
     """A compile that passed is not a screen that drew. A result with no ``rendered: true`` stays
-    unchecked. Mutation: drop the ``rendered`` test in ``_check_once`` -> red."""
+    unchecked, for an org on STUDIO_CODE_FIRST_ORGS. Mutation: drop the ``rendered`` test in
+    ``_check_once`` -> red."""
     no_verdict = {k: v for k, v in OK_RESULT.items() if k != "rendered"}
     screens.results = {"screens/Visits.tsx": no_verdict, "screens/Pay.tsx": OK_RESULT}
     out = await st.studio_check_screen(PID)
     assert out["ok"] is False and out["check"] == "unchecked"
     assert out["unchecked"] == ["screens/Visits.tsx"]
     assert "Never say that the app is built, live or published" in out["note"]
+    screens.results = {"screens/Visits.tsx": OK_RESULT, "screens/Pay.tsx": OK_RESULT}
+    out = await st.studio_check_screen(PID)
+    assert out["check"] == "ok" and out["note"] == st._CHECK_OK, out
+
+
+async def test_off_the_flag_an_ok_result_is_a_compile_as_on_main(screens: Gateway, card_mode: None) -> None:
+    """STU-LAND (task 5554): off STUDIO_CODE_FIRST_ORGS the check reads an ok result with no render
+    verdict as ok, with main's words, and a screen with no result as unchecked with main's note.
+    Mutation: ask for ``rendered`` with the flag off -> red."""
+    no_verdict = {k: v for k, v in OK_RESULT.items() if k != "rendered"}
+    screens.results = {"screens/Visits.tsx": no_verdict, "screens/Pay.tsx": no_verdict}
+    out = await st.studio_check_screen(PID)
+    assert out["ok"] is True and out["check"] == "ok", out
+    assert out["note"] == st._CHECK_OK_COMPILED
+    assert st._CHECK_OK_COMPILED == "Each screen of the draft compiles in the browser of the author."
+    screens.results = {"screens/Visits.tsx": no_verdict}
+    out = await st.studio_check_screen(PID)
+    assert out["check"] == "unchecked" and out["unchecked"] == ["screens/Pay.tsx"]
+    assert out["note"] == st._CHECK_UNCHECKED, out
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_publish_screen_gate_is_for_the_code_first_flag_only(
+    screens: Gateway, monkeypatch, on: bool,
+) -> None:
+    """STU-LAND (task 5554): with an approved plan and a failed check, an org on STUDIO_CODE_FIRST_ORGS
+    gets the refusal of the screen gate. Each other org gets the plan, as on main, and the gate reads
+    nothing. Mutation: run the gate with the flag off -> red."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG if on else "")
+    plan = object()
+
+    async def on_record(stored: Any, pid: str) -> Any:
+        return plan
+
+    reads: list[str] = []
+    real_gate = st._screen_gate
+
+    async def gate(pid: str) -> Any:
+        reads.append(pid)
+        return await real_gate(pid)
+
+    monkeypatch.setattr(st, "_plan_on_record", on_record)
+    monkeypatch.setattr(st, "_screen_gate", gate)
+    screens.results = {"screens/Pay.tsx": _bad("screens/Pay.tsx:1:1 render error: The screen drew nothing.")}
+    got, refused = await st._publish_ready({}, PID)
+    if on:
+        assert got is None and refused is not None and refused["check"] == "errors", refused
+        assert reads == [PID]
+    else:
+        assert got is plan and refused is None
+        assert reads == [], "off the flag the gate reads nothing"
 
 
 async def test_a_blank_screen_is_errors_not_ok(screens: Gateway) -> None:

@@ -4816,11 +4816,13 @@ _PKG_SCREEN_BROKEN = ("Nothing was published. The latest check of the draft foun
 
 
 async def _publish_ready(stored: dict[str, Any], pid: str) -> tuple[_Plan | None, dict[str, Any] | None]:
-    """The approved plan of the draft, or the refusal: no plan, or a screen check that failed."""
+    """The approved plan of the draft, or the refusal: no plan, or a screen check that failed. The screen
+    gate is for an org on ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R3, dark by STU-LAND, task 5554). Each other
+    org publishes with an approved plan, as before."""
     plan = await _plan_on_record(stored, pid)
     if plan is None:
         return None, _refusal(_NO_PLAN, package_id=pid)
-    broken = await _screen_gate(pid)
+    broken = await _screen_gate(pid) if _code_first() else None
     return (None, broken) if broken is not None else (plan, None)
 
 
@@ -11686,6 +11688,8 @@ _CHECK_NO_SCREEN = ("The draft has no screen to check. A screen is a file screen
                     "Never say that a screen compiles.")
 _CHECK_OK = ("Each screen of the draft compiled, drew on the screen and threw no error in the "
              "browser of the author.")
+#: The ok words for an org off ``STUDIO_CODE_FIRST_ORGS``, where an ok result is a compile only (STU-LAND).
+_CHECK_OK_COMPILED = "Each screen of the draft compiles in the browser of the author."
 _CHECK_NOT_PAINTED = ("The screen compiled, but the browser has not shown that it drew. Never say "
                       "that the app is built, live or published before a check says ok.")
 _CHECK_ERRORS = ("A screen does not compile. Fix the lines below with a file save, then check "
@@ -11818,10 +11822,13 @@ async def _check_once(pid: str, *, count_round: bool = True) -> dict[str, Any]:
                        screens=[], note=_CHECK_NO_SCREEN)
     bad = [p for p in screens if isinstance(results.get(p), dict)
            and results[p].get("ok") is False]
-    # STU-CF-R3: an ok result counts only with the render verdict. A browser that sent none is unchecked.
+    # STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS an ok result counts only
+    # with the render verdict, and a browser that sent none is unchecked. Each other org reads an ok result
+    # as a compile, as before.
+    painted = _code_first()
     missing = [p for p in screens if not (isinstance(results.get(p), dict)
                                           and isinstance(results[p].get("ok"), bool)
-                                          and (results[p]["ok"] is False
+                                          and (not painted or results[p]["ok"] is False
                                                or results[p].get("rendered") is True))]
     if bad:
         from acb_skills.untrusted import UntrustedFrame
@@ -11836,9 +11843,9 @@ async def _check_once(pid: str, *, count_round: bool = True) -> dict[str, Any]:
     if missing:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="unchecked",
                        screens=screens, unchecked=missing,
-                       note=f"{_CHECK_UNCHECKED} {_CHECK_NOT_PAINTED}")
+                       note=f"{_CHECK_UNCHECKED} {_CHECK_NOT_PAINTED}" if painted else _CHECK_UNCHECKED)
     return _result(True, [], [], package_id=pid, based_on=based_on, check="ok",
-                   screens=screens, note=_CHECK_OK)
+                   screens=screens, note=_CHECK_OK if painted else _CHECK_OK_COMPILED)
 
 
 #: The three tools of the dark pack ``studio-code`` (G16a, G16c-1).

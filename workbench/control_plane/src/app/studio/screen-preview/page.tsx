@@ -45,7 +45,8 @@ import Badge from "@/components/ui/Badge";
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, type DraftPackageRead, NO_CHECKS, NO_SENDS, answerCheck, checkBody, checksForRead, compileMap, draftPageState,
-  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, screenCheck, screenName, sentKey, startDraftPoll,
+  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, RENDER_WAIT_MS, screenCheck, screenName, sentKey, startDraftPoll,
+  withRender,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
@@ -160,6 +161,64 @@ interface HeldRead {
   map: ScreenFiles;
 }
 
+/** The verdict of the first paint of one screen (STU-CF-R3). */
+interface Paint {
+  painted: boolean;
+  note: string;
+}
+
+const NO_PAINT: Paint = { painted: false, note: "" };
+
+interface DraftCellProps {
+  entry: string;
+  sha: string | null;
+  map: ScreenFiles;
+  door: React.ComponentProps<typeof CustomScreen>["door"];
+  onNavigate: (href: string) => void;
+  show: (basedOn: string | null, outcome: ScreenCompileOutcome) => void;
+  record: (basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint) => void;
+}
+
+/**
+ * One draft screen in its cell (STU-LAND, task 5554). The compile shows at once. A compile error is stored at
+ * once, because it is final for the hash. An ok compile is stored with the verdict of its first paint, or as a
+ * blank screen after `RENDER_WAIT_MS`, as `DraftScreenChecker` stores it. So the check that Mira reads holds
+ * `rendered` from this page too.
+ */
+function DraftCell({ entry, sha, map, door, onNavigate, show, record }: DraftCellProps) {
+  const outcome = useRef<ScreenCompileOutcome | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const settle = (paint: Paint) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (outcome.current) record(sha, outcome.current, paint);
+  };
+  return (
+    <CustomScreen
+      screenId={`draft-${screenName(entry)}`}
+      files={map}
+      entry={entry}
+      door={door}
+      onNavigate={onNavigate}
+      author
+      onResult={(o) => {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = null;
+        outcome.current = o;
+        show(sha, o);
+        if (o.error) settle(NO_PAINT);
+      }}
+      onReady={() => {
+        // No paint report in RENDER_WAIT_MS: the result goes as a screen that drew nothing.
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => settle(NO_PAINT), RENDER_WAIT_MS);
+      }}
+      onRendered={(painted, note) => settle({ painted, note })}
+    />
+  );
+}
+
 /**
  * The author compile of the draft (G16b-2). The owner reads the draft files once,
  * and each `screens/<Name>.tsx` compiles in its own cell over the real door.
@@ -195,12 +254,17 @@ function DraftPreview({ pkg }: { pkg: string }) {
       sends.current = answerCheck(sends.current, sentKey(body), answer, Date.now());
     });
   }, [pkg]);
-  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
+  const show = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
     setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
+  }, []);
+  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint) => {
     const now = latest.current;
     if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
-    const body = checkBody(outcome.entry, basedOn, outcome);
-    if (!body) return;
+    const made = checkBody(outcome.entry, basedOn, outcome);
+    if (!made) return;
+    // STU-LAND (task 5554): the body holds the verdict of the first paint (STU-CF-R3). A compile error stays
+    // as it is. An ok compile that drew nothing is not ok.
+    const body = withRender(made, paint.painted, paint.note);
     const offer = offerCheck(sends.current, body);
     sends.current = offer.ledger;
     if (offer.send) send(body);
@@ -289,15 +353,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
             return (
               <div key={entry} className="contents" data-screen-entry={entry} data-check={check ? (check.ok ? "ok" : "failed") : "none"}>
                 <Cell title={screenName(entry)} note={entry}>
-                  <CustomScreen
-                    screenId={`draft-${screenName(entry)}`}
-                    files={map}
-                    entry={entry}
-                    door={door}
-                    onNavigate={navigate}
-                    author
-                    onResult={(outcome) => record(sha, outcome)}
-                  />
+                  <DraftCell entry={entry} sha={sha} map={map} door={door} onNavigate={navigate} show={show} record={record} />
                 </Cell>
               </div>
             );

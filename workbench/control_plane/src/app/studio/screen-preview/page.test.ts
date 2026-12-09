@@ -161,4 +161,19 @@ describe("/studio/screen-preview?pkg= (G16c-2)", () => {
     // A read with the same hash keeps the held files, so nothing compiles again.
     expect(draft).toMatch(/if \(loaded && \(!held \|\| held\.sha !== loaded\.sha\)\) \{/);
   });
+
+  it("stores an ok compile with the verdict of its first paint, as the IDE checker does (STU-LAND)", () => {
+    // Mutations: store at the compile with no paint verdict, or drop the timer of RENDER_WAIT_MS -> red.
+    const draft = between("function DraftPreview(", "function Preview()");
+    expect(draft).toMatch(/const body = withRender\(made, paint\.painted, paint\.note\);\s*const offer = offerCheck\(sends\.current, body\);/);
+    const cell = between("function DraftCell(", "function DraftPreview(");
+    // The compile shows at once. Only a compile error is stored at once.
+    expect(cell).toMatch(/show\(sha, o\);\s*if \(o\.error\) settle\(NO_PAINT\);/);
+    expect(cell).toMatch(/timer\.current = setTimeout\(\(\) => settle\(NO_PAINT\), RENDER_WAIT_MS\);/);
+    expect(cell).toMatch(/onRendered=\{\(painted, note\) => settle\(\{ painted, note \}\)\}/);
+    expect(cell).toMatch(/if \(outcome\.current\) record\(sha, outcome\.current, paint\);/);
+    // Each draft cell is a DraftCell, and no other cell stores a check.
+    expect([...PAGE.matchAll(/<DraftCell\b/g)]).toHaveLength(1);
+    expect(draft).not.toMatch(/onResult=/);
+  });
 });
