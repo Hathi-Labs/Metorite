@@ -25,7 +25,8 @@
  * A write changes the rows in memory only. The mock checks no field type, and the real door does. It checks
  * one shape (PR 4172 re-review P2-B): a text that is a whole date and time must carry seconds and an offset, as
  * the store takes a `datetime` field (`studio_fields._DATETIME_RE`). So the value of an
- * `<input type="datetime-local">` fails here as it fails live. Send `new Date(value).toISOString()`.
+ * `<input type="datetime-local">` fails here as it fails live. Send the ISO text of the instant, with its offset.
+ * The check reads the shape with a regex only, and parses no date.
  *
  * PR 4172 review P1-2: the mock follows the contract of the org that downloaded the kit. The kit route
  * stamps `kit.json` with `{"codeFirst": ...}`, and a preview passes it as the options. With `codeFirst`, a
