@@ -86,6 +86,6 @@ def test_smoke_runs_the_pipe_check_in_every_run():
     assert "$code = $LASTEXITCODE" in body
 
 
-def test_the_window_job_fails_without_a_window_capture():
+def test_the_window_job_fails_when_no_capture_is_saved():
     assert 'window-shots\\window.png"))' in WINDOWS_WORKFLOW
     assert "saved no window.png" in WINDOWS_WORKFLOW
