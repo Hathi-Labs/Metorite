@@ -30,10 +30,21 @@ the token shows the gap.
 **The reader.** :func:`door_faults` reads the count of one token. A read
 error raises, and the persist refuses on it.
 
+**The answers (SBX-12a, §12.12 decision 3).** The door also counts each
+403, 404 and 429 answer to a call with a live capability, under
+:data:`ANSWERS_NAMESPACE`, with the key life of the 5xx count. The
+middleware calls :func:`count_answer` before it forwards the status, once
+for each request. A lost count sets the same mark ``refusal_count_lost``,
+and a failed mark logs ``sandbox.door_answer_mark_failed``.
+:func:`door_answers` reads the count. A repair of a failed run starts only
+when that count is 0, so a tool that got a 404 and then exited 1 gets no
+repair.
+
 This module is outside the digest that ``test_sandbox_door_identity.py``
 pins, on purpose: the store of the capability stays as SBX-5b1 left it. It
 logs no token, no hash and no answer text.
-Fence: ``tests/unit/test_user_tool_build.py::test_a_door_5xx_stops_the_persist``.
+Fences: ``tests/unit/test_user_tool_build.py::test_a_door_5xx_stops_the_persist``
+and ``tests/unit/test_user_tool_repair.py::test_the_door_counts_its_answers``.
 """
 from __future__ import annotations
 
@@ -49,11 +60,35 @@ _log = get_logger("acb_auth.sandbox_door_faults")
 
 #: The Redis namespace of the 5xx count of one token (§12.6 decision 20).
 FAULTS_NAMESPACE = "sandbox_door_5xx"
+#: The Redis namespace of the answer count of one token (SBX-12a, §12.12
+#: decision 3): each 403, 404 and 429 answer.
+ANSWERS_NAMESPACE = "sandbox_door_answers"
+#: The statuses that :func:`count_answer` counts.
+ANSWER_STATUSES: frozenset[int] = frozenset({403, 404, 429})
 
 
 def is_fault(status: int) -> bool:
     """True for a 5xx status."""
     return 500 <= int(status) <= 599
+
+
+def is_answer(status: int) -> bool:
+    """True for a 403, a 404 or a 429 (SBX-12a)."""
+    return int(status) in ANSWER_STATUSES
+
+
+async def _count(holder: sandbox_capabilities.DoorCall, namespace: str) -> None:
+    """Add 1 to the count of *namespace* for the token of *holder*, in the
+    org of the row, with the key life of the refusal counter. A Redis
+    failure raises."""
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(holder.token_org):
+        counter = tenant_redis.key(namespace, holder.token_sha256)
+        pipe = client.pipeline(transaction=True)
+        pipe.incr(counter)
+        pipe.expire(counter, max(holder.token_seconds_left, 1)
+                    + sandbox_capabilities.CALLS_GRACE_S)
+        await pipe.execute()
 
 
 async def count_fault(holder: sandbox_capabilities.DoorCall) -> None:
@@ -66,27 +101,43 @@ async def count_fault(holder: sandbox_capabilities.DoorCall) -> None:
     if not holder.token_sha256:
         return
     try:
-        client = tenant_redis.get_tenant_redis()
-        with tenant_redis.organization_scope(holder.token_org):
-            counter = tenant_redis.key(FAULTS_NAMESPACE, holder.token_sha256)
-            pipe = client.pipeline(transaction=True)
-            pipe.incr(counter)
-            pipe.expire(counter, max(holder.token_seconds_left, 1)
-                        + sandbox_capabilities.CALLS_GRACE_S)
-            await pipe.execute()
+        await _count(holder, FAULTS_NAMESPACE)
     except Exception as exc:
         _log.warning("sandbox.door_fault_count_failed", org=holder.token_org or None,
                      error=type(exc).__name__)
         await _mark_lost_fault(holder, type(exc).__name__)
 
 
+async def count_answer(holder: sandbox_capabilities.DoorCall) -> None:
+    """Add 1 to the answer count of the token of *holder* (SBX-12a). With
+    no row noted on the record, it does nothing.
+
+    The key is the token hash under :data:`ANSWERS_NAMESPACE`, in the org of
+    the row. A Redis failure sets the mark of the row and logs the class of
+    the error only. It never raises."""
+    if not holder.token_sha256:
+        return
+    try:
+        await _count(holder, ANSWERS_NAMESPACE)
+    except Exception as exc:
+        _log.warning("sandbox.door_answer_count_failed", org=holder.token_org or None,
+                     error=type(exc).__name__)
+        await _mark_lost(holder, type(exc).__name__, "sandbox.door_answer_mark_failed")
+
+
 async def _mark_lost_fault(holder: sandbox_capabilities.DoorCall, count_error: str) -> None:
     """Set ``refusal_count_lost`` on the row of the token of *holder*, after
-    a lost 5xx count. The statement and its limit are those of SBX-5b1. It
-    is keyed on the hash and the org that ``lookup`` noted, never on a value
-    of the request. It catches every exception, and a failed mark logs
-    ``sandbox.door_fault_mark_failed`` with the org and the two error
-    classes only."""
+    a lost 5xx count. See :func:`_mark_lost`."""
+    await _mark_lost(holder, count_error, "sandbox.door_fault_mark_failed")
+
+
+async def _mark_lost(holder: sandbox_capabilities.DoorCall, count_error: str,
+                     event: str) -> None:
+    """Set ``refusal_count_lost`` on the row of the token of *holder*, after
+    a lost count. The statement and its limit are those of SBX-5b1. It is
+    keyed on the hash and the org that ``lookup`` noted, never on a value of
+    the request. It catches every exception, and a failed mark logs *event*
+    with the org and the two error classes only."""
     from sqlalchemy import text
 
     async def _work(session: Any) -> None:
@@ -98,15 +149,11 @@ async def _mark_lost_fault(holder: sandbox_capabilities.DoorCall, count_error: s
         await asyncio.wait_for(agent_tokens._run(_work),
                                timeout=sandbox_capabilities._MARK_TIMEOUT_S)
     except Exception as exc:
-        _log.warning("sandbox.door_fault_mark_failed", org=holder.token_org or None,
+        _log.warning(event, org=holder.token_org or None,
                      error=count_error, mark_error=type(exc).__name__)
 
 
-async def door_faults(org: str, token_sha256: str) -> int:
-    """The 5xx count of one token. A missing key counts 0. A read error
-    raises. *org* comes from the run binding, never from tool input (R5e).
-    Raises ``ValueError`` for an *org* that is not a UUID and for an empty
-    hash, before any read."""
+async def _read(org: str, token_sha256: str, namespace: str) -> int:
     try:
         org_id = str(uuid.UUID(str(org)))
     except ValueError:
@@ -115,8 +162,25 @@ async def door_faults(org: str, token_sha256: str) -> int:
         raise ValueError("token_sha256 is required")
     client = tenant_redis.get_tenant_redis()
     with tenant_redis.organization_scope(org_id):
-        (count,) = await client.mget([tenant_redis.key(FAULTS_NAMESPACE, token_sha256)])
+        (count,) = await client.mget([tenant_redis.key(namespace, token_sha256)])
     return int(count or 0)
 
 
-__all__ = ["FAULTS_NAMESPACE", "count_fault", "door_faults", "is_fault"]
+async def door_faults(org: str, token_sha256: str) -> int:
+    """The 5xx count of one token. A missing key counts 0. A read error
+    raises. *org* comes from the run binding, never from tool input (R5e).
+    Raises ``ValueError`` for an *org* that is not a UUID and for an empty
+    hash, before any read."""
+    return await _read(org, token_sha256, FAULTS_NAMESPACE)
+
+
+async def door_answers(org: str, token_sha256: str) -> int:
+    """The answer count of one token (SBX-12a): each 403, 404 and 429. A
+    missing key counts 0. A read error raises. *org* comes from the run
+    binding, never from tool input (R5e). Raises ``ValueError`` for an *org*
+    that is not a UUID and for an empty hash, before any read."""
+    return await _read(org, token_sha256, ANSWERS_NAMESPACE)
+
+
+__all__ = ["ANSWERS_NAMESPACE", "ANSWER_STATUSES", "FAULTS_NAMESPACE", "count_answer",
+           "count_fault", "door_answers", "door_faults", "is_answer", "is_fault"]

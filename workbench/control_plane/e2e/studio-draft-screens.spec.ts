@@ -125,10 +125,12 @@ test.beforeAll(async () => {
     }),
   ]);
   harness = host.outputFiles[0].text;
-  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css" };
+  // STU-LAND review P0b of PR 4156: the frame of an org off the code-first fact reads main's sheet.
+  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", mainCss: "kit-main.css" };
   assets["/studio/screen/manifest.json"] = { body: JSON.stringify(manifest), type: "application/json" };
   assets["/studio/screen/runtime.js"] = { body: runtime.js, type: "text/javascript" };
   assets["/studio/screen/kit.css"] = { body: runtime.css, type: "text/css" };
+  assets["/studio/screen/kit-main.css"] = { body: runtime.mainCss, type: "text/css" };
   assets["/studio/screen/compile-worker.js"] = { body: worker, type: "text/javascript" };
   assets["/studio/screen/esbuild.wasm"] = {
     body: fs.readFileSync(path.join(ROOT, "node_modules/esbuild-wasm/esbuild.wasm")),

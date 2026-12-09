@@ -4,11 +4,47 @@
 
 import type * as React from "react";
 
+import type { HTMLAttributes, ImgHTMLAttributes, KeyboardEvent, LabelHTMLAttributes, ReactElement, ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
+
 export interface ActionResult {
     ok: boolean;
     message?: string;
     data?: unknown;
 }
+
+export declare function Alert(props: KitAlertProps): ReactElement;
+
+export declare function AlertDescription(props: KitDivProps): ReactElement;
+
+export declare function AlertTitle(props: KitDivProps): ReactElement;
+
+export interface AppNavItem {
+    id: string;
+    label: string;
+    icon?: string;
+    meta?: ReactNode;
+}
+
+export declare function AppShell(raw: AppShellProps): ReactElement;
+
+export interface AppShellProps {
+    nav?: AppNavItem[];
+    items?: AppNavItem[];
+    pageTitle?: string;
+    title?: string;
+    actions?: ReactNode;
+    active?: string;
+    onNavigate?: (id: string) => void;
+    activeNav?: string;
+    onNav?: (id: string) => void;
+    onNavChange?: (id: string) => void;
+    children?: ReactNode | ((active: string) => ReactNode);
+    className?: string;
+}
+
+export declare function AreaChartCard(raw: AreaChartCardProps): ReactElement;
+
+export type AreaChartCardProps = ChartCardBase;
 
 export type AskAnswer = AskAwaiting | DoorAnswer;
 
@@ -17,6 +53,18 @@ export interface AskAwaiting {
     requestId: string;
     expiresAt: string | null;
 }
+
+export declare function Avatar(props: KitDivProps): ReactElement;
+
+export declare function AvatarFallback(props: KitDivProps): ReactElement | null;
+
+export declare function AvatarImage(props: KitAvatarImageProps): ReactElement | null;
+
+export declare function Badge(props: KitBadgeProps): ReactElement;
+
+export declare function BarChartCard(raw: BarChartCardProps): ReactElement;
+
+export type BarChartCardProps = ChartCardBase;
 
 export type BlockShape = "rows" | "board" | "stats" | "tile";
 
@@ -115,6 +163,84 @@ export type ButtonSize = "sm" | "md" | "lg" | "icon-xs" | "icon-sm" | "icon" | "
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive" | "text";
 
+export interface CalendarEventData {
+    id: string | number;
+    title: string;
+    start?: string | Date;
+    date?: string | Date;
+    end?: string | Date;
+    tone?: string;
+}
+
+export declare function CalendarMonth(raw: CalendarMonthProps): ReactElement;
+
+export interface CalendarMonthProps {
+    events: CalendarEventData[];
+    month?: {
+        year: number;
+        month: number;
+    } | Date;
+    defaultMonth?: {
+        year: number;
+        month: number;
+    };
+    onMonthChange?: (month: {
+        year: number;
+        month: number;
+    } | Date) => void;
+    onEventClick?: (event: CalendarEventData) => void;
+    onDayClick?: (day: string) => void;
+    today?: string | Date;
+    date?: string | Date;
+    weekStartsOn?: 0 | 1;
+    maxPerDay?: number;
+    className?: string;
+}
+
+export declare function Card(props: KitDivProps): ReactElement;
+
+export declare function CardContent(props: KitDivProps): ReactElement;
+
+export declare function CardDescription(props: KitDivProps): ReactElement;
+
+export declare function CardFooter(props: KitDivProps): ReactElement;
+
+export declare function CardHeader(props: KitDivProps): ReactElement;
+
+export declare function CardTitle(props: KitDivProps): ReactElement;
+
+export interface ChartCardBase {
+    title: string;
+    description?: string;
+    actions?: ReactNode;
+    data: Record<string, unknown>[];
+    xKey?: string;
+    series?: (string | ChartSeries)[];
+    height?: number;
+    numberSystem?: NumberSystem;
+    className?: string;
+    index?: string;
+    categoryKey?: string;
+    categories?: string[];
+    yKey?: string;
+    dataKey?: string;
+    stacked?: boolean;
+}
+
+export interface ChartSeries {
+    key: string;
+    label?: string;
+}
+
+export interface ChartTheme {
+    series: string[];
+    grid: string;
+    axis: string;
+    text: string;
+    surface: string;
+    format: (value: number) => string;
+}
+
 export declare function Checkbox(props: CheckboxProps): React.ReactElement | null;
 
 export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
@@ -126,11 +252,165 @@ export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "t
 
 export type CheckboxSize = "sm" | "md";
 
+export declare function DataTable(raw: DataTableProps): ReactElement;
+
+export interface DataTableColumn {
+    key?: string;
+    accessorKey?: string;
+    header?: string;
+    label?: string;
+    title?: string;
+    field?: string;
+    cell?: (cell: any) => ReactNode;
+    sortable?: boolean;
+    align?: "left" | "right";
+    width?: number | string;
+    minWidth?: number | string;
+    truncate?: boolean;
+    nowrap?: boolean;
+}
+
+export interface DataTableProps {
+    columns: DataTableColumn[];
+    data: Row[];
+    pageSize?: number;
+    filterable?: boolean;
+    searchPlaceholder?: string;
+    emptyText?: string;
+    onRowClick?: (row: Row) => void;
+    className?: string;
+    rows?: Row[];
+    searchable?: boolean;
+}
+
+export interface DataTabsProps {
+    tabs: TabDef[];
+    activeTab: string;
+    onTabChange: (id: string) => void;
+    variant?: "segmented" | "underline";
+    className?: string;
+    chrome?: "page" | "inline";
+    panelId?: string;
+    dense?: boolean;
+}
+
+export declare function Dialog(props: DialogProps): ReactElement;
+
+export declare function DialogClose(props: DialogCloseProps): ReactElement;
+
+export interface DialogCloseProps {
+    asChild?: boolean;
+    children?: ReactNode;
+}
+
+export declare function DialogContent(props: DialogContentProps): ReactElement;
+
+export interface DialogContentProps {
+    size?: ModalSize;
+    showClose?: boolean;
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function DialogDescription(props: KitDivProps): ReactElement;
+
+export declare function DialogFooter(props: KitDivProps): ReactElement;
+
+export declare function DialogHeader(props: KitDivProps): ReactElement;
+
+export interface DialogProps {
+    open?: boolean;
+    defaultOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+}
+
+export declare function DialogTitle(props: KitDivProps): ReactElement;
+
+export declare function DialogTrigger(props: DialogTriggerProps): ReactElement;
+
+export interface DialogTriggerProps {
+    asChild?: boolean;
+    children?: ReactNode;
+}
+
+export declare function DonutChartCard(raw: DonutChartCardProps): ReactElement;
+
+export interface DonutChartCardProps {
+    title: string;
+    description?: string;
+    actions?: ReactNode;
+    data: Record<string, unknown>[];
+    nameKey?: string;
+    valueKey?: string;
+    categoryKey?: string;
+    index?: string;
+    dataKey?: string;
+    totalLabel?: string;
+    numberSystem?: NumberSystem;
+    size?: number;
+    className?: string;
+}
+
 export interface DoorAnswer extends ActionResult {
     state?: undefined;
     status: number;
     code?: string;
 }
+
+export interface Drag {
+    id: string;
+    col: string;
+    index: number;
+    x: number;
+    y: number;
+    dx: number;
+    dy: number;
+    width: number;
+}
+
+export declare function DropdownMenu(props: DropdownMenuProps): ReactElement;
+
+export declare function DropdownMenuContent(props: DropdownMenuContentProps): ReactElement;
+
+export interface DropdownMenuContentProps {
+    align?: "start" | "end";
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function DropdownMenuItem(props: DropdownMenuItemProps): ReactElement;
+
+export interface DropdownMenuItemProps {
+    onSelect?: () => void;
+    disabled?: boolean;
+    destructive?: boolean;
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function DropdownMenuLabel(props: {
+    className?: string;
+    children?: ReactNode;
+}): ReactElement;
+
+export interface DropdownMenuProps {
+    open?: boolean;
+    defaultOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+}
+
+export declare function DropdownMenuSeparator(): ReactElement;
+
+export declare function DropdownMenuTrigger(props: DropdownMenuTriggerProps): ReactElement;
+
+export interface DropdownMenuTriggerProps {
+    asChild?: boolean;
+    children?: ReactNode;
+}
+
+export declare function EmptyState(raw: KitEmptyStateProps): ReactElement;
 
 export interface FieldSpec {
     key: string;
@@ -157,6 +437,56 @@ export interface FieldSpec {
 export type FieldType = "text" | "longText" | "number" | "money" | "date" | "datetime" | "checkbox" | "select" | "multiSelect" | "person" | "relation" | "file" | "url" | "email" | "phone" | "geo" | "richText" | "rating" | "duration" | "quantity" | "percent" | "barcode" | "autonumber" | "coded";
 
 export type FileAddress = (fileId: string) => string | null;
+
+export declare function FileDrop(props: FileDropProps): ReactElement;
+
+export interface FileDropProps {
+    accept?: string;
+    multiple?: boolean;
+    onFiles: (files: File[]) => void;
+    label?: string;
+    description?: string;
+    disabled?: boolean;
+    className?: string;
+}
+
+export declare function FilterBar(raw: FilterBarProps): ReactElement;
+
+export interface FilterBarProps {
+    search?: string;
+    onSearchChange?: (value: string) => void;
+    searchPlaceholder?: string;
+    filters?: FilterChipDef[];
+    onFilterToggle?: (id: string) => void;
+    sort?: {
+        options: SortOption[];
+        value: string;
+        onChange: (id: string) => void;
+    };
+    actions?: ReactNode;
+    children?: ReactNode;
+    className?: string;
+    onSearch?: (value: string) => void;
+}
+
+export interface FilterChipDef {
+    id: string;
+    label: string;
+    active?: boolean;
+    count?: number;
+    options?: readonly (string | {
+        value: string;
+        label?: string;
+    })[];
+    value?: string;
+    onChange?: (value: string) => void;
+}
+
+export interface FormatOptions {
+    system?: KitNumberSystem;
+    compact?: boolean | "auto";
+    currency?: string;
+}
 
 export declare function Icon(props: IconProps): React.ReactElement | null;
 
@@ -185,6 +515,180 @@ export type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "size
 
 export type InputSize = "sm" | "md" | "lg";
 
+export declare function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement;
+
+export interface KanbanBoardProps<T> {
+    columns: KanbanColumnDef<T>[];
+    items?: T[];
+    columnOf?: (item: T) => string;
+    renderCard?: (item: T) => ReactNode;
+    onMove?: (itemId: string | number, toColumn: string, index: number) => void;
+    onMoveItem?: (itemId: string | number, toColumn: string, index: number) => void;
+    getId?: (item: T) => string | number;
+    onItemClick?: (item: T) => void;
+    onCardClick?: (id: string | number) => void;
+    onCardMove?: (itemId: string | number, toColumn: string, index: number) => void;
+    cards?: T[];
+    emptyLabel?: string;
+    className?: string;
+}
+
+export interface KanbanCardData {
+    id: string | number;
+    title?: string;
+    chips?: (string | {
+        label: string;
+        variant?: KitBadgeVariant;
+    })[];
+    assignee?: string;
+    subtitle?: string;
+    meta?: string;
+}
+
+export interface KanbanColumnDef<T = unknown> {
+    id: string;
+    title: string;
+    tone?: string;
+    items?: T[];
+    cards?: T[];
+    key?: string;
+    label?: string;
+}
+
+export interface KanbanDrop {
+    id: string;
+    to: string;
+    index: number;
+}
+
+export interface KanbanHold {
+    id: string;
+    from: string;
+    col: string;
+    index: number;
+}
+
+export interface KitAlertProps extends KitDivProps {
+    variant?: "default" | "destructive";
+    icon?: string;
+}
+
+export type KitAvatarImageProps = ImgHTMLAttributes<HTMLImageElement>;
+
+export interface KitBadgeProps {
+    variant?: KitBadgeVariant;
+    className?: string;
+    children?: ReactNode;
+}
+
+export type KitBadgeVariant = "default" | "secondary" | "outline" | "destructive" | "success" | "warning";
+
+export type KitCaptionProps = HTMLAttributes<HTMLTableCaptionElement>;
+
+export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
+    truncate?: boolean;
+};
+
+export type KitDivProps = HTMLAttributes<HTMLDivElement>;
+
+export interface KitEmptyStateProps {
+    icon?: string;
+    title: string;
+    description?: string;
+    action?: ReactNode;
+    actionLabel?: string;
+    onAction?: () => void;
+    className?: string;
+}
+
+export type KitHeadProps = ThHTMLAttributes<HTMLTableCellElement>;
+
+export type KitLabelProps = LabelHTMLAttributes<HTMLLabelElement>;
+
+export type KitNumberSystem = "indian" | "international";
+
+export interface KitProgressProps {
+    value?: number;
+    "aria-label"?: string;
+    className?: string;
+}
+
+export type KitRowProps = HTMLAttributes<HTMLTableRowElement>;
+
+export type KitSectionProps = HTMLAttributes<HTMLTableSectionElement>;
+
+export interface KitSeparatorProps {
+    orientation?: "horizontal" | "vertical";
+    className?: string;
+}
+
+export interface KitSkeletonProps {
+    className?: string;
+}
+
+export interface KitStatTileProps {
+    label: string;
+    value: string | number | MoneyValue;
+    delta?: string | number;
+    deltaLabel?: string;
+    unit?: string;
+    icon?: string;
+    good?: boolean;
+    hint?: string;
+    className?: string;
+}
+
+export interface KitSwitchProps {
+    checked?: boolean;
+    defaultChecked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    disabled?: boolean;
+    id?: string;
+    "aria-label"?: string;
+    className?: string;
+}
+
+export type KitTableProps = HTMLAttributes<HTMLTableElement>;
+
+export interface KitToastApi extends ToastApi {
+    toast: (call: ToastCall) => string;
+}
+
+export declare function Label(props: KitLabelProps): ReactElement;
+
+export declare function LineChartCard(raw: LineChartCardProps): ReactElement;
+
+export type LineChartCardProps = ChartCardBase;
+
+export type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "4xl" | "6xl";
+
+export interface MoneyValue {
+    minor: number;
+    currency: string;
+}
+
+export type NumberSystem = "indian" | "international";
+
+export declare function OverflowTip(raw: {
+    children?: ReactNode;
+    className?: string;
+    text?: ReactNode;
+}): ReactElement;
+
+export declare function PageHeader(raw: PageHeaderProps): ReactElement;
+
+export interface PageHeaderProps {
+    title: string;
+    description?: string;
+    subtitle?: string;
+    actions?: ReactNode;
+    className?: string;
+}
+
+export type PointerDown = Parameters<NonNullable<HTMLAttributes<HTMLDivElement>["onPointerDown"]>>[0];
+
+export declare function Progress(props: KitProgressProps): ReactElement;
+
 export interface QuantityConversion {
     from: string;
     to: string;
@@ -194,6 +698,33 @@ export interface QuantityConversion {
 export interface QuantityRange {
     low?: string | null;
     high?: string | null;
+}
+
+export interface RecordField {
+    label: string;
+    value: ReactNode;
+    edit?: ReactNode;
+}
+
+export declare function RecordPanel(raw: RecordPanelProps): ReactElement;
+
+export interface RecordPanelProps {
+    open: boolean;
+    onOpenChange?: (open: boolean) => void;
+    onClose?: () => void;
+    title: string;
+    subtitle?: string;
+    status?: {
+        label: string;
+        tone?: string;
+    };
+    fields?: RecordField[];
+    children?: ReactNode;
+    activity?: ReactNode;
+    tab?: "details" | "activity";
+    onTabChange?: (tab: "details" | "activity") => void;
+    footer?: ReactNode;
+    actions?: ReactNode;
 }
 
 export type RelationNames = Readonly<Record<string, string | null>>;
@@ -209,6 +740,115 @@ export type Row = Record<string, unknown>;
 
 export interface RunOptions {
     view?: string;
+}
+
+export interface ScreenMe {
+    email: string;
+    name: string;
+}
+
+export declare function Select(props: SelectProps): ReactElement;
+
+export declare function SelectContent(props: SelectContentProps): ReactElement;
+
+export interface SelectContentProps {
+    children?: ReactNode;
+}
+
+export declare function SelectGroup(props: SelectGroupProps): ReactElement;
+
+export interface SelectGroupProps {
+    children?: ReactNode;
+}
+
+export declare function SelectItem(props: SelectItemProps): ReactElement;
+
+export interface SelectItemProps {
+    value: string;
+    disabled?: boolean;
+    children?: ReactNode;
+}
+
+export declare function SelectLabel(props: SelectLabelProps): ReactElement;
+
+export interface SelectLabelProps {
+    children?: ReactNode;
+}
+
+export interface SelectProps {
+    value?: string;
+    defaultValue?: string;
+    onValueChange?: (value: string) => void;
+    disabled?: boolean;
+    children?: ReactNode;
+}
+
+export declare function SelectTrigger(props: SelectTriggerProps): ReactElement;
+
+export interface SelectTriggerProps {
+    className?: string;
+    "aria-label"?: string;
+    children?: ReactNode;
+}
+
+export declare function SelectValue(props: SelectValueProps): ReactElement;
+
+export interface SelectValueProps {
+    placeholder?: string;
+}
+
+export declare function Separator(props: KitSeparatorProps): ReactElement;
+
+export declare function Sheet(props: DialogProps): ReactElement;
+
+export declare function SheetClose(props: DialogCloseProps): ReactElement;
+
+export declare function SheetContent(props: SheetContentProps): ReactElement;
+
+export interface SheetContentProps {
+    side?: "right" | "bottom";
+    showClose?: boolean;
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function SheetDescription(props: KitDivProps): ReactElement;
+
+export declare function SheetFooter(props: KitDivProps): ReactElement;
+
+export declare function SheetHeader(props: KitDivProps): ReactElement;
+
+export declare function SheetTitle(props: KitDivProps): ReactElement;
+
+export declare function SheetTrigger(props: DialogTriggerProps): ReactElement;
+
+export declare function Skeleton(props: KitSkeletonProps): ReactElement;
+
+export interface SortOption {
+    id: string;
+    label: string;
+}
+
+export declare function StatTile(raw: KitStatTileProps): ReactElement;
+
+export interface StepDef {
+    id: string;
+    label: string;
+    description?: string;
+}
+
+export declare function Stepper(raw: StepperProps): ReactElement;
+
+export interface StepperProps {
+    steps: (StepDef | {
+        id?: string;
+        label?: string;
+        title?: string;
+        description?: string;
+    })[];
+    current: string | number;
+    onStepClick?: (id: any) => void;
+    className?: string;
 }
 
 export declare function StudioBlockState(props: StudioBlockStateProps): React.ReactElement | null;
@@ -232,10 +872,12 @@ export interface StudioDataDoor {
     scope: string;
     read(source: StudioSource): Promise<Row[]>;
     sample?: boolean;
+    me?: ScreenMe;
     fileAddress?: FileAddress;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;
+    vet?(action: string): string | null;
 }
 
 export declare function StudioDetail(props: StudioDetailProps): React.ReactElement | null;
@@ -285,6 +927,8 @@ export interface StudioTableProps {
     bulkStore?: BulkStore;
 }
 
+export declare function Switch(props: KitSwitchProps): ReactElement;
+
 export interface TabDef {
     id: string;
     label: string;
@@ -297,7 +941,36 @@ export interface TabDef {
     disabled?: boolean;
 }
 
-export declare function Tabs(props: TabsProps): React.ReactElement | null;
+export declare function Table(props: KitTableProps): ReactElement;
+
+export declare function TableBody(props: KitSectionProps): ReactElement;
+
+export declare function TableCaption(props: KitCaptionProps): ReactElement;
+
+export declare function TableCell(props: KitCellProps): ReactElement;
+
+export declare function TableHead(props: KitHeadProps): ReactElement;
+
+export declare function TableHeader(props: KitSectionProps): ReactElement;
+
+export declare function TableRow(props: KitRowProps): ReactElement;
+
+export declare function Tabs(props: DataTabsProps | TabsRootProps): ReactElement;
+
+export declare function TabsContent(props: TabsContentProps): ReactElement | null;
+
+export interface TabsContentProps {
+    value: string;
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function TabsList(props: TabsListProps): ReactElement;
+
+export interface TabsListProps {
+    className?: string;
+    children?: ReactNode;
+}
 
 export interface TabsProps {
     tabs: TabDef[];
@@ -310,6 +983,23 @@ export interface TabsProps {
     dense?: boolean;
 }
 
+export interface TabsRootProps {
+    value?: string;
+    defaultValue?: string;
+    onValueChange?: (value: string) => void;
+    className?: string;
+    children?: ReactNode;
+}
+
+export declare function TabsTrigger(props: TabsTriggerProps): ReactElement;
+
+export interface TabsTriggerProps {
+    value: string;
+    disabled?: boolean;
+    className?: string;
+    children?: ReactNode;
+}
+
 export declare function Textarea(props: TextareaProps): React.ReactElement | null;
 
 export type TextareaProps = Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "className"> & {
@@ -317,6 +1007,23 @@ export type TextareaProps = Omit<React.TextareaHTMLAttributes<HTMLTextAreaElemen
     className?: string;
     ref?: React.Ref<HTMLTextAreaElement>;
 };
+
+export declare function Timeline(raw: TimelineProps): ReactElement;
+
+export interface TimelineItem {
+    id: string | number;
+    icon?: string;
+    tone?: string;
+    who?: string;
+    what?: ReactNode;
+    when?: string;
+    detail?: ReactNode;
+}
+
+export interface TimelineProps {
+    items: TimelineItem[];
+    className?: string;
+}
 
 export interface ToastAction {
     label: string;
@@ -340,6 +1047,13 @@ export interface ToastApi {
     dismissAll(): void;
 }
 
+export type ToastCall = string | {
+    title?: string;
+    description?: string;
+    variant?: string;
+    key?: string;
+};
+
 export type ToastMessage<T> = string | ((value: T) => string);
 
 export interface ToastPromiseSpec<T> {
@@ -353,4 +1067,62 @@ export interface ToastPromiseSpec<T> {
 
 export type ToastVariant = "loading" | "success" | "error";
 
-export declare function useToast(): ToastApi;
+export declare function Tooltip(props: {
+    children?: ReactNode;
+}): ReactElement;
+
+export declare function TooltipContent(props: {
+    className?: string;
+    children?: ReactNode;
+}): ReactElement;
+
+export declare function TooltipProvider(props: {
+    children?: ReactNode;
+}): ReactElement;
+
+export declare function TooltipTrigger(props: {
+    asChild?: boolean;
+    children?: ReactNode;
+}): ReactElement;
+
+export interface ViewDef {
+    id: string;
+    label: string;
+    icon?: string;
+    count?: number;
+}
+
+export declare function ViewSwitcher(raw: ViewSwitcherProps): ReactElement;
+
+export interface ViewSwitcherProps {
+    views?: readonly ViewDef[];
+    value?: string;
+    defaultValue?: string;
+    onValueChange?: (id: string) => void;
+    actions?: ReactNode;
+    className?: string;
+    options?: readonly ViewDef[];
+    onChange?: (id: string) => void;
+}
+
+export declare function chartTheme(system?: NumberSystem): ChartTheme;
+
+export declare function formatMoney(value: unknown, options?: FormatOptions | string): string;
+
+export declare function formatNumber(value: unknown, opts?: FormatOptions): string;
+
+export declare function linkId(value: unknown): string | null;
+
+export declare function linkIds(value: unknown): string[];
+
+export declare function moneyMinor(value: unknown, currency?: string): number;
+
+export declare function moneyValue(value: unknown): number;
+
+export declare function sameLink(a: unknown, b: unknown): boolean;
+
+export declare function sumMoney(values: Iterable<unknown>, currency?: string): MoneyValue;
+
+export declare function useMe(): ScreenMe;
+
+export declare function useToast(): KitToastApi;

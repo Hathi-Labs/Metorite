@@ -58,6 +58,7 @@ from gateway.routes.projects.core import (
     router,
     transient_as_409,
 )
+from gateway.routes.projects.write_fence import check_task
 
 # Imported, never re-implemented: one answer to "what may be uploaded".
 from gateway.routes.tasks.attachments import (
@@ -263,6 +264,8 @@ async def attach_file(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task.id)
         await assert_task_project_open(db, task)
 
         name = _safe_name(file.filename or "attachment")

@@ -75,7 +75,9 @@ _HOLD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
                # EMAIL_HELD_CARD_SEND is on.
                "EGRESS_HOLD_NOTE_MAIL_CARDS", "EGRESS_HELD_MAIL_ANSWER_CARDS",
                # RX-1: the note and the answer of a held Projects or CRM pack.
-               "EGRESS_HOLD_NOTE_PACK_OTHER", "EGRESS_HELD_PACK_ANSWER_OTHER")
+               "EGRESS_HOLD_NOTE_PACK_OTHER", "EGRESS_HELD_PACK_ANSWER_OTHER",
+               # LNK-OPEN-m: the answers of a run held by a program mark.
+               "EGRESS_HELD_PROGRAM_ANSWER", "EGRESS_HELD_PROGRAM_ANSWER_CARDS")
 
 
 @pytest.mark.parametrize("name", _HOLD_TEXTS)

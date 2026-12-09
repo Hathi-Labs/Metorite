@@ -46,6 +46,7 @@ import { FIRST_STEP } from "@/lib/runStatus";
 import { WRITING_STEP } from "@/lib/runStep";
 import rehypeStreamCaret from "@/lib/streamCaret";
 import { TRAIL_AXIS, TRAIL_ICON_CELL, trailBodySize } from "@/lib/trailLayout";
+import { StudioStepDetail } from "@/components/studio/StudioStepDetail";
 import { memberLineOf } from "@/lib/cardOutcomes";
 import { withoutFrame } from "@/lib/readout";
 import {
@@ -760,7 +761,12 @@ export function ToolStepRow({
             <InStepContext.Provider value={true}>{evidence}</InStepContext.Provider>
           </div>
         )}
-        {open && !hasEvidence && (
+        {open && !hasEvidence && step.plain && (step.check || step.files) && (
+          <div className="mt-1 min-w-0">
+            <StudioStepDetail step={step} />
+          </div>
+        )}
+        {open && !hasEvidence && !step.plain && (
           <div className="mt-1 min-w-0">
             {step.kind === "run" || step.terminal ? (
               <RunDetail event={event} step={step} running={running} dur={dur} />
