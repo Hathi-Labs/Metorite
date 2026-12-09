@@ -90,7 +90,7 @@ Shared settings, logging, the activity and cost feed, and utilities.
 - `projects.py` holds `PROJECTS_DOOR`, the ONE Projects route table (MCP-G24 and MCP-G24c, D208, `external_agent_access.md` §19.16). Each row has the class and the chat tool, and the door op or the `off_door` reason. `skill_projects.manifest.MANIFEST` is the same tuple object, as `acb_skills.knowledge_manifest` is for Knowledge. So a new Projects route needs ONE row, here. The chat-only tables (`SENDS`, `FIELD_*`, `UI_*`, `PLANNED`) stay in `skill_projects`.
   - ⚠️ **Row order matters.** The chat `route_for` takes the first row that matches. Keep a literal path, such as `/projects/reports/templates`, above the `{report_id}` row.
   - ⚠️ **A class X row has one reason.** The chat shows it to the member, and the door reads it. Write it true for both.
-  - The table is not in `APPS`, so the door serves none of its ops yet. Fences: `tests/unit/test_projects_door_coverage.py` (`test_the_chat_manifest_is_the_door_table` fails on a second route list) and `tests/unit/test_projects_chat_coverage.py`.
+  - The table is not in `APPS`, so the door serves none of its ops yet. Fences: `tests/unit/test_projects_door_coverage.py` (`test_the_chat_manifest_is_the_door_table` fails when the chat table is another object, or `skill_projects` builds a `Route(`) and `tests/unit/test_projects_chat_coverage.py`.
 
 - `tenant_redis.TenantRedis` has three fixed-script commands, and no general `eval`. Each runs one fixed Lua script on one typed key, so a caller gives no script. Do not add a general `eval`. Fence: `tests/unit/test_tenant_redis.py`.
   - `delete_unless(k, value)` deletes the key unless it holds the value. `acb_skills.late_approve.drop_offer` is its caller (task 3467).

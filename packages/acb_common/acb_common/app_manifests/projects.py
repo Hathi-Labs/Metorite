@@ -180,9 +180,12 @@ EXPORT = (
 #: DOC-6: the Excel export of a task query. The platform tool, not a tool of
 #: this skill, calls it as the member.
 _SPREADSHEET = (
-    "The Excel file of a task query is for the platform tool make_document "
-    "(format spreadsheet, chat_parity.md DOC-6), which calls it as the member. "
-    "No Projects chat tool and no door op calls it."
+    "The Excel file of a task query is for the Export menu of Projects. A chat "
+    "or an agent reads the tasks and needs no file of them."
+)
+_WORKBOOK = (
+    "The platform tool make_document (format spreadsheet, chat_parity.md DOC-6) "
+    "calls this route as the member. No Projects chat tool and no door op calls it."
 )
 
 #: §19.3: a door read is a GET.
@@ -208,6 +211,10 @@ _FLAT_TREE = (
 _SCREEN = (
     "The state of the screen of one member. The browser writes it, and a chat "
     "or an agent has no screen."
+)
+_POSITIONS = (
+    "The order of the cards of a view, which a person drags in the app. All who "
+    "see the view share it. No chat tool and no door op moves a card."
 )
 _MY_PROJECT = (
     "Projects makes the personal project of a member at the first capture "
@@ -312,7 +319,8 @@ _CHILD_REPORT = (
 _SESSION_RELEASE = (
     "SW-62 item 4: a member releases the open runs of one session node of the "
     "Agents map, in the map dock. SW-62 item 5 builds its chat tool. Until then "
-    "the chat and the typed tool release_agent_run release one run at a time."
+    "no chat tool releases a run, and the MCP tool release_task releases one "
+    "run at a time."
 )
 #: PKG-14b adds the panel and the chat tool, and moves both rows.
 _PACKAGE_FIELDS = (
@@ -611,8 +619,8 @@ PROJECTS_DOOR = App(
         Route("DELETE", "/projects/views/{view_id}", "delete_view", "C", off_door=HARD_DELETE),
         Route("GET", "/projects/views/{view_id}/state", "", "X", reason=_SCREEN),
         Route("PUT", "/projects/views/{view_id}/state", "", "X", reason=_SCREEN),
-        Route("GET", "/projects/views/{view_id}/positions", "", "X", reason=_SCREEN),
-        Route("PUT", "/projects/views/{view_id}/positions", "", "X", reason=_SCREEN),
+        Route("GET", "/projects/views/{view_id}/positions", "", "X", reason=_POSITIONS),
+        Route("PUT", "/projects/views/{view_id}/positions", "", "X", reason=_POSITIONS),
         # ── me.py · personal.py ──────────────────────────────────────────────
         Route("GET", "/projects/assigned-to-me", "my_work", "A", off_door=LATER),
         # SW-68a: the plan order of the member's tasks. The MCP `my_work` reads it.
@@ -723,7 +731,7 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
         # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
         # make_document (format spreadsheet) calls it. No tool of this skill does.
-        Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
+        Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_WORKBOOK),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (WS-41, D80) ──────────────────────────────────────────
         # §19.16 act 3: class X by §19.11, on neither door.
