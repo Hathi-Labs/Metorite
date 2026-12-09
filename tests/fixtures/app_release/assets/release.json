@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "slug": "hello-visits",
+  "version": "1.0.0",
+  "zip": "hello-visits-1.0.0.zip",
+  "size": 1652,
+  "sha256": "2de55932136c8707fb67c75ed94391256e999398694556ceb206f204d0454bbb",
+  "kit": {
+    "min": "1",
+    "max": "1"
+  },
+  "changelog": "First release.",
+  "licence": "MIT",
+  "publisher": "aroh",
+  "repository": "Hathi-Labs/aroh-apps",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "proof": {
+    "type": "publisher_key",
+    "key_id": "c8523a29cbcd641f"
+  }
+}

@@ -22,7 +22,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { LAYER_CLASS } from "@/lib/layers";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { assistantRoom, useAssistant, useViewportWidth } from "@/lib/shell/assistant";
+import { assistantCovers, assistantRoom, useAssistant, useViewportWidth } from "@/lib/shell/assistant";
 
 import {
   STAND_INS_COPY as C,
@@ -105,7 +105,10 @@ export function StandInsPanel({
 }: StandInsPanelProps) {
   // Over the page, the panel stops where a dock beside the page starts.
   const { isMobile } = useViewMode();
-  const room = assistantRoom(useAssistant(), useViewportWidth(), isMobile);
+  const assistant = useAssistant();
+  const room = assistantRoom(assistant, useViewportWidth(), isMobile);
+  // Hidden, not unmounted, so the member's pick stays for the way back.
+  const covered = !isMobile && assistantCovers(assistant);
   const toast = useToast();
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [day, setDay] = useState("");
@@ -209,7 +212,7 @@ export function StandInsPanel({
         e.stopPropagation();
         if (!e.defaultPrevented) onClose();
       }}
-      className={`flex min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+      className={`${covered ? "hidden" : "flex"} min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         docked
           ? "h-full w-full max-w-sm min-w-0 shrink-0 overflow-hidden"
           : `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)] sm:left-auto sm:w-96 sm:pb-0 sm:shadow-lg`

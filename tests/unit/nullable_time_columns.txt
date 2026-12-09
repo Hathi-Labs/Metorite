@@ -78,6 +78,7 @@ import_since
 initial_done_at
 insights_at
 invalidated_at
+invite_backfill_at
 invited_at
 joined_at
 labeled_at

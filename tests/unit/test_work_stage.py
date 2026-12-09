@@ -47,6 +47,7 @@ CI2 = "https://github.com/acme/widgets/actions/runs/2"
 MQ = "https://ci.example.test/queue/3"
 REL = "https://ci.example.test/release/9"
 RV = "https://r.example.test/6"
+ORG = "11111111-2222-4333-8444-555555555555"
 
 
 def t(minutes: int) -> datetime:
@@ -513,12 +514,12 @@ def test_the_edge_copies_the_words_and_shapes_the_fields() -> None:
            **ws.work_stage(refs=[pr("open", 10)],
                            children=[job("github_action", 12, link=CI)],
                            runs=[run("awaiting", 1, ask_at=t(3))], task_id="x")}
-    out = tools.work_stage(row)
+    out = tools.work_stage(row, ORG)
     assert tuple(out) == tools.WORK_STAGE_KEYS
     assert [i["stage"] for i in out["stages"]] == list(ws.STAGES)
     assert out["stage"] == "verify" and out["waiting_on_person"] is True
     # The edge links the task itself and never passes the gateway's link on.
-    assert out["waiting_link"] == tools.task_url(row["id"])
+    assert out["waiting_link"] == tools.task_url(row["id"], ORG)
     ci = next(i for i in out["stages"] if i["stage"] == "ci")
     assert ci == {"stage": "ci", "state": "pending", "since": iso(12), "link": CI,
                   "detail": "running"}
@@ -527,13 +528,13 @@ def test_the_edge_copies_the_words_and_shapes_the_fields() -> None:
                                        {"stage": "ci", "state": "green"},
                                        {"stage": "ci", "state": "passed", "detail": "hi",
                                         "link": "javascript:x"}],
-                            "waiting_on_person": "yes"})
+                            "waiting_on_person": "yes"}, ORG)
     assert bad["stage"] is None
     assert bad["stage_link"] == {"untrusted_text": "javascript:alert(1)"}
     assert bad["stages"] == [{"stage": "ci", "state": "passed", "since": None,
                               "link": {"untrusted_text": "javascript:x"}, "detail": None}]
     assert bad["waiting_on_person"] is False and bad["waiting_link"] is None
-    assert tools.work_stage({}) == {**dict.fromkeys(tools.WORK_STAGE_KEYS), "stages": [],
+    assert tools.work_stage({}, ORG) == {**dict.fromkeys(tools.WORK_STAGE_KEYS), "stages": [],
                                     "waiting_on_person": False}
 
 

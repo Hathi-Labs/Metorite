@@ -215,10 +215,11 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the run's member, the app lead of the task (with
     # APP_LEAD_RUNS_ORGS on) and an owner or admin who sees the run may post a
-    # steer or a pause through `POST /projects/agent-runs/{run_id}/notices`.
+    # steer or a pause through `POST /projects/agent-runs/{run_id}/notices`,
+    # or to each run of a target through `POST /projects/agent-notices` (EOS-3).
     # The run's own agent then gets the unread notices on the results of
     # post_agent_activity, claim_task, my_work, get_task_context and
-    # ask_on_task. Off, the route answers 404, and no answer carries
+    # ask_on_task. Off, the two routes answer 404, and no answer carries
     # `notices` or `unread_notices`. The one reader is
     # `gateway.routes.projects.filters.agent_notices_allowed`. Only the gateway
     # reads it: the edge passes on what the gateway sends. A SIGHUP reload

@@ -17,7 +17,11 @@ from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
-from email_ingestion.persist import strip_nul
+from email_ingestion.persist import (
+    ATTACHMENT_UPSERT_BY_ID,
+    attachment_params,
+    strip_nul,
+)
 from email_ingestion.providers.base import (
     canonical_folder,
     local_folder_after_move,
@@ -822,25 +826,15 @@ async def priority_inbox(
 
 
 async def _insert_attachments(db: Any, message_id: str, attachments: Any) -> None:
-    """Store the attachment metadata of one fetched message. A repeat is a no-op."""
+    """Store the attachment metadata of one fetched message. A repeat is a no-op.
+
+    Task 5779: the one upsert of ``email_ingestion.persist`` keys on the part
+    of the mail, so a Gmail re-fetch with a new ``attachmentId`` keeps ONE row
+    and refreshes its download handle."""
     for att in attachments:
         await db.execute(
-            text(
-                """INSERT INTO email_attachments
-                   (message_id, filename, mime_type, size_bytes,
-                    provider_attachment_id)
-                   VALUES (:mid, :filename, :mime_type, :size_bytes,
-                           :provider_attachment_id)
-                   ON CONFLICT (message_id, provider_attachment_id)
-                       DO NOTHING"""
-            ),
-            {
-                "mid": message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
-            },
+            text(ATTACHMENT_UPSERT_BY_ID),
+            {"message_id": message_id, **attachment_params(att)},
         )
 
 

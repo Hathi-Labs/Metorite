@@ -29,6 +29,13 @@ from tally_bridge import __main__ as cli  # noqa: E402
 from tally_bridge.windows import service  # noqa: E402
 
 ISS = (INSTALLER / "tally_bridge.iss").read_text(encoding="utf-8")
+# Each path as one string: the PR gate (scripts/affected_tests.py) runs this
+# suite for a changed file only when this text holds its path.
+WORKFLOW = ".github/workflows/tally-bridge-installer.yml"
+BUILD_FILES = (
+    "apps/connectors/tally_bridge/installer/build.ps1",
+    "apps/connectors/tally_bridge/installer/tally_bridge.iss",
+)
 
 
 def _section(name: str) -> list[str]:
@@ -333,3 +340,111 @@ def test_the_build_installs_only_the_locked_versions():
     assert project["dependency-groups"]["build"] == ["pyinstaller>=6,<7"]
     lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert '\nname = "pyinstaller"\n' in lock and '\nname = "pywin32"\n' in lock
+
+
+# --- CONN-4: one workflow builds both installers ---------------------------------
+
+
+def _workflow() -> dict:
+    # The Windows bridge job of pr-check installs no YAML library. The Linux
+    # shards run these cases.
+    yaml = pytest.importorskip("yaml")
+    return yaml.safe_load((REPO / WORKFLOW).read_text(encoding="utf-8"))
+
+
+def _scripts(job: dict) -> str:
+    return "\n".join(step.get("run", "") for step in job["steps"])
+
+
+def _artifact(job: dict) -> dict:
+    (step,) = [
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    return step["with"]
+
+
+def test_one_hand_started_workflow_builds_for_both_systems():
+    flow = _workflow()
+    # YAML reads the key `on` as True.
+    assert list(flow[True]) == ["workflow_dispatch"]
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "link_url", "version"}
+    jobs = flow["jobs"]
+    assert {name: job["runs-on"] for name, job in jobs.items()} == {
+        "windows": "windows-latest",
+        "macos": "macos-15",
+        "checksums": "ubuntu-latest",
+    }
+    assert "installer/build.ps1" in _scripts(jobs["windows"])
+    assert "installer/macos/build_macos.sh" in _scripts(jobs["macos"])
+
+
+def test_each_build_has_a_sum_and_one_file_holds_both():
+    jobs = _workflow()["jobs"]
+    for name in ("windows", "macos"):
+        assert ".sha256" in _scripts(jobs[name]) and "GITHUB_STEP_SUMMARY" in _scripts(jobs[name])
+        assert _artifact(jobs[name])["name"] == f"connector-{name}"
+        assert ".sha256" in _artifact(jobs[name])["path"]
+    # A CRLF sum file breaks `sha256sum -c` on the Linux runner.
+    windows = _scripts(jobs["windows"])
+    assert "WriteAllText" in windows and "Out-File" not in windows
+    sums = jobs["checksums"]
+    assert sorted(sums["needs"]) == ["macos", "windows"]
+    assert "sha256sum --strict -c SHA256SUMS.txt" in _scripts(sums)
+    assert _artifact(sums)["path"].endswith("SHA256SUMS.txt")
+    for job in jobs.values():
+        assert _artifact(job)["retention-days"] == 7
+
+
+def test_the_installer_file_names_take_the_product_name():
+    from tally_bridge.brand import PRODUCT_NAMES
+
+    build, iss = ((REPO / path).read_text(encoding="utf-8") for path in BUILD_FILES)
+    assert "OutputBaseFilename={#SetupBase}-{#AppVersion}\n" in iss
+    assert '#ifndef SetupBase\n  #define SetupBase "MetoriteConnectorSetup"\n#endif' in iss
+    assert '& $iscc "/DSetupBase=${product}ConnectorSetup" installer\\tally_bridge.iss' in build
+    table = "; ".join(f'{key} = "{PRODUCT_NAMES[key]}"' for key in sorted(PRODUCT_NAMES))
+    for text in (build, _scripts(_workflow()["jobs"]["windows"])):
+        assert "@{ " + table + " }" in text
+
+
+def test_the_macos_job_names_the_package_of_the_brand():
+    from tally_bridge.brand import PRODUCT_NAMES
+
+    macos = _workflow()["jobs"]["macos"]
+    scripts = _scripts(macos)
+    assert 'case "$BRIDGE_BRAND" in aroh) product=Aroh ;; *) product=Metorite ;; esac' in scripts
+    assert set(PRODUCT_NAMES.values()) == {"Aroh", "Metorite"}
+    assert 'pkg="${product}Connector-${BRIDGE_VERSION}-arm64.pkg"' in scripts
+    assert 'app="$product Connector.app"' in scripts
+    assert _artifact(macos)["path"].split() == [
+        "apps/connectors/tally_bridge/dist/*Connector-${{",
+        "steps.ver.outputs.version",
+        "}}-arm64.pkg",
+        "apps/connectors/tally_bridge/dist/*Connector-${{",
+        "steps.ver.outputs.version",
+        "}}-arm64.pkg.sha256",
+    ]
+
+
+WINDOWS_PR_WORKFLOW = ".github/workflows/tally-bridge-windows.yml"
+
+
+def test_each_smoke_run_installs_a_file_that_the_build_makes():
+    """CONN-7f installs the built file. The old name makes no file now."""
+    for name in (WORKFLOW, WINDOWS_PR_WORKFLOW, "apps/connectors/tally_bridge/installer/smoke.ps1"):
+        assert "TallyBridgeSetup" not in (REPO / name).read_text(encoding="utf-8"), name
+    manual = (REPO / WORKFLOW).read_text(encoding="utf-8")
+    assert 'smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-' in manual
+    # The step that installs reads the brand, so it can name the file.
+    smoke = manual[manual.index("- name: Install it") : manual.index("smoke.ps1 -Setup")]
+    assert "BRIDGE_BRAND: ${{ inputs.brand }}" in smoke
+    pr = (REPO / WINDOWS_PR_WORKFLOW).read_text(encoding="utf-8")
+    assert "build.ps1 -Version 0.0.1 -Brand aroh" in pr
+    assert "dist/ArohConnectorSetup-0.0.1.exe" in pr
+
+
+def test_both_builds_take_the_link_default_of_the_dispatch():
+    text = (REPO / WORKFLOW).read_text(encoding="utf-8")
+    assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
+    assert '-b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"' in text
+    assert text.count("BRIDGE_LINK_URL: ${{ inputs.link_url }}") == 3

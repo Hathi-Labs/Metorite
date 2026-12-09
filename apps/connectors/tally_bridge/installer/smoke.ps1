@@ -1,7 +1,7 @@
 # Install the built setup EXE, check that the installed service answers, and
 # uninstall it again (CONN-7f, task 5701).
 #
-#   pwsh installer\smoke.ps1 -Setup dist\TallyBridgeSetup-0.1.0.exe
+#   pwsh installer\smoke.ps1 -Setup dist\ArohConnectorSetup-0.1.0.exe
 #
 # Build main 5ff367dd25 passed every unit test, and its installed service
 # crashed at every start on a real PC. This script runs the program the way a

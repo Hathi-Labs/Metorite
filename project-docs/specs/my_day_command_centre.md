@@ -355,7 +355,7 @@ The RLS of the table is tenant RLS only, as on `pm_task_personal`. The routes fi
 
   A pause stops the timer. While a pause runs, the effective planned end is `planned_end + (now() - paused_at)`, and the 15-minute rule reads it. A resume adds the pause to `paused_seconds` and moves `planned_end` by the same length. A second reader at the same time waits on the row lock, finds `ended_at` set and updates no row. Never read first and then write.
 - **The overlay pair.** The routes own the `actual_start` and `actual_end` stamps of a session: a start stamps `actual_start`, and an end stamps `actual_end`. A replaced session stamps the end of its own task. An auto-closed session stamps its end: `planned_end`, or `paused_at` after a long pause. Until CC-5b, no client calls these routes, so the room's own stamp stays the only writer. CC-5b removes the room's stamp in the same change that calls the routes. So the two never write the same pair.
-- Each new route gets a row in `skill_projects/manifest.py` as class X, with the reason "the tools come with CC-10", so `test_projects_chat_coverage.py` passes.
+- Each new route gets a row in `acb_common/app_manifests/projects.py` as class X, with the reason "the tools come with CC-10", so `test_projects_chat_coverage.py` passes.
 
 **CC-5a, flag.** `FOCUS_LOG_ORGS`, default empty, reloaded by SIGHUP. With it off, each route answers 404 before any database work, and nothing writes the overlay. The flag work:
 

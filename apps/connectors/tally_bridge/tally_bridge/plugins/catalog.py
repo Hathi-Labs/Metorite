@@ -10,7 +10,7 @@ The systems are ``windows`` and ``macos``. :func:`this_system` reads
 ``sys.platform``. Any other platform, such as a dev box or a CI runner on
 Linux, is ``dev``, and ``dev`` offers every kind, so the tests on Linux keep
 working. The Business Central row is here, so the settings of BC-OP-2 stay
-valid on Windows. BC-OP-4b (task 5609) adds its factories.
+valid on Windows. Its factories are in ``factories.py`` (BC-OP-4b, task 5609).
 
 The kind ``UNSET`` ("") means "not chosen yet". Each system accepts it, and
 ``offered`` never lists it. :func:`default_kind` gives the kind of a new
@@ -61,8 +61,7 @@ PLUGINS: tuple[Plugin, ...] = (
         kind="business-central",
         label="Business Central (on-premises)",
         # CONN-D4 and BC-D4a: Business Central runs on Windows and on macOS.
-        # Only the row is here. Its factories are BC-OP-4b's (task 5609), so
-        # until then ``factories.for_kind`` refuses this kind with one sentence.
+        # Its factories are in ``factories.py`` (BC-OP-4b, task 5609).
         systems=frozenset({WINDOWS, MACOS}),
         closed_words="Business Central does not answer",
     ),

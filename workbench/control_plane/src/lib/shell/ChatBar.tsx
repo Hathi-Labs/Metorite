@@ -52,7 +52,7 @@ import { useShellPrefs } from "./shellPrefs";
 import {
   ASSISTANT_NAME,
   contextChipText,
-  effectiveMode,
+  assistantCovers,
   openAssistant,
   paneAt,
   useAssistant,
@@ -69,7 +69,7 @@ import {
  */
 export function AssistantWorkArea({ children, assistant }: { children: ReactNode; assistant: ReactNode }) {
   const st = useAssistant();
-  const covered = st.open && effectiveMode(st.mode, 0, false) === "full";
+  const covered = assistantCovers(st);
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" inert={covered} data-assistant-covered={covered ? "" : undefined}>
