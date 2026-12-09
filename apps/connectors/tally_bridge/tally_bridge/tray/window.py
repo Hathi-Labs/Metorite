@@ -17,7 +17,10 @@ headers as a browser.
 (``tray.app.request_setup_key``), with no consent prompt. When the pipe
 fails, Open makes the address with the consent prompt, as before
 (``PipeFirstUrl``). A key of the pipe lives 15 minutes, so a later Open makes
-a new address in place of a page whose key has ended.
+a new address in place of a page whose key has ended. A key can also end
+sooner (a restart of the service, or a new key for another session). So Open
+asks the connector once whether the key of the page still works
+(``probe_status``), and makes a new address when the answer is 403.
 
 **Close and Quit.** Close hides the window, and the tray icon stays. Quit in
 the tray menu ends the program. When WebView2 is not on the PC, the program
@@ -28,9 +31,12 @@ from __future__ import annotations
 
 import logging
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import parse_qs, urlsplit
 
 from tally_bridge.brand import connector_name
 from tally_bridge.windows.setup_pipe import KEY_LIFE_S
@@ -163,6 +169,55 @@ class SetupWindow:
 #: Seconds before the end of a pipe key when Open makes a new address, so a
 #: page never opens with a key that ends at once.
 KEY_MARGIN_S = 60.0
+#: Seconds that the probe of a page key waits for the connector.
+PROBE_TIMEOUT_S = 2.0
+#: The route of the probe: the guarded link state that ``setup.js`` polls. It
+#: passes the same guard as the page, and it asks nothing of TallyPrime.
+PROBE_PATH = "/setup/api/link/state"
+#: The header that carries the key, as ``setup.js`` sends it.
+PROBE_KEY_HEADER = "X-Setup-Key"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The probe follows no redirect. A 3xx comes back as an answer."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def probe_status(page_url: str, timeout_s: float = PROBE_TIMEOUT_S) -> int | None:
+    """CONN-7h: the HTTP status that the connector gives the key of
+    *page_url*, or None when it does not answer. 403 means the key has ended.
+
+    It sends one GET to ``http://127.0.0.1:<port>`` of the page, with no
+    proxy and no redirect. The key goes only in the ``X-Setup-Key`` header,
+    never in the address of the request. The log names the class of an error
+    only."""
+    from tally_bridge.tray.app import _is_local
+
+    if not _is_local(page_url):
+        return None
+    parts = urlsplit(page_url)
+    keys = parse_qs(parts.query).get("k", [])
+    if len(keys) != 1 or not keys[0]:
+        return None
+    host = f"127.0.0.1:{parts.port}"
+    request = urllib.request.Request(
+        f"http://{host}{PROBE_PATH}",
+        headers={PROBE_KEY_HEADER: keys[0], "Host": host, "Cache-Control": "no-store"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(request, timeout=timeout_s) as answer:
+            return int(answer.status)
+    except urllib.error.HTTPError as exc:
+        code = int(exc.code)
+        exc.close()
+        return code
+    except Exception as exc:
+        log.info("The probe of the setup page did not answer (%s).", type(exc).__name__)
+        return None
 
 
 class PipeFirstUrl:
@@ -171,9 +226,10 @@ class PipeFirstUrl:
     ``tray.app.open_setup_page``. A foreign address is refused there
     (``_is_local``). Nothing of an address goes to the log.
 
-    ``fresh`` is False when the page holds a pipe key that ends soon. A page
-    from the consent prompt or from the installer holds the stored secret,
-    which does not end, so it stays fresh."""
+    ``fresh`` is False when the page holds a pipe key that ends soon, or
+    that the connector refuses now (the probe answers 403). A page from the
+    consent prompt or from the installer holds the stored secret, which does
+    not end, so it stays fresh and is never probed."""
 
     def __init__(
         self,
@@ -182,8 +238,12 @@ class PipeFirstUrl:
         open_page: Callable[..., str | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         life_s: float = KEY_LIFE_S,
+        probe: Callable[[str], int | None] = probe_status,
     ) -> None:
         self._launch = launch
+        self._probe = probe
+        #: The address of a page with a pipe key, for the probe only.
+        self._pipe_url: str | None = None
         self._pipe = pipe
         self._open_page = open_page
         self._clock = clock
@@ -208,13 +268,25 @@ class PipeFirstUrl:
         )
         url = made[0] if made else None
         if url is not None:
-            self.pipe_made_at = self._clock() if from_pipe and url == from_pipe[0] else None
+            by_pipe = bool(from_pipe) and url == from_pipe[0]
+            self.pipe_made_at = self._clock() if by_pipe else None
+            self._pipe_url = url if by_pipe else None
         return url, note
 
     def fresh(self) -> bool:
-        if self.pipe_made_at is None:
+        """Open asks this once. The time rule goes first, with no probe. A
+        probe that fails (no answer, a timeout) keeps the page: a service
+        that is down cannot make a new key either."""
+        if self.pipe_made_at is None or self._pipe_url is None:
             return True
-        return self._clock() - self.pipe_made_at < self._life_s - KEY_MARGIN_S
+        if self._clock() - self.pipe_made_at >= self._life_s - KEY_MARGIN_S:
+            return False
+        try:
+            status = self._probe(self._pipe_url)
+        except Exception as exc:
+            log.info("The probe of the setup page failed (%s).", type(exc).__name__)
+            return True
+        return status != 403
 
 
 def webview2_version(read: Callable[[str, str], str | None] | None = None) -> str | None:
@@ -328,4 +400,4 @@ def run_window_tray(
     return 0
 
 
-__all__ = ["PipeFirstUrl", "SetupWindow", "run_window_tray", "webview2_version"]
+__all__ = ["PipeFirstUrl", "SetupWindow", "probe_status", "run_window_tray", "webview2_version"]
