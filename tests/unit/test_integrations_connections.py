@@ -590,7 +590,8 @@ async def test_a_bc_row_with_the_kind_off_gets_no_first_poll(monkeypatch) -> Non
 
 async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
                      fault: bool = False, last_error: str | None = None,
-                     writes: list[Any] | None = None) -> tuple[Any, list[str]]:
+                     writes: list[Any] | None = None,
+                     claimed_at: float | None = 500.0) -> tuple[Any, list[str]]:
     """LNK-4b part (d): the answer of the Test of one link row, and the Redis reads.
     ``handshake`` and ``get_one`` are the only other doors, and a call to the
     handshake fails the test."""
@@ -632,7 +633,8 @@ async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "
 
     async def _write(_org: str, conn: Any, h: Any, now: float) -> Any:
         # The one rule of the run read decides, as in production.
-        target = mcp_registry._link_target(conn, datetime.fromtimestamp(500, UTC), h, now)
+        since = None if claimed_at is None else datetime.fromtimestamp(claimed_at, UTC)
+        target = mcp_registry._link_target(conn, since, h, now)
         if target is None:
             return None
         if writes is not None:
@@ -717,6 +719,20 @@ async def test_the_test_of_a_waiting_link_row_with_a_fresh_poll_moves_it_to_conn
     assert (out.ok, out.error) == (True, None)
     assert writes == [("connected", None)]
     assert reads and set(reads) == {"conn-1"}
+
+
+async def test_the_test_of_a_waiting_link_row_with_a_fresh_poll_and_no_live_credential_waits(
+        monkeypatch) -> None:
+    """A fresh poll is not enough: no live credential, or a credential claimed
+    after the poll, leaves the row waiting. The answer is ``link_no_poll``."""
+    for claimed_at in (None, 996.0):
+        writes: list[Any] = []
+        out, reads = await _link_test(
+            monkeypatch, allowed=True, health=_health(995.0, "up"),
+            status="needs_reconnect", writes=writes, claimed_at=claimed_at)
+        assert (out.ok, out.error) == (False, "link_no_poll")
+        assert writes == []
+        assert reads == ["conn-1"]
 
 
 async def test_the_test_of_a_waiting_link_row_with_no_poll_says_no_poll_and_writes_nothing(
