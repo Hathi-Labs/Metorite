@@ -93,8 +93,50 @@ export interface SampleOptions {
   self?: string;
   /** The rows that the app carries for this object (`samples` of the manifest). */
   own?: readonly Record<string, unknown>[];
+  /**
+   * STU-LAND review of PR 4156. The code-first fact of the org. Off (the default), the rows are main's, and the
+   * other options do nothing. On, the rows are realistic, dated from today, and the app's own rows come first.
+   */
+  codeFirst?: boolean;
 }
 
+/**
+ * Main's value of field `f` in row `i`, as on origin/main (STU-LAND review of PR 4156). An org off the code-first
+ * fact gets these rows: the IDE app pane and each other preview of every Studio org draws them. Keep it as main has it.
+ */
+function mainOne(f: FieldSpec, i: number): unknown {
+  const n = i + 1;
+  const day = String(Math.min(28, n * 2)).padStart(2, "0");
+  switch (f.type) {
+    case "text": return `${f.label || f.key} ${n}`;
+    case "longText": return `Sample notes ${n}.\nA second line.`;
+    case "number": return n * 3;
+    case "money": return { minor: n * 125000, currency: "INR" };
+    case "date": return `2026-11-${day}`;
+    case "datetime": return `2026-11-${day}T09:30:00Z`;
+    case "checkbox": return i % 2 === 0;
+    case "select": return f.options?.length ? f.options[i % f.options.length] : `Option ${String.fromCharCode(65 + (i % 3))}`;
+    case "multiSelect": return f.options?.length ? [f.options[i % f.options.length]] : [];
+    case "person": return PEOPLE[i % PEOPLE.length];
+    case "relation": return { id: `sample-${f.to || "record"}-${n}` };
+    case "file": return { id: `00000000-0000-4000-8000-00000000000${n % 10}` };
+    case "url": return `https://example.com/${f.key}/${n}`;
+    case "email": return `contact${n}@example.com`;
+    case "phone": return `+9198765432${String(10 + n).padStart(2, "0")}`;
+    case "geo": return { lat: 18.5204 + i / 100, lng: 73.8567 + i / 100 };
+    case "richText": return `**Sample report ${n}**\n\n- First point\n- Second point`;
+    case "rating": return Math.min(f.max ?? 5, Math.max(f.min ?? 1, (f.min ?? 1) + (i % 5)));
+    case "duration": return 900 * n;
+    case "quantity": return { value: String(n * 5), unit: f.units?.[0] ?? "kg" };
+    case "percent": return n * 250;
+    case "barcode": return f.format === "ean13" ? "4006381333931" : f.format === "code128" ? `SAMPLE-${n}` : `https://example.com/${n}`;
+    case "autonumber": return autonumberText(f, n);
+    case "coded": return { system: f.system ?? "SYS", code: `X-${String(n).padStart(4, "0")}` };
+    default: return null;
+  }
+}
+
+/** STU-CF-R3 and R4. The value of field `f` in row `i` for an org on the code-first fact: realistic, and dated from today. */
 function one(f: FieldSpec, i: number, count: number, today: Date, objects: ReadonlySet<string>, self?: string): unknown {
   const n = i + 1;
   const off = dayOffset(i, count) + (LATER.test(wordsOf(f)) ? 4 : 0);
@@ -157,6 +199,19 @@ export const MAX_SAMPLE_ROWS = 8;
  * one day and a test fixes them.
  */
 export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMPLE_COUNT, opts: SampleOptions = {}): Row[] {
+  if (!opts.codeFirst) {
+    // Main's rows, for an org off the code-first fact.
+    const rows: Row[] = [];
+    for (let i = 0; i < Math.max(0, count); i++) {
+      const row: Row = { id: `s${i + 1}` };
+      for (const f of fields) {
+        const v = mainOne(f, i);
+        row[f.key] = f.many && f.type !== "multiSelect" ? [v] : v;
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
   const own = (opts.own ?? []).slice(0, MAX_SAMPLE_ROWS);
   const total = Math.max(0, Math.max(count, own.length));
   const today = opts.today ?? new Date();
@@ -190,6 +245,16 @@ export interface SampleDoorOptions {
   actions?: readonly string[];
   /** The day that the dates count from. A test fixes it. */
   today?: Date;
+  /**
+   * STU-LAND review of PR 4156. The code-first fact of the org. Off (the default), the door is main's: main's
+   * sample rows, no `me`, no `vet`, and a write takes its arguments as they came. The other options do nothing.
+   */
+  codeFirst?: boolean;
+}
+
+/** The parts of a preview door that only a code-first org gets: the sample viewer and the vet of an unknown action. */
+function codeFirstParts(objects: Readonly<Record<string, readonly FieldSpec[]>>, opts: SampleDoorOptions): Pick<StudioDataDoor, "me" | "vet"> {
+  return opts.codeFirst ? { me: SAMPLE_ME, vet: vetOf(objects, opts) } : {};
 }
 
 /** The rows of one object on a preview door: the app's own rows first, the generated rows after them. */
@@ -197,7 +262,7 @@ function rowsFor(
   name: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, opts: SampleDoorOptions,
 ): Row[] {
   return sampleRowsFor(objects[name], SAMPLE_COUNT, {
-    today: opts.today, objects: Object.keys(objects), self: name, own: opts.samples?.[name],
+    today: opts.today, objects: Object.keys(objects), self: name, own: opts.samples?.[name], codeFirst: opts.codeFirst,
   });
 }
 
@@ -265,8 +330,7 @@ export function makeRefusingDoor(
   return {
     scope: `sample-frame:${scope}`,
     sample: true,
-    me: SAMPLE_ME,
-    vet: vetOf(objects, doorOpts),
+    ...codeFirstParts(objects, doorOpts),
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
@@ -306,8 +370,7 @@ export function makeDraftDoor(
   };
   return {
     scope: `sample:${scope}`,
-    me: SAMPLE_ME,
-    vet: vetOf(objects, doorOpts),
+    ...codeFirstParts(objects, doorOpts),
     async read(source) {
       const name = listedObject(source.action);
       if (!name || !objects[name]) return [];
@@ -317,8 +380,8 @@ export function makeDraftDoor(
       const w = writtenObject(action);
       const fields = w ? objects[w.name] : undefined;
       if (!w || !fields) return { ok: false, message: SAMPLE_REFUSAL };
-      // STU-CF-R3: the same body shape as the real door takes, whatever the screen passed.
-      const args = writeBody(action, given);
+      // STU-CF-R3, on the code-first fact: the same body shape as the real door takes, whatever the screen passed.
+      const args = doorOpts.codeFirst ? writeBody(action, given) : given;
       const store = storeOf(w.name);
       if (w.verb === "delete") {
         const at = store.rows.findIndex((r) => r.id === args?.id);

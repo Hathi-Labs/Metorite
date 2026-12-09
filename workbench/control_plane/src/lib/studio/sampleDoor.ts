@@ -178,7 +178,8 @@ export function makeSampleDoor(
   let next = store.length + 1;
   return {
     scope: "sample:draft",
-    me: SAMPLE_ME,
+    // STU-CF-R4, on the code-first fact: the sample viewer of `cc.me`. Off, the door is main's.
+    ...(codeFirst ? { me: SAMPLE_ME } : {}),
     // The pictures of the sample files, for the Gallery (STU-D19a). No real door has this.
     fileAddress: sampleFileAddress,
     async read(source) {

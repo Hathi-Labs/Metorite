@@ -102,7 +102,10 @@ function useFixture() {
 function FixturePreview() {
   const router = useRouter();
   const fixture = useFixture();
-  const sample = useMemo(() => makeSampleDoor(undefined, undefined, 120), []);
+  // STU-LAND (task 5554): on the code-first fact the sample door holds the sample member and the body shape of the
+  // real door. Off, it is main's door.
+  const codeFirst = useStudioCodeFirstOn();
+  const sample = useMemo(() => makeSampleDoor(undefined, undefined, 120, codeFirst), [codeFirst]);
   const navigate = (href: string) => router.push(href);
   const statRows = useMemo(() => [sampleAggregate(SAMPLE_ROWS, VISITS)], []);
 

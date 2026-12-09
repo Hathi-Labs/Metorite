@@ -38,10 +38,18 @@ describe("useMe", () => {
 });
 
 describe("the preview doors", () => {
-  it("each give the sample member, never a real one", () => {
+  it("on the code-first fact each give the sample member, never a real one", () => {
     const fields = { job: [{ key: "title", type: "text" as const }] };
-    expect(makeDraftDoor("p", fields).me).toBe(SAMPLE_ME);
-    expect(makeRefusingDoor("p", fields).me).toBe(SAMPLE_ME);
-    expect(makeSampleDoor().me).toBe(SAMPLE_ME);
+    expect(makeDraftDoor("p", fields, { codeFirst: true }).me).toBe(SAMPLE_ME);
+    expect(makeRefusingDoor("p", fields, { codeFirst: true }).me).toBe(SAMPLE_ME);
+    expect(makeSampleDoor(undefined, undefined, undefined, true).me).toBe(SAMPLE_ME);
+  });
+
+  // STU-LAND (task 5554): the preview doors are in every Studio org. Off the fact each door is main's, with no `me`.
+  it("off the code-first fact give no member, as on main", () => {
+    const fields = { job: [{ key: "title", type: "text" as const }] };
+    expect(makeDraftDoor("p", fields).me).toBeUndefined();
+    expect(makeRefusingDoor("p", fields).me).toBeUndefined();
+    expect(makeSampleDoor().me).toBeUndefined();
   });
 });
