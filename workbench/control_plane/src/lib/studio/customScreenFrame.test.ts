@@ -151,13 +151,15 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    // STU-FILE Q6: the dispatcher also gets the picker of this block, over its own hidden input.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask, picker \}\)/);
+    expect(SCREEN).toMatch(/createFramePicker\(\{\s*input: \(\) => pickInput\.current,\s*open: openPicker,/);
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);
     expect(preview).not.toMatch(/onAsk|useScreenAsk/);
     const cell = read("components/studio/CodeScreenCell.tsx");
-    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} \/>\s*\{ask\.card\}/);
+    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} pickWords=\{pickWords\} \/>\s*\{ask\.card\}/);
     // The card is the one card, drawn by the parent beside the frame.
     const card = read("components/studio/ScreenAskCard.tsx");
     expect(card).toMatch(/<AppRequestCard key=/);

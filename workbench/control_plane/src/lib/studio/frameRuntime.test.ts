@@ -552,3 +552,41 @@ describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
     }
   });
 });
+
+// STU-FILE Q6 (slice 7, task 5775). The door of the frame asks the parent for a file through cc.door, and refuses a
+// write that holds bytes before any post, with console.error. Mutation (2026-12-09): drop the `holdsBytes` check
+// of `frameDoor().run` -> "refuses a run with a File" turns red.
+describe("the door of the frame and a file (STU-FILE Q6)", () => {
+  it("maps pickFile, file and download to cc.door, and refuses a run with a File before any post", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const calls: unknown[][] = [];
+    const preview = new ArrayBuffer(2);
+    const bytes = new ArrayBuffer(3);
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { door: {
+      read: async () => [],
+      run: async (...a: unknown[]) => { calls.push(["run", ...a]); return { ok: true }; },
+      pickFile: async (o: unknown) => { calls.push(["pickFile", o]); return { id: "f1", name: "r.jpg", mime: "image/jpeg", size: 9, preview }; },
+      file: async (r: unknown) => { calls.push(["file", r]); return { name: "a.pdf", mime: "application/pdf", size: 3, bytes }; },
+      download: async (r: unknown) => { calls.push(["download", r]); return true; },
+    } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      const ref = { object: "expense", record: "r", field: "receipt", id: "f1" };
+      expect(await door.pickFile!({ object: "expense", field: "receipt" })).toEqual({ id: "f1", name: "r.jpg", mime: "image/jpeg", size: 9, preview });
+      expect(await door.file!(ref)).toEqual({ name: "a.pdf", mime: "application/pdf", size: 3, bytes });
+      expect(await door.download!(ref)).toBe(true);
+      const refused = await door.run("object:expense.create", { data: { receipt: new File([new Uint8Array([1])], "r.png") } });
+      expect(refused).toEqual({ ok: false, message: "Pick the file with door.pickFile first, then save its {id}." });
+      expect(logged).toEqual([["Pick the file with door.pickFile first, then save its {id}."]]);
+      expect(calls.map((c) => c[0])).toEqual(["pickFile", "file", "download"]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
+  });
+});

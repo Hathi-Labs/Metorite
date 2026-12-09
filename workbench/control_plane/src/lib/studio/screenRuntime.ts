@@ -17,6 +17,10 @@
  * the broker of the parent, as the viewer (D4). STU-L1c D2: `run` goes through
  * `cc.door.run`. The parent asks the member on a card, and the frame gets the
  * answer of the write after Approve, or a refusal. The frame never writes direct.
+ * STU-FILE Q6 (task 5775): `pickFile`, `file` and `download` go through `cc.door` too. The parent opens the
+ * picker and uploads the file, so no byte goes from the frame to the parent. A `run` whose args hold a
+ * `Blob`, a `File` or an `ArrayBuffer` is refused here, before any post, and the frame logs the reason
+ * with `console.error`, so the render check of a draft fails that screen.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -31,6 +35,8 @@ import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
+import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
@@ -40,6 +46,10 @@ interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** STU-FILE Q6. Old pages have none. */
+    pickFile?(req: PickRequest): Promise<unknown>;
+    file?(ref: FileRef): Promise<unknown>;
+    download?(ref: FileRef): Promise<unknown>;
   };
   /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
   me?: { email: string; name: string };
@@ -124,6 +134,31 @@ function sdk(): ScreenSdk {
   return cc;
 }
 
+/** STU-FILE Q6. The answer of a pick, as the frame reads it, or null for a cancel. */
+function pickedOf(answer: unknown): PickedFile | null {
+  if (!answer || typeof answer !== "object") return null;
+  const a = answer as Record<string, unknown>;
+  return {
+    id: typeof a.id === "string" ? a.id : null,
+    name: typeof a.name === "string" ? a.name : "",
+    mime: typeof a.mime === "string" ? a.mime : "",
+    size: typeof a.size === "number" ? a.size : 0,
+    preview: a.preview instanceof ArrayBuffer ? a.preview : null,
+  };
+}
+
+/** STU-FILE Q6. The answer of `door.file`, or a throw when it holds no bytes. */
+function bytesOf(answer: unknown): FileBytes {
+  const a = (answer && typeof answer === "object" ? answer : {}) as Record<string, unknown>;
+  if (!(a.bytes instanceof ArrayBuffer)) throw new Error("The door gave no file.");
+  return {
+    name: typeof a.name === "string" ? a.name : "file",
+    mime: typeof a.mime === "string" ? a.mime : "application/octet-stream",
+    size: a.bytes.byteLength,
+    bytes: a.bytes,
+  };
+}
+
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
   return {
@@ -143,12 +178,32 @@ export function frameDoor(): StudioDataDoor {
       return readResult(rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+      // STU-FILE Q6: a file never rides in a write. The screen code is at fault, so the frame logs it.
+      if (holdsBytes(args)) {
+        console.error(BYTES_REASON);
+        return { ok: false, message: BYTES_REASON };
+      }
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
         logUnknownAction(err);
         return { ok: false, message: refusedWords(err) };
       }
+    },
+    async pickFile(req: PickRequest): Promise<PickedFile | null> {
+      const door = sdk().door;
+      if (!door.pickFile) throw new Error("This page cannot pick a file.");
+      return pickedOf(await door.pickFile(req));
+    },
+    async file(ref: FileRef): Promise<FileBytes> {
+      const door = sdk().door;
+      if (!door.file) throw new Error("This page cannot open a file.");
+      return bytesOf(await door.file(ref));
+    },
+    async download(ref: FileRef): Promise<boolean> {
+      const door = sdk().door;
+      if (!door.download) throw new Error("This page cannot open a file.");
+      return (await door.download(ref)) === true;
     },
   };
 }

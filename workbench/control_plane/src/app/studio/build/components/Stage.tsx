@@ -19,6 +19,7 @@ import { EmptyState } from "@/components/EmptyState";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
+import { pickWordsOf } from "@/lib/studio/filePick";
 import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
 import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
@@ -92,6 +93,12 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
     samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
   }), [pkg, hash, manifest, runKey]);
   const phone = device === "phone";
+  // STU-FILE Q6: the words of the button "Choose a file for <field> in <app>", from the draft manifest.
+  const pickWords = useMemo(() => {
+    const m = manifest && typeof manifest === "object" ? (manifest as { name?: unknown }) : {};
+    const fields = frameDoorFields(manifest);
+    return pickWordsOf(typeof m.name === "string" ? m.name : "", Object.entries(fields).map(([name, f]) => ({ name, fields: f })));
+  }, [manifest]);
   return (
     <div className="flex min-h-full flex-col items-center gap-2 p-4">
       <div data-part-label={screen.name} data-preview-frame={device}
@@ -103,7 +110,7 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
         {screensOn ? (
           <ScreenCellBoundary key={`${screen.name}:${runKey}`}>
             <CustomScreen key={`${screen.name}:${runKey}`} screenId={`screen:${screen.name}`} files={screen.files} entry={screen.entry}
-              door={door} author onNavigate={STAY} onConsoleEvent={onConsole} />
+              door={door} author onNavigate={STAY} onConsoleEvent={onConsole} pickWords={pickWords} />
           </ScreenCellBoundary>
         ) : (
           <p role="status" className="p-4 text-sm text-muted-foreground">

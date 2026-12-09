@@ -8,10 +8,16 @@ import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
 import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
+import { createRealDoor } from "@/lib/studio/realDoor";
+import { BYTES_REASON, NOT_A_FILE, PART_REFUSED, type FileBytes, type PickRequest } from "@/lib/studio/fileRef";
 import {
   APP_METHOD_NAMES,
+  ACCEPT_REASON,
   BridgeCallError,
   NO_ASK_REASON,
+  NO_PICKER_REASON,
+  TransferAnswer,
+  type ScreenFilePicker,
   SCREEN_CALL_LIMITS,
   runSeconds,
   type ScreenAskHandler,
@@ -264,8 +270,8 @@ describe("the screen SDK (L1a D4, D5)", () => {
     // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
     // STU-CF-R4: `me` is a value, the viewer of the screen.
     expect(Object.keys(cc)).toEqual(["door", "me", "rendered"]);
-    // STU-L1c D2: `door.read` and `door.run`, and no other method.
-    expect(Object.keys(cc.door)).toEqual(["read", "run"]);
+    // STU-L1c D2: `door.read` and `door.run`. STU-FILE Q6: `pickFile`, `file` and `download`, and no other method.
+    expect(Object.keys(cc.door)).toEqual(["read", "run", "pickFile", "file", "download"]);
     expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
@@ -948,5 +954,228 @@ describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
     expect(asked).toBe(0);
     await expect(run({ method: "door.run", args: ["object:quote.create", { title: "x" }] })).resolves.toEqual({ ok: true });
     expect(asked).toBe(1);
+  });
+});
+
+
+// ─── STU-FILE Q6 (slice 7, task 5775): the file methods of a screen ───────
+//
+// Mutations, each run once (2026-12-09), each turns a named case red:
+//   - drop `pickRequest` (the args check) of door.pickFile -> "the file methods refuse a path part that leaves the route".
+//   - drop the Content-Disposition check of the real door -> "refuses an answer with no Content-Disposition".
+//   - put an `await` before `picker.pick` -> "opens the picker before any wait".
+//   - drop the `upload_bytes` check -> "refuses a file over the cap before any read".
+//   - drop the `holdsBytes` check of `run` -> "door.run with a File is refused".
+//   - post the reply with no transfer list -> "moves the buffers of a file answer to the frame".
+describe("the file methods of a screen (STU-FILE Q6)", () => {
+  const PKG = "123e4567-e89b-12d3-a456-426614174000";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const REF = { object: "expense", record: RID, field: "receipt", id: FID };
+  const PNG = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "r.png", { type: "image/png" });
+
+  /** A picker that the test answers. `opened` counts the picks that reached it. */
+  function fakePicker(answer: () => Promise<File | null> = async () => PNG) {
+    const asked: PickRequest[] = [];
+    const picker: ScreenFilePicker = { pick: (req) => { asked.push(req); return answer(); } };
+    return { picker, asked };
+  }
+  /** A real door over a fetch that counts each call, so "no fetch runs" is a fact. */
+  function realOver(make: () => Response) {
+    const urls: string[] = [];
+    const door = createRealDoor({ packageId: PKG, actions: [], fetchImpl: (async (u: RequestInfo | URL) => { urls.push(String(u)); return make(); }) as unknown as typeof fetch });
+    return { door, urls };
+  }
+  const pick = (args: unknown) => ({ method: "door.pickFile", args: [args] });
+
+  it("the file methods refuse a path part that leaves the route", async () => {
+    const { door, urls } = realOver(() => new Response("", { status: 200 }));
+    const { picker, asked } = fakePicker();
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, limits: { calls_per_second: 1000 } });
+    for (const part of ["..", "%2e%2e", "a/b", "a\\b"]) {
+      for (const args of [{ object: part, field: "receipt" }, { object: "expense", field: part }]) {
+        await expect(d(pick(args))).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+      }
+      for (const ref of [{ ...REF, object: part }, { ...REF, field: part }, { ...REF, record: part }, { ...REF, id: part }]) {
+        await expect(d({ method: "door.file", args: [ref] })).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+        await expect(d({ method: "door.download", args: [ref] })).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+      }
+    }
+    for (const id of [FID.toUpperCase(), `${FID}/..`, "not-a-uuid"]) {
+      await expect(d({ method: "door.file", args: [{ ...REF, id }] })).rejects.toMatchObject({ code: "door_refused" });
+      await expect(d({ method: "door.download", args: [{ ...REF, record: id }] })).rejects.toMatchObject({ code: "door_refused" });
+    }
+    expect(asked).toEqual([]);
+    expect(urls).toEqual([]);
+  });
+
+  it("door.file and door.download refuse an answer with no Content-Disposition", async () => {
+    const { door, urls } = realOver(() => new Response(JSON.stringify({ records: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const saved: FileBytes[] = [];
+    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => saved.push(f) });
+    await expect(d({ method: "door.file", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
+    await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
+    expect(saved).toEqual([]);
+    expect(urls).toEqual([`/api/studio/packages/${PKG}/objects/expense/records/${RID}/files/${FID}`, `/api/studio/packages/${PKG}/objects/expense/records/${RID}/files/${FID}`]);
+  });
+
+  it("door.file moves the bytes to the frame, and refuses more than 10 MB", async () => {
+    const bytes = new Uint8Array([37, 80, 68, 70]).buffer;
+    const { door } = realOver(() => new Response(bytes.slice(0), { status: 200, headers: {
+      "Content-Type": "application/pdf", "Content-Length": "4", "Content-Disposition": "attachment; filename=\"a.pdf\"" } }));
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const out = await d({ method: "door.file", args: [REF] });
+    expect(out).toBeInstanceOf(TransferAnswer);
+    const t = out as TransferAnswer;
+    expect(t.value).toMatchObject({ name: "a.pdf", mime: "application/pdf", size: 4 });
+    expect(t.transfer).toEqual([(t.value as { bytes: ArrayBuffer }).bytes]);
+    const big: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => ({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(10_000_001) }) };
+    const d2 = screenDispatcher({ door: big, navigate: () => undefined });
+    expect(await codeOf(d2({ method: "door.file", args: [REF] }))).toBe("limit_exceeded");
+  });
+
+  it("door.file takes a slot of the read queue", async () => {
+    let running = 0;
+    let peak = 0;
+    const gates: (() => void)[] = [];
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: () => { running += 1; peak = Math.max(peak, running); return new Promise<FileBytes>((r) => gates.push(() => { running -= 1; r({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(1) }); })); } };
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const all = [1, 2, 3].map(() => d({ method: "door.file", args: [REF] }));
+    await new Promise((r) => setTimeout(r, 1));
+    expect(peak).toBe(2);
+    while (gates.length) { gates.shift()!(); await new Promise((r) => setTimeout(r, 1)); }
+    await Promise.all(all);
+  });
+
+  it("door.download saves the file through the parent and answers true", async () => {
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => ({ name: "proof.pdf", mime: "application/pdf", size: 3, bytes: new Uint8Array([1, 2, 3]).buffer }) };
+    const saved: FileBytes[] = [];
+    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => saved.push(f) });
+    await expect(d({ method: "door.download", args: [REF] })).resolves.toBe(true);
+    expect(saved.map((f) => [f.name, f.mime, f.bytes.byteLength])).toEqual([["proof.pdf", "application/pdf", 3]]);
+  });
+
+  it("opens the picker before any wait, so the activation of the click still holds", () => {
+    const { picker, asked } = fakePicker(() => new Promise(() => undefined));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker });
+    void d(pick({ object: "expense", field: "receipt", accept: "image/*" })).catch(() => undefined);
+    // No await ran: the picker opened in the same task as the message.
+    expect(asked).toEqual([{ object: "expense", field: "receipt", accept: "image/*" }]);
+    d.dispose();
+  });
+
+  it("checks the rate first, then the args", async () => {
+    const { picker, asked } = fakePicker();
+    let t = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, now: () => t, limits: { calls_per_second: 1 } });
+    await d(pick({ object: "expense", field: "receipt" }));
+    // The second call in the same second: runtime_busy, and the bad args are never read.
+    expect(await codeOf(d(pick({ object: "..", field: "receipt" })))).toBe("runtime_busy");
+    t = 2000;
+    expect(await codeOf(d(pick({ object: "..", field: "receipt" })))).toBe("door_refused");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("refuses a file over the cap before any read: no thumbnail and no upload", async () => {
+    const huge = { name: "big.png", type: "image/png", size: 15 * 1024 * 1024 + 1 } as unknown as File;
+    const { picker } = fakePicker(async () => huge);
+    let thumbs = 0;
+    let uploads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      upload: async () => { uploads += 1; return { id: FID, name: "x", mime: "image/png", size: 1 }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, thumbnail: async () => { thumbs += 1; return null; } });
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("limit_exceeded");
+    expect([thumbs, uploads]).toEqual([0, 0]);
+    expect(SCREEN_CALL_LIMITS.upload_bytes).toBe(15 * 1024 * 1024);
+  });
+
+  it("uploads the picked file through the door, and moves the thumbnail to the frame", async () => {
+    const { picker } = fakePicker();
+    const preview = new Uint8Array([255, 216, 255]).buffer;
+    const ups: unknown[][] = [];
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      upload: async (o, f, file) => { ups.push([o, f, file]); return { id: FID, name: "r.jpg", mime: "image/jpeg", size: 7 }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, thumbnail: async () => preview });
+    const out = (await d(pick({ object: "expense", field: "receipt" }))) as TransferAnswer;
+    expect(out.value).toEqual({ id: FID, name: "r.jpg", mime: "image/jpeg", size: 7, preview });
+    expect(out.transfer).toEqual([preview]);
+    expect(ups).toEqual([["expense", "receipt", PNG]]);
+  });
+
+  it("a door with no upload still opens the picker and makes the thumbnail, sends no byte, and answers id null", async () => {
+    const { picker, asked } = fakePicker();
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, thumbnail: async () => null });
+    const out = (await d(pick({ object: "expense", field: "receipt" }))) as TransferAnswer;
+    expect(out.value).toEqual({ id: null, name: "r.png", mime: "image/png", size: 8, preview: null });
+    expect(out.transfer).toEqual([]);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("answers null for a cancel, and refuses a type that the accept does not take", async () => {
+    const cancel = fakePicker(async () => null);
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker: cancel.picker });
+    await expect(d(pick({ object: "expense", field: "receipt" }))).resolves.toBeNull();
+    const wrong = fakePicker(async () => new File([new Uint8Array([1])], "a.csv", { type: "text/csv" }));
+    const d2 = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker: wrong.picker, thumbnail: async () => null });
+    await expect(d2(pick({ object: "expense", field: "receipt", accept: "image/*,.pdf" }))).rejects.toMatchObject({ code: "door_refused", reason: ACCEPT_REASON });
+  });
+
+  it("runs one pick at a time, and at most 20 in one mount", async () => {
+    let open: (f: File | null) => void = () => undefined;
+    const { picker } = fakePicker(() => new Promise((r) => { open = r; }));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, limits: { calls_per_second: 1000 } });
+    const first = d(pick({ object: "expense", field: "receipt" }));
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("runtime_busy");
+    open(null);
+    await first;
+    for (let i = 1; i < 20; i += 1) {
+      const p = d(pick({ object: "expense", field: "receipt" }));
+      open(null);
+      await p;
+    }
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("runtime_busy");
+    expect(SCREEN_CALL_LIMITS.uploads_per_mount).toBe(20);
+  });
+
+  it("with no picker, a pick gets door_refused", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined });
+    await expect(d(pick({ object: "expense", field: "receipt" }))).rejects.toMatchObject({ code: "door_refused", reason: NO_PICKER_REASON });
+  });
+
+  it("waits pick_seconds for a pick, in the SDK and in the dispatcher", async () => {
+    const { win, timeouts, posted } = runScreenSdk();
+    const cc = win.cc as { door: { pickFile: (o: unknown) => Promise<unknown>; file: (r: unknown) => Promise<unknown> } };
+    void cc.door.pickFile({ object: "expense", field: "receipt", accept: "image/*", extra: new Uint8Array(2) }).catch(() => undefined);
+    void cc.door.file({ ...REF, extra: 1 }).catch(() => undefined);
+    expect(timeouts.map((t) => t.ms)).toEqual([300_000, 30_000]);
+    // Only the named keys go up, so no method of the SDK takes bytes from the frame.
+    expect(posted.map((m) => m.args)).toEqual([[{ object: "expense", field: "receipt", accept: "image/*" }], [REF]]);
+    const { picker } = fakePicker(() => new Promise(() => undefined));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, limits: { pick_seconds: 0.01 } });
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("timeout");
+  });
+
+  it("door.run with a File is refused, and the ask handler never sees it", async () => {
+    let asked = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask: async () => { asked += 1; return {}; } });
+    for (const body of [{ data: { photo: PNG } }, { data: { photo: new ArrayBuffer(1) } }, { data: { list: [new Blob([])] } }]) {
+      await expect(d({ method: "door.run", args: ["object:expense.create", body] })).rejects.toMatchObject({ code: "door_refused", reason: BYTES_REASON });
+    }
+    expect(asked).toBe(0);
+  });
+
+  it("moves the buffers of a file answer to the frame", async () => {
+    const sent: { m: Record<string, unknown>; t?: unknown }[] = [];
+    const win = { postMessage: (m: Record<string, unknown>, _o: string, t?: unknown) => sent.push({ m, t }) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    const buf = new ArrayBuffer(3);
+    const dispatcher = Object.assign(async () => new TransferAnswer({ bytes: buf }, [buf]), { dispose: () => undefined });
+    const l = createBridgeListener({ slug: "s", nonce: "n", getFrame: () => frame, current: () => ({ dispatcher }) });
+    l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.file", args: [], slug: "s", nonce: "n" } } as unknown as MessageEvent);
+    await new Promise((r) => setTimeout(r, 1));
+    expect(sent).toEqual([{ m: { __ccsdk: true, id: "r1", result: { bytes: buf } }, t: [buf] }]);
   });
 });
