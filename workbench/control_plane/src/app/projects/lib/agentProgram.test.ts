@@ -294,6 +294,10 @@ describe("the numbers that filter", () => {
     expect(shown).toEqual(["boss", "lane-ci1", "lane-ci2"]);
   });
 
+  it("the wait share label differs from the Now count label", () => {
+    expect(WAIT_SHARE_COPY.label).not.toBe(FACT_WORDS.people);
+  });
+
   it("Waits on people goes to the People row of the oldest wait", () => {
     const filter = fact(now, "people")!.filter!;
     expect(filter.kind).toBe("people");
@@ -320,7 +324,7 @@ describe("AMR-16: the wait share", () => {
     const flow = flowOf({ nowMs: NOW, waitShare: share(), admin: true });
     expect(flow.facts.map((f) => f.key)).toEqual(["merged", "released", "next", "release", "wait_share"]);
     const f = fact(flow, "wait_share")!;
-    expect(factText(f)).toBe("Waits on people 62% of run time today");
+    expect(factText(f)).toBe("Wait share 62% of run time today");
     expect(f.filter).toBeNull();
     // The figure gives the group data, so it no longer reads one "—".
     expect(groupEmpty(flow)).toBe(false);

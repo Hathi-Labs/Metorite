@@ -115,8 +115,8 @@ describe("AMR-16: the wait share fact", () => {
     for (const compact of [false, true]) {
       const html = renderToStaticMarkup(createElement(AgentProgramStrip, { groups: flow(true), compact }));
       expect(html).toContain('data-agent-program-fact="wait_share"');
-      expect(html).toContain("Waits on people 62% of run time today");
-      expect(html).toContain('aria-label="How Waits on people is counted"');
+      expect(html).toContain("Wait share 62% of run time today");
+      expect(html).toContain('aria-label="How Wait share is counted"');
       // Plain text: no filter button, and no warning tone.
       expect(html).not.toContain("text-warning");
     }

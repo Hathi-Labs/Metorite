@@ -145,9 +145,9 @@ export interface ProgramRead {
 
 /** The words of the wait share. "of run time", never "of cycle time" (owner, 2026-12-09). */
 export const WAIT_SHARE_COPY = {
-  label: "Waits on people",
+  label: "Wait share",
   asks: "Asks only: the time from an agent's question to the person's answer.",
-  window: "Today, in UTC.",
+  window: "Runs that ended today, in UTC.",
   rule: "Person time / (person time + agent time).",
   reach: "Only the runs you can see.",
 } as const;
@@ -163,7 +163,7 @@ export function waitShareCounts(runs: number, finished: number): string {
 }
 
 /**
- * AMR-16 (task 4299). The fact "Waits on people 62% of run time today", in the
+ * AMR-16 (task 4299). The fact "Wait share 62% of run time today", in the
  * Flow today group. Null with no wait share in the read, and under a People
  * choice: the server counts the runs of everyone that the viewer can see, so
  * the figure would not match the narrowed map. Its help holds the rule and

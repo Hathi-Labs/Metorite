@@ -31,7 +31,7 @@
  * control (D-PC-13). A dismiss stays for the member and the project
  * (`lib/agentMapPrefs.ts`), until a new kind or a new subject comes.
  *
- * AMR-16 (task 4299): Flow today can hold "Waits on people 62% of run time
+ * AMR-16 (task 4299): Flow today can hold "Wait share 62% of run time
  * today". A fact with `help` draws the rule in an `InfoTip`, the one help
  * control, so a tap and a key reach it. It is plain text, with no filter.
  *

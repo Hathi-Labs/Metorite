@@ -1791,7 +1791,7 @@ owner approved seven picks on 2026-12-09 (answer `77cafcb2`). This section
 records them.
 
 **The interaction.** A member opens the Agents view of a project. The Flow
-today group of the program strip reads "Waits on people 62% of run time
+today group of the program strip reads "Wait share 62% of run time
 today". A tap or a click on its help control shows the rule and the counts.
 
 **The rules.**
@@ -1805,10 +1805,10 @@ today". A tap or a click on its help control shows the rule and the counts.
    holds. The words say "of run time", never "of cycle time".
 3. **The window** is today, the UTC day (`_TODAY_UTC`). A run counts when
    `coalesce(ended_at, last_activity_at)` is today. A measured run has an
-   `ended_at`, so that is the day it ended.
+   `ended_at`, so that is the day it ended. A run counts when it ended today, and it counts in full.
 4. **The floor.** The figure is absent when fewer than 5 finished tasks have a
    measured run in the window (`capacity_advice.FLOOR_ITEMS`). A finished task
-   is one that `analytics.cycle_cte_sql` counts as done, with its finish today.
+   is one that `analytics.cycle_cte_sql` counts as done, with its finish today. A task that was done earlier this week counts on its first finish, as `cycle_cte_sql` counts it, so it does not count again today.
    The figure is also absent with no measured run, and when the two times add
    up to 0.
 5. **A People choice hides the fact.** The UI hides it, and the server read
@@ -1820,7 +1820,9 @@ today". A tap or a click on its help control shows the rule and the counts.
    sends `viewer`, as before.
 7. **Rollout.** `WAIT_SHARE_ORGS`, empty by default. Its one reader is
    `gateway.wait_share_flag.wait_share_allowed`. Off, the key is not in the
-   answer.
+   answer. Before the flag flips, run EXPLAIN ANALYZE of the statement on a
+   reduced copy of production. An index on (organization_id, ended_at) is a
+   later slice if the cost is high.
 
 **The shape.** `wait_share` on `detail=summary` and `detail=tree`, in the
 order of `agent_summary.WAIT_SHARE_KEYS`:
