@@ -354,18 +354,54 @@ function manifestOf(args: Record<string, unknown>, result: string | undefined): 
   return resultObject(result)?.manifest;
 }
 
+/** The check tools: for them `ok: false` means the check ran and found problems. */
+const CHECK_TOOLS: Record<string, { object: string; kind: StepKind }> = {
+  studio_validate: { object: "the app", kind: "think" },
+  studio_patch: { object: "the changes", kind: "think" },
+  studio_check_look: { object: "how the app looks", kind: "run" },
+};
+
+/** Does the result have the shape of a finished check (a list of problems, or a look verdict)? */
+function checkShape(result: string | undefined): boolean {
+  const obj = resultObject(result);
+  if (obj) return Array.isArray(obj.errors) || Array.isArray(obj.failed) || typeof obj.look === "string";
+  return /["']errors["']\s*:\s*\[/.test(result ?? "") || /["']look["']\s*:/.test(result ?? "");
+}
+
+/** How many problems a finished check found. Null when a cut result does not say. */
+function problemCount(result: string | undefined): number | null {
+  const obj = resultObject(result);
+  if (!obj) return null;
+  const list = Array.isArray(obj.errors) && obj.errors.length > 0 ? obj.errors
+    : Array.isArray(obj.failed) ? obj.failed : obj.errors;
+  return Array.isArray(list) ? list.length : null;
+}
+
+/** A check tool: a check that found problems is done. Only a refusal or a tool error is failed. */
+function checkToolStep(bare: string, result: string | undefined, status: StepStatus): StudioStep {
+  const { object, kind } = CHECK_TOOLS[bare];
+  const running = status === "running";
+  if (running) return { kind, label: `Checking ${object}`, status };
+  const ran = status !== "failed" && !refusedLike(result) && (resultOk(result) !== false || checkShape(result));
+  if (!ran) return { kind, label: `Could not check ${object}`, status: "failed" };
+  if (resultOk(result) !== false) return { kind, label: `Checked ${object}`, status };
+  if (resultWord(result, "look") === "unchecked") {
+    return { kind, label: `Could not check ${object} yet`, status: "done" };
+  }
+  const n = problemCount(result);
+  return { kind, label: n === null || n === 0 ? `Checked ${object}: problems found` : `Checked ${object}: ${plural(n, "problem")}`, status: "done" };
+}
+
+const refusedLike = (result: string | undefined): boolean => /^\s*Refused:/.test(result ?? "");
+
 function appStep(bare: string, args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
   const running = status === "running";
   // `studio_draft` and `studio_patch` run read-only and store nothing. Only `studio_save` changes the app.
-  const readOnly = bare !== "studio_save";
   const summary = appSummary(manifestOf(args, result));
-  if (readOnly) {
-    const lead = bare === "studio_draft" ? (running ? "Drafting the app" : "Drafted the app")
-      : running ? "Checking the changes" : "Checked the changes";
-    if (!running && callFailed(result, status)) {
-      return { kind: "think", label: bare === "studio_draft" ? "Could not draft the app" : "Could not check the changes", status: "failed" };
-    }
-    return { kind: "think", label: summary && bare === "studio_draft" ? `${lead}: ${summary}` : lead, status };
+  if (bare === "studio_draft") {
+    const lead = running ? "Drafting the app" : "Drafted the app";
+    if (!running && callFailed(result, status)) return { kind: "think", label: "Could not draft the app", status: "failed" };
+    return { kind: "think", label: summary ? `${lead}: ${summary}` : lead, status };
   }
   const lead = running ? "Updating the app" : "Updated the app";
   if (!running && callFailed(result, status)) return { kind: "edit", label: "The app did not save", status: "failed" };
@@ -379,13 +415,15 @@ export function describeStudioStep(
   result: string | undefined,
   status: StepStatus,
 ): StudioStep | null {
+  // A Stop comes first, for every tool: the member stopped it, so it did not run. It is not a failure.
+  if (status !== "running" && bare !== "studio_file_save" && bare !== "studio_check_screen" && notApproved(result)) {
+    const done = describeOne(bare, args, undefined, "done");
+    if (done) return { kind: "other", label: didNotLabel(done.label, bare), status: "done" };
+  }
   const step = describeOne(bare, args, result, status);
   if (!step || status === "running" || step.status === "failed") return step;
-  // The save and the check read their own result. For the rest, a refusal is no done act.
-  if (bare === "studio_file_save" || bare === "studio_check_screen") return step;
-  if (step.kind === "edit" && notApproved(result)) {
-    return { kind: "other", label: didNotLabel(step.label, bare), status: "done" };
-  }
+  // The save and the check read their own result. The check tools read ok: false as problems found.
+  if (bare === "studio_file_save" || bare === "studio_check_screen" || bare in CHECK_TOOLS) return step;
   if (callFailed(result, status)) {
     return { kind: step.kind === "read" ? "read" : "other", label: couldNotLabel(step.label, bare), status: "failed" };
   }
@@ -414,8 +452,11 @@ function describeOne(
         label: running ? "Reading the files" : count !== null ? `Read ${plural(count, "file")}` : "Read the files",
       };
     }
-    case "studio_save":
+    case "studio_validate":
     case "studio_patch":
+    case "studio_check_look":
+      return checkToolStep(bare, result, status);
+    case "studio_save":
     case "studio_draft":
       return appStep(bare, args, result, status);
     case "studio_interview":
