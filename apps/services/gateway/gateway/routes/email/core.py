@@ -1472,13 +1472,20 @@ async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            # Task 5779, the read guard: one row for each (filename, size),
-            # the oldest, so a copy that a sync left shows once.
+            # Task 5779, the read guard: in a Gmail mailbox, one row for each
+            # (filename, size, type), the oldest, so a copy that a sync left
+            # shows once. IMAP and Outlook keep each row: their key holds.
             "SELECT * FROM ("
-            " SELECT DISTINCT ON (filename, size_bytes)"
-            "  id, filename, mime_type, size_bytes, download_url "
-            " FROM email_attachments WHERE message_id = :mid"
-            " ORDER BY filename, size_bytes, created_at ASC NULLS LAST, id"
+            " SELECT DISTINCT ON (ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            "  ea.id, ea.filename, ea.mime_type, ea.size_bytes, ea.download_url"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id = :mid"
+            " ORDER BY ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY filename"
         ),
         {"mid": message_id},
@@ -1510,14 +1517,18 @@ async def _fetch_attachments_batch(
         return out
     result = await db.execute(
         text(
-            # Task 5779, the read guard: one row for each (filename, size)
-            # of a mail, the oldest, as in _fetch_attachments.
+            # Task 5779, the read guard, as in _fetch_attachments.
             "SELECT * FROM ("
-            " SELECT DISTINCT ON (message_id, filename, size_bytes)"
-            "  message_id, id, filename, mime_type, size_bytes "
-            " FROM email_attachments WHERE message_id::text = ANY(:mids)"
-            " ORDER BY message_id, filename, size_bytes,"
-            "  created_at ASC NULLS LAST, id"
+            " SELECT DISTINCT ON (ea.message_id, ea.filename, ea.size_bytes,"
+            "  ea.mime_type, CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            "  ea.message_id, ea.id, ea.filename, ea.mime_type, ea.size_bytes"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id::text = ANY(:mids)"
+            " ORDER BY ea.message_id, ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            "  ea.created_at ASC NULLS LAST, ea.id"
             ") a ORDER BY message_id, filename"
         ),
         {"mids": [str(m) for m in message_ids]},

@@ -231,6 +231,11 @@ upd AS (
    WHERE ea.id = hit.id
      AND (ea.provider_part_id IS NULL
           OR ea.provider_part_id = CAST(:provider_part_id AS text))
+     -- No dead row when nothing changes (an IMAP or Outlook re-fetch).
+     AND (ea.provider_part_id IS DISTINCT FROM
+              COALESCE(CAST(:provider_part_id AS text), ea.provider_part_id)
+          OR ea.provider_attachment_id IS DISTINCT FROM
+              CAST(:provider_attachment_id AS text))
      AND NOT EXISTS (
            SELECT 1 FROM email_attachments y
             WHERE y.message_id = m.id

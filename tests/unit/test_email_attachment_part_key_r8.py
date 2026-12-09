@@ -479,3 +479,28 @@ class TestReadGuard:
         assert [a.filename for a in one] == ["b.pdf", "model-comparison.xlsx"]
         assert one[1].id == first  # the oldest copy is the one shown
         assert [a.id for a in many[m.id]] == [a.id for a in one]
+
+    async def test_the_reader_keeps_two_real_outlook_files(self, private_db):
+        """The guard is for Gmail only. An Outlook mail can hold two real
+        files with one name and one size (review P2), and the reader shows
+        both."""
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from gateway.routes.email.core import (
+            _fetch_attachments,
+            _fetch_attachments_batch,
+        )
+
+        db = private_db
+        m = _message(db, _tenant(db, "microsoft"))
+        a = _legacy_row(db, m, "AAMk1", name="scan.pdf", size=9)
+        b = _legacy_row(db, m, "AAMk2", name="scan.pdf", size=9)
+        eng = create_async_engine(db.url.render_as_string(hide_password=False))
+        try:
+            async with eng.connect() as conn:
+                one = await _fetch_attachments(conn, m.id)
+                many = await _fetch_attachments_batch(conn, [m.id])
+        finally:
+            await eng.dispose()
+        assert sorted(x.id for x in one) == sorted([a, b])
+        assert sorted(x.id for x in many[m.id]) == sorted([a, b])

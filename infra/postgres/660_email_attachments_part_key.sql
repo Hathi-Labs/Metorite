@@ -60,11 +60,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS email_attachments_message_part_uq
 COMMIT;
 
 -- ── FORCE RLS ───────────────────────────────────────────────────────────────
--- email_attachments and email_messages can carry FORCE ROW LEVEL SECURITY.
--- Then the owner sees no row with no tenant bound (Cloud SQL). So the
--- collapse runs once with no tenant bound, for a database with no policy,
--- and then once for each organization with a local set_config, as 634 does.
--- A role that bypasses RLS does all the work in the first pass.
+-- A role that bypasses RLS (a superuser, the production runner) does all
+-- the work in one unbound pass. A role that RLS binds sees no row with no
+-- tenant bound (Cloud SQL). When email_attachments has RLS, such a role
+-- runs one more pass for each organization with a local set_config, as 634
+-- does. When it does not, but email_insights (always RLS, 231) or another
+-- joined table does, the role would see no insight, and the DELETE would
+-- cascade an insight away. Then the file collapses nothing and says so.
+-- The bind is set only for a pass per organization: an empty setting
+-- breaks a later column DEFAULT of current_setting(...)::uuid in the same
+-- session (608), and the R8 template build runs the ladder in one session.
 --
 -- The gap: old code runs between this file and the restart, and it can add
 -- one more Gmail copy. The new insert adopts one legacy row, and the read
@@ -77,12 +82,31 @@ DECLARE
     n bigint;
     total bigint := 0;
     groups bigint := 0;
+    bypass boolean;
+    bound_passes boolean;
 BEGIN
+    SELECT rolsuper OR rolbypassrls INTO bypass
+      FROM pg_roles WHERE rolname = current_user;
+    -- A pass per organization runs when email_attachments has RLS and the
+    -- role does not bypass it.
+    bound_passes := NOT bypass AND EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid = 'email_attachments'::regclass AND relrowsecurity);
+    -- A role that RLS binds on email_insights, with no pass per
+    -- organization, sees no insight. Its DELETE would cascade the insight
+    -- away, so it collapses nothing (review P2).
+    IF NOT bypass AND NOT bound_passes AND EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid IN ('email_messages'::regclass, 'email_accounts'::regclass,
+                       'email_insights'::regclass)
+           AND relrowsecurity) THEN
+        RAISE NOTICE '660: skipped the collapse: the role cannot see every email_insights row. Run this file again as a role that bypasses RLS.';
+        RETURN;
+    END IF;
+
     FOR org IN SELECT NULL::uuid UNION ALL
                SELECT id FROM organization
-                WHERE EXISTS (SELECT 1 FROM pg_class
-                               WHERE oid = 'email_attachments'::regclass
-                                 AND relrowsecurity)
+                WHERE bound_passes
     LOOP
         IF org IS NOT NULL THEN
             PERFORM set_config('app.tenant_id', org::text, true);
@@ -163,11 +187,8 @@ BEGIN
 
         DROP TABLE pg_temp.att_660_map;
     END LOOP;
-    -- Reset only after a bind. An empty setting breaks a later column
-    -- DEFAULT of current_setting(...)::uuid in the same session (608), and
-    -- the R8 template build runs the ladder in one session.
-    IF EXISTS (SELECT 1 FROM pg_class
-                WHERE oid = 'email_attachments'::regclass AND relrowsecurity) THEN
+    -- Reset only after a bind (see the header).
+    IF bound_passes THEN
         PERFORM set_config('app.tenant_id', '', true);
     END IF;
 
