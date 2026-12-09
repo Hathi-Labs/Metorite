@@ -13,6 +13,7 @@
  * Tokens only: the chip is a `bg-card` box with a `border-border` edge.
  */
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Modal from "@/components/ui/Modal";
@@ -118,14 +119,15 @@ export function SentChips({ files, sessionId }: { files: readonly NotedFile[]; s
           <img src={workspaceFileUrl(sessionId, open.path)} alt={open.name} className="mx-auto h-[75vh] w-full max-w-full object-contain" />
         )}
       </Modal>
-      {viewing && (
+      {viewing && typeof document !== "undefined" && createPortal(
         <ArtifactViewerModal
           origin="workspace"
           sessionId={sessionId}
           entry={{ path: viewing.path, name: viewing.name, size: 0, modified_at: "", mime_type: "" }}
           readOnly
           onClose={() => setViewing(null)}
-        />
+        />,
+        document.body,
       )}
     </div>
   );

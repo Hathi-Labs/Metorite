@@ -146,9 +146,10 @@ _KINDS = KIND_NAMES
 _GRID_KINDS = frozenset({"xlsx", "xlsm", "csv", "tsv", "ods"})
 _GRID_CUT_NOTE = (
     "[This sheet is longer than the text above. For a count, a sum or a lookup "
-    "over all its rows, load the file as a dataset with the data tools "
-    "(data_query) when they are available. Do not add up the rows above and "
-    "call that the total.]"
+    "over all its rows, use a tool that reads the whole file, such as "
+    "compute_run, when it is available. If no such tool is available, say that "
+    "you read only part of the sheet. Do not call a sum of the rows above the "
+    "total.]"
 )
 
 _DATA_NOTE = (

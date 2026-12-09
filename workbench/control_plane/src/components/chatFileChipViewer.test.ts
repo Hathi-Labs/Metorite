@@ -20,6 +20,10 @@ describe("the chat file chip", () => {
   it("opens it read-only, so a chip never deletes an upload", () => {
     expect(chips).toMatch(/<ArtifactViewerModal[^>]*\n?\s*origin="workspace"[\s\S]*?readOnly/);
   });
+  it("mounts the viewer in a portal, outside the editable bubble", () => {
+    expect(chips).toContain("createPortal(");
+    expect(chips).toContain("document.body");
+  });
   it("matches the Artifacts card, which opens the same modal", () => {
     expect(source("../app/artifacts/page.tsx")).toContain("ArtifactViewerModal");
     expect(source("./AgentChat.tsx")).toContain("<ArtifactViewerModal");
