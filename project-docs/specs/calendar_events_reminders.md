@@ -1821,6 +1821,19 @@ CE-11 and CE-13.
 10. **The guide.** `docs/calendar_connect.md` holds the member steps and the
     admin steps (CE-14). The panel "How to connect" shows the same steps.
 
+11. **Private events (CE-10g, task 5841).** A synced copy (`external`) is
+    the owner's alone. No other member sees it, even with a seat on it. The
+    attendee arm of `_visible_ids` never matches an `external` row. Fence:
+    `tests/unit/test_calendar_private_events_r8.py`. The sync does not read
+    Google `visibility` or Outlook `sensitivity` yet. A later lens that
+    shows the time of one member to another must read them, and must show
+    "Busy" for a private or confidential event.
+12. **Reminders of synced events (CE-10g).** A synced event gets no Metorite
+    reminder by default. Google and Outlook already remind the member, and a
+    second default doubles the alert. A lead time that the member sets by
+    hand on the copy (`lead_minutes`, §2) fires through CE-6 `event_soon`,
+    when CE-6 ships.
+
 ### 8.2 Write with read (CE-11)
 
 D138 (2026-10-29): CE-11 ships beside CE-10, and both providers ship
