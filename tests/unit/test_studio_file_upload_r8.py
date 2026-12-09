@@ -1221,8 +1221,11 @@ def test_r8_the_card_names_each_staged_file_and_the_spend_claims_those(world, ca
     assert card["files"] == [{"field": "pdf", "change": "add", "name": "Receipt März.pdf"}]
     assert got["mine"] not in json.dumps(card)
     stored = _stored_request(world, got["rid"])
+    # Verifier P2-A: the stored call holds the stamp of the record that the ask read, and no file text.
+    assert stored["call"]["if_match"]
     plain = request_store.call_digest(
-        invoke._door_call(world.pid, "change", "object:invoice.update", payload),
+        invoke._door_call(world.pid, "change", "object:invoice.update", payload,
+                          if_match=stored["call"]["if_match"]),
         request_store.studio_binding(OWEN, invoke.REQUEST_APP, world.pid))
     assert stored["digest"] == plain
     status, answer = got["spent"]
@@ -1299,9 +1302,78 @@ def test_r8_the_card_names_each_file_that_the_claim_takes_in_any_case_of_the_id(
     assert sorted(r[0] for r in claimed) == sorted([got["one"], got["two"]])
     later = got["later"]["card"]
     assert later["files"] == [{"field": "photos", "change": "keep"},
-                              {"field": "photos", "change": "remove"}]
+                              {"field": "photos", "change": "remove", "name": "Back.pdf"}]
     assert later["title"] == "Change a record of invoice. Remove 1 file."
     assert got["one"] not in json.dumps(later) and got["two"] not in json.dumps(card)
+
+
+def test_r8_a_write_between_the_ask_and_approve_refuses_the_spend(world, cards) -> None:
+    """Verifier P2-A of slice 9. The card of Owen keeps the one photo that
+    record 2 holds. Then a direct update adds Extra.pdf to the field. The
+    stored body names only the first photo, so a spend would release Extra.pdf,
+    and the sweep would delete its bytes. The stored call holds the stamp of
+    the record at the ask, so the spend refuses with 409 ``record_changed`` and
+    a plain sentence. Extra.pdf stays claimed and not released, and the field
+    keeps both files. Mutation (2026-12-09): drop the ``_record_unmoved`` call
+    of ``_run_spend`` -> red."""
+    async def go() -> dict[str, Any]:
+        first = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="First.pdf")
+        extra = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Extra.pdf")
+        return {"first": first, "extra": extra}
+
+    ids = _run(world, go)
+    held = _write(world, "update", {"photos": [{"id": ids["first"]}]}, rid=world.r2)
+    assert not isinstance(held, Exception), held
+
+    async def ask() -> dict[str, Any]:
+        status, asked = await _ask_only(world, OWEN, {"id": world.r2, "data": {
+            "title": "Two, checked", "photos": [{"id": ids["first"]}]}})
+        assert status == 202, asked
+        return asked
+
+    asked = _run(world, ask)
+    stored = _stored_request(world, str(asked["request_id"]))
+    assert stored["call"]["if_match"], stored["call"]
+    assert stored["card"]["files"] == [{"field": "photos", "change": "keep"}]
+    # The race: a direct write adds a file after the card was made.
+    moved = _write(world, "update", {"photos": [{"id": ids["first"]}, {"id": ids["extra"]}]}, rid=world.r2)
+    assert not isinstance(moved, Exception), moved
+
+    async def spend() -> tuple[int, Any]:
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "change", None, rid)
+
+    status, detail = _run(world, spend)
+    assert (status, detail["code"]) == (409, "record_changed"), detail
+    assert detail["message"] == invoke.RECORD_MOVED_TEXT
+    row = _row(world, ids["extra"])
+    assert row["record_id"] == world.r2 and row["released_at"] is None
+    assert _data(world, world.r2)["photos"] == [{"id": ids["first"]}, {"id": ids["extra"]}]
+    assert _data(world, world.r2).get("title") == "Two"
+
+
+def test_r8_a_card_with_too_many_files_is_refused_with_422(world, cards) -> None:
+    """Verifier P3-1 of slice 9. A ``many`` file field with more than
+    ``MAX_FILES_PER_FIELD`` ids gets the 422 of the store at the ask, with the
+    words of the store, and no card. It was a 500 before. Mutation
+    (2026-12-09): drop the cap of ``_ask_files`` -> red."""
+    many = [{"id": str(uuid.uuid4())} for _ in range(objects_store.MAX_FILES_PER_FIELD + 1)]
+
+    async def go() -> tuple[int, Any]:
+        return await _ask_only(world, OWEN, {"id": world.r1, "data": {"photos": many}})
+
+    status, detail = _run(world, go)
+    assert status == 422, detail
+    assert detail["code"] == "field_invalid"
+    assert detail["fieldErrors"] == [{"field": "photos", "message": (
+        f"Field `photos` holds at most {objects_store.MAX_FILES_PER_FIELD} files.")}]
+    runs = _admin(world, "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e",
+                  e=OWEN.lower())
+    assert runs[0][0] == 0
 
 
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────

@@ -267,8 +267,9 @@ def _unshowable(value: Any) -> bool:
 #: STU-FILE Q3. The most file entries of one card.
 MAX_CARD_FILES = 200
 _CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
-#: STU-FILE Q3 (D8 rule 1). The change of one file on a card. Only ``add``
-#: holds a name: the name of the staged upload.
+#: STU-FILE Q3 (D8 rule 1). The change of one file on a card. ``add`` holds
+#: the name of the staged upload, and ``remove`` may hold the name of the file
+#: that the record holds. No entry holds an id.
 CARD_FILE_CHANGES = frozenset({"add", "keep", "remove", "unknown"})
 
 
@@ -283,9 +284,9 @@ def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, st
         if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
                 or change not in CARD_FILE_CHANGES):
             raise ValueError("a file of a card is a field key and a change")
-        if change == "add":
-            if not isinstance(name, str) or not 0 < len(name) <= 255:
-                raise ValueError("an added file of a card has a name")
+        if change == "add" and (not isinstance(name, str) or not 0 < len(name) <= 255):
+            raise ValueError("an added file of a card has a name")
+        if change in ("add", "remove") and isinstance(name, str) and 0 < len(name) <= 255:
             out.append({"field": field, "change": change, "name": name})
         else:
             out.append({"field": field, "change": change})

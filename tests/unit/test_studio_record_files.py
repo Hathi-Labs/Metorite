@@ -1338,9 +1338,11 @@ def test_a_card_keeps_only_the_field_the_change_and_the_name_of_a_file() -> None
     assert app_requests._clean_files([
         {"field": "receipt", "change": "add", "name": "r.png", "id": "x"},
         {"field": "receipt", "change": "keep", "name": "ignored", "id": "y"},
-        {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown"},
+        {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown", "name": "x"},
+        {"field": "photos", "change": "remove", "name": "old.pdf"},
     ]) == [{"field": "receipt", "change": "add", "name": "r.png"}, {"field": "receipt", "change": "keep"},
-           {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown"}]
+           {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown"},
+           {"field": "photos", "change": "remove", "name": "old.pdf"}]
     assert app_requests._clean_files(None) == []
     for bad in ({"field": "../x", "change": "add", "name": "r"}, {"field": "receipt", "change": "add", "name": ""},
                 {"field": "receipt", "change": "add", "name": "a" * 256}, {"field": "receipt", "change": "swap"},
