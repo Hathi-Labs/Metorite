@@ -342,6 +342,9 @@
     text("bc-user-label", windows ? "Domain user (DOMAIN\\user)" : "User name");
     text("bc-secret-label", windows ? "Password" : "Web service access key");
     $("bc-plain-note").hidden = $("bc-tls").value !== "plain";
+    // BC-OP-BJ1: 7048 is an assumption until the customer confirms the port.
+    var port = $("bc-port").value.trim();
+    $("bc-port-note").hidden = port !== "" && port !== "7048";
   }
 
   function bcBody() {
@@ -519,6 +522,7 @@
 
   $("bc-tls").addEventListener("change", paintBcNotes);
   $("bc-auth").addEventListener("change", paintBcNotes);
+  $("bc-port").addEventListener("input", paintBcNotes);
   $("bc-test").addEventListener("click", testBc);
   $("bc-pin-yes").addEventListener("click", function () {
     if (!pendingPin) { return; }

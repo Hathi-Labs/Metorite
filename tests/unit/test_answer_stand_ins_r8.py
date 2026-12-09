@@ -72,12 +72,21 @@ And the rest:
   record finds none. ``test_a_revoke_between_the_two_reads_gets_403``.
 * M22. ``R`` ``_ACTIVE_STAND_IN_SQL`` reads past the tenant (no FORCE RLS).
   ``test_a_record_of_another_org_with_the_same_emails_gives_no_right``.
+
+SW-121c (task 5039) adds one case: the chat tools of ``skill_projects/stand_ins.py``
+run through the skill's own client against these routes.
+
+* M23. ``add_answer_stand_in`` sends ``via`` ``settings``.
+  ``test_the_chat_tool_writes_one_record_with_via_chat``.
 """
 
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -860,3 +869,79 @@ async def test_with_only_the_addressee_flag_the_routes_404_and_a_stand_in_is_ref
     _refused(sent, ADDRESSEE_ONLY)
     (stored,) = _records(s)
     assert stored.revoked_at is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the chat tools (SW-121c, task 5039)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@contextlib.asynccontextmanager
+async def _chat_as(p: Any, user: Any, monkeypatch: Any):
+    """The member in the chat: each call of a ``skill_projects`` tool goes
+    through the skill's own client to the real ``/projects`` router, as
+    *user*, on the app role under FORCE RLS."""
+    import skill_projects.client as client
+    from acb_common.db import clear_tenant, release_tenant
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+    from tests.unit.test_agent_runs_r8 import _app
+
+    app = _app({"chat": user})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(client, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kw: real(transport=httpx.ASGITransport(app=app),
+                                      headers={"x-test-as": "chat"}, **kw),
+        TransportError=httpx.TransportError, Response=httpx.Response))
+    monkeypatch.setattr(client, "gateway_url", lambda: "http://projects.test")
+    monkeypatch.setattr(client, "current_user_email", lambda: user.email)
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            yield
+    finally:
+        release_tenant(scope)
+
+
+@_DB_GATE
+async def test_the_chat_tool_writes_one_record_with_via_chat(s, monkeypatch) -> None:
+    """SW-121c "Done when": the member asks the chat to let an admin answer.
+    One card shows. Approve writes one record with ``via`` ``chat``, and the
+    session names the giver. Decline writes nothing. A run with no person
+    present writes nothing. The remove tool then ends the record.
+
+    Mutation: ``stand_ins.add_answer_stand_in`` sends ``via`` ``settings`` ->
+    red. Mutation: it drops the ``no_person_present()`` check -> red, because
+    the stub card approves."""
+    from acb_common.no_person import no_person_scope
+    from skill_projects import stand_ins
+
+    from tests.unit._projects_agent_fakes import approve, deny
+
+    declined = deny(monkeypatch)
+    async with _chat_as(s.p, s.lead, monkeypatch):
+        await stand_ins.add_answer_stand_in(NAMED_ADMIN)
+    assert len(declined) == 1 and _records(s) == []
+
+    asked = approve(monkeypatch)
+    with no_person_scope():
+        async with _chat_as(s.p, s.lead, monkeypatch):
+            nobody = await stand_ins.add_answer_stand_in(NAMED_ADMIN)
+    assert nobody.startswith("Refused:") and asked == [] and _records(s) == []
+
+    async with _chat_as(s.p, s.lead, monkeypatch):
+        said = await stand_ins.add_answer_stand_in(NAMED_ADMIN)
+        listed = await stand_ins.answer_stand_ins()
+    assert len(asked) == 1, said
+    assert "can then answer agent questions that are addressed to you" in asked[0]["context"]
+    (row,) = _records(s)
+    assert (row.giver, row.stand_in, row.created_via) == (LEAD, NAMED_ADMIN, "chat")
+    assert row.organization_id is not None and str(row.organization_id) == str(s.org)
+    assert row.revoked_at is None and row.expires_at is None
+    assert f"record_id: {row.id}" in said and f"record_id: {row.id}" in listed
+
+    async with _chat_as(s.p, s.lead, monkeypatch):
+        ended = await stand_ins.remove_answer_stand_in(record_id=str(row.id))
+    assert ended.startswith("Ended."), ended
+    (row,) = _records(s)
+    assert row.revoked_at is not None and row.revoked_by == LEAD

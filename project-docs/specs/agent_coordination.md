@@ -8,6 +8,8 @@
 
 **AMR-25 (one origin for the lines of a dispatcher, task 5125, §3.12.17 rule 9) is built, 2026-12-04, not merged.**
 
+**AMR-26 (one origin for the tree lines of a card, task 5703, §3.12.17 rule 10) is built, 2026-12-08, not merged.**
+
 **CIV-14g (the watcher hand-off of the answer rule, §5.8) is built, not merged, 2026-11-07.**
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
@@ -1381,6 +1383,17 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch, a lone line or an agent lights its pair. On a run that two branches share, both light. A pointer on a tree line lights no line. The rest dims. A pick of an agent does the same.
    - **Pan.** No line takes pointer events, so a drag that starts on a line pans the map. The page finds the line under the pointer from the points of the route (`linesAt`).
    - **The SW-106 map.** The same rule holds. With "Group by machine" on, the lanes stand left of the sessions, so the group leaves the left side of the card.
+
+10. **One origin for the tree lines of a card (AMR-26, task 5703, owner).** This rule amends rules 5 and 8. A person card with 10 sessions had 10 exit points.
+    - **One point.** The tree lines that leave one side of a card start at ONE point. On the right side, it is the middle of the card.
+    - **The trunk.** Two or more tree lines that leave the right side share one stub and one upright lane. One branch goes to each child, with a dot where it leaves the lane. The head is at the child only.
+    - **The branch.** Where the way is clear, the branch is one level run into the left side of the child. Else it turns on right angles and goes round the card.
+    - **Lanes.** Two trunks that stand beside each other never share a lane. A tree trunk shares an x only with a trunk wholly above it or below it.
+    - **With dispatch lines.** A dispatch line of the same card leaves below the middle. When a dispatch trunk holds that part, each other line leaves above the middle.
+    - **The crossings.** The router tries two orders of the trunks and keeps the one with fewer crossings. It does this on a map with at most 240 trunk lines.
+    - **The draw.** The tree colour is partly transparent. So only the highest branch and the lowest branch draw the stub and the trunk. A lit line draws its whole route.
+    - **Light.** A tree trunk lights nothing under the pointer, and a pick on it dims nothing.
+    - **The SW-106 map.** No change. Its tree lines are curves of React Flow from one handle at the middle of the card.
 
 **Not in this slice.** The old map of SW-106 keeps its lines.
 
@@ -3926,6 +3939,16 @@ They keep their own gates.
 - **Built, 2026-12-04.** Built, client only, with the team rows, the rings and the loops. The owner review is open.
 - **Round 3, 2026-12-05.** A test reads the probe fixtures of the verifier, with "Group by machine" on and off. It fails on a run that two groups share for more than 2px, and on a line through a node. On these fixtures at the default density, no cell of the line crossings is above `origin/main`. At compact density, two small cells are above it: fleetOf 12 with the grouping off (dispatch lines only) and kinds with the grouping on. The rules about shared runs and nodes hold on the fixtures. A rare random swarm can still break one of them. The test runs at the default density and at compact density (unit 0.92).
 
+#### AMR-26 · One origin for the tree lines of a card
+
+- **Metorite task.** 5703. Decision: the owner capture of the All lens, with 10 exit points on one person card.
+- **Scope.** §3.12.17 rule 10. Client only (`lib/agentGraph.ts`, `lib/agentLines.ts` and `components/AgentGraphLens.tsx`).
+- **Non-goals.** No read change, no flag, no migration. No change to the SW-106 map (`lib/agentMapRoutes.ts`).
+- **Done when.** A person card with 10 sessions draws one exit point and one trunk, with "Group by machine" on and off. A layout test asserts one start point for the tree lines of one card and side, and no line through a card. The line crossings of the AMR-24 fixtures do not go up. Captures show before and after.
+- **Fence.** `lib/agentGraphLines.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-25.
+- **Built, 2026-12-08.** Built, client only. On the fixtures of 25 to 52 agents, no cell of the line crossings is above the old code. One cell outside that range is above it. It is rigFleet 24 with the grouping off, which goes from 78 to 80 crossings. The golden geometry of `lib/agentGraphGolden.json` has new points for the tree lines only.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -4250,6 +4273,8 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **SW-121a is BUILT except the create and revoke bell (task 5456), dark, 2026-12-06 (task 5037), merged 2026-12-08 (PR 3953, cd2b3d4c64).** It builds the stand-in record (migration 653), its four routes, the `stand_in` arm of `answer_right`, `answer_own_run` and the `giver_only` mark. A flag of its own keeps it dark: `AGENT_ANSWER_STAND_INS_ORGS`. The bell of a create and of a revoke is NOT built. It waits for an owner choice (task 5456), and its R8 case is a strict xfail. The edge half of `giver_only` is built by SW-121g (task 5459). The key is live in the tool, and its effect is dark behind `AGENT_ANSWER_STAND_INS_ORGS`.
 
+**SW-121c is BUILT, dark, 2026-12-09 (task 5039), not merged.** It builds the three chat tools of the stand-in record in `skill_projects/stand_ins.py`, behind `AGENT_ANSWER_STAND_INS_ORGS`.
+
 **SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
@@ -4419,9 +4444,10 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 | Tool | Class | What it does |
 |---|---|---|
 | `answer_stand_ins` | A (read) | Lists `mine` and `for_others` |
-| `add_answer_stand_in` | B (one card) | Names one admin, and an optional end date. `via` is `chat`. |
-| `remove_answer_stand_in` | B (one card) | Ends one record of the member |
+| `add_answer_stand_in` | C (one card) | Names one admin, and an optional end date. `via` is `chat`. |
+| `remove_answer_stand_in` | C (one card) | Ends one record of the member |
 
+- **Why class C.** A stand-in is a grant: it lets an admin answer for the member. D169 (items 3 and 10) keeps a change of access off a held chat, as it keeps `grant_access` and `revoke_access` off. So a chat that read outside mail does not hold the two writes.
 - **The confirmation.** Each write shows one card through `_confirm`, because it is an identity write. The card names the giver, the stand-in, the end date and the effect: "<name> can then answer agent questions that are addressed to you." Nothing is written before Approve.
 - **No person, no write.** A run with no person present refuses both writes (`no_person_present`).
 - **The member only.** The tool takes no `giver` input. The session of the member sets it.
@@ -4509,11 +4535,21 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
   - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.
   - **Risk.** STANDARD, UI. **Gate.** AGENT-SAFE, dark. It merges on green (D218), and the owner preview gates the flip. **Depends on.** SW-121a.
-- **SW-121c · The chat tools (task 5039).**
+- **SW-121c · The chat tools (task 5039). BUILT, dark, 2026-12-09, not merged.**
   - **Scope.** The three tools, their manifest rows and their card text.
   - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
   - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
   - **Risk.** HIGH: a chat tool makes an identity write. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
+  - **Notes of the build (2026-12-09).**
+    - The tools sit in the `projects-authority` pack, beside `answer_agent_question`. The pack words add "answers for me", "answer for me" and "stand-in".
+    - `answer_stand_ins` takes `candidates`. With it true, the tool also lists the admins of the candidates route. The reason: one tool has one class, so the read row of the candidates names the read tool. `add_answer_stand_in` reads the same route before its card.
+    - The add tool resolves the name through the candidates route. An exact address or an exact name resolves. Two matches, or only close matches, get a refusal that lists them, before any card.
+    - The end date is a day. The tool sends the end of that day in the member's zone. With no saved zone, the day ends in UTC, and the card says so.
+    - `remove_answer_stand_in` ends a record that the member gave, or a record that names the member. The route allows both.
+    - The two writes are class C (review of `543baaf491`). A stand-in is a grant, and D169 keeps a change of access off a held chat. So the writes are not on `egress.HELD_CARD_WRITE_TOOLS`, and `is_held_off_write` drops them, as it drops `grant_access`. Each card leads with its impact line.
+    - Each date that a tool shows is the day in the member's saved zone, or in UTC with no saved zone. So a member west of UTC reads the day that they chose.
+    - Not on the MCP door (Q24f). The four rows name no op, and `test_mcp_edge_coverage.py` holds the four routes in `NEVER_ON_THE_EDGE`.
+    - R8: `test_answer_stand_ins_r8.py::test_the_chat_tool_writes_one_record_with_via_chat` runs the tool through the skill's client against the real routes as the app role.
 - **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**
   - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
   - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
@@ -4841,6 +4877,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-21 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib` and eslint on the changed files in `workbench/control_plane`, then captures of the toolbar at 1440 and 1024, the map under List and under Map, and the phone outline |
 | AMR-20d | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/sessions.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map and the List with the machine level by default, a "Machine not named" node with its tip, and the phone outline |
 | AMR-25 | `npx tsc --noEmit` and the whole `npx vitest run` in `workbench/control_plane`, then captures of both maps with a dispatcher of 10 agents |
+| AMR-26 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib/theme` in `workbench/control_plane`, then captures of the map with a person card of 10 sessions |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -5066,6 +5103,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
 - **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
 - **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-08, one origin for the tree lines of a card.** Task 5703, an owner capture. It adds §3.12.17 rule 10, the row AMR-26 and its verify row, and it amends rules 5 and 8. Built, client only.
 - **2026-12-04, one origin for a dispatcher.** Task 5125, an owner ask. It adds §3.12.17 rule 9, the row AMR-25 and its verify row, and it amends AMR-24. Built, client only.
 - **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
 - **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.

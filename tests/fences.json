@@ -23,6 +23,8 @@
       "tests/unit/test_api_org_read.py",
       "tests/unit/test_api_routes_mounted.py",
       "tests/unit/test_api_templates.py",
+      "tests/unit/test_app_catalog_ingest.py",
+      "tests/unit/test_app_release_format.py",
       "tests/unit/test_aroh_sql_test_script.py",
       "tests/unit/test_assistant_profile_concern_r8.py",
       "tests/unit/test_brand_backend.py",
@@ -323,6 +325,7 @@
     ],
     "disarmed": [
       "CUSTOMER_CONSOLE_DATABASE_URL unset",
+      "LINK_R8_REDIS_URL unset",
       "TENANT_LADDER_DATABASE_URL unset"
     ],
     "never_skip": [
@@ -337,6 +340,7 @@
       "tests/unit/test_agent_child_runs_r8.py",
       "tests/unit/test_agent_label_fence.py",
       "tests/unit/test_agent_map_r8.py",
+      "tests/unit/test_agent_map_wait_share_r8.py",
       "tests/unit/test_agent_notices_r8.py",
       "tests/unit/test_agent_policies_r8.py",
       "tests/unit/test_agent_review_record_person_r8.py",

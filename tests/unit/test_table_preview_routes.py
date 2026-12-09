@@ -32,6 +32,7 @@ from gateway.routes.email.transport import attachments as att
 
 from tests.unit import _xlsx_build as xb
 from tests.unit._xlsx_build import inline, num, row
+from tests.unit.test_attachment_formats import _deck, _paras, _slide
 
 ANON = UserContext(email=None, role=UserRole.EMPLOYEE)
 MEMBER = UserContext(email="a@fracktal.in", role=UserRole.EMPLOYEE)
@@ -56,6 +57,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "outputs" / "parts.xlsx").write_bytes(_book())
     (root / "outputs" / "big.csv").write_text(
         "\n".join(f"{n},x" for n in range(1, 1501)), encoding="utf-8")
+    (root / "outputs" / "deck.pptx").write_bytes(_deck([_slide(_paras("Title", "Point"))]))
     (root / "outputs" / "fake.xlsx").write_bytes(b"not a zip at all")
     (root / "outputs" / "page.docx").write_bytes(b"PK\x03\x04")
     (root / ".env").write_text("A=1", encoding="utf-8")
@@ -210,3 +212,75 @@ class TestARetryIsNotARefusal:
         monkeypatch.setattr(table_preview, "table_bounded", _busy)
         res = await table_preview.table_response(b"x", ".csv")
         assert res.status_code == 503
+
+
+class TestTheSlidesFormat:
+    """FV-2: ``format=slides`` on the same routes, with the same checks."""
+
+    def test_a_deck_comes_as_slides_from_the_workspace(self, ws: Path) -> None:
+        res = _client(workspace.router, MEMBER).get(
+            "/agent/workspace/s1/file", params={"path": "outputs/deck.pptx", "format": "slides"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["total"] == 1 and body["slides"][0]["title"] == "Title"
+        assert body["slides"][0]["paragraphs"] == [{"text": "Point", "level": 0}]
+
+    def test_a_deck_comes_as_slides_from_the_artifacts_route(self, ws: Path) -> None:
+        res = _client(workspace.router, MEMBER).get(
+            "/agent/artifacts/file",
+            params={"agent": "mine", "path": "outputs/deck.pptx", "format": "slides"})
+        assert res.status_code == 200 and res.json()["slides"][0]["number"] == 1
+
+    def test_another_agent_is_a_404(self, ws: Path) -> None:
+        res = _client(workspace.router, MEMBER).get(
+            "/agent/artifacts/file",
+            params={"agent": "theirs", "path": "outputs/deck.pptx", "format": "slides"})
+        assert res.status_code == 404
+
+    def test_a_blocked_path_is_a_404(self, ws: Path) -> None:
+        res = _client(workspace.router, MEMBER).get(
+            "/agent/workspace/s1/file", params={"path": ".env", "format": "slides"})
+        assert res.status_code == 404
+
+    def test_a_workbook_asked_as_slides_is_a_422(self, ws: Path) -> None:
+        res = _client(workspace.router, MEMBER).get(
+            "/agent/workspace/s1/file", params={"path": "outputs/parts.xlsx", "format": "slides"})
+        assert res.status_code == 422
+
+    def test_an_anonymous_caller_is_refused(self, ws: Path) -> None:
+        res = _client(workspace.router, ANON).get(
+            "/agent/workspace/s1/file", params={"path": "outputs/deck.pptx", "format": "slides"})
+        assert res.status_code in (401, 403)
+
+    async def test_the_email_route_serves_slides_after_its_ownership_check(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield object()
+
+        async def _fetch(db, attachment_id, user):
+            row_ = SimpleNamespace(filename="deck.pptx", mime_type=None)
+            return att._OwnedAttachment(
+                row=row_, content=_deck([_slide(_paras("Hi"))]), cached=False)
+
+        monkeypatch.setattr(att, "_tenant_session", _session)
+        monkeypatch.setattr(att, "_fetch_owned_attachment", _fetch)
+        res = await att.download_attachment("a1", MEMBER, "slides")
+        assert json.loads(res.body)["slides"][0]["title"] == "Hi"
+
+    async def test_the_email_route_keeps_the_404_of_an_unowned_file(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield object()
+
+        async def _fetch(db, attachment_id, user):
+            raise HTTPException(status_code=404, detail="Attachment not found")
+
+        monkeypatch.setattr(att, "_tenant_session", _session)
+        monkeypatch.setattr(att, "_fetch_owned_attachment", _fetch)
+        with pytest.raises(HTTPException) as err:
+            await att.download_attachment("a1", MEMBER, "slides")
+        assert err.value.status_code == 404

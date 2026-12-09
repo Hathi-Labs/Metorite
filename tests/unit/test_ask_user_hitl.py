@@ -19,11 +19,17 @@ async def test_handler_blocks_then_resolves(monkeypatch):
     """The handler should return the answer posted via resolve_user_input."""
     captured: list[str] = []
 
-    async def _fake_push(thread_id: str, line: str) -> None:
+    orgs: list[str | None] = []
+
+    async def _fake_push(thread_id: str, line: str, *, organization_id: str | None = None) -> None:
+        # MT-1e slice 2b-2b: the handler passes the org it captured on the
+        # frame where it was built (B9).
+        orgs.append(organization_id)
         captured.append(line)
 
     monkeypatch.setattr(executor, "_push_sse_to_stream", _fake_push)
 
+    build_org = executor.run_org_for_thread("thread-xyz")
     handler = executor._make_user_input_handler("thread-xyz")
 
     request = {"question": "Proceed?", "choices": ["Yes", "No"],
@@ -49,6 +55,7 @@ async def test_handler_blocks_then_resolves(monkeypatch):
     assert result == {"answer": "Yes", "wasFreeform": False}
     # The prompt was emitted to the relay exactly once.
     assert len(captured) == 1
+    assert orgs == [build_org]
     assert "user_input_requested" in captured[0]
     # Pending registry is cleaned up after resolution.
     assert executor._pending_user_input == {}

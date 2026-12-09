@@ -205,7 +205,7 @@ COMPUTE_MAX_TOTAL_BYTES = 3 * 1024 * 1024
 #: Task 5399 (the owner table of task 5428): twice the 64 MiB bound of the
 #: ``compute_run`` tool (``acb_skills.compute_run.MAX_INPUT_BYTES``).
 COMPUTE_MAX_INPUT_BYTES = 128 * 1024 * 1024
-COMPUTE_OUT_SUFFIXES = frozenset({"csv", "png", "json", "txt"})
+COMPUTE_OUT_SUFFIXES = frozenset({"csv", "png", "json", "txt", "xlsx"})
 _COMPUTE_INPUT_NAME = re.compile(r"^(main\.py|inputs/tr_[0-9a-f]{8}\.txt)$")
 _COMPUTE_OUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
@@ -3346,7 +3346,7 @@ def build_compute_tar(files: dict[str, bytes]) -> bytes:
 def parse_compute_tar(raw: bytes) -> dict[str, bytes]:
     """The valid outputs of a ``tar -c`` stream, read in memory. Never extracts.
 
-    Keeps a regular file with a flat name and a suffix of csv, png, json or
+    Keeps a regular file with a flat name and a suffix of csv, png, json, xlsx or
     txt. Skips every other member: a link, a dir, a nested name, ``..``, an
     absolute name. Keeps at most 5 files, 1 MB each and 3 MB in all. A stream
     that does not parse gives no file.

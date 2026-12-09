@@ -54,12 +54,12 @@
  * own DOM from a hidden offscreen iframe; see RFC §4.9. Apps never call it.
  */
 
-import { useEffect, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
-import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
+import { BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
@@ -79,15 +79,30 @@ function safeScriptJson(value: unknown): string {
  * Dependency-free, promise-based, ~80 lines. `__SLUG__` / `__MODE__` /
  * `__NONCE__` are replaced with JSON literals at build time.
  *
- * NONCE (task 2433): every message to the parent carries the nonce that the
- * page wrote into THIS document. The parent's broker answers only its own
- * app frame AND only that nonce, so a chat artifact frame on the same page,
- * or a page this frame navigated itself to, gets no answer. The listener
- * below also takes a reply or a test request only from the parent window.
+ * NONCE (task 2433, task 4899): every message to the parent carries the nonce
+ * that the page wrote into THIS document. The parent's broker answers only its
+ * own app frame AND only that nonce. App code is not trusted, so it must never
+ * read the nonce. The SDK keeps it the same way as {@link SCREEN_SDK} does:
+ *  - The script removes its own element first. {@link buildAppSrcDoc} puts the
+ *    script in front of the bundle, so no app script runs before it.
+ *  - The nonce lives only in this closure. No property of `window`, of `cc`,
+ *    of `__ccTest` or of the DOM holds it.
+ *  - The SDK takes the parent window and a bound `postMessage` at the start. An
+ *    app that later sets `window.parent` never gets a message with the nonce.
+ *  - Each message is one object literal. A setter that an app puts on
+ *    `Object.prototype` never sees an object that holds the nonce.
+ *  - On `pagehide` the SDK posts the event `left`. The page then marks the
+ *    frame dead before the next document can load ({@link useAppFrame}).
+ * The listener below takes a reply or a test request only from that parent.
  */
 const CC_SDK = `
 <script>
   (function () {
+    var me = document.currentScript;
+    if (me && me.parentNode) me.parentNode.removeChild(me);
+    me = null;
+    var P = window.parent;
+    var send = Function.prototype.bind.call(P.postMessage, P);
     var SLUG = __SLUG__;
     var MODE = __MODE__;
     var NONCE = __NONCE__;
@@ -105,7 +120,7 @@ const CC_SDK = `
         }, TIMEOUT_MS);
         pending[id] = { resolve: resolve, reject: reject, timer: timer };
         try {
-          parent.postMessage(
+          send(
             {
               __ccsdk: true, id: id, method: method, args: args || [],
               slug: SLUG, mode: MODE, nonce: NONCE
@@ -122,7 +137,7 @@ const CC_SDK = `
     window.addEventListener("message", function (ev) {
       // Only the page that holds this frame replies or drives a test. A
       // sibling frame can reach this window through parent.frames.
-      if (ev.source !== parent) return;
+      if (ev.source !== P) return;
       var d = ev.data;
       if (!d || typeof d !== "object" || d.__ccsdk !== true || !d.id) return;
       // A "test." method is an incoming REQUEST from an outside test runner
@@ -140,6 +155,10 @@ const CC_SDK = `
       if (d.error != null) p.reject(new Error(String(d.error)));
       else p.resolve(d.result);
     });
+    // The document goes: tell the page, so it stops the frame (task 4899).
+    window.addEventListener("pagehide", function () {
+      try { send({ __ccsdk: true, event: "left", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
+    });
     // ── Console capture ──────────────────────────────────────────────
     // window.onerror / unhandledrejection / console.error are mirrored to
     // the parent as fire-and-forget notifications (event field, NO id — the
@@ -154,17 +173,11 @@ const CC_SDK = `
         var key = level + "\\u0000" + msg + "\\u0000" + (stk || "");
         if (key === lastConsoleKey) return;
         lastConsoleKey = key;
-        var payload = {
-          __ccsdk: true,
-          event: "console",
-          level: level,
-          message: msg,
-          slug: SLUG,
-          mode: MODE,
-          nonce: NONCE
-        };
-        if (stk) payload.stack = stk;
-        parent.postMessage(payload, "*");
+        // One literal, never a later write: a setter that an app puts on
+        // Object.prototype must never see an object that holds the nonce.
+        send(stk
+          ? { __ccsdk: true, event: "console", level: level, message: msg, stack: stk, slug: SLUG, mode: MODE, nonce: NONCE }
+          : { __ccsdk: true, event: "console", level: level, message: msg, slug: SLUG, mode: MODE, nonce: NONCE }, "*");
       } catch (e) {
         /* fire-and-forget */
       }
@@ -285,9 +298,9 @@ const CC_SDK = `
           throw new Error("unsupported in test mode: " + d.method);
         }
         var result = fn.apply(null, d.args || []);
-        parent.postMessage({ __ccsdk: true, id: d.id, result: result }, "*");
+        send({ __ccsdk: true, id: d.id, result: result }, "*");
       } catch (e) {
-        parent.postMessage(
+        send(
           { __ccsdk: true, id: d.id, error: e && e.message ? e.message : String(e) },
           "*"
         );
@@ -318,9 +331,11 @@ export function newBridgeNonce(): string {
 }
 
 /**
- * Prepend the `window.cc` SDK to an app bundle so it is defined before any
- * app code runs. Injected right after <head> when present, else prepended.
- * The result is fed to <SandboxedHtml> (which supplies the sandbox + CSP).
+ * Prepend the `window.cc` SDK to an app bundle, so it is the FIRST script of
+ * the document (task 4899). It runs, removes its element and hides the nonce
+ * before any app script can run. A leading `<!doctype>` stays first, so a
+ * frame that takes the bundle as it is (the test runner) keeps its mode. The
+ * result is fed to <SandboxedHtml> (which supplies the sandbox + CSP).
  */
 export function buildAppSrcDoc(
   bundleHtml: string,
@@ -331,13 +346,10 @@ export function buildAppSrcDoc(
   const sdk = CC_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
     .replace("__MODE__", () => safeScriptJson(opts.mode))
     .replace("__NONCE__", () => safeScriptJson(opts.nonce));
-  // (\s[^>]*)? — match <head> / <head lang…> but never <header>.
-  const headMatch = /<head(\s[^>]*)?>/i.exec(bundleHtml);
-  if (headMatch) {
-    const at = headMatch.index + headMatch[0].length;
-    return bundleHtml.slice(0, at) + sdk + bundleHtml.slice(at);
-  }
-  return sdk + bundleHtml;
+  // Never after the bundle's own <head>: a script in front of it ran first.
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(bundleHtml);
+  const at = doctype ? doctype[0].length : 0;
+  return bundleHtml.slice(0, at) + sdk + bundleHtml.slice(at);
 }
 
 // ─── Screen SDK (L1a) ─────────────────────────────────────────────────────
@@ -566,9 +578,10 @@ export interface BridgeExpectation {
  *    any screen code runs, and keeps the nonce in its closure. So a screen cannot
  *    pass the nonce to a page that it opens. `CustomScreen` also counts the
  *    `load` events of the frame, and marks the frame dead at the second one.
- *  - The App Runtime SDK ({@link CC_SDK}) keeps its script in the DOM. App code
- *    can read the nonce there and give it to a page that it opens. That gap is
- *    open (`ai_studio_rows/L1.md`, open items of the L1a fix round).
+ *  - The App Runtime SDK ({@link CC_SDK}) does the same since task 4899. Its
+ *    script is the first of the document, and it removes itself before app code
+ *    runs. {@link useAppFrame} marks the frame dead at its second `load` or at its
+ *    `left` event, and the page then unmounts it.
  */
 export function acceptsBridgeMessage(
   ev: Pick<MessageEvent, "source" | "data">,
@@ -1022,9 +1035,17 @@ export interface CcToolConfirmDecision {
   remember: boolean;
 }
 
-/** Read an app-supplied path segment (table / key), rejecting non-strings. */
-function seg(v: unknown, what: string): string {
-  if (typeof v !== "string" || v.length === 0 || v.length > 200) {
+/**
+ * Read an app-supplied path segment (table, key or tool), rejecting non-strings.
+ *
+ * Task 5780: "." and ".." are refused too. `encodeURIComponent` keeps dots,
+ * and the browser removes those two dot segments of a path before it sends.
+ * So `..` would climb out of `/api/apps/<slug>/data/` and reach another route
+ * with the member's cookie. "..." is not a dot segment, and a stored key may
+ * hold it, so it stays.
+ */
+export function seg(v: unknown, what: string): string {
+  if (typeof v !== "string" || v.length === 0 || v.length > 200 || /^\.{1,2}$/.test(v)) {
     throw new Error(`invalid ${what}`);
   }
   return encodeURIComponent(v);
@@ -1142,12 +1163,10 @@ async function dispatch(
       );
     }
     case "tools.call": {
-      if (typeof a0 !== "string" || a0.length === 0 || a0.length > 200) {
-        throw new Error("invalid tool");
-      }
-      const tool = a0;
+      const tool = a0 as string;
+      const toolPart = seg(a0, "tool");
       const args = (a1 ?? {}) as Record<string, unknown>;
-      const url = `${base}/tools/${encodeURIComponent(tool)}`;
+      const url = `${base}/tools/${toolPart}`;
       const post = (payload: Record<string, unknown>) =>
         fetch(url, {
           method: "POST",
@@ -1376,4 +1395,116 @@ export function useCcBridge(
       listener.dispose();
     };
   }, [slug, mode, nonce, getFrame]);
+}
+
+// ─── The app frame of a page (task 4899) ──────────────────────────────────
+
+/**
+ * The gate of the app frame of one page, without React, so a node test can drive
+ * it. A page writes a new nonce into each document that it shows. The gate knows
+ * the nonce of the document on the page now (`show`). A listener of an older
+ * nonce then gets no frame, so the `left` event that an old frame posts when React
+ * removes it never kills the new frame. The count of the `load` events and the
+ * `left` event come from {@link createFrameWatch}, as for a custom screen.
+ */
+export interface AppFrameGate {
+  /** The page shows the document of `nonce` now, or none. */
+  show(nonce: string | null): void;
+  /** The nonce of the document on the page now. */
+  live(): string | null;
+  /** `frame` for the listener of `nonce`. Null when it is dead, or when the page shows another document. */
+  frame(nonce: string, frame: HTMLIFrameElement | null): HTMLIFrameElement | null;
+  /** Count one `load`. True only at the moment the frame dies (the second load). */
+  load(frame: HTMLIFrameElement): boolean;
+  /** The frame said that its document goes. True only at the moment the frame dies. */
+  left(frame: HTMLIFrameElement): boolean;
+}
+
+export function createAppFrameGate(watch: FrameWatch = createFrameWatch()): AppFrameGate {
+  let shown: string | null = null;
+  return {
+    show: (nonce) => {
+      shown = nonce;
+    },
+    live: () => shown,
+    frame: (nonce, frame) => (frame && nonce && shown === nonce && !watch.isDead(frame) ? frame : null),
+    load: (frame) => watch.load(frame),
+    left: (frame) => watch.left(frame),
+  };
+}
+
+/** What {@link useAppFrame} gives the page. */
+export interface AppFrame {
+  /** The document of the frame, or null with no bundle. Use it as the `key` of the frame too. */
+  srcDoc: string | null;
+  /** Pass to `<SandboxedHtml iframeRef>`. */
+  frameRef: RefObject<HTMLIFrameElement | null>;
+  /** Pass to `<SandboxedHtml onFrameLoad>`. */
+  onFrameLoad: (frame: HTMLIFrameElement) => void;
+  /** True when the frame left its document. The page then unmounts it and offers {@link AppFrame.reload}. */
+  left: boolean;
+  /** Load the app again, in a new frame with a new nonce. */
+  reload: () => void;
+}
+
+/**
+ * The app frame of a page of the App Workshop, with its bridge (task 4899). It
+ * builds the document with a new nonce for each bundle, installs
+ * {@link useCcBridge}, and marks the frame dead at its second `load` or at its
+ * `left` event. A dead frame gets no answer. The page must render the frame with
+ * `key={srcDoc}`, so each document gets a new `<iframe>` and a new count.
+ *
+ * `remountKey`: change it when the page moves the frame to another place in the
+ * tree. React then makes a new `<iframe>`, so the frame needs a new nonce too.
+ */
+export function useAppFrame(
+  slug: string,
+  bundle: string | null,
+  opts: {
+    mode: "draft" | "live";
+    remountKey?: string;
+    onConsoleEvent?: (e: CcConsoleEvent) => void;
+    onToolConfirm?: (req: CcToolConfirmRequest) => Promise<CcToolConfirmDecision>;
+  },
+): AppFrame {
+  const { mode } = opts;
+  const remountKey = opts.remountKey ?? "";
+  const [reloads, setReloads] = useState(0);
+  const doc = useMemo(() => {
+    if (!bundle) return null;
+    // A new nonce for each document: a new bundle, a reload or a move of the frame.
+    void reloads;
+    void remountKey;
+    const nonce = newBridgeNonce();
+    return { nonce, srcDoc: buildAppSrcDoc(bundle, { slug, mode, nonce }) };
+  }, [bundle, slug, mode, reloads, remountKey]);
+  const nonce = doc?.nonce ?? "";
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [gate] = useState(() => createAppFrameGate());
+  const [deadNonce, setDeadNonce] = useState<string | null>(null);
+  // A layout effect: the gate knows the new document before any message of the old frame is read.
+  useLayoutEffect(() => {
+    gate.show(nonce || null);
+  }, [gate, nonce]);
+  const getFrame = useCallback(() => gate.frame(nonce, frameRef.current), [gate, nonce]);
+  const onFrameLoad = useCallback(
+    (frame: HTMLIFrameElement) => {
+      if (gate.load(frame)) setDeadNonce(gate.live());
+    },
+    [gate],
+  );
+  const onFrameLeft = useCallback(() => {
+    const frame = frameRef.current;
+    if (frame && gate.left(frame)) setDeadNonce(gate.live());
+  }, [gate]);
+  useCcBridge(slug, {
+    mode,
+    nonce,
+    getFrame,
+    onFrameLeft,
+    onConsoleEvent: opts.onConsoleEvent,
+    onToolConfirm: opts.onToolConfirm,
+  });
+  const reload = useCallback(() => setReloads((n) => n + 1), []);
+  return { srcDoc: doc?.srcDoc ?? null, frameRef, onFrameLoad, left: !!doc && deadNonce === doc.nonce, reload };
 }

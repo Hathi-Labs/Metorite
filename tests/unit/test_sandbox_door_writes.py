@@ -185,10 +185,10 @@ def test_a_direct_write_never_runs(monkeypatch, armed_tripwire):
 
 _GOOD = _row("POST", "/projects/tasks", {"title": "a"})
 
+# SBX-5c2a (B3 part (a), option a1): a batch of the smoke phase, or of a run
+# with no write scope, is dry. It refuses nothing as a whole, so its rows
+# "smoke" and "no write scope" moved to test_a_dry_batch_holds_nothing.
 _REFUSALS = [
-    ("smoke", {"phase": "smoke", "write_scopes": ()}, [_GOOD], 403,
-     sandbox_capabilities.READ_ONLY, None),
-    ("no write scope", {"write_scopes": ()}, [_GOOD], 403, sandbox_capabilities.SCOPE, None),
     ("off the list", {}, [_GOOD, _row("POST", "/projects/tasks/bulk", {"action": "delete"})],
      404, sandbox_capabilities.ROUTE_UNKNOWN, 1),
     ("no route", {}, [_row("POST", "/projects/nothing-here")], 404,
@@ -918,3 +918,198 @@ class TestDoneWhen12AnApprovedWriteLandsAsTheMember:
         assert not any(":sandbox_ticket:" in k for k in r8door.redis.values)
         assert agent_tokens.hash_token(minted.token) not in json.dumps(
             [answer.json(), refused.json(), unticked.json(), late.json()])
+
+
+# ── SBX-5c2a: the dry batch (§12.6 B3 part (a), option a1) ─────────────────
+
+_DRY = {"smoke": {"phase": "smoke", "write_scopes": (), "app_id": None, "version": None},
+        "no write scope": {"write_scopes": (), "app_id": None, "version": None}}
+_LEAD = _row("POST", "/crm/leads", {"last_name": "Rao"})
+
+
+def _dry_key(namespace: str, *parts: str) -> str:
+    return ":".join(("cc", kit.ORG_A, namespace, *parts))
+
+
+def _no_hold_path(monkeypatch) -> list[str]:
+    """Make each step of the hold path fail the test when a dry batch calls
+    it, and record the call."""
+    called: list[str] = []
+
+    def trap(name: str) -> Any:
+        async def fail(*a: Any, **k: Any) -> Any:
+            called.append(name)
+            raise AssertionError(f"a dry batch called {name}")
+        return fail
+
+    for name in ("_hold", "_open_batch", "_hold_and_run", "_send_row", "_stamp"):
+        monkeypatch.setattr(sandbox_batch, name, trap(name))
+    monkeypatch.setattr(sandbox_capabilities, "issue_ticket", trap("issue_ticket"))
+    return called
+
+
+def _noting_lookup(monkeypatch) -> None:
+    """The kit lookup, with the note of the row that the real lookup makes,
+    so the middleware counts a 5xx of the token."""
+    fake = sandbox_capabilities.lookup
+
+    async def lookup(raw: str) -> Any:
+        found = await fake(raw)
+        if found is not None:
+            sandbox_capabilities._note_lookup(found)
+        return found
+
+    monkeypatch.setattr(sandbox_capabilities, "lookup", lookup)
+
+
+async def _judged(monkeypatch, *, dry: Any, faults: int = 0) -> Any:
+    """``ToolBuild._judge`` of a good command, with the dry counts *dry* and
+    the 5xx count *faults*. The broker and the result read are stand-ins."""
+    from acb_skills import user_tool_build as ute
+
+    monkeypatch.setattr(ute, "_broker", lambda: SimpleNamespace(
+        quota_exceeded=lambda handle: False))
+
+    async def read_result() -> Any:
+        return True, {"pages": 2}
+
+    build = SimpleNamespace(handle=None, _read_result=read_result)
+    ran = SimpleNamespace(exit_code=0, output="", timed_out=False)
+    package = SimpleNamespace(output_schema={"type": "object"})
+    counts = sandbox_capabilities.DoorCounts(calls=1, refusals=0)
+    return await ute.ToolBuild._judge(build, package, ran, counts, faults, dry=dry)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("label", sorted(_DRY))
+def test_a_dry_batch_holds_nothing(monkeypatch, armed_tripwire, label):
+    """SBX-5c2a done-when 43. A batch of the smoke phase, and of a run with
+    no write scope, is dry. It answers 200, and each row gets 403
+    ``sandbox_read_only``. The write scope of each row is counted under the
+    token, with the life of the row plus ``CALLS_GRACE_S``. No hold key, no
+    open mark, no ticket and no inner request exist, and no route runs.
+
+    Mutations: run the hold path for a dry batch, or count no row -> red."""
+    from acb_auth import sandbox_dry_writes
+
+    door = _door(monkeypatch, armed_tripwire, **_DRY[label])
+    called = _no_hold_path(monkeypatch)
+    answer = asyncio.run(_batch(door, [_GOOD, _LEAD, _GOOD]))
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"rows": [
+        {"i": i, "status": 403, "code": sandbox_capabilities.READ_ONLY} for i in range(3)]}
+    assert called == [] and door.ran == []
+    assert not _any_hold(door.redis)
+    assert not any(":sandbox_ticket:" in k or ":sandbox_batch_open:" in k
+                   for k in door.redis.values)
+    token = door.state.row.token_sha256
+    projects = _dry_key(sandbox_dry_writes.DRY_WRITES_NAMESPACE, token, "projects:write")
+    crm = _dry_key(sandbox_dry_writes.DRY_WRITES_NAMESPACE, token, "crm:write")
+    assert door.redis.counts[projects] == 2 and door.redis.counts[crm] == 1
+    life = door.state.row.seconds_left + sandbox_capabilities.CALLS_GRACE_S
+    assert door.redis.ttls[projects] == life and door.redis.ttls[crm] == life
+    found = asyncio.run(sandbox_dry_writes.dry_writes(kit.ORG_A, token))
+    assert dict(found.scopes) == {"crm:write": 1, "projects:write": 2}
+    assert found.refusals == 0 and found.total == 3
+    # The door counts no refusal for a dry row: the dry count holds it.
+    assert not any(":sandbox_door_refusals:" in k for k in door.redis.counts)
+    judged = asyncio.run(_judged(monkeypatch, dry=found))
+    assert not judged.passed and judged.refusals == 3
+
+
+def test_a_dry_row_refusal_is_counted(monkeypatch, armed_tripwire):
+    """SBX-5c2a done-when 44. In a dry batch, a row that a check refuses
+    keeps its status and code, and adds 1 to the dry refusal count. A batch
+    that a check refuses as a whole keeps its answer, and adds 1 too.
+    ``_judge`` fails the round on the count with ``smoke_scope_refusal``.
+    A batch of good rows still counts its writes.
+
+    Mutations: drop the count of a refused row, or let ``_judge`` pass on a
+    dry refusal -> red."""
+    from acb_auth import sandbox_dry_writes
+    from acb_skills import user_tool_build as ute
+
+    door = _door(monkeypatch, armed_tripwire, **_DRY["smoke"])
+    called = _no_hold_path(monkeypatch)
+    rows = [_GOOD, _row("POST", "/projects/nothing-here"),
+            _row("POST", "/projects/../crm/leads"),
+            _row("PUT", "/crm/leads/1/package-fields/2/k", {"value": 1}),
+            _row("POST", "/projects/tasks", {"title": "t", "assignees": ["agent:ops"]})]
+    answer = asyncio.run(_batch(door, rows))
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"rows": [
+        {"i": 0, "status": 403, "code": sandbox_capabilities.READ_ONLY},
+        {"i": 1, "status": 404, "code": sandbox_capabilities.ROUTE_UNKNOWN},
+        {"i": 2, "status": 422, "code": sandbox_capabilities.BAD_BATCH},
+        {"i": 3, "status": 403, "code": sandbox_capabilities.ROUTE_EXCLUDED},
+        {"i": 4, "status": 422, "code": sandbox_capabilities.BAD_BATCH}]}
+    token = door.state.row.token_sha256
+    refusals = _dry_key(sandbox_dry_writes.DRY_REFUSALS_NAMESPACE, token)
+    assert door.redis.counts[refusals] == 4
+    # A batch refused as a whole: 26 rows.
+    whole = asyncio.run(_batch(door, [_GOOD] * 26))
+    assert whole.status_code == 422
+    assert whole.json() == {"detail": sandbox_capabilities.BATCH_CAP}
+    assert door.redis.counts[refusals] == 5
+    assert called == [] and door.ran == [] and not _any_hold(door.redis)
+    found = asyncio.run(sandbox_dry_writes.dry_writes(kit.ORG_A, token))
+    assert found.refusals == 5 and dict(found.scopes) == {"projects:write": 1}
+    judged = asyncio.run(_judged(monkeypatch, dry=sandbox_dry_writes.DryWrites(refusals=1)))
+    assert (judged.passed, judged.error_class) == (False, ute.SCOPE_REFUSAL)
+    clean = asyncio.run(_judged(monkeypatch, dry=sandbox_dry_writes.DryWrites()))
+    assert clean.passed, clean
+
+
+def test_a_lost_dry_count_answers_503(monkeypatch, armed_tripwire):
+    """SBX-5c2a done-when 45. When the INCR of a dry count fails, the batch
+    answers 503, and it holds and runs nothing. The dry module sets the mark
+    of a lost count on the row, as ``sandbox_door_faults`` does. The
+    middleware counts the 503 as a door 5xx, and ``_judge`` fails the round
+    with ``smoke_door_5xx``. A dry count that cannot be read raises.
+
+    Mutations: answer 200 when the count is lost, or skip the mark -> red."""
+    from acb_auth import sandbox_door_faults, sandbox_dry_writes
+    from acb_skills import user_tool_build as ute
+
+    door = _door(monkeypatch, armed_tripwire, **_DRY["smoke"])
+    called = _no_hold_path(monkeypatch)
+    _noting_lookup(monkeypatch)
+    marks: list[dict[str, Any]] = []
+
+    class _Session:
+        async def execute(self, statement: Any, params: Any = None) -> None:
+            if params is not None:
+                marks.append(dict(params))
+
+    async def run(work: Any) -> Any:
+        return await work(_Session())
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    plain = door.redis.pipeline
+
+    def pipeline(transaction: bool = False) -> Any:
+        pipe = plain(transaction=transaction)
+        execute = pipe.execute
+
+        async def maybe_fail() -> Any:
+            if any(":sandbox_dry_" in str(arg) for _, arg in pipe.ops):
+                raise ConnectionError("redis is down")
+            return await execute()
+
+        pipe.execute = maybe_fail
+        return pipe
+
+    monkeypatch.setattr(door.redis, "pipeline", pipeline)
+    answer = asyncio.run(_batch(door, [_GOOD]))
+    assert answer.status_code == 503, answer.text
+    assert called == [] and door.ran == [] and not _any_hold(door.redis)
+    token = door.state.row.token_sha256
+    assert marks == [{"hash": token, "org": kit.ORG_A}], "the lost count marks the row"
+    assert not any(":sandbox_dry_" in k for k in door.redis.counts)
+    faults = asyncio.run(sandbox_door_faults.door_faults(kit.ORG_A, token))
+    assert faults == 1, "the middleware counted the 503 as a door 5xx"
+    judged = asyncio.run(_judged(monkeypatch, dry=sandbox_dry_writes.DryWrites(),
+                                 faults=faults))
+    assert (judged.passed, judged.error_class) == (False, ute.DOOR_FAULT)
+    door.redis.down = True
+    with pytest.raises(ConnectionError):
+        asyncio.run(sandbox_dry_writes.dry_writes(kit.ORG_A, token))

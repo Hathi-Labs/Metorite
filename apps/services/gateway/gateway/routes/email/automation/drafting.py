@@ -4098,7 +4098,16 @@ async def upsert_draft(
             cc = [c for c in (req.cc or []) if c]
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
-            atts = _resolve_draft_attachments(req.attachments, req.artifacts, user.email)
+            # Task 5785: `email-attachment:<id>` entries are pasted references to
+            # attachments of the member's own mail (the owned fetch of the download).
+            from gateway.routes.email.transport.attachments import (
+                owned_attachment_files,
+                split_email_attachment_refs,
+            )
+
+            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+            atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
+            atts = atts + await owned_attachment_files(db, user, mail_ids)
             _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail

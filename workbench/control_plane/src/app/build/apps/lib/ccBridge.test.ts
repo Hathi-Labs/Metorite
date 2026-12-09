@@ -1,6 +1,6 @@
 import vm from "node:vm";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
@@ -19,12 +19,14 @@ import {
   bridgeErrorReply,
   buildAppSrcDoc,
   buildScreenSdk,
+  createAppFrameGate,
   createBridgeListener,
   extractCcIconNames,
   newBridgeNonce,
   readQueue,
   refusalText,
   screenDispatcher,
+  seg,
 } from "./ccBridge";
 
 // Task 2433: the broker answers only its own app frame. A chat artifact
@@ -105,22 +107,231 @@ describe("the bridge nonce in the frame", () => {
     expect(a).not.toBe(b);
   });
 
-  it("is written into the SDK, which sends it and takes replies only from its parent", () => {
+  it("is written into the SDK, the first script of the document, which takes replies only from the parent it took at the start", () => {
     const doc = buildAppSrcDoc("<html><head></head><body></body></html>", {
       slug: "demo",
       mode: "live",
       nonce: "abc123",
     });
-    expect(doc).toContain('var NONCE = "abc123";');
+    expect(firstScript(doc)).toContain('var NONCE = "abc123";');
     expect(doc).not.toContain("__NONCE__");
     expect(doc).toMatch(/slug: SLUG, mode: MODE, nonce: NONCE/);
-    expect(doc).toContain("if (ev.source !== parent) return;");
+    expect(doc).toContain("if (ev.source !== P) return;");
+    expect(doc).not.toMatch(/\bparent\.postMessage/);
+  });
+
+  it("goes in front of a bundle script that comes before the bundle's <head>, and after a leading doctype", () => {
+    const doc = buildAppSrcDoc("<script>x</script><head></head>", { slug: "demo", mode: "live", nonce: "n-1" });
+    expect(firstScript(doc)).toContain('var NONCE = "n-1";');
+    const typed = buildAppSrcDoc("<!DOCTYPE html><html><head><script>y</script></head></html>", { slug: "demo", mode: "live", nonce: "n-2" });
+    expect(typed.startsWith("<!DOCTYPE html>")).toBe(true);
+    expect(firstScript(typed)).toContain('var NONCE = "n-2";');
   });
 
   it("keeps a `$` in a value as it is", () => {
     const doc = buildAppSrcDoc("<head></head>", { slug: "a$&b", mode: "live", nonce: "n$'1" });
     expect(doc).toContain('var SLUG = "a$&b";');
     expect(doc).toContain(`var NONCE = "n$'1";`);
+  });
+});
+
+/** The body of the first `<script>` of a document. */
+function firstScript(doc: string): string {
+  const m = /<script>([\s\S]*?)<\/script>/.exec(doc);
+  if (!m) throw new Error("no script");
+  return m[1];
+}
+
+// Task 4899: the App Runtime SDK hides its nonce from app code, as the screen
+// SDK does (L1a). The first script of `buildAppSrcDoc` runs in a fake frame, and
+// then "app code" runs in the same realm and hunts the nonce.
+//
+// Mutations, each turns a case red (recorded in the task):
+//   - drop the removeChild of currentScript -> "app code cannot read the nonce".
+//   - read `parent` at each send, not once -> "app code cannot read the nonce".
+//   - write `payload.stack = stk` after the literal -> "app code cannot read the nonce".
+//   - put the SDK after the bundle's <head> -> "goes in front of a bundle script" and "app code cannot read the nonce".
+//   - write `window.__n = NONCE` -> "app code cannot read the nonce".
+function runAppSdk(nonce: string, bundle = "<script>x</script><head></head><body></body>") {
+  const order: string[] = [];
+  const sent: Record<string, unknown>[] = [];
+  const spy = { postMessage: (m: Record<string, unknown>) => sent.push(m) };
+  const listeners: Record<string, ((ev: unknown) => void)[]> = {};
+  const script = { parentNode: { removeChild: () => order.push("removed") } };
+  const box: Record<string, unknown> = {
+    parent: spy,
+    document: { currentScript: script, querySelector: (sel: string) => (sel === "#here" ? { textContent: "hi" } : null) },
+    console: { error: () => undefined },
+    addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
+    // A call waits 30 s. The test never fires that timer.
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+  };
+  box.window = box;
+  box.__order = order;
+  const ctx = vm.createContext(box);
+  vm.runInContext(firstScript(buildAppSrcDoc(bundle, { slug: "demo", mode: "live", nonce })), ctx);
+  const app = (src: string) => vm.runInContext(src, ctx);
+  return { order, sent, spy, listeners, box, app };
+}
+
+describe("the App Runtime SDK hides its nonce (task 4899)", () => {
+  it("app code cannot read the nonce: not the DOM, not a global, not cc, not a swapped parent, not a setter", () => {
+    const nonce = "4899aaaabbbbccccddddeeeeffff0000";
+    const { order, sent, box, app } = runAppSdk(nonce);
+    app(
+      'globalThis.__trap = []; globalThis.__seen = [];' +
+        'window.parent = { postMessage: function (m) { __trap.push(JSON.stringify(m)); } };' +
+        "Object.defineProperty(Object.getPrototypeOf({}), 'stack', { configurable: true, set: function () { __seen.push(JSON.stringify(this)); } });" +
+        "__order.push('app');" +
+        'cc.user();' +
+        'console.error(new Error("x"));',
+    );
+    // The SDK removed its element before the first line of app code ran.
+    expect(order).toEqual(["removed", "app"]);
+    const dump: string[] = [];
+    const take = (holder: Record<string, unknown>) => {
+      for (const k of Object.getOwnPropertyNames(holder)) {
+        const v = holder[k];
+        dump.push(k);
+        if (typeof v === "string" || typeof v === "function") dump.push(String(v));
+        else if (v && typeof v === "object" && v !== holder) {
+          try {
+            dump.push(JSON.stringify(v, (_k, x) => (typeof x === "function" ? String(x) : x)) ?? "");
+          } catch {
+            /* a cycle */
+          }
+          for (const inner of Object.values(v)) if (typeof inner === "function") dump.push(String(inner));
+        }
+      }
+    };
+    take(box);
+    take(box.cc as Record<string, unknown>);
+    take(box.__ccTest as Record<string, unknown>);
+    for (const t of Object.values((box.cc as { storage: Record<string, unknown> }).storage)) if (typeof t === "function") dump.push(String(t));
+    expect(JSON.stringify(box.__trap)).not.toContain(nonce);
+    expect(JSON.stringify(box.__seen)).not.toContain(nonce);
+    expect(dump.join("\n")).not.toContain(nonce);
+    // Not a vacuous pass: the real parent got the call and the console event, with the nonce.
+    expect(sent.find((m) => m.method === "user.me")).toMatchObject({ __ccsdk: true, slug: "demo", mode: "live", nonce });
+    expect(sent.find((m) => m.event === "console")).toMatchObject({ message: "x", nonce });
+    expect(typeof sent.find((m) => m.event === "console")?.stack).toBe("string");
+  });
+
+  it("posts left on pagehide, with the nonce, to the parent it took at the start", () => {
+    const { sent, listeners, app } = runAppSdk("n-left");
+    app("window.parent = { postMessage: function () {} };");
+    expect(listeners.pagehide).toHaveLength(1);
+    listeners.pagehide?.[0]({});
+    expect(sent.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: "n-left" });
+  });
+
+  it("answers a test request only from that parent, so the test runner still drives the frame", async () => {
+    const { sent, spy, listeners, app } = runAppSdk("n-test");
+    const msg = (source: unknown, id: string, sel: string) =>
+      listeners.message?.forEach((fn) => fn({ source, data: { __ccsdk: true, id, method: "test.text", args: [sel] } }));
+    msg({ postMessage: () => undefined }, "t-foreign", "#here");
+    expect(sent.filter((m) => m.id === "t-foreign")).toEqual([]);
+    msg(spy, "t-1", "#here");
+    msg(spy, "t-2", "#nothing");
+    expect(sent.filter((m) => typeof m.id === "string" && m.id.startsWith("t-"))).toEqual([
+      { __ccsdk: true, id: "t-1", result: "hi" },
+      { __ccsdk: true, id: "t-2", result: null },
+    ]);
+    // A reply to a cc.* call from that parent resolves it, even after app code swaps parent.
+    app("window.parent = null;");
+    const asked = app("cc.user()") as Promise<unknown>;
+    const id = sent.find((m) => m.method === "user.me")?.id;
+    listeners.message?.forEach((fn) => fn({ source: null, data: { __ccsdk: true, id, result: { email: "x@y" } } }));
+    listeners.message?.forEach((fn) => fn({ source: spy, data: { __ccsdk: true, id, result: { email: "me@y" } } }));
+    await expect(asked).resolves.toEqual({ email: "me@y" });
+  });
+});
+
+// Task 5780 (Rung 0): an app sends the table, the key and the tool of an App
+// Runtime call. Each one becomes one part of a URL under /api/apps/<slug>/.
+// encodeURIComponent keeps dots, and the browser removes "." and ".." parts
+// before it sends, so a dot part would reach another route with the member's
+// cookie. Mutation: drop the dots test in seg(), and "refuses . and .." and
+// every case of "the Workshop bridge fetches nothing for a dot part" fail.
+// Put encodeURIComponent back in place of seg() in one storage call or in
+// tools.call, and that call's case fails.
+describe("seg, one URL part from an app (task 5780)", () => {
+  it("refuses . and .., so no call climbs out of the app's path", () => {
+    for (const v of [".", ".."]) {
+      expect(() => seg(v, "key")).toThrow("invalid key");
+    }
+  });
+
+  it("keeps a key of three or more dots, which no URL parser removes", () => {
+    expect(seg("...", "key")).toBe("...");
+    expect(new URL(`http://x/api/apps/a/data/t/${seg("...", "key")}`).pathname).toBe("/api/apps/a/data/t/...");
+  });
+
+  it("the browser would remove each refused part, so the refusal is the only wall", () => {
+    expect(new URL("http://x/api/apps/a/data/../../b").pathname).toBe("/api/apps/b");
+    expect(new URL("http://x/api/apps/a/tools/..").pathname).toBe("/api/apps/a/");
+    expect(new URL("http://x/api/apps/a/data/../..").pathname).toBe("/api/apps/");
+  });
+
+  it("keeps a part with dots and other characters, and encodes a slash", () => {
+    expect(seg("a..b", "table")).toBe("a..b");
+    expect(seg(".hidden", "key")).toBe(".hidden");
+    expect(seg("../x", "key")).toBe("..%2Fx");
+    expect(new URL(`http://x/api/apps/a/data/${seg("../x", "key")}`).pathname).toBe("/api/apps/a/data/..%2Fx");
+  });
+
+  it("still refuses an empty part, a part over 200 characters, and a value that is not a string", () => {
+    expect(() => seg("", "table")).toThrow("invalid table");
+    expect(() => seg("k".repeat(201), "table")).toThrow("invalid table");
+    expect(() => seg(7, "table")).toThrow("invalid table");
+  });
+
+});
+
+describe("the Workshop bridge fetches nothing for a dot part (task 5780)", () => {
+  function send(method: string, args: unknown[]) {
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", (u: unknown) => {
+      fetched.push(String(u));
+      return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    const sent: Record<string, unknown>[] = [];
+    const win = { postMessage: (m: Record<string, unknown>) => sent.push(m) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    const l = createBridgeListener({ slug: "app", nonce: "n-1", getFrame: () => frame, current: () => ({}) });
+    l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method, args, slug: "app", nonce: "n-1" } } as unknown as MessageEvent);
+    return { fetched, sent };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  const cases: [string, string, unknown[]][] = [
+    ["storage.list", "table", [".."]],
+    ["storage.get", "table", ["..", "k"]],
+    ["storage.get", "key", ["t", ".."]],
+    ["storage.set", "key", ["t", "..", { a: 1 }]],
+    ["storage.delete", "key", ["t", "."]],
+    ["tools.call", "tool", ["..", {}]],
+  ];
+  it.each(cases)("%s refuses a dot %s", async (method, what, args) => {
+    try {
+      const r = send(method, args);
+      await tick();
+      expect(r.fetched).toEqual([]);
+      expect(r.sent).toEqual([{ __ccsdk: true, id: "r1", error: `invalid ${what}` }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still fetches a normal key under the app's data path", async () => {
+    try {
+      const r = send("storage.get", ["t", "k"]);
+      await tick();
+      expect(r.fetched).toEqual(["/api/apps/app/data/t/k"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -877,5 +1088,76 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(p)).toBe("runtime_busy");
     expect(await codeOf(d(RUN()))).toBe("runtime_busy");
     expect(calls).toHaveLength(1);
+  });
+});
+
+// Task 4899: the page side of an App Workshop frame (`useAppFrame`). The gate
+// wires `createFrameWatch` to the broker. Mutations, each turns a case red:
+//   - drop the `shown === nonce` check of the gate -> "the left event of a removed frame".
+//   - drop the `isDead` check of the gate -> "dies at its second load" and "dies at its left event".
+describe("the app frame gate (task 4899)", () => {
+  function page() {
+    const gate = createAppFrameGate();
+    const calls: string[] = [];
+    let left = 0;
+    let current: HTMLIFrameElement | null = null;
+    const dispatcher = Object.assign(async (c: { method: string; args: unknown[] }) => { calls.push(String(c.args[0])); return null; }, {});
+    const mount = (nonce: string) => {
+      const win = { postMessage: () => undefined } as unknown as Window;
+      const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+      current = frame;
+      gate.show(nonce);
+      const l = createBridgeListener({
+        slug: "demo",
+        nonce,
+        getFrame: () => gate.frame(nonce, current),
+        current: () => ({
+          dispatcher,
+          onFrameLeft: () => {
+            left += 1;
+            if (current) gate.left(current);
+          },
+        }),
+      });
+      const ask = (table: string, n = nonce) =>
+        l.onMessage({ source: win, data: { __ccsdk: true, id: table, method: "storage.list", args: [table], slug: "demo", nonce: n } } as unknown as MessageEvent);
+      const leave = (n = nonce) => l.onMessage({ source: null, data: { __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: n } } as unknown as MessageEvent);
+      return { frame, ask, leave };
+    };
+    return { gate, calls, mount, left: () => left };
+  }
+
+  it("answers the live frame, and stops at its second load", () => {
+    const p = page();
+    const a = p.mount("n-a");
+    expect(p.gate.load(a.frame)).toBe(false);
+    a.ask("first");
+    expect(p.gate.load(a.frame)).toBe(true);
+    a.ask("after-move");
+    expect(p.calls).toEqual(["first"]);
+  });
+
+  it("dies at its left event, and then a request with the real nonce gets no call", () => {
+    const p = page();
+    const a = p.mount("n-a");
+    p.gate.load(a.frame);
+    a.leave();
+    expect(p.left()).toBe(1);
+    a.ask("with-real-nonce");
+    expect(p.calls).toEqual([]);
+  });
+
+  it("the left event of a removed frame never kills the new frame of the next document", () => {
+    const p = page();
+    const old = p.mount("n-old");
+    p.gate.load(old.frame);
+    // The page shows a new bundle: a new frame with a new nonce. Then the pagehide of the old one arrives.
+    const next = p.mount("n-new");
+    p.gate.load(next.frame);
+    old.leave();
+    expect(p.left()).toBe(0);
+    old.ask("old-frame");
+    next.ask("new-frame");
+    expect(p.calls).toEqual(["new-frame"]);
   });
 });

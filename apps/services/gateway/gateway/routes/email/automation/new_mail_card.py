@@ -203,6 +203,10 @@ async def new_mail_card(
     shared = (await resolve_metorite_files(user, list(req.metorite_files))
               if req.metorite_files else [])
     artifacts = [a.model_dump(exclude_none=True) for a in req.artifacts]
+    if any(str(a.get("path", "")).startswith("email-attachment:") for a in artifacts):
+        # Task 5785: a pasted mail attachment is for the composer, not for a
+        # card an agent builds (the label comes from the caller, not the file).
+        raise HTTPException(status_code=422, detail="A mail attachment cannot go on this card.")
     thread = req.card_thread_id.strip()
     # §18.11 rule 7: a person that the member unticked on a card that a chat
     # message revised starts unticked here, even when the tool names that

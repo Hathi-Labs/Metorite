@@ -97,6 +97,7 @@ _CANCEL_INVITE_SQL = (
     "AND i.kind = 'invite' AND i.ical_uid = :uid AND i.status <> 'cancelled' "
     "AND i.organizer_email = :organizer "
     "AND (COALESCE(i.invite_list, 'grid') = 'grid' OR i.invite_sender = i.organizer_email) "
+    "AND i.sender_auth IS DISTINCT FROM 'fail' "
     f"AND (({_SERIES_INVITE}) OR (CAST(:one AS boolean) "
     "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text))) "
     "AND NOT EXISTS (SELECT 1 FROM calendar_entries s "
