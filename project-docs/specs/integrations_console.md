@@ -1618,6 +1618,8 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 
 > **Status: 🔨 BUILDING, dark (2026-12-08).** Ishaan's fleet builds it under D243. The epic is task 5603. BC-OP-1, this spec (task 5604), merged as 5ff367dd25. BC-OP-4a (task 5607), the Metorite side, is BUILT and dark behind `BC_CONNECTOR_ORGS`, with migration 654. BC-OP-4b (task 5609), the program side, is BUILT and dark behind `bc_enabled`. The PR of each later slice records that slice here.
 
+> BC-OP-BJ1 (task 5793) and BC-OP-BJ3 (task 5795) apply Bjain's answers of 2026-12-09 (§3.8.15.11).
+
 > **Verified against code** on 2026-12-08 at `origin/main` `07359b0a6`. Each code anchor below was read at that commit. Each Microsoft fact names its page on learn.microsoft.com, read on 2026-12-08. A fact that this section could not read says "to confirm", and §10 holds its question.
 
 **The ask.** The first customer runs Microsoft Dynamics 365 Business Central on-premises, with no Microsoft Entra ID and no cloud. Ishaan chose option 1 on 2026-12-08: the local connector of this section. The Entra path of task 5534 (`mcp.businesscentral.dynamics.com`) does not apply here.
@@ -1748,8 +1750,8 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 
 | Mode | BC credential type | The wire | Decision |
 |---|---|---|---|
-| `basic` | `NavUserPassword` or `AccessControlService` | HTTP Basic: the BC user name, and the web service access key as the password. A BC password is the same wire | Built first |
-| `windows` | `Windows` | Negotiate (Kerberos or NTLM) with a domain user and its password, through `pyspnego` | Built in the same slice |
+| `basic` | `NavUserPassword` or `AccessControlService` | HTTP Basic: the BC user name, and the web service access key as the password. A BC password is the same wire | **The default** (BC-OP-BJ1, task 5793). The setting default is `basic`, and the setup page shows it first, as "BC user and web service key (recommended)". Bjain uses `NavUserPassword` (§3.8.15.11) |
+| `windows` | `Windows` | Negotiate (Kerberos or NTLM) with a domain user and its password, through `pyspnego` | The second choice. It stays in the code and on the page. A saved `windows` value stays `windows` |
 
 - **Microsoft facts (read 2026-12-08).** "Web services authentication" says that Microsoft deprecated access keys (Basic auth) in October 2022, and that BC online does not take them. The endpoint page for on-premises still names "Basic authentication. Username and web service access key as password" as the sign-in of the on-premises API. "Deprecated features in the application" names no removal of the key on-premises. So the build takes the key as supported on-premises. BC-Q2 asks which type Bjain uses.
 - **Microsoft fact, to confirm.** The `UserName` (Digest) credential type serves OData only up to version 20. The program does not offer it.
@@ -1826,8 +1828,8 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 **The steps of the setup page for BC.** The page keeps the guard of §3.8.13: `127.0.0.1` only, the setup key, and the `Origin` check (`setup/guard.py`).
 
 1. **The kind.** TallyPrime or Business Central (on-premises). The page shows this step only when `bc_enabled` is on.
-2. **The server.** The server name, the port (default 7048), the server instance, and the TLS choice.
-3. **The sign-in.** `basic`: the BC user name and the web service access key. `windows`: the domain user (`DOMAIN\user`) and its password.
+2. **The server.** The server name, the port (default 7048), the server instance, and the TLS choice. An empty port saves as 7048. While the port is empty or 7048, the page says "7048 is the usual port of Business Central. Ask your Business Central admin to confirm it." The port of Bjain is not confirmed yet (§3.8.15.11). Fence: `test_bc_setup.py` (the `bj1` cases).
+3. **The sign-in.** `basic` is the default: the BC user name and the web service access key. `windows` is the second choice: the domain user (`DOMAIN\user`) and its password.
 4. **Test connection.** The page shows the mode, the BC version, the companies, and each missing OData page. With an untrusted certificate, it shows the fingerprint and offers `pin`.
 5. **The companies.** The admin picks the companies that the tools may read. The page picks none by default.
 6. **Pair.** The steps of §3.8.4, with the kind `business-central`.
@@ -1896,6 +1898,9 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 | BC-OP-4a | 5607 | HIGH | The Metorite side: the migration, `CONNECTOR_KINDS`, the flag, the four gate sites and the console words | The BC-OP-4a rows of the shared files | The approve writes a `business-central` row for an org on `BC_CONNECTOR_ORGS`. An org off it, with a stored BC row, gets no BC row in the run read, none in the meta read, and `OutboundRefused` at `client_for`. An `McpServer` that `_maf_servers` builds from a BC `StoredServer` also gets `OutboundRefused` at `client_for` for such an org. A refused lookup or approve answers 404, calls no `record_miss` and keeps the record. The R8 suite proves that each value of `CONNECTOR_KINDS` passes the CHECK, and that an unknown kind fails. The console shows "Business Central (on-premises)". Captures in light and dark mode | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_list.py`, `test_flag_registry.py`, the three vitest files | `BC_CONNECTOR_ORGS` |
 | BC-OP-4b | 5609 | HIGH | The program side: the BC entry of the plug-in registry of CONN-2 (task 5628, §3.8.16), the setup kind step with Test connection, and `setup/bc_routes.py`. `_serve`, the pair kind and the tray words read the registry, which CONN-2 builds first. It starts after CONN-2 (task 5628) merges. The kind step hides each kind that `catalog.offered` does not hold on this system, so macOS shows no Tally (CONN-D4) | `tally_bridge/setup/bc_routes.py`, the BC-OP-4b rows of the shared files | A program with `kind = business-central` pairs against the fake link and sends that kind. Its poll sends the BC state in `tally`. The setup steps of §3.8.15.6 pass against the fake BC. No setup answer holds the key | `test_bc_setup.py`, `test_tally_bridge_link.py`, `test_tally_bridge_tray.py`, `test_tally_bridge_fences.py` | `bc_enabled` |
 | BC-OP-5 | 5608 | STANDARD | The recorder, its scrub and its replay, and the recorded suite. It captures each fact of §3.8.15.8 | `apps/connectors/tally_bridge/recorder/record_bc.py`, `apps/connectors/tally_bridge/fixtures/bc/recorded/` | The recorder writes scrubbed files, and its scrub check finds no address, phone or mail. The replay serves a recorded file through the fake. Each BC tool answers its shape against each recorded fixture, and the suite skips with a reason while none exists | `test_bc_fixtures.py`, `test_bc_recorded.py` | None |
+| BC-OP-BJ1 | 5793 | HIGH | Bjain's defaults: `basic` stays the default mode and shows first, as "(recommended)". An empty port saves as 7048, and the page says that 7048 is an assumption | `setup/static/setup.html`, `setup/static/setup.js`, `tests/unit/test_bc_setup.py` | The key mode is the first option and the setting default. A saved `windows` stays `windows`. An empty port saves 7048. The note shows for an empty port and for 7048 | `test_bc_setup.py` (the `bj1` cases) | `bc_enabled` |
+| BC-OP-BJ2 | 5794 | STANDARD | The installer, the service and the BC reader tests on the GitHub image `windows-2022` (Windows Server 2022, Bjain's machine) | `.github/workflows/tally-bridge-windows.yml` | A green run on `windows-2022` installs the build, starts the service, reads `/health`, and passes `test_bc_*.py` | The workflow itself | None |
+| BC-OP-BJ3 | 5795 | LOW | Bjain's answers and the open points in §3.8.15.11 | This file | §3.8.15.11 lists each answer and each open point | None (docs) | None |
 
 **The verification commands of each slice.** Each slice runs its named files, at `-n 2` at most, and pr-check runs the rest.
 
@@ -1949,6 +1954,26 @@ Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as wel
 - The setup page guard, and DPAPI at machine scope (§3.8.13).
 - The wire format, the 401 rule and the backoff of the poll (§3.8.14).
 - The open rows of §3.8.12, chiefly row (k) and row (l), which gate rung 2 for every kind.
+
+##### 3.8.15.11 Bjain's answers (2026-12-09, BC-OP-BJ3, task 5795)
+
+Bjain's IT team answered through Sahil on 2026-12-09. Task 5603, comment `2b10c742`, holds the text.
+
+| Question | Answer | What the build does |
+|---|---|---|
+| BC-Q1, the version | **BC 25** (2024 release wave 1), on-premises | `api` mode. The first connect still tries API v2.0 first, then OData V4 (§3.8.15.4) |
+| BC-Q2, the credential type | **`NavUserPassword`** (user name and password). Windows sign-in is not used | `basic` is the default mode (BC-OP-BJ1, task 5793). `windows` stays as the second choice |
+| BC-Q3, the services and the port | **OData is on.** The port is not stated | Port 7048 until Bjain confirms it. The setup page says that 7048 is an assumption |
+| BC-Q6, the machine | **Windows Server 2022.** It stays on, and it reaches the BC server | CI proves the installer, the service and the BC reader on the `windows-2022` image (BC-OP-BJ2, task 5794) |
+| The network | The BC server answers **only inside the office network**. No VPN and no internet route | The local connector is the only route. It makes outbound calls only (§3.8.15.1) |
+
+**Still open with Bjain.**
+
+1. The OData port. The build assumes 7048.
+2. The company names (BC-Q4). The admin of Bjain picks them on the setup page, and the page picks none by default.
+3. Question 6 of Ishaan's list to Bjain. Task 5603 holds its text and its answer when it comes.
+
+**Still open for the demo (task 5610).** The demo needs four more things. They are the code-signing certificate, the install on Bjain's server, and a recorded fixture from a real BC (BC-OP-5, BC-Q7). The fourth is Vijay's flip of `BC_CONNECTOR_ORGS` after the conditions of §3.8.15.7.
 
 #### 3.8.16 The Aroh Connector: one program, plug-ins, Windows and macOS (CONN, task 5626)
 
@@ -3102,7 +3127,9 @@ The owner answers these on task 3653. LNK-Q1 gated LNK-2, and the owner answered
 
 ### Business Central on-premises questions (BC-OP, §3.8.15, 2026-12-08)
 
-Ishaan asks BC-Q1 to BC-Q7 of Bjain through Sahil. The build does not wait. Each row names the default that the build takes until the answer comes. BC-Q8 to BC-Q10 are for Ishaan's fleet.
+Ishaan asks BC-Q1 to BC-Q7 of Bjain through Sahil. The build does not wait.
+
+Bjain answered BC-Q1, BC-Q2, BC-Q6 and part of BC-Q3 on 2026-12-09. §3.8.15.11 holds the answers. The port of BC-Q3, and BC-Q4, BC-Q5 and BC-Q7, stay open. Each row names the default that the build takes until the answer comes. BC-Q8 to BC-Q10 are for Ishaan's fleet.
 
 | Id | Question | Default until the answer |
 |---|---|---|

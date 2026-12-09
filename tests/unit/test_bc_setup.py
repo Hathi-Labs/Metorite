@@ -15,8 +15,10 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -836,3 +838,50 @@ def factories_stored(store):
     from tally_bridge.bc.credentials import StoredSignIn
 
     return StoredSignIn(store)
+
+
+# --- BC-OP-BJ1 (task 5793): Bjain's defaults ----------------------------------------
+#
+# Bjain runs BC 25 with NavUserPassword (task 5603, comment 2b10c742). So the
+# user and web service key mode is the default, and Windows stays second. The
+# port is not confirmed, so 7048 is the default, and the page says so.
+
+
+def test_bj1_the_key_mode_is_the_default_and_windows_stays_second():
+    static = ROOT / "tally_bridge" / "setup" / "static"
+    page = (static / "setup.html").read_text(encoding="utf-8")
+    select = page.split('<select id="bc-auth">', 1)[1].split("</select>", 1)[0]
+    values = re.findall(r'<option value="([a-z]+)"', select)
+    assert values == ["basic", "windows"]  # the first option is the one shown
+    assert "selected" not in select  # nothing moves the default off the first option
+    script = (static / "setup.js").read_text(encoding="utf-8")
+    assert '$("bc-auth").value = b.auth || "basic";' in script
+    assert Settings().bc_auth == "basic"
+
+
+def test_bj1_the_page_says_that_7048_is_an_assumption():
+    static = ROOT / "tally_bridge" / "setup" / "static"
+    page = (static / "setup.html").read_text(encoding="utf-8")
+    assert 'id="bc-port" type="text" inputmode="numeric" autocomplete="off" value="7048"' in page
+    note = page.split('id="bc-port-note"', 1)[1].split("</p>", 1)[0]
+    assert "7048" in note and "confirm" in note
+    script = (static / "setup.js").read_text(encoding="utf-8")
+    # The note shows for an empty port and for 7048, and hides for a typed port.
+    assert '$("bc-port-note").hidden = port !== "" && port !== "7048";' in script
+    assert '$("bc-port").addEventListener("input", paintBcNotes);' in script
+
+
+def test_bj1_an_empty_port_saves_7048(tmp_path, fake):
+    c, api, live, *_ = make(tmp_path)
+    with c:
+        r = api("POST", "/setup/api/bc/server", server_body(fake, port=""))
+        assert r.status_code == 200, r.text
+        assert urlsplit(live.current.bc_url).port == 7048
+        assert api("GET", "/setup/api/state").json()["bc"]["port"] == 7048
+
+
+def test_bj1_a_saved_windows_mode_stays_windows(tmp_path):
+    c, api, live, *_ = make(tmp_path, {"BC_ENABLED": "true", "BC_AUTH": "windows"})
+    with c:
+        assert live.current.bc_auth == "windows"
+        assert api("GET", "/setup/api/state").json()["bc"]["auth"] == "windows"
