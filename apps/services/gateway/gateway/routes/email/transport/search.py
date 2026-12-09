@@ -62,11 +62,12 @@ from gateway.routes.email.transport.recipient_filters import (
 from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from sqlalchemy import text
 
-# The tsvector expression — MUST stay byte-for-byte identical to the GIN index
-# in migration 72 (idx_email_messages_fts_body) and to the trigger of migration
-# 314, which fills ``em.fts`` with it. A role that bypasses RLS can use that
-# index. The app role cannot (``docs/rls_and_indexes.md``), so it reads
-# ``_FTS_MATCH`` below.
+# The tsvector expression — MUST stay byte-for-byte identical to the trigger of
+# migration 314, which fills ``em.fts`` with it. ``backfill_fts`` below writes
+# it too. No index holds it: under FORCE RLS the app role cannot use an
+# expression index (``docs/rls_and_indexes.md``), and ``_FTS_MATCH`` is not
+# this expression. So ``email_messages_drop_fts_gin`` (FS-4, task 5831)
+# dropped the GIN index of migration 72. The search reads ``_FTS_MATCH``.
 _FTS_VECTOR = (
     "to_tsvector('english', "
     "coalesce(em.subject,'') || ' ' || "
