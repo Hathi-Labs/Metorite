@@ -101,7 +101,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("brokers each call with the screen dispatcher, never the App Runtime methods", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bdispatcher\b[^}]*\}\)/);
     expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate/);
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me })");
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, walk: job.walk })");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
   });
 
