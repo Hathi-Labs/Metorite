@@ -30,8 +30,7 @@ transaction only asks whether the read is due. Then one Graph list runs with
 no session open, and it gives the ids of the meeting mail. A second
 transaction marks the stored rows with those ids, under the same rules as the
 read above, and writes the record. A rate limit, or a failure that can pass,
-writes no record, so the next cycle lists again, for ``GRAPH_RETRY_FOR`` after
-the flip. A 400, 403 or 404 of Graph (``ProviderListRefused``) writes the
+writes no record, so the next cycle lists again, until ``GRAPH_RETRY_UNTIL``. A 400, 403 or 404 of Graph (``ProviderListRefused``) writes the
 record, because a second list gets the same answer. A refused token refresh
 does not. Gmail has no list, so its mail is never read twice.
 
@@ -150,9 +149,12 @@ _GRAPH_DONE = text(
     "WHERE id = CAST(:account AS uuid) AND organization_id = CAST(:org AS uuid) "
     "AND invite_graph_backfill_at IS NULL")
 
-#: After this time from the flip, a list that keeps failing writes the record,
-#: so a broken mailbox does not list on each cycle for ever.
-GRAPH_RETRY_FOR = timedelta(days=7)
+#: Until this time, a list that fails with a failure that can pass writes no
+#: record, and the next cycle lists again. After it, the failure writes the
+#: record, so a broken mailbox does not list on each cycle for ever. It is
+#: two weeks after the build (task 5807), and not a time after the flip, so
+#: a late release still gets its retries.
+GRAPH_RETRY_UNTIL = datetime(2026, 12, 23, tzinfo=UTC)
 
 #: The stored facts, read again in the transaction that writes.
 _FACTS = text(
@@ -214,7 +216,7 @@ async def _graph_backfill(org: str, account_id: str, listed: Any) -> None:
         return  # the next cycle lists again
     except Exception as exc:
         final = isinstance(exc, ProviderListRefused) or (
-            datetime.now(UTC) - BACKFILL_BEFORE > GRAPH_RETRY_FOR)
+            datetime.now(UTC) >= GRAPH_RETRY_UNTIL)
         logger.warning("sync.invite_backfill_failed account=%s final=%s error=%s",
                        account_id, final, type(exc).__name__)
         if not final:

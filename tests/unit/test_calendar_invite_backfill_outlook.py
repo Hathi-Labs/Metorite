@@ -27,7 +27,7 @@ role. Graph is a mock transport. No test calls Microsoft.
   ``test_the_list_takes_only_meeting_mail_and_follows_only_graph_links``.
 * M8. ``mail_invites.py``: count any failure with a status as final.
   ``test_r8_a_refused_token_refresh_lists_again_until_the_retry_time``.
-* M9. ``mail_invites.py``: drop the ``GRAPH_RETRY_FOR`` bound.
+* M9. ``mail_invites.py``: drop the ``GRAPH_RETRY_UNTIL`` bound.
   ``test_r8_a_refused_token_refresh_lists_again_until_the_retry_time``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
@@ -149,6 +149,9 @@ def box(outlook, monkeypatch):
     monkeypatch.setattr(get_settings(), "calendar_invites_orgs", "*", raising=False)
     monkeypatch.setattr(mail_invites, "BACKFILL_BEFORE",
                         datetime.now(UTC) - timedelta(hours=1))
+    # A failing list retries in each test, whatever the date of the run.
+    monkeypatch.setattr(mail_invites, "GRAPH_RETRY_UNTIL",
+                        datetime.now(UTC) + timedelta(days=1))
     with outlook.p.admin_engine.begin() as c:
         c.execute(text("UPDATE email_accounts SET created_at = now() - interval '200 days', "
                        "invite_backfill_at = now() - interval '1 hour' "
@@ -289,11 +292,15 @@ async def test_r8_a_refused_token_refresh_lists_again_until_the_retry_time(
             response=httpx.Response(400, request=token))
 
     monkeypatch.setattr(w.outlook, "list_invite_ids", refused)
+    # The clock of the test never reaches the bound (review round 2 P1).
+    monkeypatch.setattr(mail_invites, "GRAPH_RETRY_UNTIL",
+                        datetime.now(UTC) + timedelta(days=1))
     async with tenant_engine_scope(_dsn(w.p)):
         for _ in range(2):
             await mail_invites.run_pending_invites(w.org, w.boxes["ana"], w.outlook)
     assert len(calls) == 2 and _stamp(w) is None
-    monkeypatch.setattr(mail_invites, "GRAPH_RETRY_FOR", timedelta(0))
+    monkeypatch.setattr(mail_invites, "GRAPH_RETRY_UNTIL",
+                        datetime.now(UTC) - timedelta(seconds=1))
     async with tenant_engine_scope(_dsn(w.p)):
         await mail_invites.run_pending_invites(w.org, w.boxes["ana"], w.outlook)
     assert len(calls) == 3 and _stamp(w) is not None and o._marks(w) == {"req": None}
