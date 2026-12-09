@@ -410,3 +410,18 @@ describe("only a blocking card waits at the foot (review of PR 4185)", () => {
     expect(html).not.toContain("data-trail-waiting");
   });
 });
+
+describe("Open in editor waits for the save (review of PR 4185)", () => {
+  const row = (event: ToolEvent) =>
+    renderToStaticMarkup(createElement(CodingStepRow, { event, open: true, pkg: "pkg_1", ideOpen: true }));
+
+  it("a save that runs, or waits on its card, offers no Open in editor: the IDE has no such file yet", () => {
+    const html = row({ ...SAVE_NEW, status: "running", result: undefined, endedAt: undefined });
+    expect(html).toContain("data-coding-diff");
+    expect(html).not.toContain("Open in editor");
+  });
+
+  it("a save that is done offers it", () => {
+    expect(row(SAVE_NEW)).toContain("Open in editor");
+  });
+});

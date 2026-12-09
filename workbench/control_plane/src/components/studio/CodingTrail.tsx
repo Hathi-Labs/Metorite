@@ -70,7 +70,7 @@ import {
   type TermLine,
   type TerminalView,
 } from "@/lib/studio/terminalView";
-import { describeToolStep, eventFailed, type ToolStep } from "@/lib/toolSteps";
+import { describeToolStep, eventFailed, type StepStatus, type ToolStep } from "@/lib/toolSteps";
 import { TRAIL_AXIS, TRAIL_ICON_CELL } from "@/lib/trailLayout";
 
 /** The lines of a diff that show before "Show all" (D6). */
@@ -255,11 +255,17 @@ function Counts({ file }: { file: StudioFileChange }) {
 
 /**
  * One file of a save: the added and removed lines, the first {@link DIFF_LINES} open, and "Open in
- * editor" when the IDE of the same app is open (`ideOpen`).
+ * editor" when the IDE of the same app is open (`ideOpen`) and the save is done (`stepStatus`).
+ * A save that runs or waits on its card has written nothing yet, so the IDE would drop the tab.
  */
-export function FileDiff({ file, pkg, ideOpen }: { file: StudioFileChange; pkg: string; ideOpen: boolean }) {
+export function FileDiff({ file, pkg, ideOpen, stepStatus = "done" }: {
+  file: StudioFileChange;
+  pkg: string;
+  ideOpen: boolean;
+  stepStatus?: StepStatus;
+}) {
   const [all, setAll] = useState(false);
-  const canOpen = ideOpen && file.op !== "delete";
+  const canOpen = ideOpen && stepStatus === "done" && file.op !== "delete";
   const lines = diffLines(file);
   const shown = all ? lines : lines.slice(0, DIFF_LINES);
   const rewrite = file.op === "write" && (file.removed ?? 0) > 0;
@@ -411,7 +417,7 @@ export function CodingStepRow({
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
             {term && <TerminalBlock view={term} />}
-            {files.map((f, i) => <FileDiff key={`${f.path}:${i}`} file={f} pkg={pkg} ideOpen={ideOpen} />)}
+            {files.map((f, i) => <FileDiff key={`${f.path}:${i}`} file={f} pkg={pkg} ideOpen={ideOpen} stepStatus={step.status} />)}
           </div>
         )}
       </div>
