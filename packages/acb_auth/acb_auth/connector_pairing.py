@@ -41,6 +41,7 @@ import hmac
 import ipaddress
 import re
 import secrets
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -98,6 +99,8 @@ START_LIMIT = 10
 #: row b). A proposal: the owner confirms the number on task 5797.
 START_CEILING = 2000
 START_WINDOW_S = 3600
+#: One process writes the ERROR line of the ceiling at most once in this time.
+START_CEILING_ALERT_EVERY_S = 600
 #: The lockout of one org: this many wrong codes in 15 minutes.
 MISS_LIMIT = 5
 MISS_WINDOW_S = 900
@@ -105,9 +108,11 @@ MISS_WINDOW_S = 900
 PAUSE_LIMIT = 200
 PAUSE_WINDOW_S = 3600
 #: The share of one org in that count: its wrong codes count at most this
-#: many in the 60 minutes (§3.8.12 row a). A proposal: the owner confirms the
-#: number on task 5797.
-ORG_PAUSE_SHARE = 50
+#: many in the 60 minutes (§3.8.12 row a). The lock of one org already holds
+#: it to about 20 wrong codes an hour, so a share must be under 20 to bind.
+#: With 10, a pause needs ceil(201 / 10) = 21 orgs that each send 10 or more.
+#: A proposal: the owner confirms the number on task 5797.
+ORG_PAUSE_SHARE = 10
 
 #: A credential ends after this many days with no use (§3.8.4).
 IDLE_DAYS = 90
@@ -156,6 +161,34 @@ def _reason(reason: str) -> str:
 class PairingUnavailable(Exception):
     """No usable signing key, so no user code can be hashed. The route
     answers 503."""
+
+
+class StartCeiling(Exception):
+    """All sources together started :data:`START_CEILING` pairings in the
+    rolling hour. The route answers the 429 of the limit of one source, with
+    ``retry_after``: the seconds until the oldest counted start leaves the
+    window, and at least 1."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("start ceiling")
+        self.retry_after = max(int(retry_after), 1)
+
+
+#: The monotonic time of the last ERROR line of the ceiling in this process.
+_ceiling_alert_at: float | None = None
+#: The clock of that line. A test replaces it, never ``time.monotonic``.
+_monotonic = time.monotonic
+
+
+def _ceiling_alert() -> None:
+    """Write ``connector_pair.start_ceiling``, at most once each
+    :data:`START_CEILING_ALERT_EVERY_S` in this process."""
+    global _ceiling_alert_at
+    now = _monotonic()
+    if _ceiling_alert_at is not None and now - _ceiling_alert_at < START_CEILING_ALERT_EVERY_S:
+        return
+    _ceiling_alert_at = now
+    _log.error("connector_pair.start_ceiling", starts=START_CEILING, window_s=START_WINDOW_S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +439,20 @@ _START_ALL_COUNT_SQL = """
 SELECT count(*) FROM connector_pairing
  WHERE kind = 'pairing'
    AND created_at > now() - make_interval(secs => CAST(:start_window AS double precision))
+"""
+
+#: When the count of all sources falls under the ceiling again: the start
+#: that leaves the window last of the ones over it. Under the global lock no
+#: start comes between the count and this read.
+_START_CEILING_RETRY_SQL = """
+SELECT GREATEST(CAST(CEIL(EXTRACT(EPOCH FROM
+           created_at + make_interval(secs => CAST(:start_window AS double precision))
+           - now())) AS integer), 1)
+  FROM connector_pairing
+ WHERE kind = 'pairing'
+   AND created_at > now() - make_interval(secs => CAST(:start_window AS double precision))
+ ORDER BY created_at
+ OFFSET CAST(:over AS integer) LIMIT 1
 """
 
 _START_SQL = """
@@ -682,11 +729,12 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
     """Write one pending record, and give its two codes once.
 
     ``None`` when the source already started :data:`START_LIMIT` pairings in
-    the last hour, or when all sources started :data:`START_CEILING`. The
-    count runs under an advisory lock of the source, so 20 starts at once give
-    exactly 10. The count of all sources runs under one global lock, taken
-    after the lock of the source. The start that takes that count to the
-    ceiling writes one ERROR line, ``connector_pair.start_ceiling``. It reads
+    the last hour. Raises :class:`StartCeiling` when all sources started
+    :data:`START_CEILING`. The count runs under an advisory lock of the
+    source, so 20 starts at once give exactly 10. The count of all sources
+    runs under one global lock, taken after the lock of the source. The start
+    that takes that count to the ceiling writes one ERROR line,
+    ``connector_pair.start_ceiling``, at most once in 10 minutes. It reads
     no ``organization`` row, and its answer has one shape for every domain
     (rule h). Raises :class:`PairingUnavailable` when no signing key is usable.
     """
@@ -694,10 +742,12 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
     if agent_signing.signing_key() is None:
         raise PairingUnavailable("no usable signing key")
     crossed = False
+    ceiling_retry: int | None = None
 
     async def _work(session: Any) -> Any:
-        nonlocal crossed
+        nonlocal crossed, ceiling_retry
         crossed = False
+        ceiling_retry = None
         await _exec(session, _LOCK_SQL, {"key": f"connector-pair-start:{source_key}"})
         used = (await _exec(session, _START_COUNT_SQL, {"source_key": source_key})).scalar_one()
         if int(used) >= START_LIMIT:
@@ -706,6 +756,10 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
         every = int((await _exec(session, _START_ALL_COUNT_SQL,
                                  {"start_window": START_WINDOW_S})).scalar_one())
         if every >= START_CEILING:
+            retry = (await _exec(session, _START_CEILING_RETRY_SQL, {
+                "start_window": START_WINDOW_S, "over": every - START_CEILING,
+            })).scalar_one_or_none()
+            ceiling_retry = int(retry or 1)
             return None
         crossed = every == START_CEILING - 1
         for _ in range(3):
@@ -726,10 +780,12 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
 
     started = await agent_tokens._run(_work)
     if started is None:
-        _log.info("connector_pair.start_limited")
+        _log.info("connector_pair.start_limited", ceiling=ceiling_retry is not None)
+        if ceiling_retry is not None:
+            raise StartCeiling(ceiling_retry)
         return None
     if crossed:
-        _log.error("connector_pair.start_ceiling", starts=START_CEILING, window_s=START_WINDOW_S)
+        _ceiling_alert()
     _log.info("connector_pair.started", pairing=started.pairing_id, kind=fields.kind)
     try:
         await sweep()
@@ -1043,6 +1099,7 @@ __all__ = [
     "PairingUnavailable",
     "Pending",
     "RevokedLink",
+    "StartCeiling",
     "StartFields",
     "Started",
     "approve",
