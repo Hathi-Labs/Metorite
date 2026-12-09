@@ -119,6 +119,20 @@ def _app_name(manifest: Mapping[str, Any]) -> str | None:
     return _clean_text(manifest.get("name"), MAX_LABEL_CHARS)
 
 
+def _describe() -> bool:
+    """True when the bound tenant of this publish or install is on
+    ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554). Then the nav claim
+    carries the purpose (STORE-1). The org is the bound tenant, never input
+    (R5). It fails closed, so a fault writes main's nav payload."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.studio_flags import code_first_on
+
+        return code_first_on(current_tenant())
+    except Exception:  # fail closed: main's payload
+        return False
+
+
 def app_href(app_id: str) -> str:
     """The sidebar href of the Studio app *app_id*."""
     return f"{APP_HREF_PREFIX}{app_id}"
@@ -234,19 +248,21 @@ def _field_claims(manifest: Mapping[str, Any]) -> list[Contribution]:
     return out
 
 
-def claims_of(app_id: str, manifest: Mapping[str, Any]) -> list[Contribution]:
+def claims_of(app_id: str, manifest: Mapping[str, Any], *, describe: bool = False) -> list[Contribution]:
     """The claims of a published Studio app: one ``nav`` entry (PKG-8a), one
     ``jobs`` entry for each job of the manifest (PKG-8c), and one ``fields``
     entry for each extension field (PKG-14a-2).
 
     PKG-8d adds the cards, the search and the needs. A bad extension field
-    raises :class:`ContributionRefused`.
+    raises :class:`ContributionRefused`. With *describe* (STORE-1, dark by
+    STU-LAND: :func:`_describe`), the nav entry also holds the ``purpose`` as
+    ``description``. Without it, the nav payload is main's.
     """
     name = manifest.get("name")
     label = name.strip() if isinstance(name, str) and name.strip() else UNTITLED
     href = app_href(app_id)
     payload: dict[str, Any] = {"href": href, "label": label, "icon": NAV_ICON, "feature": NAV_FEATURE}
-    purpose = manifest.get("purpose")
+    purpose = manifest.get("purpose") if describe else None
     if isinstance(purpose, str):  # a line break is a space, or the two words join
         purpose = " ".join(purpose.split())
     purpose = _clean_text(purpose, MAX_PURPOSE_CHARS)
@@ -276,7 +292,7 @@ async def keep_private_install(
     *ends_at* is the end date of a new install (PKG-12). A move keeps the
     end date that the install holds, so a move ignores *ends_at*.
     """
-    claims = claims_of(app_id, manifest)
+    claims = claims_of(app_id, manifest, describe=_describe())
     moved = await store.set_version(
         db, app_id=app_id, version=version, scope_subject=owner, scope_kind="private",
         contributions=claims)
@@ -344,7 +360,7 @@ async def keep_scope_install(
     """
     if scope_kind not in ROUTE_KINDS:
         raise store.ScopeRefused("bad_scope", BAD_SCOPE)
-    claims = claims_of(app_id, manifest)
+    claims = claims_of(app_id, manifest, describe=_describe())
     moved = await store.set_version(
         db, app_id=app_id, version=version, scope_subject=scope_subject,
         scope_kind=scope_kind, contributions=claims)
