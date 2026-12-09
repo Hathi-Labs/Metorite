@@ -71,7 +71,7 @@ export function twoSearchBoxes(names: readonly string[]): string | null {
 }
 
 /** The pattern that makes an input a search box: its type, its label or its placeholder. */
-const SEARCH_WORDS = /(search|filter|find)/i;
+const SEARCH_WORDS = /\b(search|filter|find)\b/i;
 
 function visible(el: Element): boolean {
   const r = el.getBoundingClientRect();

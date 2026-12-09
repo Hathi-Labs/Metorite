@@ -30,6 +30,7 @@ import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
+import { runViewWalk } from "@/lib/studio/viewWalk";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
@@ -43,6 +44,8 @@ interface ScreenSdk {
   };
   /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
   me?: { email: string; name: string };
+  /** Task 5761: true in the frame of the author check. The runtime opens each view once (`viewWalk.ts`). */
+  walk?: boolean;
   /** STU-CF-R3: tell the page what the first paint held. Old pages have none. */
   rendered?: (painted: boolean, note?: string) => void;
 }
@@ -101,6 +104,8 @@ function RenderBeacon(): null {
       // STU-CF-R3: a layout fault of the kit shapes is a console error, so the render check fails the draft.
       // It waits a little, so rows that came after the first commit are drawn too. The draft check settles 2.5 s.
       if (painted) setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
+      // Task 5761: the author check then opens each tab and view. The first view has its lint above, so the walk waits for it.
+      if (painted && (window as unknown as { cc?: ScreenSdk }).cc?.walk === true) setTimeout(() => void runViewWalk(() => reportRender(true)), LAYOUT_LINT_DELAY_MS + 200);
     };
     const id = requestAnimationFrame(report);
     const timer = setTimeout(report, BEACON_FALLBACK_MS);

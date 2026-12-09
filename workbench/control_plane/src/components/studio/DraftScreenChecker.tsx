@@ -76,6 +76,7 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
         door={door}
         onNavigate={() => undefined}
         author
+        walkViews
         onResult={(o) => {
           seen.current = { ...seen.current, outcome: o };
           // A compile error is final for this hash, so it goes at once. An ok waits for the frame.
