@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import { clippedControlText, iconCoversText, sidebarStacked } from "./layoutLint";
+import { clippedControlText, iconCoversText, repeatedHeadings, sidebarStacked, twoSearchBoxes } from "./layoutLint";
 import { kitClassNames } from "./frameBuild";
 import { screenCandidates, tailwindCandidates } from "./screenCompile";
 
@@ -39,6 +39,28 @@ describe("layout lint (c): the sidebar stacked above the page", () => {
   it("passes a stack below the breakpoint, and a side by side shell", () => {
     expect(sidebarStacked({ shellWidth: 500, breakpointPx: 640, navBottom: 120, mainTop: 120 })).toBeNull();
     expect(sidebarStacked({ shellWidth: 900, breakpointPx: 640, navBottom: 700, mainTop: 0 })).toBeNull();
+  });
+});
+
+describe("layout lint (d): the same heading twice in one view (task 5761)", () => {
+  it("names a heading that shows 3 times, ignoring case and spaces", () => {
+    const got = repeatedHeadings(["Priority queue", "priority  queue", "Board", " Priority queue "]);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain('"Priority queue" shows 3 times');
+    expect(got[0]).toContain("AppShell title is the app name");
+  });
+  it("passes distinct headings and empty ones", () => {
+    expect(repeatedHeadings(["Open roles", "Open roles overview", "", "  "])).toEqual([]);
+  });
+});
+
+describe("layout lint (e): two search boxes in one view (task 5761)", () => {
+  it("names the second box", () => {
+    expect(twoSearchBoxes(["Search tickets", "Filter rows"])).toContain("2 search boxes");
+  });
+  it("passes none and one", () => {
+    expect(twoSearchBoxes([])).toBeNull();
+    expect(twoSearchBoxes(["Search tickets"])).toBeNull();
   });
 });
 
