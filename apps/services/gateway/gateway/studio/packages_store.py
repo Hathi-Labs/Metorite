@@ -312,9 +312,8 @@ from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
-    JWT_SHAPE,
-    KEY_SHAPES,
-    PRIVATE_KEY_SHAPE,
+    CODE_KEY_SHAPES,
+    holds_code_key_shape,
     looks_like_secret,
 )
 from acb_common.studio_folder import split_folder, tree_sha
@@ -1720,18 +1719,18 @@ def _path_refusal() -> Iterator[None]:
 
 # --- the draft files of a package (WS-STU G8a) ------------------------------
 
-#: G8a. The shapes of a key in code: the vendor keys, a JWT and a PEM private
-#: key block, from the one list (``acb_common.secret_shapes``). The bearer
-#: rule and the ``password=`` rule of ``looks_like_secret`` are left out on
-#: purpose, because ordinary TypeScript such as ``{ token: string }`` matches
-#: them. ``routes/apps/_conformance.py`` and ``routes/workflows/engine/graph.py``
-#: scan code the same way.
-_CODE_KEY_SHAPES = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
+#: G8a. The shapes of a key in code: ``CODE_KEY_SHAPES`` of the one list
+#: (``acb_common.secret_shapes``). The bearer rule and the ``password=`` rule
+#: of ``looks_like_secret`` are left out on purpose, because ordinary
+#: TypeScript such as ``{ token: string }`` matches them. The release ingest
+#: (``acb_common.app_release``) reads the same tuple. ``routes/apps/_conformance.py``
+#: and ``routes/workflows/engine/graph.py`` scan code the same way.
+_CODE_KEY_SHAPES = CODE_KEY_SHAPES
 
 
 def holds_key_shape(text: str) -> bool:
     """True when *text* holds a key shape of :data:`_CODE_KEY_SHAPES` (G8a)."""
-    return any(rx.search(text) for rx in _CODE_KEY_SHAPES)
+    return holds_code_key_shape(text)
 
 
 def _paths_hold_key_shape(files: Mapping[Any, Any]) -> bool:
