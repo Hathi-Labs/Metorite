@@ -8591,6 +8591,7 @@ BATCH_ITEM_TEXTS: Mapping[str, str] = MappingProxyType({
     "empty": TEXT_BULK_EMPTY,
     "invalid": TEXT_BAD_REQUEST,
     "busy": TEXT_BUSY,
+    WRITE_FENCE_CODE: TEXT_WRITE_FENCE,
 })
 
 #: MCP-G28b (decision 6). One item of ``update_tasks``: the task, its
