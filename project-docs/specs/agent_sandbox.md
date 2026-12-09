@@ -5563,9 +5563,9 @@ timeout 900 uv run pytest tests/unit/test_tool_gap_detection.py tests/unit/test_
 timeout 900 uv run pytest tests/unit/test_sandbox_capability.py -q -rs
 timeout 900 uv run pytest tests/unit/test_studio_packages_store.py -q -rs
 timeout 1800 uv run pytest -m sandbox_docker tests/unit/test_user_tool_build.py -q -rs
-timeout 900 uv run pytest tests/unit/test_sandbox_held_card.py tests/unit/test_sandbox_door_identity.py -q -rs
+timeout 900 uv run pytest tests/unit/test_sandbox_door_writes.py tests/unit/test_sandbox_held_card.py tests/unit/test_sandbox_door_identity.py -q -rs
 uv run ruff check packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py tests/unit/test_user_tool_build.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_packages_store.py
-uv run mypy packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py
+uv run mypy packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py packages/acb_auth/acb_auth/sandbox_dry_writes.py apps/services/gateway/gateway/sandbox_batch.py
 bash scripts/premerge.sh
 ```
 
