@@ -23,10 +23,12 @@ BRAND_DEFAULT = ROOT / "tally_bridge" / "brand_default.txt"
 BRAND = BRAND_DEFAULT.read_text(encoding="utf-8").strip() if BRAND_DEFAULT.exists() else DEFAULT_BRAND
 APP_NAME = f"{PRODUCT_NAMES[BRAND]} Connector"
 VERSION = os.environ.get("CONNECTOR_VERSION") or "0.1.0"
+# CONN-7c: build_macos.sh -l writes the LINK_URL default here.
+LINK_DEFAULT = ROOT / "tally_bridge" / "link_url_default.txt"
 # The uninstall script lands in Contents/Resources, so the person has it.
-DATAS = [STATIC, (str(MACOS / "uninstall.sh"), ".")] + (
-    [(str(BRAND_DEFAULT), "tally_bridge")] if BRAND_DEFAULT.exists() else []
-)
+DATAS = [STATIC, (str(MACOS / "uninstall.sh"), ".")] + [
+    (str(f), "tally_bridge") for f in (BRAND_DEFAULT, LINK_DEFAULT) if f.exists()
+]
 HIDDEN = [
     "uvicorn.logging",
     "uvicorn.loops.auto",

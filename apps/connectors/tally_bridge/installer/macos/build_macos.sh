@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the macOS package of the connector (CONN-3b, task 5630).
 #
-#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh
+#   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -l https://x.example
 #   bash installer/macos/build_macos.sh -v 0.1.0 -b aroh -n   # print the steps only
 #
 # Needs: an Apple silicon Mac and uv. pkgbuild and productbuild come with macOS.
@@ -9,20 +9,24 @@
 # The package is unsigned. Signing waits for the Apple Developer ID.
 # -b sets the default brand of the words of the program. The BRAND key of the
 # settings file still wins on the machine.
+# -l sets the LINK_URL default of the build, as build.ps1 -LinkUrl does
+# (CONN-7c). Empty packs none. LINK_URL in the settings file still wins.
 set -euo pipefail
 
 usage() {
-  echo "usage: build_macos.sh -v <X.Y.Z> -b <aroh|metorite> [-n]" >&2
+  echo "usage: build_macos.sh -v <X.Y.Z> -b <aroh|metorite> [-l https://host] [-n]" >&2
   exit 2
 }
 
 version=""
 brand=""
+link_url=""
 dry=0
-while getopts "v:b:n" opt; do
+while getopts "v:b:l:n" opt; do
   case "$opt" in
     v) version="$OPTARG" ;;
     b) brand="$OPTARG" ;;
+    l) link_url="$OPTARG" ;;
     n) dry=1 ;;
     *) usage ;;
   esac
@@ -34,6 +38,12 @@ case "$brand" in
   metorite) product="Metorite" ;;
   *) usage ;;
 esac
+# A scheme and a host only, https: the rule of build.ps1. A bad value fails
+# here, not on the Mac of the person.
+if [ -n "$link_url" ] && ! [[ "$link_url" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+  echo "-l must be https:// and a host only, such as https://x.example" >&2
+  exit 2
+fi
 
 if [ "$dry" = 0 ] && { [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; }; then
   echo "Build on an Apple silicon Mac. To print the steps on another system, add -n." >&2
@@ -47,6 +57,7 @@ app="dist/$app_name"
 work="build/macos"
 pkg="dist/${product}Connector-$version-arm64.pkg"
 brand_file="tally_bridge/brand_default.txt"
+link_file="tally_bridge/link_url_default.txt"
 
 # Print one step, then run it. With -n, print it only.
 run() {
@@ -62,11 +73,13 @@ render_postinstall() {
   chmod 755 "$work/scripts/postinstall"
 }
 
-# The spec packs this file next to tally_bridge/brand.py. The build removes it
-# again, so the repo never holds it.
+# The spec packs these files next to tally_bridge/brand.py. The build removes
+# them again, so the repo never holds one.
 if [ "$dry" = 0 ]; then
-  trap 'rm -f "$brand_file"' EXIT
+  trap 'rm -f "$brand_file" "$link_file"' EXIT
   printf '%s' "$brand" >"$brand_file"
+  rm -f "$link_file"
+  if [ -n "$link_url" ]; then printf '%s' "$link_url" >"$link_file"; fi
 fi
 
 run rm -rf "$app" "$pkg" "$work"

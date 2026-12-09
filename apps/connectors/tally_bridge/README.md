@@ -222,7 +222,8 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
 ```
 
 The build installs only the versions in `uv.lock`, PyInstaller included (the
-`build` dependency group). The output is `dist\TallyBridgeSetup-0.1.0.exe`. It
+`build` dependency group). The output is `dist\MetoriteConnectorSetup-0.1.0.exe`,
+or `dist\ArohConnectorSetup-0.1.0.exe` with `-Brand aroh`. It
 is not signed yet, because signing waits for the owner's certificate (brief
 §10 question 8). The installer does these steps in this order:
 

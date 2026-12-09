@@ -124,5 +124,5 @@ jobs:
       - name: Install it, start the service and read /health
         shell: pwsh
         run: |
-          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/TallyBridgeSetup-0.0.1.exe
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe
           if (-not $?) { throw "smoke.ps1 failed" }
