@@ -12708,6 +12708,13 @@ ASK_ALSO_FOR_INPUT = "also_for"
 TEXT_ALSO_FOR_NEEDS_FOR = (
     "also_for needs for. Name the first person in for, or send no also_for."
     " The tool asked nothing.")
+#: SW-121f, the orchestrator reading of Q24c. The text of the edge refusal of
+#: ``also_for`` with ``giver_only``. ``agent_runs.ALSO_FOR_GIVER_ONLY_REFUSAL``
+#: is the 422 of the gateway for the same call.
+TEXT_ALSO_FOR_GIVER_ONLY = (
+    "A question with giver_only names no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for. The tool asked"
+    " nothing.")
 #: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
 TEXT_GIVER_ONLY_NEEDS_FOR = (
     "giver_only needs for. Name the person in for, or send no giver_only."
@@ -12921,7 +12928,7 @@ _ASK_INPUT: dict[str, Any] = {
                 " needs for, and it passes each test of for. It must not be the"
                 " member of the run or the person in for. Where the organization"
                 " keeps an addressed question for the people it names, both of"
-                " them may answer."),
+                " them may answer. A question with giver_only takes no also_for."),
         },
         ASK_GIVER_ONLY_INPUT: {
             "type": "string", "enum": list(GIVER_ONLY_KINDS),
@@ -12967,9 +12974,14 @@ def _check_giver_only(args: dict[str, Any]) -> None:
 def _check_also_for(args: dict[str, Any]) -> None:
     """SW-121f. ``also_for`` needs ``for``. The edge refuses the call BEFORE
     the run starts, so no empty run stays open (the gateway says 422 too).
-    The gateway alone runs the tests of the person (``also_for_of``)."""
-    if args.get(ASK_ALSO_FOR_INPUT) is not None and not args.get(ASK_FOR_INPUT):
+    The gateway alone runs the tests of the person (``also_for_of``).
+    A question with ``giver_only`` names no second person (Q24c)."""
+    if args.get(ASK_ALSO_FOR_INPUT) is None:
+        return
+    if not args.get(ASK_FOR_INPUT):
         raise ToolError(TEXT_ALSO_FOR_NEEDS_FOR)
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None:
+        raise ToolError(TEXT_ALSO_FOR_GIVER_ONLY)
 
 
 def _refused(error: ToolError) -> bool:

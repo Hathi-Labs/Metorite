@@ -2806,6 +2806,7 @@ Fences: `tests/unit/test_answer_stand_ins_r8.py` (R8), `tests/unit/test_tenant_c
 
 - **The key.** `ask_on_task` and the activity route take `also_for`, beside `for`. Only an elicitation with `for` carries it, else 422. The server writes `content.also_for`, in lower case. `for` stays one string (R6). No migration.
 - **The check.** The second person passes each test of `for`. The person must not be the run's member, and must not be the person in `for`. Each refusal is 422 `also_for_refused`, with one text, and nothing is written.
+- **`giver_only`.** A question with `giver_only` takes no `also_for`, so a flag flip, a production act, money or identity stays with the person in `for`. The route gives 422, and nothing is written.
 - **The answer.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, both named people answer as `addressee`, and `steers` is true. Each other person still gets 403 `answer_addressee_only`. With the flag off, `also_for` gives no right: the answer set is as on `main`.
 - **The lists.** For me lists the question for both people, with `why` `asked_you`, in both states of the flag. `can_answer`, Waiting on me and the bell read the answer set, so they do not add the second person. SW-121e moves those reads onto `answer_right`.
 - **Not in this slice.** A stand-in of the second person. `giver_only` binds the stand-ins of the person in `for` only.

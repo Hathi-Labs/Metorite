@@ -1798,6 +1798,11 @@ def _validate_fields(payload: ActivityIn) -> None:
     if payload.also_for is not None and (kind != "elicitation" or payload.ask_for is None):
         # SW-121f: the second person stands beside the first, never alone.
         raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
+    if payload.also_for is not None and payload.giver_only is not None:
+        # SW-121f, the orchestrator reading of Q24c: a flag flip, a production
+        # act, money or identity stays with the person in `for` alone. So a
+        # question with `giver_only` names no second person.
+        raise HTTPException(status_code=422, detail=ALSO_FOR_GIVER_ONLY_REFUSAL)
 
 
 def _validate_waiting(payload: ActivityIn) -> None:
@@ -2428,6 +2433,13 @@ async def ask_for_of(db: Any, run: Any, raw: str | None) -> str | None:
     return address
 
 
+#: SW-121f, the orchestrator reading of Q24c. The text of the 422 of a
+#: question that sets ``giver_only`` and ``also_for`` together. The edge
+#: refuses the same call before the run starts.
+ALSO_FOR_GIVER_ONLY_REFUSAL = (
+    "A question with giver_only carries no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for."
+)
 #: SW-121f (task 5042). The code of the 422 of an ``also_for`` that
 #: :func:`also_for_of` refuses.
 ALSO_FOR_REFUSED = agent_oauth.RUN_ALSO_FOR_REFUSED
@@ -2463,7 +2475,11 @@ async def also_for_of(db: Any, run: Any, addressee: str | None, raw: str | None)
         raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
     try:
         address = await ask_for_of(db, run, raw)
-    except HTTPException:
+    except HTTPException as error:
+        # The refusal of a test of `for` becomes the refusal of `also_for`.
+        # Any other status keeps its own answer.
+        if error.status_code != 422:
+            raise
         raise _also_for_refused() from None
     if address is None or address == addressee:
         raise _also_for_refused()

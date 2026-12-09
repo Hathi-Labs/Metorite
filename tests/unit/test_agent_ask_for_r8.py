@@ -45,6 +45,8 @@ amends D239.1. The mutations:
   ``test_an_also_for_equal_to_for_gets_422``.
 * F11. ``R`` ``question_reason_sql``: drop ``also_for=True``.
   ``test_also_for_is_stored_and_both_people_see_it_in_for_me``.
+* F13. ``R`` ``_validate_fields``: drop the refusal of ``also_for`` with
+  ``giver_only``. ``test_also_for_with_giver_only_gets_422``.
 * F12. ``R`` ``person_may_answer_sql`` or ``_answer_right_of``: read
   ``also_for`` with the flag off.
   ``test_with_the_flag_off_also_for_gives_no_answer_right``.
@@ -546,6 +548,20 @@ class TestAlsoFor:
         """F10. The same person twice is no second person."""
         async with _session(w.p) as call:
             await _refused_also(w, call, LEAD, LEAD.upper())
+
+    async def test_also_for_with_giver_only_gets_422(self, w):
+        """F13. The orchestrator reading of Q24c: a flag flip, a production act,
+        money or identity stays with the person in ``for``. So a question with
+        ``giver_only`` names no second person, and nothing is written."""
+        watch(w, SECOND)
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            got = await _act(call, w.agent, run["id"], **_select("Flip it?"),
+                             **{"for": LEAD, "also_for": SECOND, "giver_only": "flag_flip"})
+        assert got.status_code == 422, got.text
+        assert got.json()["detail"] == agent_runs.ALSO_FOR_GIVER_ONLY_REFUSAL
+        assert _questions(w) == 0
+        assert _bells(w) == []
 
     async def test_also_for_needs_for_and_a_question(self, w):
         async with _session(w.p) as call:

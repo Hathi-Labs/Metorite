@@ -4,7 +4,8 @@ projection of a question and of an activity shows that person. Hermetic, with
 the fake gateway of ``test_mcp_edge_agent_runs.py``.
 
 Mutations (R7), each red here: drop ``ASK_ALSO_FOR_INPUT`` from the names that
-``_ask_on_task`` copies. Drop ``_check_also_for`` from ``_ask_on_task``. Drop
+``_ask_on_task`` copies. Drop ``_check_also_for`` from ``_ask_on_task``, or
+its test of ``giver_only``. Drop
 the key from ``run_activity`` or from ``_question``. Drop the code from
 ``ACTIVITY_TEXTS``.
 """
@@ -90,6 +91,18 @@ async def test_also_for_with_no_for_leaves_no_run_open(runs_on):  # noqa: F811
         "also_for": "second@x.test"})
     assert result["isError"] is True
     assert _text(result) == tools.TEXT_ALSO_FOR_NEEDS_FOR
+    assert runs_on.gateway.requests == []
+
+
+async def test_also_for_with_giver_only_leaves_no_run_open(runs_on):  # noqa: F811
+    """Q24c: a flag flip, a production act, money or identity stays with the
+    person in ``for``. The edge refuses the call before the run starts."""
+    _answers(runs_on)
+    result = await _tool("ask_on_task", {
+        "task_id": TASK, "question": "Flip it?", "idempotency_key": "k-giver",
+        "for": "owner@x.test", "also_for": "second@x.test", "giver_only": "flag_flip"})
+    assert result["isError"] is True
+    assert _text(result) == tools.TEXT_ALSO_FOR_GIVER_ONLY
     assert runs_on.gateway.requests == []
 
 
