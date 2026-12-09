@@ -180,12 +180,17 @@ export function connectGuideOf(body: unknown): boolean {
 
 // ── Copy these steps ───────────────────────────────────────────────────────
 
+/** The name as the lead of its step: a stop after it, unless it ends in "?". */
+export function stepLead(name: string): string {
+  return /[?.!]$/.test(name) ? name : `${name}.`;
+}
+
 /** The text of "Copy these steps". The download line only with an address. */
 export function copyText(kind: GuideKind, downloadHref: string | null): string {
   const source = kind === BC_KIND ? "Business Central (on-premises)" : "TallyPrime";
   const lines = [`Connect ${source} to ${productName()}`];
   if (downloadHref) lines.push(`Download the program: ${downloadHref}`);
-  guideSteps(kind).forEach((s, i) => lines.push(`${i + 1}. ${s.name}. ${s.text}`));
+  guideSteps(kind).forEach((s, i) => lines.push(`${i + 1}. ${stepLead(s.name)} ${s.text}`));
   return lines.join("\n");
 }
 

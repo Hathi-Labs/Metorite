@@ -105,6 +105,8 @@ describe("Copy these steps", () => {
     expect(lines.slice(2)).toHaveLength(8);
     expect(lines[2]).toMatch(/^1\. Pick the machine\. /);
     expect(lines[9]).toMatch(/^8\. Connected\. /);
+    expect(text).toContain(`6. What may ${productName()} read? Tick`);
+    expect(text).not.toContain("?.");
   });
   it("has no download line with no address", () => {
     expect(copyText("tally", null)).not.toContain("Download");

@@ -25,6 +25,7 @@ import {
   guideSteps,
   guideTitle,
   liveLine,
+  stepLead,
   troubleItems,
   type GuideKind,
   type GuideStep,
@@ -65,7 +66,7 @@ export function GuideSteps({
       <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm text-foreground">
         {steps.map((step) => (
           <li key={step.name} data-step={step.name}>
-            <span className="font-medium">{step.name}.</span>{" "}
+            <span className="font-medium">{stepLead(step.name)}</span>{" "}
             <span className="text-muted-foreground">{step.text}</span>
             <StepPicture step={step} />
           </li>
