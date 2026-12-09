@@ -8640,6 +8640,8 @@ async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
         from acb_common import mcp_use
 
         for name, reason in reasons.items():
+            if reason == "link_no_poll":  # LCJ-3+4: no reader reads this count
+                continue
             await mcp_use.count_left_out(org, str(name), str(reason))
     except Exception as exc:  # the class only
         _log.warning("mcp_use.counter_fault", op="count_left_out", error=type(exc).__name__)

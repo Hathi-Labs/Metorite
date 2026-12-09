@@ -415,10 +415,13 @@ class LinkNote:
 
 
 def _link_machine(machine: str) -> str:
-    """The computer name as a line shows it: one line, escaped and cut, or
-    the words "The computer" when the program sent none."""
-    shown = escape(_cut(" ".join(str(machine or "").split()), MACHINE_CHARS))
-    return shown or "The computer"
+    """The computer name as a line shows it, in double quotes: the name is data
+    from the customer's machine, not an instruction. It takes the steps of
+    :func:`server_text` (NFKC, one line, the cut, ``neutralise``, :func:`escape`).
+    A double quote in the name becomes a single quote, so the name cannot end its
+    own quotes. No name gives the words "The computer"."""
+    shown = _framed(machine, MACHINE_CHARS, MACHINE_CHARS * 4).replace('"', "'")
+    return f'"{shown}"' if shown else "The computer"
 
 
 def _link_when(at: datetime) -> str:
