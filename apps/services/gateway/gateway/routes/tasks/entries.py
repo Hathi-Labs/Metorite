@@ -535,10 +535,12 @@ def _same_event(a: str, b: str) -> str:
 
 def trusted_invite(invite: str) -> str:
     """True when the organizer that *invite* claims may be believed: its sender
-    is known, or the organizer mailed it. ``writer._CANCEL_INVITE_SQL`` holds
-    the same rule."""
-    return (f"(COALESCE({invite}.invite_list, 'grid') = 'grid' "
-            f"OR {invite}.invite_sender = {invite}.organizer_email)")
+    is known, or the organizer mailed it. A mail whose sender check failed is
+    never believed (CE-16i item 1). ``writer._CANCEL_INVITE_SQL`` holds the
+    same rule."""
+    return (f"((COALESCE({invite}.invite_list, 'grid') = 'grid' "
+            f"OR {invite}.invite_sender = {invite}.organizer_email) "
+            f"AND {invite}.sender_auth IS DISTINCT FROM 'fail')")
 
 
 def _invite_of(invite: str, synced: str) -> str:

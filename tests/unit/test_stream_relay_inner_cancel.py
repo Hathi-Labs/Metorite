@@ -65,7 +65,7 @@ def relay(fake_redis, monkeypatch):  # noqa: F811
 
 
 def _events(relay: Any) -> list[dict[str, Any]]:
-    entries = relay.store.get(stream_relay._stream_key(_TID)) or []
+    entries = relay.store.get(f"cc:{_ORG}:stream:{_TID}") or []  # MT-1e slice 2b-2b
     return [json.loads(fields["event"]) for _eid, fields in entries]
 
 

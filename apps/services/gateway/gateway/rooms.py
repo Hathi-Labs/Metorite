@@ -585,9 +585,12 @@ async def refuse_run_of_another_org(
     may not be the caller's org's (task 4831, ``projects_ai_chat.md`` §21.19).
 
     ``_unsaved_thread`` gives a thread with no ``chat_session`` row to the
-    caller. A run can be live on such a thread, and the run keys carry no
-    tenant. So that answer holds only for a thread with no live run, or for a
-    run that ``run_liveness.run_control_verdict`` places in the caller's org.
+    caller. A run of another org can be live on such a thread. Since MT-1e
+    slice 2b-2b (task 4923) the run keys carry the org, so the caller reads
+    only its own, and the holder of design G (``cc:runowner`` and the org of
+    its process record) names the org of a live run of any org. So that
+    answer holds only for a thread with no live run, or for a run that
+    ``run_liveness.run_control_verdict`` places in the caller's org.
 
     * ``foreign``: 404 "Session not found", the answer of a session of another
       tenant, so the route says nothing of that org.
@@ -618,19 +621,17 @@ async def refuse_stream_of_another_org(
     ``projects_ai_chat.md`` §21.19).
 
     A door that replays the relay stream of a thread (``GET
-    /agent/run/{thread_id}/reconnect``) calls it after its room check. The
-    stream outlives its run by an hour (24 hours after a park), when no run
-    record is left. So ``run_liveness.stream_read_verdict`` adds the org mark
-    of the stream to the verdict of the live run. The answers are the
-    answers of the control guard: 404 "Session not found" for ``foreign``,
-    503 for ``unknown``. The route then sends no event.
-
-    A stream with no mark of the caller's org on a thread with no row fails
-    closed, for a member of every org. Streams of runs that ended before the
-    deploy have no mark, so for up to one hour after the deploy (24 hours
-    after a park) their reconnect answers 404. A saved room, a failed lookup
-    and ``None`` pass, as for the control guard. *organization_id* is the
-    session's (R5).
+    /agent/run/{thread_id}/reconnect``) calls it after its room check. Since
+    MT-1e slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<thread>``,
+    so the caller reads only its own org's stream, and
+    ``run_liveness.stream_read_check`` reads no org mark. A live run of
+    another org still answers ``foreign`` through the control verdict. The
+    answers are the answers of the control guard: 404 "Session not found" for
+    ``foreign``, 503 for ``unknown``. The route then sends no event. A
+    stream of another org, and a stream of the raw shape from before the
+    cutover, read as ``idle``: the route reads nothing. A saved room, a
+    failed lookup and ``None`` pass, as for the control guard.
+    *organization_id* is the session's (R5).
 
     Returns None when the guard does not apply (the room check decides).
     Else it returns the verdict that passed, ``idle`` or ``own``, the head

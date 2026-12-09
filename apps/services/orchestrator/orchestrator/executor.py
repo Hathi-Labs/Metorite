@@ -583,6 +583,23 @@ def _current_run_org() -> str | None:
         return None
 
 
+def run_org_for_thread(thread_id: str | None) -> str | None:
+    """The org of the run of *thread_id*, for a caller that may run with no
+    ContextVar of the run (MT-1e slice 2b-2b, task 4923).
+
+    The ambient answer of :func:`_current_run_org` comes first. Then the
+    run's own record ``_RUN_ORG[thread_id]``, which ``run_agent_stream``
+    writes from its server-side argument at the run start. A callback of the
+    Copilot SDK (its JSON-RPC reader thread, ``run_coroutine_threadsafe``)
+    has an empty context, and since slice 2b-2b a relay call with no org
+    writes nothing. The thread id is the run's own, never a request field.
+    """
+    org = _current_run_org()
+    if org:
+        return org
+    return _RUN_ORG.get(thread_id) if thread_id else None
+
+
 #: The organisation's display name, by org id, with the time it was read.
 #: Process-local, like ``_RUN_ORG``. A rename shows within the TTL.
 _ORG_NAME_CACHE: dict[str, tuple[float, str]] = {}
@@ -3377,8 +3394,16 @@ def _card_payload(sse_line: str) -> Any:
     return None
 
 
-async def _push_sse_to_stream(thread_id: str, sse_line: str) -> None:
+async def _push_sse_to_stream(
+    thread_id: str, sse_line: str, *, organization_id: str | None = None,
+) -> None:
     """Push an SSE line to the Redis stream for reconnection support.
+
+    *organization_id* is the run's org when the caller captured it on the
+    run's frame. Else :func:`run_org_for_thread` resolves it, so a callback
+    with an empty context still writes the stream of its run (MT-1e slice
+    2b-2b). Fence: ``tests/unit/test_hitl_both_runtimes.py``
+    (``test_the_native_ask_user_card_reaches_the_stream_from_an_empty_context``).
 
     Best-effort: failures are silently swallowed so the SSE stream is never
     interrupted by Redis issues.
@@ -3397,9 +3422,10 @@ async def _push_sse_to_stream(thread_id: str, sse_line: str) -> None:
             pass
     try:
         from orchestrator.stream_relay import push_sse_event
-        # Task 4348 slice 2b-2a: the org of the run on this frame, from the
-        # run boundary (R11). None logs ``stream_relay.no_org``.
-        await push_sse_event(thread_id, sse_line, organization_id=_current_run_org())
+        # Task 4348 slice 2b-2b: the org of the run, from the run boundary
+        # (R11). None writes nothing and logs ``stream_relay.no_org``.
+        org = organization_id or run_org_for_thread(thread_id)
+        await push_sse_event(thread_id, sse_line, organization_id=org)
     except Exception:
         pass
 
@@ -3631,8 +3657,14 @@ async def wait_user_future(
     thread_id: str | None = None,
     slice_seconds: float = 60.0,
     park_after: float | None = None,
+    organization_id: str | None = None,
 ) -> dict[str, Any]:
     """Await a parked HITL future, heartbeating the relay while waiting.
+
+    *organization_id* is the run's org when the caller captured it on the
+    run's frame. Else :func:`run_org_for_thread` resolves it for the
+    heartbeat (MT-1e slice 2b-2b), so the heartbeat of a wait in an empty
+    context still keeps the run's flag alive.
 
     A parked question pushes no events, so the ``cc:active`` flag's TTL
     (refreshed only by ``push_event``) lapsed during long waits — live
@@ -3719,7 +3751,10 @@ async def wait_user_future(
                 if tid:
                     try:
                         from orchestrator.stream_relay import touch_active
-                        await touch_active(tid, organization_id=_current_run_org())
+                        await touch_active(
+                            tid,
+                            organization_id=organization_id or run_org_for_thread(tid),
+                        )
                     except Exception:
                         pass
     finally:
@@ -3799,6 +3834,17 @@ def _make_user_input_handler(thread_id: str) -> Any:
     card channel, so the handler answers empty at once and parks nothing. It
     reads the switch when it is built, on the run's frame, because the SDK
     can call it in a context that does not carry the run's ContextVars.
+
+    MT-1e slice 2b-2b (task 4923): the SDK calls the handler from its JSON-RPC
+    reader thread (``run_coroutine_threadsafe``), with an EMPTY context. The
+    relay writes nothing with no org, so the card never reached the member
+    and the run waited the whole ``ASK_USER_TIMEOUT``. So the handler
+    captures the run's org and the run's context here, on the run's frame,
+    and runs each request in a copy of that context, as
+    ``copilot_agent.carry_run_context`` does for the tools and the permission
+    handler. The org also goes to the push and to the wait by value. Fence:
+    ``tests/unit/test_hitl_both_runtimes.py``
+    (``test_the_native_ask_user_card_reaches_the_stream_from_an_empty_context``).
     """
     try:
         from acb_skills.ask_tools import cards_refused
@@ -3806,6 +3852,9 @@ def _make_user_input_handler(thread_id: str) -> Any:
     except Exception:
         cards_refused = None  # type: ignore[assignment]
         _refused_at_build = False
+    # Server-side only (R5): the run boundary, never the request.
+    _org_at_build = run_org_for_thread(thread_id)
+    _ctx_at_build = contextvars.copy_context()
 
     async def _handler(request: Any, _ctx: Any) -> dict[str, Any]:
         global _sse_seq
@@ -3844,11 +3893,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         _pending_user_input.park(request_id, fut, thread_id)
 
         # Push to the relay so the live HTTP subscriber receives the prompt.
-        await _push_sse_to_stream(thread_id, line)
+        await _push_sse_to_stream(thread_id, line, organization_id=_org_at_build)
 
         try:
             result = await wait_user_future(
-                fut, _USER_INPUT_TIMEOUT, thread_id=thread_id
+                fut, _USER_INPUT_TIMEOUT, thread_id=thread_id,
+                organization_id=_org_at_build,
             )
         except (asyncio.TimeoutError, asyncio.CancelledError):
             result = {"answer": "", "wasFreeform": True}
@@ -3871,7 +3921,14 @@ def _make_user_input_handler(thread_id: str) -> Any:
             "wasFreeform": bool(result.get("wasFreeform", True)),
         }
 
-    return _handler
+    async def _handler_in_run_context(request: Any, _ctx: Any) -> dict[str, Any]:
+        # The request runs as its own task in a COPY of the run's context. A
+        # cancel of this await cancels that task too.
+        return await asyncio.get_running_loop().create_task(
+            _handler(request, _ctx), context=_ctx_at_build.copy(),
+        )
+
+    return _handler_in_run_context
 
 
 # ── Todo-list tracking (VS Code Copilot parity) ────────────────────────────

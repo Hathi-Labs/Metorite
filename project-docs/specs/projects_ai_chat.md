@@ -48,7 +48,9 @@ org, task 4831) merged as da5a6cf012 (PR 3379). §21.19 "The read door"
 4838) merged as f778c59a36 (PR 3388). §21.19 item 8 (the inner checks of
 task 4922, slice 2b-1 of task 4348) merged as 8571304d9d (PR 3497). §21.19
 item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
-4348) was built 2026-12-03, on a branch.** §10 says which
+4348) merged as b8a04e7ce7 (PR 3549). §21.19 item 10 (the run keys under the
+org, task 4923, slice 2b-2b of task 4348) was built 2026-12-08, on a
+branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5138,8 +5140,8 @@ org. But a run can be live on a thread with no row anywhere, for example an
 automation run.
 
 The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
-the stream) carry no tenant. So a member of org B could control such a run
-of org A, if the member knew its thread id. The member could stop it, steer
+the stream) carried no tenant before task 4923. So a member of org B could
+control such a run of org A, if the member knew its thread id. The member could stop it, steer
 it, answer its question, edit over it, or start a run that superseded it.
 The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
 member of org A.
@@ -5153,10 +5155,11 @@ live run, or the run record of the live run names the caller's org.
    Since task 4922, `cc:runowner` lives as long as `cc:active`. Since task
    5003, the holder decides first: a record that names an org answers
    before any other read. A record can still be missing, for example after
-   a write that failed. Then the run is the caller's only in two cases. The
-   holder is this process and its local run has the caller's org, or the
-   caller's own live-run index (`cc:<org>:liveruns`) lists the thread. The
-   answer is `idle`, `own`, `foreign` or `unknown`. It adds no store.
+   a write that failed. Then the run is the caller's only when the holder
+   is this process and its local run has the caller's org. Since task 4923
+   the live-run index places no run, and with no holder the caller's own
+   `cc:<org>:active` decides (item 10). The answer is `idle`, `own`,
+   `foreign` or `unknown`. It adds no store.
 2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
    only for a room with `unknown_session` and no `resolve_failed`. A saved
    room keeps the room check of §21.11.
@@ -5221,6 +5224,22 @@ live run, or the run record of the live run names the caller's org.
    - Fences: `tests/unit/test_run_org_guard.py`,
      `tests/unit/test_run_org_guard_design_g.py`,
      `tests/unit/test_run_control_tenant.py`.
+10. The run keys under the org (task 4923, slice 2b-2b of task 4348,
+    `saas_multitenancy.md` MT-1e). The stream, the flag, the actor, the
+    source, the floor, the control channel and the recovery claim are
+    `cc:<org>:<namespace>:<thread>`. A caller reads the keys of its own org
+    only. The holder `cc:runowner` stays raw, and it is the guard across
+    orgs (design G).
+    - The verdict reads the holder first. With no holder, the caller's own
+      flag decides. A holder of a dead process with no record reads as no
+      holder (the stale-holder rule).
+    - The read check reads the caller's own stream and no mark. A stream of
+      another org, or of the raw shape before the release, reads as `idle`,
+      and the reconnect reads nothing.
+    - `settle_active_run` asks the verdict before it reads the flag.
+    - Fences: `tests/unit/test_run_control_tenant.py`,
+      `tests/unit/test_run_org_guard_design_g.py`,
+      `tests/unit/test_tenant_keys_real_redis.py` (a private real Redis).
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is
@@ -5254,9 +5273,12 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
    A run that long keeps its first mark. After it ends, its stream fails
    closed on a thread with no row.
-3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
-   live run decides as it does for a control. With no live run, the mark
-   decides. The caller's org must have marked the stream. The mark must
+3. Since task 4923 (item 10) the check reads the caller's own stream and
+   no mark. The text of this item and of items 6 to 8 is the design of task
+   4838, before the keys moved. `run_liveness.stream_read_check` asked
+   `run_control_verdict` first. A
+   live run decided as it does for a control. With no live run, the mark
+   decided. The caller's org must have marked the stream. The mark must
    name the head entry that the stream holds now. So a mark never covers a
    newer run that reset the stream. No stream answers `idle`. The check
    also gives the head that its verdict covers. For a live run, it runs
