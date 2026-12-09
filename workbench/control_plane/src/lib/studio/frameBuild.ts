@@ -28,7 +28,7 @@ import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
 
-import { SCREEN_RUNTIME_GLOBAL, SCREEN_VENDOR_IMPORTS } from "./screenCompile";
+import { SCREEN_RUNTIME_GLOBAL, SCREEN_TAILWIND_GLOBAL, SCREEN_TAILWIND_LIB, SCREEN_VENDOR_IMPORTS } from "./screenCompile";
 
 import {
   COLOUR_LITERAL,
@@ -321,6 +321,46 @@ export async function buildScreenCompileWorker(root: string = ROOT): Promise<str
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     // The worker never reads the types of node esbuild at run time.
     external: ["esbuild"],
+    plugins: [
+      {
+        // STU-LAND review of PR 4156: Tailwind is its own asset (`buildScreenTailwind`). A copy in the worker
+        // grows the download of every org, so the build refuses it.
+        name: "cc-worker-no-tailwind",
+        setup(b) {
+          b.onResolve({ filter: /^tailwindcss(\/.*)?$/ }, (args) => ({
+            errors: [{ text: `The compile worker may not bundle ${args.path}. It loads ${SCREEN_TAILWIND_LIB} instead.` }],
+          }));
+        },
+      },
+    ],
+  });
+  return result.outputFiles?.[0]?.text ?? "";
+}
+
+/**
+ * The Tailwind asset of the compile worker (STU-LAND review of PR 4156): one minified classic script that puts
+ * `{ compile }` of the `tailwindcss` package on `self[SCREEN_TAILWIND_GLOBAL]`. The worker reads it with
+ * `importScripts` for a code-first org only.
+ */
+export async function buildScreenTailwind(root: string = ROOT): Promise<string> {
+  const result = await build({
+    absWorkingDir: root,
+    stdin: {
+      contents: `import { compile } from "tailwindcss";\nself.${SCREEN_TAILWIND_GLOBAL} = Object.freeze({ compile });\n`,
+      resolveDir: root,
+      sourcefile: "screen-tailwind-entry.js",
+      loader: "js",
+    },
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    mainFields: ["browser", "module", "main"],
+    target: ["es2020"],
+    minify: true,
+    logLevel: "silent",
+    legalComments: "none",
+    define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
   });
   return result.outputFiles?.[0]?.text ?? "";
 }

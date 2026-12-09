@@ -20,6 +20,8 @@
 import {
   SCREEN_ASSET_BASE,
   SCREEN_ENTRY,
+  SCREEN_TAILWIND_GLOBAL,
+  SCREEN_TAILWIND_LIB,
   codeError,
   compileWithEsbuild,
   type EsbuildApi,
@@ -32,6 +34,8 @@ import {
 interface WorkerScope {
   onmessage: ((ev: { data: unknown }) => void) | null;
   postMessage(message: unknown): void;
+  /** A classic worker reads a script of its origin with this. */
+  importScripts(...urls: string[]): void;
 }
 
 const scope = self as unknown as WorkerScope;
@@ -40,11 +44,25 @@ let compiler: Promise<EsbuildApi> | null = null;
 /** The Tailwind of the classes of a screen (STU-CF-R1): `compile()` of the package, over the theme asset. */
 let tailwind: Promise<{ api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> } | undefined> | null = null;
 
+/**
+ * STU-LAND review of PR 4156. The `compile()` of Tailwind, from its own asset (`SCREEN_TAILWIND_LIB`). The worker
+ * bundle holds no copy of Tailwind, so an org off the code-first fact never downloads it. Throws when the asset
+ * does not load.
+ */
+function tailwindLib(): TailwindApi {
+  const g = scope as unknown as Record<string, unknown>;
+  if (!g[SCREEN_TAILWIND_GLOBAL]) scope.importScripts(`${SCREEN_ASSET_BASE}/${SCREEN_TAILWIND_LIB}`);
+  const api = g[SCREEN_TAILWIND_GLOBAL] as Partial<TailwindApi> | undefined;
+  if (!api || typeof api.compile !== "function") throw new Error(`${SCREEN_TAILWIND_LIB} gave no compile().`);
+  return api as TailwindApi;
+}
+
 function loadTailwind(): Promise<{ api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> } | undefined> {
   tailwind ??= (async () => {
     try {
-      const [mod, res, kitRes] = await Promise.all([
-        import("tailwindcss"),
+      // `importScripts` runs first and blocks. A throw lands in the catch below.
+      const api = tailwindLib();
+      const [res, kitRes] = await Promise.all([
         fetch(`${SCREEN_ASSET_BASE}/screen-tailwind.css`, { credentials: "same-origin" }),
         fetch(`${SCREEN_ASSET_BASE}/kit-classes.json`, { credentials: "same-origin" }).catch(() => null),
       ]);
@@ -59,9 +77,11 @@ function loadTailwind(): Promise<{ api: TailwindApi; themeCss: string; kitClasse
       } catch {
         console.warn("The list of kit classes (kit-classes.json) did not load, so the screen CSS may repeat a kit class.");
       }
-      return { api: mod as unknown as TailwindApi, themeCss: await res.text(), kitClasses };
-    } catch {
-      // A screen with no CSS of its own still draws. The next job tries again.
+      return { api, themeCss: await res.text(), kitClasses };
+    } catch (err) {
+      // A screen with no CSS of its own still draws. The next job tries again. The warning names the cause,
+      // so a missing asset is never silent.
+      console.warn(`The CSS of the screen's own classes did not load: ${err instanceof Error ? err.message : String(err)}`);
       tailwind = null;
       return undefined;
     }
