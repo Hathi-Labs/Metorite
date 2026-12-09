@@ -56,12 +56,16 @@ export interface IdeScreen {
 const CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 
 /**
- * The screens of the draft files, by name, in both shapes (`draftScreens.ts` owns the shapes and
- * the compile map of each). Of two screens with one name, the first one stays.
+ * The screens of the draft files, by name (`draftScreens.ts` owns the shapes and the compile map of
+ * each). Of two screens with one name, the first one stays.
+ *
+ * STU-LAND (task 5554): `codeFirst` is the fact of the org (`useStudioCodeFirstOn`). On it, both
+ * shapes run: `screens/<Name>.tsx` and the folder `screens/<name>/index.tsx`. Off it, only main's
+ * flat shape runs, as in `draftPageState` and in `screen_checks.py`.
  */
-export function ideScreens(files: Readonly<Record<string, string>>): IdeScreen[] {
+export function ideScreens(files: Readonly<Record<string, string>>, codeFirst: boolean): IdeScreen[] {
   const out: IdeScreen[] = [];
-  for (const path of draftScreenPaths(files)) {
+  for (const path of draftScreenPaths(files, codeFirst)) {
     const name = screenName(path);
     if (out.some((s) => s.name === name)) continue;
     const source = screenSource(files, path);

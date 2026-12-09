@@ -30,6 +30,7 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
   FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
@@ -124,7 +125,9 @@ export default function OneShell(p: OneShellProps) {
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
-  const screens = useMemo(() => ideScreens(stored ?? {}), [stored]);
+  // STU-LAND (task 5554): the folder shape of a screen runs only for a code-first org. Off, main's flat shape.
+  const codeFirst = useStudioCodeFirstOn();
+  const screens = useMemo(() => ideScreens(stored ?? {}, codeFirst), [stored, codeFirst]);
   const pages = useMemo(() => stagePages(p.manifest, screens), [p.manifest, screens]);
   const [pickedPage, setPickedPage] = useState<string | null>(null);
   const page = stagePage(pages, pickedPage);

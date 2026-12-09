@@ -5,12 +5,20 @@
  * Mutation 2: drop the second `order.firm()` of `commit`. "a read that started during the save" turns red.
  * Mutation 3: let `quiet` take an older number. "of two quiet reads" turns red.
  * Mutation 4: drop `readingStep` in `read`. "a retry says loading again" turns red.
+ * Mutation 5: send `null` as the `based_on` of a save. "the same requests as main" turns red.
+ * Mutation 6: drop the read after a 409 in `commit`. "the same requests as main" turns red.
+ * Mutation 7: wire the hook to another read or save. "the hook wires the two calls of main" turns red.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
-import type { LoadResult, SaveFilesResult } from "./draftFiles";
+import { loadFiles, saveFiles, type FilesMap, type LoadResult, type SaveFilesResult } from "./draftFiles";
 import { createFilesIo, createReadOrder } from "./draftFilesIo";
-import { FILES_START, shownFiles, typeStep, type FilesState } from "./draftFilesState";
+import {
+  FILES_START, addStep, loadFailedStep, loadedStep, savedStep, savingStep, shownFiles, typeStep, type FilesNotice, type FilesState,
+} from "./draftFilesState";
 
 const loaded = (text: string, sha: string): LoadResult => ({
   kind: "ok", loaded: { files: { "a.ts": text }, sha, writable: true, refusal: null },
@@ -121,5 +129,146 @@ describe("the order of the reads and the saves", () => {
     const older = order.quiet();
     order.quiet(); // fails, so its answer never lands
     expect(older()).toBe(true);
+  });
+});
+
+// ── The requests are main's (STU-LAND, task 5554) ──
+// NEXT_PUBLIC_STUDIO_FILES is on in production, so `useDraftFiles` is live for each Studio org. Its reads
+// and its saves now go through `createFilesIo`. They must send the requests that main's hook sent.
+
+interface IoParts {
+  load: () => Promise<LoadResult>;
+  save: (files: FilesMap, basedOn: string | null) => Promise<SaveFilesResult>;
+  get: () => FilesState;
+  put: (next: FilesState) => void;
+}
+
+/** The read and the commit of main's `useDraftFiles` (fe25b5aad0), with the React parts taken out. */
+function mainIo(p: IoParts) {
+  return {
+    async read(notice: FilesNotice | null) {
+      const r = await p.load();
+      if (r.kind === "ok") p.put(loadedStep(p.get(), r.loaded, notice));
+      else p.put(loadFailedStep(p.get(), r.kind === "off", r.kind === "failed" ? r.message : ""));
+    },
+    async commit() {
+      const s = p.get();
+      if (s.saving || s.edit === null) return;
+      const sent = s.edit;
+      p.put(savingStep(s));
+      const r = await p.save(sent, s.loaded?.sha ?? null);
+      if (r.kind === "stale") {
+        const again = await p.load();
+        p.put(savedStep(p.get(), r, again.kind === "ok" ? again.loaded : null));
+        return;
+      }
+      p.put(savedStep(p.get(), r, null));
+    },
+  };
+}
+
+type Answer = { status: number; json?: unknown };
+type Sent = { url: string; method: string; body: string | null; type: string | null };
+type Step = { do: "read" } | { do: "add" } | { do: "type"; text: string } | { do: "save" };
+
+const PKG = "pkg 1";
+const files = (text: string, sha: string) => ({ files: { "a.ts": text }, draft_files_sha256: sha, writable: true, refusal: null });
+
+/** Runs the steps on one io, with a fetch that answers in order and writes down each request. */
+async function requestsOf(make: (p: IoParts) => { read: (n: FilesNotice | null) => Promise<void>; commit: () => Promise<void> },
+  answers: Answer[], steps: Step[]): Promise<{ sent: Sent[]; text: string | undefined }> {
+  const sent: Sent[] = [];
+  const queue = [...answers];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    sent.push({ url: String(input), method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : null, type: headers.get("Content-Type") });
+    const a = queue.shift();
+    if (!a) throw new Error("no answer left");
+    return new Response(JSON.stringify(a.json ?? {}), { status: a.status, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  let state: FilesState = FILES_START;
+  // The same two calls as `useDraftFiles` wires, with the test fetch.
+  const io = make({
+    load: () => loadFiles(PKG, fetchImpl),
+    save: (map, basedOn) => saveFiles(PKG, map, basedOn, fetchImpl),
+    get: () => state,
+    put: (next) => { state = next; },
+  });
+  for (const step of steps) {
+    if (step.do === "read") await io.read(null);
+    else if (step.do === "add") state = addStep(state, "a.ts");
+    else if (step.do === "type") state = typeStep(state, "a.ts", step.text);
+    else await io.commit();
+  }
+  expect(queue).toEqual([]);
+  return { sent, text: shownFiles(state)["a.ts"] };
+}
+
+const tipIo = (p: IoParts) => createFilesIo({ ...p, alive: () => true, saved: () => {} });
+
+describe("the requests of the draft files are main's", () => {
+  const cases: { name: string; answers: Answer[]; steps: Step[] }[] = [
+    {
+      name: "a read, then two saves, each on the hash of the one before",
+      answers: [{ status: 200, json: files("a", "h1") }, { status: 200, json: files("b", "h2") }, { status: 200, json: files("c", "h3") }],
+      steps: [{ do: "read" }, { do: "type", text: "b" }, { do: "save" }, { do: "type", text: "c" }, { do: "save" }],
+    },
+    {
+      name: "a save that meets newer files reads them, and the next save is on their hash",
+      answers: [
+        { status: 200, json: files("a", "h1") }, { status: 409, json: { detail: { code: "draft_changed" } } },
+        { status: 200, json: files("hers", "h9") }, { status: 200, json: files("mine", "h10") },
+      ],
+      steps: [{ do: "read" }, { do: "type", text: "b" }, { do: "save" }, { do: "type", text: "mine" }, { do: "save" }],
+    },
+    {
+      name: "a failed read, then Retry",
+      answers: [{ status: 500 }, { status: 200, json: files("a", "h1") }],
+      steps: [{ do: "read" }, { do: "read" }],
+    },
+    {
+      name: "a draft with no files saves with no based_on",
+      answers: [{ status: 200, json: { files: {}, draft_files_sha256: null, writable: true, refusal: null } }, { status: 200, json: files("new", "h1") }],
+      steps: [{ do: "read" }, { do: "add" }, { do: "type", text: "new" }, { do: "save" }],
+    },
+    {
+      name: "a save with nothing to save sends nothing",
+      answers: [{ status: 200, json: files("a", "h1") }],
+      steps: [{ do: "read" }, { do: "save" }],
+    },
+  ];
+
+  for (const c of cases) {
+    it(`the same requests as main: ${c.name}`, async () => {
+      const main = await requestsOf(mainIo, c.answers, c.steps);
+      const tip = await requestsOf(tipIo, c.answers, c.steps);
+      expect(tip.sent).toEqual(main.sent);
+      expect(tip.text).toBe(main.text);
+    });
+  }
+
+  it("a new file reaches the server", async () => {
+    const { sent } = await requestsOf(tipIo, cases[3].answers, cases[3].steps);
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(["GET /api/studio/packages/pkg%201/files", "PUT /api/studio/packages/pkg%201/files"]);
+    expect(JSON.parse(sent[1].body ?? "{}")).toEqual({ "a.ts": "new" });
+  });
+
+  it("pins the requests of main, so both sides cannot move together", async () => {
+    const { sent } = await requestsOf(tipIo, cases[1].answers, cases[1].steps);
+    const url = "/api/studio/packages/pkg%201/files";
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual([
+      `GET ${url}`, `PUT ${url}?based_on=h1`, `GET ${url}`, `PUT ${url}?based_on=h9`,
+    ]);
+    expect(sent[1].type).toBe("application/json");
+    expect(JSON.parse(sent[1].body ?? "{}")).toEqual({ "a.ts": "b" });
+    expect(JSON.parse(sent[3].body ?? "{}")).toEqual({ "a.ts": "mine" });
+  });
+
+  it("the hook wires the two calls of main", () => {
+    const hook = readFileSync(fileURLToPath(new URL("./useDraftFiles.ts", import.meta.url)), "utf8");
+    expect(hook).toContain("load: () => loadFiles(pkg),");
+    expect(hook).toContain("save: (files, basedOn) => saveFiles(pkg, files, basedOn),");
+    expect(hook).toContain("useEffect(() => { if (enabled) void read(null); }, [enabled, read]);");
+    expect(hook).toContain("reload: () => { void read(null); },");
   });
 });
