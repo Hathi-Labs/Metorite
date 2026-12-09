@@ -353,6 +353,9 @@ class TestTheAnswers:
         {"query": f"{WORD} null"},
         {"newest_first_budget_ms": 12000},
         {"from_email": "sender@fs5b", "near_sender": True},
+        {"collapse": True},
+        {"sort": "importance"},
+        {"thread_id": "thread:one_1"},
     ])
     async def test_the_list_gives_the_old_answer(
         self, promoted, app_engine, world, monkeypatch, kw,  # noqa: F811
@@ -364,6 +367,12 @@ class TestTheAnswers:
             args["account_id"] = w["box1"]
         if str(args["received_after"]).startswith("days:"):
             args["received_after"] = (datetime.now(UTC) - timedelta(days=10)).isoformat()
+        if str(args["thread_id"]).startswith("thread:"):
+            # A thread load with no mailbox keeps the owner scope only.
+            with p.admin_engine.connect() as c:
+                args["thread_id"] = c.execute(text(
+                    "SELECT thread_id FROM email_messages WHERE id = CAST(:i AS uuid)"),
+                    {"i": w[args["thread_id"].split(":", 1)[1]]}).scalar_one()
         me = _user(p, OWNER_1, p.org_a)
 
         async def read():
