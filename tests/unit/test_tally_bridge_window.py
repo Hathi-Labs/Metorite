@@ -151,3 +151,136 @@ def test_the_window_library_installs_on_windows_only_and_the_build_has_it():
 )
 def test_the_window_fits_the_work_area(work, expected):
     assert w.place(work) == expected
+
+
+# --- CONN-7h: the setup pipe first, then the consent prompt ----------------------------
+
+PIPE_URL = "http://127.0.0.1:8765/setup?k=" + "p" * 43
+UAC_URL = "http://127.0.0.1:8765/setup?k=uac"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _uac(calls: list, url: str = UAC_URL):
+    """A fake consent-prompt launch: it writes the address file, as
+    ``setup-link --url-file`` does."""
+
+    def launch(url_file):
+        calls.append(url_file)
+        Path(url_file).write_text(url, encoding="utf-8")
+        return 0
+
+    return launch
+
+
+def _pipe_bytes(raw: bytes):
+    from tally_bridge.tray import app
+
+    return lambda: app.request_setup_key(opener=lambda *_: raw)
+
+
+def _pipe_fails(error: BaseException):
+    from tally_bridge.tray import app
+
+    def opener(*_):
+        raise error
+
+    return lambda: app.request_setup_key(opener=opener)
+
+
+def test_a_pipe_key_opens_the_window_with_no_consent_prompt(caplog):
+    fake, launches = FakeWindow(), []
+    maker = w.PipeFirstUrl(_uac(launches), pipe=_pipe_bytes(PIPE_URL.encode() + b"\n"))
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    with caplog.at_level("DEBUG"):
+        assert setup.open() is None
+    assert launches == []
+    assert fake.calls == [("load", PIPE_URL), ("show",), ("restore",)]
+    assert "p" * 43 not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        _pipe_fails(FileNotFoundError(2, "no pipe")),  # no service
+        _pipe_fails(PermissionError(5, "denied")),  # refused
+        _pipe_fails(TimeoutError()),
+        _pipe_bytes(b""),  # the server refused: no answer
+    ],
+)
+def test_a_pipe_failure_falls_back_to_the_consent_prompt(pipe):
+    fake, launches = FakeWindow(), []
+    maker = w.PipeFirstUrl(_uac(launches), pipe=pipe)
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    assert setup.open() is None
+    assert len(launches) == 1
+    assert fake.calls == [("load", UAC_URL), ("show",), ("restore",)]
+
+
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        _pipe_bytes(b"http://evil.example/setup?k=" + b"a" * 43),
+        _pipe_bytes(b"http://127.0.0.1:8765/setup?k=" + b"a" * 43 + b"&next=http://evil.example"),
+        lambda: "http://evil.example/setup?k=x",  # a pipe callable with no check of its own
+        lambda: "javascript:alert(1)",
+    ],
+)
+def test_a_foreign_address_from_the_pipe_is_never_loaded(pipe):
+    fake, launches = FakeWindow(), []
+    maker = w.PipeFirstUrl(_uac(launches), pipe=pipe)
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    assert setup.open() is None
+    loaded = [c[1] for c in fake.calls if c[0] == "load"]
+    assert loaded == [UAC_URL] and len(launches) == 1
+
+
+def test_a_foreign_address_with_a_failed_prompt_loads_nothing():
+    fake = FakeWindow()
+
+    def refused(_url_file):
+        raise OSError("the person said no")
+
+    maker = w.PipeFirstUrl(refused, pipe=lambda: "http://evil.example/setup?k=x")
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    assert setup.open() is not None
+    assert fake.calls == [] and setup.url is None
+
+
+def test_open_makes_a_new_address_when_the_pipe_key_ends_soon():
+    fake, launches, clock = FakeWindow(), [], Clock()
+    second = "http://127.0.0.1:8765/setup?k=" + "q" * 43
+    answers = iter([PIPE_URL, second])
+    maker = w.PipeFirstUrl(_uac(launches), pipe=lambda: next(answers), clock=clock)
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    assert setup.open() is None and setup.url == PIPE_URL
+    clock.now += 60
+    fake.calls.clear()
+    assert setup.open() is None
+    assert fake.calls == [("show",), ("restore",)]  # still fresh: the same page
+    clock.now += 900 - 60 - w.KEY_MARGIN_S
+    assert setup.open() is None
+    assert setup.url == second and launches == []
+
+
+def test_a_page_from_the_consent_prompt_stays_and_asks_no_new_prompt():
+    fake, launches, clock = FakeWindow(), [], Clock()
+    maker = w.PipeFirstUrl(_uac(launches), pipe=lambda: None, clock=clock)
+    setup = w.SetupWindow(fake, maker, fresh=maker.fresh)
+    setup.open()
+    clock.now += 10_000
+    setup.open()
+    assert len(launches) == 1  # the stored secret does not end
+
+
+def test_the_window_tray_asks_the_pipe_first():
+    text = (BRIDGE / "tally_bridge" / "tray" / "window.py").read_text(encoding="utf-8")
+    body = text.split("def run_window_tray(", 1)[1]
+    assert "PipeFirstUrl(launch, pipe=request_setup_key)" in body
+    assert "SetupWindow(window, make_url, fresh=make_url.fresh)" in body

@@ -688,6 +688,27 @@ def test_a_bad_client_never_ends_the_serve_loop(caplog):
     assert "SECRET-TEXT" not in caplog.text
 
 
+def test_the_client_failure_line_comes_once_a_minute_at_most(caplog):
+    issuer = sp.KeyIssuer(clock=Clock())
+    clock = Clock(0.0)
+
+    def bad_at(t):
+        def handler():
+            clock.now = t
+            raise OSError(232, "The pipe is being closed")
+
+        return handler
+
+    fake = _Clients([bad_at(t) for t in (0.0, 10.0, 59.0, 60.0, 61.0, 125.0)])
+    with caplog.at_level(logging.WARNING):
+        sp.serve_clients(
+            fake.connect, fake.serve, fake.disconnect, fake.stopped, issuer, lambda s: None, clock
+        )
+    # Six failures: one line at 0 s, one at 60 s and one at 125 s.
+    assert [r.getMessage() for r in caplog.records] == ["A setup pipe client failed (OSError)."] * 3
+    assert fake.disconnects == 6
+
+
 def test_a_client_that_fails_after_its_key_loses_the_key():
     issuer = sp.KeyIssuer(clock=Clock())
     earlier = issuer.mint()
@@ -1213,9 +1234,10 @@ def _start_real(path: str, installer_sid: str | None):
     return issuer, done, thread
 
 
-def _restricted_token():
-    """A copy of the runner's token with the administrators group set to
-    deny-only: the token of an unprivileged person with the same SID."""
+def _as_restricted(work):
+    """Run *work* as a copy of the runner's token with the administrators
+    group set to deny-only: the token of an unprivileged person with the same
+    SID. Both token handles close at the end."""
     import win32api
     import win32security
 
@@ -1226,20 +1248,21 @@ def _restricted_token():
         | win32security.TOKEN_IMPERSONATE
         | win32security.TOKEN_ASSIGN_PRIMARY,
     )
-    admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
-    return win32security.CreateRestrictedToken(
-        own, win32security.DISABLE_MAX_PRIVILEGE, ((admins, 0),), (), ()
-    )
-
-
-def _as(token, work):
-    import win32security
-
-    win32security.ImpersonateLoggedOnUser(token)
     try:
-        return work()
+        admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
+        restricted = win32security.CreateRestrictedToken(
+            own, win32security.DISABLE_MAX_PRIVILEGE, ((admins, 0),), (), ()
+        )
+        try:
+            win32security.ImpersonateLoggedOnUser(restricted)
+            try:
+                return work()
+            finally:
+                win32security.RevertToSelf()
+        finally:
+            restricted.Close()
     finally:
-        win32security.RevertToSelf()
+        own.Close()
 
 
 def _key_from(raw: bytes) -> str:
@@ -1288,9 +1311,7 @@ def test_windows_real_pipe_admits_the_installer_with_no_admin_group():
     path = _test_path()
     issuer, done, thread = _start_real(path, sp.valid_sid(_current_sid()))
     try:
-        raw = _as(
-            _restricted_token(), lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)
-        )
+        raw = _as_restricted(lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid))
         assert issuer.matches(_key_from(raw))
     finally:
         done.set()
@@ -1309,10 +1330,7 @@ def test_windows_real_pipe_refuses_a_token_with_no_admin_group_and_no_installer_
     _issuer, done, thread = _start_real(path, None)
     try:
         with pytest.raises(pywintypes.error) as err:
-            _as(
-                _restricted_token(),
-                lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid),
-            )
+            _as_restricted(lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid))
         assert err.value.winerror == 5  # ERROR_ACCESS_DENIED
     finally:
         done.set()
@@ -1359,7 +1377,7 @@ def test_windows_real_service_pid_reads_a_running_service_and_zero_for_none():
 
 
 def test_the_windows_job_runs_each_real_test_and_fails_on_a_skip():
-    """Seven tests run only on Windows. A skip there would prove nothing, so
+    """Eight tests run only on Windows. A skip there would prove nothing, so
     one step of the PR workflow selects them and fails unless all pass."""
     import ast
 

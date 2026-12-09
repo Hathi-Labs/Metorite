@@ -13,6 +13,12 @@ nothing that it cannot do in a browser. The setup guard stays as it is:
 WebView2 is Chromium, so it sends the same ``Origin`` and ``Sec-Fetch-Site``
 headers as a browser.
 
+**The address (CONN-7h).** Open asks the setup pipe of the service first
+(``tray.app.request_setup_key``), with no consent prompt. When the pipe
+fails, Open makes the address with the consent prompt, as before
+(``PipeFirstUrl``). A key of the pipe lives 15 minutes, so a later Open makes
+a new address in place of a page whose key has ended.
+
 **Close and Quit.** Close hides the window, and the tray icon stays. Quit in
 the tray menu ends the program. When WebView2 is not on the PC, the program
 keeps the old way: Open starts the browser (``tray.app.run_tray``).
@@ -21,11 +27,13 @@ keeps the old way: Open starts the browser (``tray.app.run_tray``).
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
 from tally_bridge.brand import connector_name
+from tally_bridge.windows.setup_pipe import KEY_LIFE_S
 
 log = logging.getLogger("tally_bridge.tray")
 
@@ -103,9 +111,16 @@ class SetupWindow:
     of the close button: it hides the window and keeps the program, unless
     Quit started the close."""
 
-    def __init__(self, window: Window, make_url: Callable[[], tuple[str | None, str | None]]):
+    def __init__(
+        self,
+        window: Window,
+        make_url: Callable[[], tuple[str | None, str | None]],
+        fresh: Callable[[], bool] | None = None,
+    ):
         self._window = window
         self._make_url = make_url
+        #: CONN-7h: False when the key of the page has ended (a pipe key).
+        self._fresh = fresh
         self.url: str | None = None
         self.quitting = False
         self.note: str | None = None
@@ -122,7 +137,7 @@ class SetupWindow:
 
     def open(self) -> str | None:
         """The Open item of the tray. Returns the sentence of a failure."""
-        if self.url is None:
+        if self.url is None or (self._fresh is not None and not self._fresh()):
             url, note = self._make_url()
             self.note = note
             if url is None:
@@ -143,6 +158,63 @@ class SetupWindow:
     def quit(self) -> None:
         self.quitting = True
         self._window.destroy()
+
+
+#: Seconds before the end of a pipe key when Open makes a new address, so a
+#: page never opens with a key that ends at once.
+KEY_MARGIN_S = 60.0
+
+
+class PipeFirstUrl:
+    """CONN-7h: the address maker of the window. It asks *pipe* first, and
+    falls back to *launch* (the consent prompt), through the one rule of
+    ``tray.app.open_setup_page``. A foreign address is refused there
+    (``_is_local``). Nothing of an address goes to the log.
+
+    ``fresh`` is False when the page holds a pipe key that ends soon. A page
+    from the consent prompt or from the installer holds the stored secret,
+    which does not end, so it stays fresh."""
+
+    def __init__(
+        self,
+        launch: Any,
+        pipe: Callable[[], str | None] | None = None,
+        open_page: Callable[..., str | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        life_s: float = KEY_LIFE_S,
+    ) -> None:
+        self._launch = launch
+        self._pipe = pipe
+        self._open_page = open_page
+        self._clock = clock
+        self._life_s = life_s
+        #: When the page got a pipe key, or None for the stored secret.
+        self.pipe_made_at: float | None = None
+
+    def __call__(self) -> tuple[str | None, str | None]:
+        from tally_bridge.tray.app import open_setup_page
+
+        made: list[str] = []
+        from_pipe: list[str] = []
+
+        def ask_pipe() -> str | None:
+            url = self._pipe() if self._pipe is not None else None
+            if url is not None:
+                from_pipe.append(url)
+            return url
+
+        note = (self._open_page or open_setup_page)(
+            self._launch, open_url=made.append, pipe=ask_pipe if self._pipe else None
+        )
+        url = made[0] if made else None
+        if url is not None:
+            self.pipe_made_at = self._clock() if from_pipe and url == from_pipe[0] else None
+        return url, note
+
+    def fresh(self) -> bool:
+        if self.pipe_made_at is None:
+            return True
+        return self._clock() - self.pipe_made_at < self._life_s - KEY_MARGIN_S
 
 
 def webview2_version(read: Callable[[str, str], str | None] | None = None) -> str | None:
@@ -184,8 +256,8 @@ def run_window_tray(
         Tray,
         _image,
         _is_local,
-        open_setup_page,
         release_mutex,
+        request_setup_key,
         take_mutex,
         title,
     )
@@ -198,12 +270,8 @@ def run_window_tray(
         if first is not None:
             webbrowser.open(first)
         return 0
-    made: list[str] = []
-
-    def make_url() -> tuple[str | None, str | None]:
-        made.clear()
-        note = open_setup_page(launch, open_url=made.append)
-        return (made[0] if made else None), note
+    # CONN-7h: the setup pipe first, then the consent prompt.
+    make_url = PipeFirstUrl(launch, pipe=request_setup_key)
 
     # A hidden window still fires "shown" once (pywebview shows and hides it at
     # start), so a later load_url or show from the tray thread does not wait.
@@ -221,7 +289,7 @@ def run_window_tray(
         # The pairing code and the error text may need a copy.
         text_select=True,
     )
-    setup = SetupWindow(window, make_url)
+    setup = SetupWindow(window, make_url, fresh=make_url.fresh)
     setup.url = first
     window.events.closing += setup.closing
     tray = Tray(status_path, setup.open)
@@ -260,4 +328,4 @@ def run_window_tray(
     return 0
 
 
-__all__ = ["SetupWindow", "run_window_tray", "webview2_version"]
+__all__ = ["PipeFirstUrl", "SetupWindow", "run_window_tray", "webview2_version"]

@@ -285,6 +285,22 @@ RETRY_S = 5.0
 RETRY_LOG_S = 60.0
 
 
+class _OncePerMinute:
+    """True at most once in each ``RETRY_LOG_S`` seconds. One helper for
+    each log line that a fault can repeat."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._at: float | None = None
+
+    def due(self) -> bool:
+        now = self._clock()
+        if self._at is not None and now - self._at < RETRY_LOG_S:
+            return False
+        self._at = now
+        return True
+
+
 def _pause(seconds: float, stopped: Stopped) -> None:
     """Wait *seconds*, and end early when the service stops."""
     end = time.monotonic() + seconds
@@ -306,19 +322,17 @@ def open_with_retry[T](
     the retry, the pipe would stay off until the next service start. The log
     names the class of the error, once a minute at most. Returns None when
     the service stops first."""
-    logged_at: float | None = None
+    once = _OncePerMinute(clock)
     while not stopped():
         try:
             return make()
         except Exception as exc:
-            now = clock()
-            if logged_at is None or now - logged_at >= RETRY_LOG_S:
+            if once.due():
                 log.warning(
                     "The setup pipe cannot open (%s). It tries again every %d s.",
                     type(exc).__name__,
                     int(RETRY_S),
                 )
-                logged_at = now
         pause(RETRY_S, stopped)
     return None
 
@@ -330,12 +344,15 @@ def serve_clients(
     stopped: Stopped,
     issuer: KeyIssuer,
     pause: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """CONN-7h: the loop of the pipe server, one client at a time. One bad
     client never ends the server: its error goes to the log by class only,
-    the key that it got (if any) is revoked, and its end of the pipe closes.
+    once a minute at most, the key that it got (if any) is revoked, and its
+    end of the pipe closes.
     ``_ImpersonationStuck`` ends the loop, because a thread that may still
     act as a client must not serve again (fail closed)."""
+    once = _OncePerMinute(clock)
     while not stopped():
         before = issuer.minted
         try:
@@ -345,7 +362,8 @@ def serve_clients(
         except _ImpersonationStuck:
             raise
         except Exception as exc:
-            log.warning("A setup pipe client failed (%s).", type(exc).__name__)
+            if once.due():
+                log.warning("A setup pipe client failed (%s).", type(exc).__name__)
             if issuer.minted != before:
                 issuer.revoke()
             # The pause stops a fault that repeats from using all of a CPU.
