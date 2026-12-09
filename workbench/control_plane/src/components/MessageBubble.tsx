@@ -29,6 +29,7 @@ import type { ToolEvent } from "@/components/MarkdownMessage";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
 import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
+import { splitStepLines, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
@@ -310,6 +311,24 @@ function MessageBubble({
     });
   }, [message.toolEvents]);
 
+  // Task 5843 (`projects_ai_chat.md` §24.13): the step lines of a turn with
+  // the step-line mark. While the turn works they draw in the flow. After it,
+  // they draw in the trail. The body keeps each segment index, with a step
+  // line's text blank. With no mark, `steps.body` is `message.segments`.
+  const stepsLive = turnIsLive(message);
+  const steps = useMemo(
+    () => splitStepLines(
+      { segments: message.segments, toolEvents: message.toolEvents, customEvents: message.customEvents },
+      stepsLive,
+    ),
+    [message.segments, message.toolEvents, message.customEvents, stepsLive],
+  );
+  const stepTrail = !stepsLive && steps.trail.length > 0 ? steps.trail : undefined;
+  const trailToolEvents = useMemo(
+    () => (stepTrail ? withStepCutoffs(dedupedToolEvents) : dedupedToolEvents),
+    [stepTrail, dedupedToolEvents],
+  );
+
   // The names this turn's tools printed (WS-27bm S9), built once. The answer
   // gets it as a prop, and a generative-UI `markdown` node reads it through
   // the context. Only a Projects turn builds it: another agent's tools hold
@@ -410,7 +429,7 @@ function MessageBubble({
   const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
   const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
-  const segs = hasRecords ? textSegments(message.segments, message.content) : (message.segments ?? []);
+  const segs = hasRecords ? textSegments(steps.body, message.content) : (steps.body ?? []);
   const lines = receipts ?? [];
   const stamps = writes.flatMap((e) => {
     const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
@@ -874,7 +893,7 @@ function MessageBubble({
         content={flow ? head : message.content}
         // In flow order the caret sits on the LAST text block, wherever it is.
         streaming={flow ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
-        toolEvents={dedupedToolEvents}
+        toolEvents={trailToolEvents}
         progressLines={message.progressLines}
         progressNotice={message.progressNotice?.text}
         isThinkingActive={message.isThinkingActive}
@@ -882,7 +901,7 @@ function MessageBubble({
         phaseWord={message.phaseWord}
         quietStep={message.quietStep}
         reasoningBlocks={message.reasoningBlocks}
-        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
+        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : steps.body}
         onChoice={onChoice}
         sessionId={sessionId}
         entityPills={pills}
@@ -895,6 +914,8 @@ function MessageBubble({
         wordForm={usedTasks}
         linkChips={linkChips}
         evidenceFor={evidenceFor}
+        stepLines={stepsLive && steps.lines.length > 0 ? steps.lines : undefined}
+        stepTrail={stepTrail}
       />
       {/* Inline artifact cards — dismissable (persisted), keyed by sha/path. */}
       {(() => {

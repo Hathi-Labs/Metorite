@@ -153,6 +153,24 @@ def role_for(agent_name: str | None) -> str | None:
     return AGENT_ROLES.get(agent_name or "")
 
 
+#: The step lines of a long chat turn (task 5843, spec §12). It is the one
+#: exception to core rule 1, and it is dark: only a web chat run of the
+#: orchestrator with ``CHAT_STEP_NARRATION_ORGS`` on reads it, in the per-turn
+#: context (``executor._step_narration_block``). It is not part of the core
+#: or of an overlay, so the agent block and its hash stay the same.
+#: ``agent_writing_voice.md`` §12 copies it, and ``test_step_narration.py``
+#: fails when the two differ.
+STEP_NARRATION_RULE = (
+    "In a request that needs three or more steps, write one short line between "
+    "steps: what the last step found (a number or a name) and what you do next. "
+    "Example: 'Found 4 purchase orders from Lutz for S14446. Now opening the "
+    "newest one for the price.' No tool names, no line before the first step, "
+    "no repeat, and never quote mail or file text beyond a name, a number or a "
+    "date. A one-step question gets no such line. The final answer still comes "
+    "first in its own message, short."
+)
+
+
 #: The line a JSON drafting call adds, so the rules bind the prose values
 #: and never the keys or the shape that code parses.
 JSON_NOTE = (
@@ -315,6 +333,6 @@ def voice_lint(text: str, surface: str | None = None) -> list[Finding]:
 __all__ = [
     "AGENT", "AGENT_ROLES", "CHIEF_OF_STAFF_HEADING", "CORE", "CORPORATE_STEMS",
     "FILLER_WORDS", "Finding", "JSON_NOTE", "OVERLAYS", "ROLES",
-    "core_prompt", "role_for",
+    "STEP_NARRATION_RULE", "core_prompt", "role_for",
     "SURFACES", "VOICE_HEADING", "VOICE_HEADINGS", "voice_lint", "voice_prompt",
 ]

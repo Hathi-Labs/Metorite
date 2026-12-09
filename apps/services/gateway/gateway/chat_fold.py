@@ -34,8 +34,11 @@ _PROGRESS_MAX = 20  # mirror route.ts progressLines cap
 #: (AO-3), so the fold saves none. ``ai.route`` is
 #: ``acb_skills.tier_policy.ROUTE_EVENT``. The browser's twin is
 #: ``checkpointIsEmpty`` in ``lib/assistantCheckpoint.ts``. Fence:
-#: ``tests/unit/test_chat_ai_unavailable.py``.
-LABEL_EVENTS = frozenset({"ai.route"})
+#: ``tests/unit/test_chat_ai_unavailable.py``. ``step_narration`` is
+#: ``acb_skills.step_narration.EVENT`` (task 5843). The row keeps it, so a
+#: reload folds the step lines into the trail as the live chat did, and the
+#: row keeps every segment as it is. Fence: ``tests/unit/test_step_narration.py``.
+LABEL_EVENTS = frozenset({"ai.route", "step_narration"})
 
 
 # ── Fold helpers (ports of lib/chatStream.ts) ────────────────────────────────

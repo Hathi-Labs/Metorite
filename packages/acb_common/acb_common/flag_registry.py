@@ -882,6 +882,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_send_once.py.
     chat_send_once_orgs: str = ""
 
+    # ── The step lines of a long chat turn (task 5843, projects_ai_chat.md §24.13)
+    #
+    # CHAT_STEP_NARRATION_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and each run sends the bytes and the prompt
+    # that it sent before. On, a web chat run of the orchestrator reads one
+    # more rule (`acb_llm.voice.STEP_NARRATION_RULE`): in a request of three or
+    # more steps, one short line between the steps. The run also sends the
+    # CUSTOM event `step_narration`, and the chat shows each line while the
+    # run works and folds the lines into the step trail after the answer.
+    # The one reader is `acb_skills.step_narration.step_narration_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A production
+    # flip is gate `enforcement-flip`. Fence: tests/unit/test_step_narration.py.
+    chat_step_narration_orgs: str = ""
+
     # ── The topics of the chat list (chat_organization.md §6, WS-CO CO-2a) ─
     #
     # `chat_topics_orgs` lists the organization ids where the routes of
