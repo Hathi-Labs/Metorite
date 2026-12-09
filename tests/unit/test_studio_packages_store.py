@@ -1237,6 +1237,73 @@ def test_only_persist_tool_writes_files() -> None:
     assert "_persist" not in reached and "persist_tool" not in reached
 
 
+_STORE_PATH = "apps/services/gateway/gateway/studio/packages_store.py"
+#: The statements of the store that write ``files`` and ``files_sha256``,
+#: and the one function that may use each one.
+_FILES_SQL_USERS = {"_VERSION_INSERT_SQL": {"_append_version"},
+                    "_VERSION_COPY_SQL": {"_append_version"}}
+#: The callers of ``_append_version``, and the callers that pass ``copy_from``.
+_APPEND_CALLERS = {"persist_repair", "publish_version", "rollback"}
+_COPY_FROM_CALLERS = {"rollback"}
+
+
+def test_only_the_named_callers_reach_the_files_sql() -> None:
+    """SBX-5c2b (P3 of the review of SBX-5c1, §12.6 decision 9, done-when 39).
+    ``_FILES_SQL_ALLOWED`` lets the named statements of the store write
+    ``files``. That check matches the SQL by name, so it does not see who
+    uses a name. This test scans the callers of the allowed names, in
+    apps/ and packages/:
+
+    1. No module but the store names a statement of ``_FILES_SQL_USERS``,
+       and inside the store only ``_append_version`` uses each of them.
+    2. Only ``publish_version``, ``rollback`` and ``persist_repair`` call
+       ``_append_version``, and none of them passes ``*args`` or ``**kwargs``.
+    3. Only ``rollback`` passes ``copy_from``, the copy of the files of an
+       older version. No other call, from any module, passes it.
+
+    Mutation: use ``_VERSION_COPY_SQL`` in a new function, call
+    ``_append_version(..., copy_from=1)`` from ``persist_tool``, or call it
+    with ``**kw`` from the run path -> red."""
+    users: dict[str, set[str]] = {name: set() for name in _FILES_SQL_USERS}
+    callers: set[str] = set()
+    copy_from: set[str] = set()
+    spread: list[str] = []
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            rel = path.relative_to(_ROOT).as_posix()
+            if not any(name in source for name in (*_FILES_SQL_USERS, "_append_version")):
+                continue
+            for fn in ast.walk(ast.parse(source)):
+                if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    continue
+                for node in ast.walk(fn):
+                    seen = (node.id if isinstance(node, ast.Name) else
+                            node.attr if isinstance(node, ast.Attribute) else "")
+                    if seen in users:
+                        users[seen].add(f"{rel}:{fn.name}")
+                    if not isinstance(node, ast.Call):
+                        continue
+                    callee = (node.func.attr if isinstance(node.func, ast.Attribute) else
+                              node.func.id if isinstance(node.func, ast.Name) else "")
+                    if callee != "_append_version":
+                        continue
+                    callers.add(f"{rel}:{fn.name}")
+                    if any(kw.arg == "copy_from" for kw in node.keywords):
+                        copy_from.add(f"{rel}:{fn.name}")
+                    if any(kw.arg is None for kw in node.keywords) or any(
+                            isinstance(a, ast.Starred) for a in node.args):
+                        spread.append(f"{rel}:{fn.name}")
+    assert users == {name: {f"{_STORE_PATH}:{fn}" for fn in allowed}
+                     for name, allowed in _FILES_SQL_USERS.items()}, users
+    assert callers == {f"{_STORE_PATH}:{fn}" for fn in _APPEND_CALLERS}, callers
+    assert copy_from == {f"{_STORE_PATH}:{fn}" for fn in _COPY_FROM_CALLERS}, copy_from
+    assert spread == [], spread
+
+
 # ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────
 #
 # L1b-2 D9 (task 5543): a screen file is each ``.ts`` or ``.tsx`` file outside

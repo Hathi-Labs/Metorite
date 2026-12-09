@@ -973,9 +973,10 @@ async def _judged(monkeypatch, *, dry: Any, faults: int = 0) -> Any:
     async def read_result() -> Any:
         return True, {"pages": 2}
 
-    build = SimpleNamespace(handle=None, _read_result=read_result)
+    # SBX-5c2b: a build with no approved write scope, and a tool with none.
+    build = SimpleNamespace(handle=None, _read_result=read_result, approved_writes=frozenset())
     ran = SimpleNamespace(exit_code=0, output="", timed_out=False)
-    package = SimpleNamespace(output_schema={"type": "object"})
+    package = SimpleNamespace(output_schema={"type": "object"}, write_scopes=())
     counts = sandbox_capabilities.DoorCounts(calls=1, refusals=0)
     return await ute.ToolBuild._judge(build, package, ran, counts, faults, dry=dry)  # type: ignore[arg-type]
 
