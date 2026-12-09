@@ -44,7 +44,7 @@ function StepPicture({ step }: { step: GuideStep }) {
       src={src}
       alt={PICTURE_ALT[step.picture]}
       data-picture={step.picture}
-      className="mt-1.5 max-w-full rounded-md border border-border"
+      className="mt-1.5 aspect-video w-full max-w-full rounded-md border border-border object-contain"
     />
   );
 }
