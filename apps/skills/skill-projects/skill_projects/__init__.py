@@ -125,6 +125,11 @@ from skill_projects.reads import (
     vocabulary,
     waiting_agent_requests,
 )
+from skill_projects.stand_ins import (
+    add_answer_stand_in,
+    answer_stand_ins,
+    remove_answer_stand_in,
+)
 from skill_projects.views import (
     export_tasks,
     render_board,
@@ -202,6 +207,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "needs_attention",
     # Class A — WS-55 EA-18d, the agent questions that wait on the member (spec §12.8)
     "agent_questions",
+    # Class A — SW-121c, who answers for the member (agent_coordination.md §5.13.8)
+    "answer_stand_ins",
     # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
     "agents_list",
     "agent_recent_runs",
@@ -269,6 +276,9 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "watch",
     # Class B — WS-55 EA-18d, the member answers one agent question (spec §12.8)
     "answer_agent_question",
+    # Class B — SW-121c, the member names or ends a stand-in, one card each
+    "add_answer_stand_in",
+    "remove_answer_stand_in",
     # Class B — the rest: vocabulary, a comment of one's own, the repeat
     # rule, the private capture and the overlay (S2b)
     "create_field",

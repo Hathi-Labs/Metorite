@@ -354,6 +354,13 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "offset": "agent_questions.offset",
         "limit": "agent_questions",
     },
+    # ── who answers for the member (SW-121c, agent_coordination.md §5.13.8) ──
+    # The tool takes no giver: the session of the member names it (R5).
+    ("POST", "/projects/answer-stand-ins"): {
+        "stand_in": "add_answer_stand_in.stand_in",
+        "expires_at": "add_answer_stand_in.until",
+        "via": "add_answer_stand_in",
+    },
     # ── the member's own answer to an agent (SW-43c) ─────────────────────
     ("POST", "/projects/agent-runs/{run_id}/answer/withdraw"): {
         "answer_id": "change_agent_answer.withdraw",
@@ -1760,6 +1767,11 @@ UI_ACTIONS: dict[str, str] = {
     # Task 4038: the CSV and the Excel path are two functions, so each path
     # has one decision. The Excel twin is in UI_EXEMPT.
     "export.exportCsvPath": "export_tasks",
+    # SW-121b: the "Who answers for me" panel. SW-121c (task 5039): its chat tools.
+    "answerStandInsApi.list": "answer_stand_ins",
+    "answerStandInsApi.candidates": "answer_stand_ins",
+    "answerStandInsApi.add": "add_answer_stand_in",
+    "answerStandInsApi.remove": "remove_answer_stand_in",
 }
 
 #: A UI client method the chat does not mirror, and why. The fence allows an
@@ -1776,11 +1788,6 @@ UI_EXEMPT: dict[str, str] = {
     ),
     "agentRunsApi.takeQuestion": _x_reason(
         "POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take"),
-    # SW-121b: the "Who answers for me" panel. SW-121c maps the chat tools.
-    "answerStandInsApi.list": _x_reason("GET", "/projects/answer-stand-ins"),
-    "answerStandInsApi.candidates": _x_reason("GET", "/projects/answer-stand-ins/candidates"),
-    "answerStandInsApi.add": _x_reason("POST", "/projects/answer-stand-ins"),
-    "answerStandInsApi.remove": _x_reason("DELETE", "/projects/answer-stand-ins/{record_id}"),
     "projectsApi.setViewState": (
         "The member's own overlay on a saved view (WS-27ae). "
         + _x_reason("PUT", "/projects/views/{view_id}/state")

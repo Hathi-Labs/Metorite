@@ -847,6 +847,9 @@ No Projects agent exists to hand a task to.
   task: approve, or request_changes with the member's comment. Use only what
   the member said, and never write the comment yourself. The member confirms
   one card first. The server decides who may decide.
+- answer_stand_ins lists the admins who answer agent questions for the
+  member. add_answer_stand_in names one admin, and remove_answer_stand_in
+  ends one record. Each shows one card. Add only when the member asks.
 - agents_list lists the agents that the member can see, with the state, the
   last run and the last error of each. agent_recent_runs reads the newest runs
   of one agent, with the key from that list. Both only read.
@@ -1066,6 +1069,8 @@ _PROJECTS_AUTHORITY_WORDS = (
     "agents at work", "agent's runs", "runs of the agent", "runs of this agent",
     # SW-18c: the review of agent work (approve_agent_work).
     "the agent's work", "agent work", "send the work back",
+    # WS-MCP SW-121c: an admin who answers agent questions for the member.
+    "answers for me", "answer for me", "stand-in",
 )
 
 #: The words of the cycles pack (WS-39 SP-5a). A bare "cycle" is out: a billing
@@ -5426,6 +5431,8 @@ _KIND_TOOLS: dict[str, tuple[str, ...]] = {
     "agent.answer": ("change_agent_answer",),
     # SW-18c: a person approves agent work, or sends it back.
     "agent.review": ("approve_agent_work",),
+    # SW-121c: who answers agent questions for the member.
+    "stand_in": ("add_answer_stand_in", "remove_answer_stand_in"),
     "ask": ("ask_person", "withdraw_ask"),
     "project.create": ("create_project", "propose_plan", "convert_folder_to_project",
                        "create_project_from_template"),

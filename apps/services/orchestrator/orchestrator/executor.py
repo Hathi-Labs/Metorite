@@ -9460,6 +9460,10 @@ async def run_agent_stream(
                 # Canonical translation state (message lifecycle + tool-call
                 # id dedup) — shared mapping with every other stream path.
                 _t_state = _TranslationState(run_id)
+                # Task 5808: the last few update shapes, and whether the run
+                # streamed any text, for a run that ends with no closing text.
+                _n_shapes: list[list[Any]] = []
+                _n_any_text = False
                 # Idle watchdog: if the native stream yields no update for this
                 # many seconds, treat the agent as stalled and error out rather
                 # than hold the SSE open until the HTTP-level abort (~5 min).
@@ -9713,11 +9717,14 @@ async def run_agent_stream(
                                     break
                                 raise
                             _next_task = None
+                            _keep_shape(_n_shapes, _update_shape(_u))
                             # Agent advanced (e.g. the HITL answer arrived) — no
                             # longer parked on a question.
                             _hitl_pending = False
                             for _ev in _translate_update(_u, _t_state):
                                 _et = _ev.get("type")
+                                if _et == "TEXT_MESSAGE_START":
+                                    _n_any_text = True
                                 _hidden = _hides(_ev)
                                 # Watchdog bookkeeping: a new logical tool
                                 # call in flight parks the agent, so the idle
@@ -9833,6 +9840,8 @@ async def run_agent_stream(
                             yield _sse(_qev)
                             for _ml in _mark.after(_qev):
                                 yield _ml
+                    # Task 5808: the open segment says the run ended on text.
+                    _n_ended_on_text = bool(_t_state.text_started)
                     for _ev in _close_text_message(_t_state):
                         yield _sse(_ev)
                     if _native_idle:
@@ -9854,6 +9863,27 @@ async def run_agent_stream(
                             ),
                         ))
                     elif not _loop_tripped:
+                        # Task 5808: a run that did tool work and wrote no
+                        # text never ends on an empty reply.
+                        _nt_events, _nt_log = _native_no_text_end(
+                            run_id=run_id, ended_on_text=_n_ended_on_text,
+                            any_text=_n_any_text,
+                            tool_calls=len(_t_state.fc.seen),
+                            last_tool=str(_t_state.fc.last_name or ""),
+                            hitl_pending=bool(_hitl_pending),
+                        )
+                        if _nt_log:
+                            _log.warning(
+                                "executor.native_no_text",
+                                agent=agent_name, run_id=run_id,
+                                any_text=_n_any_text,
+                                tools=len(_t_state.fc.seen),
+                                last_tool=_t_state.fc.last_name or None,
+                                closing_line=bool(_nt_events),
+                                last_updates=[f"{s}x{n}" for s, n in _n_shapes],
+                            )
+                        for _ev in _nt_events:
+                            yield _sse(_ev)
                         # WS-43t2: only a run that finished saves its
                         # session, and before RUN_FINISHED, so a quick next
                         # turn finds it. The save never fails the run.
@@ -13554,6 +13584,83 @@ def _copilot_no_text_end(
         ],
         False,
     )
+
+
+#: How many update shapes the native stream keeps for ``executor.native_no_text``.
+_NATIVE_SHAPES_KEPT = 8
+
+
+def _update_shape(update: Any) -> str:
+    """The shape of one native stream update, for a log line (task 5808).
+
+    It names the content types of the update and its finish reason, such as
+    ``function_call`` or ``text|stop``. It never holds text, arguments or a
+    result. It never raises.
+    """
+    try:
+        kinds = [
+            str(getattr(c, "type", None) or type(c).__name__)
+            for c in (getattr(update, "contents", None) or [])
+        ]
+        fin = getattr(update, "finish_reason", None)
+        if fin is None:
+            fin = getattr(getattr(update, "raw_representation", None), "finish_reason", None)
+        shape = ",".join(kinds[:6]) or "none"
+        return f"{shape}|{fin}" if fin else shape
+    except Exception:  # a log line never costs the turn
+        return "?"
+
+
+def _keep_shape(shapes: list[list[Any]], shape: str) -> None:
+    """Add *shape* to *shapes*, the last few shapes of a native stream.
+
+    A run of the same shape counts as one entry, so a long text stream or a
+    long argument stream takes one place. The list keeps the newest
+    :data:`_NATIVE_SHAPES_KEPT`. It never raises.
+    """
+    try:
+        if shapes and shapes[-1][0] == shape:
+            shapes[-1][1] += 1
+            return
+        shapes.append([shape, 1])
+        del shapes[:-_NATIVE_SHAPES_KEPT]
+    except Exception:  # a log line never costs the turn
+        pass
+
+
+def _native_no_text_end(
+    *, run_id: str, ended_on_text: bool, any_text: bool, tool_calls: int,
+    last_tool: str, hitl_pending: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Decide what a native run that ends with no closing text shows (task 5808).
+
+    Production, 2026-12-09: two native runs of a member did their tool work,
+    and the model billed a final answer, but the run held no text. The chat
+    saved an empty reply, and the member saw nothing. The Copilot path has a
+    closing line for this case (:func:`_copilot_no_text_end`). The native path
+    had none.
+
+    Returns ``(events, log)``. *log* is True when the run ended on a tool
+    step with no closing text, so the caller logs ``executor.native_no_text``.
+    *events* holds the closing line of :func:`_copilot_no_text_end` only when
+    the run streamed no text at all. A run that already answered and then
+    called a tool keeps its answer, with no second line. A run parked on a
+    question card shows nothing more. A run with no tool call is left as it
+    is. Never raises.
+    """
+    try:
+        if ended_on_text or tool_calls <= 0:
+            return [], False
+        if hitl_pending or _is_hitl_blocking_tool(last_tool):
+            return [], False
+        if any_text:
+            return [], True
+        events, _finish = _copilot_no_text_end(
+            run_id=run_id, tool_activity=True, last_tool=last_tool,
+        )
+        return events, True
+    except Exception:  # a closing line never costs the turn
+        return [], False
 
 
 # ---------------------------------------------------------------------------

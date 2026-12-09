@@ -468,6 +468,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Task 5796 (LNK-R8P). A real Redis 7 for the link suites. Without
+      # LINK_R8_REDIS_URL, TestTheClaimOnARealRedis of test_connector_link_r8.py
+      # skips, and the link and transport suites run on a fake. Each test
+      # makes its own two orgs (uuid4), and it deletes only their `lnk` keys,
+      # so the four xdist workers of a shard share this one server safely.
+      # deploy.yml's `r8-suite` starts the same service.
+      # Fence: test_deploy_pipeline.py.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # CIV-23 (D201). The ports in these two DSNs are PLACEHOLDERS that match
       # deploy.yml's `r8-suite` (fixed ports, the fence compares them). The
@@ -501,9 +517,11 @@ jobs:
         env:
           CC_PORT: ${{ job.services.platform-postgres.ports['5432'] }}
           TENANT_PORT: ${{ job.services.tenant-postgres.ports['5432'] }}
+          REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
         run: |
           echo "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://cc:cc@127.0.0.1:${CC_PORT}/cc_platform" >> "$GITHUB_ENV"
           echo "TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:${TENANT_PORT}/acb_tenant" >> "$GITHUB_ENV"
+          echo "LINK_R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0" >> "$GITHUB_ENV"
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to

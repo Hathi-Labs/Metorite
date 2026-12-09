@@ -922,15 +922,38 @@ def test_the_r8_shards_have_pr_checks_two_databases(parsed: dict, pr_check: dict
     }
     assert {
         k: {f: v for f, v in svc.items() if f not in ("ports", "options")} for k, svc in services.items()
-    } == pr_services, "the R8 shards must start exactly pr-check's two Postgres services"
+    } == pr_services, "the R8 shards must start exactly pr-check's services"
     assert all(
-        s["ports"] == [5432] for s in pr_check["jobs"]["test"]["services"].values()
+        s["ports"] == [5432]
+        for k, s in pr_check["jobs"]["test"]["services"].items() if k != "redis"
     ), "pr-check publishes to a host port that Docker picks"
     assert services["platform-postgres"]["image"] == "postgres:16"
     assert services["platform-postgres"]["ports"] == ["5433:5432"]  # r8-suite keeps fixed ports
     # The stock image has no pgvector, and 01_schema.sql cannot build there.
     assert services["tenant-postgres"]["image"] == "pgvector/pgvector:pg16"
     assert services["tenant-postgres"]["ports"] == ["5434:5432"]
+
+
+def test_both_gates_run_the_link_suites_on_a_real_redis(parsed: dict, pr_check: dict) -> None:
+    """Task 5796 (LNK-R8P). TestTheClaimOnARealRedis of
+    test_connector_link_r8.py skips without LINK_R8_REDIS_URL. Both gates
+    start a Redis 7 and set the variable, and the guard reads the skip reason
+    "LINK_R8_REDIS_URL unset" as a disarmed gate."""
+    assert pr_check["jobs"]["test"]["services"]["redis"]["image"] == "redis:7-alpine"
+    assert pr_check["jobs"]["test"]["services"]["redis"]["ports"] == [6379]
+    point = _job_step(pr_check, "test", "Point the tests at the service containers")
+    assert point["env"]["REDIS_PORT"] == "${{ job.services.redis.ports['6379'] }}"
+    assert 'echo "LINK_R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0" >> "$GITHUB_ENV"' in point["run"]
+    services = parsed["jobs"][R8_SUITE]["services"]
+    assert services["redis"]["ports"] == ["6380:6379"]
+    run = _job_step(parsed, R8_SUITE, R8_RUN)
+    assert run["env"]["LINK_R8_REDIS_URL"] == "redis://127.0.0.1:6380/0"
+    fences = json.loads((_ROOT / "tests" / "fences.json").read_text(encoding="utf-8"))
+    assert "LINK_R8_REDIS_URL unset" in fences["r8"]["disarmed"]
+    suite = (_ROOT / "tests" / "unit" / "test_connector_link_r8.py").read_text(encoding="utf-8")
+    assert 'reason=f"{REDIS_URL_ENV} unset:' in suite, (
+        "the skip reason must start with the variable, or the guard cannot see it"
+    )
 
 
 def test_the_r8_shards_set_the_two_variables_and_never_database_url(

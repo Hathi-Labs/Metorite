@@ -466,16 +466,27 @@ async def list_messages(
 
         # Count total — conversations when collapsing, else messages.
         count_sql = functools.partial(_count_sql, conv_key=conv_key, collapse=do_collapse)
-        count_result = await db.execute(text(count_sql(where_sql)), params)
-        total = count_result.scalar() or 0
-        # HRD-18b: a sender filter that found no mail tries the near spelling
-        # of the sender, when the caller asks (`near_sender`) and FIND_ORGS is
-        # on. The answer names the spelling.
-        where_sql, total, near = await _near_sender_retry(
-            db, user, from_email, account_id, clauses=where_clauses, at=from_at,
-            params=params, where_sql=where_sql, total=total, count_sql=count_sql,
-            listing=near_sender is True and not thread_id, scope=scope,
-        )
+        # Task 5808: a full-text read tests every row of the mailbox, because
+        # FORCE RLS gives the app role no index for `@@`. On a mailbox of 56k
+        # mails the COUNT and the page took about 20 s each, and the chat's
+        # query_inbox timed out at 30 s. So a full-text read pages first, and
+        # it counts only when the page cannot give the total. The near retry
+        # of a sender needs the count first, so it keeps the old order.
+        listing = near_sender is True and not thread_id
+        page_first = bool(query) and not (listing and from_email)
+        total: int | None = None
+        near: dict[str, Any] = {}
+        if not page_first:
+            count_result = await db.execute(text(count_sql(where_sql)), params)
+            total = count_result.scalar() or 0
+            # HRD-18b: a sender filter that found no mail tries the near
+            # spelling of the sender, when the caller asks (`near_sender`) and
+            # FIND_ORGS is on. The answer names the spelling.
+            where_sql, total, near = await _near_sender_retry(
+                db, user, from_email, account_id, clauses=where_clauses, at=from_at,
+                params=params, where_sql=where_sql, total=total, count_sql=count_sql,
+                listing=listing, scope=scope,
+            )
         _counted = time.monotonic()
 
         _COLS = """em.id, em.provider_message_id, em.thread_id,
@@ -511,6 +522,10 @@ async def list_messages(
                     LIMIT :limit OFFSET :offset""")
         result = await db.execute(text(page_sql), params)
         rows = result.fetchall()
+        if total is None:
+            total = total_from_page(params["offset"], page_size, len(rows))
+        if total is None:
+            total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
         _paged = time.monotonic()
 
         messages = [_row_to_message(row) for row in rows]
@@ -596,6 +611,19 @@ async def list_messages(
             "page_size": page_size,
             **near,
         }
+
+
+def total_from_page(offset: int, limit: int, rows: int) -> int | None:
+    """The total of a list read that its page alone gives, else None (task 5808).
+
+    A page that holds fewer rows than *limit* is the last page, so the total
+    is *offset* plus its rows. An empty first page is a total of 0. A full
+    page, or an empty page after the first, cannot say the total, so the
+    caller runs the COUNT.
+    """
+    if 0 < rows < limit or (rows == 0 and offset == 0):
+        return offset + rows
+    return None
 
 
 def _count_sql(where_sql: str, *, conv_key: str, collapse: bool) -> str:

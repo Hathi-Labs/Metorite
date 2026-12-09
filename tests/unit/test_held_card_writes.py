@@ -168,6 +168,9 @@ OFF_PROJECTS = frozenset({
     "approve_agent_work",
     # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
     "ask_person", "withdraw_ask",
+    # SW-121c (task 5039): a stand-in is a grant. It lets an admin answer for
+    # the member, so D169 holds it off, as it holds grant_access off.
+    "add_answer_stand_in", "remove_answer_stand_in",
 })
 
 #: The class A Projects tools that write a file of the chat. They stay.

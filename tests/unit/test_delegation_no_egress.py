@@ -927,6 +927,9 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: routes behind one card. Both say open_world=False.
 #: 2026-12-01 (WS-AGA AGA-11): agents_list and agent_recent_runs (two reads) joined. Each
 #: reads one gateway route, and writes nothing. Both say open_world=False.
+#: 2026-12-09 (WS-MCP SW-121c): answer_stand_ins (a read), add_answer_stand_in and
+#: remove_answer_stand_in (one card each) joined. Each is a gateway call as the member,
+#: the stand-in is an admin of the same org, and each says open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -947,6 +950,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
     "change_agent_answer", "approve_agent_work",
+    "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in",
     "delete_attachment", "delete_comment", "delete_field", "delete_project", "delete_status", "delete_task",
     "delete_tag", "delete_type", "delete_view", "edit_comment", "edit_project",
     "edit_task", "emit_generative_ui", "file_access_delete", "file_access_grep",

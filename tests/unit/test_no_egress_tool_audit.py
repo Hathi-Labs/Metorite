@@ -150,6 +150,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "approve_agent_work",
         # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
         "ask_person", "withdraw_ask",
+        # SW-121c (task 5039): a stand-in is a grant, so its two writes are
+        # class C (D169), as grant_access and revoke_access are.
+        "add_answer_stand_in", "remove_answer_stand_in",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.

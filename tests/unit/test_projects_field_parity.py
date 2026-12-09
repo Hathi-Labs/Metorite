@@ -389,6 +389,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_reminders": {},
     # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
     "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
+    # SW-121c: the member names one admin of the fake org, with an end date.
+    "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
     "update_reminder": {"reminder_id": tw.REMINDER, "title": "Fix the extruder today"},
     "resolve_reminder": {"reminder_id": tw.REMINDER},
