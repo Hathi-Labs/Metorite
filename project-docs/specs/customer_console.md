@@ -9308,6 +9308,14 @@ slice.** This section scopes them in, and that clause now cites this one.
      both halves. *(Recorded 2026-08-31, in the same change that built it.)*
    - **No tenant caller.** Nothing in the tenant plane posts to either route
      in this slice.
+
+     📌 **Amended 2026-12-09 (STU-LOGO, task 5588).** The Studio logo is the one
+     tenant caller of the image route (`console_resolve.py` and
+     `acb_llm/routed.py`). It runs behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS`,
+     and the default is off. The console meters each image through its image
+     price, as for each other caller. The flip of `STUDIO_LOGO_ORGS` belongs to
+     the owner, because it spends credits. The speak route still has no tenant
+     caller. `TestTheEndpointHasNoTenantCaller` names the two files.
    - **No `tier_binding` seed.** Clause 4 holds the reason.
    - **No native handler.** Clause 9 holds the reason.
 
