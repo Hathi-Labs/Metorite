@@ -1,0 +1,46 @@
+{
+  "_note": "The Support desk of the owner (STU-UX-1). The Python install-tool fence and installWords.test.ts both read this file, so the twin plain-row builders cannot drift. Each term in shows_* must stay visible on the install card with the flag on.",
+  "support_desk": {
+    "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
+    "writes": [{"object": "ticket", "ops": ["create", "update"]}, {"object": "ticket_reply", "ops": ["create"]}],
+    "links": [],
+    "sends": {"integrations": ["gmail"], "mcp_tools": [], "workflows": [], "logic": [], "door_ops": [], "unknown": [], "app_workflows": []},
+    "connections": {"providers": ["gmail"], "mcp_servers": [], "needs": [{"name": "gmail", "as": "member", "scopes": ["mail.send"]}], "unknown": []},
+    "viewers": {"roles": ["agent", "admin"], "restricted": [], "open": ["ticket", "ticket_reply"], "access": {"ticket": "{\"read\":[\"supervisor\"]}"}},
+    "knowledge": [],
+    "hooks": {"extends": null, "contributes": [], "slots": [], "needs": [], "overrides": ["{\"slot\":\"crmpane\"}"]},
+    "runtime": {"kind": "none", "packages": {"numpy": "1.26"}},
+    "sensitive_fields": [{"object": "ticket", "field": "customer_email"}],
+    "unclassified": {},
+    "shapes": {
+      "app": {"name": "\"Support desk\""},
+      "rules": {"ticket": {"timer": ["{\"every\":\"1d\",\"kind\":\"timer\"}"]}},
+      "action_sets": {"a": "{}"},
+      "fields": {"ticket.subject": "{}"},
+      "view_sources": {"t": "{}"}
+    },
+    "run_as": null
+  },
+  "support_desk_rows": {
+    "does": ["Keeps your tickets and replies."],
+    "reads": ["Tickets and Ticket replies."],
+    "changes": ["Adds and edits tickets.", "Adds replies.", "Adds parts to the shell or to other apps."],
+    "sees": ["Everyone who opens the app sees: Tickets and Ticket replies.", "Marked private: customer email in tickets."],
+    "sends": ["Sends through: Gmail."],
+    "runs": ["In each person's browser, with their own access."]
+  },
+  "shows_web": {
+    "a connection scope": "mail.send",
+    "an object access role": "supervisor",
+    "a runtime package": "numpy",
+    "an override": "crmpane",
+    "a timer rule": "timer"
+  },
+  "shows_chat": {
+    "a connection scope": "mail.send",
+    "an object access role": "supervisor",
+    "a runtime package": "numpy",
+    "an override": "crmpane",
+    "a timer rule": "Rules: 1"
+  }
+}

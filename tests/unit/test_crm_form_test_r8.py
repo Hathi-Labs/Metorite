@@ -25,7 +25,8 @@ router and the real door:
    form, a draft (it runs), a refused publish check, bad answers, a form of
    company B (criteria 1 to 5 and 12), and a second test at once (429).
 5. A test and a real post of one email on one form at the same time both end
-   (criterion 13).
+   (criterion 13). The side that locks the form first sets the answer of the
+   test: ``created``, or ``duplicate`` after the real post (task 5819).
 6. No job, no event and no Redis call, and the log lines hold no answer
    (criteria 10 and 14). The door and the test run the ONE write helper
    (criterion 8).
@@ -626,6 +627,16 @@ class TestTheGates:
 class TestAtOnce:
 
     async def test_a_test_and_a_real_post_of_one_email_both_end(self, ns, spies) -> None:  # noqa: F811
+        """Criterion 13. Both calls end with 200 inside 30 seconds.
+
+        The two calls lock the form row in an order that nobody sets. So the
+        test has two legal answers (task 5819). It answers ``created`` when it
+        locks first. It answers ``duplicate`` when the real post commits first,
+        because then the same answers reach the new lead within 10 minutes. A
+        ``linked`` answer means the twin check missed the real post, so it
+        fails. :meth:`test_the_side_that_locks_the_form_first_sets_the_answer`
+        forces each order. In every order the test keeps nothing: one lead, one
+        ``created`` row, one consent row and one task for each email."""
         from tests.unit.test_crm_public_form_r8 import _door, _post_body
 
         a = ns.org_a
@@ -640,12 +651,93 @@ class TestAtOnce:
             assert time.monotonic() - start < 30
             assert test_res.status_code == 200, test_res.text
             assert door_res.status_code == 200, door_res.text
-            assert test_res.json()["outcome"] in ("created", "linked")
-        leads = _q(ns, "SELECT email FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a)
+            out = test_res.json()
+            if out["outcome"] == "created":
+                assert out["record"]["values"]["email"] == who["email"]
+            else:
+                assert (out["outcome"], out["record"], out["task_to"]) == ("duplicate", None, None)
+        leads = _q(ns, "SELECT id, email FROM crm_leads WHERE organization_id = CAST(:o AS uuid)",
+                   o=a)
         assert sorted(r.email for r in leads) == [f"asha{n}@shop.test" for n in range(3)]
         subs = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
                   f=form["id"])
         assert sorted(s.outcome for s in subs) == ["created"] * 3
+        consents = _q(ns, "SELECT 1 FROM crm_consents WHERE form_id = CAST(:f AS uuid)",
+                      f=form["id"])
+        assert len(consents) == 3, "only the consent rows of the real posts"
+        for lead in leads:
+            assert len(_q(ns, "SELECT 1 FROM crm_activities WHERE lead_id = CAST(:l AS uuid)",
+                          l=str(lead.id))) == 1, "only the task of the real post"
+        total = _q(ns, "SELECT submissions_total FROM crm_forms WHERE id = CAST(:f AS uuid)",
+                   f=form["id"])[0].submissions_total
+        assert total == 3, "the test counted no post"
+
+    @pytest.mark.parametrize("first", ["test", "door"])
+    async def test_the_side_that_locks_the_form_first_sets_the_answer(
+            self, ns, spies, monkeypatch, first: str) -> None:  # noqa: F811
+        """Task 5819. A gate sets which side takes the form row ``FOR UPDATE``
+        first. The other side then waits for that lock in Postgres.
+
+        The test locks first: it answers ``created``, rolls back, and frees the
+        lock. The real post then finds no lead, and makes one.
+        The real post locks first: it commits its lead and its submission.
+        The test then runs the write of a real post NOW, so it answers
+        ``duplicate`` with no record, as a second real post would.
+        In both orders the database holds one lead, one ``created`` row, one
+        consent row and one task, and ``submissions_total`` is 1. So the test
+        kept nothing. Mutation: let the test path keep its write -> red."""
+        from gateway.routes.crm import public_form
+
+        from tests.unit.test_crm_public_form_r8 import _door, _post_body
+
+        a = ns.org_a
+        form = await _form(ns, a)
+        body = _post_body(ns, form, ASHA_LEAD)
+        holds = asyncio.Event()
+        real_lock, real_load = public_form.lock_form_by_id, public_form.load_form
+
+        async def test_lock(db: Any, fid: str) -> Any:
+            if first == "door":
+                await asyncio.wait_for(holds.wait(), timeout=20)
+            row = await real_lock(db, fid)
+            if first == "test":
+                holds.set()
+            return row
+
+        async def door_load(db: Any, door: Any, *, lock: bool = False) -> Any:
+            if lock and first == "test":
+                await asyncio.wait_for(holds.wait(), timeout=20)
+            row = await real_load(db, door, lock=lock)
+            if lock and first == "door":
+                holds.set()
+            return row
+
+        monkeypatch.setattr(public_form, "lock_form_by_id", test_lock)
+        monkeypatch.setattr(public_form, "load_form", door_load)
+        test_res, door_res = await asyncio.wait_for(asyncio.gather(
+            _test(ns, form, ASHA_LEAD), _door(ns, "POST", f"/f/{form['token']}/submit", body)),
+            timeout=30)
+        assert test_res.status_code == 200, test_res.text
+        assert door_res.status_code == 200, door_res.text
+        out = test_res.json()
+        if first == "test":
+            assert out["outcome"] == "created" and out["record"]["values"]["email"] == (
+                "asha@shop.test")
+        else:
+            assert (out["outcome"], out["record"], out["task_to"]) == ("duplicate", None, None)
+        leads = _q(ns, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a)
+        assert len(leads) == 1
+        subs = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
+                  f=form["id"])
+        assert [s.outcome for s in subs] == ["created"]
+        consents = _q(ns, "SELECT 1 FROM crm_consents WHERE form_id = CAST(:f AS uuid)",
+                      f=form["id"])
+        assert len(consents) == 1, "only the consent row of the real post"
+        assert len(_q(ns, "SELECT 1 FROM crm_activities WHERE lead_id = CAST(:l AS uuid)",
+                      l=str(leads[0].id))) == 1, "only the task of the real post"
+        total = _q(ns, "SELECT submissions_total FROM crm_forms WHERE id = CAST(:f AS uuid)",
+                   f=form["id"])[0].submissions_total
+        assert total == 1, "the test counted no post"
 
 
 # ── 6. The chat tool against the real route (fix round G) ───────────────────

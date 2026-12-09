@@ -720,6 +720,8 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /** STU-UX-1. The line that the manifest states for the app (`purpose`). Absent when it has none. */
+  purpose?: string;
   /**
    * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
    * answer names the hash of the installed version, which is no draft, so it stays out.
@@ -862,7 +864,8 @@ export function manifestDetail(
     const notes = notesOf.get(row.name);
     return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
+  const purpose = typeof manifest.purpose === "string" && manifest.purpose.trim() ? manifest.purpose.trim() : undefined;
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames, ...(purpose ? { purpose } : {}) };
 }
 
 /**

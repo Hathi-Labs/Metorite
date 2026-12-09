@@ -2851,6 +2851,7 @@ async def _search_everywhere(
     }
     if query:
         sp["q"] = query
+        sp["newest_first_budget_ms"] = str(_SEARCH_WINDOW_BUDGET_MS)
     if account_id:
         sp["account_id"] = account_id
     renames = {"from_email": "from_addr"}
@@ -2862,6 +2863,12 @@ async def _search_everywhere(
     data = data if isinstance(data, dict) else {}
     emails = [e for e in data.get("emails") or [] if isinstance(e, dict)]
     total = data.get("total") or 0
+    partial = _is_partial(data)
+    if not emails and partial and data.get("page_unreached") is True:
+        return _unreached_line(data.get("total"))
+    if not emails and partial:
+        line = _partial_line(data)
+        return f"No emails matched in the mail that was read. {line}" if line else SLOW_SEARCH_TEXT
     if not emails:
         if start and not total:
             return _SEARCH_PAST_PAGE_ONE
@@ -2880,7 +2887,10 @@ async def _search_everywhere(
             f"{_one_line(e.get('subject') or '(no subject)', 160)} — {matched}")
     frame = UntrustedFrame.new()
     order = "best match first" if query else "newest first"
-    lines = [f"Found {total} emails in every folder but Junk and Trash, {order}; "
+    if "total_exact" in data:
+        order = "newest mail first, best match first inside each part of time"
+    lead = "Found at least" if partial else "Found"
+    lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
              f"showing {len(rows)}:"]
     broadened = bool(data.get("broadened"))
     if broadened:
@@ -2888,6 +2898,9 @@ async def _search_everywhere(
     lines += [frame.note(_SEARCH_DATA_WHAT), frame.wrap("SEARCH", "\n".join(rows))]
     if broadened:
         lines.append(_SEARCH_BROADENED_ONE_PAGE)
+    elif partial:
+        if line := _partial_page_line(data, start, len(rows), size):
+            lines.append(line)
     elif line := page_line(total, start, len(rows)):
         lines.append(line)
     return "\n".join(lines)
@@ -2933,6 +2946,69 @@ SLOW_SEARCH_TEXT = (
     "days or one folder, or tell the member that the search was too slow. Do "
     "not repeat the same search."
 )
+
+
+#: The time budget that query_inbox gives the route for a word search, in ms
+#: (FS-2, task 5829). The route reads the mail in windows of time, newest
+#: first, and stops when the page is full or when this time ends. It acts only
+#: for an org of MAIL_SEARCH_WINDOWS_ORGS, so with the flag off nothing changes.
+_SEARCH_WINDOW_BUDGET_MS = 12000
+
+
+def _is_partial(data: dict[str, Any]) -> bool:
+    """True when the route says that it did not read the whole mailbox. The
+    key is absent for a read of the old path, so absent means exact."""
+    return data.get("total_exact") is False
+
+
+def _partial_line(data: dict[str, Any]) -> str:
+    """The one line of a partial word search: how far back it read, and how to
+    read older mail. It is for a read that the time limit ended."""
+    back = data.get("searched_back_to")
+    if not isinstance(back, str) or not back:
+        return ""
+    return (f"This search read mail back to {_one_line(back, 10)} only, because "
+            "of its time limit. Older mail may also match. To read older mail, "
+            "search again with days, from_email or one folder.")
+
+
+def _unreached_line(read: Any) -> str:
+    """The answer of a page that the time limit ended before it was read.
+    *read* is the number of matches that the route read. It is no "no match"."""
+    n = read if isinstance(read, int) and not isinstance(read, bool) else 0
+    return (f"This page was not read: the time limit ended after {n} matches, "
+            "before this page. More mail may match. To read more, search again "
+            "with days, from_email or one folder.")
+
+
+def _partial_page_line(data: dict[str, Any], start: int, shown: int, size: int) -> str:
+    """The paging line of a partial read. The total is "at least", so the
+    line never says that a page is the last one while more mail may match.
+    A full page says that more mail exists only when the route saw a row past
+    the page (``more_exists``). Its date means the oldest row of the page, but
+    for a ranked read (``everywhere``) it means that the page holds the best
+    matches among the mail since that date. Any other page gets the line of the
+    time limit."""
+    back = data.get("searched_back_to")
+    has_back = isinstance(back, str) and bool(back)
+    if shown >= size and data.get("more_exists") is True:
+        line = page_line(None, start, shown, more=True, noun="emails")
+        up_to = data.get("searched_up_to")
+        if has_back and data.get("ranked") is True and isinstance(up_to, str) and up_to:
+            # The page filled after the first window: it holds every match of
+            # the newer windows, then only the best of this one.
+            line += (f" This page shows every match since {_one_line(up_to, 10)}, then the "
+                     f"best matches from {_one_line(back, 10)} to {_one_line(up_to, 10)}. "
+                     "To read older mail, search again with days, from_email or one folder.")
+        elif has_back and data.get("ranked") is True:
+            line += (f" These are the best matches since {_one_line(back, 10)}. "
+                     "To read older mail, search again with days, from_email or one folder.")
+        elif has_back:
+            line += (f" The newest matches reach back to {_one_line(back, 10)}. "
+                     "To read older mail, call again with offset, or use days, "
+                     "from_email or one folder.")
+        return line
+    return _partial_line(data)
 
 
 @_annotate_risk(open_world=False)
@@ -3009,6 +3085,7 @@ async def query_inbox(
         params["account_id"] = account_id
     if query:
         params["query"] = query
+        params["newest_first_budget_ms"] = str(_SEARCH_WINDOW_BUDGET_MS)
     if days:
         from datetime import datetime, timedelta, timezone
         params["received_after"] = (
@@ -3045,9 +3122,20 @@ async def query_inbox(
         return SLOW_SEARCH_TEXT
     emails = data.get("emails", [])
     total = data.get("total", 0)
+    partial = _is_partial(data)
     # The total, not the page: a page past the end holds no row of a total
     # that is not zero (review of 2026-11-16).
     near = _near_sender_line(data.get("near"), found=bool(total))
+    if not emails and partial and data.get("page_unreached") is True:
+        return _unreached_line(data.get("total"))
+    if not emails and partial:
+        # FS-2: a partial read found nothing in the mail it read. That is no
+        # zero of the mailbox, so it gets no pointer of a zero.
+        line = _partial_line(data)
+        if not line:
+            return SLOW_SEARCH_TEXT
+        text = f"No emails matched in the mail that was read. {line}"
+        return f"{near}\n{text}" if near else text
     if not emails:
         empty = page_line(total, start, 0) or "No emails matched those filters."
         sent = data.get("total")  # the route's own value: no default
@@ -3066,7 +3154,8 @@ async def query_inbox(
     multi = len(labels) > 1
     where = " in All inboxes" if multi else ""
     lines = [near] if near else []
-    lines.append(f"Found {total} emails{where} ({query or 'filtered'}); showing {len(shown)}:")
+    lead = "Found at least" if partial else "Found"
+    lines.append(f"{lead} {total} emails{where} ({query or 'filtered'}); showing {len(shown)}:")
     for e in shown:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
@@ -3087,7 +3176,10 @@ async def query_inbox(
             f"{e.get('subject', '(no subject)')}{flag} — "
             f"{(e.get('snippet') or '')[:80]}"
         )
-    if line := page_line(total, start, len(shown)):
+    if partial:
+        if line := _partial_page_line(data, start, len(shown), size):
+            lines.append(line)
+    elif line := page_line(total, start, len(shown)):
         lines.append(line)
     return "\n".join(lines)
 

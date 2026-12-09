@@ -59,7 +59,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
-import { BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
+import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
@@ -92,7 +92,12 @@ function safeScriptJson(value: unknown): string {
  *  - Each message is one object literal. A setter that an app puts on
  *    `Object.prototype` never sees an object that holds the nonce.
  *  - On `pagehide` the SDK posts the event `left`. The page then marks the
- *    frame dead before the next document can load ({@link useAppFrame}).
+ *    frame dead before the next document can load ({@link useAppFrame}). The
+ *    listener runs in the capture phase, so app code cannot stop it (task 5805).
+ *  - The SDK posts the event `beat` at once and then every `BEAT_EVERY_MS`
+ *    (task 5805). An app that calls `document.open()` erases the `pagehide`
+ *    listener, but not this timer. The page kills a frame with no `beat` for
+ *    `BEAT_LIMIT_MS` ({@link createAppFrameGate}).
  * The listener below takes a reply or a test request only from that parent.
  */
 const CC_SDK = `
@@ -155,10 +160,23 @@ const CC_SDK = `
       if (d.error != null) p.reject(new Error(String(d.error)));
       else p.resolve(d.result);
     });
-    // The document goes: tell the page, so it stops the frame (task 4899).
+    // The document goes: tell the page, so it stops the frame (task 4899). The
+    // capture flag (task 5805): at the window, each capture listener runs before
+    // each other listener, and this one is the first. So an app listener that
+    // calls stopImmediatePropagation cannot stop the left event.
     window.addEventListener("pagehide", function () {
       try { send({ __ccsdk: true, event: "left", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
-    });
+    }, true);
+    // The beat (task 5805, as L1b D6 for a screen). An app that calls
+    // document.open() erases the pagehide listener, but not this timer. When
+    // the frame moves on, the timer stops with its window, and the page kills
+    // a frame with no beat for BEAT_LIMIT_MS (frameWatch.ts).
+    var every = setInterval;
+    function beat() {
+      try { send({ __ccsdk: true, event: "beat", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
+    }
+    beat();
+    every(beat, __BEAT_MS__);
     // ── Console capture ──────────────────────────────────────────────
     // window.onerror / unhandledrejection / console.error are mirrored to
     // the parent as fire-and-forget notifications (event field, NO id — the
@@ -331,10 +349,20 @@ export function newBridgeNonce(): string {
 }
 
 /**
+ * A doctype after only whitespace and comments (task 5805). A script before the
+ * doctype puts the frame in quirks mode, so the SDK goes after it. A comment ends
+ * where the HTML parser ends it: `<!-->` and `<!--->` are whole comments, and
+ * `--!>` closes one too. The body of a comment never holds its end, so a
+ * backtrack cannot pass over an app script.
+ */
+const LEADING_DOCTYPE = /^(?:\s|<!--(?!-?>)(?:(?!--!?>)[\s\S])*--!?>)*<!doctype[^>]*>/i;
+
+/**
  * Prepend the `window.cc` SDK to an app bundle, so it is the FIRST script of
  * the document (task 4899). It runs, removes its element and hides the nonce
  * before any app script can run. A leading `<!doctype>` stays first, so a
- * frame that takes the bundle as it is (the test runner) keeps its mode. The
+ * frame that takes the bundle as it is (the test runner) keeps its mode. Only
+ * whitespace and comments can come before that doctype ({@link LEADING_DOCTYPE}). The
  * result is fed to <SandboxedHtml> (which supplies the sandbox + CSP).
  */
 export function buildAppSrcDoc(
@@ -345,9 +373,10 @@ export function buildAppSrcDoc(
   // reads `$&` and `$'` in a replacement STRING as patterns).
   const sdk = CC_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
     .replace("__MODE__", () => safeScriptJson(opts.mode))
-    .replace("__NONCE__", () => safeScriptJson(opts.nonce));
+    .replace("__NONCE__", () => safeScriptJson(opts.nonce))
+    .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS));
   // Never after the bundle's own <head>: a script in front of it ran first.
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(bundleHtml);
+  const doctype = LEADING_DOCTYPE.exec(bundleHtml);
   const at = doctype ? doctype[0].length : 0;
   return bundleHtml.slice(0, at) + sdk + bundleHtml.slice(at);
 }
@@ -998,7 +1027,7 @@ function isCcLeftMessage(data: unknown): boolean {
   return d.__ccsdk === true && d.event === "left";
 }
 
-/** The screen SDK posts this every `BEAT_EVERY_MS`: its document still runs (L1b D6). */
+/** Each SDK posts this every `BEAT_EVERY_MS`: its document still runs (L1b D6, task 5805). */
 function isCcBeatMessage(data: unknown): boolean {
   if (!data || typeof data !== "object") return false;
   const d = data as Record<string, unknown>;
@@ -1404,8 +1433,9 @@ export function useCcBridge(
  * it. A page writes a new nonce into each document that it shows. The gate knows
  * the nonce of the document on the page now (`show`). A listener of an older
  * nonce then gets no frame, so the `left` event that an old frame posts when React
- * removes it never kills the new frame. The count of the `load` events and the
- * `left` event come from {@link createFrameWatch}, as for a custom screen.
+ * removes it never kills the new frame. The count of the `load` events, the
+ * `left` event and the beat come from {@link createFrameWatch}, as for a custom
+ * screen. A frame with no `beat` for `BEAT_LIMIT_MS` dies (task 5805).
  */
 export interface AppFrameGate {
   /** The page shows the document of `nonce` now, or none. */
@@ -1418,6 +1448,14 @@ export interface AppFrameGate {
   load(frame: HTMLIFrameElement): boolean;
   /** The frame said that its document goes. True only at the moment the frame dies. */
   left(frame: HTMLIFrameElement): boolean;
+  /** The SDK of `frame` posted `beat` at `now` (task 5805). */
+  beat(frame: HTMLIFrameElement, now: number): void;
+  /**
+   * The check of each `BEAT_CHECK_MS` (task 5805). The clock of `frame` starts at its
+   * first check. While the tab is `hidden`, the browser slows the timers, so the
+   * clock starts again and nothing dies. True only at the moment the frame dies.
+   */
+  check(frame: HTMLIFrameElement, now: number, hidden: boolean): boolean;
 }
 
 export function createAppFrameGate(watch: FrameWatch = createFrameWatch()): AppFrameGate {
@@ -1430,6 +1468,13 @@ export function createAppFrameGate(watch: FrameWatch = createFrameWatch()): AppF
     frame: (nonce, frame) => (frame && nonce && shown === nonce && !watch.isDead(frame) ? frame : null),
     load: (frame) => watch.load(frame),
     left: (frame) => watch.left(frame),
+    beat: (frame, now) => watch.beat(frame, now),
+    check: (frame, now, hidden) => {
+      watch.mount(frame, now);
+      if (!hidden) return watch.stale(frame, now);
+      watch.rest(frame, now);
+      return false;
+    },
   };
 }
 
@@ -1450,8 +1495,9 @@ export interface AppFrame {
 /**
  * The app frame of a page of the App Workshop, with its bridge (task 4899). It
  * builds the document with a new nonce for each bundle, installs
- * {@link useCcBridge}, and marks the frame dead at its second `load` or at its
- * `left` event. A dead frame gets no answer. The page must render the frame with
+ * {@link useCcBridge}, and marks the frame dead at its second `load`, at its
+ * `left` event, or when no `beat` comes for `BEAT_LIMIT_MS` (task 5805). A dead
+ * frame gets no answer. The page must render the frame with
  * `key={srcDoc}`, so each document gets a new `<iframe>` and a new count.
  *
  * `remountKey`: change it when the page moves the frame to another place in the
@@ -1497,11 +1543,31 @@ export function useAppFrame(
     const frame = frameRef.current;
     if (frame && gate.left(frame)) setDeadNonce(gate.live());
   }, [gate]);
+  const onFrameBeat = useCallback(() => {
+    const frame = frameRef.current;
+    if (frame) gate.beat(frame, Date.now());
+  }, [gate]);
+  // Task 5805: a frame that stops its beat dies. The clock starts at the mount, so
+  // a frame that moves before its first load still goes.
+  const liveNonce = nonce && deadNonce !== nonce ? nonce : null;
+  useEffect(() => {
+    if (!liveNonce) return;
+    const tick = () => {
+      const frame = frameRef.current;
+      if (!frame || gate.live() !== liveNonce) return;
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (gate.check(frame, Date.now(), hidden)) setDeadNonce(liveNonce);
+    };
+    tick();
+    const timer = setInterval(tick, BEAT_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [gate, liveNonce]);
   useCcBridge(slug, {
     mode,
     nonce,
     getFrame,
     onFrameLeft,
+    onFrameBeat,
     onConsoleEvent: opts.onConsoleEvent,
     onToolConfirm: opts.onToolConfirm,
   });

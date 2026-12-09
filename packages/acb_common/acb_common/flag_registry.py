@@ -1597,6 +1597,17 @@ class FlagRegistry(BaseSettings):
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
 
+    # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
+    # whose chat full-text mail read goes in windows of `received_at`, newest
+    # first (one month, three months, one year, then the rest), within a time budget. `*`
+    # opens every org. Empty: off, the default, and the read is the old one.
+    # Only the chat's `query_inbox` asks for it (`newest_first_budget_ms`), so
+    # the Mail UI list never changes. The one reader is
+    # `gateway.routes.email.transport.windows.windows_allowed`. A SIGHUP reload
+    # applies a change. Fences: tests/unit/test_email_search_windows.py and
+    # tests/unit/test_email_search_windows_r8.py.
+    mail_search_windows_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -2206,6 +2217,17 @@ class FlagRegistry(BaseSettings):
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
+
+    # STU-UX-1 (task 5592), dark by STU-LAND (task 5554):
+    # STUDIO_INSTALL_WORDS_ORGS lists the org ids where the install card of
+    # Mira says the terms of an app in six plain rows, as the install dialog
+    # of NEXT_PUBLIC_STUDIO_INSTALL_WORDS does. `*` opens every org. Empty
+    # opens none: the card lists the raw terms, as before. The approve card
+    # does not change. Reader: `acb_common.studio_flags.install_words_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 14 J6.
+    studio_install_words_orgs: str = ""
 
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
