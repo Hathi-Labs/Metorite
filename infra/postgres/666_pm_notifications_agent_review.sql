@@ -1,5 +1,5 @@
 -- ============================================================================
--- 663_pm_notifications_agent_review.sql — the bell of the reviewer of agent
+-- 666_pm_notifications_agent_review.sql — the bell of the reviewer of agent
 -- work (WS-MCP SW-18c, task 4581).
 --
 -- What: the CHECK `pm_notifications_kind_check` takes one more kind,
