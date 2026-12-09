@@ -916,6 +916,39 @@ Take the lowest open rung first (D211). ONE-4, ONE-7 and ONE-8 are in no demo, a
 
 Fence: advisory. The order of the board in Metorite holds the pause (D118).
 
+### 6.8 The app store (STU-STORE, task 5573)
+
+All apps becomes the one app store. `navigation_shell.md` §3.2d holds the shape, the sections, the card and the rights.
+
+| Slice | What it does | Tier | State |
+|---|---|---|---|
+| STORE-1 | All apps shows Installed, From Aroh, From your team, Built by you and Community. `/studio` loses its "Start from a ready app" list and gets a "Browse the app store" row. Its grid keeps the apps and drafts of the member, and their names wrap to two lines | STANDARD, UI | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/shell/appStore.test.ts` and `src/lib/shell/appStoreRender.test.ts` |
+| STORE-2 | One "Build an app" entry, in the store and beside the Studio build bar, with three paths: describe it to Mira, build with a coding agent, and upload an app folder | STANDARD, UI. It adds no route | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_STORE` (2026-12-08, branch `stu-local-store`). The owner preview waits. Fences: `src/lib/studio/folderUpload.test.ts`, `src/lib/studio/buildAppRender.test.ts` and `src/lib/zipRead.test.ts` |
+
+With the flag off, `/studio` keeps `ReadyApps` (STU-K1b) and draws its grid as before.
+
+**STORE-2, the shape.** `lib/studio/BuildAppButton.tsx` is the one button. The store head row and the build bar of `/studio` draw it. It shows only to a member who holds `studio`, so no path answers 403.
+
+In the store, a press draws `BuildAppPanel` in place of the sections, so no dialog opens over another. On `/studio`, it opens `BuildAppDialog`. The panel offers three paths:
+
+1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
+2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
+3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
+   - It refuses each of these with words, and it makes no network call:
+     - two entries with one name, or more than 200 entries
+     - more than 1 MiB compressed, or more than 1 MiB once read
+     - an entry whose real size is not its declared size
+     - text that is not UTF-8
+     - no `app.json` at the root or under one common top folder
+   - It drops `__MACOSX/`, `.DS_Store`, `Thumbs.db` and `desktop.ini`, and lists each one. It drops nothing else. It takes away one common top folder only when that folder holds `app.json`.
+   - The step text says what goes in the zip: `app.json`, and the folders `data/`, `pages/`, `workflows/` and `skill/`. `AGENTS.md` and other `.ts` and `.tsx` files can go too. Every other file must stay out.
+   - It sends the whole folder to `POST /studio/folder/check` and shows each problem with its file and line, the other paths and the record actions. Save stays off until `ok` is true.
+   - The store refuses an other path that is not a `.ts` or `.tsx` file, and its sentence names no file. So a failed check lists each of those files by name. When the zip holds the kit files, the panel tells the member to zip only the app. The panel says "Studio keeps these files" only after a check that passed.
+   - Save sends `POST /studio/packages/tree` once, and opens the new private draft. Each answer of the server has its own words. A 404 hides the path.
+   - A refused or failed save keeps the checked folder and the name field, so the member can save again. A retry after the server made the draft gets 409 `package_exists`, and the panel offers to open that draft. An answer that comes after Escape or Back opens no page.
+
+ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge import (KB-2m). Knowledge and the upload each pass their own limits and words.
+
 ---
 
 ## 7. The skill creator
