@@ -57,6 +57,7 @@ Studio stores a screen at `screens/<name>/index.tsx`, and its IDE and its assist
 Import each part from `@cc/ui/blocks`. Never write your own button, input, table, dialog or tab control.
 
 - **The app frame:** `AppShell` (the left rail of pages), `PageHeader`, `StatTile`, `EmptyState`, `FileDrop`.
+- **A file of a record:** `FileField` picks a file for a file field and gives `{id}`. `FileView` shows the file of a record. `FileDrop` only picks files that the screen reads itself.
 - **The work patterns:** `KanbanBoard`, `RecordPanel`, `ViewSwitcher`, `FilterBar`, `CalendarMonth`, `Timeline`, `Stepper`.
 - **The charts:** `BarChartCard`, `LineChartCard`, `AreaChartCard`, `DonutChartCard`, and `chartTheme` for a chart of your own.
 - **The controls:** `Button`, `Input`, `Textarea`, `Checkbox`, `Select`, `Switch`, `Label`, `Icon`, and the hook `useToast`.
@@ -92,6 +93,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
 6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
+7. A `file` field holds `{id}`. Use `FileField`: the page around the screen opens the picker and uploads the file. Save that `{id}` with `door.run`. Never put a `File` in the args of `door.run`.
 
 ## The guardrails
 
