@@ -1509,6 +1509,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     # AGENT_LIMIT_ALERTS_ORGS holds the org, so a flag-off wire is unchanged.
     limits_on = bool(ids) and limit_pause.limits_on()
     paused = await limit_pause.paused_marks(db, ids) if limits_on else {}
+    # SW-64b (task 5620): "Steer not read", only while AGENT_NOTICES_ORGS holds
+    # the bound org, so a flag-off wire is unchanged. A lazy import: the
+    # notices module imports this one.
+    from gateway.routes.projects import agent_notices
+    steer = await agent_notices.steer_unread_of(db, ids) if ids else None
     if ids:
         for found in (await db.execute(text(_OPEN_ELICITATIONS_SQL), {"ids": ids})).fetchall():
             questions[str(found.run_id)] = _activity_out(found)
@@ -1636,6 +1641,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # FLEET-4: `paused_resets_at` is the future reset of a
             # subscription limit, or null.
             out[-1]["paused_limit"], out[-1]["paused_resets_at"] = paused.get(key, (None, None))
+        if steer is not None:
+            # SW-64b: the count and the oldest time of the unread steers that
+            # are 10 minutes old. Display data only. No body, no sender.
+            out[-1][agent_notices.STEER_UNREAD_KEY] = steer.get(
+                key, {"count": 0, "oldest_at": None})
     return out
 
 

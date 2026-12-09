@@ -30,7 +30,7 @@ import Icon from "@/components/Icon";
 import { useOverflowTip } from "@/components/ui/OverflowTip";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import { AGENT_PAUSED_LIMIT, agentPausedLimitChip } from "@/lib/statusAccent";
+import { AGENT_PAUSED_LIMIT, accentForHue, agentPausedLimitChip } from "@/lib/statusAccent";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -56,7 +56,13 @@ import {
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { type AgentMachine, machineOfSession, machineRows, pausedTaskText, toneAccent } from "../lib/agentMachines";
 import { hostKindWord } from "../lib/agentPlace";
-import { type PausedLimit, pausedLimitText, pausedLimitTitle } from "../lib/agentRuns";
+import {
+  type PausedLimit,
+  STEER_NOT_READ_TEXT,
+  STEER_NOT_READ_TITLE,
+  pausedLimitText,
+  pausedLimitTitle,
+} from "../lib/agentRuns";
 import { machineChip, machineChipTone, machineUnnamed, noMachineHint } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
@@ -156,7 +162,8 @@ export function sessionSpoken(s: LensSession, nowMs: number): string {
   // AMR-6: the sub-agents and the jobs, as the foot says them.
   const subs = downWords(s);
   const paused = s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : "";
-  return `${s.name}. ${lensWord(s.state)}.${paused} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
+  const steer = s.steerNotRead ? ` ${STEER_NOT_READ_TEXT}.` : "";
+  return `${s.name}. ${lensWord(s.state)}.${paused}${steer} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
 /**
@@ -391,9 +398,10 @@ export function MachineChipFace({
  * wait pill, with a paused limit chip (LIMIT-1c), and with a failed sub-agent beside jobs. The numbers stay those of
  * the full form, and the title of the count keeps every word.
  */
-export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows"> & Partial<Pick<LensSession, "pausedLimit">>, fact: string | null): boolean {
+export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows"> & Partial<Pick<LensSession, "pausedLimit" | "steerNotRead">>, fact: string | null): boolean {
   // LIMIT-1c: the "Paused: limit" chip needs the room that a wide count would take, so a paused card counts in the narrow form.
-  return fact !== null || Boolean(session.pausedLimit) || (session.subs.failed > 0 && jobTotal(session) > 0);
+  // SW-64b: the "Steer not read" chip needs that room too.
+  return fact !== null || Boolean(session.pausedLimit) || Boolean(session.steerNotRead) || (session.subs.failed > 0 && jobTotal(session) > 0);
 }
 
 /** The raised face of a card inside an agent edge. */
@@ -482,9 +490,10 @@ export function SessionCard({
                 <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
               )}
               <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-              {session.pausedLimit || age ? (
+              {session.pausedLimit || session.steerNotRead || age ? (
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   <PausedLimitChip limit={session.pausedLimit} />
+                  <SteerNotReadChip on={session.steerNotRead} />
                   {age ? <span className="text-[11px] text-muted-foreground">{age}</span> : null}
                 </span>
               ) : null}
@@ -534,6 +543,19 @@ export function SessionCard({
       ) : null}
     </div>
   );
+}
+
+/**
+ * SW-64b (task 5620). "Steer not read": the agent of the session did not read
+ * a steer or a pause of a person in 10 minutes. Amber, as a wait that a person
+ * may act on. It holds no body and no sender. Absent: no chip.
+ */
+export function SteerNotReadChip({ on }: { on?: boolean }) {
+  return on ? (
+    <span data-agent-steer-unread="" title={STEER_NOT_READ_TITLE} className={`${STATE_PILL} ${accentForHue("amber").chip}`}>
+      {STEER_NOT_READ_TEXT}
+    </span>
+  ) : null;
 }
 
 /** The wait fact of a map card (decision G1), as a chip of its state. */
@@ -596,8 +618,10 @@ function MapBody({
         {/* LIMIT-1c: the chip takes the room of the role chip, so the foot never passes the card edge. */}
         <FootPills>
           <PausedLimitChip limit={session.pausedLimit} />
+          {/* SW-64b: a steer that the agent did not read in 10 minutes. */}
+          <SteerNotReadChip on={session.steerNotRead} />
           <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-          {session.pausedLimit ? null : <RoleChip role={session.role} />}
+          {session.pausedLimit || session.steerNotRead ? null : <RoleChip role={session.role} />}
         </FootPills>
         {down ? (
           <span

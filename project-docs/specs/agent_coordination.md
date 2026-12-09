@@ -4,7 +4,7 @@
 
 **Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, branch `mt-f4ce39a1-run-plan`, task 1049. It is not merged yet. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, branch `mt-bedc23fc-affects-notes`, task 859. It is not merged yet. SW-16b (the write fence) is open.**
 
-**SW-64 (a steer reaches a running agent, task 5462) is BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. Migration 655 adds `pm_agent_run_notices`. SW-64b (task 5620) holds the card line "Steer not read" and the bell of the sender.**
+**SW-64 (a steer reaches a running agent, task 5462) is BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. Migration 655 adds `pm_agent_run_notices`. SW-64b (task 5620) is BUILT and dark behind the same flag, 2026-12-08, not merged: the card line "Steer not read" and one bell to the sender.**
 
 **AMR-25 (one origin for the lines of a dispatcher, task 5125, §3.12.17 rule 9) is built, 2026-12-04, not merged.**
 
@@ -3144,6 +3144,19 @@ They keep their own gates.
 - **Edit notice (EOS-4, task 5464).** A person may edit the title, the description or the epic contract of a held task. Then the server writes one notice to the open run of the task. The words never change: "The task changed: <field names>. Read it again with get_task_context." They never hold the new text. An edit by the holder's own session writes nothing. We do not lock people out (D140.2). **Done when.** R8: a member edits the description of a held task, and the next `post_agent_activity` result holds one notice that names `description`.
 - **Fence.** `test_agent_notices_r8.py` (new), `test_mcp_edge_agent_runs.py`, `test_mcp_edge_prompts.py` for the protocol line, `test_tenant_coverage.py`.
 - **Risk.** HIGH (a migration, who may write to a run). **Gate.** AGENT-SAFE, dark behind `AGENT_NOTICES_ORGS`. **Depends on.** SW-7a, SW-48, SW-56.
+
+#### SW-64b · "Steer not read" and one bell to the sender
+- **Metorite task.** 5620. **Depends on.** SW-64 (PR 4047), SW-10a.
+- **Status.** BUILT and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08, not merged. The rule and the reads are in `routes/projects/agent_notices.py`. The bell is step 6 of `gateway/agent_run_sweep.py`. The R8 tests are in `test_agent_notices_r8.py`.
+- **Scope.** A derived field and a line on the run panel and on the map session card. One bell from the SW-10a sweep tick. No new loop, no new table, no new column.
+- **Which notices count.** `kind` `steer` or `pause`, with `sender_email` not NULL. `watch`, `request` and `task_changed` never count.
+- **The line.** The read of a run gives `steer_unread`: the count and the oldest `created_at` of the counted notices where `read_at IS NULL` and `created_at` is at least 10 minutes before the database clock. The run status is in `NOTICE_STATUSES`. The run panel and the map card show "Steer not read" when the count is above 0. The line holds no body and no sender name.
+- **What ends the line.** A thought that reads the notice, a run status out of `NOTICE_STATUSES` (which includes `stopping`), or a deleted run.
+- **Who sees the line.** Each person who already sees the run. The line adds no visibility.
+- **The bell.** At the first sweep tick at or after 10 minutes, the sender gets one bell of kind `nudge` through `notifications.notify`, with actor `system:agent-runs`. `deliverable()` drops a sender who can no longer open the task, and that notice still counts as belled. A read notice or an ended run gets no bell. The bell needs the sweep flag `agent_run_sweep_enabled` too.
+- **Done when (R8).** (1) An 11 minute unread steer on an `in_progress` run gives count 1 on `GET /projects/agent-runs/{id}` and on the session node of `GET /projects/agents/overview`. A 9 minute one gives 0. (2) A read, `stopping` or `done` gives 0. (3) The other three kinds never count and never bell. (4) `run_org` writes exactly one bell for the sender: a second call, two concurrent calls and a new session add none. (5) The bell goes only to the sender, never to the agent. (6) Flag off: no `steer_unread` key, no bell, no marker. (7) The sweep of org A never reads or bells a notice of org B, under the app role. (8) A read notice and an ended run get no bell at a later tick.
+- **Frontend done when.** Vitest of the map parse and the run panel shows the line for count > 0 and hides it for 0 and a missing key.
+- **Risk.** HIGH. **Gate.** AGENT-SAFE, dark behind AGENT_NOTICES_ORGS.
 
 #### SW-65 · Watch runs, and ask a peer through the task
 
