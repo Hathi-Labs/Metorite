@@ -1,0 +1,100 @@
+/**
+ * STU-CHAT (task 5842): outside a Studio build thread, the trail draws as on origin/main.
+ *
+ * The coding trail (open steps, terminal blocks, libraries, diffs, the Now line) shows only in a
+ * build thread with the code-first fact on. Every other chat keeps main's trail, byte for byte.
+ * `__fixtures__/mainTrailMarkup.json` holds the server markup of each case below, rendered from
+ * `ThinkingContainer.tsx` and `MarkdownMessage.tsx` of origin/main at e917218197, before any
+ * STU-CHAT change. The markup of today must be the same text.
+ *
+ * To write the file again after a change to main's trail that the owner wants, run this file with
+ * `TRAIL_MAIN_WRITE=1`, and say why in the commit.
+ *
+ * Mutation: give a step row of main a new class, or open the trail by default. A case turns red.
+ */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import MarkdownMessage from "@/components/MarkdownMessage";
+import ThinkingContainer, { ToolStepRow, TrailStartsOpen } from "@/components/ThinkingContainer";
+import {
+  CHECK_RUNNING,
+  FINISHED_TURN,
+  NOW,
+  RUNNING_SEGMENTS,
+  RUNNING_TURN,
+  TURN_SEGMENTS,
+} from "@/components/__fixtures__/trailEvents";
+
+const FILE = new URL("./__fixtures__/mainTrailMarkup.json", import.meta.url);
+const WRITE = process.env.TRAIL_MAIN_WRITE === "1";
+
+function cases(): Record<string, ReactElement> {
+  const out: Record<string, ReactElement> = {
+    "trail:closed:done": createElement(ThinkingContainer, { toolEvents: FINISHED_TURN, progressLines: [], isActive: false }),
+    "trail:closed:active": createElement(ThinkingContainer, { toolEvents: RUNNING_TURN, progressLines: [], isActive: true }),
+    "trail:open:done": createElement(
+      TrailStartsOpen.Provider,
+      { value: true },
+      createElement(ThinkingContainer, {
+        toolEvents: FINISHED_TURN, progressLines: [], reasoningBlocks: ["Plan the chart first."], isActive: false,
+      }),
+    ),
+    "trail:open:active": createElement(
+      TrailStartsOpen.Provider,
+      { value: true },
+      createElement(ThinkingContainer, { toolEvents: RUNNING_TURN, progressLines: [], isActive: true }),
+    ),
+    "message:done": createElement(MarkdownMessage, {
+      content: TURN_SEGMENTS[TURN_SEGMENTS.length - 1].text,
+      segments: TURN_SEGMENTS,
+      toolEvents: FINISHED_TURN,
+      isThinkingActive: false,
+    }),
+    "message:active": createElement(MarkdownMessage, {
+      content: "",
+      segments: RUNNING_SEGMENTS,
+      toolEvents: RUNNING_TURN,
+      isThinkingActive: true,
+      streaming: true,
+    }),
+  };
+  for (const event of [...FINISHED_TURN, CHECK_RUNNING]) {
+    out[`row:${event.id}:open`] = createElement(ToolStepRow, { event, open: true });
+    out[`row:${event.id}:closed`] = createElement(ToolStepRow, { event, open: false });
+  }
+  return out;
+}
+
+describe("outside a build thread, the trail draws as on origin/main", () => {
+  beforeAll(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
+  const all = cases();
+  const drawn = () => Object.fromEntries(Object.entries(all).map(([k, el]) => [k, renderToStaticMarkup(el)]));
+
+  if (WRITE) {
+    it("writes the markup of main", () => {
+      writeFileSync(FILE, `${JSON.stringify({ base: "e917218197", markup: drawn() }, null, 2)}\n`, "utf8");
+    });
+    return;
+  }
+
+  const main = existsSync(FILE)
+    ? (JSON.parse(readFileSync(FILE, "utf8")) as { markup: Record<string, string> }).markup
+    : {};
+
+  it("holds a markup of main for every case", () => {
+    expect(Object.keys(main).sort()).toEqual(Object.keys(all).sort());
+  });
+
+  it.each(Object.keys(all))("%s", (key) => {
+    expect(renderToStaticMarkup(all[key])).toBe(main[key]);
+  });
+});
