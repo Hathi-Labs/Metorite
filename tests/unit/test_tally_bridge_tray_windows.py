@@ -94,7 +94,7 @@ def test_the_tray_libraries_install_on_windows_and_macos_only():
 
 
 def test_the_service_never_imports_the_icon_libraries():
-    for name in ("pystray", "PIL"):
+    for name in ("pystray", "PIL", "webview"):
         for path in (BRIDGE / "tally_bridge").rglob("*.py"):
             for line in path.read_text(encoding="utf-8").splitlines():
                 assert not (line.startswith(("import ", "from ")) and name in line), path

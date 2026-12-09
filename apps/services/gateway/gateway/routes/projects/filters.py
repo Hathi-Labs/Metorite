@@ -1661,6 +1661,10 @@ def answer_changeable_sql(r: str, p: str) -> str:
 #: the person the question is for, in lower case. ``agent_runs.ASK_FOR_KEY``
 #: is this name, and only ``agent_runs.ask_for_of`` fills it.
 ASK_FOR_KEY = "for"
+#: SW-121f (task 5042, Q24g choice (d), amends D239.1). The key of ``content``
+#: of an elicitation that holds a second named person, in lower case, beside
+#: ``for``. Only ``agent_runs.also_for_of`` fills it, and only with ``for``.
+ALSO_FOR_KEY = "also_for"
 
 #: Task 5284 (migration 640). The type of the activity that a person writes
 #: when they take a question that names nobody ("Send to me"). Its
@@ -1697,7 +1701,7 @@ def addressee_sql(question: str) -> str:
     )
 
 
-def ask_for_is_sql(question: str, who: str) -> str:
+def ask_for_is_sql(question: str, who: str, *, also_for: bool = False) -> str:
     """SW-120. The ONE text of "the question alias *question* is for *who*".
     *who* is an SQL expression of an address in lower case. ``ask_for_of``
     writes the address in lower case, and the test folds it again.
@@ -1706,8 +1710,20 @@ def ask_for_is_sql(question: str, who: str) -> str:
     :func:`live_answer_sql` (whose answer is the run's answer) both read it,
     so the two rules cannot drift. Task 5284: it reads
     :func:`addressee_sql`, so a person who took the question counts.
+
+    SW-121f (task 5042). With *also_for* true, the second named person
+    (``content.also_for``) counts too. Only ``why`` of For me passes it
+    (``agent_runs.question_reason_sql``). The answer set, the bell and the
+    live answer keep the default, so with ``AGENT_ANSWER_ADDRESSEE_ORGS`` off
+    nobody gets a right from ``also_for``. With the flag on,
+    ``agent_runs.answer_right`` gives that right, and the stamp ``addressee``
+    makes the answer live (:func:`answerer_sql`).
     """
-    return f"{addressee_sql(question)} = {who}"
+    named = f"{addressee_sql(question)} = {who}"
+    if not also_for:
+        return named
+    second = f"lower(nullif({question}.content ->> '{ALSO_FOR_KEY}', '')) = {who}"
+    return f"({named} OR {second})"
 
 
 #: SW-121 (``agent_coordination.md`` §5.13.8, item 2 of "The one answerer

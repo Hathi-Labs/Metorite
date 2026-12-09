@@ -177,6 +177,16 @@ const SEAM: {
     what: "the empty state",
     home: "components/EmptyState.tsx",
     declaration: /export\s+function\s+EmptyState\b/,
+    except: {
+      "lib/studio/kit/app.tsx":
+        "a SECOND copy, recorded and not hidden (STU-LAND, task 5554, PR 4156). It is the EmptyState " +
+        "part of the Studio screen kit (`@cc/ui/blocks`), dark behind the code-first fact. Mira writes " +
+        "the shadcn form against it: title, description, and an action that is a node. The app's " +
+        "EmptyState takes message, hint and an action object, so a delegate would change the markup " +
+        "and the sheet of the kit that the review passed. It draws with the app's Icon and Button. " +
+        "The owner decides: fold it into components/EmptyState.tsx (add a node action there), or keep " +
+        "it. Delete this exemption in the change that folds it in.",
+    },
   },
   {
     /**

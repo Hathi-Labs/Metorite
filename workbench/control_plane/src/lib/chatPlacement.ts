@@ -137,6 +137,8 @@ const EVIDENCE: readonly string[] = [
   "waiting_agent_requests",
   "needs_attention",
   "agent_questions",
+  // SW-121c (task 5039): who answers for the member, a read.
+  "answer_stand_ins",
   "report_render",
   "open_in_app",
   "show_view",
@@ -273,6 +275,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // SW-121c (task 5039): the member names or ends a stand-in, one card each.
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
   "complete",
   "defer",
   "unarchive_task",
@@ -341,6 +346,8 @@ const WRITE: readonly string[] = [
   "answer_decision",
   // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
   "change_agent_answer",
+  // SW-18c: a person approves agent work, or sends it back. Class C.
+  "approve_agent_work",
   // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
   "ask_person",
   "withdraw_ask",

@@ -100,8 +100,12 @@ describe("no credential enters the frame (S3, S4)", () => {
 describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("brokers each call with the screen dispatcher, never the App Runtime methods", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bdispatcher\b[^}]*\}\)/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate/);
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce })");
+    // STU-LAND (task 5554): the door of the bridge is the door, or the door with no vet off the code-first fact.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate/);
+    // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })");
+    expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
+    expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
   });
 
@@ -120,6 +124,12 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("starts the clock at the mount, before the first load (L1b D6)", () => {
     expect(SCREEN).toContain("if (frameRef.current) watch.mount(frameRef.current, Date.now());");
     expect(SCREEN).toContain("const now = Date.now();\n      watch.mount(f, now);");
+  });
+
+  it("gives the frame a grace window when the tab shows again (STU-CF-R2)", () => {
+    expect(SCREEN).toContain('document.addEventListener("visibilitychange", onVisible)');
+    expect(SCREEN).toContain("watch.resume(f, Date.now())");
+    expect(SCREEN).toContain('document.removeEventListener("visibilitychange", onVisible)');
   });
 
   it("kills a frame that stops its beat, and stops its queue (L1b D6)", () => {
@@ -145,7 +155,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);

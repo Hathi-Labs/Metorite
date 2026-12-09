@@ -52,6 +52,7 @@
       <div><label class="field left" for="bc-instance">Server instance</label>
         <input id="bc-instance" type="text" autocomplete="off" spellcheck="false" placeholder="BC230"></div>
     </div>
+    <p id="bc-port-note" class="hint">7048 is the usual port of Business Central. Ask your Business Central admin to confirm it.</p>
     <label class="field left" for="bc-tls">Certificate</label>
     <select id="bc-tls">
       <option value="verify">Check it with this computer</option>
@@ -63,7 +64,7 @@
     <h2 class="gap">Sign-in</h2>
     <label class="field left" for="bc-auth">Sign-in mode</label>
     <select id="bc-auth">
-      <option value="basic">BC user and web service key</option>
+      <option value="basic">BC user and key (recommended)</option>
       <option value="windows">Windows domain user</option>
     </select>
     <label class="field left" for="bc-user" id="bc-user-label">User name</label>

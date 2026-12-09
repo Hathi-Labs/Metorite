@@ -423,6 +423,21 @@ def _kit_exports() -> list[str]:
     return names
 
 
+def _kit_part_names() -> list[str]:
+    """The names of ``KIT_PART_NAMES`` (``lib/studio/kit/partNames.ts``): the parts that the kit of the
+    code-first fact adds to ``@cc/ui/blocks``. ``kit.test.tsx`` holds the list equal to the entry."""
+    src = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "lib" / "studio"
+           / "kit" / "partNames.ts").read_text(encoding="utf-8")
+    body = src.split("KIT_PART_NAMES", 1)[1].split("];", 1)[0]
+    return re.findall(r'"([^"]+)"', body)
+
+
+#: STU-LAND (task 5554). The value exports of ``@cc/ui/blocks`` on main, in source order. The rules off
+#: the code-first fact (``Pack.rules``) name this kit.
+MAIN_KIT = ["StudioStat", "StudioBlockState", "StudioDetail", "StudioForm", "StudioTable", "StudioBoard",
+            "Tabs", "Button", "Input", "Textarea", "Checkbox", "useToast", "Icon"]
+
+
 def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None:
     """G16a, task 4887. Mira reads ``Pack.rules``, not ``instructions.md``.
     So the rules hold the blocks and the hook of the kit, the imports, blocks first, the
@@ -431,11 +446,15 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
     or name ``Stat`` for ``StudioStat`` -> red."""
     rules = " ".join(tp.PACKS["studio-code"].rules.split())
     kit = _kit_exports()
-    assert kit == ["StudioStat", "StudioBlockState", "StudioDetail", "StudioForm",
-                   "StudioTable", "StudioBoard", "Tabs", "Button", "Input", "Textarea",
-                   "Checkbox", "useToast", "Icon"], kit
-    blocks = [name for name in kit if not name.startswith("use")]
-    hooks = [name for name in kit if name.startswith("use")]
+    # STU-LAND (task 5554): the kit of the code-first fact adds the parts of KIT_PART_NAMES. These rules are
+    # the rules off the fact, so they name main's kit: the exports less those parts. A new export that is no
+    # part, or a lost block of main, turns this red. The code-first rules (PR 4138) get their own pin there.
+    parts = _kit_part_names()
+    assert len(parts) > 60 and set(parts) <= set(kit), sorted(set(parts) - set(kit))
+    main_kit = [name for name in kit if name not in parts]
+    assert main_kit == MAIN_KIT, main_kit
+    blocks = [name for name in main_kit if not name.startswith("use")]
+    hooks = [name for name in main_kit if name.startswith("use")]
     assert f"The kit has {len(blocks)} blocks: {', '.join(blocks[:-1])} and {blocks[-1]}." in rules
     assert hooks == ["useToast"] and "It has one hook: useToast." in rules
     # STU-L4c-2: the kit build swaps the write switch, so the two blocks only read.

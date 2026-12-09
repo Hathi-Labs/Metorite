@@ -21,6 +21,14 @@ with a noted capability row is a 5xx, or the app raises, the middleware adds
 it forwards ``http.response.start``. It counts once for each request. A
 persist of a user tool refuses a run with a count above 0.
 
+**The answer count (SBX-12a, §12.12 decision 3).** When the answer to a
+call with a noted capability row is a 403, a 404 or a 429, the middleware
+adds 1 to the answer count of the token (``sandbox_door_faults.count_answer``)
+BEFORE it forwards ``http.response.start``. It counts once for each request.
+A refusal that ``count_refusal`` took gets no answer count, so a door call
+gives one count and at most one mark. A failed run of a user tool with a
+count above 0 gets no repair.
+
 It holds no token, no hash and no answer text. It reads no header.
 Fence: ``tests/unit/test_sandbox_door_identity.py`` and
 ``tests/unit/test_sandbox_door_log_lines.py``.
@@ -56,6 +64,22 @@ async def _count_fault(state: dict[str, Any], holder: sandbox_capabilities.DoorC
     await sandbox_door_faults.count_fault(holder)
 
 
+async def _count_answer(state: dict[str, Any], holder: sandbox_capabilities.DoorCall,
+                        status: int) -> None:
+    """Add 1 to the answer count of the token, once for each request, and
+    only for a 403, a 404 or a 429 (SBX-12a, §12.12 decision 3).
+
+    A call whose refusal ``count_refusal`` already took gets no answer count.
+    The refusal count stops a repair already, and a second count would write
+    a second mark when Redis is down. So each door call gives one count and
+    at most one mark."""
+    if (state["answer"] or holder.refusal_counted
+            or not sandbox_door_faults.is_answer(status)):
+        return
+    state["answer"] = True
+    await sandbox_door_faults.count_answer(holder)
+
+
 class SandboxDoorLimits:
     """The 4 MB cap and the log line of each admitted sandbox call."""
 
@@ -68,13 +92,15 @@ class SandboxDoorLimits:
             return
         holder, token = sandbox_capabilities.open_door_call()
         state: dict[str, Any] = {"start": None, "chunks": [], "size": 0, "over": False,
-                                 "sent": False, "status": 0, "fault": False}
+                                 "sent": False, "status": 0, "fault": False,
+                                 "answer": False}
 
         async def capped_send(message: Any) -> None:
             if not holder.admitted:
                 if message.get("type") == "http.response.start":
                     await sandbox_capabilities.count_refusal(holder)
                     await _count_fault(state, holder, int(message.get("status", 0)))
+                    await _count_answer(state, holder, int(message.get("status", 0)))
                 await send(message)
                 return
             kind = message.get("type")
@@ -102,6 +128,7 @@ class SandboxDoorLimits:
                 await send({"type": "http.response.body", "body": body, "more_body": False})
                 return
             await _count_fault(state, holder, state["status"])
+            await _count_answer(state, holder, state["status"])
             await send(state["start"])
             await send({"type": "http.response.body", "body": b"".join(state["chunks"]),
                         "more_body": False})

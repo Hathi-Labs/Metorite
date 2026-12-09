@@ -37,8 +37,12 @@ import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
+import AppInstallBar from "@/components/studio/AppInstallBar";
 import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
+import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { objectLabels } from "@/lib/studio/installWords";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -325,7 +329,9 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
   const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
-  const built = useMemo(() => buildPage(manifest, pageParam), [manifest, pageParam]);
+  // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
+  const codeFirst = useStudioCodeFirstOn();
+  const built = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
 
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
@@ -411,7 +417,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
     if (!object || linkFrom(vid, fromPage.id) !== to) return null;
     // The bar of the page acts on its first table or board, and the conditions go to that view. It must read the
     // object of the tile, or the list would cut another object.
-    const arrival = barTarget(buildPage(manifest, to, null).cells, detail.views, (v) => viewObjectName(v, controls.actions));
+    const arrival = barTarget(buildPage(manifest, to, null, codeFirst).cells, detail.views, (v) => viewObjectName(v, controls.actions));
     if (!arrival || arrival.object !== object || objectOfView(arrival.view.id) !== object) return null;
     const m = mapView(view, baseCtx);
     const src = m && m.kind === "node" ? (m.node.props.source as { action: string; args?: { filter?: unknown } } | undefined) : undefined;
@@ -467,7 +473,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
 
   // The list bar (STU-AF4) acts on the first table or board of the page. Its choices reach the door
   // as the `filter` and `sort` of the `list` read, so the rows are the store's and not a client cut.
-  const cells = useMemo(() => buildPage(manifest, built.page.id, state.tab).cells, [manifest, built.page.id, state.tab]);
+  const cells = useMemo(() => buildPage(manifest, built.page.id, state.tab, codeFirst).cells, [manifest, built.page.id, state.tab, codeFirst]);
   const target = useMemo(
     () => barTarget(cells, detail.views, (v) => viewObjectName(v, controls.actions)),
     [cells, detail.views, controls.actions]);
@@ -761,8 +767,11 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   const { isMobile } = useViewMode();
   // The owner verbs sit in the app bar on a desktop. A phone bar is too narrow, so they sit in the
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
+  // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
+  // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
+      {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -771,14 +780,15 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
   // The floor view keeps "New <Object>" and drops the end-date bar. With no part left, no toolbar row.
-  const toolbarShown = parts.lifetime || adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
+  const lifetimeBar = parts.lifetime && !INSTALL_WORDS_ON;
+  const toolbarShown = lifetimeBar || adds.length > 0 || (isMobile && ownerBar !== null) || floorPick !== null;
   const toolbar = (
     <>
       {floorPick ? (
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
-      {parts.lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
-      {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      {lifetimeBar ? <PackageLifetimeBar pkg={pkg} /> : null}
+      {lifetimeBar && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}

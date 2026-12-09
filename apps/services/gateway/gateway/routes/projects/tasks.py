@@ -45,6 +45,7 @@ from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
+    attach_review_wait,
     review_target,
     settle_review,
 )
@@ -204,6 +205,12 @@ from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import (
+    check_link,
+    check_link_removal,
+    check_parent,
+    check_task,
+)
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy import text
 
@@ -1312,6 +1319,9 @@ async def get_task(
         await attach_check(db, [result])
         # WS-64 OP-8 — the chat refuses before its card where this is false.
         await attach_can_delete(db, user, [result], kind="task")
+        # SW-18c (G1) — the wait for review, while the flag is on and a wait
+        # holds. The chat refuses before its card where `can_decide` is false.
+        await attach_review_wait(db, user, row, result)
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
@@ -1554,6 +1564,10 @@ async def create_task_in(
         await load_visible_task(db, vis, str(parent_id)) if parent_id else None
     )
     _refuse_agent_parent(user, parent, str(project_id))
+    # SW-16b. A fenced agent session makes a subtask only under a task inside
+    # its fence. A task with no parent is always allowed.
+    if parent is not None:
+        await check_parent(db, user, parent.id)
     await _refuse_agent_type(db, user, values.get("type_id"), str(root))
     await assert_epic_has_no_parent(db, values.get("type_id"), parent_id)
     # WM-5. Only an epic carries a Goal, and the writer sees the Goal.
@@ -1718,6 +1732,9 @@ async def patch_task(
         await _store_due(db, user, values)
         vis = await resolve_visibility(db, user)
         before = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence of an agent session, after the visibility
+        # load and before any other refusal.
+        await check_task(db, user, before.id)
         # ARC-2b: a field edit into an archived project is refused (409).
         await assert_task_project_open(db, before)
 
@@ -1749,6 +1766,7 @@ async def patch_task(
                 values["custom_fields"] = merged
 
         after = before
+        changed_fields: list[str] = []
         if values:
             # SP-6: a signed agent sets only a type of this project.
             await _refuse_agent_type(
@@ -1758,6 +1776,7 @@ async def patch_task(
             )
             after = await update_row(db, "pm_tasks", task_id, values)
             changes = diff_changes(before, after, _TRACKED_TASK_FIELDS)
+            changed_fields = [str(c["field"]) for c in changes]
             # Folded into the SAME `field_change` entry, under namespaced keys,
             # rather than given an activity type of its own. `record_activity`
             # refuses a type the migration's CHECK does not list — the trap that
@@ -1859,6 +1878,15 @@ async def patch_task(
             result["subtask_changes"] = cascade.changes if cascade else []
 
     await _bump_closed_runs(user, list((moved or {}).get("runs_cleared") or ()))
+    # WS-MCP EOS-4. A change of the title or the description tells the open
+    # run of the task. AFTER the commit, so the edit never waits on a run and
+    # a run that this PATCH ended gets nothing (`agent_notices`, the note on
+    # the edit notice). It writes nothing for the holder's own session, and
+    # nothing while `AGENT_NOTICES_ORGS` is off. Imported here because
+    # `agent_runs` imports this module.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, changed_fields)])
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:
         await emit("pm.task.status_changed", {
@@ -2211,6 +2239,11 @@ async def move_task(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the task and its new parent are inside the write fence. A
+        # null parent counts as outside. A hidden parent stays a 404.
+        await check_task(db, user, task.id)
+        if "parent_task_id" in payload.model_fields_set:
+            await check_parent(db, user, payload.parent_task_id, vis=vis)
         # After the visibility load, before any write: a caller who cannot
         # see the task gets 404 and never learns from a 412 that it exists.
         _check_version(task, if_match)
@@ -2602,7 +2635,10 @@ async def agent_delete_task(
         if not await delete_enabled(db, getattr(user, "email", None) or ""):
             raise HTTPException(status_code=403, detail=AGENT_DELETE_OFF)
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        visible = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, visible.id)
+        await assert_task_project_open(db, visible)
         # The lock holds the row until the delete commits, so a member's edit
         # cannot land between the two checks and the delete.
         doomed = await lock_task(db, task_id)
@@ -3017,6 +3053,8 @@ async def set_assignees(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task.id)
         await assert_task_project_open(db, task)
         # MCP-G2. After the visibility load, so a hidden task stays a 404.
         if not agent_call:
@@ -3586,6 +3624,8 @@ async def create_link(
         # Both ends must be visible: a link is readable from either side, so
         # accepting an unreadable target would disclose that it exists.
         target = await load_visible_task(db, vis, str(payload.target_task_id))
+        # SW-16b: the owned end of the link is inside the write fence.
+        await check_link(db, user, source.id, target.id, payload.link_type)
         # ARC-2b: a link writes on both ends, so both projects must be open.
         await assert_task_project_open(db, source)
         await assert_task_project_open(db, target)
@@ -3618,7 +3658,11 @@ async def delete_link(
 ) -> dict:
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        near = await load_visible_task(db, vis, task_id)
+        # SW-16b: the owned end of the link is inside the write fence. The
+        # read takes the far-end rule of the removal, so a hidden end is 404.
+        await check_link_removal(db, user, vis, str(near.id), link_id)
+        await assert_task_project_open(db, near)
         # SW-16a: a signed agent must see BOTH ends, as `create_link` requires.
         # A link that leaves its pin reads as a link that does not exist. A
         # person keeps the rule of this route: the end they see is enough.

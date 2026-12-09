@@ -1171,8 +1171,13 @@ def test_only_persist_tool_writes_files() -> None:
     Only ``packages_store.persist_tool`` passes ``files`` to
     ``publish_version``, and only ``publish_version`` passes them on to the
     INSERT. In ``user_tool_build.py``, only ``_persist`` calls
-    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``. So
-    the run of a stored tool, also one that writes, never stores a version.
+    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``.
+
+    SBX-12a done-when 14 (§12.12 decision 7) amends it. ``persist_repair``
+    passes ``files`` to ``_append_version`` too. In ``user_tool_build.py``,
+    only ``_repair_persist`` calls ``persist_repair``, and only ``_repair``
+    calls ``_repair_persist``. So a run of a stored tool stores a version
+    only through the one repair of :func:`_repair`, after its card.
 
     Fix round (review P3): a positional ``files``, a ``*args`` or a
     ``**kwargs`` counts, and so does raw SQL that writes ``files`` or
@@ -1195,7 +1200,8 @@ def test_only_persist_tool_writes_files() -> None:
             if found:
                 sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
     assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
-        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
+        ("persist_repair", "_append_version"), ("persist_tool", "publish_version"),
+        ("publish_version", "_append_version")]}, sites
     # ``files`` of publish_version is keyword-only, so a fifth positional
     # argument is never ``files`` today. The scan counts one anyway.
     params = list(inspect.signature(store.publish_version).parameters.values())
@@ -1216,6 +1222,10 @@ def test_only_persist_tool_writes_files() -> None:
                 elif isinstance(node, ast.Attribute):
                     names.add(node.attr)
     assert sorted(n for n, used in uses.items() if "persist_tool" in used) == ["_persist"]
+    # SBX-12a: the one writer of a repair version, and its one caller.
+    assert sorted(n for n, used in uses.items() if "persist_repair" in used) == [
+        "_repair_persist"]
+    assert sorted(n for n, used in uses.items() if "_repair_persist" in used) == ["_repair"]
     reached, todo = set(), ["run_tool"]
     while todo:
         name = todo.pop()

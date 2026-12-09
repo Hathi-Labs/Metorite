@@ -583,6 +583,23 @@ def _current_run_org() -> str | None:
         return None
 
 
+def run_org_for_thread(thread_id: str | None) -> str | None:
+    """The org of the run of *thread_id*, for a caller that may run with no
+    ContextVar of the run (MT-1e slice 2b-2b, task 4923).
+
+    The ambient answer of :func:`_current_run_org` comes first. Then the
+    run's own record ``_RUN_ORG[thread_id]``, which ``run_agent_stream``
+    writes from its server-side argument at the run start. A callback of the
+    Copilot SDK (its JSON-RPC reader thread, ``run_coroutine_threadsafe``)
+    has an empty context, and since slice 2b-2b a relay call with no org
+    writes nothing. The thread id is the run's own, never a request field.
+    """
+    org = _current_run_org()
+    if org:
+        return org
+    return _RUN_ORG.get(thread_id) if thread_id else None
+
+
 #: The organisation's display name, by org id, with the time it was read.
 #: Process-local, like ``_RUN_ORG``. A rename shows within the TTL.
 _ORG_NAME_CACHE: dict[str, tuple[float, str]] = {}
@@ -3377,8 +3394,16 @@ def _card_payload(sse_line: str) -> Any:
     return None
 
 
-async def _push_sse_to_stream(thread_id: str, sse_line: str) -> None:
+async def _push_sse_to_stream(
+    thread_id: str, sse_line: str, *, organization_id: str | None = None,
+) -> None:
     """Push an SSE line to the Redis stream for reconnection support.
+
+    *organization_id* is the run's org when the caller captured it on the
+    run's frame. Else :func:`run_org_for_thread` resolves it, so a callback
+    with an empty context still writes the stream of its run (MT-1e slice
+    2b-2b). Fence: ``tests/unit/test_hitl_both_runtimes.py``
+    (``test_the_native_ask_user_card_reaches_the_stream_from_an_empty_context``).
 
     Best-effort: failures are silently swallowed so the SSE stream is never
     interrupted by Redis issues.
@@ -3397,9 +3422,10 @@ async def _push_sse_to_stream(thread_id: str, sse_line: str) -> None:
             pass
     try:
         from orchestrator.stream_relay import push_sse_event
-        # Task 4348 slice 2b-2a: the org of the run on this frame, from the
-        # run boundary (R11). None logs ``stream_relay.no_org``.
-        await push_sse_event(thread_id, sse_line, organization_id=_current_run_org())
+        # Task 4348 slice 2b-2b: the org of the run, from the run boundary
+        # (R11). None writes nothing and logs ``stream_relay.no_org``.
+        org = organization_id or run_org_for_thread(thread_id)
+        await push_sse_event(thread_id, sse_line, organization_id=org)
     except Exception:
         pass
 
@@ -3631,8 +3657,14 @@ async def wait_user_future(
     thread_id: str | None = None,
     slice_seconds: float = 60.0,
     park_after: float | None = None,
+    organization_id: str | None = None,
 ) -> dict[str, Any]:
     """Await a parked HITL future, heartbeating the relay while waiting.
+
+    *organization_id* is the run's org when the caller captured it on the
+    run's frame. Else :func:`run_org_for_thread` resolves it for the
+    heartbeat (MT-1e slice 2b-2b), so the heartbeat of a wait in an empty
+    context still keeps the run's flag alive.
 
     A parked question pushes no events, so the ``cc:active`` flag's TTL
     (refreshed only by ``push_event``) lapsed during long waits — live
@@ -3719,7 +3751,10 @@ async def wait_user_future(
                 if tid:
                     try:
                         from orchestrator.stream_relay import touch_active
-                        await touch_active(tid, organization_id=_current_run_org())
+                        await touch_active(
+                            tid,
+                            organization_id=organization_id or run_org_for_thread(tid),
+                        )
                     except Exception:
                         pass
     finally:
@@ -3799,6 +3834,17 @@ def _make_user_input_handler(thread_id: str) -> Any:
     card channel, so the handler answers empty at once and parks nothing. It
     reads the switch when it is built, on the run's frame, because the SDK
     can call it in a context that does not carry the run's ContextVars.
+
+    MT-1e slice 2b-2b (task 4923): the SDK calls the handler from its JSON-RPC
+    reader thread (``run_coroutine_threadsafe``), with an EMPTY context. The
+    relay writes nothing with no org, so the card never reached the member
+    and the run waited the whole ``ASK_USER_TIMEOUT``. So the handler
+    captures the run's org and the run's context here, on the run's frame,
+    and runs each request in a copy of that context, as
+    ``copilot_agent.carry_run_context`` does for the tools and the permission
+    handler. The org also goes to the push and to the wait by value. Fence:
+    ``tests/unit/test_hitl_both_runtimes.py``
+    (``test_the_native_ask_user_card_reaches_the_stream_from_an_empty_context``).
     """
     try:
         from acb_skills.ask_tools import cards_refused
@@ -3806,6 +3852,9 @@ def _make_user_input_handler(thread_id: str) -> Any:
     except Exception:
         cards_refused = None  # type: ignore[assignment]
         _refused_at_build = False
+    # Server-side only (R5): the run boundary, never the request.
+    _org_at_build = run_org_for_thread(thread_id)
+    _ctx_at_build = contextvars.copy_context()
 
     async def _handler(request: Any, _ctx: Any) -> dict[str, Any]:
         global _sse_seq
@@ -3844,11 +3893,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         _pending_user_input.park(request_id, fut, thread_id)
 
         # Push to the relay so the live HTTP subscriber receives the prompt.
-        await _push_sse_to_stream(thread_id, line)
+        await _push_sse_to_stream(thread_id, line, organization_id=_org_at_build)
 
         try:
             result = await wait_user_future(
-                fut, _USER_INPUT_TIMEOUT, thread_id=thread_id
+                fut, _USER_INPUT_TIMEOUT, thread_id=thread_id,
+                organization_id=_org_at_build,
             )
         except (asyncio.TimeoutError, asyncio.CancelledError):
             result = {"answer": "", "wasFreeform": True}
@@ -3871,7 +3921,14 @@ def _make_user_input_handler(thread_id: str) -> Any:
             "wasFreeform": bool(result.get("wasFreeform", True)),
         }
 
-    return _handler
+    async def _handler_in_run_context(request: Any, _ctx: Any) -> dict[str, Any]:
+        # The request runs as its own task in a COPY of the run's context. A
+        # cancel of this await cancels that task too.
+        return await asyncio.get_running_loop().create_task(
+            _handler(request, _ctx), context=_ctx_at_build.copy(),
+        )
+
+    return _handler_in_run_context
 
 
 # ── Todo-list tracking (VS Code Copilot parity) ────────────────────────────
@@ -6573,6 +6630,9 @@ class _BatchMcp:
     is_authorized: Any
     member_present: bool
     opened: list[Any] = dataclasses.field(default_factory=list)
+    #: LNK-OPEN-k (task 5800): the session that the attach of a ``link`` row
+    #: marks. The run binds the same values after the attach.
+    session_ctx: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -6769,6 +6829,7 @@ async def _assemble_batch_agents(
                 is_authorized=mcp.is_authorized,
                 opened=mcp.opened,
                 member_present=mcp.member_present,
+                session_ctx=mcp.session_ctx,  # LNK-OPEN-k
             )
             # API-4: the shared API tools, with the same org and grant check.
             # A holder exists only for a run that is not a batch thread.
@@ -7240,6 +7301,10 @@ async def _run_agent_inner(
                     # claim never runs an MCP write with no card.
                     member_present=(_authorizer is not None
                                     and bool(_verified_run_member())),
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
             # G2 (task 3494): the read packs of the member's own WhatsApp
             # turn. With CHAT_PACKS_BATCH_ORGS empty, this is None.
@@ -8756,6 +8821,10 @@ async def run_agent_stream(
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
                     skill_pins=_skill_pins,
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and
@@ -9403,6 +9472,10 @@ async def run_agent_stream(
                 # Canonical translation state (message lifecycle + tool-call
                 # id dedup) — shared mapping with every other stream path.
                 _t_state = _TranslationState(run_id)
+                # Task 5808: the last few update shapes, and whether the run
+                # streamed any text, for a run that ends with no closing text.
+                _n_shapes: list[list[Any]] = []
+                _n_any_text = False
                 # Idle watchdog: if the native stream yields no update for this
                 # many seconds, treat the agent as stalled and error out rather
                 # than hold the SSE open until the HTTP-level abort (~5 min).
@@ -9656,11 +9729,14 @@ async def run_agent_stream(
                                     break
                                 raise
                             _next_task = None
+                            _keep_shape(_n_shapes, _update_shape(_u))
                             # Agent advanced (e.g. the HITL answer arrived) — no
                             # longer parked on a question.
                             _hitl_pending = False
                             for _ev in _translate_update(_u, _t_state):
                                 _et = _ev.get("type")
+                                if _et == "TEXT_MESSAGE_START":
+                                    _n_any_text = True
                                 _hidden = _hides(_ev)
                                 # Watchdog bookkeeping: a new logical tool
                                 # call in flight parks the agent, so the idle
@@ -9776,6 +9852,8 @@ async def run_agent_stream(
                             yield _sse(_qev)
                             for _ml in _mark.after(_qev):
                                 yield _ml
+                    # Task 5808: the open segment says the run ended on text.
+                    _n_ended_on_text = bool(_t_state.text_started)
                     for _ev in _close_text_message(_t_state):
                         yield _sse(_ev)
                     if _native_idle:
@@ -9797,6 +9875,27 @@ async def run_agent_stream(
                             ),
                         ))
                     elif not _loop_tripped:
+                        # Task 5808: a run that did tool work and wrote no
+                        # text never ends on an empty reply.
+                        _nt_events, _nt_log = _native_no_text_end(
+                            run_id=run_id, ended_on_text=_n_ended_on_text,
+                            any_text=_n_any_text,
+                            tool_calls=len(_t_state.fc.seen),
+                            last_tool=str(_t_state.fc.last_name or ""),
+                            hitl_pending=bool(_hitl_pending),
+                        )
+                        if _nt_log:
+                            _log.warning(
+                                "executor.native_no_text",
+                                agent=agent_name, run_id=run_id,
+                                any_text=_n_any_text,
+                                tools=len(_t_state.fc.seen),
+                                last_tool=_t_state.fc.last_name or None,
+                                closing_line=bool(_nt_events),
+                                last_updates=[f"{s}x{n}" for s, n in _n_shapes],
+                            )
+                        for _ev in _nt_events:
+                            yield _sse(_ev)
                         # WS-43t2: only a run that finished saves its
                         # session, and before RUN_FINISHED, so a quick next
                         # turn finds it. The save never fails the run.
@@ -13497,6 +13596,83 @@ def _copilot_no_text_end(
         ],
         False,
     )
+
+
+#: How many update shapes the native stream keeps for ``executor.native_no_text``.
+_NATIVE_SHAPES_KEPT = 8
+
+
+def _update_shape(update: Any) -> str:
+    """The shape of one native stream update, for a log line (task 5808).
+
+    It names the content types of the update and its finish reason, such as
+    ``function_call`` or ``text|stop``. It never holds text, arguments or a
+    result. It never raises.
+    """
+    try:
+        kinds = [
+            str(getattr(c, "type", None) or type(c).__name__)
+            for c in (getattr(update, "contents", None) or [])
+        ]
+        fin = getattr(update, "finish_reason", None)
+        if fin is None:
+            fin = getattr(getattr(update, "raw_representation", None), "finish_reason", None)
+        shape = ",".join(kinds[:6]) or "none"
+        return f"{shape}|{fin}" if fin else shape
+    except Exception:  # a log line never costs the turn
+        return "?"
+
+
+def _keep_shape(shapes: list[list[Any]], shape: str) -> None:
+    """Add *shape* to *shapes*, the last few shapes of a native stream.
+
+    A run of the same shape counts as one entry, so a long text stream or a
+    long argument stream takes one place. The list keeps the newest
+    :data:`_NATIVE_SHAPES_KEPT`. It never raises.
+    """
+    try:
+        if shapes and shapes[-1][0] == shape:
+            shapes[-1][1] += 1
+            return
+        shapes.append([shape, 1])
+        del shapes[:-_NATIVE_SHAPES_KEPT]
+    except Exception:  # a log line never costs the turn
+        pass
+
+
+def _native_no_text_end(
+    *, run_id: str, ended_on_text: bool, any_text: bool, tool_calls: int,
+    last_tool: str, hitl_pending: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Decide what a native run that ends with no closing text shows (task 5808).
+
+    Production, 2026-12-09: two native runs of a member did their tool work,
+    and the model billed a final answer, but the run held no text. The chat
+    saved an empty reply, and the member saw nothing. The Copilot path has a
+    closing line for this case (:func:`_copilot_no_text_end`). The native path
+    had none.
+
+    Returns ``(events, log)``. *log* is True when the run ended on a tool
+    step with no closing text, so the caller logs ``executor.native_no_text``.
+    *events* holds the closing line of :func:`_copilot_no_text_end` only when
+    the run streamed no text at all. A run that already answered and then
+    called a tool keeps its answer, with no second line. A run parked on a
+    question card shows nothing more. A run with no tool call is left as it
+    is. Never raises.
+    """
+    try:
+        if ended_on_text or tool_calls <= 0:
+            return [], False
+        if hitl_pending or _is_hitl_blocking_tool(last_tool):
+            return [], False
+        if any_text:
+            return [], True
+        events, _finish = _copilot_no_text_end(
+            run_id=run_id, tool_activity=True, last_tool=last_tool,
+        )
+        return events, True
+    except Exception:  # a closing line never costs the turn
+        return [], False
 
 
 # ---------------------------------------------------------------------------
