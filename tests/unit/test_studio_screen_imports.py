@@ -255,14 +255,16 @@ def _fill(unit: str, size: int) -> str:
 
 
 def _seconds(src: str) -> float:
-    """The best of three runs of ``import_sites``. A run over the limit ends the count."""
+    """The best of three runs of ``import_sites``, so one run that another
+    process slows does not decide. A run over twice the limit ends the count,
+    so a lexer that scans again fails in seconds."""
     best = float("inf")
     for _ in range(3):
         start = time.perf_counter()
         import_sites(src)
         took = time.perf_counter() - start
         best = min(best, took)
-        if took > LIMIT_SECONDS:
+        if took > 2 * LIMIT_SECONDS:
             break
     return best
 

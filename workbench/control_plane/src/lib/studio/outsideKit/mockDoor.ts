@@ -113,13 +113,16 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>, opti
   };
 }
 
-/** Put a mock door on `window.cc` (or on *target*), and give it back. *options* is the `kit.json` of the kit. */
+/**
+ * Put a mock door on `window.cc` (or on *target*), and give it back. *options* is the `kit.json` of the kit, so a
+ * preview calls `installMockDoor(rows, globalThis, kit)`. *target* is any object, so `globalThis` passes as it is.
+ */
 export function installMockDoor(
   samples: Record<string, readonly MockRow[]>,
-  target: { cc?: unknown } = globalThis as { cc?: unknown },
+  target: object = globalThis,
   options: MockDoorOptions = {},
 ): MockDoor {
   const door = createMockDoor(samples, options);
-  target.cc = { door };
+  (target as { cc?: unknown }).cc = { door };
   return door;
 }
