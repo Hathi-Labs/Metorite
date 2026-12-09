@@ -7,12 +7,18 @@
 # crashed at every start on a real PC. This script runs the program the way a
 # customer gets it: the service of the installer, with no console.
 #
+# CONN-7g (task 5757): with -ShotDir, it also opens the window of the installed
+# program on a new setup address, checks that the window lives, and saves
+# captures there (window.png, screen.png).
+#
 # Needs administrator rights. A GitHub-hosted Windows runner has them. Run it
 # only on a throwaway machine: it installs and removes a Windows service.
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [int]$Port = 8765,
-    [int]$WaitSeconds = 120
+    [int]$WaitSeconds = 120,
+    [string]$ShotDir = "",
+    [string]$WindowTitle = "Aroh Connector"
 )
 $ErrorActionPreference = "Stop"
 
@@ -46,6 +52,77 @@ function Read-Health {
         Write-Host "health: $($_.Exception.Message)"
     }
     return $null
+}
+
+function Save-Shots([IntPtr]$Handle) {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Namespace Shot -Name Win -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool GetWindowRect(System.IntPtr hWnd, out RECT rect);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(System.IntPtr hWnd);
+public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+"@
+    New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+    [Shot.Win]::SetForegroundWindow($Handle) | Out-Null
+    Start-Sleep -Seconds 1
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $bmp.Save((Join-Path $ShotDir "screen.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $rect = New-Object Shot.Win+RECT
+    if ([Shot.Win]::GetWindowRect($Handle, [ref]$rect)) {
+        # Clamp to the screen: a part of the window off screen fails Clone.
+        $left = [Math]::Max($rect.Left, 0)
+        $top = [Math]::Max($rect.Top, 0)
+        $w = [Math]::Min($rect.Right, $screen.Width) - $left
+        $h = [Math]::Min($rect.Bottom, $screen.Height) - $top
+        if ($rect.Bottom -gt $screen.Height) { Write-Host "warning: the window is taller than the screen" }
+        $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $left, $top, $w, $h), $bmp.PixelFormat)
+        $crop.Save((Join-Path $ShotDir "window.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        $crop.Dispose()
+        Write-Host "window: $($rect.Right - $rect.Left) x $($rect.Bottom - $rect.Top) at $($rect.Left),$($rect.Top)"
+    }
+    $g.Dispose()
+    $bmp.Dispose()
+}
+
+function Test-Window {
+    # The installer's last step, as the CI account: a new setup address, then
+    # the program with --open-url. Silent setups skip that step.
+    $app = Join-Path $env:ProgramFiles "Tally Bridge"
+    $urlFile = Join-Path $temp "setup-url.txt"
+    Remove-Item $urlFile -ErrorAction SilentlyContinue
+    & (Join-Path $app "tally_bridge.exe") setup-link --windows --url-file $urlFile
+    if ($LASTEXITCODE -ne 0) { throw "setup-link exited with $LASTEXITCODE." }
+    $url = (Get-Content $urlFile -Raw).Trim()
+    $tray = Start-Process -FilePath (Join-Path $app "tally_bridge_tray.exe") -PassThru `
+        -ArgumentList "--open-url", "`"$url`""
+    try {
+        $handle = [IntPtr]::Zero
+        $end = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $end) {
+            $proc = Get-Process -Id $tray.Id -ErrorAction SilentlyContinue
+            if (-not $proc) { throw "The window program ended at start (exit $($tray.ExitCode))." }
+            if ($proc.MainWindowTitle -eq $WindowTitle) { $handle = $proc.MainWindowHandle; break }
+            Start-Sleep -Seconds 1
+        }
+        if ($handle -eq [IntPtr]::Zero) {
+            $t = (Get-Process -Id $tray.Id -ErrorAction SilentlyContinue).MainWindowTitle
+            throw "No window titled '$WindowTitle' in 45 s (title '$t')."
+        }
+        # The page reads the state of the bridge, and asks Tally (absent here).
+        Start-Sleep -Seconds 12
+        if (-not (Get-Process -Id $tray.Id -ErrorAction SilentlyContinue)) {
+            throw "The window program ended after it opened."
+        }
+        Save-Shots $handle
+        Write-Host "PASS: the window '$WindowTitle' opened the setup page."
+    } finally {
+        Stop-Process -Id $tray.Id -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $p = Start-Process -FilePath $Setup -PassThru -Wait `
@@ -83,6 +160,7 @@ try {
         throw "The service wrote no $bridgeLog."
     }
     Write-Host "PASS: the installed service runs and answers /health."
+    if ($ShotDir) { Test-Window }
 } finally {
     $unins = Join-Path $env:ProgramFiles "Tally Bridge\unins000.exe"
     if (Test-Path $unins) {

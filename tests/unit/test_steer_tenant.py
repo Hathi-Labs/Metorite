@@ -277,7 +277,8 @@ def test_the_discard_of_a_read_note_carries_the_org_by_value(raw, monkeypatch) -
     later on the owner's loop, where no tenant is bound, and still drops
     the durable copy of the org."""
     sig = _signal("check the invoice")
-    monkeypatch.setattr(steer, "_run_org", lambda: ORG_A)
+    # MT-1e slice 2b-2b: the resolver gets the thread of the run too.
+    monkeypatch.setattr(steer, "_run_org", lambda tid=None: ORG_A if tid == THREAD else None)
 
     async def _go() -> int:
         from acb_common.db import current_tenant
@@ -328,3 +329,35 @@ def test_the_sweep_gives_back_under_the_org_of_the_run_record(monkeypatch) -> No
     monkeypatch.setattr(stream_relay, "mark_inactive", _none)
     asyncio.run(run_liveness.interrupt_run(THREAD, organization_id=ORG_A))
     assert ("RUN_FINISHED", ORG_B) in pushed
+
+
+def test_the_discard_of_a_read_steer_names_the_run_org_from_an_empty_context(monkeypatch) -> None:
+    """MT-1e slice 2b-2b (task 4923), the sweep of the review: a model call
+    can run with no ContextVar of its run. ``_forget_durable`` then reads the
+    org from the run's own record of the thread (``executor._RUN_ORG``), and
+    each discard callback gets that org by value. Red when the org comes
+    from the empty context alone (None: the durable copy is never dropped,
+    and the steer comes back as a duplicate)."""
+    import contextvars
+
+    from orchestrator import executor
+
+    seen: list[Any] = []
+
+    async def _discard(tid: str, sid: str, *, organization_id: Any) -> bool:
+        seen.append((tid, sid, organization_id))
+        return True
+
+    monkeypatch.setattr(steer, "discard_signal", _discard)
+    monkeypatch.setitem(executor._RUN_ORG, THREAD, ORG_A)
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        contextvars.Context().run(
+            steer._forget_durable, THREAD, [{"id": "sig-1", "loop": loop}],
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    asyncio.run(_run())
+    assert seen == [(THREAD, "sig-1", ORG_A)], seen

@@ -379,6 +379,9 @@ export const GUARDED_TOOLS: ReadonlySet<string> = new Set([
   // WS-39 TPL-1a
   "save_as_template",
   "create_project_from_template",
+  // SW-121c: a stand-in is a grant (D169)
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
 ]);
 
 /**
