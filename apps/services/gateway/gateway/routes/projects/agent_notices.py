@@ -6,6 +6,10 @@ channel", §5.11 SW-64, §3.12.7 rule 8 and Q22 of §8.2. Task 5462.
     POST /projects/agent-runs/{run_id}/notices   a steer or a pause, by a person
     POST /projects/agent-notices                 the same to each run of a target (EOS-3)
 
+and the writer of the edit notice, ``task_changed`` (EOS-4, task 5464):
+:func:`notify_task_changed`, called by each write path of a task's title,
+description or epic contract.
+
 This module is the ONE writer of ``pm_agent_run_notices`` (migration
 ``655_pm_agent_run_notices.sql``, FORCE RLS). It also holds the delivery:
 :func:`notices_for` reads the unread notices of the caller's own runs for the
@@ -475,6 +479,121 @@ async def post_agent_notices(
             "notices": notices}
 
 
+# ── The edit notice (EOS-4, task 5464) ──────────────────────────────────────
+#
+# A person edits the title, the description or the epic contract of a held
+# task. Each write path of those three calls :func:`notify_task_changed` in
+# its own transaction, so the notice and the edit commit or roll back
+# together. This is the ONE writer of the kind ``task_changed``.
+
+#: The names that the words use, in their fixed order. A name never holds the
+#: new text. Any ``epic_<part>`` change of a contract is the one name
+#: ``epic_contract``.
+TASK_CHANGED_NAMES: tuple[str, ...] = ("title", "description", "epic_contract")
+_TASK_CHANGED_LEAD = "The task changed: "
+_TASK_CHANGED_TAIL = ". Read it again with get_task_context."
+
+
+def task_changed_names(changed: Any) -> list[str]:
+    """The stable names of *changed*, the field names of one edit, in the
+    fixed order of :data:`TASK_CHANGED_NAMES`. A field that is not one of the
+    three gives no name, so an edit of the due date writes nothing."""
+    seen: set[str] = set()
+    for field in changed or ():
+        name = str(field)
+        if name in ("title", "description"):
+            seen.add(name)
+        elif name == "epic_contract" or name.startswith("epic_"):
+            seen.add("epic_contract")
+    return [n for n in TASK_CHANGED_NAMES if n in seen]
+
+
+def task_changed_words(names: list[str]) -> str:
+    """The fixed words of an edit notice for the stable *names*. No new text
+    of the task goes in, so a notice cannot relay an injection."""
+    return f"{_TASK_CHANGED_LEAD}{', '.join(names)}{_TASK_CHANGED_TAIL}"
+
+
+def task_changed_names_of(body: str) -> list[str]:
+    """The names that an edit notice *body* holds. A body of any other shape
+    gives none."""
+    if not (body.startswith(_TASK_CHANGED_LEAD) and body.endswith(_TASK_CHANGED_TAIL)):
+        return []
+    inner = body[len(_TASK_CHANGED_LEAD):-len(_TASK_CHANGED_TAIL)]
+    return [n for n in inner.split(", ") if n in TASK_CHANGED_NAMES]
+
+
+#: The open runs of a task, with the columns that :func:`own_agent` reads. No
+#: lock: an edit never waits on a run, and never fails on one.
+_TASK_RUNS_SQL = (
+    "SELECT r.id, r.member_email, r.client_via, r.connection_id, r.session_key"
+    "  FROM pm_agent_runs r"
+    " WHERE r.task_id = CAST(:tid AS uuid) AND r.status = ANY(:open)"
+    " ORDER BY r.id"
+)
+#: The unread edit notices of those runs. They tell which names an unread
+#: notice already holds.
+_UNREAD_CHANGED_SQL = (
+    "SELECT run_id, body FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND kind = 'task_changed'"
+    "   AND read_at IS NULL"
+)
+#: One row for each run. The sender is NULL: an edit notice has no person
+#: sender, so SW-64b never counts it and never sends its bell. The key is new
+#: for each row, so a notice never replays.
+_INSERT_CHANGED_SQL = (
+    "INSERT INTO pm_agent_run_notices"
+    " (run_id, kind, body, sender_email, idempotency_key, created_at)"
+    " SELECT x, 'task_changed', :body, NULL,"
+    "        'task_changed:' || CAST(gen_random_uuid() AS text),"
+    "        CAST(:now AS timestamptz)"
+    "   FROM unnest(CAST(:ids AS uuid[])) AS x"
+)
+
+
+async def notify_task_changed(db: Any, user: UserContext, task_id: str,
+                              changed: Any) -> int:
+    """Write the edit notice for one edit of a held task (EOS-4). Returns the
+    number of rows written. Call it in the transaction of the edit, after the
+    edit has changed a value.
+
+    *changed* holds the field names that moved, as the ``field_change``
+    activity names them. Only ``title``, ``description`` and ``epic_<part>``
+    count. It writes nothing for any of these:
+
+    * ``AGENT_NOTICES_ORGS`` does not hold the org of the session. This is
+      the first check, so a flag-off call reads no row.
+    * No field of *changed* is one of the three.
+    * The task has no open run (:data:`NOTICE_STATUSES`).
+    * *user* is the OWN agent of the run (:func:`own_agent`): the holder
+      never hears of its own edit.
+    * The run already holds an unread edit notice that names each field. This
+      keeps a person who edits a description ten times from filling the cap of
+      :data:`NOTICE_CAP`, which also holds the steers. An edit notice may take
+      the cap and never refuses an edit (D140.2).
+
+    The words are fixed (:func:`task_changed_words`). The sender is NULL.
+    """
+    names = task_changed_names(changed)
+    if not names or not agent_notices_allowed(getattr(user, "organization_id", None)):
+        return 0
+    runs = (await db.execute(
+        text(_TASK_RUNS_SQL), {"tid": str(task_id), "open": sorted(NOTICE_STATUSES)},
+    )).fetchall()
+    ids = [str(r.id) for r in runs if not own_agent(r, user)]
+    if not ids:
+        return 0
+    held: dict[str, set[str]] = {}
+    for row in (await db.execute(text(_UNREAD_CHANGED_SQL), {"ids": ids})).fetchall():
+        held.setdefault(str(row.run_id), set()).update(task_changed_names_of(row.body))
+    fresh = [i for i in ids if not set(names) <= held.get(i, set())]
+    if not fresh:
+        return 0
+    await db.execute(text(_INSERT_CHANGED_SQL), {
+        "ids": fresh, "body": task_changed_words(names), "now": await _clock(db)})
+    return len(fresh)
+
+
 # ── Delivery (SW-64, §3.11.1 "Delivery") ────────────────────────────────────
 
 
@@ -734,6 +853,7 @@ __all__ = [
     "STEER_UNREAD_AFTER_S",
     "STEER_UNREAD_KEY",
     "STEER_UNREAD_KINDS",
+    "TASK_CHANGED_NAMES",
     "UNREAD_BELL_META_KEY",
     "UNREAD_KEY",
     "holds_steer_role",
@@ -742,6 +862,7 @@ __all__ = [
     "notices_for",
     "notices_of_run",
     "notices_of_run_id",
+    "notify_task_changed",
     "own_agent",
     "person_may_steer_sql",
     "post_agent_notice",
@@ -749,6 +870,8 @@ __all__ = [
     "steer_unread_of",
     "steer_unread_on",
     "steer_unread_sql",
+    "task_changed_names",
+    "task_changed_words",
     "unread_bell_lock_key",
     "unread_bell_sql",
     "unread_bell_still_sql",

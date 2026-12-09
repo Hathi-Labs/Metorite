@@ -674,6 +674,13 @@ async def bulk_edit(
                 cascaded.events.extend(closed.events)
 
             if outcome["changed"]:
+                # WS-MCP EOS-4. A bulk edit of a title or a description tells
+                # the open run of that task, in this transaction. Imported
+                # here because `agent_notices` imports `agent_runs`.
+                from gateway.routes.projects import agent_notices
+
+                await agent_notices.notify_task_changed(
+                    db, user, task_id, outcome["changed"])
                 applied.append(outcome)
                 changed_ids.append(task_id)
             else:

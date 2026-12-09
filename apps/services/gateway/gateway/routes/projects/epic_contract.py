@@ -441,6 +441,13 @@ async def save_contract(db: Any, user: UserContext, task: Any,
         await record_field_change(
             db, created_by=actor(user), task_id=str(task.id), changes=changes,
         )
+        # WS-MCP EOS-4. The open run of the task hears that the contract
+        # changed, in this transaction. Imported here because `agent_notices`
+        # imports `agent_runs`, which imports `tasks`, which imports this file.
+        from gateway.routes.projects import agent_notices
+
+        await agent_notices.notify_task_changed(
+            db, user, str(task.id), [c["field"] for c in changes])
     return after, changes
 
 

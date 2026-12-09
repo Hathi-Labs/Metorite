@@ -1749,6 +1749,7 @@ async def patch_task(
                 values["custom_fields"] = merged
 
         after = before
+        changed_fields: list[str] = []
         if values:
             # SP-6: a signed agent sets only a type of this project.
             await _refuse_agent_type(
@@ -1758,6 +1759,7 @@ async def patch_task(
             )
             after = await update_row(db, "pm_tasks", task_id, values)
             changes = diff_changes(before, after, _TRACKED_TASK_FIELDS)
+            changed_fields = [str(c["field"]) for c in changes]
             # Folded into the SAME `field_change` entry, under namespaced keys,
             # rather than given an activity type of its own. `record_activity`
             # refuses a type the migration's CHECK does not list — the trap that
@@ -1806,6 +1808,15 @@ async def patch_task(
         # SW-18a. The redirect starts the wait, and any other move ends one.
         # Inside this transaction, and the row is read again for its version.
         after = await settle_review(db, user, task_id, before, review, moved, after)
+
+        # WS-MCP EOS-4. A change of the title or the description tells the
+        # open run of the task, in this transaction. After the status move, so
+        # a run that this PATCH ended gets nothing. It writes nothing for the
+        # holder's own session, and nothing while `AGENT_NOTICES_ORGS` is off.
+        # Imported here because `agent_runs` imports this module.
+        from gateway.routes.projects import agent_notices
+
+        await agent_notices.notify_task_changed(db, user, task_id, changed_fields)
 
         if values or moved is not None:
             # WS-27v — editing a task subscribes the editor (idempotent). Only
