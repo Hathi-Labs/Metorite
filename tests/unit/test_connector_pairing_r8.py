@@ -23,7 +23,8 @@ What this proves:
   bearer check of ``/mcp`` and the sandbox door, and a box token gets nothing
   from ``lookup_link_credential``;
 - the lookup route, the lockout of one org, 20 wrong codes at once that
-  record exactly 5 misses, the pause of every org with one ERROR line, and
+  record exactly 5 misses, the pause of each org with a miss in the window
+  (LCJ-10: a clean org passes) with one ERROR line, and
   the sweep;
 - the approve: a row in org A only, single use, 409 over a URL row, the
   domain warning, the notice, the access rule and its rights, a failed rule
@@ -674,9 +675,35 @@ def test_the_share_is_ten() -> None:
     assert cp.ORG_PAUSE_SHARE == 10
 
 
-async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk, more_orgs) -> None:
-    """19 orgs at their share of 10, and org B with 30 that count 10: the
-    capped count is 200. The next miss of org A crosses it."""
+class _Orgs:
+    """Extra orgs, made by the admin role and deleted at the end. The delete
+    cascades to their miss rows."""
+
+    def __init__(self, p: Any, n: int) -> None:
+        self.p = p
+        self.ids = [str(uuid.uuid4()) for _ in range(n)]
+
+    def __enter__(self) -> list[str]:
+        with self.p.admin_engine.begin() as c:
+            for oid in self.ids:
+                slug = f"lcj10-{oid[:8]}"
+                c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                               "VALUES (CAST(:id AS uuid), :s, :s)"), {"id": oid, "s": slug})
+        return self.ids
+
+    def __exit__(self, *exc: Any) -> None:
+        with self.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM organization WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": self.ids})
+
+
+async def test_more_than_200_misses_pause_each_org_with_a_miss_and_one_error_line(
+        lnk, more_orgs) -> None:
+    """LCJ-10 with the share of 10 (row a): 19 orgs at their share of 10 and
+    org B with 30 (counts 10) make a capped count of 200. The next miss of
+    org A crosses it. Org A and org B have misses, so they pause. A clean org
+    passes. The ERROR line comes once."""
+    clean = more_orgs[19]
     started = await _start()
     with lnk.admin_engine.begin() as c:
         for org in more_orgs[:19]:
@@ -689,9 +716,37 @@ async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk, mor
         for admin in (admin_a, _admin(ADMIN_B, lnk.org_b)):
             paused = await _lookup(admin, started["user_code"])
             assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+        open_c = await _lookup(_admin("admin-c@lnk2-r8.test", clean), started["user_code"])
+        assert open_c.status_code == 200, open_c.text
     errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
     assert len(errors) == 1 and errors[0]["log_level"] == "error"
     assert errors[0]["misses"] == 201
+
+
+async def test_orgs_with_misses_do_not_pause_a_clean_org(lnk) -> None:
+    """LCJ-10 with the share of 10: 22 other orgs hold 10 misses each, 20
+    minutes old, and org B holds 1 miss, 50 minutes old. The capped count is
+    221. Org A has none, so it passes: the right code is 200 and a wrong one
+    is 422. Org B has a miss, so it pauses. Its newest miss is 50 minutes
+    old, so its pause ends in 10 minutes. The capped count falls to 200 in
+    40, so the earlier time is the 10 of org B."""
+    started = await _start()
+    with _Orgs(lnk, 22) as others:
+        with lnk.admin_engine.begin() as c:
+            _misses(c, lnk.org_b, 1, 50)
+            for org in others:
+                _misses(c, org, 10, 20)
+        admin_a = _admin(ADMIN_A, lnk.org_a)
+        open_a = await _lookup(admin_a, started["user_code"])
+        assert open_a.status_code == 200, open_a.text
+        paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
+        assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+        assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
+        # The remainder: in a pause, a new org gets one guess, then it pauses.
+        guess = await _lookup(admin_a, _wrong(started["user_code"]))
+        assert guess.status_code == 422 and guess.json()["detail"] == {"code": "wrong_code"}
+        after = await _lookup(admin_a, started["user_code"])
+        assert after.status_code == 429 and after.json()["detail"] == {"code": "paused"}
 
 
 async def test_one_org_counts_at_most_its_share_toward_the_pause(lnk) -> None:
@@ -724,14 +779,16 @@ async def test_a_miss_of_an_org_over_its_share_does_not_cross(lnk, more_orgs) ->
 async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk, more_orgs) -> None:
     """The pause lasts until the rolling 60-minute count is 200 or less. With
     203 misses, the third oldest decides: 50 minutes old, so 10 minutes are
-    left, not a fixed 15."""
+    left, not a fixed 15. Org B asks: since LCJ-10, only an org with a miss in
+    the window pauses. Its newest miss ends in 40 minutes, so the earlier
+    time is still the 10 minutes of the count."""
     started = await _start()
     with lnk.admin_engine.begin() as c:
         _misses(c, lnk.org_b, 2, 55)
         _misses(c, lnk.org_b, 1, 50)
         for org in more_orgs:
             _misses(c, org, 10, 20)
-    paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
     assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
     assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
 
@@ -748,7 +805,7 @@ async def test_the_retry_after_reads_only_the_misses_inside_each_share(lnk, more
         _misses(c, lnk.org_b, 10, 10)
         for org in more_orgs[:19]:
             _misses(c, org, 10, 20)
-    paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
     assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
     assert 290 <= int(paused.headers["retry-after"]) <= 301, paused.headers["retry-after"]
 
@@ -806,8 +863,10 @@ async def test_twenty_one_orgs_at_their_share_pause_every_org(lnk, more_orgs) ->
     feeders = [lnk.org_b, *more_orgs]
     with structlog.testing.capture_logs() as logs:
         await _feed(lnk, feeders, 2, started["user_code"])
-    res = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    res = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
     assert res.status_code == 429 and res.json()["detail"] == {"code": "paused"}, res.text
+    clean = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    assert clean.status_code == 200, clean.text  # org A has no miss (LCJ-10)
     assert len([e for e in logs if e.get("event") == "connector_pair.paused"]) == 1
 
 

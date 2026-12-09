@@ -787,6 +787,18 @@ async def _read_faults(org: str, token_sha256: str) -> int | None:
         return None
 
 
+async def _read_dry(org: str, token_sha256: str) -> Any:
+    """The dry write counts of one token (SBX-5c2a, B3 part (a)), or None
+    when they cannot be read. The org is of the run binding (R5e)."""
+    from acb_auth import sandbox_dry_writes
+
+    try:
+        return await sandbox_dry_writes.dry_writes(org, token_sha256)
+    except Exception as exc:
+        _log.warning("user_tool_build.dry_unreadable", error=type(exc).__name__)
+        return None
+
+
 @dataclass
 class ToolBuild:
     """One build: its container, its approval, its rounds and its clock."""
@@ -1152,6 +1164,7 @@ class ToolBuild:
         ran: Any = None
         counts: Any = None
         faults: int | None = None
+        dry: Any = None
         # Task 5354: the smoke command holds the token and can write pkg/.
         # The finally puts back the files of the model, so each later read
         # of the session file store gives bytes that the model wrote.
@@ -1180,6 +1193,9 @@ class ToolBuild:
                 # Decision 20: the 5xx key of the smoke token lives 180 + 60
                 # s, so the round reads it now, never the persist.
                 faults = await _read_faults(self.org, agent_tokens.hash_token(capability.token))
+                # SBX-5c2a: a batch of the smoke round is dry. Its counts
+                # live as long as the smoke token, so the round reads them now.
+                dry = await _read_dry(self.org, agent_tokens.hash_token(capability.token))
         except TimeoutError:
             return RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                getattr(ran, "exit_code", None))
@@ -1205,7 +1221,7 @@ class ToolBuild:
             return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
         if self.restore_failed:
             return RoundResult(False, "failed", RESTORE_FAILED, getattr(ran, "exit_code", None))
-        return await self._judge(package, ran, counts, faults)
+        return await self._judge(package, ran, counts, faults, dry=dry)
 
     async def _pkg_snapshot(self) -> dict[str, bytes]:
         """The package files of ``pkg/`` on the host, before a smoke command
@@ -1279,11 +1295,17 @@ class ToolBuild:
                          changed=changed, added=added)
 
     async def _judge(self, package: Package, ran: Any, counts: Any,
-                     faults: int | None = 0) -> RoundResult:
+                     faults: int | None = 0, *, dry: Any) -> RoundResult:
         """The four conditions of §6.3, in order. The first that fails names
         the error class. *faults* is the 5xx count of the token (decision
         20): None when it cannot be read. The first run passes 0, because the
-        persist reads the count of the run token."""
+        persist reads the count of the run token.
+
+        *dry* holds the dry write counts of the token (SBX-5c2a, B3 part
+        (a)), or None when they cannot be read. In SBX-5c2a each dry write
+        and each dry refusal fails the round with :data:`SCOPE_REFUSAL`, as
+        a write in the round did before. They join the refusals of the
+        result."""
         reads = int(counts.calls) if counts is not None else 0
         refusals = int(counts.refusals) if counts is not None else 0
         exit_code = ran.exit_code
@@ -1310,11 +1332,12 @@ class ToolBuild:
         if not ok or not _valid(package.output_schema, value):
             return RoundResult(False, "failed", OUTPUT_SCHEMA, exit_code, reads, refusals,
                                output=output)
-        if counts is None or faults is None:
+        if counts is None or faults is None or dry is None:
             return RoundResult(False, "failed", COUNTS_UNREADABLE, exit_code, output=output)
         if faults > 0:
             return RoundResult(False, "failed", DOOR_FAULT, exit_code, reads, refusals,
                                output=output)
+        refusals += int(dry.total)
         if refusals:
             return RoundResult(False, "failed", SCOPE_REFUSAL, exit_code, reads, refusals,
                                output=output)
@@ -1481,7 +1504,10 @@ class ToolBuild:
         minted = False
         ran: Any = None
         counts: Any = None
-        writes = copy.package.write_scopes if self.app_id is not None else ()
+        dry: Any = None
+        # SBX-5c2a: only a stored version stamps a write. A Studio build has
+        # an app id and no version, so its first run mints no write scope.
+        writes = copy.package.write_scopes if self.version is not None else ()
         stop = asyncio.Event()
         report = sandbox_held.WatchReport()
         watcher: asyncio.Task[Any] | None = None
@@ -1516,6 +1542,8 @@ class ToolBuild:
                     counts = await sandbox_capabilities.door_counts(self.org, self.run_token)
                 except Exception as exc:
                     _log.warning("user_tool_build.counts_failed", error=type(exc).__name__)
+                # SBX-5c2a: a batch of a run with no write scope is dry.
+                dry = await _read_dry(self.org, self.run_token)
         except TimeoutError:
             return _as_run(RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                        getattr(ran, "exit_code", None)))
@@ -1531,7 +1559,7 @@ class ToolBuild:
             # Task 5354: the run capability may still live (run_revoke_failed).
             return _as_run(RoundResult(False, "failed", REVOKE_FAILED,
                                        getattr(ran, "exit_code", None)))
-        return _as_run(await self._judge(copy.package, ran, counts))
+        return _as_run(await self._judge(copy.package, ran, counts, dry=dry))
 
     async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
         """The held-card watcher of this run (SBX-3b). The run id and the

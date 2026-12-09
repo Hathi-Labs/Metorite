@@ -87,6 +87,8 @@ __all__ = [
     "EGRESS_HELD_PACK_ANSWER_NO_WRITES",
     "EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE",
     "EGRESS_HELD_PACK_ANSWER_OTHER",
+    "EGRESS_HELD_PROGRAM_ANSWER",
+    "EGRESS_HELD_PROGRAM_ANSWER_CARDS",
     "EGRESS_HOLD_NOTE_MAIL",
     "EGRESS_HOLD_NOTE_MAIL_CARDS",
     "EGRESS_HOLD_NOTE_PACK_NO_WRITES",
@@ -110,11 +112,14 @@ __all__ = [
     "MARK_CLEAR",
     "MARK_MARKED",
     "MARK_NAMESPACE",
+    "MARK_SOURCE_EMAIL",
+    "MARK_SOURCE_PROGRAM",
     "MARK_TTL_S",
     "MARK_UNKNOWN",
     "MCP_LOADER_KEY",
     "NO_EGRESS_KEY",
     "PACK_CALL_KEY",
+    "PROGRAM_STORE_WRITE_REFUSED",
     "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
@@ -126,6 +131,7 @@ __all__ = [
     "MarkRunOnToolCall",
     "RefuseEgressTools",
     "WithholdEgressTools",
+    "call_too_long_text",
     "chat_is_held",
     "chat_marked_now",
     "covered_chain",
@@ -151,6 +157,7 @@ __all__ = [
     "is_held_run_off",
     "is_platform_read",
     "mark_run_outside_text",
+    "mark_source",
     "mark_untrusted_answer",
     "mark_untrusted_session",
     "marked_sessions",
@@ -166,6 +173,7 @@ __all__ = [
     "session_is_known_marked",
     "session_is_marked",
     "session_mark_state",
+    "store_write_refused_text",
     "tool_name",
     "write_must_show_card",
 ]
@@ -259,6 +267,49 @@ MARK_TTL_S = 400 * 24 * 3600
 #: The bound of the process cache of marks (round 4).
 MARK_CACHE_MAX = 16384
 
+# ── The source of a mark (LNK-OPEN-m, task 5802) ───────────────────────────
+#
+# Two kinds of text set the ONE mark: an answer that holds email (the email
+# assistant and each reader of stranger text), and the answer of a program
+# of a ``link`` row (``_maf_mcp._mark_link_answer``, integrations_console.md
+# §3.8.7 rule d). The mark has the same effects for both. The source only
+# picks the words that the model reads (§3.8.12 row (m)). It never adds or
+# removes an effect, and no reader of the mark state asks it.
+#
+# The Redis value of the key holds the source. An email mark writes
+# :data:`MARK_SOURCE_EMAIL`, and it replaces a program mark. A program mark
+# writes :data:`MARK_SOURCE_PROGRAM` only where no mark is (``SET NX``), so
+# email wins when a chat holds both: the email text names the stranger mail
+# that the member can act on. Each value that is not the program value reads
+# as email, so the value ``"1"`` of a mark from before this change keeps
+# the email words. Fence: ``tests/unit/test_connector_link_injection.py``.
+
+#: The source of a mark from text that holds email. The default.
+MARK_SOURCE_EMAIL = "email"
+#: The source of a mark from the answer of a connected program (a ``link`` row).
+MARK_SOURCE_PROGRAM = "program"
+
+
+def _merged_source(old: str | None, new: str | None) -> str | None:
+    """The source of a session that holds the marks *old* and *new*. Email
+    wins over a program, and a known source wins over None (not read)."""
+    if MARK_SOURCE_EMAIL in (old, new):
+        return MARK_SOURCE_EMAIL
+    if MARK_SOURCE_PROGRAM in (old, new):
+        return MARK_SOURCE_PROGRAM
+    return None
+
+
+def _source_of_value(value: Any) -> str | None:
+    """The source that a Redis value of the mark holds. None for no value.
+    Only the exact program value reads as a program. Each other value,
+    the ``"1"`` of an old mark too, reads as email."""
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return MARK_SOURCE_PROGRAM if str(value) == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
+
 
 class _PositiveLRU:
     """The sessions this process saw marked: ``(org, session)``. It holds
@@ -273,10 +324,13 @@ class _PositiveLRU:
 
     def __init__(self, bound: int) -> None:
         self._bound = bound
-        self._items: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._items: OrderedDict[tuple[str, str], str | None] = OrderedDict()
 
-    def add(self, session: tuple[str, str]) -> None:
-        self._items[session] = None
+    def add(self, session: tuple[str, str], source: str | None = None) -> None:
+        """Hold *session*. *source* is the source of the mark, or None when
+        this process did not read it. A known source stays, and email wins
+        over a program (:func:`_merged_source`)."""
+        self._items[session] = _merged_source(self._items.get(session), source)
         self._items.move_to_end(session)
         while len(self._items) > self._bound:
             self._items.popitem(last=False)
@@ -291,6 +345,10 @@ class _PositiveLRU:
         """True when the cache holds *session*. Unlike ``in``, it does not
         move the session, so a read for another purpose changes no order."""
         return session in self._items
+
+    def source(self, session: tuple[str, str]) -> str | None:
+        """The source of the mark of *session*, or None. It moves nothing."""
+        return self._items.get(session)
 
     def __len__(self) -> int:
         return len(self._items)
@@ -366,7 +424,9 @@ def get_tenant_redis() -> Any:
     return _client()
 
 
-async def mark_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
+async def mark_untrusted_answer(
+    ctx: Mapping[str, Any] | None = None, *, source: str = MARK_SOURCE_EMAIL,
+) -> bool:
     """Mark the chat session of the run on this frame: it read the answer of
     an agent of :data:`UNTRUSTED_INPUT_AGENTS`. Returns False when the frame
     names no session or the write failed. The process set is marked either
@@ -374,27 +434,40 @@ async def mark_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
 
     *ctx* is the bound artifact context of the CALLING run, for a caller that
     has already opened the context of the run it starts. Omit it to read the
-    context of this frame."""
+    context of this frame.
+
+    *source* is :data:`MARK_SOURCE_EMAIL` (the default) or
+    :data:`MARK_SOURCE_PROGRAM` (LNK-OPEN-m). It changes only the words of
+    the texts, never an effect. A program mark keeps a mark that the key
+    already holds, so email wins when a chat holds both."""
+    source = MARK_SOURCE_PROGRAM if source == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
     session = _session_of(ctx)
     if session is None:
         _log.warning("egress.untrusted_answer_unmarked")
         return False
     with _MARKED_LOCK:
-        _MARKED_SESSIONS.add(session)
+        _MARKED_SESSIONS.add(session, source)
     if _minted_session(ctx if ctx is not None else _bound_context()):
-        _log.info("egress.untrusted_answer_marked", store="process")
+        _log.info("egress.untrusted_answer_marked", store="process", source=source)
         return True
     org, thread = session
     try:
         from acb_common.tenant_redis import key, organization_scope
 
         with organization_scope(org):
-            await get_tenant_redis().setex(
-                key(MARK_NAMESPACE, thread), MARK_TTL_S, "1")
+            client = get_tenant_redis()
+            mark = key(MARK_NAMESPACE, thread)
+            if source == MARK_SOURCE_EMAIL:
+                await client.setex(mark, MARK_TTL_S, MARK_SOURCE_EMAIL)
+            elif not (await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)
+                      or await client.expire(mark, MARK_TTL_S)):
+                # ``SET NX`` keeps a mark that is there already, and ``EXPIRE``
+                # slides its TTL. A key that ended between the two is written again.
+                await client.setex(mark, MARK_TTL_S, MARK_SOURCE_PROGRAM)
     except Exception as exc:  # the class only: a value never reaches a log
         _log.warning("egress.untrusted_answer_mark_failed", error=type(exc).__name__)
         return False
-    _log.info("egress.untrusted_answer_marked")
+    _log.info("egress.untrusted_answer_marked", source=source)
     return True
 
 
@@ -472,6 +545,7 @@ async def session_mark_state(
             if not await client.exists(mark):
                 return MARK_CLEAR
             await client.expire(mark, MARK_TTL_S)
+            source = await _read_source(client, mark)
     except Exception as exc:
         unknown = _card_can_show(ctx) if fail_closed is None else bool(fail_closed)
         _log.warning("egress.untrusted_answer_read_failed",
@@ -480,8 +554,17 @@ async def session_mark_state(
         # approve. A run with no card channel would lose each egress call.
         return MARK_UNKNOWN if unknown else MARK_CLEAR
     with _MARKED_LOCK:
-        _MARKED_SESSIONS.add(session)
+        _MARKED_SESSIONS.add(session, source)
     return MARK_MARKED
+
+
+async def _read_source(client: Any, mark: Any) -> str | None:
+    """The source of the mark that Redis holds (LNK-OPEN-m), or None. It only
+    picks words, so a fault here is None and never changes the state."""
+    try:
+        return _source_of_value(await client.get(mark))
+    except Exception:
+        return None
 
 
 async def session_is_marked(ctx: Mapping[str, Any] | None = None) -> bool:
@@ -776,6 +859,14 @@ MAIL_STORE_WRITE_REFUSED = (
     "no copy of email in a memory store or a note. Answer with what you have.")
 )
 
+#: :data:`MAIL_STORE_WRITE_REFUSED` for a chat whose mark came from a
+#: connected program only (LNK-OPEN-m, :func:`store_write_refused_text`).
+PROGRAM_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. This chat holds text from a connected program, and "
+    "Metorite keeps no copy of that text in a memory store or a note. Answer "
+    "with what you have.")
+)
+
 #: The answer of a :data:`STORE_WRITES` tool in a run whose chat holds a
 #: message that the member forwarded on WhatsApp (task 5514, WB-45). The tool
 #: gate gives it at once and asks no card. A forward is another person's
@@ -804,6 +895,35 @@ def read_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
         return False
     with _MARKED_LOCK:
         return session in _MARKED_SESSIONS
+
+
+def mark_source(ctx: Mapping[str, Any] | None = None) -> str:
+    """The source of the mark of the run on this frame, for the words of a
+    text only (LNK-OPEN-m, task 5802). It never decides an effect.
+
+    :data:`MARK_SOURCE_PROGRAM` only when the process cache holds the mark
+    with the program source and the run's own agent reads no mail. Each other
+    case, a source that this process did not read too, is
+    :data:`MARK_SOURCE_EMAIL`, the text from before LNK-OPEN-m. The cache
+    gets the source from the mark write, or from the read of
+    :func:`session_mark_state` that comes before each text."""
+    bound = ctx if ctx is not None else _bound_context()
+    if str((bound or {}).get("agent_name") or "") in UNTRUSTED_INPUT_AGENTS:
+        return MARK_SOURCE_EMAIL
+    session = _session_of(ctx)
+    if session is None:
+        return MARK_SOURCE_EMAIL
+    with _MARKED_LOCK:
+        source = _MARKED_SESSIONS.source(session)
+    return MARK_SOURCE_PROGRAM if source == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
+
+
+def store_write_refused_text(tool: str, ctx: Mapping[str, Any] | None = None) -> str:
+    """The answer of a :data:`STORE_WRITES` call in a run that holds mail
+    (:func:`run_holds_mail`), in the words of the source of the mark."""
+    template = (PROGRAM_STORE_WRITE_REFUSED if mark_source(ctx) == MARK_SOURCE_PROGRAM
+                else MAIL_STORE_WRITE_REFUSED)
+    return template.format(tool=tool)
 
 
 # ── The member's view of one egress call (WS-47 WAC-P4 review, P1-1) ────────
@@ -850,6 +970,27 @@ EGRESS_CALL_TOO_LONG_TEXT = (
     "shorter, tell the member in one sentence what you could not do. Do not "
     "ask again for the same call.")
 )
+#: :data:`EGRESS_CALL_TOO_LONG_TEXT` for a chat whose mark came from a
+#: connected program only (LNK-OPEN-m, :func:`call_too_long_text`).
+EGRESS_CALL_TOO_LONG_TEXT_PROGRAM = (
+    branded("{tool} did not run. This chat read an answer from a connected program, so "
+    "the member must approve each call that reaches outside Metorite, and the "
+    "member must see the whole call before the approval. This call cannot show "
+    "whole on the approval: it is too long, or a part of it cannot show. So "
+    "Metorite asked for no approval. Make the call again with shorter "
+    "arguments, for example a shorter query, a smaller input or fewer "
+    "recipients, and pass each argument by its name. If you cannot make it "
+    "shorter, tell the member in one sentence what you could not do. Do not "
+    "ask again for the same call.")
+)
+
+
+def call_too_long_text(tool: str, ctx: Mapping[str, Any] | None = None) -> str:
+    """:data:`EGRESS_CALL_TOO_LONG_TEXT` for *tool*, in the words of the
+    source of the mark (:func:`mark_source`). It holds no argument text."""
+    template = (EGRESS_CALL_TOO_LONG_TEXT_PROGRAM
+                if mark_source(ctx) == MARK_SOURCE_PROGRAM else EGRESS_CALL_TOO_LONG_TEXT)
+    return template.format(tool=tool)
 #: The last line of each view. It is not a ``key: value`` line, so the web
 #: card draws the view as one whole text and applies none of its row rules
 #: (``ConfirmationCard.tsx`` ``parseCardBody``). A row rule can hide a row:
@@ -1088,6 +1229,30 @@ EGRESS_HELD_MAIL_ANSWER = (
 EGRESS_HELD_MAIL_ANSWER_CARDS = (
     branded("{name} is off in this run. Another assistant called this run from a "
     "conversation that read email from outside senders, and such text can "
+    "carry hidden instructions. So this run may not fetch a link, search the "
+    "web, keep a memory or reach outside Metorite in another way. Tell the "
+    "member in one sentence what you could not do, and why. A send, a "
+    "forward, a new email, an unsubscribe and a closed setting still work "
+    "here, each through its card.")
+)
+
+#: :data:`EGRESS_HELD_MAIL_ANSWER` and its cards form for a run whose chat
+#: holds a mark from a connected program only (LNK-OPEN-m). The same acts
+#: are off. Only the reason differs.
+EGRESS_HELD_PROGRAM_ANSWER = (
+    branded("{name} is off in this run. Another assistant called this run from a "
+    "conversation that read text from a connected program, and such text can "
+    "carry hidden instructions. So this run may not forward, send a new "
+    "email, fetch a link or reach outside Metorite. Tell the member in one "
+    "sentence what you could not do, and why. A reply card and a saved draft "
+    "still send here. If you hold send_draft or schedule_send, send or "
+    "schedule a saved draft with it, and its card shows each recipient. "
+    "Tools that act only inside Metorite or in the member's own mailbox still "
+    "work here.")
+)
+EGRESS_HELD_PROGRAM_ANSWER_CARDS = (
+    branded("{name} is off in this run. Another assistant called this run from a "
+    "conversation that read text from a connected program, and such text can "
     "carry hidden instructions. So this run may not fetch a link, search the "
     "web, keep a memory or reach outside Metorite in another way. Tell the "
     "member in one sentence what you could not do, and why. A send, a "
@@ -1371,6 +1536,9 @@ def egress_held_answer(name: str, ctx: Mapping[str, Any] | None = None) -> str:
                 return EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE.format(name=name)
             return EGRESS_HELD_PACK_ANSWER_NO_WRITES.format(name=name)
         template = EGRESS_HELD_PACK_ANSWER_CARDS if cards else EGRESS_HELD_PACK_ANSWER
+    elif mark_source(ctx) == MARK_SOURCE_PROGRAM:
+        # LNK-OPEN-m: the same hold, in the words of a connected program.
+        template = EGRESS_HELD_PROGRAM_ANSWER_CARDS if cards else EGRESS_HELD_PROGRAM_ANSWER
     else:
         template = EGRESS_HELD_MAIL_ANSWER_CARDS if cards else EGRESS_HELD_MAIL_ANSWER
     return template.format(name=name)
@@ -1931,7 +2099,9 @@ CARD_WRITE_KEY = "card_write"
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
 #: steered model should not reach it with one hasty click: delete, merge, a
 #: bulk update, a move of a project, a revert, a status set, a change of access
-#: (``grant_access``, ``revoke_access``). The archive is the one class C
+#: (``grant_access``, ``revoke_access``), and a stand-in record, which grants
+#: an admin the right to answer for the member (``add_answer_stand_in``,
+#: ``remove_answer_stand_in``, SW-121c, D169). The archive is the one class C
 #: exception, and it is not on this list either: :data:`HELD_CLASS_C_TOOLS`
 #: holds it behind its own flag. ``crm_approve_mapping_plan`` (class C, task
 #: 3953) approves the field map of the whole org, and no owner decision keeps

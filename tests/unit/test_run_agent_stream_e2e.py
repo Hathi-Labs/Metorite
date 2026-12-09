@@ -357,10 +357,14 @@ def test_resolve_user_input_sets_the_pending_future():
 def test_hitl_handler_emits_prompt_parks_then_returns_answer(monkeypatch):
     captured: list[tuple[str, str]] = []
 
-    async def _fake_push(thread_id: str, line: str) -> None:
+    async def _fake_push(thread_id: str, line: str, *, organization_id: str | None = None) -> None:
+        # MT-1e slice 2b-2b: the handler gives the org it captured on the
+        # frame where it was built (B9).
+        assert organization_id == build_org, (organization_id, build_org)
         captured.append((thread_id, line))
 
     monkeypatch.setattr(executor, "_push_sse_to_stream", _fake_push)
+    build_org = executor.run_org_for_thread("thread-x")
     handler = executor._make_user_input_handler("thread-x")
 
     async def _run() -> dict[str, Any]:

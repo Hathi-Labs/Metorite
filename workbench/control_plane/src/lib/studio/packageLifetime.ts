@@ -142,6 +142,17 @@ export function barText(install: LifetimeInstall): string | null {
   return null;
 }
 
+/** The notice shows beside the app name only at this many days or fewer. Before that, one quiet line sits in the menu. */
+export const NOTICE_DAYS = 7;
+
+/** True when the end date is near, or the app is archived: the bar draws a notice and not only a menu line. */
+export function needsNotice(install: LifetimeInstall | null | undefined): boolean {
+  const state = barState(install);
+  if (!install || state === "none") return false;
+  if (state === "archived") return true;
+  return daysLeft(install.ends_at as string, install.now) <= NOTICE_DAYS;
+}
+
 /** What the bar remembers while a Keep or a Restore runs. */
 export interface FlowState {
   busy: boolean;

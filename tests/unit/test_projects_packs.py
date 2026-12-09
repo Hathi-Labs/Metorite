@@ -81,8 +81,9 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: WS-SF SF-2 added find_similar_tasks to authority, the smallest Projects pack.
 #: WS-SF SF-5b added triage_verdict and check_known_bug there, beside it.
 #: WS-AGA AGA-11 added agents_list and agent_recent_runs there, beside agent_questions.
+#: WS-MCP SW-121c added the three stand-in tools there, beside answer_agent_question.
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
-         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 14,
+         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
          "projects-cycles": 6, "projects-waiting": 2}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -146,9 +147,9 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # WS-39 SP-5a six cycle tools (140), SW-43c change_agent_answer (141), and EA-18d agent_questions with
     # answer_agent_question (143), SF-2 find_similar_tasks (144), AP-10a
     # ask_person with withdraw_ask (146), SF-7a set_project_github_repo (147),
-    # SF-5b triage_verdict with check_known_bug (149), and AGA-11 agents_list with
-    # agent_recent_runs (151).
-    assert len(union) == 151 == len(set(union)), "no tool is in two packs"
+    # SF-5b triage_verdict with check_known_bug (149), AGA-11 agents_list with
+    # agent_recent_runs (151), and SW-121c the three stand-in tools (154).
+    assert len(union) == 154 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -741,8 +742,8 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 151  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
-    # AP-10a, SF-7a, SF-5b, AGA-11
+    assert seen == 154  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c
 
 
 async def test_a_pack_call_outside_its_run_refuses(store) -> None:
@@ -1596,7 +1597,8 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
         "set_epic_contract", "agent_questions", "answer_agent_question",  # WS-55 EA-18d
         "find_similar_tasks",  # WS-SF SF-2
         "triage_verdict", "check_known_bug",  # WS-SF SF-5b
-        "agents_list", "agent_recent_runs"}  # WS-AGA AGA-11
+        "agents_list", "agent_recent_runs",  # WS-AGA AGA-11
+        "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in"}  # SW-121c
     cycles = {"list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle",
               "close_cycle"}  # WS-39 SP-5a: the cycles of a project have their own pack
     assert set(_family("projects-cycles")) == cycles

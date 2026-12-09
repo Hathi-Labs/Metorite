@@ -87,6 +87,13 @@ def _revs(w: Any, pid: str) -> list[tuple[Any, ...]]:
             "WHERE app_id = CAST(:i AS uuid) ORDER BY seq"), {"i": pid}).all()]
 
 
+async def _no_dry(org: str, token_sha256: str) -> Any:
+    """No dry write and no dry refusal (SBX-5c2a)."""
+    from acb_auth import sandbox_dry_writes
+
+    return sandbox_dry_writes.DryWrites()
+
+
 @pytest.fixture
 def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:  # noqa: F811
     """A driver of ``build_tool`` in a web pack turn of the orchestrator.
@@ -99,7 +106,7 @@ def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     writes a good package and passes one smoke round."""
     from types import SimpleNamespace
 
-    from acb_auth import sandbox_capabilities, sandbox_door_faults
+    from acb_auth import sandbox_capabilities, sandbox_door_faults, sandbox_dry_writes
     from acb_skills import ask_tools, egress, user_tool_pkgcheck
     from acb_skills import user_tool_build as ute
     from acb_skills.tool_packs import PACK_RUN_KEY
@@ -165,6 +172,7 @@ def builder(world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(sandbox_capabilities, "door_counts", door_counts)
     monkeypatch.setattr(sandbox_capabilities, "refusal_marked", refusal_marked)
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(sandbox_dry_writes, "dry_writes", _no_dry)
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
     monkeypatch.setattr(user_tool_pkgcheck, "check_lock", check_lock)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)

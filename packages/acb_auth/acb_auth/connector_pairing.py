@@ -108,7 +108,8 @@ START_CEILING_ALERT_EVERY_S = 600
 #: The lockout of one org: this many wrong codes in 15 minutes.
 MISS_LIMIT = 5
 MISS_WINDOW_S = 900
-#: The pause of every org: MORE than this many wrong codes in 60 minutes.
+#: The pause: MORE than this many wrong codes of every org in 60 minutes. It
+#: takes only an org with a wrong code in the same 60 minutes (LCJ-10).
 PAUSE_LIMIT = 200
 PAUSE_WINDOW_S = 3600
 #: The share of one org in that count: its wrong codes count at most this
@@ -644,7 +645,19 @@ SELECT
                     count(*) OVER () AS n
                FROM capped
             ) AS w
-      WHERE w.rn = w.n - CAST(:pause_limit AS integer)) AS pause_retry
+      WHERE w.rn = w.n - CAST(:pause_limit AS integer)) AS pause_retry,
+    -- LCJ-10: the pause takes only an org with a miss in the same 60
+    -- minutes. The count of its misses, and when its newest miss leaves
+    -- the window. The aggregate gives one row also for an org with none.
+    op.misses AS org_pause_misses,
+    CAST(CEIL(EXTRACT(EPOCH FROM
+        op.newest + make_interval(secs => CAST(:pause_window AS double precision))
+        - now())) AS integer) AS org_pause_retry
+  FROM (SELECT count(*) AS misses, max(created_at) AS newest
+          FROM connector_pairing
+         WHERE kind = 'miss' AND organization_id = CAST(:org AS uuid)
+           AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
+       ) AS op
 """
 
 #: The capped count of every org, and the misses of *org* in the same 60
@@ -1006,17 +1019,22 @@ async def gate(db: Any, org: str) -> Gate | None:
     :func:`lock_org`, before any code is tried.
 
     More than :data:`PAUSE_LIMIT` wrong codes of every org in the rolling 60
-    minutes pause the form for each org. Each org counts at most
-    :data:`ORG_PAUSE_SHARE` of them. The pause lasts until that count is
-    :data:`PAUSE_LIMIT` or less again, and ``retry_after`` says when. :data:`MISS_LIMIT` wrong codes of *org* in
-    15 minutes lock it, until the oldest one is 15 minutes old.
+    minutes pause the form, but only for an org with 1 or more wrong codes in
+    the same 60 minutes (LCJ-10). An org with none passes, so a guesser in
+    other orgs cannot shut it out. Each org counts at most
+    :data:`ORG_PAUSE_SHARE` of them toward that count. The pause of *org* ends
+    at the earlier of two times: when the capped count of every org is
+    :data:`PAUSE_LIMIT` or less again, and when the newest miss of *org* is 60
+    minutes old. ``retry_after`` says when. :data:`MISS_LIMIT` wrong codes of
+    *org* in 15 minutes lock it, until the oldest one is 15 minutes old.
     """
     row = (await _exec(db, _GATE_SQL, {
         "org": str(org), "pause_window": PAUSE_WINDOW_S, "miss_window": MISS_WINDOW_S,
         "pause_limit": PAUSE_LIMIT, "org_share": ORG_PAUSE_SHARE,
     })).one()
-    if int(row.all_misses) > PAUSE_LIMIT:
-        return Gate(PAUSED, max(int(row.pause_retry or 1), 1))
+    if int(row.all_misses) > PAUSE_LIMIT and int(row.org_pause_misses or 0) > 0:
+        ends = [int(v) for v in (row.pause_retry, row.org_pause_retry) if v is not None]
+        return Gate(PAUSED, max(min(ends, default=1), 1))
     if int(row.org_misses) >= MISS_LIMIT:
         return Gate(LOCKED, max(int(row.org_retry or 1), 1))
     return None
@@ -1028,7 +1046,8 @@ async def record_miss(db: Any, org: str) -> None:
     org past :data:`PAUSE_LIMIT` writes one ERROR line, ``connector_pair.paused``.
     A miss of an org that already has :data:`ORG_PAUSE_SHARE` adds nothing to
     that count, so it never crosses. The count runs under a global advisory
-    lock, so only one miss crosses."""
+    lock, so only one miss crosses. The line counts every org. :func:`gate`
+    then pauses only an org with a miss in the window (LCJ-10)."""
     await _exec(db, _LOCK_SQL, {"key": "connector-pair-misses"})
     row = (await _exec(db, _MISS_COUNT_SQL, {
         "org": str(org), "pause_window": PAUSE_WINDOW_S, "org_share": ORG_PAUSE_SHARE,

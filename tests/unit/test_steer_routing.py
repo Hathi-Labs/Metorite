@@ -182,6 +182,12 @@ class _FakeRedis:
     async def set(self, *_a: Any, **_kw: Any) -> bool:
         return True
 
+    def pipeline(self, transaction: bool = False) -> Any:
+        """MT-1e slice 2b-2b: ``push_event`` sends its writes in one pipeline."""
+        from tests.unit.test_chat_deploy_recovery import _FakePipeline
+
+        return _FakePipeline(self)
+
 
 @pytest.fixture
 def fake_redis(monkeypatch) -> _FakeRedis:

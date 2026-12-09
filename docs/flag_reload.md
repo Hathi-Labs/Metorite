@@ -1032,6 +1032,18 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
+chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
+mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
+then the rest. A read stops when the page is full or after about 12 s. The
+answer then carries `total_exact` and `searched_back_to`, and the total of a
+partial read means "at least". `*` lists every org, and the default is empty.
+Empty keeps the old read.
+
+Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
+the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -1509,6 +1521,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1778,6 +1800,17 @@ The flip is OWNER-ONLY (gate SBX-G7).
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`WAIT_SHARE_ORGS` shows the wait share in the program strip of the Agents view
+(`software_factory.md` §5.1, AMR-16). For a listed org, the summary read and the
+tree read of the map add `wait_share`. It is the share of today's run time (UTC)
+that waited on an ask to a person. `*` lists every org, and the default is empty.
+Empty means the key is not in the answer. The read also needs
+`AGENTS_VIEW_ORGS`, `AGENT_MAP_ORGS` and `AGENT_LENSES_ORGS`.
+
+The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

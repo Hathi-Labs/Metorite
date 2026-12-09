@@ -333,16 +333,19 @@ class _FakePubSub:
         self._hub = hub
         self._queues: dict[str, asyncio.Queue] = {}
 
-    async def subscribe(self, channel: str) -> None:
-        q: asyncio.Queue = asyncio.Queue()
-        self._queues[channel] = q
-        self._hub._subs.setdefault(channel, []).append(q)
+    async def subscribe(self, *channels: str) -> None:
+        for channel in channels:
+            q: asyncio.Queue = asyncio.Queue()
+            self._queues[channel] = q
+            self._hub._subs.setdefault(channel, []).append(q)
 
-    async def unsubscribe(self, channel: str) -> None:
-        q = self._queues.pop(channel, None)
-        subs = self._hub._subs.get(channel)
-        if subs and q in subs:
-            subs.remove(q)
+    async def unsubscribe(self, *channels: str) -> None:
+        # No argument leaves every channel, as redis-py does (MT-1e 2b-2b).
+        for channel in channels or tuple(self._queues):
+            q = self._queues.pop(channel, None)
+            subs = self._hub._subs.get(channel)
+            if subs and q in subs:
+                subs.remove(q)
 
     async def listen(self):
         while True:
@@ -363,12 +366,34 @@ class _FakePubSub:
             await self.unsubscribe(ch)
 
 
+class _FakePipeline:
+    """Each command waits for ``execute``, then runs in order on the fake
+    (MT-1e slice 2b-2b: ``push_event`` sends its writes in one pipeline)."""
+
+    def __init__(self, hub: _FakeRedis) -> None:
+        self._hub = hub
+        self._ops: list[tuple[str, tuple, dict]] = []
+
+    def __getattr__(self, name: str):
+        def _queue(*args, **kwargs) -> _FakePipeline:
+            self._ops.append((name, args, kwargs))
+            return self
+        return _queue
+
+    async def execute(self) -> list:
+        ops, self._ops = self._ops, []
+        return [await getattr(self._hub, n)(*a, **kw) for n, a, kw in ops]
+
+
 class _FakeRedis:
     def __init__(self) -> None:
         self.streams: dict[str, list[tuple[str, dict]]] = {}
         self.kv: dict[str, str] = {}
         self._subs: dict[str, list[asyncio.Queue]] = {}
         self._seq = 0
+
+    def pipeline(self, transaction: bool = False) -> _FakePipeline:
+        return _FakePipeline(self)
 
     async def publish(self, channel: str, data: str) -> int:
         subs = self._subs.get(channel, [])
@@ -418,7 +443,9 @@ class _FakeRedis:
     async def get(self, key):
         return self.kv.get(key)
 
-    async def set(self, key, value, ex=None, xx=False):
+    async def set(self, key, value, ex=None, xx=False, nx=False):
+        if nx and key in self.kv:
+            return None
         if xx and key not in self.kv:
             return None
         self.kv[key] = value
