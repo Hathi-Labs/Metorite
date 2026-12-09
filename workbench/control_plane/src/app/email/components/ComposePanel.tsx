@@ -1,5 +1,7 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
 import { useFileDrop } from "@/lib/useFileDrop";
 import { DropOverlay } from "@/components/DropOverlay";
 import { useCloseOnBarTap } from "@/lib/phoneBarTap";
@@ -315,7 +317,17 @@ export function ComposePanel({
   };
 
   // Task 5783: a drop or a paste goes through the same add path as the button.
-  const drop = useFileDrop({ enabled: open && !sending, guardWindow: open, onFiles: (f) => void addFiles(f) });
+  const attachRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    dirty.current = true;
+    setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: open && !sending,
+    guardWindow: open,
+    reference: { read: () => readRef(), onRef: attachRef },
+    onFiles: (f) => void addFiles(f),
+  });
 
   // Debounced auto-save once the user edits the draft.
   useEffect(() => {
@@ -755,6 +767,7 @@ export function ComposePanel({
           />
         )}
 
+        <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />
         {/* Footer */}
         <div className="shrink-0 px-4 py-3 border-t border-border flex items-center justify-between">
           <div className="flex-1">

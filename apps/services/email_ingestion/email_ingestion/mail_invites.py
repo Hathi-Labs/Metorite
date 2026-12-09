@@ -48,8 +48,9 @@ from typing import Any
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
+from email_ingestion import sender_auth
 from email_ingestion.post_sync import hooks
-from email_ingestion.providers.base import ProviderRateLimited
+from email_ingestion.providers.base import MailInvite, ProviderRateLimited
 
 logger = logging.getLogger("email_ingestion.mail_invites")
 
@@ -159,7 +160,7 @@ async def _backfill(db: Any, org: str, account_id: str) -> None:
 async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
     """Read the waiting invites of one mailbox, fresh new mail first. No session
     is open across a provider read."""
-    read = getattr(provider, "get_calendar_text", None)
+    read = getattr(provider, "get_calendar_invite", None)
     if read is None or not wanted(org):
         return
     apply = hooks.apply_mail_invite
@@ -181,9 +182,12 @@ async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
                 facts = (await db.execute(_FACTS, {"org": org, "id": row.id})).first()
                 if facts is None:
                     continue  # purged, or moved to a folder that waits
-                word = "skipped" if data is None else await apply(
-                    db, org, account_id, data, message_id=row.id,
-                    from_email=facts.from_email, folder=facts.folder)
+                word = "skipped" if not isinstance(data, MailInvite) else await apply(
+                    db, org, account_id, data.text, message_id=row.id,
+                    from_email=facts.from_email, folder=facts.folder,
+                    # CE-16i item 1: the check of the receiving service, for
+                    # the From domain of the stored mail.
+                    sender_auth=sender_auth.verdict(data.auth_results, facts.from_email))
                 if word == "unmatched" and (await db.execute(_OLDER_WAITS, {
                         "org": org, "id": row.id, "cap": TRIES_MAX})).scalar():
                     # Read it again after the older mail (CE-16h review P1).

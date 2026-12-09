@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { dragHasFiles, filesOf, leavesZone } from "./useFileDrop";
+import { dragHasFiles, filesOf, leavesZone, pasteAction } from "./useFileDrop";
+import type { ClipRef } from "./appClipboard";
 
 const file = (name: string) => ({ name, size: 3 }) as unknown as File;
 const item = (f: File | null, dir = false) =>
@@ -48,6 +49,38 @@ describe("the files of a drop", () => {
   });
 });
 
+const HELD: ClipRef = { kind: "email_attachment", id: "att-1", name: "Quote.pdf", size: 10 };
+const paste = (types: string[], text: string, files: File[] = []) =>
+  ({
+    types,
+    getData: (t: string) => (t === "text/plain" ? text : ""),
+    items: files.map((f) => item(f)),
+    files,
+  }) as unknown as DataTransfer;
+
+describe("a paste", () => {
+  it("of the name that Copy wrote, with the reference held, attaches the reference", () => {
+    expect(pasteAction(paste(["text/plain"], "Quote.pdf"), HELD)).toEqual({ kind: "ref", ref: HELD });
+  });
+  it("of other text stays text, and so does the name with no reference held", () => {
+    expect(pasteAction(paste(["text/plain"], "Quote.pdf is here"), HELD)).toBeNull();
+    expect(pasteAction(paste(["text/plain"], "hello"), HELD)).toBeNull();
+    expect(pasteAction(paste(["text/plain"], "Quote.pdf"), null)).toBeNull();
+  });
+  it("of an OS file attaches the file, before any reference", () => {
+    const a = pasteAction(paste(["Files"], "", [file("shot.png")]), HELD);
+    expect(a?.kind).toBe("files");
+    expect(a && a.kind === "files" ? a.files.map((f) => f.name) : []).toEqual(["shot.png"]);
+  });
+  it("of a file that comes with text stays text", () => {
+    expect(pasteAction(paste(["Files", "text/plain"], "cell", [file("x.png")]), HELD)).toBeNull();
+  });
+  it("of nothing does nothing", () => {
+    expect(pasteAction(null, HELD)).toBeNull();
+    expect(pasteAction(paste([], ""), HELD)).toBeNull();
+  });
+});
+
 // R7 fence "drop-one-path": each composer takes a drop through useFileDrop and
 // calls its OWN add function, the one of the Attach button. No second path.
 describe("the composers", () => {
@@ -63,6 +96,8 @@ describe("the composers", () => {
     expect(src).toContain(`onFiles: (f) => void ${add}(f)`);
     expect(src).toContain("{...drop.zoneProps}");
     expect(src).toContain("onPaste={drop.onPaste}");
+    expect(src).toContain("reference: { read: () => readRef()");
+    expect(src).toContain("<PasteRefChip");
     expect(src).toContain("<DropOverlay");
     expect(src).not.toContain("onDrop=");
   });

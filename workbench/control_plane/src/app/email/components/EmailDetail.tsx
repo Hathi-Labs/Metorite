@@ -1,5 +1,7 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
 import { useFileDrop } from "@/lib/useFileDrop";
 import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
@@ -642,7 +644,18 @@ export function EmailDetail({ email }: EmailDetailProps) {
 
   // Task 5783: this hook sits above the `if (!email)` return below, so the
   // order of hooks never changes. `addReplyFiles` is a closure and runs later.
-  const drop = useFileDrop({ enabled: replyMode !== null && !sending, guardWindow: replyMode !== null, onFiles: (f) => void addReplyFiles(f) });
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const attachReplyRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    replyDirty.current = true;
+    setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: replyMode !== null && !sending,
+    guardWindow: replyMode !== null,
+    reference: { read: () => readRef(), onRef: attachReplyRef },
+    onFiles: (f) => void addReplyFiles(f),
+  });
 
   // Keep state in sync when email changes
   if (email && starred !== email.isStarred) setStarred(email.isStarred);
@@ -1212,7 +1225,6 @@ export function EmailDetail({ email }: EmailDetailProps) {
     }
   };
 
-  // Task 5783: a drop or a paste goes through the same add path as the button.
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
@@ -2029,6 +2041,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </Button>
               </div>
             )}
+            <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />
             {/* Footer — on phones the labels compress to icons so the full
                 action row (incl. Send) always fits inside the card. */}
             <div className="px-3 sm:px-4 py-2 bg-secondary/50 border-t border-border flex items-center justify-between gap-2">
