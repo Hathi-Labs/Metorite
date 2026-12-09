@@ -9,7 +9,12 @@
  * Mutation 6: give "Console clean" with a failed compile. "claims a clean console only" turns red (F9).
  * Mutation 7: always name the Undo above. "names the Undo above only when it is there" turns red (F5).
  * Mutation 8: drop a part of `versionKey`. "reads the version count again" turns red (F11).
+ * Mutation 9: let `ideScreens` read the folder shape with the fact off. "off the code-first fact" turns red.
+ * Mutation 10: give `ideScreens` a fixed `true` in OneShell. "the one IDE passes the fact" turns red.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -46,7 +51,7 @@ describe("the running app", () => {
   };
 
   it("reads both shapes of a screen, each with the map that compiles it", () => {
-    const screens = ideScreens(files);
+    const screens = ideScreens(files, true);
     expect(screens.map((s) => s.name)).toEqual(["Calculator", "rates"]);
     expect(screens[0].entry).toBe("screens/Calculator.tsx");
     expect(Object.keys(screens[0].files)).toContain("lib/volume.ts");
@@ -57,13 +62,28 @@ describe("the running app", () => {
     expect(screens[1].path).toBe("screens/rates/index.tsx");
   });
 
+  // STU-LAND (task 5554), gates.txt item 8: the folder shape is for a code-first org only.
+  it("off the code-first fact runs main's flat shape only", () => {
+    const screens = ideScreens(files, false);
+    expect(screens.map((s) => s.name)).toEqual(["Calculator"]);
+    expect(screens[0].entry).toBe("screens/Calculator.tsx");
+    expect(screens.some((s) => s.path.startsWith("screens/rates/"))).toBe(false);
+  });
+
+  it("the one IDE passes the fact of the org", () => {
+    const shell = readFileSync(fileURLToPath(new URL("../../app/studio/build/components/OneShell.tsx", import.meta.url)), "utf8");
+    expect(shell).toContain("const codeFirst = useStudioCodeFirstOn();");
+    expect(shell).toContain("ideScreens(stored ?? {}, codeFirst)");
+    expect(shell.match(/ideScreens\(/g)).toHaveLength(1);
+  });
+
   it("an app with screens and no object is never empty", () => {
-    expect(stagePages({ objects: [] }, ideScreens(files)).map((p) => p.id)).toEqual(["Calculator", "rates"]);
+    expect(stagePages({ objects: [] }, ideScreens(files, true)).map((p) => p.id)).toEqual(["Calculator", "rates"]);
   });
 
   it("puts the declared app first, and gives nothing for a new app", () => {
     const manifest = { objects: [{ name: "job" }], views: [{ id: "all" }] };
-    expect(stagePages(manifest, ideScreens(files))[0]).toEqual({ id: APP_PAGE, label: "App" });
+    expect(stagePages(manifest, ideScreens(files, true))[0]).toEqual({ id: APP_PAGE, label: "App" });
     expect(stagePages({ objects: [{ name: "job" }] }, []).map((p) => p.id)).toEqual([APP_PAGE]);
     expect(stagePages({ objects: [], views: [] }, [])).toEqual([]);
     expect(stagePages(null, [])).toEqual([]);
