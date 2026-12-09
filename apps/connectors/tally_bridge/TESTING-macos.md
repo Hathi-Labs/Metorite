@@ -57,7 +57,7 @@ A run artifact lives for 7 days. After that, start a new run.
 3. Enter the server details. Choose the sign-in mode `basic`. Enter the Business Central user name and the web service access key. Copy the key from a password manager.
 4. Press **Test connection**. Tick the companies that the tester may read.
 
-The Business Central steps are not in the setup page of `main` yet. The words above can differ. Report the words that you see.
+The setup page of `main` has the Business Central form. It asks for the **Server name**, the **Port** (7048 is the usual port), the **Server instance**, the **Certificate**, the **Sign-in mode**, the **User name** and the **Web service access key**. If the page does not offer Business Central, the setting `BC_ENABLED` is off. Report it. Report any other words that differ from this page.
 
 ## 6. Pair
 
@@ -77,9 +77,15 @@ Each number from the connector must equal the number on the Business Central cli
 2. The balance of one bank account.
 3. The total of the receivables.
 
-Open the Business Central client for each number. Ask the connector for the same number, as of the same date. Compare them to the last digit.
+Open the Business Central client for each number.
 
-How you ask the connector for a Business Central number is UNVERIFIED. The tool set is not in `main` yet. Ask the lead of task 5626 for the call.
+Ask the connector for the same number, as of the same date. The `main` build has ten read tools for Business Central. Their names start with `bc_`. Use `bc_balance_at_date` for all three numbers.
+
+1. For the trial balance, send only the `date`. The answer lists each account with `balance_debit` and `balance_credit`. Add each column. If the answer has `more` true, the list is cut. Report it.
+2. For the bank balance, send the `date` and the `account` number of the bank account.
+3. For the receivables, send the `date` and the `account` number of the receivables account.
+
+The tool `bc_companies` lists the companies that you may read. Compare each number with the Business Central client to the last digit.
 
 For the Tally check on Windows, see [TESTING-windows.md](TESTING-windows.md) and [CHECK.md](CHECK.md).
 
