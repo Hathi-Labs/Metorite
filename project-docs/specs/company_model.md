@@ -10,6 +10,8 @@
 
 > **Board:** project "Company Model (Ontology)" under Metorite Application. Epic task 5304. Demo tasks 5305 to 5310. Slice tasks 5311 to 5346. Plan and research: task 5296. Umbrella: WS-CI (task 4507).
 
+> **Money measures (D263, owner in chat 2026-12-09).** The Finance area and the money measures are §3.9. Their slices FIN-1 to FIN-5 (tasks 5820 to 5824) and their demo (task 5825) are §9.3a. The slice prefix FIN-n did not occur on `main` before D263 (R2).
+
 > **Names.** WS-ONT, the slice prefix ONT-n, the flag `COMPANY_MODEL_ORGS`, the table `company_models` and the module `company_types` did not occur on `main` before this spec (R2).
 
 > **Gate summary.** Each build row is AGENT-SAFE and ships dark. The owner gates are named in §12.3.
@@ -145,6 +147,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 | Bill of materials | BOM, BOM line |
 | Product design | Product, Revision, Engineering change (task), **Drawing or spec** (document) |
 | After-sales | Installed unit, Service ticket (task), Warranty or AMC, Spare-part order |
+| Finance (D263, §3.9) | Payment, Expense ledger, Cost split |
 
 **Links (examples).**
 
@@ -193,6 +196,38 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 2. For a number (a lead time, a count), the data outranks a claim. The review shows both, and a person picks (HX-6).
 3. A company type outranks a pack type of the same name in that org.
 4. A part that leaves the model is archived, and never deleted. A record reads with the version of its time (ONT-5d).
+
+### 3.9 The Finance area and the money measures (D263)
+
+**The owner's answer (chat, 2026-12-09):** "yes, go with your recommendation". The recommendation was this: the money measures are a Finance area of the company model, and the owner or the accountant certifies the cost split.
+
+**The area (FIN-1).** Finance joins the seven areas of the Manufacturer pack (§3.6). The admin names its holder, as for each area (§4.2). Its types are Payment, Expense ledger and Cost split. Its first role question is in the §3.6 table.
+
+**The measures.** Each money measure is a measure part (§3.2) with one definition, and every surface computes it that way (ONT-3d). The source column was read in the code on 2026-12-09. No money measure is built.
+
+| Measure | Definition | Source in the code | Gap |
+|---|---|---|---|
+| Debtor days | Money that customers owe, divided by the sales of one day | Tally `outstanding` (side `receivable`) and `profit_and_loss` in `tally_bridge/tools/reports.py`. Zoho Books: the `outstanding_receivable_amount` of each contact, and the invoices (`connections/api/zoho_books.py`) | MAP-1 reads this stretch first. FIN-2 moves its definition into the model, and the value does not change |
+| Creditor days | Money owed to suppliers, divided by the value bought in one day | Tally `outstanding` (side `payable`) and `profit_and_loss`. Zoho Books: the bills | None known |
+| Stock days | The stock value, divided by the cost of goods of one day | Tally `stock_summary` and `profit_and_loss` | Zoho Books has no stock value read |
+| Customer concentration | The share of sales of the top customer, and of the top five, over 12 months | Tally `list_vouchers` (type Sales). Zoho Books: the invoices | `list_vouchers` reads 31 days a page, so a year needs 12 calls or more |
+| Margin, by product family and by customer | Sales, less the cost of goods, less the variable costs that the certified split gives to it | Sales as above. Item cost: the rate of Tally `stock_summary`, or the BOM roll-up of pattern 7 (§7.2) | It needs a certified cost split. Zoho Books has no report of the organization |
+| Win rate, cycle time and deal size, by channel | Won value over won and lost value. Days from a new deal to won. The mean won value. The channel is the `lead_source` of the deal | `routes/crm/core.py` (`lead_source`, `lost_reason_id`) and `crm_status_changes` | `crm_status_changes` records native moves only. On 2026-12-08 the Fracktal pilot had no lost reason on any deal |
+
+**The cost split (FIN-3).**
+
+1. Mira reads the expense ledgers of the trial balance (Tally `trial_balance`).
+2. For each ledger, she proposes fixed or variable. For a variable cost, she proposes a key that spreads it across product families: sales value, units or hours.
+3. The split is a part of the model. The holder of the Finance area certifies it in the review (§4.6). A change makes a new version (§8).
+4. Zoho Books has no report of the organization yet. So a company on Zoho Books gets no split until that read exists.
+
+**Five rules.**
+
+1. **No margin before the certify.** Before a certified split exists, a surface shows no margin figure and no estimate. It names the step "Certify the cost split". The days and the concentration need no split. Fence: FIN-4 adds the test. Until FIN-4 lands, this rule is advisory.
+2. **Option (a) holds for each figure from the books** (D262 item 3, `proactive_loop.md` §8.5). Only the admin who connected the books sees such a figure. Until option (b), that admin is the holder of the Finance area. An accountant who did not connect the books certifies the split only after option (b). Fence: FIN-2 adds the test. Until FIN-2 lands, this rule is advisory.
+3. **No second ledger** (D128). The compute run reads the books when a member asks. It keeps the figure, its basis and its time, and never the vouchers.
+4. **One definition everywhere.** The rupees at stake on a finding (§7), the chat and the Company map (`proactive_agent.md` §13.10) read these definitions.
+5. **Each figure passes the number check** (KG-27, ONT-3d).
 
 ---
 
@@ -436,6 +471,20 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | ONT-3f | 5330 | `app://company-model` and a typed `get_entity` | STANDARD · dark | ONT-3a, ONT-3c |
 | ONT-3g | 5331 | `evals/company_model/`: coverage and accuracy of the role questions | STANDARD | ONT-3a, ONT-3d |
 
+### 9.3a Money measures (D263, demo task 5825)
+
+The FIN rows need the design section of rung 3 (ONT-3a) first, as the rows of ONT Rung 3 do. The demo waits on the ONT Rung 3 demo (task 5307). Tag: `Money measures`.
+
+| Row | Task | Outcome | Tier · gate | Depends on |
+|---|---|---|---|---|
+| FIN-1 | 5820 | The Finance area of the Manufacturer pack: its types, its role questions and the six measure definitions, as data (§3.9) | STANDARD · AGENT-SAFE | ONT-1c |
+| FIN-2 | 5821 | Debtor, creditor and stock days, and customer concentration, in `compute_run` from the books, for the admin who connected them | HIGH (books access, money) · dark | FIN-1, ONT-3d |
+| FIN-3 | 5822 | The cost split: Mira proposes it from the trial balance, and the holder of the Finance area certifies it | HIGH (fact writes, money) · dark | FIN-1, ONT-1g |
+| FIN-4 | 5823 | Margin by product family and by customer, from a certified split only | HIGH (money) · dark | FIN-2, FIN-3 |
+| FIN-5 | 5824 | Win rate, cycle time and deal size by channel, from the CRM | STANDARD · dark | FIN-1, ONT-3d |
+
+**The demo (task 5825).** On the Fracktal pilot, the admin who connected the books certifies the cost split in one review. Then the admin asks "what is our margin on <a product family>?" in the chat. The answer gives one figure, its definition and its source. A member who did not connect the books asks the same question and gets no figure.
+
 ### 9.4 ONT Rung 4: cross-function risks reach the right person (demo task 5308)
 
 | Row | Task | Outcome | Tier · gate | Depends on |
@@ -541,6 +590,8 @@ Not written.
 | Gate | The Studio store change of ONT-3e (shared seam) | at ONT-3e |
 | Gate | The `compute:` flip (KG-25) and the `compute_run` production flip | at ONT-3d, ONT-6c |
 | Gate | Each production flag flip, with captures first (D218) | at each demo |
+| FIN-Q1 | Who holds the Finance area of the pilot | The admin who connected the books, until option (b) (D263) |
+| Gate | A cost split that an accountant who did not connect the books certifies | after option (b), `proactive_agent.md` §13 |
 
 ---
 

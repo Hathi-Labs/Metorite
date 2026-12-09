@@ -624,6 +624,8 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 | The market | Research with sources, which the owner confirms | Not built. It waits on MAP-Q1 |
 | Connections | Company-model links and `kb_links` behind `search_company` (D128) | Planned |
 
+**One definition for each money figure (D263).** The money measures of the map are those of `company_model.md` §3.9. FIN-2 moves the debtor days of MAP-1 into the company model, and the value does not change. A margin by segment shows only after a person certifies the cost split (FIN-4).
+
 **The slices.** Each slice waits in Backlog until the rung before it passes its demo.
 
 | Id | Task | Rung | What | Done when | Tier |
