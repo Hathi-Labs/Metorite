@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e, every calendar the member owns or may edit (§8.1a point 6, task 5839), is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ` (migration 669).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1786,6 +1786,10 @@ CE-11 and CE-13.
    the member owns or may edit, except holiday and birthday calendars and
    the calendar "Metorite". The member may untick a calendar in settings.
    The first sync reads the primary calendar first, so events show fast.
+   BUILT (CE-10e): one cursor for each calendar in `provider_meta.sync_cursors`.
+   Each synced row names its calendar in `calendar_entries.external_calendar_id`.
+   The tick list is "Calendars to show". Fence:
+   `tests/unit/test_calendar_all_calendars.py`.
 7. **The calendar "Metorite".** At connect, Metorite makes one calendar
    named "Metorite" in the member's Google or Outlook account, when
    `CALENDAR_SYNC_WRITE` is on. Otherwise the loop makes it on the first
