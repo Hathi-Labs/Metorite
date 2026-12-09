@@ -6976,7 +6976,8 @@ So Copy and the chat list preview of a reloaded turn hold the step lines too.
 **Code.** `acb_skills/step_narration.py` (the flag and the event), the
 executor (`_step_narration_slot`, `_step_narration_block`), the two
 `LABEL_EVENTS` sets, `lib/stepNarration.ts` (the split), `MessageBubble.tsx`
-and `MarkdownMessage.tsx` (the draw). Fences: `tests/unit/test_step_narration.py`,
+and `MarkdownMessage.tsx` (the draw). `segmentsForCache` keeps the segments of
+a marked turn in the local cache, so a cached copy splits the same way. Fences: `tests/unit/test_step_narration.py`,
 `lib/stepNarration.test.ts` and `e2e/chat-step-narration.spec.ts`.
 
 ## 25. The fixed prefix of each request (2026-10-09)
