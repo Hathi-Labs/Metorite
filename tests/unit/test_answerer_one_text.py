@@ -283,7 +283,7 @@ class TestTheOneText:
         assert f"ELSE {agent_runs.answer_reason_sql('r')} END)" in twin
         assert agent_runs.asked_you_sql("r.id", also_for=True) in twin
         assert "THEN 'stand_in'" in twin
-        assert agent_runs._active_stand_in_where(filters.addressee_sql("fn"), ":me") in twin
+        assert agent_runs._active_stand_in_where(filters.addressee_sql("fn"), ":me", "sis") in twin
         assert agent_runs._active_stand_in_where(":giver", ":me") in agent_runs._ACTIVE_STAND_IN_SQL
         assert f"'{agent_runs.GIVER_ONLY_KEY}'" in twin
         assert agent_runs.person_may_answer_sql("r", rule=on) == f"({twin} IS NOT NULL)"

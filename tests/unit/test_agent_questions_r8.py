@@ -1770,6 +1770,54 @@ class TestTheNarrowedList:
         assert mine["admin"] == [] and counts["admin"] == 0
         assert everyone["admin"] == [(run["id"], False)]
 
+    async def test_a_stand_in_who_is_the_runs_member_has_no_row_and_no_right(
+            self, narrowed, monkeypatch):
+        """Q24h. The record names the run's member, who holds the stand-in
+        role. The member gets no For me row, no Waiting on me count and no
+        ``can_answer``. The addressee keeps the row."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, MEMBER)
+        member_admin = _person(MEMBER, w.org, roles=("admin",))
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine = await _rows(call, member_admin)
+            count = await _waiting_count(call, member_admin, w, project=w.leaf["id"])
+            everyone = [(r["run_id"], r["can_answer"])
+                        for r in await _rows(call, member_admin, scope="everyone")]
+            addressee = await _rows(call, w.assignee)
+        assert mine == []
+        assert count == 0
+        assert everyone == [(run, False)]
+        assert [r["run_id"] for r in addressee] == [run]
+
+    @pytest.mark.parametrize("state", ["expired", "revoked"])
+    async def test_an_expired_or_revoked_record_gives_no_row(
+            self, narrowed, monkeypatch, state):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        with w.p.admin_engine.begin() as c:
+            if state == "expired":
+                # A record is kept as written, so the past comes in at INSERT.
+                c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                c.execute(text(
+                    "INSERT INTO pm_answer_stand_ins"
+                    " (organization_id, giver, stand_in, created_at, expires_at)"
+                    " VALUES (CAST(:o AS uuid), :g, :s,"
+                    " now() - interval '2 hours', now() - interval '1 hour')"),
+                    {"o": w.org, "g": ASSIGNEE, "s": ADMIN})
+            else:
+                c.execute(text(
+                    "UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = :g"),
+                    {"g": ASSIGNEE})
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == [] and counts["admin"] == 0
+        assert everyone["admin"] == [(run, False)]
+
     async def test_with_the_flag_off_the_list_is_as_on_main(self, narrowed, monkeypatch):
         """The record exists and gives nothing. The member and the creator
         keep the row, and the role gives ``can_answer`` on Everyone."""

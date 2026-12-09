@@ -349,6 +349,67 @@ class TestTheNarrowedBell:
             listed = await _for_me(call, w)
         assert _bells(w) == listed == {WATCHER, ADMIN}
 
+    async def test_a_stand_in_who_is_the_runs_member_gets_no_bell_and_no_row(
+            self, narrowed, monkeypatch):
+        """Q24h. The record names :data:`MEMBER`, the run's member, who holds
+        the role admin in the database. The member gets no bell and no row."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, MEMBER)
+        _role(w.p, w.org, MEMBER, "admin")
+        try:
+            async with _session(w.p) as call:
+                await _ask(w, call, WATCHER)
+                member = _person(MEMBER, w.org, roles=("admin",))
+                got = await call(member, "GET", "/projects/agent-questions?scope=mine")
+                assert got.status_code == 200, got.text
+                rows = got.json()["rows"]
+            assert _bells(w) == {WATCHER}
+            assert rows == []
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text(
+                    "DELETE FROM user_role WHERE user_id IN"
+                    " (SELECT id FROM app_user WHERE email = :e)"), {"e": MEMBER})
+
+    async def test_a_giver_only_question_gives_the_stand_in_no_bell(
+            self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, ADMIN)
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            asked = await _act(call, w.agent, run["id"], **{
+                **_select("Flip the flag?"), "for": WATCHER, "giver_only": "flag_flip"})
+            assert asked.status_code == 201, asked.text
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {WATCHER}
+
+    @pytest.mark.parametrize("state", ["expired", "revoked"])
+    async def test_an_expired_or_revoked_record_gives_no_bell(
+            self, narrowed, monkeypatch, state):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, ADMIN)
+        with w.p.admin_engine.begin() as c:
+            if state == "expired":
+                # A record is kept as written, so the past comes in at INSERT.
+                c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                c.execute(text(
+                    "INSERT INTO pm_answer_stand_ins"
+                    " (organization_id, giver, stand_in, created_at, expires_at)"
+                    " VALUES (CAST(:o AS uuid), :g, :s,"
+                    " now() - interval '2 hours', now() - interval '1 hour')"),
+                    {"o": w.org, "g": WATCHER, "s": ADMIN})
+            else:
+                c.execute(text(
+                    "UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = :g"),
+                    {"g": WATCHER})
+        async with _session(w.p) as call:
+            await _ask(w, call, WATCHER)
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {WATCHER}
+
     async def test_a_question_with_no_for_rings_as_before(self, narrowed, monkeypatch):
         w = narrowed
         _rule_flags(monkeypatch, addressee=True, stand_ins=True)

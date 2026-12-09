@@ -6395,8 +6395,8 @@ def _stand_in_reader_sql(run: str, rid: str, me: str, role: str) -> str:
     test = (
         f"{role} AND lower({run}.member_email) <> :{me}"
         f" AND {giver} <> :{me} AND NOT {_giver_only_sql('fn')}"
-        " AND EXISTS (SELECT 1 FROM pm_answer_stand_ins s"
-        f"{_active_stand_in_where(giver, f':{me}')})"
+        " AND EXISTS (SELECT 1 FROM pm_answer_stand_ins sis"
+        f"{_active_stand_in_where(giver, f':{me}', 'sis')})"
     )
     return newest_question_is_sql(rid, test)
 
@@ -6486,18 +6486,20 @@ ANSWER_GIVER_ONLY_TEXT = (
 #: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
 #: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
 #: a member who left does not answer on a session that still says admin.
-def _active_stand_in_where(giver: str, me: str | None) -> str:
-    """SW-121e. The WHERE of an active record over the alias ``s``: its giver
+def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
+    """SW-121e. The WHERE of an active record over the alias *alias* (default
+    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
     is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
     any stand-in of the giver (the pool of :func:`question_audience`). The
     one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
     reader test (:func:`answer_right_sql`)."""
-    who = "" if me is None else f" AND s.stand_in = {me}"
+    a = alias
+    who = "" if me is None else f" AND {a}.stand_in = {me}"
     return (
-        f" WHERE s.giver = {giver}{who} AND s.revoked_at IS NULL"
-        "   AND (s.expires_at IS NULL OR s.expires_at > now())"
+        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
+        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
         "   AND EXISTS (SELECT 1 FROM app_user su"
-        "     WHERE lower(su.email) = s.stand_in AND su.status = 'active'"
+        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
         f"      AND su.organization_id = {BOUND_ORG_SQL})"
     )
 
