@@ -253,7 +253,7 @@ function IntegrationsPageInner() {
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
             ...(linkOn
-              ? [{ kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) }]
+              ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
               : []),
             ...guides.map((g) => ({ kind: "item" as const, label: g.label, onSelect: () => setGuide(g.kind) })),
             {

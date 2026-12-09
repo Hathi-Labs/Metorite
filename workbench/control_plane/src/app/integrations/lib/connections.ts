@@ -121,7 +121,7 @@ const ERROR_TEXT: Record<string, string> = {
   // LNK-4b part (d): the codes of a local connector row (LNK-4c).
   link_source_down: "TallyPrime is closed on the program's machine.",
   link_no_poll: "The program has not polled in the last minute.",
-  link_revoked: "The program is not paired, or its pairing ended.",
+  link_revoked: "The program is not connected, or its connection ended.",
 };
 
 // ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
@@ -703,11 +703,11 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
   // Task 5189: the remove of an MCP server deletes its access rule too.
   const line = known === "ruled" ? RULE_GOES_TOO : known === "unknown" ? RULE_MAY_GO : "";
   const rule = row.kind === "mcp" && line ? ` ${line}` : "";
-  // LNK-4: a local connector ends its link. The machine must pair again.
+  // LNK-4: a local connector ends its link. The computer must connect again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
       title: "Disconnect this connector?",
-      body: `The program stops getting calls. Pair the machine again to add it back.${rule}`,
+      body: `The program stops getting calls. Connect the computer again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
@@ -1114,8 +1114,8 @@ const TEST_TEXT: Record<string, string> = {
   // LNK-4b part (d): the Test of a local connector reads its last poll. It calls nothing.
   link_source_down: "The program polls, but TallyPrime is closed. Open TallyPrime on that machine.",
   link_no_poll: "The program has not polled in the last minute. Check that it runs on that machine.",
-  link_revoked: "The program is not paired, or its pairing ended. Pair it again from the program on that machine.",
-  link_off: "Local connectors are not on for this organization.",
+  link_revoked: "The program is not connected, or its connection ended. Connect it again from the program on that computer.",
+  link_off: "Connecting a computer is not on for this organization.",
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */

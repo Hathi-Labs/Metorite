@@ -270,7 +270,7 @@ export function liveLine(
   }
   if (row.status === "needs_reconnect") {
     const line = linkStateLine(row, nowMs);
-    return line === "Pair this machine again." ? line : waiting;
+    return line === "Connect this computer again." ? line : waiting;
   }
   if (row.status === "connected" && row.last_sync_at) {
     return kind === BC_KIND ? "Connected. Business Central answers." : "Connected. TallyPrime is open.";
