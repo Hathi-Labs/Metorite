@@ -147,7 +147,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 | Bill of materials | BOM, BOM line |
 | Product design | Product, Revision, Engineering change (task), **Drawing or spec** (document) |
 | After-sales | Installed unit, Service ticket (task), Warranty or AMC, Spare-part order |
-| Finance (D263, §3.9) | Payment, Expense ledger, Cost split |
+| Finance (D263, §3.9) | Payment, Expense ledger |
 
 **Links (examples).**
 
@@ -201,15 +201,15 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 
 **The owner's answer (chat, 2026-12-09):** "yes, go with your recommendation". The recommendation was this: the money measures are a Finance area of the company model, and the owner or the accountant certifies the cost split.
 
-**The area (FIN-1).** Finance joins the seven areas of the Manufacturer pack (§3.6). The admin names its holder, as for each area (§4.2). Its types are Payment, Expense ledger and Cost split. Its first role question is in the §3.6 table.
+**The area (FIN-1).** Finance joins the seven areas of the Manufacturer pack (§3.6). The admin names its holder, as for each area (§4.2). Its types are Payment and Expense ledger. Its first role question is in the §3.6 table.
 
 **The measures.** Each money measure is a measure part (§3.2) with one definition, and every surface computes it that way (ONT-3d). The source column was read in the code on 2026-12-09. No money measure is built.
 
 | Measure | Definition | Source in the code | Gap |
 |---|---|---|---|
-| Debtor days | Money that customers owe, divided by the sales of one day | Tally `outstanding` (side `receivable`) and `profit_and_loss` in `tally_bridge/tools/reports.py`. Zoho Books: the `outstanding_receivable_amount` of each contact, and the invoices (`connections/api/zoho_books.py`) | MAP-1 reads this stretch first. FIN-2 moves its definition into the model, and the value does not change |
-| Creditor days | Money owed to suppliers, divided by the value bought in one day | Tally `outstanding` (side `payable`) and `profit_and_loss`. Zoho Books: the bills | None known |
-| Stock days | The stock value, divided by the cost of goods of one day | Tally `stock_summary` and `profit_and_loss` | Zoho Books has no stock value read |
+| Debtor days | Money that customers owe, divided by the sales of one day | Tally `outstanding` (side `receivable`) and the `Sales Accounts` group of `profit_and_loss` in `tally_bridge/tools/reports.py`. Zoho Books: the `outstanding_receivable_amount` of each contact, and the invoices (`connections/api/zoho_books.py`) | MAP-1 reads this stretch first. FIN-2 moves its definition into the model, and the value does not change |
+| Creditor days | Money owed to suppliers, divided by the value bought in one day | Tally `outstanding` (side `payable`) and the `Purchase Accounts` group of `profit_and_loss`. Zoho Books: the bills | None known |
+| Stock days | The stock value, divided by the cost of goods of one day | Tally `stock_summary` and `profit_and_loss` | Zoho Books: the items read gives `stock_on_hand`, a quantity. A value needs a cost for each item, which is not checked |
 | Customer concentration | The share of sales of the top customer, and of the top five, over 12 months | Tally `list_vouchers` (type Sales). Zoho Books: the invoices | `list_vouchers` reads 31 days a page, so a year needs 12 calls or more |
 | Margin, by product family and by customer | Sales, less the cost of goods, less the variable costs that the certified split gives to it | Sales as above. Item cost: the rate of Tally `stock_summary`, or the BOM roll-up of pattern 7 (§7.2) | It needs a certified cost split. Zoho Books has no report of the organization |
 | Win rate, cycle time and deal size, by channel | Won value over won and lost value. Days from a new deal to won. The mean won value. The channel is the `lead_source` of the deal | `routes/crm/core.py` (`lead_source`, `lost_reason_id`) and `crm_status_changes` | `crm_status_changes` records native moves only. On 2026-12-08 the Fracktal pilot had no lost reason on any deal |
@@ -218,7 +218,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 
 1. Mira reads the expense ledgers of the trial balance (Tally `trial_balance`).
 2. For each ledger, she proposes fixed or variable. For a variable cost, she proposes a key that spreads it across product families: sales value, units or hours.
-3. The split is a part of the model. The holder of the Finance area certifies it in the review (§4.6). A change makes a new version (§8).
+3. The split is a proposal. The holder of the Finance area certifies it in the review (§4.6). A change makes a new version (§8). FIN-Q2 asks which part kind of §3.2 holds it.
 4. Zoho Books has no report of the organization yet. So a company on Zoho Books gets no split until that read exists.
 
 **Five rules.**
@@ -473,7 +473,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 
 ### 9.3a Money measures (D263, demo task 5825)
 
-The FIN rows need the design section of rung 3 (ONT-3a) first, as the rows of ONT Rung 3 do. The demo waits on the ONT Rung 3 demo (task 5307). Tag: `Money measures`.
+FIN-2, FIN-4 and FIN-5 need the design section of rung 3 (ONT-3a) first. The rows of ONT Rung 3 need it too. The demo waits on the ONT Rung 3 demo (task 5307). Tag: `Money measures`.
 
 | Row | Task | Outcome | Tier · gate | Depends on |
 |---|---|---|---|---|
@@ -591,6 +591,7 @@ Not written.
 | Gate | The `compute:` flip (KG-25) and the `compute_run` production flip | at ONT-3d, ONT-6c |
 | Gate | Each production flag flip, with captures first (D218) | at each demo |
 | FIN-Q1 | Who holds the Finance area of the pilot | The admin who connected the books, until option (b) (D263) |
+| FIN-Q2 | The part kind of §3.2 that holds the cost split | A rule part with a table of ledgers, classes and keys. ONT-3a decides |
 | Gate | A cost split that an accountant who did not connect the books certifies | after option (b), `proactive_agent.md` §13 |
 
 ---
