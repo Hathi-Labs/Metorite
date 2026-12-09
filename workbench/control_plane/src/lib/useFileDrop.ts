@@ -8,6 +8,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { hasFiles } from "@/lib/chatAttachments";
+import { pasteIsTheRef, type ClipRef } from "@/lib/appClipboard";
 
 export { hasFiles };
 
@@ -41,20 +42,40 @@ export function dragHasFiles(types: Types): boolean {
   return hasFiles(types);
 }
 
+type PasteAction = { kind: "ref"; ref: ClipRef } | { kind: "files"; files: File[] };
+
+/**
+ * What a paste does. Pasted text stays text (null), except the exact name that
+ * Copy wrote while its reference is held. A file on the clipboard, with no
+ * text, attaches as a file.
+ */
+export function pasteAction(cd: DataTransfer | null | undefined, held: ClipRef | null): PasteAction | null {
+  if (!cd) return null;
+  const text = cd.getData("text/plain");
+  if (!hasFiles(cd.types) && text && pasteIsTheRef(text, held)) return { kind: "ref", ref: held as ClipRef };
+  if (!hasFiles(cd.types) || text) return null;
+  const files = filesOf(cd);
+  return files.length > 0 ? { kind: "files", files } : null;
+}
+
 type Options = {
   /** False while the zone cannot take files, for example while it sends. */
   enabled: boolean;
   /** Stop the browser from opening a file that drops outside the zone. Give
    *  true while a mail composer is open, also while it sends (item 4). */
   guardWindow?: boolean;
+  /** The app clipboard (task 5785). A paste with no OS file, whose text is the
+   *  name that Copy wrote, attaches the held reference. Other text stays text. */
+  reference?: { read: () => ClipRef | null; onRef: (ref: ClipRef) => void };
   /** Called with the files of a drop or of a paste. */
   onFiles: (files: File[], via: "drop" | "paste") => void;
 };
 
-export function useFileDrop({ enabled, guardWindow = false, onFiles }: Options) {
+export function useFileDrop({ enabled, guardWindow = false, reference, onFiles }: Options) {
   const [over, setOver] = useState(false);
   const onFilesRef = useRef(onFiles);
-  useEffect(() => { onFilesRef.current = onFiles; });
+  const referenceRef = useRef(reference);
+  useEffect(() => { onFilesRef.current = onFiles; referenceRef.current = reference; });
 
   // A drop outside the zone must not open the file in the tab (item 4).
   useEffect(() => {
@@ -91,14 +112,15 @@ export function useFileDrop({ enabled, guardWindow = false, onFiles }: Options) 
     },
   };
 
-  /** For a text box. A pasted file attaches, and pasted text stays text. */
+  /** For a text box. A pasted file attaches, a pasted reference attaches, and
+   *  pasted text stays text. */
   const onPaste = (e: React.ClipboardEvent) => {
-    const cd = e.clipboardData;
-    if (!enabled || !cd || !hasFiles(cd.types) || cd.getData("text/plain")) return;
-    const files = filesOf(cd);
-    if (files.length === 0) return;
+    if (!enabled) return;
+    const action = pasteAction(e.clipboardData, referenceRef.current?.read() ?? null);
+    if (!action) return;
     e.preventDefault();
-    onFilesRef.current(files, "paste");
+    if (action.kind === "ref") referenceRef.current?.onRef(action.ref);
+    else onFilesRef.current(action.files, "paste");
   };
 
   return { over: over && enabled, zoneProps, onPaste };

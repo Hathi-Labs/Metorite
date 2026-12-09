@@ -1,5 +1,7 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
 import { useFileDrop } from "@/lib/useFileDrop";
 import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
@@ -478,7 +480,17 @@ export function DraftCard({
     }
   };
   // Task 5783: a drop or a paste goes through the same add path as the button.
-  const drop = useFileDrop({ enabled: !sending, guardWindow: true, onFiles: (f) => void addFiles(f) });
+  const attachRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    dirty.current = true;
+    setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: !sending,
+    guardWindow: true,
+    reference: { read: () => readRef(), onRef: attachRef },
+    onFiles: (f) => void addFiles(f),
+  });
   // EM-G3a-f7: the HTML that the card read for a Gmail draft with none, a
   // save that answered `lost`, and a stopped send. The member saw the notice
   // after a stop, so the next press sends the text only (D-G3a-f7-11, -12).
@@ -935,6 +947,7 @@ export function DraftCard({
           />
         </div>
       )}
+      <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />
       <div className="flex items-center gap-2 mt-2">
         <Button layout="flex items-center" onClick={send} disabled={sending || recipients().length === 0}>
           {sending ? (
