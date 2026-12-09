@@ -126,6 +126,7 @@ __all__ = [
     "PDF_STREAM_LIMIT",
     "SUPPORTED_SENTENCE",
     "SUPPORTED_SUFFIXES",
+    "TEXT_PREVIEW_SUFFIXES",
     "AttachmentRefused",
     "Extracted",
     "ReaderBusy",
@@ -398,7 +399,7 @@ TABLE_MAX_COLS = 100
 #: The answer holds at most this many cells in all sheets, and a CSV line is cut here.
 TABLE_MAX_TOTAL_CELLS = 200_000
 _CSV_LINE_CHARS = 200_000
-TABLE_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv"})
+TABLE_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv", ".ods"})
 
 
 @dataclass(frozen=True)
@@ -437,6 +438,10 @@ def extract_table(
         book = _open_book(data, deadline, (max_rows, max_cols))
         sheets = [g.table() for g in book.grids or []]
         stopped = book.stopped
+    elif kind == ".ods":
+        got = _odf_text(data, kind, deadline)
+        sheets = _ods_tables(got.text, max_rows, max_cols)
+        stopped = got.stopped
     else:
         sheets, stopped = _delimited_table(data, kind, deadline, max_rows, max_cols)
     budget = TABLE_MAX_TOTAL_CELLS
@@ -451,6 +456,31 @@ def extract_table(
         budget -= width * len(sheet["rows"])
         sheet["rows"] = [[v.translate(_CONTROLS) for v in row] for row in sheet["rows"]]
     return Table(sheets=sheets, stopped=stopped)
+
+
+def _ods_tables(text: str, max_rows: int, max_cols: int) -> list[dict[str, Any]]:
+    """The grids of the text of an OpenDocument spreadsheet (FV-4).
+
+    The reader gives a sheet as ``## Sheet: name`` and then a line for each
+    row: the reference of its first value, then one field for each column
+    from there. So the grid reads the SAME parse as the chat text, under its
+    caps. A value never holds a tab or a line break (``_FLAT``).
+    """
+    grids: list[_Grid] = []
+    for line in text.split("\n"):
+        if line.startswith("## Sheet: "):
+            grids.append(_Grid(line[len("## Sheet: "):], False, max_rows, max_cols))
+            continue
+        if not grids:
+            continue
+        fields = line.split("\t")
+        ref = _cell_ref(fields[0])
+        if ref is None:
+            continue
+        col, row = ref
+        for offset, value in enumerate(fields[1:]):
+            grids[-1].add(row, col + offset, value)
+    return [g.table() for g in grids]
 
 
 def _delimited_table(
@@ -2098,6 +2128,34 @@ class Slides:
     stopped: bool
 
 
+def _odp_slides(got: Extracted, max_slides: int) -> Slides:
+    """The slides of the text of an OpenDocument presentation (FV-4). The
+    reader gives ``## Slide N``, the paragraphs, and ``### Notes`` and the
+    notes. Bullet levels are not in that text, so every level is 0."""
+    slides: list[dict[str, Any]] = []
+    notes_on = False
+    for line in got.text.split("\n"):
+        if line.startswith("## Slide "):
+            slides.append({"number": len(slides) + 1, "paras": [], "notes": []})
+            notes_on = False
+        elif not slides:
+            continue
+        elif line == "### Notes":
+            notes_on = True
+        else:
+            slides[-1]["notes" if notes_on else "paras"].append(line.translate(_CONTROLS))
+    shown = [
+        {
+            "number": s["number"],
+            "title": s["paras"][0] if s["paras"] else "",
+            "paragraphs": [{"text": t, "level": 0} for t in s["paras"][1:]],
+            "notes": s["notes"],
+        }
+        for s in slides[:max_slides]
+    ]
+    return Slides(slides=shown, total=len(slides), stopped=got.stopped)
+
+
 def extract_slides(
     data: bytes, suffix: str = ".pptx", *, seconds: float | None = None,
     max_slides: int = SLIDES_MAX_SHOWN,
@@ -2109,7 +2167,7 @@ def extract_slides(
     :func:`extract_text`.
     """
     kind = suffix.lower()
-    if kind != ".pptx":
+    if kind not in (".pptx", ".odp"):
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
         raise AttachmentRefused(
@@ -2118,6 +2176,9 @@ def extract_slides(
         )
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
+    if kind == ".odp":
+        got = _odf_text(data, kind, deadline)
+        return _odp_slides(got, max_slides)
     deck, total = _open_deck(data, deadline)
     lines, levels = deck.body.lines, deck.body.levels
     slides: list[dict[str, Any]] = []
@@ -2138,6 +2199,11 @@ def extract_slides(
             "notes": notes,
         })
     return Slides(slides=slides, total=total, stopped=deck.full())
+
+
+#: The kinds that the viewer reads as plain text, and the older Office kinds
+#: that it refuses with their own sentence (FV-4).
+TEXT_PREVIEW_SUFFIXES = frozenset({".odt"}) | frozenset(LEGACY_OFFICE)
 
 
 # ── .pdf ────────────────────────────────────────────────────────────────────

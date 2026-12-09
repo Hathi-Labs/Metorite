@@ -25,7 +25,7 @@ export interface SheetsAnswer {
 
 /** The address of a server preview: the file's own route, with `format=`
  *  (`table` for a sheet, FV-1, and `slides` for a deck, FV-2). */
-export function previewUrl(fileUrl: string, format: "table" | "slides"): string {
+export function previewUrl(fileUrl: string, format: "table" | "slides" | "text"): string {
   return `${fileUrl}${fileUrl.includes("?") ? "&" : "?"}format=${format}`;
 }
 

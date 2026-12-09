@@ -45,7 +45,7 @@ import {
 import { productName } from "@/lib/brand";
 
 /** PDFs and Word docs have no renderer here — offer the download instead. */
-const UNDISPLAYABLE = new Set<ArtifactKind>(["pdf", "docx", "sheet", "deck", "binary"]);
+const UNDISPLAYABLE = new Set<ArtifactKind>(["pdf", "docx", "sheet", "deck", "office", "binary"]);
 
 interface DocumentPaneProps {
   sessionId: string;
