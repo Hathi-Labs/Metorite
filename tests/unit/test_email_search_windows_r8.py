@@ -258,6 +258,9 @@ class TestTheWindows:
         assert small["total_exact"] is False
         # A ranked page names the window that filled it, not its last row.
         assert small["ranked"] is True and small["more_exists"] is True
+        # The page filled in window 2, so it also names the upper bound.
+        assert small["searched_up_to"] == (
+            datetime.now(UTC) - timedelta(days=30)).date().isoformat()
         assert small["searched_back_to"] == (
             datetime.now(UTC) - timedelta(days=90)).date().isoformat()  # filled in window 2
 

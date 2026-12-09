@@ -502,7 +502,7 @@ async def test_a_later_page_that_the_time_limit_cut_is_not_a_no_match() -> None:
         db, sql_for=_sql_for, params={}, offset=3, page_size=3, budget_ms=12000)
     assert page == []
     assert meta["page_unreached"] is True and meta["total_exact"] is False
-    assert total == 3, "at least the rows of the earlier pages, never lower"
+    assert total == 2, "the rows that were read, never the number of the request offset"
 
 
 async def test_a_page_past_the_end_of_the_whole_mailbox_is_still_a_plain_end() -> None:
@@ -537,7 +537,8 @@ def test_an_unreached_page_says_the_time_limit_and_never_no_match(monkeypatch) -
         "emails": [], "total": 25, "total_exact": False, "page_unreached": True,
         "searched_back_to": "2026-03-14"}, query="blades", limit=25, offset=25)
     assert "No emails matched" not in out
-    assert "time limit" in out and "At least 25" in out
+    assert "time limit ended after 25 matches" in out
+    assert "earlier pages" not in out
     assert "days, from_email or one folder" in out
     out, _ = _ask(monkeypatch, {
         "emails": [], "total": 25, "total_exact": False, "page_unreached": True,
@@ -551,8 +552,35 @@ def test_a_ranked_page_says_best_matches_since_the_date(monkeypatch) -> None:
         "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
         "more_exists": True, "ranked": True, "searched_back_to": "2026-11-09",
         "broadened": False}, query="invoice", everywhere=True, limit=2)
-    assert "best matches among the mail since 2026-11-09" in out
-    assert "reach back" not in out
+    assert "best matches since 2026-11-09" in out
+    assert "reach back" not in out and "every match" not in out
+
+
+def test_a_ranked_page_after_the_first_window_says_every_match_then_the_best(monkeypatch) -> None:
+    out, _ = _ask(monkeypatch, {
+        "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
+        "more_exists": True, "ranked": True, "searched_back_to": "2026-09-10",
+        "searched_up_to": "2026-11-09", "broadened": False},
+        query="invoice", everywhere=True, limit=2)
+    assert ("This page shows every match since 2026-11-09, then the best matches "
+            "from 2026-09-10 to 2026-11-09.") in out
+    assert "best matches since" not in out
+
+
+async def test_a_ranked_page_that_fills_in_window_two_names_both_bounds() -> None:
+    # The reviewer's case: window 1 holds two low-rank matches, and window 2
+    # holds the top-rank match. The page is the two low-rank rows plus nothing
+    # of window 2 that it can claim as "the best".
+    low = [_row(1, NOW - timedelta(days=2)), _row(2, NOW - timedelta(days=10))]
+    top = [_row(3, NOW - timedelta(days=40))]
+    db = _FakeDb([low, top])
+    page, _, meta = await w.read_windowed(
+        db, sql_for=_sql_for, params={}, offset=0, page_size=2, budget_ms=12000,
+        ranked=True)
+    assert meta["more_exists"] is True
+    assert meta["searched_up_to"] is not None and meta["searched_back_to"] is not None
+    assert meta["searched_up_to"] > meta["searched_back_to"]
+    assert [r.subject for r in page] == ["s1", "s2"]
 
 
 def test_a_full_page_with_no_more_mail_known_does_not_say_more_exists(monkeypatch) -> None:

@@ -190,10 +190,11 @@ async def read_windowed(
     short, else None; on a full page of a date-ordered read, the date of its
     oldest row; on a full page of a *ranked* read, the lower bound of the
     window that filled it, because the last row of a ranked page is the lowest
-    rank and not the oldest), ``more_exists`` (True when a row past the page
+    rank and not the oldest; ``searched_up_to`` is that window's upper bound,
+    None for the first window), ``more_exists`` (True when a row past the page
     was seen), ``ranked``, ``page_unreached`` (True when the page starts past
     the rows that were collected and the read did not reach the end: the page
-    was never read, and the total is "at least offset"), and ``windows_run``
+    was never read, and the total is the rows that were read), and ``windows_run``
     (for the log line only). The loop
     collects ``offset + page_size`` rows, so a later page works too. Each window
     runs in a savepoint with a time limit of the time left plus a grace. A
@@ -235,11 +236,15 @@ async def read_windowed(
         run, target=offset + page_size, budget_s=budget_s, clock=clock)
     await db.execute(text(_WINDOW_LIMIT_SQL), {"ms": saved})
     back = read.searched_back_to
+    up_to: datetime | None = None
     if read.more and read.filled_in is not None:
         if ranked:
             # Ranked order: the last row is the lowest rank, not the oldest.
-            # The page holds the best matches since the window's lower bound.
+            # The page holds EVERY match of the newer windows, then only the
+            # best rows of this one, so a window after the first needs its
+            # upper bound too (``searched_up_to``).
             back = read.filled_in.lower
+            up_to = read.filled_in.upper
         else:
             # Date order: the last row is the oldest of the page.
             back = getattr(read.rows[-1], "received_at", None) if read.rows else None
@@ -250,9 +255,10 @@ async def read_windowed(
         "searched_back_to": back.date().isoformat() if back else None,
         "more_exists": read.more,
         "ranked": ranked,
+        "searched_up_to": up_to.date().isoformat() if up_to else None,
         "page_unreached": unreached,
         "windows_run": read.windows_run,
     }
-    # An unread page still owes the total of the pages before it.
-    total = max(len(read.rows), offset) if unreached else len(read.rows)
-    return read.rows[offset:offset + page_size], total, meta
+    # The total is the rows that were read. For an unread page it says where
+    # the time limit ended, and "at least" stays true.
+    return read.rows[offset:offset + page_size], len(read.rows), meta
