@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag flip is `enforcement-flip`
 
-Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Design only: no slice is built.
+Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Design only: no slice is built. Round 2 applies the findings of an independent review (SOUND WITH FIXES).
 
 ## What
 
@@ -18,13 +18,13 @@ Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5
 - A create that names a file id gets 422 (`objects_store._refuse_files_on_create`), because `record_id` is NOT NULL with a foreign key.
 - No route takes the bytes of a file. `files_store.put_file` has one caller, the render of D13c.
 - The preview gives each file field a fake value. `sampleRows.one()` gives a fake UUID, and `makeRefusingDoor` gives `sample-<key>-<n>.pdf`.
-- `ai_studio.md` §19.6 says "A `file` field holds an `attachments` id". That is stale. The id is a `studio_record_files` id (migration 523). This row corrects the line.
+- `ai_studio.md` §19.6 said "A `file` field holds an `attachments` id". That was stale. The id is a `studio_record_files` id (migration 523). This row corrects the line.
 
-### The shape in one paragraph
+### The shape
 
-The screen uploads the bytes first. The gateway checks them, puts them in the one object store, and writes a **staged** row with no record. The answer is `{id}`. The screen then saves `{"id": ...}` with the usual create or update.
+The screen asks for a file. The **parent page** opens the native file picker, reads the file that the member picks, and uploads it. The screen never holds the bytes and never names the file. The gateway checks the bytes, puts them in the one object store, and writes a **staged** row with no record. The screen gets `{id, name, mime, size}`.
 
-That write **claims** the staged row for the record. It passes the door, the card and the row rules, as each write does. A later write that removes the file **releases** its row. A daily sweep deletes the staged rows that nobody saved, and each object that no row names.
+The screen then saves `{"id": ...}` with the usual create or update. That write **claims** the staged row for the record. It passes the door, the card and the row rules, as each write does. A later write that removes the file **releases** its row. A daily sweep deletes the released rows, the staged rows that nobody saved, and each object that no row names.
 
 ## The decisions
 
@@ -39,24 +39,33 @@ That write **claims** the staged row for the record. It passes the door, the car
 - Storage costs about $0.02 for each GB each month (D108), and the database disk costs more.
 - The seam checks the org prefix of each key, so the store keeps each tenant apart (D108 item 2).
 
-**The key.** `object_store.put_bytes("studio", data, content_type=<sniffed type>, organization_id=<the session org>)`. So the key is `<org>/studio/<32 hex>`, from `new_key`. The org comes from `user.organization_id`, never from request input (R5). The key has no suffix, and no part of it comes from the name of the file.
+**The key.** `object_store.put_bytes(UPLOAD_SLUG, data, content_type=<the stored type>, organization_id=<the session org>)`.
 
-**The row.** `studio_record_files` keeps the id, the org, the package, the object, the record, the field and the name. It also keeps the sniffed type, the size, `app_version`, `created_by` and three new columns: `sha256`, `source` and `object_key`. `files_store.py` stays the one module that runs SQL on the table.
+- `files_store.UPLOAD_SLUG` is `"studio-files"`. So the key is `<org>/studio-files/<32 hex>`, from `new_key`.
+- The slug is for this upload only. A later Studio writer takes its own slug, so the sweep of Q9 never deletes its keys. A fence holds that only the upload route puts with this slug (slice 2).
+- The org comes from `user.organization_id`, never from request input (R5).
+- The key has no suffix, and no part of it comes from the name of the file.
+
+**The row.** `studio_record_files` keeps the id, the org, the package, the object, the record, the field and the name. It also keeps the stored type, the size, `app_version` and `created_by`. Four columns are new: `sha256`, `source`, `object_key` and `released_at`. `files_store.py` stays the one module that runs SQL on the table.
 
 **Two kinds of row.** A render (D13c) keeps its PDF in `content`, as today. Task 701 (MT-1g) moves those bytes later, and this row moves none of them. An upload holds `object_key`, and `content` is NULL. A CHECK holds that each row has exactly one home for its bytes. The serve route reads both kinds (Q7).
 
-**The prerequisite.** Production has no bucket yet. **MT-1g-2** of `saas_multitenancy.md` must land first: the buckets, the files user, the storage policies, the secrets entry and the nightly copy into the off-box backup. Its Auth provider step OD-9 is OWNER-GATE. The Aroh deployment uses the `gcs` backend instead (`docs/aroh_files_mail_backup.md` §1). There the Storage Object Admin role on the bucket is still missing.
+**The prerequisite.** Production has no bucket yet. **MT-1g-2** of `saas_multitenancy.md` must land first: the buckets, the files user, the storage policies, the secrets entry and the nightly copy into the off-box backup. Its Auth provider step OD-9 is OWNER-GATE. Round 2 adds a list of the keys under one prefix to the done-when of MT-1g-2, because the sweep lists.
+
+The Aroh deployment uses the `gcs` backend instead (`docs/aroh_files_mail_backup.md` §1). There the Storage Object Admin role on the bucket is still missing.
 
 ### Q2. The route and its door order
 
-**Decision.** One route, `POST /studio/packages/{pid}/objects/{name}/files?field=<key>&name=<file name>`, in `routes/studio/files.py`. The body is the bytes of one file. The route names no record. A staged row has `record_id` NULL until a create or an update claims it (Q3). So a new record with a file needs one write and one card, not two.
+**Decision.** One route, `POST /studio/packages/{pid}/objects/{name}/files?field=<key>&name=<file name>`, in `routes/studio/files.py`. The body is the bytes of one file. Only the parent page posts it (Q6).
+
+The route names no record. A staged row has `record_id` NULL until a create or an update claims it (Q3). So a new record with a file needs one write and one card, not two.
 
 **Why no record in the path.** `record_id` is NOT NULL today, so a staged row would need a record that exists. Then a screen that makes a record with a photo needs a card for the create and a second card for the update. A staged row with no record removes that second card.
 
 **The order.** Each check runs before the next one. It follows `invoke._check` and the serve route.
 
 1. The switch `STUDIO_ORGS`, then `STUDIO_FILE_UPLOAD_ORGS`. A dark org gets 404 with no session and no body read.
-2. The ids. A package id that is not a UUID gets 404. An object name outside `NAME_PATTERN` and a field key outside its grammar get 404 too. A name of 0 or more than 255 characters gets 422 `file_invalid`. So does a name with a control character or an invisible character (`acb_skills.untrusted.is_invisible`). The card must draw the whole name (Q3).
+2. The ids. A package id that is not a UUID gets 404. An object name outside `NAME_PATTERN` and a field key outside its grammar get 404 too. A name of 0 or more than 255 characters gets 422 `file_invalid`. So does a name with a control character or an invisible character (`acb_skills.untrusted.is_invisible`). The card must show the whole name (Q3).
 3. The size. No `Content-Length`, or one over `MAX_UPLOAD_BYTES`, gets 413 `file_too_large` before the body read.
 4. The store. `object_store.enabled()` false gets 503 `files_off` with "File uploads are not ready for this workspace yet." before any session.
 5. The residency. For an org on `STUDIO_RESIDENCY_ORGS`, `studio_residency.require_path(org, "object_store")` runs. The registry holds the region of the store as `unknown` until MT-1g-2 lands the Mumbai bucket. So such an org gets 409 `residency_refused` with the sentence of the guard.
@@ -70,20 +79,21 @@ That write **claims** the staged row for the record. It passes the door, the car
    - An object with a `writer` gets 422 `access_denied`, as the render of D13c does. Only its module writes it, so no screen write can claim a file there.
    - The limits of Q5, as a cheap first check, so that a refused upload reads no byte.
    - The session closes.
-7. The body read, with no session open. The read stops past `MAX_UPLOAD_BYTES` with 413, as `invoke._read_body` does.
-8. The sniff and the encode, with no session (Q5). The type comes from the bytes, never from the name or the client.
-9. The put, with no session. A store fault gives 503 `store_unavailable`.
-10. Session B. It runs the checks of step 6 again on a fresh read, as the door runs `_check` twice. It takes the writer slot of the org (`invoke._writer_slot`, 503 `store_busy`).
+7. The upload slots, before the body read (Q5). A member past the bound, or an org past its bound, gets 503 `store_busy` with `Retry-After`. The slots go back when the request ends.
+8. The body read, with no session open. The read stops past `MAX_UPLOAD_BYTES` with 413, as `invoke._read_body` does.
+9. The sniff and the encode, with no session (Q5). The type of the bytes decides, never the name or the client.
+10. The put, with no session. A store fault gives 503 `store_unavailable`.
+11. Session B. It runs the checks of step 6 again on a fresh read, as the door runs `_check` twice. It takes the writer slot of the org (`invoke._writer_slot`, 503 `store_busy`).
     - It locks in the one order of `objects_store.lock_record` and the package delete: the `apps` row `FOR KEY SHARE` first, then `objects_store.lock_org`. The foreign key of the INSERT then needs no new lock class.
     - Under the lock it checks the limits of Q5 again, then writes the staged row and the audit row.
     - A refusal in session B leaves the new object in the store. The sweep of Q9 deletes it after one hour, because no row names it.
-11. The answer is 201 `{id, name, mime, size_bytes}`.
+12. The answer is 201 `{id, name, mime, size_bytes}`.
 
 **The role rules of a write.** They run at the claim, not at the upload. The claim is a create or an update in `objects_store._apply_write`, so `_check_write`, the row rules and the refusal of a hidden key all bind it. An append-only object refuses an update, so only a create can claim a file there.
 
 **No proof of a direct call.** An upload changes no record that anyone can see, so it needs no proof and no card. The write that names the file needs the proof or the card, as each write does (Q3). The BFF forwards an upload only from a page of this origin (Q6).
 
-**Orphans.** The sweep (Q9) deletes a staged row that no write claims within 24 hours. The same sweep deletes an object that no row names and that is older than one hour. That covers a put whose row never committed.
+**Orphans.** The sweep (Q9) deletes a staged row that no write claims within 48 hours. A card lives at most 24 hours (`app_requests.REQUEST_TTL`), so no card that can still spend meets a swept row. The same sweep deletes an object that no row names and that is older than one hour. That covers a put whose row never committed.
 
 **D24b.** D24b planned `POST .../records/{rid}/files` behind `STUDIO_CAPTURE_ORGS`, which was never built. This row replaces that route and that flag. One route and one flag stay.
 
@@ -97,23 +107,24 @@ That write **claims** the staged row for the record. It passes the door, the car
 
 **The claim** (`objects_store._apply_write`, in the SAVEPOINT of the write):
 
-- For each file id that the write adds to a field, the store first reads the rows that the record already holds (`held_files`, as today).
+- For each file id that the write adds to a field, the store first reads the rows that the record already holds (`held_files`). From slice 3 on, `held_files` skips a row with `released_at` set, so a write cannot take back a released file.
 - Each other id must name a staged row of the same org, package, object and field, made by the same member, with `record_id` NULL.
 - ONE UPDATE sets `record_id` on those rows. An id that is not claimed gets 422 with the sentence "Field `x` takes a file that you uploaded to this field. Upload it again."
 - The claim runs on a create as well. This replaces the refusal of D13b-2 (`_refuse_files_on_create`). The reason of that refusal was that no row can name a record that does not exist. A staged row names no record, so the reason goes.
 - A refused write rolls the claim back. A preview write (G4) always rolls back, so it claims nothing.
 - Two writes that claim one staged row cannot both win. The UPDATE needs `record_id IS NULL`, so the second write gets 422.
 
-**The release.** A write can change a file field. Then the store deletes each **upload** row that the old value named and the new value does not name. A render row stays under the sweep of D13c-3 (`drop_replaced`), so the fences of that row keep their meaning. The object goes at the next sweep (Q9).
+**The release.** A write can change a file field. Then the store sets `released_at = now()` on each **upload** row that the old value named and the new value does not name. The row stays until the sweep, so the org total of Q5 still counts its bytes. A render row stays under the sweep of D13c-3 (`drop_replaced`), so the fences of that row keep their meaning.
 
-**The card** shows each file by its name, type and size, never by its id.
+**The card.** Two parts, by the rules of D8 of `AppRequestCard.tsx`:
 
-- `invoke._run_ask` reads that text with `files_store.describe`, from the ids that the digested body names. It reads metadata only and never bytes.
-- `_run_ask` passes the text in the `title` argument of `app_requests.open_request`, after `_card_title(ref)`. For example: "Change a receipt. Attach receipt.jpg (PNG, 2.1 MB)."
-- `open_request` stores the title in `request.card.title`, and `AppRequestCard` draws it. The digest covers the call and the binding only, so the title does not change the digest.
-- The text comes from rows of the server, so a screen cannot change what the card shows. Step 2 of Q2 refused each invisible character of the name, so the card draws the whole name.
+- **The title holds server words only.** `invoke._run_ask` adds them after `_card_title(ref)`, through the `title` argument of `app_requests.open_request`. For example: "Change a receipt. Attach 1 file (PNG, 2.1 MB)." The type and the size come from the staged rows, never from the screen.
+- **The name is a value.** `_run_ask` reads the names with `files_store.describe`, metadata only. It passes them in a new optional `files` argument of `open_request`, which stores them in `request.card.files`. `AppRequestCard` shows each name as one value under the mark "Text from the agent. Check it." (D8 rule 2).
+- The digest covers the call and the binding only, so neither part changes the digest.
 
-### Q4. The `app_version` of an upload, and the new `source`
+**Why the name can be trusted this far.** The parent opens the picker and reads the file (Q6). So the name and the bytes come from the file that the member picked. A screen cannot upload its own bytes under the name of another file.
+
+### Q4. The `app_version` of an upload, and the new columns
 
 **Decision.** An upload writes `app_version` NULL and `source = 'upload'`. A render writes `source = 'render'` from slice 1 on. NULL in `source` means a render row from before this row.
 
@@ -130,17 +141,19 @@ So a later publish that hides the field hides the file too. With a version compa
 **The migration** `<N>_studio_record_files_upload.sql` (R6, expand only). Book `<N>` at build time (R1), and check it again at merge.
 
 - `SET LOCAL lock_timeout = '5s'`, as 595 does.
-- `ADD COLUMN IF NOT EXISTS` for `source TEXT`, `object_key TEXT` and `sha256 TEXT`. Each is nullable with no default.
+- `ADD COLUMN IF NOT EXISTS` for `source TEXT`, `object_key TEXT`, `sha256 TEXT` and `released_at TIMESTAMPTZ`. Each is nullable with no default.
 - `ALTER COLUMN content DROP NOT NULL` and `ALTER COLUMN record_id DROP NOT NULL`. Each one widens what the table takes. Old code writes no NULL there, and each old read binds `record_id = :rid`, so it never meets a staged row.
-- Six CHECKs, each added only while `pg_constraint` lacks its name:
+- Seven CHECKs, each added only while `pg_constraint` lacks its name:
   - `source IS NULL OR source IN ('render', 'upload')`.
   - `(content IS NULL) <> (object_key IS NULL)`: one home for the bytes. Each old row has `content`, so it passes.
-  - `object_key IS NULL OR object_key ~ '^[0-9a-f-]{36}/studio/[0-9a-f]{32}$'`.
+  - `object_key IS NULL OR object_key ~ '^[0-9a-f-]{36}/studio-files/[0-9a-f]{32}$'`.
   - `object_key IS NULL OR split_part(object_key, '/', 1) = organization_id::text`: a row names a key of its own org only.
   - `record_id IS NOT NULL OR source = 'upload'`: only an upload waits for a record.
+  - `released_at IS NULL OR source = 'upload'`: only an upload row is released.
   - `sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'`.
 - `CREATE UNIQUE INDEX IF NOT EXISTS studio_upload_key_idx ON studio_record_files (object_key) WHERE object_key IS NOT NULL`.
-- `CREATE INDEX IF NOT EXISTS studio_upload_member_idx ON studio_record_files (organization_id, created_by, created_at)`.
+- `CREATE INDEX IF NOT EXISTS studio_upload_staged_idx ON studio_record_files (organization_id, created_by, created_at) WHERE record_id IS NULL`.
+- `CREATE INDEX IF NOT EXISTS studio_upload_released_idx ON studio_record_files (organization_id, released_at) WHERE released_at IS NOT NULL`.
 - No rename, no drop, no SET NOT NULL and no backfill. Do not write the text `CREATE TABLE IF NOT EXISTS studio_record_files`, because `test_studio_record_files.py` finds 523 by that text. Give no new index or table a name that starts with `studio_record_files`.
 - The two CHECKs of 523 stay. A NULL `content` makes `size_bytes = octet_length(content)` NULL, and a CHECK passes on NULL. The 10,000,000 byte cap and the three types stay.
 
@@ -150,67 +163,86 @@ So a later publish that hides the field hides the file too. With a version compa
 
 | Limit | Value | Where |
 |---|---|---|
-| One upload, in | 15 MiB (`MAX_CAPTURE_UPLOAD_BYTES` of D24a) | The frame, the parent, the BFF and the route each check it |
+| One upload, in | 15 MiB (`MAX_CAPTURE_UPLOAD_BYTES` of D24a) | The parent, the BFF and the route each check it |
 | One stored image | 3 MiB, after the re-encode (`MAX_CAPTURE_OUTPUT_BYTES`) | `signature_image.encode_capture` |
 | One stored PDF | 10,000,000 bytes (`files_store.MAX_FILE_BYTES`, the CHECK of 523) | The route, after the sniff |
 | Files in one field | 1. A `many` file field holds at most 20 | `objects_store._check_files` |
-| Staged files | At most 20 for each member at one time, as many as a `many` field holds. A staged row lives 24 hours | Session A and session B, then the sweep |
-| Rate | At most 30 uploads for each member in each minute | One COUNT on `studio_upload_member_idx` in session B |
-| Org total | Owner question Q1 below. The recommendation is 1 GB | One SUM of `size_bytes` of the org, under the org lock |
-| At one time | The writer slot of the org, and the encoder slots of D24a | `invoke._writer_slot`, `signature_image.MAX_CHILDREN` |
+| Staged files | At most 20 for each member at one time, as many as a `many` field holds. A staged row lives 48 hours | `studio_upload_staged_idx`, in session A and session B |
+| Uploads in flight | 2 for each member, 3 for each org and 6 in all, in the process | Upload slots in the shape of `invoke._slot`, before the body read |
+| Encodes at one time | 1 for Studio, of the 2 children of `signature_image.MAX_CHILDREN` | A Studio semaphore around `encode_capture` |
+| Rate | 30 uploads for each member in each minute, and 500 in each day, in one package | The upload rows of `app_audit`, in session B |
+| Org total | The pooled quota of D108 item 5. Owner question Q1 | One SUM of `size_bytes` of the org, under the org lock |
 
-A refusal names the limit and the next step, for example "This workspace holds 1 GB of app files, its limit. Remove old files, then try again." The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`.
+A refusal names the limit and the next step. The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`, with "This workspace is at its storage limit. Remove old files, then try again."
+
+**Slots across processes.** The upload slots and the writer slot count in the memory of the process, as `invoke._slot` does. The gateway runs one uvicorn worker (the note of `WRITERS_PER_ORG` in `invoke.py`), so the count of the process is the count of the box. A deploy with N processes allows N times each bound in flight. The checks of session B run in Postgres under the org lock: the staged count, the rate and the org total. So they stay exact for any number of processes.
+
+**The encoder.** `signature_image._SLOT` holds 2 children for each process, and avatars and email signatures share it. A Studio upload first takes its own semaphore of 1, then the shared slot. So at most one Studio encode runs, and one child slot always stays for the other callers. A Studio upload that waits past `SLOT_WAIT_S` gets 503 `busy`.
+
+**The rate.** The rate counts the `app_audit` rows of this member with `detail->>'op' = 'upload'` and the outcome `ok`, in this package. It does not count live file rows. A loop that claims and replaces a file deletes live rows, but its audit rows stay. The index `idx_app_audit_app_kind_at` (migration 114) serves the count. A member can spread uploads over many packages, and the org total bounds that.
+
+**The org total.** It counts each row of the org that holds bytes: staged, claimed, released and render rows. A released row counts until the sweep deletes it. A cascade of a record or package delete removes rows at once. So their bytes leave the total up to one day before they leave the store. The gap is bounded, because each new byte still passes the rate and the total.
+
+**How the total reads the quota.** D108 item 5 gives 5 GB for each seat, pooled for the org. The quota counts the bytes wherever they live (`artifact_management.md` §7.5).
+
+- The gateway reads no seat count today. Seats live in the Customer Console (`customer_console/seats.py`).
+- The meter of AM-5 and its settings `ARTIFACT_SEAT_QUOTA_MB` are not built.
+- So until PLN-15 gives the gateway the storage limit of the org, the count takes one seat: 5 GB for each org.
+- When AM-5 builds the one meter, the meter adds the Studio bytes through `files_store.org_bytes`. One pooled sum then holds artifacts and Studio files. No second meter is built.
 
 **PLN-14.** The smallest plan of a seat allows a file of 100 MB, so the 10 MB cap of this row never goes past a plan. A later rung raises the cap with PLN-14. That needs a new CHECK and a put in parts (`object_store.put_file`).
 
-**The org total and D13c-3 Q1.** The owner chose no org cap for renders on 2026-12-02 (task 4771, option A). The reason was that a render keeps one file for each field. An upload has no such bound, because a member adds files at will. So the total counts each row of the org, and the route refuses only an upload at the cap.
+**The org total and D13c-3 Q1.** The owner chose no org cap for renders on 2026-12-02 (task 4771, option A). The reason was that a render keeps one file for each field. An upload has no such bound, because a member adds files at will. So the route refuses only an upload at the total.
 
-**Why no `door_limiter`.** `door_limiter.py` is the one limiter of the public doors. It keys each count by the hash of a client address. An upload is a member route: the session gives the member and the org, and the table itself is the ledger. One indexed COUNT is exact across processes, and it needs no Redis key.
+**Why no `door_limiter`.** `door_limiter.py` is the one limiter of the public doors. It keys each count by the hash of a client address. An upload is a member route: the session gives the member and the org, and `app_audit` is the ledger. One indexed COUNT is exact across processes, and it needs no Redis key.
 
-**The type.** The route sniffs the magic bytes and nothing else. The name, its extension and the client type are not read.
+**The type.** The route sniffs the magic bytes of the input. The name, its extension and the client type are not read.
 
 - `\x89PNG\r\n\x1a\n` at offset 0 is PNG. `\xff\xd8\xff` is JPEG. Each goes through `encode_capture` (D24a): the confined child applies the EXIF orientation, keeps the long side at most 2048 px, and copies no metadata. So no EXIF, GPS or maker tag survives.
-- `%PDF-` at offset 0 is PDF. The route stores it with no change.
+- The encoder can change the type. A PNG with no clear pixel comes out as a JPEG. So the route takes the stored type from `Encoded.content_type`, never from the sniff of the input. That type sets the `mime` of the row, the `content_type` of the put, the extension of the stored name and the type on the card.
+- `%PDF-` at offset 0 is PDF. The route stores it with no change, and the type is `application/pdf`.
 - Each other type gets 415 `file_type` with "A file is a PDF, a PNG or a JPEG." That includes SVG, HTML, XML, GIF, WebP, HEIC and a PNG with the name `x.pdf`.
-- The stored name keeps the name of the member, with its extension set from the sniffed type.
 
-**The serve headers** of an upload row. `Content-Disposition: attachment` for each type, also for a PDF. `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`. A render row keeps its headers, so its PDF still opens inline.
+**The serve headers** of an upload row. `Content-Disposition: attachment` for each type, also for a PDF. `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`. A render row keeps its headers.
 
-### Q6. The bridge: bytes from the frame to the gateway
+### Q6. The bridge: the parent owns the picker
 
-**Decision.** Three new methods of `window.cc.door` in the screen SDK (`ccBridge.ts` `buildScreenSdk`):
+**Decision.** The parent page opens the picker, reads the file and uploads it. The frame gets only `{id, name, mime, size}` and a thumbnail that the parent made. No byte goes from the frame to the parent. Three new methods of `window.cc.door` in the screen SDK (`ccBridge.ts` `buildScreenSdk`):
 
 | Call | Answer |
 |---|---|
-| `cc.door.upload(file, {object, field})` | `{id, name, mime, size}` |
+| `cc.door.pickFile({object, field, accept})` | `{id, name, mime, size, preview}`, or null when the member cancels |
 | `cc.door.file({object, record, field, id})` | `{name, mime, size, bytes}`, with `bytes` an `ArrayBuffer` |
-| `cc.door.openFile({object, record, field, id})` | `true`. The parent opens the file in a new tab |
+| `cc.door.download({object, record, field, id})` | `true`. The parent starts a download of the file |
 
-**The frame side** (`frameRuntime.ts`, `screenRuntime.ts` `frameDoor`).
+**Why the parent picks.** A frame that uploads its own bytes can put any bytes under the name of the file that the member picked. The card would then show a true name for false bytes. When the parent reads the file, the name, the bytes and the card agree.
 
-- `upload` checks `file instanceof Blob` and `file.size` against `upload_bytes` before any post. Past the cap it rejects with `limit_exceeded` and posts nothing.
-- It reads `await file.arrayBuffer()` and posts `{method: "door.upload", args: [{object, field, name}], buffer}`. The transfer list is `[buffer]`, so the bytes move and are not copied.
-- The SDK `send` takes a transfer list for this one method.
-- `upload` waits at most `upload_seconds` (120 s). The 30 s of `call_seconds` is too short for 15 MiB and the encode.
+**The user activation.** The native picker needs transient user activation (the HTML Standard: `showPicker()` throws `NotAllowedError` without it). The HTML Standard also gives activation to each ancestor of the frame that the member clicks. That step has no origin condition (user activation, the activation notification steps, step 3). So a click in the sandboxed frame lets the parent open the picker for a short time.
+
+- The dispatcher opens the picker at once, with no wait before it. It calls `showPicker()` on a hidden `<input type="file">` of the parent.
+- When the browser refuses (`NotAllowedError`), the parent shows its own button "Choose a file" under the screen. The member clicks it, and the parent opens the picker from that click. That button belongs to the parent too, so the rule of the parent picker holds in both paths.
+- The `cancel` event of the input answers null.
+- A real browser test proves the activation path (slice 7).
 
 **The parent side** (`screenDispatcher`).
 
-- `door.upload` checks the rate first, then `call.buffer instanceof ArrayBuffer`, then `byteLength` against `upload_bytes` again.
-- `jsonBytes` measures an `ArrayBuffer` as `{}`, so it measures only `args`, and the buffer has its own check.
-- One upload runs at a time. At most `uploads_per_mount` (20) run for each frame.
-- A door with no `upload` refuses with "The preview keeps this file on this screen only. It is not saved."
+- `door.pickFile` checks the rate first, then the args: an object name, a field key and an optional `accept`.
+- It checks `file.size` against `upload_bytes` before any read, and refuses past the cap with `limit_exceeded`.
+- It posts the file with `door.upload` of the real door, and waits at most `pick_seconds` (300 s) for the member and the upload.
+- For a PNG or a JPEG, the parent makes the thumbnail with `createImageBitmap` and `OffscreenCanvas.convertToBlob`: a JPEG of at most 512 px. A canvas writes no EXIF and no GPS, so the frame never sees them. The parent sends the thumbnail with the transfer list `[preview]`.
+- One pick runs at a time. At most `uploads_per_mount` (20) run for each frame.
+- A door with no `upload` (the preview) still opens the picker and makes the thumbnail. It sends no byte, and it answers `{id: null, name, mime, size, preview}`.
 - `door.file` takes a slot of the read queue, reads the bytes, checks them against `MAX_FILE_BYTES`, and replies with the transfer list `[bytes]`.
-- `door.openFile` calls `window.open(<serve URL>, "_blank", "noopener")`. The frame has `sandbox="allow-scripts"` only, so it can open no tab and start no download itself.
-- The click in the frame gives user activation to the parent too, and the message comes at once. When the browser still blocks the tab (`window.open` gives null), the parent shows the link "Open <name>" under the screen, and the member clicks it.
-- `door.run` refuses args that hold a `Blob`, a `File` or an `ArrayBuffer`. The reason is "Upload the file with door.upload first, then save its {id}." The frame logs it with `console.error`, as STU-CF-R3 logs an unknown action, so the render check of the draft fails that screen.
+- `door.download` clicks a hidden link of the parent with the serve URL and the `download` attribute. The URL is of the same origin, so the browser saves the file, and no popup rule stops it. The frame has `sandbox="allow-scripts"` only, so it cannot start a download itself.
+- `door.run` refuses args that hold a `Blob`, a `File` or an `ArrayBuffer`. The reason is "Pick the file with door.pickFile first, then save its {id}." The frame logs it with `console.error`, as STU-CF-R3 logs an unknown action, so the render check of the draft fails that screen.
 
-**The limits twin.** `upload_bytes`, `upload_seconds` and `uploads_per_mount` join the `browser` kind of `acb_common/studio_limits.py` and its twin `limits.ts`. The golden file `tests/unit/golden/studio_code_errors.json` holds the two equal.
+**The limits twin.** `upload_bytes`, `pick_seconds` and `uploads_per_mount` join the `browser` kind of `acb_common/studio_limits.py` and its twin `limits.ts`. The golden file `tests/unit/golden/studio_code_errors.json` holds the two equal.
 
-**The real door** (`realDoor.ts`).
+**The real door** (`realDoor.ts`). Only the parent calls these.
 
-- `upload(object, field, name, bytes)` posts the bytes to `/api/studio/packages/<pid>/objects/<object>/files?field=<key>&name=<URL-encoded name>`, with `Content-Type: application/octet-stream`.
+- `upload(object, field, file)` posts the bytes to `/api/studio/packages/<pid>/objects/<object>/files?field=<key>&name=<URL-encoded name>`, with `Content-Type: application/octet-stream`.
 - `file(ref)` reads the serve route and checks `Content-Length` first.
-- `fileUrl(ref)` gives the URL for `openFile`.
+- `fileUrl(ref)` gives the URL for `download`.
 - `writeBody` refuses a `Blob` too, so a block page cannot send `{}` for a file.
 - The real door still gets no `fileAddress`, and `realDoor.test.ts` keeps that pin.
 
@@ -237,14 +269,15 @@ A refusal names the limit and the next step, for example "This workspace holds 1
 
 **The serve route** (`routes/studio/files.py`).
 
-- `files_store.read_file` splits into a metadata read and the bytes. It reads `content` only for a row that has no `object_key`.
+- `files_store.read_file` splits into a metadata read and the bytes. It reads `content` only for a row that has no `object_key`. A released row is never served: the serve needs a visible field that names the id.
 - A `content` row answers as today.
-- For an `object_key` row, the route closes the session and gives back the reader slot. Then it awaits `object_store.iter_chunks(key, organization_id=<the session org>)` and returns a `StreamingResponse` with `Content-Length` set to `size_bytes`.
-- `ObjectNotFound` gives 404, with the one body. `ObjectStoreDisabled` gives 503 `files_off`.
+- For an `object_key` row, the route takes a **stream slot** of the org before the session. The bound is 3 for each org and 6 in all, in the shape of `invoke._slot`. It holds that slot until the last chunk, and the `finally` of the stream gives it back. A viewer also keeps the reader slot until the stream ends.
+- The route reads the row, closes the session, and then awaits `object_store.iter_chunks(key, organization_id=<the session org>)`. It returns a `StreamingResponse` with `Content-Length` set to `size_bytes`.
+- `ObjectNotFound` gives 404, with the one body. `ObjectStoreDisabled` gives 503 `files_off`. That comes only after each check of the door passed, so it tells no one about a file that they cannot read.
 - No database session stays open while the bytes stream.
 - The BFF already passes the bytes of a file answer through as a stream (STU-D13d).
 
-**The frame.** `FRAME_CSP` (`lib/theme/sandbox-frame.ts`) changes `img-src data:` to `img-src data: blob:`. The kit makes a `blob:` URL from the bytes for a thumbnail, and frees it on unmount. A `data:` URL needs no change, but it holds each image in memory as text a third larger. `connect-src 'none'` stays. A PDF never shows inside the frame: the kit offers an Open button that calls `door.openFile`.
+**The frame.** `FRAME_CSP` (`lib/theme/sandbox-frame.ts`) changes `img-src data:` to `img-src data: blob:`. The kit makes a `blob:` URL from the bytes for a thumbnail, and frees it on unmount. A `data:` URL needs no change, but it holds each image in memory as text a third larger. `connect-src 'none'` stays. A PDF never shows inside the frame: the kit offers a Download button that calls `door.download`.
 
 ### Q8. The draft preview
 
@@ -253,7 +286,8 @@ A refusal names the limit and the next step, for example "This workspace holds 1
 - `sampleRows.one()` gives `null` for a `file` field, not a fake UUID.
 - `makeRefusingDoor` drops its `sample-<key>-<n>.pdf` values.
 - The canned Gallery of `sampleDoor.ts` keeps its shipped pictures. Those come from `sampleFileAddress` and no app data. When its rows read the ids from `sampleRowsFor`, the slice sets those ids in `sampleDoor.ts` itself.
-- `FileField` keeps a picked file in the memory of the frame and shows it at once. The sample doors have no `upload`, so the preview never sends a byte. The field shows "The preview keeps this file on this screen only. It is not saved."
+- In the preview, `door.pickFile` opens the picker and gives the thumbnail, with `id: null`. The sample doors have no `upload`, so the preview never sends a byte.
+- `FileField` shows the thumbnail and the line "The preview keeps this file on this screen only. It is not saved."
 - The server rule that a file field takes no sample (`_check_sample_values`) stays.
 
 ### Q9. The audit row and the delete paths
@@ -266,28 +300,52 @@ A refusal names the limit and the next step, for example "This workspace holds 1
 - The row holds no file name, no bytes and no object key.
 - A refusal before the package read writes no row, as at the door. Examples are the switch and a bad id.
 - The audit row of the write that claims a file adds `files_claimed` and `files_released` as counts.
+- The rate of Q5 reads these rows.
 
 **The deletes.** The bytes leave in one place only: the sweep. No route and no write deletes an object. So one module deletes objects, and one test proves it.
 
 | Event | The row | The object |
 |---|---|---|
-| A write replaces or clears the file | The release of Q3 deletes the upload row in the SAVEPOINT | The next sweep |
+| A write replaces or clears the file | The release of Q3 sets `released_at`. The sweep deletes the row | The next sweep |
 | A render replaces the file | `drop_replaced` (D13c-3) | A render row holds no object |
 | A record is deleted | The foreign key cascades | The next sweep |
 | A package is deleted | The foreign key cascades | The next sweep |
-| Nobody saves an upload | The sweep deletes the staged row after 24 hours | The next sweep |
+| Nobody saves an upload | The sweep deletes the staged row after 48 hours | The next sweep |
 | A row never committed after the put | None | The next sweep, after one hour |
 | A member is purged | The rows stay with the records (FO-11) | Stays |
 
 **The sweep** (`gateway/studio/files_sweep.py`), on the model of `package_host/expiry_loop.py`.
 
 - One tick each day, with a first delay after the start, the clock guard and logs of counts only.
-- For each org, in its own `tenant_session(org)`:
-  - `files_store.drop_stale_staged` deletes staged rows older than 24 hours, at most 500 in one tick.
-  - The new seam call `object_store.list_keys("studio", organization_id=org)` lists the keys under `<org>/studio/`. The prefix comes from the tenant check of the seam, never from text of the caller.
-  - For each key older than one hour, `files_store.held_keys` reads which keys a row holds, 1000 in one statement. `object_store.delete` deletes the other keys.
+- For each org, in its own `tenant_session(org)`, the tick runs four steps in this order:
+  1. `files_store.drop_stale_staged` deletes staged rows older than 48 hours, at most 500 in one tick.
+  2. `files_store.drop_released` deletes released rows, at most 500 in one tick.
+  3. The new seam call `object_store.list_keys(UPLOAD_SLUG, organization_id=org)` lists the keys under `<org>/studio-files/`. The prefix comes from the tenant check of the seam, never from text of the caller.
+  4. For each key older than one hour, `files_store.held_keys` reads which keys a row holds, 1000 in one statement. `object_store.delete` deletes the other keys.
+- A failed list writes `studio.files_sweep.list_failed` at the level error, with the org id and the error type. That org then gets no delete of an object in this tick. A failed list never reads as a list with no keys.
+- A failed delete writes an error line too, and the next tick tries again.
 - The org list is the one unbound read. It is a tenant discovery site, registered in `test_db_engine_seam.py`.
 - The switch is `STUDIO_FILE_SWEEP_ENABLED`, a bool with default off that only a restart changes, as `PACKAGE_EXPIRY_ENABLED` is. With the store off, a tick reads nothing.
+
+**The SQL of the stale staged rows.** The predicate goes in the OUTER `WHERE` and in the subselect. The subselect locks with `FOR UPDATE SKIP LOCKED`. Do not copy `_PURGE_CHANGES_SQL` (`objects_store.py`, about lines 2380 to 2386), because it puts the predicate in the subselect only.
+
+```sql
+DELETE FROM studio_record_files
+ WHERE organization_id = <_BOUND_ORG>
+   AND record_id IS NULL AND created_at < :cutoff
+   AND id = ANY(ARRAY(
+       SELECT id FROM studio_record_files
+        WHERE organization_id = <_BOUND_ORG>
+          AND record_id IS NULL AND created_at < :cutoff
+        ORDER BY created_at
+        LIMIT :n
+        FOR UPDATE SKIP LOCKED))
+```
+
+- A claim that holds the row lock makes the sweep skip that row.
+- A sweep that holds the lock first deletes the row. The claim then finds no row with `record_id IS NULL`, and its write gets 422.
+- The outer predicate checks the row again after any wait, so the sweep never deletes a row that a claim committed.
+- `drop_released` has the same shape, with `released_at IS NOT NULL AND released_at < :cutoff` in both places.
 
 **Why a sweep and not a delete in the write.** A cascade of a record or package delete runs no code of ours, so an object delete in the write misses those. A trigger with a queue table fails on an org delete: the new queue row names an org that the same statement deletes. A list of the keys catches each case, also a crash between the put and the INSERT.
 
@@ -304,15 +362,15 @@ A refusal names the limit and the next step, for example "This workspace holds 1
 
 **The kit** (`src/lib/studio/kit/app.tsx`, the `@cc/ui/blocks` exports).
 
-- `FileDrop` stays a picker of files, for example of a CSV that the screen reads. Its doc names `FileField` for a record file.
-- A new `FileField({door, object, field, value, onChange, accept, label})` shows the picked file at once and calls `door.upload`. It then calls `onChange({id})`, and the screen saves that value with `door.run`.
-- A new `FileView({door, object, record, field, value})` reads `door.file`. It draws an image from a `blob:` URL. It shows a PDF as its name and an Open button that calls `door.openFile`.
+- `FileDrop` stays a picker of files that the screen reads, for example a CSV. Its doc names `FileField` for a record file.
+- A new `FileField({door, object, field, value, onChange, accept, label})` calls `door.pickFile` from the click of its button. It shows the thumbnail and the name, then calls `onChange({id})`. The screen saves that value with `door.run`.
+- A new `FileView({door, object, record, field, value})` reads `door.file`. It draws an image from a `blob:` URL. It shows a PDF as its name and a Download button that calls `door.download`.
 - Both take the door as a prop, as `StudioForm` does. A screen passes its own `door`.
 
 **Mira** (`_STUDIO_CODE_FIRST_RULES` in `packages/acb_skills/acb_skills/tool_packs.py`).
 
 - Add `FileField` and `FileView` to the kit list and to KIT SIGNATURES.
-- Add the rule "FILES. A file field holds {id}. Pick and upload with FileField, then save its {id} with door.run create or update. Show a file with FileView. Never put a File in door.run args. FileDrop only picks files that the screen reads."
+- Add the rule "FILES. A file field holds {id}. Use FileField: the member picks the file, and it gives {id}. Save that {id} with door.run create or update. Show a file with FileView. Never put a File in door.run args. FileDrop only picks files that the screen reads."
 
 ### Q11. The fences
 
@@ -320,7 +378,7 @@ Each slice below names its fences. Together they cover five kinds:
 
 - **Hermetic:** the door order, the sniff, the store shape and the migration shape.
 - **R8:** two orgs with the app role and NOBYPASSRLS, on the model of `test_studio_record_files_r8.py`. It runs the claim, the release, the CHECKs, the serve rule and the sweep.
-- **The bridge:** `ccBridge.test.ts` and `frameRuntime.test.ts`.
+- **The bridge:** `ccBridge.test.ts` and `frameRuntime.test.ts`, and one real browser test of the picker.
 - **The kit:** `kit.test.tsx` and `renderEveryExport.test.tsx`.
 - **The browser:** one e2e that uploads a real PNG and a real PDF and reads them back.
 
@@ -328,34 +386,36 @@ Each slice below names its fences. Together they cover five kinds:
 
 Each slice is a task under the epic of WS-STU. The coordinator makes the tasks. The order is the number. Each slice is AGENT-SAFE, and its gate line says so. No slice flips a flag.
 
-**Which fence runs where (R7).** The store cases of `test_object_store.py` skip when `OBJECT_STORE_TEST_ENDPOINT` is not set, and no CI job sets it today. So each CI fence of slices 2, 4 and 5 runs on a fake of the seam functions (`put_bytes`, `iter_chunks`, `list_keys`, `delete`). The cases against a real MinIO are advisory until a CI lane sets the endpoint. Nothing runs `e2e/` in CI (`playwright.config.ts`), so slice 10 is advisory too. The verifier runs it by hand on `scripts/dev_up.sh`.
+**Which fence runs where (R7).** The store cases of `test_object_store.py` skip when `OBJECT_STORE_TEST_ENDPOINT` is not set, and no CI job sets it today. So each CI fence of slices 2, 4 and 5 runs on a fake of the seam functions (`put_bytes`, `iter_chunks`, `list_keys`, `delete`). The cases against a real MinIO are advisory until a CI lane sets the endpoint. Nothing runs `e2e/` in CI (`playwright.config.ts`), so the browser tests of slices 7 and 10 are advisory too. The verifier runs them by hand.
 
 ### Prerequisite: MT-1g-2 (not this row)
 
-The production bucket, the files user, the storage policies, the secrets entry and the nightly copy. `saas_multitenancy.md` owns it. OD-9 is OWNER-GATE. Slices 1 to 10 build and test against a local MinIO or `moto_server`, so they do not wait for it. The flag flip does wait.
+The production bucket, the files user, the storage policies, the secrets entry and the nightly copy. `saas_multitenancy.md` owns it. OD-9 is OWNER-GATE. Round 2 adds a list case to its done-when. Slices 1 to 10 build and test against a local MinIO or `moto_server`, so they do not wait for it. The flag flip does wait.
 
 ### Slice 1: the migration and the store (HIGH, migration)
 
 Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
 
 - **Files.** `infra/postgres/<N>_studio_record_files_upload.sql` (Q4). `gateway/studio/files_store.py`:
+  - `UPLOAD_SLUG = "studio-files"`.
   - `stage_file` writes a row with `record_id` NULL and `source = 'upload'`.
-  - `claim_staged` and `release_files` serve Q3.
+  - `claim_staged` and `release_files` serve Q3. `held_files` skips a released row.
   - `read_file` splits the metadata read from the bytes.
-  - `describe` gives the text of the card.
-  - `held_keys` and `drop_stale_staged` serve the sweep.
+  - `describe` gives the type, the size and the name for the card.
+  - `staged_count` and `org_bytes` serve Q5.
+  - `held_keys`, `drop_stale_staged` and `drop_released` serve the sweep, with the SQL of Q9.
   - `put_file` writes `source = 'render'`.
-  - `RecordFile` gets `object_key`, `source` and `sha256`, and its `content` becomes optional.
+  - `RecordFile` gets `object_key`, `source`, `sha256` and `released_at`, and its `content` becomes optional.
   - Each statement names `_BOUND_ORG`, and no INSERT names the org.
 - **Done when.**
   - The migration runs twice with no error. The INSERT of a render of today, with no new column, still works.
-  - Org B cannot read, claim or release a row of org A.
+  - Org B cannot read, claim, release or sweep a row of org A.
   - A row with both `content` and `object_key`, or with neither, is refused.
-  - A key of another org is refused by the CHECK.
-  - A staged render row is refused.
+  - A key of another org, or with a slug other than `studio-files`, is refused by the CHECK.
+  - A staged render row and a released render row are refused.
   - `files_store.py` is still the one module with SQL on the table.
 - **Fences.**
-  - `test_studio_record_files.py`: `test_the_upload_migration_is_expand_only` allows exactly the two `DROP NOT NULL` lines, and refuses SET NOT NULL, RENAME, DROP COLUMN and TYPE. Also `test_each_upload_statement_names_the_bound_org` and `test_one_module_runs_sql_on_the_table`, unchanged.
+  - `test_studio_record_files.py`: `test_the_upload_migration_is_expand_only` allows exactly the two `DROP NOT NULL` lines, and refuses SET NOT NULL, RENAME, DROP COLUMN and TYPE. Also `test_each_upload_statement_names_the_bound_org`, `test_the_stale_sql_holds_its_predicate_outside_the_subselect` and `test_one_module_runs_sql_on_the_table`, unchanged.
   - `test_studio_file_upload_r8.py` (new, R8): the two-org cases, the CHECKs, and the migration twice with an old INSERT.
   - `test_migration_prefixes.py`, `test_tenancy_boundary.py` and `test_tenant_coverage.py`.
 
@@ -363,22 +423,26 @@ Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
 
 Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT-1g-2 and slice 5.
 
-- **Files.** `routes/studio/files.py` (the POST and the order of Q2), `routes/studio/flags.py`, `flag_registry.py`, `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`.
+- **Files.** `routes/studio/files.py` (the POST, the order of Q2, the upload slots and the Studio encode semaphore), `routes/studio/flags.py`, `flag_registry.py`, `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`.
 - **Done when.**
   - A dark org gets 404 with no session.
   - A viewer gets 403 `read_only`.
   - An undeclared write gets 403 `not_declared`.
   - The store off gives 503 before the body read. A big `Content-Length` gives 413 before the body read.
+  - A member with 2 uploads in flight gets 503 `store_busy` before the body read.
+  - Two Studio encodes never run at one time, and an avatar encode still gets a child while one Studio encode runs.
   - An SVG, an HTML file and a PNG named `x.pdf` are refused by the sniff, and so is a WebP.
   - A JPEG with a GPS tag is stored with no `Exif` bytes.
+  - A PNG with no clear pixel is stored as `image/jpeg`: the row, the put and the name agree.
   - The put runs with no session open.
   - A refusal in session B writes no row and deletes no object. The sweep removes that object later.
   - An org on `STUDIO_RESIDENCY_ORGS` gets 409 `residency_refused` while the region of the store is `unknown`.
-  - The limits of Q5 refuse with their codes.
+  - The 31st upload of a member in one minute gets 429, also after a loop of claims and replaces.
   - The audit row holds no name.
+  - Only `routes/studio/files.py` puts with `UPLOAD_SLUG`.
 - **Fences.**
-  - `test_studio_file_upload.py` (new, hermetic, with a fake store and a fake encoder).
-  - `test_studio_file_upload_r8.py`: the caps under the org lock, where two uploads past the cap give one refusal. Also `test_r8_an_upload_and_a_package_delete_never_deadlock`.
+  - `test_studio_file_upload.py` (new, hermetic, with a fake store and a fake encoder). It holds `test_only_the_upload_route_puts_with_the_upload_slug`, a scan of the tree.
+  - `test_studio_file_upload_r8.py`: the caps under the org lock, where two uploads past the total give one refusal. The rate from `app_audit`. Also `test_r8_an_upload_and_a_package_delete_never_deadlock`.
   - `test_flag_reload.py`, and `test_studio_capture_image.py` unchanged.
 
 ### Slice 3: the claim and the release (HIGH)
@@ -393,7 +457,8 @@ Gate: AGENT-SAFE.
   - A second claim of one row is refused.
   - A refused write keeps the row staged.
   - A preview write claims nothing.
-  - A replace deletes the old upload row and keeps a render row.
+  - A replace sets `released_at` on the old upload row and keeps a render row.
+  - A write that names a released id gets 422.
   - A `many` file field refuses a 21st file.
   - An update of an append-only object cannot claim, and a create of it can.
 - **Fences.**
@@ -405,18 +470,19 @@ Gate: AGENT-SAFE.
 
 Gate: AGENT-SAFE.
 
-- **Files.** `routes/studio/files.py` (`_read`, the stream and the headers), and the BFF file answer (`Content-Security-Policy` passes through).
+- **Files.** `routes/studio/files.py` (`_read`, the stream, the stream slot and the headers), and the BFF file answer (`Content-Security-Policy` passes through).
 - **Done when.**
   - An upload row streams from the store with `attachment` and `Content-Security-Policy: sandbox`.
   - A render row answers as today.
-  - A staged row gives 404, also to the owner.
+  - A staged row and a released row give 404, also to the owner.
   - An upload row stays open to a viewer after a publish that keeps the field visible. It closes after a publish that hides the field.
   - A row with NULL `source` and NULL version stays closed to a viewer.
   - A missing object gives the one 404 body.
   - No session is open during the stream.
-  - The store off gives 503 `files_off`. It comes only after each check of the door passed, so it tells no one about a file that they cannot read.
+  - The stream slot stays taken until the last chunk, and goes back when the client stops reading.
+  - The store off gives 503 `files_off`, only after each check of the door passed.
 - **Fences.**
-  - `test_studio_record_files.py`: the source rule, the headers, and no session in the stream. It runs on a fake store.
+  - `test_studio_record_files.py`: the source rule, the headers, the stream slot and no session in the stream. It runs on a fake store.
   - `test_studio_file_upload_r8.py`: the viewer cases.
   - `route.test.ts` of the BFF.
   - `test_studio_document_render_r8.py`, unchanged.
@@ -425,16 +491,19 @@ Gate: AGENT-SAFE.
 
 Gate: AGENT-SAFE. The start switch `STUDIO_FILE_SWEEP_ENABLED` ships off. Its flip is `enforcement-flip`. The agent names the box and the first counts of the log in the same message.
 
-- **Files.** `acb_common/object_store.py` (`list_keys`, for the s3 and gcs backends), `gateway/studio/files_sweep.py`, `gateway/main.py` (start and stop), and `test_db_engine_seam.py` (the discovery site).
+- **Files.** `acb_common/object_store.py` (`list_keys`, for the s3 and gcs backends), `gateway/studio/files_sweep.py`, `gateway/main.py` (start and stop) and `test_db_engine_seam.py` (the discovery site). The list case of the MT-1g-2 row in `saas_multitenancy.md` is already written, in round 2 of this design.
 - **Done when.**
-  - A staged row older than 24 hours goes, and a saved row stays.
+  - A staged row older than 48 hours goes, and a saved row stays.
+  - A released row goes, and its object goes in the same tick.
+  - A claim that holds its row lock while a tick runs keeps the row. After the claim commits, no tick deletes the row.
   - An orphan key older than one hour goes, and a young orphan stays. A held key stays.
-  - The list of org A never returns a key of org B.
+  - The list of org A never returns a key of org B. The sweep lists only `studio-files`.
+  - A failed list writes `studio.files_sweep.list_failed` and deletes no object of that org.
   - A tick with the store off reads nothing.
   - Clock skew skips the org.
 - **Fences.**
   - `test_object_store_gcs.py` (a fake of Google, runs in CI) and `test_object_store.py` (MinIO, advisory), for `list_keys`. A new hermetic case of `test_object_store.py` checks that the prefix comes from the tenant and never from the caller.
-  - `test_studio_files_sweep_r8.py` (new), on the model of `test_package_expiry_loop_r8.py`. It runs the rows on a real Postgres and the keys on a fake store.
+  - `test_studio_files_sweep_r8.py` (new), on the model of `test_package_expiry_loop_r8.py`. It runs the rows on a real Postgres and the keys on a fake store. It holds `test_r8_a_claim_in_flight_survives_the_sweep`, with two connections.
 
 ### Slice 6: the BFF and the real door (STANDARD)
 
@@ -448,21 +517,28 @@ Gate: AGENT-SAFE.
   - The real door still has no `fileAddress`.
 - **Fences.** `route.test.ts` and `realDoor.test.ts`.
 
-### Slice 7: the bridge (STANDARD)
+### Slice 7: the bridge and the parent picker (STANDARD)
 
 Gate: AGENT-SAFE.
 
-- **Files.** `src/app/build/apps/lib/ccBridge.ts` (the SDK, the dispatcher, the transfer of the reply), `src/lib/studio/screenRuntime.ts` (`frameDoor`), `src/lib/studio/limits.ts`, `acb_common/studio_limits.py` and the golden file.
+- **Files.**
+  - `src/app/build/apps/lib/ccBridge.ts`: the SDK, the dispatcher, the parent picker, the thumbnail and the transfer of the reply.
+  - `src/components/studio/CustomScreen.tsx`: the hidden input and the button "Choose a file".
+  - `src/lib/studio/screenRuntime.ts` (`frameDoor`), `src/lib/studio/limits.ts`, `acb_common/studio_limits.py` and the golden file.
 - **Done when.**
-  - The frame refuses a file over the cap with no post.
-  - The parent refuses an `ArrayBuffer` over the cap.
-  - The bytes move by transfer.
-  - One upload runs at a time, and 20 run in one mount.
-  - A door with no `upload` gives the preview sentence.
+  - No method of the SDK takes bytes from the frame.
+  - A click in the frame that calls `door.pickFile` opens the native picker of the parent, in a real Chromium.
+  - With no activation, the parent shows "Choose a file", and its click opens the picker.
+  - The parent refuses a file over the cap before any read.
+  - The thumbnail holds no EXIF block.
+  - One pick runs at a time, and 20 run in one mount.
+  - A door with no `upload` opens the picker and sends no byte.
   - `door.run` with a `File` is refused and logged.
   - `door.file` replies with the bytes by transfer, and refuses more than 10 MB.
-  - `door.openFile` shows the link "Open <name>" when `window.open` gives null.
-- **Fences.** `ccBridge.test.ts`, `frameRuntime.test.ts` and `test_studio_code_error_codes.py`.
+  - `door.download` starts a download of the file.
+- **Fences.**
+  - `ccBridge.test.ts`, `frameRuntime.test.ts` and `test_studio_code_error_codes.py`.
+  - `e2e/studio-pick-file.spec.ts` (new). It uses the stubbed harness of `e2e/studio-custom-screen.spec.ts`. A click in the frame must fire the `filechooser` event of the page. The stubbed upload route must then get the bytes of the chosen file. Advisory (R7), as each e2e is.
 
 ### Slice 8: the kit, the preview and Mira (STANDARD)
 
@@ -470,9 +546,9 @@ Gate: AGENT-SAFE.
 
 - **Files.** `src/lib/studio/kit/app.tsx` (`FileField`, `FileView`), `src/lib/theme/sandbox-frame.ts` (`img-src data: blob:`), `src/lib/studio/sampleRows.ts`, `src/lib/studio/sampleDoor.ts` if its Gallery needs its own ids, and `tool_packs.py`.
 - **Done when.**
-  - `FileField` shows a picked file at once and gives `{id}` after the upload.
-  - In the preview, `FileField` shows the preview sentence.
-  - `FileView` draws an image and an Open button for a PDF.
+  - `FileField` calls `door.pickFile` from its button, and gives `{id}`.
+  - In the preview, `FileField` shows the thumbnail and the preview sentence.
+  - `FileView` draws an image and a Download button for a PDF.
   - No sample row of the frame holds a file value.
   - The Gallery sample still shows its pictures.
   - The rules of Mira name `FileField`.
@@ -484,37 +560,41 @@ Gate: AGENT-SAFE.
 
 Gate: AGENT-SAFE.
 
-- **Files.** `routes/studio/invoke.py`: `_run_ask` calls `files_store.describe` and passes the text in the `title` argument of `app_requests.open_request`. `AppRequestCard.tsx` needs no change, because it draws `request.card.title`.
-- **Done when.** The card of a write that names a staged file shows its name, type and size, and never its id. The digest of the request does not change. A name of another member, or of another field, adds no text.
-- **Fences.** `test_studio_file_upload_r8.py`: the ask reads metadata only, the title holds the name, and the digest equals the digest of the same call with no file text.
+- **Files.** `routes/studio/invoke.py` (`_run_ask` calls `files_store.describe`), `app_requests.open_request` (the optional `files` argument and `request.card.files`), and `AppRequestCard.tsx` with `src/lib/appRequest.ts` (each name as a value under the agent mark).
+- **Done when.**
+  - The title of the card holds server words only, such as "Attach 1 file (PNG, 2.1 MB)".
+  - The name shows as a value under the mark "Text from the agent. Check it."
+  - The card never shows the id.
+  - The digest of the request does not change.
+  - A name of another member, or of another field, adds nothing.
+- **Fences.** `test_studio_file_upload_r8.py`: the ask reads metadata only, and the digest equals the digest of the same call with no file text. `AppRequestCard.test.ts`: a name is a value and never part of the title.
 
-### Slice 10: the browser test (STANDARD)
+### Slice 10: the browser test of the whole path (STANDARD)
 
 Gate: AGENT-SAFE.
 
 - **Files.** `workbench/control_plane/e2e/studio-file-upload.spec.ts` (new). `scripts/dev_up.sh` gets a local MinIO or `moto_server`, with `OBJECT_STORE_ENABLED` on.
 - **The harness.** `e2e/studio-custom-screen.spec.ts` stubs each route with `page.route` and starts no server. This test needs the real gateway and the confined encoder child. So it runs against `scripts/dev_up.sh`, and it stubs nothing.
 - **Done when.**
-  - A published app with a custom screen takes a real PNG with a GPS tag and a real PDF, each after Approve on its card.
+  - A published app with a custom screen takes a real PNG with a GPS tag and a real PDF. Each goes through the parent picker and Approve on its card.
   - After a reload, the PNG shows as a thumbnail, and its bytes hold no GPS tag.
-  - The PDF downloads with the sha256 of the stored row.
-  - A PDF of 9.9 MB passes from the frame to the store.
-  - A click on Open for the PDF opens a tab, or shows the link of the fallback.
+  - A click on Download for the PDF saves a file with the sha256 of the stored row.
+  - A PDF of 9.9 MB passes from the picker to the store.
 - **Fence.** The e2e itself. It is advisory (R7), because nothing runs `e2e/` in CI. The CI fences of the GPS rule are `test_studio_capture_image.py` and `test_studio_file_upload.py`.
 
 ## The rungs (D211)
 
-- **Rung 1: slices 1 to 10.** Demo task: "AI Studio · Rung 1 demo · attach a receipt photo and a delivery PDF in an app". The owner opens a published app of one pilot org. In a custom screen, the owner adds a photo and a PDF to a record and approves each card. After a reload, the owner sees the photo and opens the PDF. The sweep rides in rung 1, because the flag must not reach an org before removed files lose their bytes.
+- **Rung 1: slices 1 to 10.** Demo task: "AI Studio · Rung 1 demo · attach a receipt photo and a delivery PDF in an app". The owner opens a published app of one pilot org. In a custom screen, the owner picks a photo and a PDF for a record and approves each card. After a reload, the owner sees the photo and downloads the PDF. The sweep rides in rung 1, because the flag must not reach an org before removed files lose their bytes.
 - **Rung 2, one line.** A `many` photo set in the kit, a `FileField` in the block Form of the parent, and the answers of the owner questions.
 - **Rung 3, one line.** Larger files with PLN-14, restricted files with C9 and FO-10, and uploads by viewers when the door opens writes to viewers.
 
 ## Owner questions
 
-**Q1. What org total holds app files until PLN-15 lands?**
+**Q1. Which storage limit holds Studio upload files?**
 
-- **A. 1 GB for each org (recommended).** One constant and one SUM. It bounds a runaway screen and the cost, and it holds about 1,500 photos after the re-encode. PLN-15 replaces it with the storage of the plan.
-- **B. 5 GB for each seat, pooled (D108 item 5).** It needs the count of seats in session B.
-- **C. No org total.** Only the per-file cap, the staged cap and the rate bound an org.
+- **A. The pooled quota of D108 item 5 (recommended).** Studio upload bytes count in the same pool as artifacts: 5 GB for each seat, pooled for the org. The gateway reads no seat count today, and the meter of AM-5 is not built. So until PLN-15 gives the gateway the limit of the org, the count takes one seat: 5 GB for each org. PLN-15 then sets the limit by tier, and AM-5 joins both sums in one meter.
+- **B. The same quota, but no upload before PLN-15.** The flag flip waits until the gateway reads the real limit of the org.
+- **C. No storage limit.** Only the file cap, the staged cap and the rate bound an org.
 
 **Q2. Keep only the 2048 px copy of a photo, or the original too?**
 
@@ -524,10 +604,11 @@ Gate: AGENT-SAFE.
 **Q3. When a member removes a file, when do its bytes go?**
 
 - **A. At the next daily sweep (recommended).** The record history then cannot bring the file back, and a removed photo does not stay in the store.
-- **B. After 30 days.** An undo can bring the file back. It needs a removed state on the row and more storage.
+- **B. After 30 days.** An undo can bring the file back. `held_files` must then take back a released row of the same record and field, and the bytes count for 30 more days.
 
 ## Conflicts with other rows
 
+- **`building_blocks.md` §2, the Files block.** It names `artifacts` as the one seam of stored files, with "Studio file fields" as a user. Its rule is "An app table holds a join, never bytes". Migration 523 (D13b) already started a second table, `studio_record_files`, and the render keeps its PDF bytes there. This row does not rebuild that fork. An upload holds its bytes in the one object store, so its row is metadata and a key, and the rule holds for uploads. The render bytes break the rule until task 701 moves them. Round 2 changes the Files row of `building_blocks.md` to name this path. The storage limit joins the pooled quota of D108 (Q1), so no second meter is built.
 - **D24b** planned this upload with the record in the path and `STUDIO_CAPTURE_ORGS`. Neither was built. STU-FILE wins: one route with no record in the path, and one flag, `STUDIO_FILE_UPLOAD_ORGS`.
 - **D13b-2** refuses a file id on a create. Slice 3 replaces that refusal with the claim (Q3).
 - **§19.11.4 items 7 to 9** describe a BYTEA store that FO-10 encrypts in place. Under D108, an upload holds its bytes in the object store. So FO-10 must encrypt before the put. C9 is not built, so no field is restricted today. When C9 lands, the upload refuses a restricted field until FO-10 lands.
@@ -543,22 +624,23 @@ Gate: AGENT-SAFE.
 - No read audit of a serve. C9 and §19.11.5 own it.
 - No delete of the prefix of a deleted org.
 - No signed URL and no public link.
+- No seat reader in the gateway. PLN-15 owns it.
 
 ## Verify
 
 ```bash
 timeout 900 uv run pytest -q -o timeout_method=thread tests/unit/test_studio_record_files.py tests/unit/test_studio_file_upload.py tests/unit/test_studio_file_field_check.py tests/unit/test_studio_document_render.py tests/unit/test_studio_capture_image.py tests/unit/test_object_store.py tests/unit/test_object_store_gcs.py tests/unit/test_flag_reload.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_code_tools.py tests/unit/test_migration_prefixes.py tests/unit/test_tenancy_boundary.py tests/unit/test_tenant_coverage.py tests/unit/test_db_engine_seam.py
 R8RUN_FRESH=1 ~/lanes/r8run timeout 900 uv run pytest -q -rs tests/unit/test_studio_file_upload_r8.py tests/unit/test_studio_record_files_r8.py tests/unit/test_studio_file_field_check_r8.py tests/unit/test_studio_document_render_r8.py tests/unit/test_studio_files_sweep_r8.py
-cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/build/apps/lib/ccBridge.test.ts src/lib/studio/realDoor.test.ts src/lib/studio/sampleRows.test.ts src/lib/studio/customScreenFrame.test.ts src/lib/studio/kit "src/app/api/studio/[[...path]]/route.test.ts"
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/build/apps/lib/ccBridge.test.ts src/lib/studio/realDoor.test.ts src/lib/studio/sampleRows.test.ts src/lib/studio/customScreenFrame.test.ts src/lib/studio/kit src/components/AppRequestCard.test.ts "src/app/api/studio/[[...path]]/route.test.ts"
 python3 scripts/ai_studio_rows.py check
 ```
 
-Run slice 10 with `scripts/dev_up.sh` and its local store, then `npx playwright test e2e/studio-file-upload.spec.ts`.
+Run slice 7 with `npx playwright test e2e/studio-pick-file.spec.ts`. Run slice 10 with `scripts/dev_up.sh` and its local store, then `npx playwright test e2e/studio-file-upload.spec.ts`.
 
 ## Files
 
 - `infra/postgres/<N>_studio_record_files_upload.sql` (new), `gateway/studio/files_store.py`, `gateway/studio/objects_store.py`, `gateway/studio/files_sweep.py` (new).
-- `gateway/routes/studio/files.py`, `gateway/routes/studio/flags.py`, `gateway/routes/studio/invoke.py`, `gateway/main.py`.
+- `gateway/routes/studio/files.py`, `gateway/routes/studio/flags.py`, `gateway/routes/studio/invoke.py`, `gateway/app_requests.py`, `gateway/main.py`.
 - `acb_common/object_store.py`, `acb_common/flag_registry.py`, `acb_common/studio_limits.py`, `acb_skills/tool_packs.py`.
-- `workbench/control_plane`: `src/app/api/studio/[[...path]]/route.ts`, `src/lib/studio/realDoor.ts`, `src/lib/studio/dataDoor.tsx`, `src/lib/studio/outsideKit/writeBody.ts`, `src/app/build/apps/lib/ccBridge.ts`, `src/lib/studio/screenRuntime.ts`, `src/lib/studio/limits.ts`, `src/lib/studio/kit/app.tsx`, `src/lib/theme/sandbox-frame.ts`, `src/lib/studio/sampleRows.ts`, `e2e/studio-file-upload.spec.ts` (new).
-- `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`, `scripts/dev_up.sh`.
+- `workbench/control_plane`: `src/app/api/studio/[[...path]]/route.ts`, `src/lib/studio/realDoor.ts`, `src/lib/studio/dataDoor.tsx`, `src/lib/studio/outsideKit/writeBody.ts`, `src/app/build/apps/lib/ccBridge.ts`, `src/components/studio/CustomScreen.tsx`, `src/lib/studio/screenRuntime.ts`, `src/lib/studio/limits.ts`, `src/lib/studio/kit/app.tsx`, `src/lib/theme/sandbox-frame.ts`, `src/lib/studio/sampleRows.ts`, `src/components/AppRequestCard.tsx`, `src/lib/appRequest.ts`, `e2e/studio-pick-file.spec.ts` (new), `e2e/studio-file-upload.spec.ts` (new).
+- `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`, `scripts/dev_up.sh`, `project-docs/specs/building_blocks.md`, `project-docs/specs/saas_multitenancy.md`.
