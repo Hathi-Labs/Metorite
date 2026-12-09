@@ -71,6 +71,11 @@ describe("the composers", () => {
     expect(src).toContain("useFileDrop(");
     expect(src).not.toContain("setDragOver");
   });
+  it("EmailDetail calls the drop hook above its `if (!email)` return (rules of hooks)", () => {
+    const src = read("app/email/components/EmailDetail.tsx");
+    expect(src.indexOf("useFileDrop({")).toBeGreaterThan(0);
+    expect(src.indexOf("useFileDrop({")).toBeLessThan(src.indexOf("// Keep state in sync when email changes"));
+  });
   it("the overlay hides from a screen reader", () => {
     expect(read("components/DropOverlay.tsx")).toContain('aria-hidden="true"');
   });
