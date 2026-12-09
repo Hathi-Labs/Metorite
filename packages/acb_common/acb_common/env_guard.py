@@ -634,6 +634,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
+    # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
+    "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The

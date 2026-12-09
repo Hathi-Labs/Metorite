@@ -111,7 +111,9 @@ export default function AppLauncher({
     const t = window.setInterval(() => {
       const el = document.querySelector(`[data-store-section="${CSS.escape(startAt)}"]`);
       if (el || ++tries > 20) window.clearInterval(t);
-      el?.scrollIntoView({ block: "start" });
+      // Only the store's own box scrolls (scrollWithin.ts). scrollIntoView would move each scrolling ancestor.
+      const box = el?.closest<HTMLElement>("[data-app-store]");
+      if (el && box) box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top });
     }, 100);
     return () => window.clearInterval(t);
   }, [open, startAt, building]);

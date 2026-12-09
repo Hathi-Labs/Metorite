@@ -81,7 +81,7 @@ export function AppShell(raw: AppShellProps): ReactElement {
     // The shell answers the width of its own box, not of the screen: a container query. The Studio
     // frame, a phone and a split pane all give the box a width of their own. Side by side from 40rem.
     <div className={cx("@container w-full", className)}>
-      <div className="flex min-h-screen w-full flex-col bg-background text-foreground @[40rem]:flex-row">
+      <div className="flex min-h-dvh w-full flex-col bg-background text-foreground @[40rem]:flex-row">
       <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 @[40rem]:w-56 @[40rem]:border-b-0 @[40rem]:border-r">
         {title ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{title}</div> : null}
         <div className="flex gap-0.5 overflow-x-auto @[40rem]:flex-col @[40rem]:overflow-visible">

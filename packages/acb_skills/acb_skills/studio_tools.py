@@ -7625,7 +7625,7 @@ def _pobjects(value: Any) -> list[str]:
 
 
 def _pcap(text: str) -> str:
-    return text[:1].upper() + text[1:]
+    return (text[0].upper() + text[1:]) if text else text
 
 
 def _pplural(phrase: str) -> str:
@@ -11173,7 +11173,8 @@ _SEEN_PER_RUN = 12
 
 
 def _path_hashes(files: dict[str, str]) -> dict[str, str]:
-    return {p: hashlib.sha256(t.encode("utf-8")).hexdigest()[:16] for p, t in files.items()}
+    # A hash prefix of one text, not a list cut (test_read_tool_paging).
+    return {p: str(hashlib.sha256(t.encode("utf-8")).hexdigest())[:16] for p, t in files.items()}
 
 
 def _touch(table: dict[str, Any], key: str) -> Any:
