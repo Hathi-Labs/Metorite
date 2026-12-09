@@ -42,7 +42,6 @@
  */
 
 import { parseAction } from "@/lib/studio/dataDoor";
-import { STEP_NARRATION_EVENT } from "@/lib/stepNarration";
 import { bareToolName } from "@/lib/toolSteps";
 
 export type Placement = "ask" | "evidence" | "write" | "answer";
@@ -684,7 +683,9 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
   // no test. Only a generative-UI card places itself by it (round 2, P3).
   const placed = (customEvents ?? []).some(
     (e) => (e.name === "generative_ui" && typeof e.segmentCutoff === "number")
-      || e.name === STEP_NARRATION_EVENT);
+      // The literal of `STEP_NARRATION_EVENT`: `lib/stepNarration.ts` reads
+      // this module, so it does not import that one (`stepNarration.test.ts`).
+      || e.name === "step_narration");
   if (!placed) return undefined;
   const chars = segments.reduce((n, s) => n + s.text.length, 0);
   return chars <= CACHED_SEGMENTS_MAX_CHARS ? [...segments] : undefined;

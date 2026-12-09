@@ -9,9 +9,10 @@
  *
  * The rule of a step line: a text segment that a step followed. A tool's
  * `segmentCutoff` is the count of segments when it started, so segment `i` is
- * a step line when a tool has a cutoff above `i`. The segments after the last
- * step are the answer. A finished turn that ended on a step has no text after
- * it, so its last text segment is the answer and not a step line.
+ * a step line when a tool has a cutoff above `i`. Two texts stay answer text:
+ * a text that a card followed (an ask or an answer card, `placementOf`),
+ * because the member must read it beside the card, and the last text of a
+ * finished turn whose body would be empty (a turn that ended on a step).
  *
  * The split blanks a step line in the body and never removes it, because a
  * card's and a tool's cutoff count the segments. With no mark, the message is
@@ -20,12 +21,17 @@
  * Fence: `src/lib/stepNarration.test.ts`.
  */
 
+import { placementOf } from "@/lib/chatPlacement";
 import type { ChatMessage } from "@/lib/chatStore";
 
 /** The CUSTOM event of a run with step lines (`acb_skills.step_narration.EVENT`). */
 export const STEP_NARRATION_EVENT = "step_narration";
 
 type Segment = { id: string; text: string };
+
+/** The kinds of a step whose text before it stays answer text: a card that
+ *  the member answers or reads (`lib/chatPlacement.ts`). */
+const CARD_PLACEMENTS: ReadonlySet<string> = new Set(["ask", "answer"]);
 
 /** True when the turn carries the step-line mark. */
 export function stepNarrationOn(customEvents: ChatMessage["customEvents"]): boolean {
@@ -65,13 +71,18 @@ export function splitStepLines(
     .filter((c): c is number => typeof c === "number" && Number.isInteger(c) && c > 0);
   if (cuts.length === 0) return none;
   const lastCut = Math.min(Math.max(...cuts), segments.length);
+  const tools = m.toolEvents ?? [];
   const steps: number[] = [];
   for (let i = 0; i < lastCut; i++) {
-    if (segments[i].text.trim()) steps.push(i);
+    if (!segments[i].text.trim()) continue;
+    // The steps that started right after this text.
+    const next = Math.min(...cuts.filter((c) => c > i));
+    const card = tools.some((t) => t.segmentCutoff === next && CARD_PLACEMENTS.has(placementOf(t.name) ?? ""));
+    if (!card) steps.push(i);
   }
-  // A finished turn that ended on a step: its last text is the answer.
-  const answered = segments.slice(lastCut).some((s) => s.text.trim());
-  if (!live && !answered) steps.pop();
+  // A finished turn keeps an answer: when every text is a step line, the
+  // last one is the answer.
+  if (!live && segments.every((s, i) => steps.includes(i) || !s.text.trim())) steps.pop();
   if (steps.length === 0) return none;
   const isStep = new Set(steps);
   return {

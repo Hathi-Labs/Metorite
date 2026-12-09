@@ -6958,6 +6958,8 @@ steps. The member opens the trail to read them again.
    tool's `segmentCutoff` is the count of segments when it started, so the
    client needs no new field. The newest text is the answer until a step
    follows it. A turn that ended on a step keeps its last text as the answer.
+   A text before a card stays in the answer, because the member reads it
+   beside the card. A card is an ask or an answer card of `placementOf`.
 5. **A one-step turn has no step line.** The prompt asks for no line before
    the first step, and a text that no step followed is the answer.
 6. **The same on a reload.** The run sends the CUSTOM label event

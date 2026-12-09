@@ -165,6 +165,34 @@ describe("step-lines-end-on-a-step", () => {
   });
 });
 
+describe("step-lines-before-a-card", () => {
+  it("keeps the text before a card that waits on the member as answer text", () => {
+    const draft = "Here is the draft to Lutz. Approve it to send.";
+    const m = play([
+      MARK, ...tool("t-1", "search_company"), ...text("m-1", LINE_1),
+      ...tool("t-2", "read_email"), ...text("m-2", draft),
+      { type: "tool_start", id: "t-3", name: "request_confirmation", args: {} },
+    ]);
+    for (const live of [true, false]) {
+      const split = splitStepLines(m, live);
+      expect(split.lines).toEqual([LINE_1]);
+      expect(split.body?.map((s) => s.text)).toEqual(["", draft]);
+    }
+  });
+
+  it("keeps the text before an answer card as answer text", () => {
+    const intro = "Here are the 4 orders as a table.";
+    const m = play([
+      MARK, ...tool("t-1", "search_company"), ...text("m-1", LINE_1),
+      ...tool("t-2", "read_email"), ...text("m-2", intro),
+      ...tool("t-3", "emit_generative_ui"), { type: "done" },
+    ]);
+    const split = splitStepLines(m, false);
+    expect(split.lines).toEqual([LINE_1]);
+    expect(split.body?.map((s) => s.text)).toEqual(["", intro]);
+  });
+});
+
 describe("step-lines-one-step", () => {
   it("draws no step line for a one-step turn", () => {
     const m = play([MARK, ...tool("t-1", "list_tasks"), ...text("m-1", "You have 3 open tasks."), { type: "done" }]);

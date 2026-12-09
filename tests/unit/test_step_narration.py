@@ -304,9 +304,11 @@ def test_the_stream_yields_the_label_once_right_after_the_phase() -> None:
     assert "_nq(_step_narration" not in src
 
 
-def test_flag_off_sends_no_label(stream, monkeypatch) -> None:  # noqa: F811
+def test_a_run_that_is_no_web_chat_of_the_orchestrator_sends_no_label(stream, monkeypatch) -> None:  # noqa: F811
     _set_flag(monkeypatch, "*")
-    # The stub run is no web chat of the orchestrator, so the decision is off.
+    # The flag names every org, but the stub run is no web chat of the
+    # orchestrator, so the decision is off. The flag off is
+    # test_the_decision_takes_the_web_chat_of_the_orchestrator_only.
     events = stream(_StubAgent([_text("Hello.")]))
     assert _labels(events) == []
     assert events[-1]["type"] == "RUN_FINISHED"
