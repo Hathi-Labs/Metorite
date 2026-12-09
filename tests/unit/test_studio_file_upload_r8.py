@@ -1218,7 +1218,7 @@ def test_r8_the_card_names_each_staged_file_and_the_spend_claims_those(world, ca
     got = _run(world, go)
     card = got["seen"]["card"]
     assert card["title"] == f"Change a record of invoice. Attach 1 file (PDF, {invoke.size_words(len(PDF))})."
-    assert card["files"] == [{"field": "pdf", "name": "Receipt März.pdf"}]
+    assert card["files"] == [{"field": "pdf", "change": "add", "name": "Receipt März.pdf"}]
     assert got["mine"] not in json.dumps(card)
     stored = _stored_request(world, got["rid"])
     plain = request_store.call_digest(
@@ -1230,15 +1230,17 @@ def test_r8_the_card_names_each_staged_file_and_the_spend_claims_those(world, ca
     claimed = _admin(world, "SELECT field_key, name FROM studio_record_files "
                             "WHERE record_id = CAST(:r AS uuid) AND source = 'upload' ORDER BY created_at",
                      r=world.r1)
-    assert [{"field": r[0], "name": r[1]} for r in claimed] == card["files"]
+    assert [{"field": r[0], "name": r[1]} for r in claimed] == [
+        {"field": e["field"], "name": e["name"]} for e in card["files"] if e["change"] == "add"]
 
 
 def test_r8_a_file_of_another_member_or_field_adds_nothing_to_the_card(world, cards) -> None:
-    """STU-FILE Q3, slice 9. The card describes only a staged upload of the
-    member who asks, in the field that the write names. A file of Ben, and a
-    file of Owen that the write puts in another field, add no name and no
-    words to the title. Mutation (2026-12-09): drop the member bind of
-    ``_DESCRIBE_SQL`` -> red."""
+    """STU-FILE Q3, slice 9. The card names only a staged upload of the member
+    who asks, in the field that the write names. A file of Ben, and a file of
+    Owen that the write puts in another field, add no name and no words to the
+    title. Each one shows as ``unknown``, a file that the claim refuses, with
+    no id. Mutation (2026-12-09): drop the member bind of ``_DESCRIBE_SQL`` ->
+    red."""
     async def go() -> dict[str, Any]:
         bens = await _stage(world.a, BEN, world.pid, world.inv, "receipt", name="Ben.pdf")
         other = await _stage(world.a, OWEN, world.pid, world.inv, "pdf", name="Other field.pdf")
@@ -1251,7 +1253,55 @@ def test_r8_a_file_of_another_member_or_field_adds_nothing_to_the_card(world, ca
 
     card = _run(world, go)["card"]
     assert card["title"] == "Change a record of invoice."
-    assert "files" not in card
+    assert card["files"] == [{"field": "receipt", "change": "unknown"},
+                             {"field": "photos", "change": "unknown"}]
+
+
+def test_r8_the_card_names_each_file_that_the_claim_takes_in_any_case_of_the_id(world, cards) -> None:
+    """Verifier P1 of slice 9. ``studio_fields._file`` takes an upper-case id
+    and stores the canonical one, and the claim binds the canonical id. So the
+    card canonicalises each id too. A ``many`` field with one lower-case and one
+    upper-case id names both files, and Approve claims exactly those two. Then
+    a write that keeps one and takes the other out shows ``keep`` and
+    ``remove``, with no id, and the title says "Remove 1 file."
+    Mutation (2026-12-09): compare the raw id in ``_ask_files`` -> red."""
+    async def go() -> dict[str, Any]:
+        one = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Front.pdf")
+        two = await _stage(world.a, OWEN, world.pid, world.inv, "photos", name="Back.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "photos": [{"id": one}, {"id": two.upper()}]}})
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        spent = await _delegated(world, OWEN, "change", None, rid)
+        status2, asked2 = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "photos": [{"id": "{" + one.upper() + "}"}]}})
+        assert status2 == 202, asked2
+        async with tenant_session(world.a) as db:
+            later = await app_requests.read_request(db, org=world.a, member=OWEN,
+                                                    request_id=str(asked2["request_id"]))
+        return {"one": one, "two": two, "seen": seen, "spent": spent, "later": later}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["files"] == [{"field": "photos", "change": "add", "name": "Front.pdf"},
+                             {"field": "photos", "change": "add", "name": "Back.pdf"}]
+    assert card["title"] == (
+        f"Change a record of invoice. Attach 2 files (PDF, {invoke.size_words(2 * len(PDF))}).")
+    status, answer = got["spent"]
+    assert status == 200, answer
+    claimed = _admin(world, "SELECT id::text FROM studio_record_files WHERE record_id = CAST(:r AS uuid) "
+                            "AND field_key = 'photos' AND source = 'upload'", r=world.r1)
+    assert sorted(r[0] for r in claimed) == sorted([got["one"], got["two"]])
+    later = got["later"]["card"]
+    assert later["files"] == [{"field": "photos", "change": "keep"},
+                              {"field": "photos", "change": "remove"}]
+    assert later["title"] == "Change a record of invoice. Remove 1 file."
+    assert got["one"] not in json.dumps(later) and got["two"] not in json.dumps(card)
 
 
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────

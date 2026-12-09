@@ -37,14 +37,24 @@ export interface AppRequestCall {
 }
 
 /**
- * STU-FILE Q3 (slice 9, task 5777). One file that a Studio write attaches: the key of its field, and its name.
- * The gateway reads both from the staged row (`files_store.describe`). The name is the name of the file that
- * the member picked, so the card shows it as a value under the mark, never in the title.
+ * STU-FILE Q3 (slice 9, task 5777). One file of a Studio write, as the gateway describes it (`invoke._ask_files`):
+ * the key of its field and its change. `add` holds the name of the staged upload, the name of the file that the
+ * member picked, so the card shows it as a value under the mark, never in the title. `keep` is a file that the
+ * record already holds, `remove` a file that the write takes out, and `unknown` an id that the claim refuses.
+ * No entry holds an id.
  */
 export interface AppRequestFile {
   field: string;
-  name: string;
+  change: "add" | "keep" | "remove" | "unknown";
+  name?: string;
 }
+
+/** STU-FILE Q3 (D8 rule 1). The words of each change of a file that is not an added file. */
+export const FILE_CHANGE_WORDS: Readonly<Record<Exclude<AppRequestFile["change"], "add">, string>> = Object.freeze({
+  keep: "A file that the record holds",
+  remove: "Removes a file",
+  unknown: "A file that you did not upload to this field. The change will be refused",
+});
 
 /** The server's words for the card. */
 export interface AppRequestCardWords {
@@ -143,8 +153,18 @@ function fieldLabel(rawKey: string): string {
 /** STU-FILE Q3. The files of a card that have the right shape. Any other entry is dropped. */
 export function cardFiles(files: unknown): AppRequestFile[] {
   if (!Array.isArray(files)) return [];
-  return files.filter((f): f is AppRequestFile =>
-    !!f && typeof f === "object" && typeof (f as AppRequestFile).field === "string" && typeof (f as AppRequestFile).name === "string");
+  return files.filter((f): f is AppRequestFile => {
+    if (!f || typeof f !== "object") return false;
+    const e = f as AppRequestFile;
+    if (typeof e.field !== "string") return false;
+    if (e.change === "add") return typeof e.name === "string";
+    return e.change === "keep" || e.change === "remove" || e.change === "unknown";
+  });
+}
+
+/** STU-FILE Q3 (D8 rule 1). One line for each file of a field: the name of an added file, or the words of its change. */
+function fileLines(files: readonly AppRequestFile[]): string {
+  return files.map((f) => (f.change === "add" ? withoutBidi(f.name ?? "") : FILE_CHANGE_WORDS[f.change])).join("\n");
 }
 
 /** `data` with each key of `drop` taken out. */
@@ -160,9 +180,11 @@ function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Reco
  * `body:<key>`), so no field can share the key of the `target` or `if_match`
  * row of the frame (review P3-3).
  *
- * STU-FILE Q3 (slice 9). With `files`, the card names each file by its name, in a row `file:<n>` with the
- * label of its field. The value of each field that `files` names leaves the `data` row, so the card never
- * shows a file id. A `data` row that holds nothing else goes.
+ * STU-FILE Q3 (slice 9, D8 rule 1). With `files`, each file field of the write keeps a row of its own,
+ * `file:<field>`, with the label of the field. Its value has one line for each file: the name of an added
+ * file, "A file that the record holds", "Removes a file", or the words of a file that the claim refuses. So the
+ * member sees each change, and never a file id. The value of the field leaves the `data` row. A `data` row that
+ * holds nothing else goes.
  */
 export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFile[] | null): PayloadRow[] {
   const named = cardFiles(files);
@@ -188,9 +210,10 @@ export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFil
   } else if (body !== undefined && body !== null) {
     rows.push({ key: "body", label: "Body", value: valueText(body) });
   }
-  named.forEach((f, i) => {
-    rows.push({ key: `file:${i}`, label: fieldLabel(f.field), value: valueText(f.name) });
-  });
+  for (const field of fileFields) {
+    const key = withoutBidi(field);
+    rows.push({ key: `file:${key}`, label: fieldLabel(field), value: fileLines(named.filter((f) => f.field === field)) });
+  }
   return rows;
 }
 

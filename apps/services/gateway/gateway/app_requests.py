@@ -264,23 +264,33 @@ def _unshowable(value: Any) -> bool:
     return False
 
 
-#: STU-FILE Q3. The most files of one card: the file fields of one write.
-MAX_CARD_FILES = 100
+#: STU-FILE Q3. The most file entries of one card.
+MAX_CARD_FILES = 200
 _CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
+#: STU-FILE Q3 (D8 rule 1). The change of one file on a card. Only ``add``
+#: holds a name: the name of the staged upload.
+CARD_FILE_CHANGES = frozenset({"add", "keep", "remove", "unknown"})
 
 
 def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, str]]:
-    """STU-FILE Q3. The files of a card as ``{"field", "name"}``, and nothing
-    else. The caller reads them from the staged rows, so a bad shape is a fault
-    of the server, never of the agent."""
+    """STU-FILE Q3. The files of a card as ``{"field", "change"}``, with the
+    ``name`` of an ``add``, and nothing else: no id. The caller reads them from
+    the staged rows and the record, so a bad shape is a fault of the server,
+    never of the agent."""
     out: list[dict[str, str]] = []
     for f in files or ():
-        field, name = f.get("field"), f.get("name")
-        if not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)                 or not isinstance(name, str) or not 0 < len(name) <= 255:
-            raise ValueError("a file of a card is a field key and a name")
-        out.append({"field": field, "name": name})
+        field, change, name = f.get("field"), f.get("change"), f.get("name")
+        if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
+                or change not in CARD_FILE_CHANGES):
+            raise ValueError("a file of a card is a field key and a change")
+        if change == "add":
+            if not isinstance(name, str) or not 0 < len(name) <= 255:
+                raise ValueError("an added file of a card has a name")
+            out.append({"field": field, "change": change, "name": name})
+        else:
+            out.append({"field": field, "change": change})
     if len(out) > MAX_CARD_FILES:
-        raise ValueError("a card names at most 100 files")
+        raise ValueError(f"a card names at most {MAX_CARD_FILES} files")
     return out
 
 
@@ -818,11 +828,12 @@ async def open_request(
     passes neither gets the request of before, with the expiry of
     :data:`REQUEST_TTL` and one unit of the cap.
 
-    STU-FILE Q3 (slice 9, task 5777): *files* are the staged uploads that a
-    Studio write claims, as ``{"field", "name"}``. They go in
-    ``request.card.files``, only when there is one, so the card of each
-    other request stays the same. The card shows each name as a value under
-    the mark of the agent. The digest covers the call and the binding only.
+    STU-FILE Q3 (slice 9, task 5777): *files* are the files of a Studio write,
+    one ``{"field", "change", "name"?}`` for each file (``invoke._ask_files``).
+    They go in ``request.card.files``, only when there is one, so the card of
+    each other request stays the same. The card shows each name as a value
+    under the mark of the agent, and no id. The digest covers the call and the
+    binding only.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)

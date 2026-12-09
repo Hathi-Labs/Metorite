@@ -1315,6 +1315,8 @@ def test_the_files_line_holds_server_words_only() -> None:
                                       size_bytes=48_213)]
     assert invoke._files_line(two) == "Attach 2 files (PNG, PDF, 2.1 MB)."
     assert invoke._files_line([]) == ""
+    assert invoke._files_line(one, removed=2) == "Attach 1 file (PNG, 2.1 MB). Remove 2 files."
+    assert invoke._files_line([], removed=1) == "Remove 1 file."
     assert "evil" not in invoke._files_line(two)
     assert [invoke.size_words(n) for n in (512, 48_213, 2_100_000, 10_000_000)] == ["512 B", "48 KB", "2.1 MB", "10.0 MB"]
 
@@ -1328,14 +1330,32 @@ def test_the_card_reads_metadata_only() -> None:
     assert "created_by = lower(:me)" in sql and "record_id is null" in sql
 
 
-def test_a_card_keeps_only_the_field_and_the_name_of_a_file() -> None:
-    """``open_request`` stores ``{"field", "name"}`` for each file, and refuses any other shape, as a
-    fault of the server."""
+def test_a_card_keeps_only_the_field_the_change_and_the_name_of_a_file() -> None:
+    """``open_request`` stores ``{"field", "change"}`` for each file, with the name of an ``add`` only, and
+    never an id. It refuses any other shape, as a fault of the server."""
     from gateway import app_requests
 
-    assert app_requests._clean_files([{"field": "receipt", "name": "r.png", "id": "x"}]) == [
-        {"field": "receipt", "name": "r.png"}]
+    assert app_requests._clean_files([
+        {"field": "receipt", "change": "add", "name": "r.png", "id": "x"},
+        {"field": "receipt", "change": "keep", "name": "ignored", "id": "y"},
+        {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown"},
+    ]) == [{"field": "receipt", "change": "add", "name": "r.png"}, {"field": "receipt", "change": "keep"},
+           {"field": "photos", "change": "remove"}, {"field": "photos", "change": "unknown"}]
     assert app_requests._clean_files(None) == []
-    for bad in ({"field": "../x", "name": "r"}, {"field": "receipt", "name": ""}, {"field": "receipt", "name": "a" * 256}):
+    for bad in ({"field": "../x", "change": "add", "name": "r"}, {"field": "receipt", "change": "add", "name": ""},
+                {"field": "receipt", "change": "add", "name": "a" * 256}, {"field": "receipt", "change": "swap"},
+                {"field": "receipt", "change": "add"}):
         with pytest.raises(ValueError):
             app_requests._clean_files([bad])
+
+
+def test_the_ask_reads_each_file_id_in_its_canonical_form() -> None:
+    """Verifier P1 of slice 9. ``_canon_file_ids`` reads an id as ``studio_fields._file`` stores it, so an
+    upper-case id, braces, ``urn:uuid:`` and bare hex name one file, as the claim binds it."""
+    from gateway.routes.studio import invoke
+
+    fid = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b"
+    forms = [fid, fid.upper(), "{" + fid + "}", "urn:uuid:" + fid, fid.replace("-", "")]
+    assert invoke._canon_file_ids([{"id": f} for f in forms]) == [fid]
+    assert invoke._canon_file_ids({"id": fid.upper()}) == [fid]
+    assert invoke._canon_file_ids([{"id": "nope"}, {"id": fid, "x": 1}, "text", None]) == []
