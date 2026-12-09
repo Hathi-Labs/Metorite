@@ -1023,10 +1023,14 @@ function MobileBottomNavInner({
     {shellNav && (
       <AppLauncher
         open={launcherOpen}
-        onClose={() => setLauncherOpen(false)}
+        onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
         sections={navSections}
         pathname={pathname}
         hint={launcherHint}
+          startAt={launcherAt}
       />
     )}
     </>
