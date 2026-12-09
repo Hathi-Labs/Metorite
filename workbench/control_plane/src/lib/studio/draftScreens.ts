@@ -501,7 +501,12 @@ export function probeBody(seen: ProbeSeen, entry: string, basedOn: string, notes
  * runtime error made (`again`) replaces the body that this page sent for the same key, and it always goes out.
  */
 export function reportCheck(ledger: CheckLedger, body: CheckBody, again: boolean): { ledger: CheckLedger; send: boolean } {
-  return again ? { ledger: replaceCheck(ledger, body), send: true } : offerCheck(ledger, body);
+  if (again) return { ledger: replaceCheck(ledger, body), send: true };
+  // A first body for a key that holds ANOTHER body: the manifest changed (sample rows, action names) while the
+  // files hash stayed. The new result replaces the stored one. The same body for the same key sends nothing.
+  const held = ledger.get(sentKey(body));
+  if (held && JSON.stringify(held.body) !== JSON.stringify(body)) return { ledger: replaceCheck(ledger, body), send: true };
+  return offerCheck(ledger, body);
 }
 
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */
