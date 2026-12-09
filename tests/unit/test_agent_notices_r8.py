@@ -1512,16 +1512,20 @@ def _edits(n: Any, run: str | None = None) -> list[Any]:
         return list(c.execute(text(sql + " ORDER BY created_at, id"), {"r": run}).fetchall())
 
 
+def _unread_edits(n: Any, run: str) -> list[Any]:
+    return [x for x in _edits(n, run) if x.read_at is None]
+
+
 def _words(*names: str) -> str:
     return f"The task changed: {', '.join(names)}. Read it again with get_task_context."
 
 
-def _last_field_change(n: Any) -> str:
+def _last_field_change(n: Any, task: str | None = None) -> str:
     with n.p.admin_engine.connect() as c:
         return str(c.execute(text(
             "SELECT id FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
             " AND type = 'field_change' ORDER BY created_at DESC LIMIT 1"),
-            {"t": n.task}).scalar())
+            {"t": task or n.task}).scalar())
 
 
 @contextlib.contextmanager
@@ -1542,6 +1546,14 @@ def _run_locked(n: Any, run: str):
 #: The longest answer of an edit while a run is locked: the wait of the notice
 #: (:data:`agent_notices.TASK_CHANGED_LOCK_MS`) and a wide margin.
 _PROMPT_S = 8.0
+#: The hard bound of a call made while a run is locked. A lost
+#: ``lock_timeout`` then turns the test red, and never hangs it.
+_HANG_S = 25.0
+
+
+async def _bounded(call: Any) -> Any:
+    """Await *call*, or fail the test after :data:`_HANG_S` seconds."""
+    return await asyncio.wait_for(call, _HANG_S)
 
 
 @_DB_GATE
@@ -1632,7 +1644,9 @@ class TestEditNotice:
             await _edit(call, n.member, n.task, description=f"Two {uuid.uuid4()}")
             assert [x.body for x in _edits(n, run)] == [_words("description")]
             await _edit(call, n.member, n.task, title=f"New title {uuid.uuid4()}")
-        assert [x.body for x in _edits(n, run)] == [_words("description"), _words("title")]
+        # A new field replaces the waiting notice: one unread notice names both.
+        assert [x.body for x in _unread_edits(n, run)] == [_words("title", "description")]
+        assert len(_edits(n, run)) == 2
 
     async def test_an_edit_after_a_delivery_writes_a_new_notice_before_any_read(
             self, n) -> None:
@@ -1650,7 +1664,28 @@ class TestEditNotice:
             await _edit(call, n.member, n.task, description=f"Second {uuid.uuid4()}")
             second = await _thought(call, n.agent, run)
         assert len(_edits(n, run)) == 2
-        assert [x["body"] for x in second["notices"]] == [_words("description")] * 2
+        # The older notice is read by the server: one edit notice rides.
+        assert [x["body"] for x in second["notices"]] == [_words("description")]
+        assert len(_unread_edits(n, run)) == 1
+
+    async def test_a_pile_of_edit_notices_never_hides_a_pause(self, n) -> None:
+        """P2 of fix round 2. Three edits, each delivered and none read, then a
+        pause. The next post holds ONE edit notice, with the union of the
+        names, and the pause. The three that ride an answer never fill with
+        edit notices."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            for edit in ({"description": f"A {uuid.uuid4()}"}, {"title": f"B {uuid.uuid4()}"},
+                         {"description": f"C {uuid.uuid4()}"}):
+                await _edit(call, n.member, n.task, **edit)
+                await _thought(call, n.agent, run)
+            paused = await _steer(call, n.member, run, "Hold on.", kind="pause")
+            assert paused.status_code == 201, paused.text
+            got = await _thought(call, n.agent, run)
+        kinds = [x["kind"] for x in got["notices"]]
+        assert kinds == ["task_changed", "pause"], got["notices"]
+        assert got["notices"][0]["body"] == _words("title", "description")
+        assert len(_unread_edits(n, run)) == 1
 
     async def test_edit_notices_never_use_up_the_steer_cap(self, n) -> None:
         """P2. Ten delivered edit notices in the hour, then a steer still
@@ -1782,18 +1817,17 @@ class TestEditNotice:
 
     async def test_a_revert_that_restores_an_equal_value_writes_nothing(self, n) -> None:
         """None and the empty text are one value, so a revert between them is
-        no edit."""
+        no edit. The test owns its task: a task that earlier tests edited holds
+        a coalesced ``field_change`` with an old text."""
+        task = b.task(n.p, n.org, MEMBER, n.proj, title="Revert equal")
         async with _session(n.p) as call:
-            run = await _open(n, call)
-            with n.p.admin_engine.begin() as c:
-                c.execute(text("UPDATE pm_tasks SET description = NULL"
-                               " WHERE id = CAST(:t AS uuid)"), {"t": n.task})
-            await _edit(call, n.member, n.task, description=f"Filled {uuid.uuid4()}")
+            run = await _open_on(n, call, task)
+            await _edit(call, n.member, task, description=f"Filled {uuid.uuid4()}")
             with n.p.admin_engine.begin() as c:
                 c.execute(text("UPDATE pm_tasks SET description = ''"
-                               " WHERE id = CAST(:t AS uuid)"), {"t": n.task})
+                               " WHERE id = CAST(:t AS uuid)"), {"t": task})
                 c.execute(text("DELETE FROM pm_agent_run_notices"))
-            activity = _last_field_change(n)
+            activity = _last_field_change(n, task)
             back = await call(n.member, "POST", f"/projects/activities/{activity}/revert")
             assert back.status_code == 200, back.text
         assert _edits(n, run) == []
@@ -1846,7 +1880,7 @@ class TestEditNotice:
             value = f"Locked {uuid.uuid4()}"
             with _run_locked(n, run):
                 started = time.monotonic()
-                got = await _edit(call, n.member, n.task, description=value)
+                got = await _bounded(_edit(call, n.member, n.task, description=value))
                 took = time.monotonic() - started
             assert took < _PROMPT_S, took
             assert got.json()["description"] == value
@@ -1857,14 +1891,16 @@ class TestEditNotice:
     async def test_an_agent_write_and_a_member_edit_at_once_never_deadlock(self, n) -> None:
         async with _session(n.p) as call:
             run = await _open(n, call)
-            answers = await asyncio.gather(
-                *[_thought(call, n.agent, run, f"Step {i}.") for i in range(6)],
+            answers = await _bounded(asyncio.gather(
+                *[_act(call, n.agent, run, type="response", body=f"Step {i}.")
+                  for i in range(6)],
                 *[call(n.member, "PATCH", f"/projects/tasks/{n.task}",
                        {"description": f"Race {i} {uuid.uuid4()}"}) for i in range(6)],
-                return_exceptions=True)
+                return_exceptions=True))
         failed = [a for a in answers if isinstance(a, BaseException)
                   or (hasattr(a, "status_code") and a.status_code >= 400)]
         assert failed == []
+        assert len(answers) == 12
 
     async def test_a_revert_answers_200_promptly_while_the_run_is_locked(self, n) -> None:
         async with _session(n.p) as call:
@@ -1876,7 +1912,8 @@ class TestEditNotice:
             await _thought(call, n.agent, run)
             with _run_locked(n, run):
                 started = time.monotonic()
-                back = await call(n.member, "POST", f"/projects/activities/{activity}/revert")
+                back = await _bounded(call(
+                    n.member, "POST", f"/projects/activities/{activity}/revert"))
                 took = time.monotonic() - started
         assert back.status_code == 200, back.text
         assert took < _PROMPT_S, took
@@ -1900,8 +1937,8 @@ class TestEditNotice:
                 run = await _open(n, call)
                 with _run_locked(n, run):
                     started = time.monotonic()
-                    put = await call(n.member, "PUT",
-                                     f"/projects/tasks/{n.task}/epic-contract", contract)
+                    put = await _bounded(call(
+                        n.member, "PUT", f"/projects/tasks/{n.task}/epic-contract", contract))
                     took = time.monotonic() - started
         finally:
             with n.p.admin_engine.begin() as c:

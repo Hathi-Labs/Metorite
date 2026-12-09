@@ -504,9 +504,12 @@ async def post_agent_notices(
 # is never locked out (D140.2), so the edit must never wait on a run or fail
 # because of one. After the commit the session holds no task lock, so no cycle
 # exists, and ``lock_timeout`` bounds the wait for the run lock. The price: a
-# notice can be lost when the run lock stays busy, or when the process stops
-# between the commit and the notice. The edit always stands, and the holder
-# still learns of it from a refused ``expected_version`` write.
+# notice can be lost when the run lock stays busy, when the client leaves
+# after the commit, or when the process stops between the commit and the
+# notice. A bulk edit also loses the notice of a task whose text committed and
+# whose patch then raised ``TaskPatchError`` (the task is reported as failed).
+# The edit always stands. The holder learns of a lost notice only when it
+# writes with a version that the edit made stale.
 
 _log = get_logger("gateway.projects.agent_notices")
 
@@ -562,24 +565,33 @@ _TASK_RUNS_SQL = (
     " WHERE r.task_id = CAST(:tid AS uuid) AND r.status = ANY(:open)"
     " ORDER BY r.id"
 )
-#: The edit notices that no answer has carried yet. They tell which names a
-#: waiting notice already holds. A notice that an answer carried is read by
-#: the agent, so a later edit must write a new one.
-_UNDELIVERED_CHANGED_SQL = (
-    "SELECT run_id, body FROM pm_agent_run_notices"
+#: The unread edit notices of the runs. At most one for each run holds, because
+#: each new one reads the older ones (:func:`_write_task_changed`), so an
+#: edit notice never pushes a steer or a pause out of the three that ride an
+#: answer. ``delivered_at`` tells a notice that a post already carried.
+_UNREAD_CHANGED_SQL = (
+    "SELECT id, run_id, body, delivered_at IS NOT NULL AS delivered"
+    "  FROM pm_agent_run_notices"
     " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND kind = 'task_changed'"
-    "   AND delivered_at IS NULL"
+    "   AND read_at IS NULL"
+    " ORDER BY created_at, id"
 )
-#: One row for each run. The sender is NULL: an edit notice has no person
-#: sender, so SW-64b never counts it and never sends its bell. The key is new
-#: for each row, so a notice never replays.
+#: The older edit notices that a new one takes over: the server marks them
+#: read, in the transaction of the new notice.
+_READ_CHANGED_SQL = (
+    "UPDATE pm_agent_run_notices SET read_at = clock_timestamp()"
+    " WHERE id = ANY(CAST(:ids AS uuid[])) AND kind = 'task_changed'"
+    "   AND read_at IS NULL"
+)
+#: One row. The sender is NULL: an edit notice has no person sender, so SW-64b
+#: never counts it and never sends its bell. The key is new for each row, so
+#: a notice never replays.
 _INSERT_CHANGED_SQL = (
     "INSERT INTO pm_agent_run_notices"
     " (run_id, kind, body, sender_email, idempotency_key, created_at)"
-    " SELECT x, 'task_changed', :body, NULL,"
-    "        'task_changed:' || CAST(gen_random_uuid() AS text),"
-    "        CAST(:now AS timestamptz)"
-    "   FROM unnest(CAST(:ids AS uuid[])) AS x"
+    " VALUES (CAST(:rid AS uuid), 'task_changed', :body, NULL,"
+    "         'task_changed:' || CAST(gen_random_uuid() AS text),"
+    "         CAST(:now AS timestamptz))"
 )
 _LOCK_WAIT_SQL = "SELECT set_config('lock_timeout', :ms, true)"
 
@@ -587,22 +599,41 @@ _LOCK_WAIT_SQL = "SELECT set_config('lock_timeout', :ms, true)"
 async def _write_task_changed(db: Any, user: UserContext, task_id: str,
                               names: list[str]) -> int:
     """The write of one edit notice, in the session *db*. Returns the number
-    of rows written. See :func:`notify_task_changed` for the rules."""
+    of rows written. See :func:`notify_task_changed` for the rules.
+
+    One run holds at most ONE unread edit notice. A new notice names the union
+    of the unread ones and the new fields, in the fixed order, and it marks
+    the older ones read. A run whose undelivered notice already names each
+    field gets nothing."""
     runs = (await db.execute(
         text(_TASK_RUNS_SQL), {"tid": str(task_id), "open": sorted(NOTICE_STATUSES)},
     )).fetchall()
     ids = [str(r.id) for r in runs if not own_agent(r, user)]
     if not ids:
         return 0
-    held: dict[str, set[str]] = {}
-    for row in (await db.execute(text(_UNDELIVERED_CHANGED_SQL), {"ids": ids})).fetchall():
-        held.setdefault(str(row.run_id), set()).update(task_changed_names_of(row.body))
-    fresh = [i for i in ids if not set(names) <= held.get(i, set())]
-    if not fresh:
-        return 0
-    await db.execute(text(_INSERT_CHANGED_SQL), {
-        "ids": fresh, "body": task_changed_words(names), "now": await _clock(db)})
-    return len(fresh)
+    unread: dict[str, list[Any]] = {}
+    for row in (await db.execute(text(_UNREAD_CHANGED_SQL), {"ids": ids})).fetchall():
+        unread.setdefault(str(row.run_id), []).append(row)
+    now = await _clock(db)
+    written = 0
+    for run_id in ids:
+        older = unread.get(run_id, [])
+        waiting: set[str] = set()
+        every: set[str] = set(names)
+        for row in older:
+            held = set(task_changed_names_of(row.body))
+            every |= held
+            if not row.delivered:
+                waiting |= held
+        if older and set(names) <= waiting:
+            continue
+        if older:
+            await db.execute(text(_READ_CHANGED_SQL), {"ids": [str(r.id) for r in older]})
+        await db.execute(text(_INSERT_CHANGED_SQL), {
+            "rid": run_id, "now": now,
+            "body": task_changed_words([n for n in TASK_CHANGED_NAMES if n in every])})
+        written += 1
+    return written
 
 
 async def notify_task_changed(user: UserContext, edits: Any) -> int:
@@ -622,31 +653,29 @@ async def notify_task_changed(user: UserContext, edits: Any) -> int:
     * *user* is the OWN agent of the run (:func:`own_agent`): the holder
       never hears of its own edit.
     * The run holds an edit notice that no answer carried yet, and it names
-      each field. A person who edits a description ten times then adds one
-      notice, not ten.
+      each field.
 
-    An edit notice never counts in the steer cap (:data:`NOTICE_CAP`). Any
-    error is logged and swallowed: the edit has committed, and a notice that
-    fails is lost, never the edit. The words are fixed
-    (:func:`task_changed_words`). The sender is NULL.
+    Each task gets a session and a commit of its own. A bulk call then never
+    holds the key-share lock of one run while it asks for another, so it
+    cannot deadlock with the fan steer of EOS-3, which locks its runs in the
+    order of the id. An edit notice never counts in the steer cap
+    (:data:`NOTICE_CAP`). Any error is logged and swallowed: the edit has
+    committed, and a notice that fails is lost, never the edit. The words are
+    fixed (:func:`task_changed_words`). The sender is NULL.
     """
     todo = [(str(t), task_changed_names(c)) for t, c in edits]
     todo = [(t, names) for t, names in todo if names]
     if not todo or not agent_notices_allowed(getattr(user, "organization_id", None)):
         return 0
     written = 0
-    try:
-        async with _tenant_session() as db:
-            await db.execute(text(_LOCK_WAIT_SQL), {"ms": f"{TASK_CHANGED_LOCK_MS}ms"})
-            for task_id, names in todo:
-                try:
-                    async with db.begin_nested():
-                        written += await _write_task_changed(db, user, task_id, names)
-                except Exception as exc:  # one task never costs the others
-                    _log.warning("agent_notices.task_changed_lost", task_id=task_id,
-                                 error=type(exc).__name__)
-    except Exception as exc:  # the edit has committed: log, never raise
-        _log.warning("agent_notices.task_changed_failed", error=type(exc).__name__)
+    for task_id, names in todo:
+        try:
+            async with _tenant_session() as db:
+                await db.execute(text(_LOCK_WAIT_SQL), {"ms": f"{TASK_CHANGED_LOCK_MS}ms"})
+                written += await _write_task_changed(db, user, task_id, names)
+        except Exception as exc:  # the edit has committed: log, never raise
+            _log.warning("agent_notices.task_changed_lost", task_id=task_id,
+                         error=type(exc).__name__)
     return written
 
 
