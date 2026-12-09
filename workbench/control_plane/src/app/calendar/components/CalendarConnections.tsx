@@ -227,7 +227,7 @@ function Banner({ tone, children, onDismiss }: { tone: "success" | "error"; chil
  * never from a constant here.
  */
 export function AdminConsentView({ link }: { link: string | null | undefined }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"idle" | "done" | "failed">("idle");
   const note = adminConsentNote(link ?? null, ADMIN_NOTE);
   return (
     <div aria-label="Admin approval" className="mb-2 rounded-md border border-border bg-background/60 p-2 text-[11px] leading-snug">
@@ -249,18 +249,25 @@ export function AdminConsentView({ link }: { link: string | null | undefined }) 
         type="button"
         variant="secondary"
         size="sm"
-        icon={copied ? "Check" : "Copy"}
+        icon={copied === "done" ? "Check" : "Copy"}
         className="mt-1.5"
         disabled={link === undefined}
         onClick={() => {
-          void navigator.clipboard?.writeText(note).then(
-            () => setCopied(true),
-            () => setCopied(false),
+          const write = navigator.clipboard?.writeText(note) ?? Promise.reject(new Error("no clipboard"));
+          void write.then(
+            () => setCopied("done"),
+            () => setCopied("failed"),
           );
         }}
       >
-        {copied ? "Copied" : "Copy note for my admin"}
+        {copied === "done" ? "Copied" : "Copy note for my admin"}
       </Button>
+      {copied === "failed" && (
+        <div role="alert" className="mt-1.5">
+          <p className="text-destructive">The browser did not allow the copy. Select the note below and copy it.</p>
+          <textarea readOnly value={note} rows={6} aria-label="Note for my admin" className="mt-1 w-full rounded border border-border bg-background p-1.5 text-[11px] text-foreground" />
+        </div>
+      )}
     </div>
   );
 }

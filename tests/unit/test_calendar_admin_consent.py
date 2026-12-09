@@ -10,7 +10,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
-
 from gateway.routes.email.transport import oauth
 from gateway.routes.tasks import calendar_connections as cal
 
