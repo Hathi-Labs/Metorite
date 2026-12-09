@@ -1082,6 +1082,39 @@ def test_the_stream_slot_goes_back_when_the_client_stops_reading(world, store) -
     assert files._STREAMS_IN_FLIGHT == {} and store.closed
 
 
+def test_the_stream_slot_goes_back_on_a_disconnect_of_asgi_2_3(world, store) -> None:
+    """uvicorn 0.54 with h11 sends ASGI spec 2.3, so Starlette sends the body
+    in a task group and cancels it on ``http.disconnect``. The client takes one
+    chunk and leaves while the second send waits. The chunks close and the
+    slot goes back. Mutation: drop the ``finally`` of ``_UploadResponse``, and
+    this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    sent: list[bytes] = []
+
+    async def go() -> None:
+        first = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await first.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] != "http.response.body":
+                return
+            if sent:
+                await asyncio.Event().wait()  # the client reads no more
+            sent.append(message.get("body", b""))
+            first.set()
+
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET"}
+        await asyncio.wait_for(resp(scope, receive, send), timeout=10)
+
+    asyncio.run(go())
+    assert sent == [UPLOAD_BYTES[0]]
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
 def test_the_stream_slot_goes_back_when_the_answer_is_never_read(world, store) -> None:
     """An async generator that never starts never runs its ``finally``. The
     stream gives its slots back when it is dropped unread."""
