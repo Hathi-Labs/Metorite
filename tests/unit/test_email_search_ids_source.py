@@ -201,11 +201,24 @@ def test_the_clamp_is_the_cap_of_the_caller() -> None:
 
 def test_the_null_vector_branch_uses_the_expression_of_the_trigger() -> None:
     body = _definition().group(5)
-    assert body.count(search_mod._FTS_VECTOR) == 2, (
+    assert body.count(search_mod._FTS_VECTOR) == 1, (
         "the second branch must match a row with a NULL fts by "
         "transport/search.py::_FTS_VECTOR, byte for byte")
     assert "em.fts IS NULL" in body
-    assert "ORDER BY hit.rank DESC, hit.received_at DESC NULLS LAST, hit.id" in _flat(body)
+
+
+def test_the_function_returns_ids_with_no_order_and_no_rank() -> None:
+    """Fix round 1 of PR 4186. The one caller reads the ids only, and drops a
+    list that reaches the cap. A sort or a rank before the LIMIT would read
+    every match of a common word, so the LIMIT must stop the scan."""
+    d = _definition()
+    assert re.search(r"RETURNS\s+TABLE\s*\(\s*id\s+uuid\s*\)", d.group(3), re.I), d.group(3)
+    body = _flat(d.group(5))
+    assert "ORDER BY" not in body.upper(), body
+    assert "ts_rank" not in body, body
+    assert body.rstrip().endswith(") hit LIMIT v_limit; END"), body
+    # The caller reads the id column only.
+    assert fts_index._CALL_SQL.startswith("SELECT id FROM email_search_ids(")
 
 
 def test_the_function_file_is_one_transaction() -> None:
@@ -213,6 +226,12 @@ def test_the_function_file_is_one_transaction() -> None:
     statements = [_flat(s) for s in sql.split(";") if s.strip()]
     assert statements[0] == "BEGIN"
     assert statements[1] == "CREATE EXTENSION IF NOT EXISTS btree_gin"
+    # The first version returned (id, rank, received_at). CREATE OR REPLACE
+    # cannot change the result type, so the file drops that signature first,
+    # inside the same transaction as the CREATE and the grants.
+    assert statements[2] == ("DROP FUNCTION IF EXISTS public.email_search_ids( "
+                             "uuid[], tsquery, integer, timestamptz, timestamptz)")
+    assert statements[3].startswith("CREATE OR REPLACE FUNCTION public.email_search_ids(")
     assert statements[-1] == "COMMIT"
     assert "CONCURRENTLY" not in sql
 
@@ -464,3 +483,72 @@ async def test_a_hybrid_search_never_takes_the_index_path(monkeypatch) -> None:
     with patch("email_ingestion.email_embeddings.embed_query", no_embed):
         await _search(db, hybrid=True)
     assert _index_statements(db.captured) == []
+
+
+# ── The failure log names the SQLSTATE (fix round 1 of PR 4186) ─────────────
+
+
+class _Orig(Exception):
+    """A driver error with a SQLSTATE, as psycopg and the asyncpg adapter
+    give it."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"driver error {code}")
+        self.sqlstate = code
+
+
+class _FailingDb(_Db):
+    """The mailbox read works. The call of the function raises *exc*."""
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self.exc = exc
+
+    async def execute(self, stmt, params=None):
+        if "email_search_ids(" in str(stmt):
+            raise self.exc
+        return await super().execute(stmt, params)
+
+
+class _Log:
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **kw: Any) -> None:
+        self.lines.append(("warning", event, kw))
+
+    def info(self, event: str, **kw: Any) -> None:
+        self.lines.append(("info", event, kw))
+
+
+@pytest.mark.parametrize(("code", "meaning"), [
+    ("42501", "no EXECUTE on the function"),
+    ("42883", "no such function: 670 not applied"),
+    ("57014", "a time limit cancelled the call"),
+])
+async def test_a_failed_call_logs_its_sqlstate(monkeypatch, code: str, meaning: str) -> None:
+    from sqlalchemy.exc import ProgrammingError
+
+    from gateway.routes.email import core
+
+    log = _Log()
+    monkeypatch.setattr(core, "_log", log)
+    db = _FailingDb(ProgrammingError("SELECT id FROM email_search_ids(...)", {}, _Orig(code)))
+    got = await fts_index.candidate_ids(
+        db, uid="u@example.com", account_id=None, pooled_only=True,
+        tsquery_sql="websearch_to_tsquery('english', :query)", params={"query": "x"})
+    assert got is None, "a failed call takes the old read"
+    assert log.lines == [("warning", "email.fts_index_failed",
+                          {"error": "ProgrammingError", "sqlstate": code})], meaning
+
+
+def test_sqlstate_of_reads_the_driver_error_only() -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    class _Pg(Exception):
+        pgcode = "42501"
+
+    assert fts_index.sqlstate_of(DBAPIError("s", {}, _Orig("42883"))) == "42883"
+    assert fts_index.sqlstate_of(DBAPIError("s", {}, _Pg())) == "42501"
+    assert fts_index.sqlstate_of(RuntimeError("no orig")) is None
+    assert fts_index.sqlstate_of(DBAPIError("s", {}, Exception("no code"))) is None

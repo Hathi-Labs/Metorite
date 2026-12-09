@@ -109,8 +109,8 @@ operator class for `uuid`.
 
 - The tenant comes only from `app.tenant_id`, in the NULLIF form. No parameter
   names an org or a tenant. A session with no tenant gets no row.
-- Each row and its mailbox belong to the bound tenant. The function returns an
-  id, a rank and a date only.
+- Each row and its mailbox belong to the bound tenant. The function returns
+  ids only, with no order and no rank.
 - The gateway gives the mailboxes from the mailbox seam
   (`_owned_accounts_sql`, level `read`), never from request input.
 - The route reads each row again with its own SQL, as the app role. So FORCE
@@ -124,7 +124,14 @@ operator class for `uuid`.
 **The caller.** `transport/fts_index.py` holds the one reader of the flag and
 the one call. A list of 1000 ids, or a failed call, takes the old read. A
 read with the ids takes no FS-2 window, because it reads at most 1000 rows by
-their key.
+their key. The route orders the rows itself. So the function sorts nothing
+and ranks nothing, and its LIMIT stops the read at 1000 rows (fix round 1 of
+PR 4186).
+
+**The failure log.** A failed call writes `email.fts_index_failed` with the
+SQLSTATE of the driver error. 42501 means that the role of the gateway has no
+EXECUTE. 42883 means that 670 is not applied. 57014 means that a time limit
+stopped the call.
 
 **Measured on a scratch base.** The base was on the PC, with Postgres 16 and
 53k mails of one org, and a warm cache (2026-12-10). For a rare word, the old
@@ -139,8 +146,21 @@ planner gets no index for `@@`. Do not move the function to `acb_definer`.
 That role has a `USING (true)` policy, and this function must see one tenant
 only.
 
-**Before a flip.** Apply 670 and 671. Make sure that the role of the gateway
-holds EXECUTE on the function. Nobody has checked that role on production.
+**Before a flip.** An operator does these steps on production, in this order.
+
+1. Apply 670 and 671.
+2. Read the grants of the function:
+   `SELECT proacl FROM pg_proc WHERE oid = 'public.email_search_ids(uuid[],tsquery,integer,timestamptz,timestamptz)'::regprocedure`.
+   PUBLIC (an entry that starts with `=`) and the roles `anon`,
+   `authenticated` and `service_role` must have no entry. The role of the
+   gateway must hold `X`. Nobody has checked that role on production.
+3. Measure a short PREFIX word across more than one mailbox. Use "5", for
+   example: `/email/search` sends it as `5:*`. The GIN index holds the mail of
+   every tenant. For a prefix, it collects the lists of each word with that
+   prefix in all tenants. The tenant filter comes after. Compare the
+   time of the call with the time of the old read.
+4. Measure a word in every mail too, because a cut list runs the old read
+   after the call.
 
 **The fences.** `tests/unit/test_email_search_ids_source.py` pins the text of
 the function and its callers. It also fails when a second SECURITY DEFINER

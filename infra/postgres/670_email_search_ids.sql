@@ -12,7 +12,7 @@
 --   email_search_ids(p_account_ids uuid[], p_query tsquery, p_limit integer,
 --                    p_received_after timestamptz DEFAULT NULL,
 --                    p_received_before timestamptz DEFAULT NULL)
---     RETURNS TABLE (id uuid, rank real, received_at timestamptz)
+--     RETURNS TABLE (id uuid)
 --
 -- The index that it reads, `idx_email_messages_account_fts`, comes in the
 -- next file (`*_email_messages_account_fts_gin.sql`), because CREATE INDEX
@@ -38,8 +38,8 @@
 --     session with no tenant (NULL or '') gets no row.
 --   * Each row is of the bound tenant: `em.organization_id = <tenant>`, and
 --     its mailbox is of the bound tenant too (EXISTS on `email_accounts`).
---   * It returns ids, a rank and a date only. No subject, no body, no
---     address. The caller reads each row again with its own SQL, as the app
+--   * It returns ids only. No subject, no body, no address, no date and no
+--     rank. The caller reads each row again with its own SQL, as the app
 --     role, so FORCE RLS and `mailbox_predicate` check each row a second time.
 --   * The caller gives the mailboxes. The gateway takes them from the
 --     server-side mailbox seam (`_owned_accounts_sql`, level `read`), never
@@ -66,6 +66,21 @@
 -- `p_limit` is clamped to 1..1000. `transport/fts_index.py::INDEX_CAP` is the
 -- same number. A caller that gets the cap back takes the old path, so a cut
 -- list never reaches an answer.
+--
+-- ── No order and no rank (fix round 1 of PR 4186) ───────────────────────────
+--
+-- The one caller reads the ids only, and it throws away a list that reaches
+-- the cap. The route reads the rows again and orders them itself. So the
+-- function computes no rank and sorts nothing: the LIMIT stops the heap reads
+-- at the cap. A word in every mail then costs at most 1000 heap rows here,
+-- not a rank of each match and a sort. The rows of a cut list are any 1000
+-- matches, and no caller reads them.
+--
+-- The first version of this file (never on production) returned
+-- `(id, rank, received_at)`. CREATE OR REPLACE cannot change the type of the
+-- result, so the file drops the function of that signature first. The DROP,
+-- the CREATE and the grants run in one transaction, so no session sees the
+-- function missing or with the default EXECUTE of PUBLIC.
 --
 -- ── A row with no stored vector ─────────────────────────────────────────────
 --
@@ -118,6 +133,9 @@ BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS btree_gin;
 
+DROP FUNCTION IF EXISTS public.email_search_ids(
+    uuid[], tsquery, integer, timestamptz, timestamptz);
+
 CREATE OR REPLACE FUNCTION public.email_search_ids(
     p_account_ids     uuid[],
     p_query           tsquery,
@@ -125,7 +143,7 @@ CREATE OR REPLACE FUNCTION public.email_search_ids(
     p_received_after  timestamptz DEFAULT NULL,
     p_received_before timestamptz DEFAULT NULL
 )
-RETURNS TABLE (id uuid, rank real, received_at timestamptz)
+RETURNS TABLE (id uuid)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -140,9 +158,9 @@ BEGIN
         RETURN;
     END IF;
     RETURN QUERY
-    SELECT hit.id, hit.rank, hit.received_at
+    SELECT hit.id
       FROM (
-            SELECT em.id, ts_rank_cd(em.fts, p_query) AS rank, em.received_at
+            SELECT em.id
               FROM public.email_messages em
              WHERE em.organization_id = v_tenant
                AND em.account_id = ANY (p_account_ids)
@@ -153,9 +171,7 @@ BEGIN
                             WHERE ea.id = em.account_id
                               AND ea.organization_id = v_tenant)
             UNION ALL
-            SELECT em.id,
-                   ts_rank_cd(to_tsvector('english', coalesce(em.subject,'') || ' ' || coalesce(em.body_text,'') || ' ' || coalesce(em.from_address->>'name','') || ' ' || coalesce(em.from_address->>'email','')), p_query),
-                   em.received_at
+            SELECT em.id
               FROM public.email_messages em
              WHERE em.fts IS NULL
                AND em.organization_id = v_tenant
@@ -167,7 +183,6 @@ BEGIN
                             WHERE ea.id = em.account_id
                               AND ea.organization_id = v_tenant)
            ) hit
-     ORDER BY hit.rank DESC, hit.received_at DESC NULLS LAST, hit.id
      LIMIT v_limit;
 END
 $fn$;

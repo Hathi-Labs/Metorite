@@ -19,10 +19,13 @@ route (folder, labels, read state, sender, thread) stays where it was.
 
 **The invariant.** The ids are a superset of the matches of the old read in
 the same scope, or the caller takes the old read. The function returns at
-most :data:`INDEX_CAP` rows. A list that reaches the cap may be cut, so
+most :data:`INDEX_CAP` ids, with no order and no rank, so its LIMIT stops the
+heap reads at the cap. A list that reaches the cap may be cut, so
 :func:`candidate_ids` returns None, and the route runs the old read (the FS-2
 windows, or the scan). A failed call (no EXECUTE grant, a missing function,
 a time limit) returns None too, inside a savepoint, so the session goes on.
+The log line ``email.fts_index_failed`` names the SQLSTATE (42501: no
+EXECUTE, 42883: no function).
 
 **FS-2.** A full list of ids makes the windows of ``transport/windows.py``
 needless: the page reads at most :data:`INDEX_CAP` rows by their primary key.
@@ -70,6 +73,18 @@ def index_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def sqlstate_of(exc: BaseException) -> str | None:
+    """The SQLSTATE of the driver error under a SQLAlchemy error, else None.
+
+    SQLAlchemy keeps the driver error in ``orig``. psycopg and the asyncpg
+    adapter name the code ``sqlstate``, and some adapters ``pgcode``. Each
+    read is getattr-safe, so a non-database error gives None.
+    """
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return code if isinstance(code, str) and code else None
+
+
 async def candidate_ids(
     db: Any, *, uid: str, account_id: str | None, pooled_only: bool,
     tsquery_sql: str, params: dict[str, Any],
@@ -103,7 +118,8 @@ async def candidate_ids(
             ids = [str(r[0]) for r in (await db.execute(
                 text(_CALL_SQL.format(tsquery=tsquery_sql)), call)).fetchall()]
     except Exception as exc:  # the old read is the fallback
-        _log.warning("email.fts_index_failed", error=type(exc).__name__)
+        _log.warning("email.fts_index_failed", error=type(exc).__name__,
+                     sqlstate=sqlstate_of(exc))
         return None
     if len(ids) >= INDEX_CAP:
         _log.info("email.fts_index_cap", ids=len(ids))

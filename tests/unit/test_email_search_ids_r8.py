@@ -434,19 +434,34 @@ class TestTheAnswers:
     async def test_a_call_that_fails_takes_the_old_read(
         self, promoted, app_engine, world, monkeypatch,  # noqa: F811
     ):
+        from gateway.routes.email import core
+
         p = promoted
         me = _user(p, OWNER_1, p.org_a)
+        failed: list[dict[str, Any]] = []
+
+        class _Log:
+            def warning(self, event: str, **kw: Any) -> None:
+                if event == "email.fts_index_failed":
+                    failed.append(kw)
+
+            def __getattr__(self, name: str) -> Any:
+                return lambda *a, **k: None
+
         with p.admin_engine.begin() as c:
             c.execute(text(f"REVOKE EXECUTE ON FUNCTION {_SIG} FROM {_APP_ROLE}"))
         try:
             async def read():
                 return await search_mod.search_messages(user=me, **_SEARCH)
 
+            monkeypatch.setattr(core, "_log", _Log())
             old, new = await _both(p, monkeypatch, read)
         finally:
             with p.admin_engine.begin() as c:
                 c.execute(text(f"GRANT EXECUTE ON FUNCTION {_SIG} TO {_APP_ROLE}"))
         assert _order(new) == _order(old) and new["total"] == old["total"]
+        # The real driver path names the SQLSTATE: 42501 is "no EXECUTE".
+        assert failed and {f["sqlstate"] for f in failed} == {"42501"}, failed
 
     async def test_the_flag_off_never_calls_the_index_path(
         self, promoted, app_engine, world, monkeypatch,  # noqa: F811
