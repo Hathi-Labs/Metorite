@@ -1032,6 +1032,18 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
+chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
+mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
+then the rest. A read stops when the page is full or after about 12 s. The
+answer then carries `total_exact` and `searched_back_to`, and the total of a
+partial read means "at least". `*` lists every org, and the default is empty.
+Empty keeps the old read.
+
+Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
+the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
