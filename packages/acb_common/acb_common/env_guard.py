@@ -352,6 +352,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
+    # candidates from the GIN index, through the one SECURITY DEFINER
+    # function of migration 670. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_INDEX_ORGS",
     # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.

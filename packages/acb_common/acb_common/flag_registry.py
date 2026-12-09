@@ -1623,6 +1623,20 @@ class FlagRegistry(BaseSettings):
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
 
+    # `MAIL_SEARCH_INDEX_ORGS` (FS-5b, task 5873, D264) lists the organization
+    # ids whose keyword mail read (`GET /email/messages` with `query`, and the
+    # text query of `GET /email/search`) takes its candidates from the GIN
+    # index of migration 671, through the SECURITY DEFINER function
+    # `email_search_ids` of migration 670. `*` opens every org. Empty: off,
+    # the default, and each read sends the SQL of before. A list that reaches
+    # the cap, or a call that fails, takes the old read. The one reader is
+    # `gateway.routes.email.transport.fts_index.index_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migrations 670 and 671 applied first. Fences:
+    # tests/unit/test_email_search_ids_source.py and
+    # tests/unit/test_email_search_ids_r8.py.
+    mail_search_index_orgs: str = ""
+
     # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
     # whose chat full-text mail read goes in windows of `received_at`, newest
     # first (one month, three months, one year, then the rest), within a time budget. `*`

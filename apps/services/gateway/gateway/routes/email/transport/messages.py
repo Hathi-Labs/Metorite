@@ -76,6 +76,11 @@ from gateway.routes.email.provider_errors import (
 )
 from gateway.routes.email.quoting import strip_for_reading
 from gateway.routes.email.transport.attachments import _canonical_uuid
+from gateway.routes.email.transport.fts_index import (
+    IDS_CLAUSE,
+    candidate_ids,
+    index_allowed,
+)
 from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
     recipient_clause,
@@ -441,6 +446,23 @@ async def list_messages(
             # FACT. The stored thread status is a classification, and it can
             # read AWAITING before any reply, so the filter does not use it.
             where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
+        # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a keyword read
+        # takes its candidates from the GIN index of migration 671, through
+        # the one SECURITY DEFINER function of 670. The page SQL below stays
+        # as it is, with one more clause, so RLS and the mailbox predicate
+        # check each row again. A cut or failed list keeps the old read. The
+        # clause goes LAST: the near retry rewrites the clause at `from_at`.
+        indexed = False
+        if query and index_allowed(getattr(user, "organization_id", None)):
+            fts_ids = await candidate_ids(
+                db, uid=user.email or "anonymous", account_id=account_id,
+                pooled_only=not thread_id,
+                tsquery_sql="websearch_to_tsquery('english', :query)",
+                params=params, received_after=dt_after, received_before=dt_before)
+            if fts_ids is not None:
+                where_clauses.append(IDS_CLAUSE)
+                params["fts_ids"] = fts_ids
+                indexed = True
 
         where_sql = " AND ".join(where_clauses)
         # Collapse to one row per conversation for the mailbox browse, but never
@@ -487,9 +509,11 @@ async def list_messages(
         page_first = bool(query) and not (listing and from_email)
         # FS-2: the windows serve a chat read that is a plain newest-first
         # full-text query. The near retry of a sender keeps the count first.
+        # FS-5b: a read with the full list of index ids needs no windows.
         windowed = (
             page_first and newest_first_budget_ms > 0 and not thread_id
             and not do_collapse and sort not in ("oldest", "importance")
+            and not indexed
             and windows_allowed(getattr(user, "organization_id", None)))
         total: int | None = None
         near: dict[str, Any] = {}

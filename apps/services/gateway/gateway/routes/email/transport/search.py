@@ -54,6 +54,11 @@ from gateway.routes.email.core import (
     folder_scope,
     router,
 )
+from gateway.routes.email.transport.fts_index import (
+    IDS_CLAUSE,
+    candidate_ids,
+    index_allowed,
+)
 from gateway.routes.email.transport.messages import _also_in_by_message
 from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
@@ -331,6 +336,25 @@ async def search_messages(
                 "sender_category": sender_category,
                 "importance": importance,
             })
+            # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a text
+            # query takes its candidates from the GIN index of migration 671,
+            # through the one SECURITY DEFINER function of 670. It gives the
+            # function this attempt's own match (`match_q`), so the prefix
+            # form and the broadened retry keep their meaning. The SQL below
+            # stays as it is, with one more clause. A cut or failed list
+            # keeps the old read.
+            indexed = False
+            if (text_q and not hybrid
+                    and index_allowed(getattr(user, "organization_id", None))):
+                fts_ids = await candidate_ids(
+                    db, uid=uid, account_id=account_id, pooled_only=True,
+                    tsquery_sql=match_q, params=params,
+                    received_after=_parse_dt(received_after),
+                    received_before=_parse_dt(received_before))
+                if fts_ids is not None:
+                    where.append(IDS_CLAUSE)
+                    params["fts_ids"] = fts_ids
+                    indexed = True
 
             where_sql = " AND ".join(where)
 
@@ -341,8 +365,10 @@ async def search_messages(
             # FS-2: a chat read of a text query goes in windows of received_at,
             # newest first (best match first inside each window), so the read
             # uses the index and ends in a time budget. It reads no COUNT.
+            # FS-5b: a read with the full list of index ids needs no windows.
             windowed = (
                 bool(text_q) and newest_first_budget_ms > 0 and not hybrid
+                and not indexed
                 and windows_allowed(getattr(user, "organization_id", None)))
             total: int | None = None
             if with_total and not windowed:

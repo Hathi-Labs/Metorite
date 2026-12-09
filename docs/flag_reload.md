@@ -1052,6 +1052,20 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
+5873, D264). For each listed org, a keyword read of `GET /email/messages` and
+of `GET /email/search` gets its candidates from the function
+`email_search_ids` of migration 670. That function reads the GIN index of
+migration 671 as its owner. The route then reads the page with its own SQL,
+as the app role, with one more clause on the ids. `*` lists every org, and
+the default is empty. Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.fts_index.index_allowed`. A
+list of 1000 ids or more, or a call that fails, takes the old read. A read
+with the ids takes no FS-2 window. Apply migrations 670 and 671 before a flip.
+The role of the gateway must hold EXECUTE on the function. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
 mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
