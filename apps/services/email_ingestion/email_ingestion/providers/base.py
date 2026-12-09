@@ -547,6 +547,20 @@ class Attachment:
 
 
 @dataclass(frozen=True)
+class MailInvite:
+    """The calendar part of one mail and the sender check of its receiver
+    (WS-CAL CE-16i item 1).
+
+    ``auth_results`` is the FIRST ``Authentication-Results`` header of the
+    mail, or None. ``email_ingestion.sender_auth.verdict`` reads it. A
+    stranger writes ``text``, so it is data only.
+    """
+
+    text: str
+    auth_results: str | None = None
+
+
+@dataclass(frozen=True)
 class InlineImage:
     """One inline part of a mail, which its HTML names with ``cid:``.
 
