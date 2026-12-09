@@ -45,6 +45,7 @@ from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
+    attach_review_wait,
     review_target,
     settle_review,
 )
@@ -1318,6 +1319,9 @@ async def get_task(
         await attach_check(db, [result])
         # WS-64 OP-8 — the chat refuses before its card where this is false.
         await attach_can_delete(db, user, [result], kind="task")
+        # SW-18c (G1) — the wait for review, while the flag is on and a wait
+        # holds. The chat refuses before its card where `can_decide` is false.
+        await attach_review_wait(db, user, row, result)
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.

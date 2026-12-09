@@ -146,6 +146,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # SW-18c: the review of agent work is class C, so a held run gets no card.
+        "approve_agent_work",
         # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
         "ask_person", "withdraw_ask",
         # SW-121c (task 5039): a stand-in is a grant, so its two writes are
