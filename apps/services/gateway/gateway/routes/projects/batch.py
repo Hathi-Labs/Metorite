@@ -22,7 +22,10 @@ this module in their own slices.
    each project.
 4. Each item in memory again: visibility (``not_found``, never a 403), the
    archived project and the ``If-Match`` rule of ``precondition_holds``. A
-   failed item gets its own code, and the rest go on.
+   failed item gets its own code, and the rest go on. Then the write fence
+   of an agent session (SW-16b, ``write_fence.outside_of``): one query for
+   the items that passed, and none for a caller that the fence does not
+   hold. An item outside the fence fails with ``outside_write_fence``.
 5. The items that pass: ONE ``UPDATE`` and the set form of the field-change
    door (``core.record_field_changes``). No query runs inside a loop, and no
    item takes a savepoint.
@@ -101,6 +104,7 @@ from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.tasks import _refuse_agent_values
 from gateway.routes.projects.text_links import MAX_TASKS_PER_SAVE, link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import WRITE_FENCE, outside_of
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -123,6 +127,9 @@ ITEM_FIELD = "field_not_in_batch"
 ITEM_EMPTY = "empty"
 ITEM_INVALID = "invalid"
 ITEM_BUSY = "busy"
+#: SW-16b: the task is outside the write fence of the agent session. The
+#: code of the 403 of each single-task route (``write_fence.WRITE_FENCE``).
+ITEM_FENCE = WRITE_FENCE
 
 #: The SQL type of each field of :data:`BATCH_FIELDS`, the column type of
 #: ``pm_tasks``. The write reads its values through ``jsonb_to_recordset``.
@@ -365,6 +372,15 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
         else []
     )
     passing = _judge(items, rows)
+    # SW-16b: the write fence of an agent session, after the visibility of
+    # step 4, so a hidden task stays `not_found`. One query for the set, and
+    # none for a caller that the fence does not hold.
+    blocked = await outside_of(db, user, [item.key for item in passing])
+    if blocked:
+        for item in passing:
+            if item.key in blocked:
+                item.error = ITEM_FENCE
+        passing = [item for item in passing if item.error is None]
     if not passing:
         return _Written(items=items, after={}, answers={})
     written = (
@@ -504,6 +520,7 @@ __all__ = [
     "ITEM_ARCHIVED",
     "ITEM_BUSY",
     "ITEM_EMPTY",
+    "ITEM_FENCE",
     "ITEM_FIELD",
     "ITEM_INVALID",
     "ITEM_NOT_FOUND",
