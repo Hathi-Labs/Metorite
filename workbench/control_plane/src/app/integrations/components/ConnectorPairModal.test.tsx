@@ -291,7 +291,8 @@ describe("plain words in the dialog (LCJ-2)", () => {
   it("names the kind and the computer in the title of the approval step", () => {
     expect(connectTitle("tally", "OFFICE-PC")).toBe("Connect Tally from OFFICE-PC");
     expect(connectTitle("business-central", "BC-SRV")).toBe("Connect Business Central from BC-SRV");
-    expect(connectTitle(null, "")).toBe("Connect Metorite");
+    expect(connectTitle(null, "")).toBe("Connect a computer");
+    expect(connectTitle("", "OFFICE-PC")).toBe("Connect a computer");
   });
   it("keeps the banned words out of the default title, the menu entry and the refusals", () => {
     const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");

@@ -248,17 +248,22 @@ export function isBcKind(kind: string | null | undefined): boolean {
   return (kind ?? "").trim().toLowerCase() === BC_KIND;
 }
 
-/** The short word of a kind, for a title: "Connect Tally from OFFICE-PC". */
+/**
+ * The short word of a kind, for a title: "Connect Tally from OFFICE-PC".
+ * `KIND_LABEL` says "TallyPrime" and "Business Central (on-premises)", which
+ * is longer than the owner's title, so this small table stays beside it.
+ */
 const KIND_SHORT: Record<string, string> = { tally: "Tally", [BC_KIND]: "Business Central" };
 
 /**
  * LCJ-2 (task 5679): the title of the approval step. The kind comes from the
  * kind table, and the product from the brand layer. A kind with no entry
- * shows as the server sent it. With no kind, the title names the product.
+ * shows as the server sent it. With no kind, the title is the plain default.
  */
 export function connectTitle(kind: string | null | undefined, machine: string | null | undefined): string {
   const k = (kind ?? "").trim();
-  const what = KIND_SHORT[k.toLowerCase()] ?? (k || productName());
+  if (!k) return "Connect a computer";
+  const what = KIND_SHORT[k.toLowerCase()] ?? k;
   const where = (machine ?? "").trim();
   return where ? `Connect ${what} from ${where}` : `Connect ${what}`;
 }

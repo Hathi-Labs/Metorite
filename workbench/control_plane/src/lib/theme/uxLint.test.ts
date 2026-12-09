@@ -105,12 +105,12 @@ describe("U1", () => {
 
 describe("U2", () => {
   it("flags each raw term", () => {
-    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "kind: browser", "The manifest says", "«ticket»", "Pair a local connector", "The registry name", "Pair it again", "Open port 9000", "An MCP server"])
+    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "kind: browser", "The manifest says", "«ticket»", "Pair a local connector", "The registry name", "Pair it again"])
       expect(only("U2", `<p>${bad}</p>`), bad).toHaveLength(1);
   });
 
   it("passes ordinary prose", () => {
-    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources", "Be Kind to each other", "A pair of shoes", "Connect Tally from OFFICE-PC", "The airport is near", "Export the report"])
+    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources", "Be Kind to each other", "A pair of shoes", "Connect Tally from OFFICE-PC", "The airport is near", "Export the report", "Add an MCP server", "Port"])
       expect(only("U2", `<p>${ok}</p>`), ok).toEqual([]);
   });
 });

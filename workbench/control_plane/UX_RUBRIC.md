@@ -43,7 +43,7 @@ checks it by eye.
 | Id | Rule | Source | Rank | Fence |
 |---|---|---|---|---|
 | U1 | No member-visible snake_case or dotted id, such as `ticket_reply` or `object:x.list`. An email, a URL, a file name, a version and `e.g.` pass | few terms | P1 | `uxLint.test.ts` › U1 |
-| U2 | No raw internal term: "ops:", "Kind", "Action sets", "View sources", "slug", "manifest", "local connector", "registry name", "pair", "MCP", "port", or the marks « and » | few terms | P1 | `uxLint.test.ts` › U2 |
+| U2 | No raw internal term: "ops:", "Kind", "Action sets", "View sources", "slug", "manifest", "local connector", "registry name", "pair", or the marks « and ». "MCP" and "port" are banned in the connector screens only, and `ConnectorPairModal.test.tsx` fences them | few terms | P1 | `uxLint.test.ts` › U2 |
 | U3 | No list of 3 or more rows that say "None" or "None yet" | a setup screen shows the result | P2 | `uxLint.test.ts` › U3 |
 | U4 | The first viewport of an app page shows the app's own content, not a settings, install or lifetime card | the app first, the admin second | P1 | `uxLint.test.ts` › U4 |
 | U5 | No name cut with an ellipsis where it could wrap | complaint 2026-12-08, cut names in the app grid | P2 | `uxLint.test.ts` › U5 |
