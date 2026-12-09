@@ -531,9 +531,13 @@ class Chunks:
 
     An async generator that never starts never runs its ``finally``. So a
     caller that drops the answer before the first chunk would leave the body
-    of the store open. This iterator closes the body ONCE: at the last chunk,
-    at a fault or a cancel of a read, at :meth:`aclose` (also before the first
+    of the store open. This iterator closes the body at the last chunk, at a
+    fault or a cancel of a read, at :meth:`aclose` (also before the first
     read), and, as the last resort, when it is dropped (``weakref.finalize``).
+    A second :meth:`aclose` does nothing. A cancel during the close of the
+    thread closes the body a second time at once, and urllib3 allows that.
+    A fault of the close is logged and never raised, so the last chunk of a
+    stream never fails on it.
     """
 
     def __init__(self, body: Any, chunk_size: int) -> None:
@@ -565,14 +569,18 @@ class Chunks:
         return bytes(block)
 
     async def aclose(self) -> None:
-        """Close the body of the store. A second call does nothing."""
+        """Close the body of the store. A second call does nothing. A fault of
+        the close is logged, not raised."""
         if self._closed:
             return
         self._closed = True
         try:
             await asyncio.to_thread(self._body.close)
+        except Exception as exc:
+            # The close ran and failed: log it, and do not close again.
+            _log.warning("object_store.close_failed", code=type(exc).__name__)
         except BaseException:
-            # A cancel or a fault of the thread: close it here, at once.
+            # A cancel: the thread may not have run, so close it here, at once.
             self._finalizer()
             raise
         self._finalizer.detach()
