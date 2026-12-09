@@ -16,7 +16,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -303,6 +303,11 @@ async def _fetch_owned_attachment(
 @router.get("/attachments/{attachment_id}/download")
 async def download_attachment(
     attachment_id: str,
+    format_: Literal["table"] | None = Query(
+        None,
+        alias="format",
+        description="`table` (FV-1) gives a workbook, a CSV or a TSV as JSON sheets",
+    ),
     user: UserContext = Depends(get_current_user),
 ):
     """Proxy download an email attachment, streaming from the provider.
@@ -323,6 +328,12 @@ async def download_attachment(
             _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
             raise HTTPException(status_code=500, detail="Failed to download attachment")
     row = got.row
+    if format_ == "table":
+        # The ownership check and the provider fetch above are the download's,
+        # so the preview has the download's access (FV-1).
+        from gateway.table_preview import table_response
+
+        return await table_response(got.content, _text_suffix(row.filename, row.mime_type))
 
     # Sanitise the filename for the Content-Disposition header — strip quotes
     # / CR / LF so an attacker-controlled attachment name can't break out of
