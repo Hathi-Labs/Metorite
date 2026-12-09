@@ -199,7 +199,10 @@ class BcSetupApi:
     def _saved_list(self, new: Settings) -> None:
         """Run ``on_saved`` after a save that changed the allow-list."""
         if self._on_saved is not None:
-            self._on_saved(new)
+            try:
+                self._on_saved(new)
+            except OSError:  # the settings are saved, so the page still says so
+                log.warning("setup: the local copy could not drop the old companies")
 
     def _same_place(self, s: Settings) -> Settings | None:
         """The current settings, when they still name the server of *s*. A
