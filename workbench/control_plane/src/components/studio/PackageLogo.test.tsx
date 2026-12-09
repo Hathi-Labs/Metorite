@@ -46,6 +46,16 @@ describe("PackageLogo", () => {
     expect(read("./LogoMenu.tsx")).toContain("<PackageLogo");
     expect(read("./PackageLogo.tsx")).not.toMatch(/#[0-9a-f]{3,8}\b|\b(?:bg|text|border)-(?:sky|red|blue|green)-\d/i);
   });
+  it("the library card draws the logo, the two-line name and the purpose only on the code-first fact (STU-LAND)", () => {
+    // Mutation: draw the logo, the purpose or the wrapped name with the fact off -> red. Off, the card is main's.
+    const gallery = readFileSync(new URL("../../app/studio/components/AppsGallery.tsx", import.meta.url), "utf8");
+    const card = gallery.slice(gallery.indexOf("function PackageCard("), gallery.indexOf("{/* A package has no duplicate route"));
+    expect(card).toContain("const codeFirst = useStudioCodeFirstOn();");
+    expect(card).toMatch(/\{codeFirst \? \(\s*<PackageLogo /);
+    expect(card).toMatch(/<Icon name="Boxes" className="w-4 h-4 text-primary" \/>/);
+    expect(card).toMatch(/<h3 className="text-sm font-semibold text-foreground truncate">\{card\.name\}<\/h3>/);
+    expect(card).toMatch(/\{codeFirst \? \(\s*<p data-package-purpose/);
+  });
 });
 
 describe("the sentence of a refusal", () => {

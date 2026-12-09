@@ -60,3 +60,32 @@ describe("ConfirmationCard with a plan", () => {
     expect(old).toContain("data-card-field");
   });
 });
+
+// STU-LAND (task 5554), item 1 of the verifier: the card draws each twin, so it hides nothing that Approve publishes.
+describe("StudioPlanBody draws each twin of the card text", () => {
+  const full = planFromEvent({
+    name: "STL Cost Calculator", screens: [{ name: "Home", line: "" }], data: [{ name: "Estimate", fields: ["Weight"], more: 0 }],
+    workflows: ["Quote follow-up", "Daily digest"], workflows_more: 1, views: ["All estimates", "Printers"],
+    skill: "A skill for the chat, with 1 action.", nav: "1 menu section, 1 menu row", parts: 7,
+    tables: "Fields: 3 (1 hot, 1 required). Rules: 1.",
+    files: [{ path: "screens/price.tsx", lines: 3 }], files_summary: { count: 1, lines: 3, hash: "ffffffffffff" },
+    approve: "Approve saves and publishes this app now.",
+  })!;
+  const html = renderToStaticMarkup(createElement(StudioPlanBody, { plan: full }));
+  it("draws the workflows, the views, the skill, the menu, the tables line, the parts and the file hash", () => {
+    // Mutation: drop any of the seven from the body -> red.
+    expect(html).toContain('data-plan-section="workflows"');
+    expect(html).toContain("Quote follow-up");
+    expect(html).toContain("and 1 more");
+    expect(html).toContain("Views: All estimates, Printers");
+    expect(html).toContain('data-plan-section="skill"');
+    expect(html).toContain("Menu: 1 menu section, 1 menu row");
+    expect(html).toContain("Fields: 3 (1 hot, 1 required). Rules: 1.");
+    expect(html).toContain("7 parts.");
+    expect(html).toContain("hash ffffffffffff");
+  });
+  it("reads a bad hash as no summary, so no text reaches it", () => {
+    const bad = planFromEvent({ name: "A", files_summary: { count: 1, lines: 1, hash: "<b>x</b>" } })!;
+    expect(bad.filesSummary).toBeNull();
+  });
+});

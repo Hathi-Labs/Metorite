@@ -51,6 +51,12 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
             ))}
             <More n={plan.screensMore} />
           </ul>
+          {plan.views.length > 0 && (
+            <p data-plan-views="" className="break-words text-[11px] text-muted-foreground">
+              Views: {plan.views.join(", ")}{plan.viewsMore > 0 ? `, and ${plan.viewsMore} more` : ""}
+            </p>
+          )}
+          {plan.nav && <p data-plan-nav="" className="break-words text-[11px] text-muted-foreground">Menu: {plan.nav}</p>}
         </Section>
       )}
 
@@ -67,6 +73,7 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
             ))}
             <More n={plan.dataMore} />
           </ul>
+          {plan.tables && <p data-plan-tables="" className="break-words text-[11px] text-muted-foreground">{plan.tables}</p>}
         </Section>
       )}
 
@@ -76,6 +83,21 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
             {plan.actions.map((a, i) => <li key={i} className="break-words">{a}</li>)}
             <More n={plan.actionsMore} />
           </ul>
+        </Section>
+      )}
+
+      {plan.workflows.length > 0 && (
+        <Section id="workflows" title="Workflows">
+          <ul className="list-inside list-disc space-y-0.5 marker:text-muted-foreground">
+            {plan.workflows.map((w, i) => <li key={i} className="break-words">{w}</li>)}
+            <More n={plan.workflowsMore} />
+          </ul>
+        </Section>
+      )}
+
+      {plan.skill && (
+        <Section id="skill" title="Skill">
+          <p className="break-words">{plan.skill}</p>
         </Section>
       )}
 
@@ -108,6 +130,11 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
               <li className="break-words">
                 <span className="text-muted-foreground">{plural(plan.files.length, "code file")} that publish with the app: </span>
                 {plan.files.map((f) => `${f.path} (${plural(f.lines, "line")})`).join(", ")}
+                {plan.filesSummary && (
+                  <span data-plan-files-hash="" className="text-muted-foreground">
+                    {` · ${plural(plan.filesSummary.lines, "line")} in all, hash ${plan.filesSummary.hash}`}
+                  </span>
+                )}
               </li>
             )}
           </ul>
@@ -115,7 +142,9 @@ export function StudioPlanBody({ plan }: { plan: PlanCard }) {
       )}
 
       {plan.notes.map((n, i) => <p key={i} className="break-words text-[11px] text-warning" data-plan-note="">{n}</p>)}
-      <p className="break-words text-[11px] text-muted-foreground">{[plan.runtime, plan.cost].filter(Boolean).join(" ")}</p>
+      <p className="break-words text-[11px] text-muted-foreground">
+        {[plan.parts > 0 ? `${plural(plan.parts, "part")}.` : "", plan.runtime, plan.cost].filter(Boolean).join(" ")}
+      </p>
       {plan.approve && (
         <p data-plan-approve="" className="break-words rounded-md border border-border bg-secondary/40 px-2 py-1.5 text-xs">
           {plan.approve} Reject builds nothing. To change the plan, tell me in the chat.

@@ -23,6 +23,7 @@ import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import { PackageLogo } from "@/components/studio/PackageLogo";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -259,23 +260,40 @@ function PackageCard({ card, wrapNames, onOpen, onDeleted }: { card: PackageCard
   // The list of packages is the member's own, so each card may offer Delete.
   const remove = usePackageDelete(card.id, onDeleted);
   const live = card.state === "live";
+  // STU-LAND (task 5554): the logo, the name on two lines and the purpose are for an org on STUDIO_CODE_FIRST_ORGS.
+  // Off, the card is main's: the glyph, one cut line of the name, and no purpose.
+  const codeFirst = useStudioCodeFirstOn();
   return (
     <div className="group relative flex w-full flex-col rounded-xl border tech-transition border-border bg-card hover:border-primary/40 hover:bg-secondary/30">
       <button type="button" data-package-card={card.id} onClick={onOpen} className="w-full p-3 sm:p-4 pb-2 text-left">
         <div className="flex items-start gap-3">
-          <PackageLogo pkg={card.id} stamp={card.logo} name={card.name} size="md" tile={`border-border text-primary ${glyphGradient(card.id)}`} />
+          {codeFirst ? (
+            <PackageLogo pkg={card.id} stamp={card.logo} name={card.name} size="md" tile={`border-border text-primary ${glyphGradient(card.id)}`} />
+          ) : (
+            <div
+              className={`w-9 h-9 rounded-lg border border-border flex items-center justify-center shrink-0 ${glyphGradient(card.id)}`}
+            >
+              <Icon name="Boxes" className="w-4 h-4 text-primary" />
+            </div>
+          )}
           <div className="min-w-0 flex-1 pr-8">
-            {/* The name wraps to a second line and is never cut with an ellipsis. */}
-            <h3 data-package-name className="text-sm font-semibold leading-snug text-foreground break-words">{card.name}</h3>
+            {codeFirst ? (
+              // The name wraps to a second line and is never cut with an ellipsis.
+              <h3 data-package-name className="text-sm font-semibold leading-snug text-foreground break-words">{card.name}</h3>
+            ) : (
+              <h3 className="text-sm font-semibold text-foreground truncate">{card.name}</h3>
+            )}
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
               <Icon name="Clock" className="w-3 h-3 shrink-0" />
               <span>{changedWords(card.changedAt)}</span>
             </div>
           </div>
         </div>
-        <p data-package-purpose className="mt-2 min-h-[2rem] text-xs leading-relaxed text-muted-foreground line-clamp-2">
-          {card.purpose || "No description yet."}
-        </p>
+        {codeFirst ? (
+          <p data-package-purpose className="mt-2 min-h-[2rem] text-xs leading-relaxed text-muted-foreground line-clamp-2">
+            {card.purpose || "No description yet."}
+          </p>
+        ) : null}
       </button>
       {/* A package has no duplicate route, so the menu has no Duplicate. */}
       <CardMenu name={card.name} busy={remove.reading} className="absolute top-2 right-2" items={[

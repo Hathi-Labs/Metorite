@@ -77,10 +77,10 @@ describe("the real kit: AppShell and Input classes stay out of the screen CSS", 
   it("a screen that uses flex-col, px-2.5 and the AppShell row class draws none of them", async () => {
     const { buildFrameCss, kitClosure } = await import("./frameBuild");
     const kit = new Set(kitClassNames(await buildFrameCss(await kitClosure())));
-    for (const c of ["flex-col", "px-2.5", "pl-8", "@[40rem]:flex-row", "@[40rem]:w-56", "min-h-screen"]) expect(kit.has(c), c).toBe(true);
-    const files = { "index.tsx": 'export default () => <div className="flex min-h-screen flex-col px-2.5 @[40rem]:flex-row mt-[7px]" />' };
+    for (const c of ["flex-col", "px-2.5", "pl-8", "@[40rem]:flex-row", "@[40rem]:w-56", "min-h-dvh"]) expect(kit.has(c), c).toBe(true);
+    const files = { "index.tsx": 'export default () => <div className="flex min-h-dvh flex-col px-2.5 @[40rem]:flex-row mt-[7px]" />' };
     const kept = screenCandidates(files, kit);
     expect(kept).toContain("mt-[7px]");
-    for (const c of ["flex-col", "px-2.5", "@[40rem]:flex-row", "min-h-screen"]) expect(kept, c).not.toContain(c);
+    for (const c of ["flex-col", "px-2.5", "@[40rem]:flex-row", "min-h-dvh"]) expect(kept, c).not.toContain(c);
   }, 120_000);
 });

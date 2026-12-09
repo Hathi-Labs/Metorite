@@ -14,6 +14,8 @@ export interface PlanScreen { name: string; line: string }
 export interface PlanData { name: string; fields: string[]; more: number }
 export interface PlanCustom { kind: string; need: string; gap: string }
 export interface PlanFile { path: string; lines: number }
+/** The head of the Files section: the count, the lines and the short hash of the files that the member approves. */
+export interface PlanFilesSummary { count: number; lines: number; hash: string }
 
 export interface PlanCard {
   name: string;
@@ -27,6 +29,16 @@ export interface PlanCard {
   actionsMore: number;
   connections: string[];
   connectionsMore: number;
+  /** STU-LAND (task 5554): each section of the card text has its twin, so the card hides nothing that Approve publishes. */
+  workflows: string[];
+  workflowsMore: number;
+  views: string[];
+  viewsMore: number;
+  skill: string;
+  nav: string;
+  parts: number;
+  tables: string;
+  filesSummary: PlanFilesSummary | null;
   audience: string;
   custom: PlanCustom[];
   readyMade: string[];
@@ -61,6 +73,12 @@ function list<T>(v: unknown, cap: number, pick: (x: unknown) => T | null): T[] {
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 9999) : 0);
 const word = (x: unknown): string | null => text(x, 120) || null;
 
+/** The head of the Files section, or null. The hash is hexadecimal digits only, so no text reaches it. */
+function filesSummary(v: unknown): PlanFilesSummary | null {
+  if (!isObject(v) || typeof v.hash !== "string" || !/^[0-9a-f]{1,64}$/.test(v.hash)) return null;
+  return { count: count(v.count), lines: count(v.lines), hash: v.hash };
+}
+
 /** The plan of a `confirmation_requested` event, or undefined when it holds none that a card can draw. */
 export function planFromEvent(raw: unknown): PlanCard | undefined {
   if (!isObject(raw)) return undefined;
@@ -79,6 +97,15 @@ export function planFromEvent(raw: unknown): PlanCard | undefined {
     actionsMore: count(raw.actions_more),
     connections: list(raw.connections, 20, word),
     connectionsMore: count(raw.connections_more),
+    workflows: list(raw.workflows, 20, word),
+    workflowsMore: count(raw.workflows_more),
+    views: list(raw.views, 30, word),
+    viewsMore: count(raw.views_more),
+    skill: text(raw.skill, 200),
+    nav: text(raw.nav, 200),
+    parts: count(raw.parts),
+    tables: text(raw.tables, 200),
+    filesSummary: filesSummary(raw.files_summary),
     audience: text(raw.audience, 200),
     custom: list(raw.custom, 20, (x) => (isObject(x) && (text(x.need) || text(x.gap))
       ? { kind: text(x.kind, 20) || "screen", need: text(x.need, 300), gap: text(x.gap, 400) } : null)),
