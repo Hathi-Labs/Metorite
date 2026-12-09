@@ -687,7 +687,7 @@ async def test_email_wins_over_a_program_mark(chat) -> None:
 # | N1 | ``egress_hold_note`` always takes the email note | the hold-note test |
 # | N2 | ``_by_source`` always gives the email text | the hold-note, the pack and the parameter tests |
 # | N3 | ``held_param_refusal`` always takes the email text | the parameter test |
-# | N4 | ``whatsapp_acts._mark_is_program`` always reads False | the WhatsApp test |
+# | N4 | ``egress.mark_is_program`` always reads False | the WhatsApp test |
 # | N5 | ``session_mark_state`` returns on a cache hit with no read | the stale-cache test |
 # | N6 | the retry after a failed EXPIRE is ``SETEX`` (the code of LNK-OPEN-m) | the gap test |
 
@@ -883,8 +883,11 @@ async def test_a_program_mark_keeps_an_email_mark_that_came_in_the_gap(
 # | W1 | ``_untrusted_answer_card`` puts back the email literal | the web card test |
 # | W2 | ``_egress_withheld_result`` always gives the mail reason | the withheld test |
 # | W3 | ``cut_refusal`` gives the email words for *program* | the cut test |
-# | W4 | ``held_cut_refusal`` passes ``program=False`` | the cut test and the cut caller test |
-# | W5 | ``skill_projects.writes`` calls ``cut_refusal`` again | the cut caller test |
+# | W4 | ``held_cut_refusal`` passes ``program=False`` | the cut test and each caller row |
+# | W5 | ``skill_projects.writes._check_card`` calls ``cut_refusal`` again | the caller row ``projects`` |
+# | W6 | agent-crm ``_held_fields_block`` calls ``cut_refusal`` again | the caller row ``crm`` |
+# | W7 | ``studio_tools._card`` calls ``cut_refusal`` again | the caller row ``studio`` |
+# | W8 | ``skill_my_tasks.core._mail_card`` calls ``cut_refusal`` again | the caller row ``my_tasks`` |
 
 
 async def _web_card_detail(monkeypatch: Any) -> str:
@@ -958,15 +961,72 @@ async def test_the_cut_refusal_names_the_source(chat) -> None:
     assert egress.held_cut_refusal(body) == cb.cut_refusal(body)
 
 
-async def test_a_caller_of_the_cut_refusal_gives_the_program_words(chat) -> None:
-    """``skill_projects.writes`` refuses a cut card in a held chat. Its words
-    come through ``egress.held_cut_refusal``."""
+_LONG = "d" * 5000
+_PROGRAM_CUT = "This chat read text from a connected program, so a card here"
+
+
+async def _cut_projects() -> str:
+    """``skill_projects.writes._check_card``, the one door of a Projects card."""
     pytest.importorskip("skill_projects")
-    from acb_common import card_body as cb
+    from acb_common.card_body import card_body
+    from acb_common.tool_refusals import GatewayRefusal
     from skill_projects import writes
 
+    with pytest.raises(GatewayRefusal) as refused:
+        await writes._check_card(str(card_body("Note.", [("description", f"description: {_LONG}")])))
+    return str(refused.value)
+
+
+async def _cut_crm() -> str:
+    """``agent-crm`` ``_held_fields_block``, the card body of a CRM write."""
+    from acb_common.tool_refusals import GatewayRefusal
+
+    from tests.unit._crm_agent_fakes import load_agent_module
+
+    crm = load_agent_module()
+    with pytest.raises(GatewayRefusal) as refused:
+        await crm._held_fields_block({"description": _LONG})
+    return str(refused.value)
+
+
+async def _cut_studio() -> str:
+    """``studio_tools._card``, the one builder of a skill or a package card."""
+    from acb_skills import studio_tools
+
+    with pytest.raises(studio_tools._Refused) as refused:
+        await studio_tools._card("Note.", [("description", f"Description: «{_LONG}»")])
+    return str(refused.value)
+
+
+async def _cut_my_tasks() -> str:
+    """``skill_my_tasks.core._mail_card``: a held chat gets the refusal as the
+    answer, before any card shows."""
+    pytest.importorskip("skill_my_tasks")
+    from skill_my_tasks import core
+
+    said = await core._mail_card("Title", "Detail", [("description", f"description: {_LONG}")])
+    assert isinstance(said, str)
+    return said
+
+
+@pytest.mark.parametrize("door", [_cut_projects, _cut_crm, _cut_studio, _cut_my_tasks],
+                         ids=["projects", "crm", "studio", "my_tasks"])
+async def test_each_caller_of_the_cut_refusal_gives_the_words_of_the_source(
+    chat, monkeypatch, door: Any,
+) -> None:
+    """Each real caller that refuses a cut card in a held chat gives the words
+    of the source of the mark: a connected program, or outside senders."""
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "held_card_writes_on", lambda *_a: True)
     await _program_answer_marks(chat)
-    assert writes._cut_refusal_words(_cut_body()) == cb.cut_refusal(_cut_body(), program=True)
+    said = await door()
+    assert _PROGRAM_CUT in said and "Shorten" in said, said
+    assert _MAIL_REASON not in said, said
+    _forget_marks(chat)
+    await _email_mark_only()
+    said = await door()
+    assert "This chat read email from outside senders, so a card here" in said, said
 
 
 def test_a_tool_with_no_link_key_reads_as_a_url_row() -> None:
