@@ -73,7 +73,7 @@ from sqlalchemy import text
 #: named options for one named person (`decisions.py`, spec
 #: project_alignment.md §3.2). Only the decider hears it.
 #:
-#: `agent_review` (WS-MCP SW-18c, migration 666) is the bell of the reviewer
+#: `agent_review` (WS-MCP SW-18c, migration 668) is the bell of the reviewer
 #: when an agent's done starts a wait for review (`agent_review.record_request`,
 #: spec agent_coordination.md SW-18c G3). The reviewer hears it, else the
 #: nearest lead. It is NOT in `_PUSHED_KINDS`, so it sends no web push.

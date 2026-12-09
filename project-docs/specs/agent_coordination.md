@@ -30,7 +30,7 @@
 
 **SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) merged on 2026-12-01 as `1ea9551706` (PR 3232), dark. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda).**
 
-**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) is built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. It adds migration 666.**
+**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) is built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. It adds migration 668.**
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
@@ -2813,7 +2813,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 #### SW-18c · The reviewer in the chat
 
-- **Status.** Built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. Migration 666 (`666_pm_notifications_agent_review.sql`, the number at build) widens the CHECK of `pm_notifications.kind`. No flag is new. Task 4581. A builder checked this row against `main` on 2026-12-09: SW-18a (`e43b41b69a`, PR 2094) and SW-18b (`1ea9551706`, PR 3232) are merged. An Opus audit said NO-GO on the first row of 2026-11-30 (no done-when, no files, a stale status). This row closes the gaps G1 to G8.
+- **Status.** Built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. Migration 668 (`668_pm_notifications_agent_review.sql`, the number at build) widens the CHECK of `pm_notifications.kind`. No flag is new. Task 4581. A builder checked this row against `main` on 2026-12-09: SW-18a (`e43b41b69a`, PR 2094) and SW-18b (`1ea9551706`, PR 3232) are merged. An Opus audit said NO-GO on the first row of 2026-11-30 (no done-when, no files, a stale status). This row closes the gaps G1 to G8.
 - **Metorite task.** 4581.
 - **Scope.** A chat tool `approve_agent_work` with ONE card for approve and for request changes, on the route of SW-18a and SW-18b (`POST /projects/tasks/{id}/agent-review`). ONE bell to the reviewer when a wait starts. The flags `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark, and SW-18c adds no flag. It adds one migration, expand only: the CHECK of `pm_notifications.kind` takes `agent_review`. The builder takes the next free number at build (R1).
 - **The tool.** `approve_agent_work(task_id, decision, comment)` in `skill_projects/guarded.py`, class C. `decision` is `approve` or `request_changes`. `request_changes` needs a `comment`, and the tool refuses a comment with `approve`. No run input: the route picks the run. No key input: the conditional clear of the route is the guard, so a second request gets 409 `not_waiting`. The tool stays off the MCP edge. `MCP_ROUTES` does not hold the route, so an agent never reaches it.
