@@ -1436,6 +1436,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
 | **D24a** | 🔨 BUILT, dark (2026-11-15, task 3343) | STD | AGENT-SAFE | [row](ai_studio_rows/D24a.md) |
 | **D24b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24b.md) |
+| **STU-FILE** | open | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
 | **D24c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24c.md) |
 | **D24d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24d.md) |
 | **D25** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D25.md) |
@@ -2160,7 +2161,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
-| **A file** | A `file` field holds an `attachments` id. A member upload needs a Studio path | Not built |
+| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Not built. Designed in STU-FILE |
 
 **Search by meaning.** An object opts in:
 
