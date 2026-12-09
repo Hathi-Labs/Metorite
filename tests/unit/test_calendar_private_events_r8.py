@@ -20,16 +20,16 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import text
 
-from tests.unit.test_calendar_sync_read import (  # noqa: E402, F401
+from tests.unit.test_calendar_sync_read import (  # noqa: F401
     ANA,
     BOB,
     _connect,
     _scope,
     world,
 )
-from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402, F401
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
