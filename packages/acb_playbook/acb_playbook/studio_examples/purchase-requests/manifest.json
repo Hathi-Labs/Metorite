@@ -1,0 +1,100 @@
+{
+  "studio": 1,
+  "id": "example-purchase-requests",
+  "name": "Purchase requests",
+  "purpose": "Ask to buy an item and follow the request to a decision.",
+  "team": "operations",
+  "objects": [
+    {
+      "name": "request",
+      "fields": [
+        {
+          "key": "item",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "requester",
+          "type": "person"
+        },
+        {
+          "key": "vendor",
+          "type": "text"
+        },
+        {
+          "key": "quantity",
+          "type": "number"
+        },
+        {
+          "key": "amount",
+          "type": "number"
+        },
+        {
+          "key": "needed_by",
+          "type": "date"
+        },
+        {
+          "key": "status",
+          "type": "select",
+          "hot": true,
+          "options": [
+            "draft",
+            "submitted",
+            "approved",
+            "rejected",
+            "ordered"
+          ]
+        },
+        {
+          "key": "reason",
+          "type": "longText"
+        },
+        {
+          "key": "quote",
+          "type": "file",
+          "many": true
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "find",
+      "uses": "object:request.list"
+    },
+    {
+      "id": "request_get",
+      "uses": "object:request.get"
+    },
+    {
+      "id": "request_create",
+      "uses": "object:request.create"
+    },
+    {
+      "id": "request_update",
+      "uses": "object:request.update"
+    },
+    {
+      "id": "request_delete",
+      "uses": "object:request.delete"
+    },
+    {
+      "id": "request_aggregate",
+      "uses": "object:request.aggregate"
+    }
+  ],
+  "views": [
+    {
+      "id": "main",
+      "block": "code",
+      "screen": "requests"
+    }
+  ],
+  "skill": {
+    "description": "Use for purchase requests: raise one, find one, see its status.",
+    "instructions": "Ask for the item and the amount first. Do not change the status for the member.",
+    "actions": [
+      "object:request.create"
+    ]
+  }
+}

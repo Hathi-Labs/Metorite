@@ -524,6 +524,7 @@ from gateway.studio import account_approvals, layout_reports, objects_store, scr
 from gateway.studio import catalog as studio_catalog
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
+from gateway.studio import screen_imports as screen_import_check
 from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
@@ -1559,9 +1560,15 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
 
 
 def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
-               record: Mapping[str, Any]) -> dict[str, Any]:
+               record: Mapping[str, Any], files: Mapping[str, str]) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
-    the record actions that a save would add."""
+    the record actions that a save would add.
+
+    STU-STORE-3 (task 5574): only the two check routes add the import check of
+    the screens (``gateway.studio.screen_imports``) to *problems*, after the
+    checks of the join. The compile of the browser refuses the same imports.
+    A save does not run it, as a save of the IDE does not."""
+    problems = [*problems, *screen_import_check.screen_import_problems(files)]
     return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
                        "other_paths": other_paths(folder), "record_actions": dict(record)})
 
@@ -1659,7 +1666,7 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return _check_out(folder, problems, record)
+    return _check_out(folder, problems, record, files)
 
 
 @router.post("/folder/check")
@@ -1689,7 +1696,7 @@ async def check_folder(
             refused = await store.tree_code_refusal(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
-    return _check_out(folder, problems, record)
+    return _check_out(folder, problems, record, files)
 
 
 @router.post("/packages/tree", status_code=201, dependencies=[Depends(capture_actor_via)])

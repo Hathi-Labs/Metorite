@@ -7,9 +7,20 @@
 // Mutations, each turns a case red:
 //   - add an export to `lib/artifactUiBlocks.ts` and do not run the script -> "equal a fresh build".
 //   - drop `Icon` from the kit -> "the UI kit types hold each block".
+//   - add a library to `SCREEN_VENDOR_IMPORTS` and do not run the script -> "equal a fresh build" and
+//     "screen_imports.json holds the policy" (STU-STORE-3, task 5574).
+//   - break `outsideKit/screenCheck.ts` -> "the bundled check compiles a folder".
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { kitFiles, staleFiles } from "../../../../scripts/build-studio-kit.mjs";
+import { COMPILER_VERSION, SCREEN_ALLOWED_IMPORTS, SCREEN_VENDOR_IMPORTS } from "../screenCompile";
+
+const APP = path.resolve(__dirname, "../../../..");
 
 describe("the made files of the outside kit", () => {
   const files = kitFiles();
@@ -32,5 +43,35 @@ describe("the made files of the outside kit", () => {
     expect(cc).toMatch(/interface Window \{\n\s+cc: ScreenSdk;/);
     expect(cc).toMatch(/read\(source: StudioSource\)/);
     expect(cc).not.toMatch(/storage|tools|import\(/);
+  });
+
+  it("screen_imports.json holds the policy of screenCompile.ts and pins each library", () => {
+    const json = JSON.parse(files["screen_imports.json"]);
+    expect(json.runtime).toEqual([...SCREEN_ALLOWED_IMPORTS]);
+    expect(json.vendors).toEqual(SCREEN_VENDOR_IMPORTS.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] })));
+    expect(json.compiler).toBe(COMPILER_VERSION);
+    const dev = json.kit.devDependencies;
+    for (const v of SCREEN_VENDOR_IMPORTS) expect(dev[v.spec]).toBe(v.version);
+    expect(dev.esbuild).toBe(COMPILER_VERSION.split("@").pop());
+    expect(Object.keys(dev)).toEqual(expect.arrayContaining(["@types/three", "@types/papaparse", "@types/react", "typescript"]));
+  });
+
+  it("the bundled check compiles a folder, and prints file:line:column", () => {
+    // The bundle imports node esbuild. Under node_modules of this app, it finds the one of this app.
+    const dir = path.join(APP, "node_modules", ".cache", "studio-kit-check");
+    const folder = mkdtempSync(path.join(os.tmpdir(), "kit-folder-"));
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "screen-compile.mjs"), files["check/screen-compile.mjs"]);
+      mkdirSync(path.join(folder, "pages", "visits"), { recursive: true });
+      writeFileSync(path.join(folder, "pages", "visits", "index.tsx"), 'import { Button } from "@cc/ui/blocks";\nimport pad from "left-pad";\nexport default () => <Button>{pad}</Button>;\n');
+      const run = spawnSync(process.execPath, [path.join(dir, "screen-compile.mjs")], { cwd: folder, encoding: "utf-8" });
+      expect(run.status).toBe(1);
+      expect(run.stdout).toMatch(/^pages\/visits\/index\.tsx:2:17 A screen may not import "left-pad"\./m);
+      expect(run.stdout).toMatch(/^1 problem\. 1 screen checked\.$/m);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 }, 120_000);
