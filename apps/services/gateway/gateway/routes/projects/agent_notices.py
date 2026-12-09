@@ -562,7 +562,8 @@ def task_changed_names_of(body: str) -> list[str]:
 _TASK_RUNS_SQL = (
     "SELECT r.id, r.member_email, r.client_via, r.connection_id, r.session_key"
     "  FROM pm_agent_runs r"
-    " WHERE r.task_id = CAST(:tid AS uuid) AND r.status = ANY(:open)"
+    " WHERE r.task_id = CAST(:tid AS uuid) AND r.task_id IS NOT NULL"
+    "   AND r.status = ANY(:open)"
     " ORDER BY r.id"
 )
 #: The unread edit notices of ONE run, locked. At most one for each run holds,
@@ -585,7 +586,8 @@ _UNREAD_CHANGED_SQL = (
 #: ``FOR KEY SHARE`` is the lock of the foreign key, and it never blocks
 #: another notice session.
 _RUN_FIRST_SQL = (
-    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:rid AS uuid) FOR KEY SHARE"
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:rid AS uuid)"
+    " AND task_id IS NOT NULL FOR KEY SHARE"
 )
 #: One writer of edit notices for each run at a time (the "one unread" rule).
 #: Taken after the run lock and before the notice rows.
