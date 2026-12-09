@@ -329,6 +329,18 @@ class TestUpsert:
         rows = _rows(private_db, m)
         assert [(r.id, r.provider_part_id) for r in rows] == [(legacy, part)]
 
+    @pytest.mark.parametrize("provider", ["imap", "microsoft"])
+    def test_imap_and_outlook_new_handles_keep_one_row(self, private_db,
+                                                       provider):
+        """The task's case for each provider: one part, a new handle on each
+        fetch, through both insert paths, gives ONE row with the newest."""
+        m = _message(private_db, _tenant(private_db, provider))
+        _sync_store(private_db, m, _att("H1", "P1"))
+        _sync_store(private_db, m, _att("H2", "P1"))
+        _hydrate_store(private_db, m, _att("H3", "P1"))
+        assert [(r.provider_part_id, r.provider_attachment_id)
+                for r in _rows(private_db, m)] == [("P1", "H3")]
+
     def test_two_real_files_stay_two_rows(self, private_db):
         m = _message(private_db, _tenant(private_db, "gmail"))
         for _ in range(2):
@@ -452,13 +464,12 @@ class TestMigrationCollapse:
 @_DB_GATE
 class TestReadGuard:
     async def test_the_reader_shows_each_file_once(self, private_db):
-        from sqlalchemy import text
-        from sqlalchemy.ext.asyncio import create_async_engine
-
         from gateway.routes.email.core import (
             _fetch_attachments,
             _fetch_attachments_batch,
         )
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
 
         db = private_db
         m = _message(db, _tenant(db, "gmail"))
@@ -484,12 +495,11 @@ class TestReadGuard:
         """The guard is for Gmail only. An Outlook mail can hold two real
         files with one name and one size (review P2), and the reader shows
         both."""
-        from sqlalchemy.ext.asyncio import create_async_engine
-
         from gateway.routes.email.core import (
             _fetch_attachments,
             _fetch_attachments_batch,
         )
+        from sqlalchemy.ext.asyncio import create_async_engine
 
         db = private_db
         m = _message(db, _tenant(db, "microsoft"))
