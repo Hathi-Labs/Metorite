@@ -25,6 +25,7 @@ import {
   readQueue,
   refusalText,
   screenDispatcher,
+  seg,
 } from "./ccBridge";
 
 // Task 2433: the broker answers only its own app frame. A chat artifact
@@ -128,6 +129,45 @@ describe("the bridge nonce in the frame", () => {
 // an AI reply with no text as 502 `{detail: "..."}`, and the bridge read only
 // `error`, so the app saw "HTTP 502". Mutation: drop the `detail` arm, and
 // the second case fails.
+// Task 5780 (Rung 0): an app sends the table, the key and the tool of an App
+// Runtime call. Each one becomes one part of a URL under /api/apps/<slug>/.
+// encodeURIComponent keeps dots, and the browser removes "." and ".." parts
+// before it sends, so a dot part would reach another route with the member's
+// cookie. Mutation: drop the dots test in seg() and the first two cases fail.
+describe("seg, one URL part from an app (task 5780)", () => {
+  it("refuses a part of dots only, so no call climbs out of the app's path", () => {
+    for (const v of [".", "..", "...", "...."]) {
+      expect(() => seg(v, "key")).toThrow("invalid key");
+    }
+  });
+
+  it("the browser would remove each refused part, so the refusal is the only wall", () => {
+    expect(new URL("http://x/api/apps/a/data/../../b").pathname).toBe("/api/apps/b");
+    expect(new URL("http://x/api/apps/a/tools/..").pathname).toBe("/api/apps/a/");
+    expect(new URL("http://x/api/apps/a/data/../..").pathname).toBe("/api/apps/");
+  });
+
+  it("keeps a part with dots and other characters, and encodes a slash", () => {
+    expect(seg("a..b", "table")).toBe("a..b");
+    expect(seg(".hidden", "key")).toBe(".hidden");
+    expect(seg("../x", "key")).toBe("..%2Fx");
+    expect(new URL(`http://x/api/apps/a/data/${seg("../x", "key")}`).pathname).toBe("/api/apps/a/data/..%2Fx");
+  });
+
+  it("still refuses an empty part, a part over 200 characters, and a value that is not a string", () => {
+    expect(() => seg("", "table")).toThrow("invalid table");
+    expect(() => seg("k".repeat(201), "table")).toThrow("invalid table");
+    expect(() => seg(7, "table")).toThrow("invalid table");
+  });
+
+  it("guards the tool of tools.call too", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync(new URL("./ccBridge.ts", import.meta.url), "utf-8");
+    expect(src).toContain('seg(a0, "tool")');
+    expect(src).not.toMatch(/\/tools\/\$\{encodeURIComponent\(tool\)\}/);
+  });
+});
+
 describe("refusalText", () => {
   it("keeps the error code of a refusal", () => {
     expect(refusalText({ error: "ai_budget_exhausted" }, 429)).toBe("ai_budget_exhausted");
