@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkpointIsEmpty, LABEL_EVENTS } from "@/lib/assistantCheckpoint";
+import { segmentsForCache } from "@/lib/chatPlacement";
 import { applyStreamEvent, withCustomEvent, type StreamFold } from "@/lib/chatStream";
 import type { ChatMessage } from "@/lib/chatStore";
 import {
@@ -186,6 +187,13 @@ describe("step-lines-label", () => {
     expect(m.customEvents?.map((e) => e.name)).toEqual([STEP_NARRATION_EVENT]);
     expect(LABEL_EVENTS.has(STEP_NARRATION_EVENT)).toBe(true);
     expect(checkpointIsEmpty({ threadId: "t", content: "", customEvents: m.customEvents })).toBe(true);
+  });
+
+  it("keeps the segments of a marked turn in the local cache, and only of a marked turn", () => {
+    const m = play([...head(), ...tail]);
+    expect(segmentsForCache(m.segments, m.customEvents)).toEqual(m.segments);
+    const plain = play([...head(false), ...tail]);
+    expect(segmentsForCache(plain.segments, plain.customEvents)).toBeUndefined();
   });
 
   it("names the server's event, and the generic panel hides it", () => {
