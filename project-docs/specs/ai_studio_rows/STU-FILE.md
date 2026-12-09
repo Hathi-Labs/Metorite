@@ -455,6 +455,7 @@ Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT
   - `test_studio_file_upload.py` (new, hermetic, with a fake store and a fake encoder). It holds `test_only_the_upload_route_puts_with_the_upload_slug`, a scan of the tree.
   - `test_studio_file_upload_r8.py`: the caps under the org lock, where two uploads past the total give one refusal. The rate from `app_audit`. Also `test_r8_an_upload_and_a_package_delete_never_deadlock`.
   - `test_flag_reload.py`, and `test_studio_capture_image.py` unchanged.
+- **A note from slice 1: the rate SQL.** Write `'upload'` as a SQL literal, never as a bind. Then a generic plan can still use the partial index `studio_upload_rate_idx`. Slice 1 holds the text in `files_store.UPLOAD_RATE_SQL`, and the R8 EXPLAIN reads the plan of that exact text. Use it, and do not copy it.
 
 ### Slice 3: the claim and the release (HIGH), task 5771
 
@@ -555,6 +556,7 @@ Gate: AGENT-SAFE.
 - **Fences.**
   - `ccBridge.test.ts`, `frameRuntime.test.ts` and `test_studio_code_error_codes.py`. `ccBridge.test.ts` holds `the file methods refuse a path part that leaves the route`, with the parts `..`, `%2e%2e`, `a/b` and `a\b`.
   - `e2e/studio-pick-file.spec.ts` (new). It uses the stubbed harness of `e2e/studio-custom-screen.spec.ts`. A click in the frame must fire the `filechooser` event of the page. The stubbed upload route must then get the bytes of the chosen file. Advisory (R7), as each e2e is.
+- **A note for the thumbnail: it fails closed.** Choose PNG or JPEG by the magic bytes of the file, never by its name or type. Walk the JPEG segments by their length. Accept each SOFn marker: `C0` to `CF`, but not `C4`, `C8` and `CC`. When the walk finds no size, show no thumbnail.
 
 ### Slice 8: the kit, the preview and Mira (STANDARD), task 5776
 
