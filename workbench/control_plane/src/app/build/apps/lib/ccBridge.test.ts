@@ -1,6 +1,6 @@
 import vm from "node:vm";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
@@ -125,20 +125,24 @@ describe("the bridge nonce in the frame", () => {
   });
 });
 
-// Task 1128: a Custom App reads why its AI call failed. The gateway answers
-// an AI reply with no text as 502 `{detail: "..."}`, and the bridge read only
-// `error`, so the app saw "HTTP 502". Mutation: drop the `detail` arm, and
-// the second case fails.
 // Task 5780 (Rung 0): an app sends the table, the key and the tool of an App
 // Runtime call. Each one becomes one part of a URL under /api/apps/<slug>/.
 // encodeURIComponent keeps dots, and the browser removes "." and ".." parts
 // before it sends, so a dot part would reach another route with the member's
-// cookie. Mutation: drop the dots test in seg() and the first two cases fail.
+// cookie. Mutation: drop the dots test in seg(), and "refuses . and .." and
+// every case of "the Workshop bridge fetches nothing for a dot part" fail.
+// Put encodeURIComponent back in place of seg() in one storage call or in
+// tools.call, and that call's case fails.
 describe("seg, one URL part from an app (task 5780)", () => {
-  it("refuses a part of dots only, so no call climbs out of the app's path", () => {
-    for (const v of [".", "..", "...", "...."]) {
+  it("refuses . and .., so no call climbs out of the app's path", () => {
+    for (const v of [".", ".."]) {
       expect(() => seg(v, "key")).toThrow("invalid key");
     }
+  });
+
+  it("keeps a key of three or more dots, which no URL parser removes", () => {
+    expect(seg("...", "key")).toBe("...");
+    expect(new URL(`http://x/api/apps/a/data/t/${seg("...", "key")}`).pathname).toBe("/api/apps/a/data/t/...");
   });
 
   it("the browser would remove each refused part, so the refusal is the only wall", () => {
@@ -160,14 +164,58 @@ describe("seg, one URL part from an app (task 5780)", () => {
     expect(() => seg(7, "table")).toThrow("invalid table");
   });
 
-  it("guards the tool of tools.call too", async () => {
-    const { readFileSync } = await import("node:fs");
-    const src = readFileSync(new URL("./ccBridge.ts", import.meta.url), "utf-8");
-    expect(src).toContain('seg(a0, "tool")');
-    expect(src).not.toMatch(/\/tools\/\$\{encodeURIComponent\(tool\)\}/);
+});
+
+describe("the Workshop bridge fetches nothing for a dot part (task 5780)", () => {
+  function send(method: string, args: unknown[]) {
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", (u: unknown) => {
+      fetched.push(String(u));
+      return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    const sent: Record<string, unknown>[] = [];
+    const win = { postMessage: (m: Record<string, unknown>) => sent.push(m) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    const l = createBridgeListener({ slug: "app", nonce: "n-1", getFrame: () => frame, current: () => ({}) });
+    l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method, args, slug: "app", nonce: "n-1" } } as unknown as MessageEvent);
+    return { fetched, sent };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  const cases: [string, string, unknown[]][] = [
+    ["storage.list", "table", [".."]],
+    ["storage.get", "table", ["..", "k"]],
+    ["storage.get", "key", ["t", ".."]],
+    ["storage.set", "key", ["t", "..", { a: 1 }]],
+    ["storage.delete", "key", ["t", "."]],
+    ["tools.call", "tool", ["..", {}]],
+  ];
+  it.each(cases)("%s refuses a dot %s", async (method, what, args) => {
+    try {
+      const r = send(method, args);
+      await tick();
+      expect(r.fetched).toEqual([]);
+      expect(r.sent).toEqual([{ __ccsdk: true, id: "r1", error: `invalid ${what}` }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still fetches a normal key under the app's data path", async () => {
+    try {
+      const r = send("storage.get", ["t", "k"]);
+      await tick();
+      expect(r.fetched).toEqual(["/api/apps/app/data/t/k"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
+// Task 1128: a Custom App reads why its AI call failed. The gateway answers
+// an AI reply with no text as 502 `{detail: "..."}`, and the bridge read only
+// `error`, so the app saw "HTTP 502". Mutation: drop the `detail` arm, and
+// the second case fails.
 describe("refusalText", () => {
   it("keeps the error code of a refusal", () => {
     expect(refusalText({ error: "ai_budget_exhausted" }, 429)).toBe("ai_budget_exhausted");

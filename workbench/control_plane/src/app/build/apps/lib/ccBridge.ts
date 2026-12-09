@@ -1025,13 +1025,14 @@ export interface CcToolConfirmDecision {
 /**
  * Read an app-supplied path segment (table, key or tool), rejecting non-strings.
  *
- * Task 5780: a value of dots only ("." or "..") is refused too.
- * `encodeURIComponent` keeps dots, and the browser removes the dot segments of
- * a path before it sends. So `..` would climb out of `/api/apps/<slug>/data/`
- * and reach another route with the member's cookie.
+ * Task 5780: "." and ".." are refused too. `encodeURIComponent` keeps dots,
+ * and the browser removes those two dot segments of a path before it sends.
+ * So `..` would climb out of `/api/apps/<slug>/data/` and reach another route
+ * with the member's cookie. "..." is not a dot segment, and a stored key may
+ * hold it, so it stays.
  */
 export function seg(v: unknown, what: string): string {
-  if (typeof v !== "string" || v.length === 0 || v.length > 200 || /^\.+$/.test(v)) {
+  if (typeof v !== "string" || v.length === 0 || v.length > 200 || /^\.{1,2}$/.test(v)) {
     throw new Error(`invalid ${what}`);
   }
   return encodeURIComponent(v);
