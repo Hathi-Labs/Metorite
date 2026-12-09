@@ -97,10 +97,10 @@ class NoteSearchResponse(BaseModel):
 
 
 #: The nearest notes of the org. The route sets the iterative scan first
-#: (FS-5a, ``acb_common.vector_scan``). ⚠️ The ORDER BY has a second key, and
-#: an HNSW index gives one key only, so Postgres sorts the rows exactly today
-#: (measured on pgvector 0.8.7). ``distance`` lets the route sort the rows of a
-#: relaxed_order scan again if the second key goes.
+#: (FS-5a, ``acb_common.vector_scan``). ⚠️ The ORDER BY has a second key.
+#: Postgres 16 then sorts the rows exactly. Postgres 17 reads the HNSW index
+#: with an incremental sort, and RLS filters AFTER the scan (both measured).
+#: ``distance`` lets the route sort the rows of a relaxed_order scan again.
 _SEARCH_SQL = (
     "SELECT a.id::text AS activity_id, a.deal_id::text AS deal_id, "
     "(v.embedding <=> CAST(:vec AS vector)) AS distance, "

@@ -127,9 +127,11 @@ compares the set with a brute-force sort.
 | probes 10, iterative, max 100 | 10 of 10 | 10 of 10 | 3 of 3 | 0.23 | 3.9 ms | 23.9 ms |
 
 - `ivfflat.probes = 10` is the square root of `lists`, as pgvector advises.
-  On random vectors, the recall of the big scope went from 0.05 to 0.23. The
-  estimated cost of the index plan did not change from probes 1 to 20, so
-  the planner kept the index.
+  On random vectors, the recall of the big scope went from 0.05 to 0.23. With
+  `lists = 100`, the estimated cost of the forced index plan stayed the same
+  from probes 1 to 20. With `lists = 10` and probes 10 (each list), it went
+  from 4,303 to 38,670. We did not check if the planner of production keeps
+  the index at probes 10.
 - `ivfflat.max_probes = 40` gave each 1 % scope its 10 rows. It also bounds a
   scope that has fewer rows than the LIMIT, because that scan reads all 40
   lists on each call.
@@ -149,16 +151,28 @@ a `statement_timeout` of 1.5 s with the helper. The drafting few-shot shares
 its session, so it sets no statement limit. Before you change a number, run
 `EXPLAIN (ANALYZE, BUFFERS)` as the app role on a large org and a small one.
 
-**The plan.** Below about 5,000 rows the planner sorts the scope exactly and
-does not use the index. The R8 test turns `enable_sort` off for the app role
-in its own clone, so it reads the plan of production.
+**The plan.** At 5,100 rows the planner sorted the scope exactly and did not
+use the index. The R8 test turns `enable_sort` off for the app role in its own
+clone. So it reads the plan that production showed for a plain ANN top 20.
 
-**An HNSW index gives one sort key.** With `ORDER BY <distance>, <id>`,
-Postgres cannot use the index order, also with the sequential scan and the
-sort turned off (measured on pgvector 0.8.7). So `kb_index.query`,
-`note_search` and `task_vectors.nearest` sort their rows exactly today, and
-the helper has no effect there yet. It keeps them right if the second key
-goes.
+**Open: the production plan of `semantic_messages`.** That read joins
+`email_messages` and filters by the account scope. Nobody has read its plan on
+production. Run `EXPLAIN (ANALYZE, BUFFERS)` of that statement as the app
+role, for a large org and a small one (OWNER-GATE).
+
+**A second sort key and the Postgres version.** `kb_index.query`,
+`note_search` and `task_vectors.nearest` read an HNSW index and order by the
+distance, then an id. On Postgres 16.16, Postgres cannot use the HNSW order
+for two keys, also with the sequential scan and the sort turned off. So these
+reads sort their rows exactly, and the helper has no effect there.
+
+On Postgres 17.11, Postgres reads the HNSW index and adds an incremental sort.
+Then the filters run after the scan, and the helper applies. Both runs used
+pgvector 0.8.7.
+
+**Open: the Postgres version of production.** Nobody has checked it. The R8
+image of pr-check is Postgres 16, so no R8 test covers these three reads with
+the iterative scan.
 
 **The sites.** The email semantic read, the drafting few-shot, the Knowledge
 query, the CRM note search and the task nearest read call the helper. Three

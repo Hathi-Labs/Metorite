@@ -33,6 +33,11 @@ SCAN_ROOTS = ("apps", "packages")
 OPS = ("<=>", "<->", "<#>", "<+>")
 HELPER = "set_iterative_scan"
 
+#: The calls that send a statement: SQLAlchemy and asyncpg.
+RUN_ATTRS = frozenset({
+    "execute", "executemany", "exec_driver_sql", "scalar", "scalars", "stream",
+    "stream_scalars", "fetch", "fetchrow", "fetchval"})
+
 _GW = "apps/services/gateway/gateway"
 
 #: Each ANN read of FS-5a. Each one calls the helper (the scan checks it).
@@ -154,7 +159,9 @@ def _has_op(node: ast.AST, docs: set[int]) -> bool:
 
 
 def _names(node: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    """Each name that *node* reads: ``x`` and the ``x`` of ``self.x`` or ``m.x``."""
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {
+        n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
 
 
 def _units(tree: ast.Module) -> list[tuple[str, ast.AST]]:
@@ -190,32 +197,41 @@ def _is_helper(call: ast.Call) -> bool:
         isinstance(f, ast.Attribute) and f.attr == HELPER)
 
 
+def _op_strings(node: ast.AST, docs: set[int]) -> list[ast.Constant]:
+    return [n for n in ast.walk(node)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
+            and any(op in n.value for op in OPS)]
+
+
 def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
                 ) -> tuple[list[str], set[tuple[str, str]], set[tuple[str, str]]]:
     """``(violations, readers with the helper, exempt readers)`` of one file.
 
-    A reader is a unit that calls ``.execute`` with an argument that holds a
-    distance operator: a string, a local that holds one, a module constant
-    that holds one, or a call of a function of this file that holds one.
-    Known gap: the scan follows names inside one file only. So a constant or
-    a builder that holds an operator must have a reader in its own file."""
+    A unit is a top-level function or a method. A reader is a unit that sends
+    a statement (:data:`RUN_ATTRS`) with an argument that holds a distance
+    operator: a string, a local that holds one, or a constant or a unit of this
+    file that holds one (by name, or as ``self.X``). Each string with an
+    operator must sit in a reader, or in a constant or a unit that a reader
+    names. Known gap: the scan follows names inside one file only."""
     tree = ast.parse(source)
     docs = _docstrings(tree)
-    holders: set[str] = set()  # module names whose value holds an operator
-    for node in tree.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
-                and _has_op(node.value, docs):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            holders |= {t.id for t in targets if isinstance(t, ast.Name)}
     units = _units(tree)
-    builders = {name for name, unit in units if "." not in name and _has_op(unit, docs)}
+    holders: dict[str, ast.AST] = {}  # a module or class constant that holds an operator
+    scopes = [tree.body] + [n.body for n in tree.body if isinstance(n, ast.ClassDef)]
+    for body in scopes:
+        for node in body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and _has_op(node.value, docs):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                holders |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+    builders = {name.split(".")[-1] for name, unit in units if _has_op(unit, docs)}
     bad: list[str] = []
     helped: set[tuple[str, str]] = set()
     exempt: set[tuple[str, str]] = set()
     readers: set[str] = set()
     referenced: set[str] = set()
     for name, unit in units:
-        vector = (holders | builders) - {name}
+        vector = (set(holders) | builders) - {name.split(".")[-1]}
         local: set[str] = set()
         for _ in range(3):  # a local that holds the SQL, or a part of it
             for node in ast.walk(unit):
@@ -223,13 +239,13 @@ def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
                         _has_op(node.value, docs) or _names(node.value) & (vector | local)):
                     local |= {t.id for t in node.targets if isinstance(t, ast.Name)}
         runs = [n for n in ast.walk(unit) if isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute) and n.func.attr == "execute"
+                and isinstance(n.func, ast.Attribute) and n.func.attr in RUN_ATTRS
                 and any(_has_op(a, docs) or _names(a) & (vector | local)
                         for a in [*n.args, *[k.value for k in n.keywords]])]
         if not runs:
             continue
         readers.add(name)
-        referenced |= _names(unit) & (holders | builders)
+        referenced |= _names(unit) & vector
         key = (path, name)
         if key in not_ann:
             exempt.add(key)
@@ -250,9 +266,20 @@ def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
             for run in unhelped]
         if not unhelped:
             helped.add(key)
-    for orphan in sorted((holders | (builders - readers)) - referenced):
-        bad.append(f"{path}: {orphan} holds a pgvector distance SQL that no function of "
-                   "this file runs. Run it in this file, after the helper.")
+    # Each string with an operator: in a reader, or in a constant or a unit
+    # that a reader names. Else the scan cannot see where it runs.
+    covered: set[int] = set()
+    for name, unit in units:
+        if name in readers or name.split(".")[-1] in referenced:
+            covered |= {id(c) for c in _op_strings(unit, docs)}
+    for const, node in holders.items():
+        if const in referenced:
+            covered |= {id(c) for c in _op_strings(node, docs)}
+    for c in _op_strings(tree, docs):
+        if id(c) not in covered:
+            bad.append(f"{path}:{c.lineno} holds a pgvector distance SQL that no reader of "
+                       f"this file runs (a reader calls one of {sorted(RUN_ATTRS)}). Run it "
+                       "in this file, after the helper, or name its reader here.")
     return bad, helped, exempt
 
 
@@ -336,6 +363,20 @@ def test_a_constant_or_a_builder_is_followed() -> None:
 
 def test_a_builder_that_no_reader_of_its_file_runs_fails() -> None:
     assert _bad(f"def build():\n    return {_ANN}\n")
+
+
+def test_a_method_with_a_class_constant_and_another_verb_fails() -> None:
+    src = (f"class Store:\n    SQL = {_ANN}\n\n    async def near(self, db):\n"
+           "        return (await db.scalars(text(self.SQL))).all()\n")
+    assert _bad(src)
+    assert _bad(src.replace("        return (await db.scalars",
+                            "        await set_iterative_scan(db)\n"
+                            "        return (await db.scalars")) == []
+
+
+def test_a_string_that_runs_through_an_unknown_call_fails() -> None:
+    src = f"async def f(conn):\n    return await conn.fetch_all({_ANN})\n"
+    assert _bad(src)
 
 
 def test_an_exempt_read_passes_and_a_docstring_is_no_read() -> None:

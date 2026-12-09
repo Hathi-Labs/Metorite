@@ -348,11 +348,10 @@ async def query(
     semantic: list[Any] = []
     if vector is not None and not title_only:
         # FS-5a: the ONE setup of an ANN read (``acb_common.vector_scan``).
-        # ⚠️ The ORDER BY has a second key (``c.id``), and an HNSW index
-        # gives one key only. So Postgres sorts the rows exactly today, and
-        # the index serves no order (measured on pgvector 0.8.7). The setup
-        # keeps the read right if the second key goes: RLS and the visibility
-        # clause then filter AFTER the HNSW scan.
+        # ⚠️ The ORDER BY has a second key (``c.id``). Postgres 16 then sorts
+        # the rows exactly, and the HNSW index serves no order. Postgres 17
+        # reads the index with an incremental sort, and RLS and the visibility
+        # clause filter AFTER the scan (both measured, pgvector 0.8.7).
         await set_iterative_scan(db)
         semantic = list((await db.execute(
             text(f"SELECT {_COLUMNS}, "

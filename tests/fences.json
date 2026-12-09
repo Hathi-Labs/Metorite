@@ -208,6 +208,7 @@
       "tests/unit/test_tenant_ladder_ledger_r8.py",
       "tests/unit/test_tenant_policy_empty_setting_r8.py",
       "tests/unit/test_tenant_policy_nullif.py",
+      "tests/unit/test_vector_scan.py",
       "tests/unit/test_worktree_remove.py",
       "tests/unit/test_xlsx_export.py"
     ],
@@ -717,6 +718,7 @@
       "tests/unit/test_user_tool_registry.py",
       "tests/unit/test_user_tool_repair_r8.py",
       "tests/unit/test_user_tool_review_r8.py",
+      "tests/unit/test_vector_scan_r8.py",
       "tests/unit/test_wa_handover_acts_r8.py",
       "tests/unit/test_wa_handover_r8.py",
       "tests/unit/test_wa_handover_setting_r8.py",
