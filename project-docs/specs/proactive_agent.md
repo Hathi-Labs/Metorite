@@ -570,6 +570,7 @@ Each rung ends in a demo that the owner uses on production (D211). The tasks of 
 | **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
 | **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
 | **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
+| **MAP-Q2** | The name. `company_model.md` §3 keeps "map" off the company model, and its model view in AI Studio has a "Map tab" (ONT-1f, task 5317) | Keep "Company map" for this app. It shows records and money. Name the tab of ONT-1f "Types", because it shows one card for each type |
 
 Two tests run by hand in chat, on the admin's own data, before rung 3. Test A asks for the numbers. Test B takes an enquiry to a draft quote, and it stops at the draft. They run only with the owner's OK.
 
