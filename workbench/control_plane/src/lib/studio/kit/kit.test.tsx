@@ -539,6 +539,25 @@ describe("DataTable scrolls inside its own box (task 5761)", () => {
   });
 });
 
+describe("AppShell draws the page label once (task 5761)", () => {
+  const nav = [{ id: "q", label: "Priority queue" }, { id: "b", label: "Board" }];
+  const count = (html: string, word: string) => html.split(word).length - 1;
+
+  it("leaves a title that repeats the page label out of the sidebar", () => {
+    const html = renderToStaticMarkup(<AppShell title="Priority queue" nav={nav}>x</AppShell>);
+    // One nav row and one header. No third copy as the shell title.
+    expect(count(html, ">Priority queue<")).toBe(2);
+    expect(html).not.toContain("font-semibold text-foreground\">Priority queue");
+    expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
+  });
+
+  it("keeps an app name that differs from the page label", () => {
+    const html = renderToStaticMarkup(<AppShell title="Support desk" nav={nav}>x</AppShell>);
+    expect(html).toContain("Support desk</div>");
+    expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
+  });
+});
+
 describe("KanbanBoard cue and card (task 5761, STU-R4-FIX)", () => {
   it("draws the more-stages cue in its own row, and never on top of a lane title", () => {
     const text = readFileSync(path.join(DIR, "kanban.tsx"), "utf8");

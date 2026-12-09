@@ -34,7 +34,7 @@ export interface AppShellProps {
   items?: AppNavItem[];
   /** The label of the top bar. Default: the label of the active page. */
   pageTitle?: string;
-  /** The name of the app, above the list. */
+  /** The NAME OF THE APP, above the list. Never the page label: the header draws the page label once. */
   title?: string;
   /** Buttons at the right of the top bar. */
   actions?: ReactNode;
@@ -77,13 +77,18 @@ export function AppShell(raw: AppShellProps): ReactElement {
   });
   const [current, setCurrent] = useControllable<string>(active, nav[0]?.id ?? "", onNavigate);
   const page = nav.find((n) => n.id === current);
+  const headerText = pageTitle ?? page?.label ?? title;
+  // `title` is the NAME OF THE APP and the header holds the page label, once. A `title` that repeats the page label
+  // would draw the same words twice, so the sidebar leaves it out then (task 5761).
+  const sameWords = (a?: string, b?: ReactNode) => typeof a === "string" && typeof b === "string" && a.trim().toLowerCase() === b.trim().toLowerCase();
+  const appName = title !== undefined && !sameWords(title, headerText) ? title : undefined;
   return (
     // The shell answers the width of its own box, not of the screen: a container query. The Studio
     // frame, a phone and a split pane all give the box a width of their own. Side by side from 40rem.
     <div className={cx("@container w-full", className)}>
       <div className="flex min-h-dvh w-full flex-col bg-background text-foreground @[40rem]:flex-row">
       <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 @[40rem]:w-56 @[40rem]:border-b-0 @[40rem]:border-r">
-        {title ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{title}</div> : null}
+        {appName ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{appName}</div> : null}
         <div className="flex gap-0.5 overflow-x-auto @[40rem]:flex-col @[40rem]:overflow-visible">
           {nav.map((n) => (
             <div key={n.id} className="shrink-0 @[40rem]:shrink">
@@ -100,7 +105,7 @@ export function AppShell(raw: AppShellProps): ReactElement {
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-4 py-2">
-          <span className="truncate text-sm font-medium text-foreground">{pageTitle ?? page?.label ?? title}</span>
+          <h2 className="truncate text-sm font-medium text-foreground">{headerText}</h2>
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         </header>
         <main className="min-w-0 flex-1 p-4 @[40rem]:p-6">{typeof children === "function" ? children(current) : children}</main>
