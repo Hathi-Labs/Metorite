@@ -148,14 +148,16 @@ async function forward(
     }
     // STU-D13d: the file of a record (`routes/studio/files.py`) answers bytes, such as a PDF, with a
     // Content-Disposition. A JSON parse would turn them into `{}`. So a file answer that is not JSON
-    // passes through as bytes, with five headers only: its type, its disposition, its length, nosniff
-    // and its cache rule (`private, no-store`). No other upstream header passes, and no cookie. Each
-    // other answer keeps the JSON path below.
+    // passes through as bytes, with six headers only: its type, its disposition, its length, nosniff,
+    // its cache rule (`private, no-store`) and its Content-Security-Policy. STU-FILE Q5: an upload
+    // answers `Content-Security-Policy: sandbox`, so the browser never runs it. No other upstream
+    // header passes, and no cookie. Each other answer keeps the JSON path below.
     const type = res.headers.get("Content-Type");
     const disposition = res.headers.get("Content-Disposition");
     if (type && disposition && !/json/i.test(type)) {
       const headers = new Headers({ "Content-Type": type, "Content-Disposition": disposition });
-      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control"]) {
+      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control",
+                          "Content-Security-Policy"]) {
         const value = res.headers.get(name);
         if (value) headers.set(name, value);
       }

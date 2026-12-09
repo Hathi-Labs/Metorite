@@ -113,15 +113,20 @@ def _file(mime: str = "application/pdf", name: str = "Invoice 1.pdf",
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Studio on. Each store call is a stand-in that records its name."""
     w = SimpleNamespace(trace=[], reach=None, record=_record(), obj=_obj(), file=_file(),
-                        slots=[], slot_ok=True,
+                        slots=[], slot_ok=True, open_sessions=0, reader_held=0, opened=[],
                         live=resolve.LiveVersion(version=1, published_at=PUBLISHED,
                                                  manifest=_MANIFEST))
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    files._STREAMS_IN_FLIGHT.clear()
 
     @contextlib.asynccontextmanager
     async def _session() -> AsyncIterator[object]:
         w.trace.append("session")
-        yield object()
+        w.open_sessions += 1
+        try:
+            yield object()
+        finally:
+            w.open_sessions -= 1
 
     async def _reach(db: Any, member: str, org: Any, pid: str) -> Any:
         w.trace.append("reach")
@@ -145,7 +150,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     @contextlib.contextmanager
     def _slot(org: str, wanted: bool) -> Any:
         w.slots.append((org, wanted))
-        yield wanted and w.slot_ok
+        w.reader_held += 1
+        try:
+            yield wanted and w.slot_ok
+        finally:
+            w.reader_held -= 1
+
+    async def _no_stream(key: str, **kw: Any) -> Any:
+        # STU-FILE slice 4: a render row never opens the object store.
+        w.opened.append((key, kw))
+        raise AssertionError("a render row opened the object store")
 
     async def _live(db: Any, *, app_id: str) -> Any:
         w.trace.append("live")
@@ -159,6 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(files.files_store, "read_file", _read)
     monkeypatch.setattr(files, "_reader_slot", _slot)
     monkeypatch.setattr(files._resolve, "live_version", _live)
+    monkeypatch.setattr(files.object_store, "iter_chunks", _no_stream)
     return w
 
 
@@ -861,6 +876,19 @@ def test_the_read_takes_the_bytes_of_a_render_row_only() -> None:
     assert re.search(r"(?<!THEN )\bcontent\b(?! END)", sql) is None
 
 
+def test_the_key_of_the_seam_fits_the_check_of_the_table() -> None:
+    """STU-FILE Q1. A key that the seam makes for :data:`files_store.UPLOAD_SLUG`
+    passes the key rule of the store, and that rule is the text of the CHECK
+    of 660. So the put of slice 2 and the row never disagree on a key."""
+    from acb_common import object_store
+
+    key = object_store.new_key(files_store.UPLOAD_SLUG, organization_id=ORG)
+    assert key.startswith(f"{ORG}/studio-files/")
+    assert files_store._OBJECT_KEY.fullmatch(key)
+    assert f"object_key ~ '^{files_store._OBJECT_KEY.pattern}$'" in _sql_body(_UPLOAD_MIGRATION)
+    assert object_store.check_key(key, organization_id=ORG) == key
+
+
 def test_the_store_writes_each_source() -> None:
     assert "'render')" in files_store._INSERT_SQL and "object_key" not in files_store._INSERT_SQL
     assert "NULL, 'upload', :object_key, :sha256)" in files_store._STAGE_SQL
@@ -933,3 +961,218 @@ def test_each_pair_function_runs_no_statement_with_no_pair_and_refuses_a_bad_id(
         with pytest.raises(files_store.FileStoreError):
             asyncio.run(call)
 
+
+# ── j. STU-FILE slice 4: the serve route for both kinds of row ─────────────
+#
+# Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``, slice 4 (task 5772).
+# CI runs no S3 server, so each case runs on a fake of the seam
+# (``object_store.iter_chunks``). The R8 twin is ``test_studio_file_upload_r8.py``.
+
+UPLOAD_BYTES = (b"%PDF-", b"\x00\xff", b"end")
+
+
+def _upload(mime: str = "application/pdf", version: int | None = None,
+            source: str | None = "upload") -> files_store.RecordFile:
+    return files_store.RecordFile(
+        id=FID, name="Receipt 1.pdf", mime=mime, size_bytes=sum(map(len, UPLOAD_BYTES)),
+        content=None, created_at=PUBLISHED, app_version=version, object_key=KEY,
+        source=source, sha256=SHA)
+
+
+@pytest.fixture
+def store(world, monkeypatch) -> SimpleNamespace:
+    """A fake of the seam. Each chunk checks that no session is open and that
+    the stream slot is taken. ``closed`` is True once the chunks closed."""
+    st = SimpleNamespace(calls=[], during=[], closed=False, raise_on_open=None)
+    world.file = _upload()
+
+    async def _chunks() -> AsyncIterator[bytes]:
+        try:
+            for part in UPLOAD_BYTES:
+                st.during.append((world.open_sessions, dict(files._STREAMS_IN_FLIGHT),
+                                  world.reader_held))
+                yield part
+        finally:
+            st.closed = True
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        st.calls.append((key, organization_id, world.open_sessions,
+                         dict(files._STREAMS_IN_FLIGHT)))
+        if st.raise_on_open is not None:
+            raise st.raise_on_open
+        return _chunks()
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    yield st
+    files._STREAMS_IN_FLIGHT.clear()
+
+
+def _drain(resp: Any, *, stop_after: int | None = None) -> tuple[bytes, Exception | None]:
+    """Send *resp* as the ASGI server does. With *stop_after*, the client
+    stops reading after that many body messages."""
+    body: list[bytes] = []
+
+    async def receive() -> Any:  # pragma: no cover - spec 2.4 never reads
+        return {"type": "http.request"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            if stop_after is not None and len(body) >= stop_after:
+                raise OSError("the client stopped reading")
+            body.append(message.get("body", b""))
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET"}
+    try:
+        asyncio.run(resp(scope, receive, send))
+    except Exception as exc:
+        return b"".join(body), exc
+    return b"".join(body), None
+
+
+def test_an_upload_row_streams_with_the_upload_headers(world, store) -> None:
+    """STU-FILE Q5 and Q7. ``attachment`` for each type, a PDF too, with
+    ``Content-Security-Policy: sandbox``, ``nosniff``, ``private, no-store`` and
+    the length of the row. The object opens with the key of the row and the
+    session org. Mutation: serve an upload with the headers of a render, and
+    this goes red."""
+    world.reach = _owner()
+    status, resp = _call()
+    assert status == 200 and isinstance(resp, files._UploadResponse)
+    assert world.trace == ["session", "reach", "object", "record", "file"]
+    assert resp.headers["content-disposition"].startswith('attachment; filename="Receipt_1.pdf"')
+    assert resp.headers["content-security-policy"] == "sandbox"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"] == "private, no-store"
+    assert resp.headers["content-length"] == str(sum(map(len, UPLOAD_BYTES)))
+    assert resp.media_type == "application/pdf"
+    assert [c[:2] for c in store.calls] == [(KEY, ORG)]
+    body, err = _drain(resp)
+    assert err is None and body == b"".join(UPLOAD_BYTES)
+
+
+def test_no_session_is_open_while_the_bytes_stream(world, store) -> None:
+    """STU-FILE Q7. The route reads the row, closes the session, and only then
+    opens the object and streams it. Mutation: open the object inside the
+    session, and this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    _drain(resp)
+    assert [c[2] for c in store.calls] == [0]
+    assert store.during and all(open_ == 0 for open_, _, _ in store.during)
+
+
+def test_the_stream_slot_stays_taken_until_the_last_chunk(world, store) -> None:
+    """STU-FILE Q7. The slot is taken before the object opens, stays taken for
+    each chunk, and goes back after the last one. Mutation: give the slot back
+    when the handler returns, and this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    assert files._STREAMS_IN_FLIGHT == {ORG: 1}
+    assert store.calls[0][3] == {ORG: 1}
+    _drain(resp)
+    assert [slots for _, slots, _ in store.during] == [{ORG: 1}] * len(UPLOAD_BYTES)
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_the_stream_slot_goes_back_when_the_client_stops_reading(world, store) -> None:
+    world.reach = _owner()
+    _, resp = _call()
+    body, err = _drain(resp, stop_after=1)
+    assert err is not None and body == UPLOAD_BYTES[0]
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_the_stream_slot_goes_back_when_the_answer_is_never_read(world, store) -> None:
+    """An async generator that never starts never runs its ``finally``. The
+    stream gives its slots back when it is dropped unread."""
+    import gc
+
+    world.reach = _viewer()
+    got = _call()
+    assert got[0] == 200 and files._STREAMS_IN_FLIGHT == {ORG: 1}
+    assert world.reader_held == 1
+    del got
+    gc.collect()
+    assert files._STREAMS_IN_FLIGHT == {} and world.reader_held == 0
+
+
+def test_a_viewer_keeps_the_reader_slot_until_the_stream_ends(world, store) -> None:
+    """STU-FILE Q7. A viewer holds the slot of ``invoke._reader_slot`` for the
+    whole stream. Mutation: close the reader slot with the session, and this
+    goes red."""
+    world.reach = _viewer()
+    _, resp = _call()
+    assert world.reader_held == 1
+    _drain(resp)
+    assert [held for _, _, held in store.during] == [1] * len(UPLOAD_BYTES)
+    assert world.reader_held == 0 and world.slots == [(ORG, True)]
+
+
+def test_a_stream_past_the_cap_is_503_and_opens_nothing(world, store, monkeypatch) -> None:
+    monkeypatch.setattr(files, "STREAMS_PER_ORG", 1)
+    files._STREAMS_IN_FLIGHT[ORG] = 1
+    world.reach = _owner()
+    status, detail = _call()
+    assert status == 503 and detail["code"] == "store_busy"
+    assert store.calls == [] and files._STREAMS_IN_FLIGHT == {ORG: 1}
+
+
+@pytest.mark.parametrize("fault, want", [
+    ("missing", (404, "Not found")), ("refused", (404, "Not found")),
+    ("off", (503, "files_off")), ("down", (503, "store_unavailable"))])
+def test_a_fault_of_the_store_answers_after_the_door_and_frees_the_slot(
+        world, store, fault, want) -> None:
+    """STU-FILE Q7. ``ObjectNotFound`` is the one 404 body. ``ObjectStoreDisabled``
+    is 503 ``files_off``. Each comes only after the door passed, and each gives
+    the slots back."""
+    from acb_common import object_store
+
+    store.raise_on_open = {
+        "missing": object_store.ObjectNotFound("x"), "refused": object_store.ObjectKeyRefused("x"),
+        "off": object_store.ObjectStoreDisabled("x"), "down": object_store.ObjectStoreError("x"),
+    }[fault]
+    world.reach = _viewer()
+    status, detail = _call()
+    assert (status, detail if status == 404 else detail["code"]) == want
+    assert files._STREAMS_IN_FLIGHT == {} and world.reader_held == 0
+
+
+def test_the_store_off_tells_nothing_before_the_door_passes(world, store) -> None:
+    """A file that the record does not hold is 404 with the store off: the
+    route never opens the object."""
+    from acb_common import object_store
+
+    store.raise_on_open = object_store.ObjectStoreDisabled("x")
+    world.reach = _owner()
+    world.record = _record({"title": "A", "pdf": {"id": OTHER}})
+    assert _call() == (404, "Not found")
+    assert store.calls == []
+
+
+def test_an_upload_row_has_no_version_compare_and_a_render_keeps_it(world, store) -> None:
+    """STU-FILE Q4. The version rule of D13c-3 binds each row whose ``source``
+    is not ``'upload'``: a render, and a render from before 660 (NULL). An
+    upload with no version serves a viewer. Mutation: compare the version of
+    each row again, and the upload case goes red. Key the rule on
+    ``object_key`` in place of ``source``, and the render-with-a-key case goes
+    red."""
+    world.reach = _viewer()
+    world.file = _upload(version=None)
+    assert _call()[0] == 200
+    for source in ("render", None):
+        world.file = _upload(version=None, source=source)
+        assert _call() == (404, "Not found"), source
+        world.file = _upload(version=1, source=source)
+        assert _call()[0] == 200, source
+    world.reach = _owner()
+    world.file = _upload(version=None, source=None)
+    assert _call()[0] == 200
+
+
+def test_a_render_row_answers_as_today_and_takes_no_stream_slot(world) -> None:
+    world.reach = _viewer()
+    status, got = _call()
+    assert status == 200 and type(got) is files.Response and got.body == b"abc"
+    assert got.headers["content-disposition"].startswith("inline;")
+    assert "content-security-policy" not in got.headers
+    assert world.opened == [] and files._STREAMS_IN_FLIGHT == {}

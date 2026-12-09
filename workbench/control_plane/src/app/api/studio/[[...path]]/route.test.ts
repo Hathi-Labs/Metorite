@@ -487,6 +487,31 @@ POST
     expect(seen[0].url).toBe(`http://gw.test/studio/${path.join("/")}`);
   });
 
+  // STU-FILE slice 4 fence: an upload answers `Content-Security-Policy: sandbox`, and the BFF
+  // passes it through, so the browser never runs the bytes. Mutation: drop the name from the
+  // list of the file answer, and this goes red.
+  it("passes the Content-Security-Policy of an upload answer through with the bytes", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    reply = () => new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "image/png",
+        "Content-Disposition": "attachment; filename=\"a.png\"",
+        "Content-Length": String(bytes.length),
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+      },
+    });
+    const path = ["packages", APP, "objects", "report", "records", APP, "files", APP];
+    const res = await GET(req(`http://x/api/studio/${path.join("/")}`), ctx(path));
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+    expect(res.headers.get("content-disposition")).toBe("attachment; filename=\"a.png\"");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
   it("keeps the JSON path for a JSON answer: the parsed body, the status and Retry-After", async () => {
     reply = () => new Response(JSON.stringify({ detail: { code: "not_found" } }), {
       status: 404, headers: { "Content-Type": "application/json", "Retry-After": "3", "X-Other": "no" },
