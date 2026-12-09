@@ -537,7 +537,8 @@ export function FileViewBody({ state, url, canSave, saving, onSave, className }:
       {state.kind === "none" ? <p className="text-sm text-muted-foreground">No file.</p> : null}
       {state.kind === "loading" ? <div className="h-24 w-full motion-safe:animate-pulse rounded-lg bg-secondary" aria-label="Loading the file" /> : null}
       {state.kind === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
-      {image && url ? <img src={url} alt={image.name} className="max-h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" /> : null}
+      {/* A fixed height keeps the room of the image, so nothing moves when it draws (UI gate G8). */}
+      {image && url ? <img src={url} alt={image.name} className="h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" /> : null}
       {file ? (
         <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
           <Icon name={image ? "Image" : "FileText"} size={16} className="shrink-0 text-muted-foreground" />
