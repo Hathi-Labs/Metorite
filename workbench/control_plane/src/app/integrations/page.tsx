@@ -290,6 +290,7 @@ function IntegrationsPageInner() {
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
           onClose={() => setGuide(null)}
+          onPoll={invalidateConnections}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));
