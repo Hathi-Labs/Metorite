@@ -46,6 +46,12 @@ describe("classifyArtifact", () => {
     expect(classifyArtifact("a.pdf", "outputs/a.pdf")).toBe("pdf");
     expect(classifyArtifact("a.docx", "outputs/a.docx")).toBe("docx");
     expect(classifyArtifact("a", "outputs/a", "application/pdf")).toBe("pdf");
+    // Email attachments (task 5765): the provider sends odd or decorated types.
+    expect(classifyArtifact("scan", "scan", "application/x-pdf")).toBe("pdf");
+    expect(classifyArtifact("scan", "scan", 'Application/PDF; name="scan.pdf"')).toBe("pdf");
+    expect(classifyArtifact("memo", "memo", `${"Application/Vnd.Openxmlformats-Officedocument.Wordprocessingml.Document"}; charset=binary`)).toBe("docx");
+    expect(classifyArtifact("Report.DOCX", "Report.DOCX", "application/octet-stream")).toBe("docx");
+    expect(classifyArtifact("Q3.PDF", "Q3.PDF", "application/octet-stream")).toBe("pdf");
   });
 
   it("classifies the ordinary kinds unchanged", () => {
