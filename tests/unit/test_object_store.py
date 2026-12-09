@@ -19,6 +19,7 @@ a missing key and delete against the real protocol.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -423,6 +424,21 @@ class TestRoundTrip:
         assert put.size == big.stat().st_size
         got = b"".join([c async for c in await store.iter_chunks(put.key)])
         assert got == big.read_bytes()
+        await store.delete(put.key)
+
+    async def test_a_studio_upload_round_trips_with_its_digest(self, org_a) -> None:
+        """STU-FILE Q1 and Q7. An upload puts under the slug ``studio-files``,
+        with the key shape that the CHECK of migration 660 holds, and the serve
+        route streams it back in chunks, byte for byte."""
+        data = os.urandom(300 * 1024)
+        put = await store.put_bytes("studio-files", data, content_type="image/png")
+        assert re.fullmatch(rf"{ORG_A}/studio-files/[0-9a-f]{{32}}", put.key)
+        assert put.sha256 == hashlib.sha256(data).hexdigest()
+        chunks = [c async for c in await store.iter_chunks(put.key, organization_id=ORG_A,
+                                                           chunk_size=64 * 1024)]
+        assert b"".join(chunks) == data and len(chunks) == 5
+        meta = await store.head(put.key)
+        assert meta is not None and meta.content_type == "image/png" and meta.size == len(data)
         await store.delete(put.key)
 
     async def test_another_tenant_cannot_read_a_key(self, org_a) -> None:

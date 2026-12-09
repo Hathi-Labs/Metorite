@@ -45,6 +45,16 @@ i. A ``many`` file field refuses a 21st file. An append-only object claims on
    a create, and refuses each update.
 j. The audit row of the door holds the counts of the claim and the release.
 
+**Slice 4 (task 5772).**
+
+k. An upload row streams to the owner with ``attachment``, ``Content-Security-
+   Policy: sandbox`` and its length. A staged row and a released row give
+   404, also to the owner. An upload row stays open to a viewer after a
+   publish that keeps the field visible, and closes after a publish that
+   hides it. A render row with no source and no version stays closed to a
+   viewer. A missing object is the one 404. The real seam, off as it ships,
+   gives 503 ``files_off`` only after the door passed.
+
 Run (a PRIVATE ladder database, one R8 suite at a time, because the
 ``promoted`` fixture drops ``<db>_h3rls``)::
 
@@ -78,7 +88,7 @@ from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
 from fastapi import HTTPException, Response
-from gateway.routes.studio import invoke, packages
+from gateway.routes.studio import files, invoke, packages
 from gateway.studio import files_store, objects_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
@@ -298,6 +308,7 @@ def world(promoted, monkeypatch):  # noqa: F811
     yield w
     invoke._IN_FLIGHT.clear()
     invoke._READS_IN_FLIGHT.clear()
+    files._STREAMS_IN_FLIGHT.clear()
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
             "SELECT id FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE}).all()]
@@ -1018,3 +1029,228 @@ def test_r8_the_audit_row_of_the_door_counts_the_claim_and_the_release(world) ->
     assert (second["files_claimed"], second["files_released"]) == (1, 1)
     text_of = json.dumps(_audits(world))
     assert "Receipt 1.pdf" not in text_of and "studio-files" not in text_of
+
+
+# ── k. The serve route for both kinds of row (slice 4) ─────────────────────
+#
+# CI runs no S3 server, so the bytes come from a fake of the seam: a dict of
+# keys. The fake runs the real tenant check of the seam (``check_key``).
+
+
+@pytest.fixture
+def store(monkeypatch) -> dict[str, bytes]:
+    """The objects of the fake store, by key."""
+    from acb_common import object_store
+
+    objects: dict[str, bytes] = {}
+
+    async def _chunks(data: bytes) -> Any:
+        for i in range(0, len(data), 100):
+            yield data[i:i + 100]
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        object_store.check_key(key, organization_id=organization_id)
+        if key not in objects:
+            raise object_store.ObjectNotFound("no object at that key")
+        return _chunks(objects[key])
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    return objects
+
+
+@pytest.fixture
+def staff(monkeypatch):
+    """C8b gives a viewer its roles. Until then, each viewer of the serve
+    route gets the role ``staff``, so the real row rule and hide run."""
+    monkeypatch.setattr(files, "Viewer", lambda email: Viewer(email, roles=frozenset({"staff"})))
+
+
+async def _install(world: Any) -> tuple[int, Any]:
+    return await _route("install_package", world.a, OWEN, world.pid,
+                        payload={"scope": OPS}, grants=PUBLISHER)
+
+
+async def _publish(world: Any, manifest: dict[str, Any]) -> None:
+    assert (await _route("save_draft", world.a, OWEN, world.pid, payload=manifest))[0] == 200
+    assert (await _route("publish", world.a, OWEN, world.pid, payload={}))[0] == 200
+
+
+@pytest.fixture
+def installed(world):
+    """Owen installs the app for ``ops``, so Ana reads it as a viewer."""
+    status, got = _run(world, lambda: _install(world))
+    assert status in (200, 201), got
+    return world
+
+
+async def _serve(org: str, email: str, pid: str, rid: str, fid: str,
+                 obj: str = "invoice") -> tuple[int, Any, bytes]:
+    """The real serve route. A stream is read whole, in this loop."""
+    token = bind_tenant(org)
+    try:
+        resp = await files.get_record_file(pid, obj, rid, fid, user=_user(org, email))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail, b""
+    finally:
+        release_tenant(token)
+    if isinstance(resp, files.StreamingResponse):
+        return 200, resp, b"".join([c async for c in resp.body_iterator])
+    return 200, resp, bytes(resp.body)
+
+
+async def _upload(world: Any, store: dict[str, bytes], key: str, data: bytes = PNG,
+                  mime: str = "image/png", name: str = "Receipt 1.png",
+                  member: str = OWEN) -> str:
+    """Put *data* in the fake store and stage its row, as slice 2 will."""
+    object_key = _key(world.a)
+    store[object_key] = data
+    return await _stage(world.a, member, world.pid, world.inv, key, content=data, mime=mime,
+                        name=name, object_key=object_key)
+
+
+def test_r8_an_upload_row_streams_to_the_owner_with_the_upload_headers(world, store) -> None:
+    async def go() -> Any:
+        fid = await _upload(world, store, "pdf", PDF, "application/pdf", "Receipt 1.pdf")
+        async with tenant_session(world.a) as db:
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {"pdf": {"id": fid}}, package_id=world.pid,
+                viewer=Viewer(OWEN))
+        return await _serve(world.a, OWEN, world.pid, world.r1, fid)
+
+    status, resp, body = _run(world, go)
+    assert status == 200 and body == PDF
+    assert resp.headers["content-disposition"].startswith('attachment; filename="Receipt_1.pdf"')
+    assert resp.headers["content-security-policy"] == "sandbox"
+    assert resp.headers["content-length"] == str(len(PDF))
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"] == "private, no-store"
+    assert files._STREAMS_IN_FLIGHT == {}
+
+
+def _put_field(world: Any, rid: str, key: str, fid: str) -> None:
+    """Write *fid* into the field *key* as the admin, with no store: a value
+    that the store would refuse."""
+    rows = _admin(world, "UPDATE studio_records SET data = data || CAST(:d AS jsonb) "
+                         "WHERE id = CAST(:r AS uuid) RETURNING id",
+                  d=json.dumps({key: {"id": fid}}), r=rid)
+    assert len(rows) == 1
+
+
+def test_r8_a_staged_row_and_a_released_row_give_404_also_to_the_owner(world, store) -> None:
+    """A staged row names no record, and a released row is never served, also
+    when a field names its id (a value from raw SQL). Mutation: drop
+    ``released_at IS NULL`` from ``_READ_SQL``, and the released case goes
+    red."""
+    async def setup() -> tuple[str, str, str]:
+        staged = await _upload(world, store, "pdf")
+        old = await _upload(world, store, "receipt")
+        new = await _upload(world, store, "receipt")
+        async with tenant_session(world.a) as db:
+            for fid in (old, new):
+                assert await objects_store.update_record(
+                    db, OWEN, world.inv, world.r1, {"receipt": {"id": fid}},
+                    package_id=world.pid, viewer=Viewer(OWEN))
+        return staged, old, new
+
+    staged, old, new = _run(world, setup)
+    assert _row(world, old)["released_at"] is not None
+    assert _row(world, new)["released_at"] is None
+    _put_field(world, world.r1, "pdf", staged)
+    _put_field(world, world.r1, "receipt", old)
+
+    async def go() -> list[Any]:
+        return [(await _serve(world.a, OWEN, world.pid, world.r1, staged))[:2],
+                (await _serve(world.a, OWEN, world.pid, world.r1, old))[:2]]
+
+    assert _run(world, go) == [(404, NOT_FOUND)] * 2
+    assert files._STREAMS_IN_FLIGHT == {}
+
+
+def test_r8_an_upload_row_follows_the_visible_field_across_publishes(
+        world, store, installed, staff) -> None:
+    """STU-FILE Q4. An upload row has no version compare. A publish that keeps
+    the field visible keeps the file open to Ana. A publish that hides the
+    field closes it, and the owner still reads it. Mutation: compare the
+    version of an upload row, and the second read goes red."""
+    async def go() -> dict[str, Any]:
+        fid = await _upload(world, store, "receipt")
+        async with tenant_session(world.a) as db:
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {"receipt": {"id": fid}},
+                package_id=world.pid, viewer=Viewer(OWEN))
+        out = {"first": (await _serve(world.a, ANA, world.pid, world.r1, fid))[::2]}
+        kept = _manifest(world.mid)
+        kept["purpose"] = "Keep the receipts, version two."
+        await _publish(world, kept)
+        assert (await _install(world))[0] in (200, 201)
+        out["kept"] = (await _serve(world.a, ANA, world.pid, world.r1, fid))[::2]
+        await _publish(world, _manifest(world.mid, hide_receipt=True))
+        assert (await _install(world))[0] in (200, 201)
+        out["hidden"] = (await _serve(world.a, ANA, world.pid, world.r1, fid))[:2]
+        out["owner"] = (await _serve(world.a, OWEN, world.pid, world.r1, fid))[::2]
+        return out
+
+    got = _run(world, go)
+    assert got["first"] == (200, PNG)
+    assert got["kept"] == (200, PNG)
+    assert got["hidden"] == (404, NOT_FOUND)
+    assert got["owner"] == (200, PNG)
+
+
+def test_r8_a_render_row_with_no_source_and_no_version_stays_closed_to_a_viewer(
+        world, installed, staff) -> None:
+    """A render row from before 660 holds no source and no version. The rule
+    of D13c-3 still closes it to each viewer, and the owner reads it."""
+    async def go() -> tuple[Any, Any]:
+        async with tenant_session(world.a) as db:
+            fid = await files_store.put_file(
+                db, OWEN, package_id=world.pid, object_id=world.inv, record_id=world.r1,
+                field_key="pdf", name="old.pdf", mime="application/pdf", content=PDF,
+                app_version=None)
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {"pdf": {"id": fid}}, package_id=world.pid,
+                viewer=Viewer(OWEN))
+        _admin(world, "UPDATE studio_record_files SET source = NULL WHERE id = CAST(:f AS uuid)",
+               f=fid)
+        return ((await _serve(world.a, ANA, world.pid, world.r1, fid))[:2],
+                (await _serve(world.a, OWEN, world.pid, world.r1, fid))[::2])
+
+    viewer, owner = _run(world, go)
+    assert viewer == (404, NOT_FOUND)
+    assert owner == (200, PDF)
+
+
+def test_r8_a_missing_object_is_the_one_404_and_org_b_reads_nothing(world, store) -> None:
+    async def go() -> list[Any]:
+        fid = await _upload(world, store, "pdf")
+        async with tenant_session(world.a) as db:
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {"pdf": {"id": fid}}, package_id=world.pid,
+                viewer=Viewer(OWEN))
+        zed = (await _serve(world.b, ZED, world.pid, world.r1, fid))[:2]
+        store.clear()
+        return [zed, (await _serve(world.a, OWEN, world.pid, world.r1, fid))[:2]]
+
+    assert _run(world, go) == [(404, NOT_FOUND)] * 2
+    assert files._STREAMS_IN_FLIGHT == {}
+
+
+def test_r8_the_real_seam_off_is_503_files_off_only_after_the_door(world, monkeypatch) -> None:
+    """No fake: the real seam, with ``OBJECT_STORE_ENABLED`` off as it ships.
+    An upload row that the door serves is 503 ``files_off``. A file that the
+    record does not hold is 404, so the 503 tells no one of a file."""
+    monkeypatch.setattr(get_settings(), "object_store_enabled", False)
+    async def go() -> list[Any]:
+        fid = await _stage(world.a, OWEN, world.pid, world.inv, "pdf")
+        async with tenant_session(world.a) as db:
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {"pdf": {"id": fid}}, package_id=world.pid,
+                viewer=Viewer(OWEN))
+        other = await _stage(world.a, OWEN, world.pid, world.inv, "pdf")
+        return [(await _serve(world.a, OWEN, world.pid, world.r1, fid))[:2],
+                (await _serve(world.a, OWEN, world.pid, world.r1, other))[:2]]
+
+    off, hidden = _run(world, go)
+    assert off[0] == 503 and off[1]["code"] == "files_off"
+    assert hidden == (404, NOT_FOUND)
+    assert files._STREAMS_IN_FLIGHT == {}
