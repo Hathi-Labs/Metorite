@@ -191,13 +191,8 @@ export function tabList(s: IdeTabs): IdeTabDef[] {
  */
 export type PhoneView = "app" | "files";
 
-export const PHONE_APP_EVENT = "studio-ide-app";
-export const PHONE_FILES_EVENT = "studio-ide-files";
-
-/** The view that a bar event asks for, or null for an event of another page. */
-export function phoneViewOf(detail: unknown): PhoneView | null {
-  return detail === PHONE_APP_EVENT ? "app" : detail === PHONE_FILES_EVENT ? "files" : null;
-}
+// The phone bar owns the two events. The listener of `OneShell.tsx` answers them.
+export { STUDIO_IDE_APP_EVENT as PHONE_APP_EVENT, STUDIO_IDE_FILES_EVENT as PHONE_FILES_EVENT } from "@/lib/shell/phoneBar";
 
 // ── The Files fold, kept per member ──
 

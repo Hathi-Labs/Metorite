@@ -38,7 +38,7 @@ import {
   ideScreens, problemsWords, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, versionKey, APP_PAGE,
 } from "@/lib/studio/ideShell";
 import {
-  APP_TAB, JSON_TAB, PHONE_APP_EVENT, PHONE_FILES_EVENT, phoneViewOf, tabFile, tabForm, tabList,
+  APP_TAB, JSON_TAB, PHONE_APP_EVENT, PHONE_FILES_EVENT, tabFile, tabForm, tabList,
   type IdeTabs, type PhoneView,
 } from "@/lib/studio/oneIdeLayout";
 import type { PackageDraft } from "@/lib/studio/packageDraft";
@@ -180,7 +180,10 @@ export default function OneShell(p: OneShellProps) {
   useEffect(() => { nav.current = { onView: p.onView, onTab: p.onTab }; });
   useEffect(() => {
     const onNav = (e: Event) => {
-      const view = phoneViewOf((e as CustomEvent<string>).detail);
+      // The two events of the Studio IDE entry of `phoneBar.ts`, each one written out. The fence "every tab
+      // goes somewhere" of `phoneBar.test.ts` finds them here, so a changed event turns it red.
+      const detail = (e as CustomEvent<unknown>).detail;
+      const view: PhoneView | null = detail === "studio-ide-app" ? "app" : detail === "studio-ide-files" ? "files" : null;
       if (!view) return;
       nav.current.onView(view);
       if (view === "app") nav.current.onTab(APP_TAB);
