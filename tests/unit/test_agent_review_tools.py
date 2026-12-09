@@ -299,7 +299,7 @@ async def test_a_declined_card_writes_nothing(act: dict, monkeypatch) -> None:
 
 @pytest.mark.parametrize(("status", "detail", "words"), [
     (404, "Not Found", guarded.REVIEW_OFF),
-    (404, "Task not found", "not found, or you cannot see it"),
+    (404, "Task not found", "found no such task"),
     (409, "not_waiting", "no longer waits for review"),
     (409, "no_done_status", "no done status"),
     (409, {"error": "question_open", "message": "The agent waits for an answer to its "

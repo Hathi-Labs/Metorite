@@ -3062,7 +3062,7 @@ def _review_refusal(exc: GatewayRefusal) -> str:
     if status == 404 and said.lower() == "not found":
         return REVIEW_OFF
     if status == 404:
-        return f"{REFUSED} The task was not found, or you cannot see it. Nothing was changed."
+        return f"{REFUSED} The server found no such task. Nothing was changed."
     if status == 412:
         return (f"{REFUSED} The task changed after the card. Read it again. "
                 "Nothing was changed.")
