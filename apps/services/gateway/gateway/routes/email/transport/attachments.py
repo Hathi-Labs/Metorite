@@ -303,12 +303,12 @@ async def _fetch_owned_attachment(
 @router.get("/attachments/{attachment_id}/download")
 async def download_attachment(
     attachment_id: str,
+    user: UserContext = Depends(get_current_user),
     format_: Literal["table"] | None = Query(
         None,
         alias="format",
         description="`table` (FV-1) gives a workbook, a CSV or a TSV as JSON sheets",
     ),
-    user: UserContext = Depends(get_current_user),
 ):
     """Proxy download an email attachment, streaming from the provider.
 

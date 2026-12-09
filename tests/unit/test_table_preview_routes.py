@@ -166,7 +166,7 @@ class TestTheEmailRoute:
         return state
 
     async def _call(self, fmt: str | None = "table"):
-        return await att.download_attachment("a1", fmt, MEMBER)
+        return await att.download_attachment("a1", MEMBER, fmt)
 
     async def test_a_workbook_comes_as_sheets(self, owned) -> None:
         res = await self._call()
