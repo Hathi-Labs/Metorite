@@ -81,6 +81,8 @@ describe("which tool changes which app", () => {
     expect(appsForWrite("draft_reply")).toEqual(["email"]);
     expect(appsForWrite("propose_page")).toEqual(["knowledge"]);
     expect(appsForWrite("write_artifact")).toEqual(["artifacts"]);
+    expect(appsForWrite("compute_run")).toEqual(["artifacts"]); // task 3983
+    expect(appsForWrite("mcp__x__compute_run")).toEqual(["artifacts"]);
     expect(appsForWrite("skill__create_task")).toEqual(["projects", "tasks", "calendar"]);
   });
 });
