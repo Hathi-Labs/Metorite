@@ -894,15 +894,16 @@ class TestTheRepairs:
 
     async def test_an_item_of_update_tasks_refuses_a_contract(self, live):
         """MCP-G28b (decision 6): an item of ``update_tasks`` changes only the
-        seven plain fields. Its schema lists no contract, so the call is
-        refused before any request, and no contract lands."""
+        seven plain fields. A contract fails its item with the text that
+        names ``update_task``, and no contract lands."""
         epic = _epic(live, "sp8 bulk epic")
         result = await _mcp(live, "write", "update_tasks", {"updates": [
             {"task_id": epic, "expected_version": await _version(live, epic),
              "epic_contract": {"acceptance": _checks(3), "outcome": "Bulk."}},
         ]})
-        assert result["isError"] is True, result
-        assert result["content"][0]["text"] == "The input updates[0].epic_contract is not known."
+        assert result["isError"] is False, result
+        rows = result["structuredContent"]["results"]
+        assert [(r["ok"], r["error"]) for r in rows] == [(False, tools.TEXT_BULK_FIELD)]
         assert _stored(live, epic) is None
 
     async def test_the_chat_save_refuses_a_contract_that_changed_after_its_card(

@@ -1240,7 +1240,8 @@ def test_rule_4_each_item_of_update_tasks_is_an_update_task_input():
     assert set(item["properties"]) == {"task_id", "expected_version", *BATCH_FIELDS}
     assert all(rule is one.input_schema["properties"][name]
                for name, rule in item["properties"].items())
-    assert item["additionalProperties"] is False
+    # Decisions 2 and 6: another key fails its own item in the tool.
+    assert item["additionalProperties"] is True
     assert set(bulk.input_schema["properties"]) == {"updates"}
     assert (bulk.method, bulk.route) == ("POST", BATCH_ROUTE)
     assert bulk.alt_writes == () and bulk.prior_writes == () and bulk.params == {}

@@ -1153,7 +1153,10 @@ def _check_members(name: str, rule: Mapping[str, Any], value: dict[str, Any]) ->
     each = rule.get("additionalProperties")
     if properties is not None:
         for key in value:
-            if key not in properties:
+            # MCP-G28b: an explicit ``additionalProperties: true`` leaves
+            # the other keys to the tool. Only the item of ``update_tasks``
+            # sets it (``_BATCH_ITEM_INPUT``).
+            if key not in properties and each is not True:
                 raise ToolError(f"The input {name}.{str(key)[:40]} is not known.")
         for key in rule.get("required", ()):
             if value.get(key) is None:
@@ -8566,14 +8569,17 @@ BATCH_ITEM_TEXTS: Mapping[str, str] = MappingProxyType({
 
 #: MCP-G28b (decision 6). One item of ``update_tasks``: the task, its
 #: version and the seven fields of :data:`BATCH_FIELDS`, each with the rule
-#: of ``update_task``. The schema lists no field that the tool refuses, and
-#: the edge refuses any other key before any request.
+#: of ``update_task``. The schema lists no field that the tool refuses.
 _BATCH_ITEM_INPUT: dict[str, Any] = {
     **_UPDATE_INPUT,
     "properties": {
         name: _UPDATE_INPUT["properties"][name]
         for name in ("task_id", "expected_version", *BATCH_FIELDS)
     },
+    # Decisions 2 and 6: an item with another field fails ALONE, with
+    # TEXT_BULK_FIELD, and the other items land. So the schema check of the
+    # call lets other keys through, and _batch_item_of refuses them.
+    "additionalProperties": True,
 }
 
 _BULK_UPDATE_INPUT: dict[str, Any] = {
@@ -8585,7 +8591,7 @@ _BULK_UPDATE_INPUT: dict[str, Any] = {
                            " task_id, expected_version and the fields to change:"
                            " title, description, importance, leveraged, due_at,"
                            " start_date or estimate_mins. An item with any other"
-                           " field refuses the call. Send that change with"
+                           " field fails alone. Send that change with"
                            " update_task.",
             "items": _BATCH_ITEM_INPUT,
         },
@@ -8630,10 +8636,9 @@ def _batch_item(args: dict[str, Any]) -> dict[str, Any]:
     :data:`_BATCH_ITEM_INPUT` (MCP-G28b), or raise the fixed text of this
     item.
 
-    Decision 6: only the fields of :data:`BATCH_FIELDS`. The schema of the
-    tool already refuses any other key for the whole call, and the check
-    here is the second guard, with a text that names ``update_task``. The
-    body holds the named fields only (edge rule 18).
+    Decision 6: only the fields of :data:`BATCH_FIELDS`. Any other field
+    fails this item with a text that names ``update_task``. The body holds
+    the named fields only (edge rule 18).
     """
     _refuse_nul(args, BATCH_FIELDS)
     _refuse_bad_start_date(args)
@@ -8644,6 +8649,16 @@ def _batch_item(args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_BULK_EMPTY)
     return {"task_id": str(args["task_id"]), "if_match": str(args["expected_version"]),
             "fields": {name: args[name] for name in BATCH_FIELDS if name in args}}
+
+
+def _batch_item_of(item: dict[str, Any]) -> dict[str, Any]:
+    """One item of ``updates``, checked alone (MCP-G28b, decisions 2 and
+    6). A key outside :data:`_BATCH_ITEM_INPUT` fails this item with
+    :data:`TEXT_BULK_FIELD`, which names ``update_task``. Then the item meets
+    the rule of each listed field and :func:`_batch_item`."""
+    if any(key not in _BATCH_ITEM_INPUT["properties"] for key in item):
+        raise ToolError(TEXT_BULK_FIELD)
+    return _batch_item(check_input(_BATCH_ITEM_INPUT, item))
 
 
 async def _send_batch(ctx: Context, ids: list[str], sent: list[tuple[int, dict[str, Any]]],
@@ -8685,9 +8700,9 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``update_tasks``: the whole call as ONE signed write to the batch
     path of the gateway (MCP-G28b, §9.2).
 
-    The schema of the tool refuses the whole call when an item holds a key
-    outside :data:`_BATCH_ITEM_INPUT`. Then each item is checked against
-    :func:`_batch_item`, so a failed item fails alone, before any request. The items that pass go out in one POST of
+    Each item is checked alone by :func:`_batch_item_of`, so a failed item,
+    such as an item with a field outside :data:`BATCH_FIELDS`, fails alone
+    before any request. The items that pass go out in one POST of
     :data:`BATCH_ROUTE`. The gateway checks who may see and change each task
     in one transaction, and a failed item never stops the others. Branch 0
     counts the call as N rows and ceil(N/50) calls (``rows_of_write``), so
@@ -8707,7 +8722,7 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     sent: list[tuple[int, dict[str, Any]]] = []
     for index, item in enumerate(raw):
         try:
-            sent.append((index, _batch_item(check_input(_BATCH_ITEM_INPUT, item))))
+            sent.append((index, _batch_item_of(item)))
         except ToolError as exc:
             results[index] = _bulk_failure(ids[index], exc.text, tried=True)
     landed = await _send_batch(ctx, ids, sent, results) if sent else []
@@ -8737,7 +8752,7 @@ UPDATE_TASKS = Tool(
         branded("Change up to 50 tasks in one call, for a clean-up of a board. Each item"
         " of updates takes task_id, expected_version and the fields to change:"
         " title, description, importance, leveraged, due_at, start_date or"
-        " estimate_mins. An item with any other field refuses the call. Send tags,"
+        " estimate_mins. An item with any other field fails alone. Send tags,"
         " custom fields, a status, assignees, a type, a parent, a Check or an"
         " epic contract with update_task. Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"

@@ -45,8 +45,9 @@ batch does them too, with the same helpers, after the commit of the write:
   (``text_links.link_from_text``), in groups of at most
   ``MAX_TASKS_PER_SAVE`` tasks.
 
-The watchers and the notices run in one transaction of their own, so the
-write transaction keeps a fixed count of statements. A failure there logs,
+The write is ONE transaction with one tenant bind. The watchers and the
+notices follow in a second transaction after the commit, in id order, so
+the write keeps a fixed count of statements. A failure there logs,
 and the write stands. Then the call emits ``pm.task.updated`` for each
 changed task. The batch does not queue the alignment, vector and triage jobs
 of one task, as ``bulk_edit`` does not. The reconcile jobs take those up.
