@@ -27,6 +27,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Switch from "@/components/ui/Switch";
+import Checkbox from "@/components/ui/Checkbox";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
@@ -50,6 +51,9 @@ import {
   hasSyncError,
   pushSwitchLabel,
   setPushTasks,
+  setCalendarTick,
+  CALENDARS_TITLE,
+  CALENDAR_OFF_NOTE,
   PUSH_OFF_NOTE,
   isEnabled,
   lastSyncLine,
@@ -198,6 +202,10 @@ export interface SectionViewProps {
   pushLines?: Record<string, string>;
   /** The member moved the switch of a row. */
   onTogglePush?: (row: CalendarConnection, next: boolean) => void;
+  /** CE-10e: tick or untick one calendar. Absent: the tick list is read only. */
+  onToggleCalendar?: (row: CalendarConnection, calendarId: string, on: boolean) => void;
+  tickingId?: string | null;
+  tickLines?: Record<string, string>;
   now: number;
   onConnect: (p: Provider) => void;
   onSync: (row: CalendarConnection) => void;
@@ -296,6 +304,9 @@ function Row({
   pushing,
   pushLine,
   onTogglePush,
+  onToggleCalendar,
+  ticking,
+  tickLine,
   onConnect,
   onSync,
   onAskDisconnect,
@@ -308,6 +319,9 @@ function Row({
   pushing: boolean;
   pushLine: string | undefined;
   onTogglePush: ((row: CalendarConnection, next: boolean) => void) | undefined;
+  onToggleCalendar: ((row: CalendarConnection, calendarId: string, on: boolean) => void) | undefined;
+  ticking: boolean;
+  tickLine: string | undefined;
   onConnect: (p: Provider) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
@@ -339,6 +353,32 @@ function Row({
           <span className="min-w-0 break-words">{pushSwitchLabel(row.provider)}</span>
         </div>
       )}
+      {state !== "needs_reconnect" && row.calendars.length > 1 && (
+        <fieldset className="mb-1.5 min-w-0 text-[11px]">
+          <legend className="mb-0.5 font-medium text-foreground">{CALENDARS_TITLE}</legend>
+          <ul className="space-y-0.5">
+            {row.calendars.map((cal) => {
+              const boxId = `cal-${row.id}-${cal.id}`;
+              return (
+                <li key={cal.id} className="flex min-w-0 items-center gap-2">
+                  <Checkbox
+                    id={boxId}
+                    size="sm"
+                    checked={cal.on}
+                    disabled={ticking || !onToggleCalendar}
+                    onChange={(e) => onToggleCalendar?.(row, cal.id, e.currentTarget.checked)}
+                  />
+                  <label htmlFor={boxId} className="min-w-0 truncate text-foreground" title={cal.name}>
+                    {cal.name}
+                  </label>
+                  {cal.primary && <span className="shrink-0 text-[10px] text-muted-foreground">Main</span>}
+                </li>
+              );
+            })}
+          </ul>
+          {row.calendars.some((c) => !c.on) && <p className="mt-0.5 text-[10px] text-muted-foreground">{CALENDAR_OFF_NOTE}</p>}
+        </fieldset>
+      )}
       <div className="flex flex-wrap gap-2">
         {state === "needs_reconnect" ? (
           <Button
@@ -368,6 +408,11 @@ function Row({
       {pushLine && (
         <p role="status" className="mt-1 text-[10px] text-muted-foreground">
           {pushLine}
+        </p>
+      )}
+      {tickLine && (
+        <p role="status" className="mt-1 text-[10px] text-muted-foreground">
+          {tickLine}
         </p>
       )}
     </li>
@@ -417,6 +462,9 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               pushing={p.pushingId === row.id}
               pushLine={p.pushLines?.[row.id]}
               onTogglePush={p.onTogglePush}
+              onToggleCalendar={p.onToggleCalendar}
+              ticking={p.tickingId === row.id}
+              tickLine={p.tickLines?.[row.id]}
               onConnect={p.onConnect}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
@@ -454,6 +502,17 @@ function setPushLocal(id: string, value: boolean): void {
   });
 }
 
+function setTickLocal(id: string, calendarId: string, on: boolean): void {
+  const cur = peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data;
+  if (!cur) return;
+  put(CONNECTIONS_KEY, {
+    ...cur,
+    connections: cur.connections.map((r) =>
+      r.id === id ? { ...r, calendars: r.calendars.map((c) => (c.id === calendarId ? { ...c, on } : c)) } : r,
+    ),
+  });
+}
+
 /** The "Connected calendars" section of the settings sheet. */
 export function ConnectedCalendarsSection({
   notice,
@@ -472,6 +531,9 @@ export function ConnectedCalendarsSection({
   const [pushingId, setPushingId] = useState<string | null>(null);
   const [pushLines, setPushLines] = useState<Record<string, string>>({});
   const pushInFlight = useRef(false);
+  const [tickingId, setTickingId] = useState<string | null>(null);
+  const tickInFlight = useRef(false);
+  const [tickLines, setTickLines] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState<CalendarConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -513,6 +575,26 @@ export function ConnectedCalendarsSection({
     refreshConnections();
   }
 
+  async function toggleCalendar(row: CalendarConnection, calendarId: string, on: boolean) {
+    // One request at a time. A ref, so two clicks in one render cannot both send.
+    if (tickInFlight.current) return;
+    tickInFlight.current = true;
+    setTickingId(row.id);
+    setTickLines((m) => {
+      const { [row.id]: _gone, ...rest } = m;
+      return rest;
+    });
+    setTickLocal(row.id, calendarId, on);
+    const r = await setCalendarTick(row.id, calendarId, on);
+    if (r.kind !== "ok") {
+      setTickLocal(row.id, calendarId, !on);
+      setTickLines((m) => ({ ...m, [row.id]: r.message }));
+    }
+    setTickingId(null);
+    tickInFlight.current = false;
+    refreshConnections();
+  }
+
   async function confirmDisconnect() {
     if (!asking) return;
     const row = asking;
@@ -543,6 +625,9 @@ export function ConnectedCalendarsSection({
         pushingId={pushingId}
         pushLines={pushLines}
         onTogglePush={(row, next) => void togglePush(row, next)}
+        onToggleCalendar={(row, calendarId, on) => void toggleCalendar(row, calendarId, on)}
+        tickingId={tickingId}
+        tickLines={tickLines}
         now={now}
         onConnect={(p) => void connect(p)}
         onSync={(row) => void sync(row)}
