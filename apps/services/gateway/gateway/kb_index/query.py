@@ -347,10 +347,12 @@ async def query(
 
     semantic: list[Any] = []
     if vector is not None and not title_only:
-        # RLS and the visibility clause filter AFTER the HNSW scan, which
-        # returns about ef_search rows. The iterative scan keeps reading until
-        # the LIMIT is met, so a small org keeps its recall (FS-5a, the ONE
-        # setup in ``acb_common.vector_scan``). It ends with the transaction.
+        # FS-5a: the ONE setup of an ANN read (``acb_common.vector_scan``).
+        # ⚠️ The ORDER BY has a second key (``c.id``), and an HNSW index
+        # gives one key only. So Postgres sorts the rows exactly today, and
+        # the index serves no order (measured on pgvector 0.8.7). The setup
+        # keeps the read right if the second key goes: RLS and the visibility
+        # clause then filter AFTER the HNSW scan.
         await set_iterative_scan(db)
         semantic = list((await db.execute(
             text(f"SELECT {_COLUMNS}, "

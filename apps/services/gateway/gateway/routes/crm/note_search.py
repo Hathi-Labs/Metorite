@@ -96,10 +96,11 @@ class NoteSearchResponse(BaseModel):
     degraded: bool
 
 
-#: The nearest notes of the org. RLS filters AFTER the HNSW scan, so an
-#: iterative scan keeps reading until the LIMIT is met (FS-5a,
-#: ``acb_common.vector_scan``). ``distance`` lets the route sort the rows of a
-#: relaxed_order scan again.
+#: The nearest notes of the org. The route sets the iterative scan first
+#: (FS-5a, ``acb_common.vector_scan``). ⚠️ The ORDER BY has a second key, and
+#: an HNSW index gives one key only, so Postgres sorts the rows exactly today
+#: (measured on pgvector 0.8.7). ``distance`` lets the route sort the rows of a
+#: relaxed_order scan again if the second key goes.
 _SEARCH_SQL = (
     "SELECT a.id::text AS activity_id, a.deal_id::text AS deal_id, "
     "(v.embedding <=> CAST(:vec AS vector)) AS distance, "

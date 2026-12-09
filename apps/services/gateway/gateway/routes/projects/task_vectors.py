@@ -623,8 +623,10 @@ async def nearest(
         return []
     if len(vector) != embed_door.EMBED_DIMS or limit < 1:
         return []
-    # RLS and the clause filter AFTER the HNSW scan, so an iterative scan keeps
-    # reading until the LIMIT is met (FS-5a, ``acb_common.vector_scan``).
+    # FS-5a: the ONE setup of an ANN read (``acb_common.vector_scan``). ⚠️ The
+    # ORDER BY has a second key, and an HNSW index gives one key only. So
+    # Postgres sorts the rows exactly today (measured on pgvector 0.8.7). If
+    # the second key goes, RLS and the clause filter AFTER the HNSW scan.
     await set_iterative_scan(db)
     sql = nearest_sql(vis, include_triage=include_triage)
     rows = (await db.execute(text(sql), {

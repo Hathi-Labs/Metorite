@@ -85,6 +85,93 @@ transaction, and CONCURRENTLY cannot run inside one. Set `lock_timeout` to
 GIN index on `email_messages` in a numbered migration with no note. It also
 pins the statements of the drop file.
 
+## A vector index serves the app role, but the tenant filter runs after it (FS-5a, task 5851)
+
+**Rule.** Set the iterative scan. Before each pgvector ANN read, call
+`acb_common.vector_scan.set_iterative_scan(db)` on the session of the read.
+Call it in the same transaction, right before the ANN statement. Then sort the
+rows again by distance.
+
+**Why.** A vector index has no tenant column. Postgres uses the index for the
+app role, and it runs the tenant policy AFTER the scan. The account, folder
+and visibility filters of the read also run after it. An ivfflat scan with
+`ivfflat.probes = 1` reads one list. An HNSW scan reads about
+`hnsw.ef_search` rows (40 by default), so it has the same defect.
+
+**Measured on production (2026-12-09).** One list of `email_embeddings` held
+about 1,500 vectors. An org with 480 of the 151,376 vectors found about 5 of
+its own rows there.
+
+**The cure.** The iterative scan of pgvector 0.8 reads more lists, or more of
+the graph, until the filtered LIMIT is met or a bound stops it. Production has
+pgvector 0.8.2. The helper sends one `DO` block, and each setting is LOCAL in
+its own exception block. A server that does not know a name keeps the other
+settings, and the transaction stays usable. `relaxed_order` can give the rows
+slightly out of order, so each caller must sort the rows again.
+
+**The numbers.** We measured them on pgvector 0.8.7, as the app role under
+FORCE RLS, with `lists = 100` and the index plan forced. The corpus was 5,103
+random vectors of 1,536 dimensions, with 10 queries and k = 10. "Recall"
+compares the set with a brute-force sort.
+
+- Z: the 50 rows of org B. RLS is the filter.
+- Y: the 50 rows of one account in org A. The account scope is the filter.
+- W: the 3 rows of one account, fewer than k.
+
+| Setting | Z rows | Y rows | W rows | Big scope recall | Z time | W time |
+|---|---|---|---|---|---|---|
+| probes 1, no iterative scan (before) | 0.4 of 10 | 1.0 of 10 | 0 of 3 | 0.05 | 0.5 ms | 0.5 ms |
+| probes 10, no iterative scan | 5.4 of 10 | 5.7 of 10 | 0.1 of 3 | 0.23 | 2.1 ms | 2.6 ms |
+| probes 10, iterative, max 20 | 9.4 of 10 | 9.5 of 10 | 0.3 of 3 | 0.23 | 4.4 ms | 4.8 ms |
+| **probes 10, iterative, max 40** | 10 of 10 | 10 of 10 | 0.9 of 3 | 0.23 | 3.6 ms | 9.3 ms |
+| probes 10, iterative, max 100 | 10 of 10 | 10 of 10 | 3 of 3 | 0.23 | 3.9 ms | 23.9 ms |
+
+- `ivfflat.probes = 10` is the square root of `lists`, as pgvector advises.
+  On random vectors, the recall of the big scope went from 0.05 to 0.23. The
+  estimated cost of the index plan did not change from probes 1 to 20, so
+  the planner kept the index.
+- `ivfflat.max_probes = 40` gave each 1 % scope its 10 rows. It also bounds a
+  scope that has fewer rows than the LIMIT, because that scan reads all 40
+  lists on each call.
+- `hnsw.ef_search = 100`. On 5,050 random vectors, the recall of the top 10 of
+  a big scope was 0.29 at 40, 0.59 at 100 and 0.76 at 200. The time was 1.8,
+  3.3 and 5.7 ms. Each iterative scan gave the 1 % scope 10 of 10 rows.
+- `hnsw.max_scan_tuples = 20000` is pgvector's default.
+
+**The cost at production size, not measured on production.** We put about
+1,500 rows in each list, as production has. Warm on the dev PC, one list took
+about 3 ms for the plain read. It took 9 to 13 ms for the email join. So a
+scope with fewer rows than the LIMIT costs about 0.4 to 0.5 s warm (40 lists).
+A cold list reads about 9 MB of the index.
+
+**The statement limit.** `semantic_messages` owns its transaction, so it sets
+a `statement_timeout` of 1.5 s with the helper. The drafting few-shot shares
+its session, so it sets no statement limit. Before you change a number, run
+`EXPLAIN (ANALYZE, BUFFERS)` as the app role on a large org and a small one.
+
+**The plan.** Below about 5,000 rows the planner sorts the scope exactly and
+does not use the index. The R8 test turns `enable_sort` off for the app role
+in its own clone, so it reads the plan of production.
+
+**An HNSW index gives one sort key.** With `ORDER BY <distance>, <id>`,
+Postgres cannot use the index order, also with the sequential scan and the
+sort turned off (measured on pgvector 0.8.7). So `kb_index.query`,
+`note_search` and `task_vectors.nearest` sort their rows exactly today, and
+the helper has no effect there yet. It keeps them right if the second key
+goes.
+
+**The sites.** The email semantic read, the drafting few-shot, the Knowledge
+query, the CRM note search and the task nearest read call the helper. Three
+reads are exempt, each with its reason in `NOT_ANN`: the hybrid email search,
+the hybrid WhatsApp search and the capability scores. No vector index serves
+their order.
+
+**The fences.** `tests/unit/test_vector_scan.py` checks the statement. Its
+source scan fails a new read with a distance operator and no helper call
+before it. The call must use the same session, in the same block.
+`tests/unit/test_vector_scan_r8.py` proves the org filter and the account
+filter against a brute-force sort, and its control proves the defect.
+
 ## The form of a tenant policy (task 4420)
 
 **Rule.** A tenant policy reads the tenant as
