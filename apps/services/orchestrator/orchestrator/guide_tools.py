@@ -192,10 +192,18 @@ async def member_is_admin() -> bool:
         return False
 
 
+def _tally_guide_open(organization_id: object) -> bool:
+    """The Add menu shows "Connect Tally" only when BOTH flags hold the org
+    (``connectGuide.ts`` ``guideEntries``): the guide says to pick it, so it needs both."""
+    from acb_auth.connector_pairing import link_connector_allowed
+
+    return connect_guide_allowed(organization_id) and link_connector_allowed(organization_id)
+
+
 #: A guide that ships dark behind its own org-list flag (LCJ-1d). The key is
 #: the guide id, the value reads the flag for an org. The org is the run's,
 #: never the request's (R5), and it is read on each call so a reload applies.
-GUIDE_FLAGS = {"integrations.connect-tally": connect_guide_allowed}
+GUIDE_FLAGS = {"integrations.connect-tally": _tally_guide_open}
 
 
 def flag_open(guide: Guide) -> bool:

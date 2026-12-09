@@ -613,5 +613,19 @@ def test_the_tally_guide_shows_when_the_flag_holds_the_org(
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "connect_guide_orgs", value, raising=False)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", "*", raising=False)
     assert TALLY in _tally_ids()
     assert _show(TALLY)["started"] == TALLY
+
+
+@pytest.mark.parametrize("link", ["", "other-org"])
+def test_the_tally_guide_needs_the_link_connector_flag_too(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    """The Add menu shows "Connect Tally" only when both flags hold the org."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", link, raising=False)
+    assert TALLY not in _tally_ids()
+    assert _show(TALLY) == {"error": "the member may not run that guide"}
