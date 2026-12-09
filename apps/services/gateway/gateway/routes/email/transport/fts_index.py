@@ -102,10 +102,38 @@ async def candidate_ids(
                         fts_after=received_after, fts_before=received_before)
             ids = [str(r[0]) for r in (await db.execute(
                 text(_CALL_SQL.format(tsquery=tsquery_sql)), call)).fetchall()]
-    except Exception as exc:  # noqa: BLE001 — the old read is the fallback
+    except Exception as exc:  # the old read is the fallback
         _log.warning("email.fts_index_failed", error=type(exc).__name__)
         return None
     if len(ids) >= INDEX_CAP:
         _log.info("email.fts_index_cap", ids=len(ids))
         return None
     return ids
+
+
+async def narrow_to_index(
+    db: Any, where: list[str], params: dict[str, Any], *,
+    organization_id: str | None, uid: str, account_id: str | None,
+    pooled_only: bool, tsquery_sql: str | None,
+    received_after: Any = None, received_before: Any = None,
+) -> bool:
+    """Put the read on the index path, when it may take it. True when it did.
+
+    *tsquery_sql* None means the read has no keyword query. With the flag off
+    for *organization_id*, or no query, it runs no statement and returns
+    False. Else it asks :func:`candidate_ids`. A full list appends
+    :data:`IDS_CLAUSE` LAST to *where* (the near retry of ``list_messages``
+    rewrites a clause at a saved index) and binds ``:fts_ids``. None changes
+    nothing, so the read stays the old one.
+    """
+    if not tsquery_sql or not index_allowed(organization_id):
+        return False
+    ids = await candidate_ids(
+        db, uid=uid, account_id=account_id, pooled_only=pooled_only,
+        tsquery_sql=tsquery_sql, params=params,
+        received_after=received_after, received_before=received_before)
+    if ids is None:
+        return False
+    where.append(IDS_CLAUSE)
+    params["fts_ids"] = ids
+    return True

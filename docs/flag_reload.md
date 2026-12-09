@@ -1062,9 +1062,11 @@ the default is empty. Empty keeps the old read, with the same SQL text.
 
 Its one reader is `gateway.routes.email.transport.fts_index.index_allowed`. A
 list of 1000 ids or more, or a call that fails, takes the old read. A read
-with the ids takes no FS-2 window. Apply migrations 670 and 671 before a flip.
-The role of the gateway must hold EXECUTE on the function. A reload applies a
-change. The flip stays OWNER-GATE (`enforcement-flip`).
+with the ids takes no FS-2 window.
+
+Apply migrations 670 and 671 before a flip. The role of the gateway must hold
+EXECUTE on the function. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads

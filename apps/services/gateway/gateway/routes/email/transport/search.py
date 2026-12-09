@@ -54,11 +54,7 @@ from gateway.routes.email.core import (
     folder_scope,
     router,
 )
-from gateway.routes.email.transport.fts_index import (
-    IDS_CLAUSE,
-    candidate_ids,
-    index_allowed,
-)
+from gateway.routes.email.transport.fts_index import narrow_to_index
 from gateway.routes.email.transport.messages import _also_in_by_message
 from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
@@ -343,18 +339,13 @@ async def search_messages(
             # form and the broadened retry keep their meaning. The SQL below
             # stays as it is, with one more clause. A cut or failed list
             # keeps the old read.
-            indexed = False
-            if (text_q and not hybrid
-                    and index_allowed(getattr(user, "organization_id", None))):
-                fts_ids = await candidate_ids(
-                    db, uid=uid, account_id=account_id, pooled_only=True,
-                    tsquery_sql=match_q, params=params,
-                    received_after=_parse_dt(received_after),
-                    received_before=_parse_dt(received_before))
-                if fts_ids is not None:
-                    where.append(IDS_CLAUSE)
-                    params["fts_ids"] = fts_ids
-                    indexed = True
+            indexed = await narrow_to_index(
+                db, where, params,
+                organization_id=getattr(user, "organization_id", None),
+                uid=uid, account_id=account_id, pooled_only=True,
+                tsquery_sql=None if hybrid or not text_q else match_q,
+                received_after=_parse_dt(received_after),
+                received_before=_parse_dt(received_before))
 
             where_sql = " AND ".join(where)
 
