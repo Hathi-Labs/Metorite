@@ -329,6 +329,8 @@ class StoredServer:
     #: They come from the row, never from a request input (R5).
     connection_id: str = field(default="", compare=False)
     organization_id: str = field(default="", compare=False)
+    #: LCJ-3: the time of the last poll that the row stored, or ``None``.
+    last_sync_at: datetime | None = field(default=None, compare=False)
     #: INT-WALK-2: the last console Test, as :func:`_last_test` reads it.
     #: ``None`` when no Test ran since the last save.
     last_test: dict[str, Any] | None = field(default=None, compare=False)
@@ -585,6 +587,7 @@ def _server(
         connector=_connector_facts(meta),
         connection_id=str(conn.id or ""),
         organization_id=str(conn.organization_id or ""),
+        last_sync_at=getattr(conn, "last_sync_at", None),
         last_test=_last_test(meta),
         consent=str(meta.get(CONSENT_KEY) or ""),
         consent_id=str(getattr(conn, "consent_id", None) or ""),
@@ -1656,6 +1659,38 @@ async def needs_reconnect_meta(org: str) -> list[StoredServer]:
     conns = [c for c in conns if c.status == store.STATUS_NEEDS_RECONNECT]
     conns = await _link_meta_pass(org, conns, "flag")
     return [_server(conn, {}, with_headers=False) for conn in conns]
+
+
+async def link_stale_meta(org: str) -> list[tuple[StoredServer, datetime | None]]:
+    """The ``connected`` ``link`` rows of *org* whose program has not polled in
+    60 s, each with the time of its last poll (LCJ-3+4, task 5680). It is the
+    other half of :func:`enabled_meta` with ``"fresh"``: the rows that read
+    leaves out for no poll. The chat names them, and it never attaches them.
+
+    * An org off ``LINK_CONNECTOR_ORGS``, and a ``business-central`` row of
+      an org off ``BC_CONNECTOR_ORGS``, give no row, and no Redis read.
+    * The time is the health key, else the stored ``last_sync_at``, else ``None``.
+    * A Redis fault gives no row: the cause is unknown, so no line is true.
+
+    It writes no row and sets no marker, as :func:`_link_meta_pass` does."""
+    from acb_auth import connector_pairing
+
+    org = _org(org)
+    if not connector_pairing.link_connector_allowed(org):
+        return []
+    async with tenant_session(org) as db:
+        conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
+    links = [c for c in conns
+             if c.status == store.STATUS_CONNECTED and _is_link(c) and not _kind_dark(org, c)]
+    now = time.time()
+    out: list[tuple[StoredServer, datetime | None]] = []
+    for conn in links:
+        health = await _link_health(org, conn)
+        if health is _HEALTH_FAULT or _link_live(conn, health, now):
+            continue
+        at = _poll_time(health.at) if health is not None else getattr(conn, "last_sync_at", None)
+        out.append((_server(conn, {}, with_headers=False), at))
+    return out
 
 
 async def list_servers(org: str) -> list[StoredServer]:
