@@ -1791,6 +1791,64 @@ async def test_the_source_of_the_mark_on_a_real_redis(monkeypatch) -> None:
         await client.aclose()
 
 
+@pytest.mark.skipif(
+    not _REDIS_URL,
+    reason=(
+        "AGENT_WRITES_REDIS_URL unset. This test runs the two review notes of "
+        "LNK-OPEN-m2 on a REAL Redis. CI has no Redis service, so it skips "
+        "there. A skip is not a pass."
+    ),
+)
+async def test_the_program_mark_gap_and_the_stale_source_on_a_real_redis(monkeypatch) -> None:
+    """LNK-OPEN-m2 (task 5809), review P2, on a real server through the real
+    wrapper. (1) ``SET NX`` finds a key that ends before ``EXPIRE``, and an
+    email mark comes in: the retry ``SET NX`` keeps it. (2) A cached program
+    source reads the value again, so a later email mark of another process
+    turns the words to email."""
+    import redis.asyncio as aioredis
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_common.tenant_redis import TenantRedis
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    client = aioredis.from_url(_REDIS_URL, decode_responses=True)
+
+    class _Gap:
+        """The real client, with an email mark that lands inside ``EXPIRE``."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(client, name)
+
+        async def expire(self, name: str, seconds: int) -> bool:
+            await client.delete(name)
+            ended = await client.expire(name, seconds)
+            await client.set(name, eg.MARK_SOURCE_EMAIL, ex=60)
+            return bool(ended)
+
+    session = f"chat-gap-{new_thread()}"
+    raw = f"cc:{ORG_B}:{eg.MARK_NAMESPACE}:{session}"
+    program = eg.MARK_SOURCE_PROGRAM
+    token = bind_tenant(ORG_B)
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(run_id="g1", session_id=session, member="a@example.com")
+            monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(_Gap()))
+            await client.set(raw, "old", ex=60)
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert await client.get(raw) == eg.MARK_SOURCE_EMAIL, "the gap kept email"
+            monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(client))
+            eg._MARKED_SESSIONS.clear()
+            await client.delete(raw)
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert eg.mark_source() == program
+            await client.set(raw, eg.MARK_SOURCE_EMAIL, ex=60)  # another process
+            assert await eg.session_mark_state() == eg.MARK_MARKED
+            assert eg.mark_source() == eg.MARK_SOURCE_EMAIL
+    finally:
+        release_tenant(token)
+        await client.delete(raw)
+        await client.aclose()
+
+
 async def test_redis_down_asks_no_card_for_a_specialist_delegation(
     monkeypatch, mark_store,
 ) -> None:
