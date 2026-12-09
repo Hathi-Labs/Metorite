@@ -34,13 +34,18 @@ Pure: no I/O but the one read of the JSON file, and no database.
 
 from __future__ import annotations
 
+import bisect
 import functools
+import itertools
+import json
 import re
+from array import array
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from acb_common.studio_folder import folder_path
+from acb_common.studio_paths import MAX_FILES_BYTES
 from acb_playbook.kit_zip import screen_imports
 
 #: The stored folder of a screen. The twin of ``packages_store.SCREENS_DIR``.
@@ -117,30 +122,51 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
 
 
 # --- the lexer ----------------------------------------------------------------
+#
+# PR 4172 review P1-1: the lexer reads the text of a member, so its time is
+# linear in the length of the text. It reads each character a fixed number of
+# times:
+#
+# * A regular expression that does not close on its line marks the rest of
+#   that line. Each later ``/`` of the line is punctuation, so no scan of the
+#   line starts again.
+# * Each ``{`` finds its ``}`` once, on a stack, while the lexer runs.
+# * Each line finds its first character once (:class:`_Lines`).
+#
+# The tokens are three lists, with no object for each token, and a run of
+# punctuation goes into them in one step. So 1 MiB of ``;`` is quick and small.
+# Fence: the timing cases of ``tests/unit/test_studio_screen_imports.py``.
 
-
-@dataclass(frozen=True)
-class _Tok:
-    kind: str  # "id", "str", "tpl" (a template with no ${}), "tplx", "regex", "num", "punct"
-    value: str
-    start: int
-
-
+#: The words that can start an import site.
+_SITE_WORDS = frozenset({"import", "export", "require"})
 #: The words after which a ``/`` starts a regular expression.
 _BEFORE_EXPR = frozenset({"return", "typeof", "instanceof", "in", "of", "new", "delete", "void",
                           "throw", "case", "do", "else", "yield", "await"})
-_IDENT_START = re.compile(r"[A-Za-z_$\u0080-￿]")
-_IDENT = re.compile(r"[A-Za-z0-9_$\u0080-￿]*")
-_NUMBER = re.compile(r"[0-9][0-9A-Za-z_.]*")
-_SPACE = " \t\r\n\f\v\u00a0\ufeff\u2028\u2029"
-
-
-def _regex_ok(last: _Tok | None) -> bool:
-    if last is None:
-        return True
-    if last.kind == "punct":
-        return last.value not in (")", "]", "}")
-    return last.kind == "id" and last.value in _BEFORE_EXPR
+#: One step of the lexer: a run of space, a word, a number, a run of plain
+#: punctuation, or one character that has a rule of its own: a quote, a
+#: backtick, ``/``, ``{`` or ``}``.
+_SPACE = r" \t\r\n\f\v\u00a0\ufeff\u2028\u2029"
+_WORD_CHARS = r"A-Za-z0-9_$\u0080-\uffff"
+_ONE = r"""(?P<open>\{)|(?P<close>\})|(?P<text>["'])|(?P<tick>`)|(?P<slash>/)"""
+_STEP = re.compile(
+    rf"(?P<sp>[{_SPACE}]+)"
+    rf"|(?P<id>[A-Za-z_$\u0080-\uffff][{_WORD_CHARS}]*)"
+    rf"|(?P<num>[0-9][0-9A-Za-z_.]*)"
+    rf"""|(?P<run>[^{_SPACE}"'`/{{}}{_WORD_CHARS}]+)"""
+    rf"|{_ONE}"
+)
+#: The step of the rest of a line with no regular expression: there a ``/``
+#: that starts no comment is plain punctuation.
+_STEP_NO_REGEX = re.compile(
+    rf"(?P<sp>[{_SPACE}]+)"
+    rf"|(?P<id>[A-Za-z_$\u0080-\uffff][{_WORD_CHARS}]*)"
+    rf"|(?P<num>[0-9][0-9A-Za-z_.]*)"
+    rf"""|(?P<run>(?:[^{_SPACE}"'`/{{}}{_WORD_CHARS}]|/(?![/*]))++)"""
+    rf"|{_ONE}"
+)
+#: The flags after a regular expression.
+_FLAGS = re.compile("[A-Za-z0-9_$\u0080-\uffff]*")
+_NEWLINE = re.compile("\n")
 
 
 def _scan_template(src: str, j: int) -> tuple[int, str, bool]:
@@ -188,66 +214,173 @@ def _scan_regex(src: str, i: int) -> int | None:
         elif src[j] == "]":
             in_class = False
         elif src[j] == "/" and not in_class:
-            return j + 1 + len(_IDENT.match(src, j + 1).group(0))
+            return _FLAGS.match(src, j + 1).end()
         j += 1
     return None
 
 
-def _skip(src: str, i: int) -> int | None:
-    """The index after the space or the comment at *i*, or None when none is there."""
-    if src[i] in _SPACE:
-        return i + 1
-    if src.startswith("//", i):
-        end = src.find("\n", i)
-        return len(src) if end < 0 else end
-    if src.startswith("/*", i):
-        end = src.find("*/", i + 2)
-        return len(src) if end < 0 else end + 2
-    return None
+@dataclass
+class _Lexed:
+    """The tokens of a source, with no comment. Token *k* is ``kinds[k]``
+    ("id", "str", "tpl" for a template with no ``${}``, "tplx", "regex", "num"
+    or "punct"), ``values[k]`` and ``starts[k]``. ``sites`` holds the token
+    index and the brace depth of each word of :data:`_SITE_WORDS`. ``closes``
+    maps the token index of each ``{`` to the index after its ``}``."""
+
+    kinds: list[str]
+    values: list[str]
+    starts: array
+    sites: list[tuple[int, int]]
+    closes: dict[int, int]
+
+    def add(self, kind: str, value: str, start: int) -> None:
+        """Add one token."""
+        self.kinds.append(kind)
+        self.values.append(value)
+        self.starts.append(start)
+
+    def tok(self, k: int) -> tuple[str, str, int] | None:
+        """Token *k*, or None after the end."""
+        return (self.kinds[k], self.values[k], self.starts[k]) if 0 <= k < len(self.kinds) else None
+
+    def is_(self, k: int, kind: str, value: str | None = None) -> bool:
+        """True when token *k* exists, is of *kind* and, with *value*, has that value."""
+        return (0 <= k < len(self.kinds) and self.kinds[k] == kind
+                and (value is None or self.values[k] == value))
+
+    def literal(self, k: int) -> str | None:
+        """The text of token *k* when it is a quoted text or a template with no ``${}``."""
+        return self.values[k] if 0 <= k < len(self.kinds) and self.kinds[k] in ("str", "tpl") else None
 
 
-def _tokens(src: str) -> list[_Tok]:
+def _regex_ok(lx: _Lexed) -> bool:
+    """True when a ``/`` after the last token starts a regular expression."""
+    if not lx.kinds:
+        return True
+    kind, value = lx.kinds[-1], lx.values[-1]
+    if kind == "punct":
+        return value not in (")", "]", "}")
+    return kind == "id" and value in _BEFORE_EXPR
+
+
+def _lex(src: str) -> _Lexed:
     """The tokens of a TS or JS source, with no comment. A text or a regular
     expression ends at the end of its line, so a quote in the text of a JSX
-    element hides at most the rest of one line."""
-    toks: list[_Tok] = []
+    element hides at most the rest of one line. Linear in the length of *src*."""
+    lx = _Lexed([], [], array("q"), [], {})
+    kinds, values, starts = lx.kinds, lx.values, lx.starts
+    add_kind, add_value, add_start = kinds.append, values.append, starts.append
+    opens: list[int] = []  # the token index of each open {
     holes: list[int] = []  # the brace depth at each open ${ of a template
     depth = 0
-    i, n = 0, len(src)
-    while i < n:
-        ch = src[i]
-        after = _skip(src, i)
-        if after is not None:
-            i = after
-        elif ch in "\"'":
-            end, text = _scan_text(src, i)
-            toks.append(_Tok("str", text, i))
-            i = end
-        elif ch == "`" or (ch == "}" and holes and holes[-1] == depth):
-            if ch == "}":
+    no_regex_before = -1  # a / before this index is punctuation: the rest of its line holds no regex
+    step, step_no_regex = _STEP.match, _STEP_NO_REGEX.match
+    pos, n = 0, len(src)
+    while pos < n:
+        m = step(src, pos) if pos >= no_regex_before else step_no_regex(src, pos, no_regex_before)
+        group = m.lastgroup
+        if group == "sp":
+            pos = m.end()
+        elif group == "id":
+            word = m.group()
+            if word in _SITE_WORDS:
+                lx.sites.append((len(kinds), depth))
+            add_kind("id")
+            add_value(word)
+            add_start(pos)
+            pos = m.end()
+        elif group == "run":
+            end = m.end()
+            kinds.extend(itertools.repeat("punct", end - pos))
+            values.extend(src[pos:end])
+            starts.extend(range(pos, end))
+            pos = end
+        elif group == "open":
+            opens.append(len(kinds))
+            depth += 1
+            add_kind("punct")
+            add_value("{")
+            add_start(pos)
+            pos += 1
+        elif group == "close" and not (holes and holes[-1] == depth):
+            if opens:
+                lx.closes[opens.pop()] = len(kinds) + 1
+            depth -= 1
+            add_kind("punct")
+            add_value("}")
+            add_start(pos)
+            pos += 1
+        elif group == "close" or group == "tick":
+            # A template, or the part of a template after a ${} closes.
+            if group == "close":
                 holes.pop()
-            j, text, hole = _scan_template(src, i + 1)
-            if ch == "`":
-                toks.append(_Tok("tplx" if hole else "tpl", text, i))
+            end, text, hole = _scan_template(src, pos + 1)
+            if group == "tick":
+                add_kind("tplx" if hole else "tpl")
+                add_value(text)
+                add_start(pos)
             if hole:
                 holes.append(depth)
-            i = j
-        elif ch == "/" and _regex_ok(toks[-1] if toks else None) and (end := _scan_regex(src, i)) is not None:
-            toks.append(_Tok("regex", src[i:end], i))
-            i = end
-        elif _IDENT_START.match(ch):
-            m = _IDENT.match(src, i + 1)
-            toks.append(_Tok("id", src[i:m.end()], i))
-            i = m.end()
-        elif ch.isdigit():
-            m = _NUMBER.match(src, i)
-            toks.append(_Tok("num", m.group(0), i))
-            i = m.end()
+            pos = end
+        elif group == "text":
+            end, text = _scan_text(src, pos)
+            add_kind("str")
+            add_value(text)
+            add_start(pos)
+            pos = end
+        elif group == "num":
+            add_kind("num")
+            add_value(m.group())
+            add_start(pos)
+            pos = m.end()
         else:
-            depth += {"{": 1, "}": -1}.get(ch, 0)
-            toks.append(_Tok("punct", ch, i))
-            i += 1
-    return toks
+            pos, no_regex_before = _slash(src, pos, lx, no_regex_before)
+    return lx
+
+
+def _slash(src: str, pos: int, lx: _Lexed, no_regex_before: int) -> tuple[int, int]:
+    """Read the ``/`` at *pos*: a comment, a regular expression or punctuation.
+    Answers the index after it, and the index before which a ``/`` is
+    punctuation. A regular expression that does not close marks the rest of
+    its line, so no later ``/`` of the line scans it again (P1-1)."""
+    nxt = src[pos + 1:pos + 2]
+    if nxt in ("/", "*"):  # a comment
+        end = src.find("\n" if nxt == "/" else "*/", pos + 2)
+        return (len(src) if end < 0 else end + (0 if nxt == "/" else 2)), no_regex_before
+    if pos >= no_regex_before and _regex_ok(lx):
+        end = _scan_regex(src, pos)
+        if end is not None:
+            lx.add("regex", src[pos:end], pos)
+            return end, no_regex_before
+        line_end = src.find("\n", pos)
+        no_regex_before = len(src) if line_end < 0 else line_end
+    lx.add("punct", "/", pos)
+    return pos + 1, no_regex_before
+
+
+class _Lines:
+    """The lines of a source: the 1-based line of an offset, and whether a
+    token is the first character of its line. Each line is read once."""
+
+    def __init__(self, src: str) -> None:
+        self.src = src
+        self.starts = array("q", [0])
+        self.starts.extend(m.end() for m in _NEWLINE.finditer(src))
+        self.firsts: dict[int, int] = {}
+
+    def line_of(self, offset: int) -> int:
+        return bisect.bisect_right(self.starts, offset)
+
+    def first_on_line(self, offset: int) -> bool:
+        """True when only space comes before *offset* on its line."""
+        row = self.line_of(offset) - 1
+        first = self.firsts.get(row)
+        if first is None:
+            begin = self.starts[row]
+            end = self.starts[row + 1] - 1 if row + 1 < len(self.starts) else len(self.src)
+            line = self.src[begin:end]
+            first = self.firsts[row] = begin + len(line) - len(line.lstrip())
+        return first >= offset
 
 
 # --- the import sites ---------------------------------------------------------
@@ -262,161 +395,146 @@ class ImportSite:
     line: int
 
 
-def _literal(tok: _Tok | None) -> str | None:
-    return tok.value if tok is not None and tok.kind in ("str", "tpl") else None
+def _from_clause(lx: _Lexed, k: int) -> int | None:
+    """The token index of the spec of ``from "<spec>"`` at *k*, or None."""
+    return k + 1 if lx.is_(k, "id", "from") and lx.literal(k + 1) is not None else None
 
 
-def _is(tok: _Tok | None, kind: str, value: str | None = None) -> bool:
-    return tok is not None and tok.kind == kind and (value is None or tok.value == value)
-
-
-def _after_braces(toks: list[_Tok], k: int) -> int:
-    """The index after the ``}`` that closes the ``{`` at *k*."""
-    level = 0
-    while k < len(toks):
-        if _is(toks[k], "punct", "{"):
-            level += 1
-        elif _is(toks[k], "punct", "}"):
-            level -= 1
-            if level == 0:
-                return k + 1
-        k += 1
-    return k
-
-
-def _from_clause(toks: list[_Tok], k: int) -> _Tok | None:
-    """The spec token of ``from "<spec>"`` at *k*, or None."""
-    at = toks[k] if k < len(toks) else None
-    nxt = toks[k + 1] if k + 1 < len(toks) else None
-    return nxt if _is(at, "id", "from") and _literal(nxt) is not None else None
-
-
-def _static_spec(toks: list[_Tok], k: int) -> tuple[_Tok | None, bool]:
-    """The spec of the ``import`` or ``export`` at *k*, and True for a type
-    import. A statement with no source, such as ``export const``, gives None."""
-    get = lambda at: toks[at] if at < len(toks) else None  # noqa: E731
-    head = toks[k].value
+def _static_spec(lx: _Lexed, k: int) -> tuple[int | None, bool]:
+    """The token index of the spec of the ``import`` or ``export`` at *k*, and
+    True for a type import. A statement with no source, such as ``export
+    const``, gives None."""
+    head = lx.values[k]
     j = k + 1
-    if head == "import" and _literal(get(j)) is not None:
-        return get(j), False
+    if head == "import" and lx.literal(j) is not None:
+        return j, False
     type_only = False
-    if _is(get(j), "id", "type") and not (_is(get(j + 1), "id", "from") or _is(get(j + 1), "punct", ",")
-                                         or _is(get(j + 1), "punct", "=")):
+    if lx.is_(j, "id", "type") and not (lx.is_(j + 1, "id", "from") or lx.is_(j + 1, "punct", ",")
+                                        or lx.is_(j + 1, "punct", "=")):
         type_only, j = True, j + 1
     if head == "import":
-        if _is(get(j), "id") and get(j).value != "from":
+        if lx.is_(j, "id") and lx.values[j] != "from":
             j += 1
-            if _is(get(j), "punct", "="):
+            if lx.is_(j, "punct", "="):
                 return None, type_only  # import x = require("y"): the require reads it
-            if _is(get(j), "punct", ","):
+            if lx.is_(j, "punct", ","):
                 j += 1
-        elif _is(get(j), "id", "from") and _is(get(j + 1), "id", "from"):
+        elif lx.is_(j, "id", "from") and lx.is_(j + 1, "id", "from"):
             j += 1  # import from from "x"
-    if _is(get(j), "punct", "{"):
-        j = _after_braces(toks, j)
-    elif _is(get(j), "punct", "*"):
+    if lx.is_(j, "punct", "{"):
+        j = lx.closes.get(j, len(lx.kinds))
+    elif lx.is_(j, "punct", "*"):
         j += 1
-        if _is(get(j), "id", "as") and _is(get(j + 1), "id"):
+        if lx.is_(j, "id", "as") and lx.is_(j + 1, "id"):
             j += 2
     elif head == "export":
         return None, type_only
-    return _from_clause(toks, j), type_only
+    return _from_clause(lx, j), type_only
 
 
-def _call_spec(toks: list[_Tok], k: int) -> tuple[bool, _Tok | None, _Tok]:
-    """For ``import(`` or ``require(`` at *k*: True when it is a call, the spec
-    token of a literal name or None, and the token to place the problem at."""
-    paren = toks[k + 1] if k + 1 < len(toks) else None
-    if not _is(paren, "punct", "("):
-        return False, None, toks[k]
-    arg = toks[k + 2] if k + 2 < len(toks) else None
-    after = toks[k + 3] if k + 3 < len(toks) else None
-    if _literal(arg) is not None and (_is(after, "punct", ")") or _is(after, "punct", ",")):
-        return True, arg, arg
-    return True, None, arg if arg is not None else toks[k]
+def _call_spec(lx: _Lexed, k: int) -> tuple[bool, int | None, int]:
+    """For ``import(`` or ``require(`` at *k*: True when it is a call, the
+    token index of a literal name or None, and the token index to place the
+    problem at."""
+    if not lx.is_(k + 1, "punct", "("):
+        return False, None, k
+    if lx.literal(k + 2) is not None and (lx.is_(k + 3, "punct", ")") or lx.is_(k + 3, "punct", ",")):
+        return True, k + 2, k + 2
+    return True, None, k + 2 if k + 2 < len(lx.kinds) else k
 
 
 def import_sites(src: str) -> list[ImportSite]:
     """Each import of the source *src* that the compile resolves: a static
     ``import``, an ``export ... from``, an ``import()`` and a ``require()``.
-    A type import is left out."""
-    toks = _tokens(src)
-    lines = _line_starts(src)
+    A type import is left out. Linear in the length of *src*."""
+    lx = _lex(src)
+    if not lx.sites:
+        return []
+    lines = _Lines(src)
     out: list[ImportSite] = []
-    for k, tok in enumerate(toks):
-        if tok.kind != "id" or tok.value not in ("import", "export", "require"):
+    for k, _depth in lx.sites:
+        if lx.is_(k - 1, "punct", ".") or lx.is_(k - 1, "punct", "#"):
             continue
-        prev = toks[k - 1] if k else None
-        if _is(prev, "punct", ".") or _is(prev, "punct", "#"):
-            continue
-        if tok.value == "require" or (tok.value == "import" and _is(toks[k + 1] if k + 1 < len(toks) else None,
-                                                                    "punct", "(")):
-            call, spec, at = _call_spec(toks, k)
+        word = lx.values[k]
+        if word == "require" or (word == "import" and lx.is_(k + 1, "punct", "(")):
+            call, spec, at = _call_spec(lx, k)
             if call:
-                out.append(ImportSite(None if spec is None else spec.value, _line_of(lines, at.start)))
+                out.append(ImportSite(None if spec is None else lx.values[spec], lines.line_of(lx.starts[at])))
             continue
-        if tok.value == "import" and _is(toks[k + 1] if k + 1 < len(toks) else None, "punct", "."):
+        if word == "import" and lx.is_(k + 1, "punct", "."):
             continue  # import.meta
-        if not _starts_statement(src, prev, tok):
+        if not _starts_statement(lx, lines, k):
             continue  # a word of a text, such as the text of a JSX element
-        spec, type_only = _static_spec(toks, k)
+        spec, type_only = _static_spec(lx, k)
         if spec is not None and not type_only:
-            out.append(ImportSite(spec.value, _line_of(lines, spec.start)))
+            out.append(ImportSite(lx.values[spec], lines.line_of(lx.starts[spec])))
     return out
 
 
-def _starts_statement(src: str, prev: _Tok | None, tok: _Tok) -> bool:
-    """True when *tok* can start a statement: the first token of the file or of
-    its line, or a token after ``;`` or ``}``."""
-    if prev is None or _is(prev, "punct", ";") or _is(prev, "punct", "}"):
+def _starts_statement(lx: _Lexed, lines: _Lines, k: int) -> bool:
+    """True when token *k* can start a statement: the first token of the file
+    or of its line, or a token after ``;`` or ``}``."""
+    if k == 0 or lx.is_(k - 1, "punct", ";") or lx.is_(k - 1, "punct", "}"):
         return True
-    line_start = src.rfind("\n", 0, tok.start) + 1
-    return not src[line_start:tok.start].strip()
-
-
-def _line_starts(src: str) -> list[int]:
-    return [0] + [m.end() for m in re.finditer("\n", src)]
-
-
-def _line_of(starts: list[int], offset: int) -> int:
-    lo, hi = 0, len(starts) - 1
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if starts[mid] <= offset:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo + 1
+    return lines.first_on_line(lx.starts[k])
 
 
 # --- the check ----------------------------------------------------------------
 
 
-def _compile_map(files: Mapping[str, str], stored: str) -> tuple[dict[str, str], str]:
-    """The compile map of the file *stored* and its path in that map. A file
-    of a folder screen (a folder ``screens/<name>/`` with an ``index.tsx``)
-    takes the files of that folder. Each other file takes each file outside
-    ``modules/``, as ``draftScreens.ts`` builds the map."""
-    parts = stored.split("/")
-    if len(parts) > 2:
-        prefix = f"{parts[0]}/{parts[1]}/"
-        if prefix + SCREEN_ENTRY in files:
-            return {p[len(prefix):]: t for p, t in files.items() if p.startswith(prefix)}, stored[len(prefix):]
-    flat = {p: t for p, t in files.items() if p.split("/")[0].lower() != MODULES_DIR}
-    return flat, stored
+def within_cap(files: Mapping[str, Any]) -> bool:
+    """True when *files* hold at most :data:`MAX_FILES_BYTES` bytes of jsonb
+    text, the cap of the files of a draft (``studio_paths.check_files_text``).
+    PR 4172 review P1-1: the check reads no file map over the cap."""
+    try:
+        return len(json.dumps(dict(files), ensure_ascii=False).encode("utf-8")) <= MAX_FILES_BYTES
+    except (TypeError, ValueError, UnicodeEncodeError):
+        return False
+
+
+class _CompileMaps:
+    """The compile map of each file of a stored file map, each map made once.
+    A file of a folder screen (a folder ``screens/<name>/`` with an
+    ``index.tsx``) takes the files of that folder. Each other file takes each
+    file outside ``modules/``, as ``draftScreens.ts`` builds the map."""
+
+    def __init__(self, files: Mapping[str, str]) -> None:
+        self.files = files
+        self.folders: dict[str, dict[str, str]] = {}
+        self.flat: dict[str, str] | None = None
+
+    def of(self, stored: str) -> tuple[dict[str, str], str]:
+        """The compile map of the file *stored* and its path in that map."""
+        parts = stored.split("/")
+        if len(parts) > 2:
+            prefix = f"{parts[0]}/{parts[1]}/"
+            if prefix + SCREEN_ENTRY in self.files:
+                if prefix not in self.folders:
+                    self.folders[prefix] = {p[len(prefix):]: t for p, t in self.files.items() if p.startswith(prefix)}
+                return self.folders[prefix], stored[len(prefix):]
+        if self.flat is None:
+            self.flat = {p: t for p, t in self.files.items() if p.split("/")[0].lower() != MODULES_DIR}
+        return self.flat, stored
 
 
 def screen_import_problems(files: Mapping[str, str], policy: ImportPolicy | None = None) -> list[dict[str, Any]]:
     """A problem ``{file, line, path, message}`` for each import of a file
     under ``screens/`` of the stored file map *files* that the Studio compile
-    refuses. ``file`` is the folder path, such as ``pages/visits/index.tsx``."""
+    refuses. ``file`` is the folder path, such as ``pages/visits/index.tsx``.
+
+    A file map over the cap of a draft gives no problem, and the check reads
+    none of it (:func:`within_cap`). The join of a folder refuses such a map
+    first. CPU work: the routes run it in a thread (``asyncio.to_thread``)."""
     policy = policy or load_policy()
+    if not within_cap(files):
+        return []
+    maps = _CompileMaps(files)
     out: list[dict[str, Any]] = []
     for stored in sorted(files):
         text = files[stored]
         if not stored.startswith(f"{SCREENS_DIR}/") or not CODE_FILE.search(stored) or not isinstance(text, str):
             continue
-        cmap, importer = _compile_map(files, stored)
+        cmap, importer = maps.of(stored)
         for site in import_sites(text):
             why = policy.computed_text if site.spec is None else refusal(site.spec, importer, cmap, policy)
             if why is not None:

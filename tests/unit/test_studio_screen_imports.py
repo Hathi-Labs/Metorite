@@ -16,15 +16,31 @@ Mutations, each turns a named test red:
 * M5. ``_check_out`` drops the import problems: ``test_the_check_answer_holds_the_import_problems``.
 * M6. ``import_sites`` reads a quote in the text of a JSX element as code:
   ``test_comments_text_and_jsx_hide_no_import_and_make_none``.
+
+PR 4172 review P1-1, the time of the lexer:
+
+* M7. ``_lex`` scans a failed regular expression again at each later ``/``,
+  ``_static_spec`` looks for the ``}`` of each ``{`` again, or
+  ``_starts_statement`` reads its line again for each word:
+  ``test_the_lexer_takes_linear_time`` (each hostile input) turns red.
+* M8. ``screen_import_problems`` reads a file map over the cap:
+  ``test_a_file_map_over_the_cap_is_not_read``.
+* M9. ``_check_out`` runs the check after a join that refused the folder, or
+  on the loop: ``test_the_check_answer_holds_the_import_problems`` and
+  ``test_both_check_routes_and_no_save_run_the_import_check``.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import textwrap
+import time
 
-from acb_playbook.kit_zip import screen_imports
+import pytest
+from acb_common.studio_paths import MAX_FILES_BYTES
+from acb_playbook.kit_zip import STUDIO_EXAMPLES_DIR, screen_imports
 from gateway.studio import screen_imports as check
 from gateway.studio.screen_imports import import_sites, load_policy, refusal, screen_import_problems
 
@@ -182,6 +198,77 @@ def test_comments_text_and_jsx_hide_no_import_and_make_none():
         (17, 'A screen may not import "left-pad"')]
 
 
+# ── the time of the lexer (PR 4172 review P1-1) ────────────────────────────
+
+KIB = 1024
+#: The longest time of one lexer run. Generous: on a quiet machine the longest run here takes about 0.3 s.
+LIMIT_SECONDS = 1.0
+#: The most that the time may grow when the text doubles, once a run takes 50 ms.
+MAX_GROWTH = 2.5
+#: Each text that took more than linear time before the review: a unit to repeat, and the largest size.
+#: A hostile text goes to the cap of a draft and beyond. The review sizes are 16 KB, 72 KB and 1 MiB.
+HOSTILE = {
+    "a regular expression class that never closes": ("/[", 256 * KIB),  # "/[" * 8000 took 52 s
+    "an import { that never closes": ("import {;", 256 * KIB),  # "import {;" * 8000 took 108 s
+    "a run of ;": (";", 1024 * KIB),  # 1 MiB took 10 s
+    "an import that is not first on one long line": ("a import ", 256 * KIB),
+    "a TSX screen of 1 MiB": (None, 1024 * KIB),
+}
+EXAMPLE_SCREEN = STUDIO_EXAMPLES_DIR / "purchase-requests" / "screens" / "requests" / "index.tsx"
+
+
+def _fill(unit: str, size: int) -> str:
+    return (unit * (size // len(unit) + 1))[:size]
+
+
+def _seconds(src: str) -> float:
+    """The best of three runs of ``import_sites``. A run over the limit ends the count."""
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        import_sites(src)
+        took = time.perf_counter() - start
+        best = min(best, took)
+        if took > LIMIT_SECONDS:
+            break
+    return best
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_the_lexer_takes_linear_time(name):
+    """Double the text from 4 KiB to its largest size. Each run ends in under
+    a second, and the time grows at most 2.5 times when the text doubles. A
+    lexer that scans again turns red at a few KiB, in seconds, not in hours.
+    A growth over the bound is measured once again, because another process
+    can slow one run."""
+    unit, largest = HOSTILE[name]
+    unit = unit or EXAMPLE_SCREEN.read_text(encoding="utf-8")
+    size, before = 4 * KIB, None
+    while size <= largest:
+        took = _seconds(_fill(unit, size))
+        assert took < LIMIT_SECONDS, f"{size // KIB} KiB took {took:.2f} s"
+        if before is not None and before >= 0.05 and took > MAX_GROWTH * before:
+            before, took = _seconds(_fill(unit, size // 2)), _seconds(_fill(unit, size))
+            assert took <= MAX_GROWTH * before, f"{size // KIB} KiB took {took:.3f} s, half took {before:.3f} s"
+        size, before = size * 2, took
+
+
+def test_the_hostile_inputs_of_the_review_still_read_their_imports():
+    assert import_sites("/[" * 8000 + '\nimport pad from "left-pad";\n') == [check.ImportSite("left-pad", 2)]
+    assert import_sites("import {;" * 8000) == []
+    assert import_sites(";" * 1000 + '\nimport a from "x";\nb import c from "y";\n') == [check.ImportSite("x", 2)]
+
+
+def test_a_file_map_over_the_cap_is_not_read():
+    """The join refuses a file map over the cap of a draft, so the check reads none of it."""
+    bad = 'import pad from "left-pad";\n'
+    files = {"screens/v/index.tsx": bad + "// " + "x" * MAX_FILES_BYTES + "\n"}
+    assert not check.within_cap(files)
+    assert screen_import_problems(files) == []
+    assert check.within_cap({"screens/v/index.tsx": bad})
+    assert len(screen_import_problems({"screens/v/index.tsx": bad})) == 1
+
+
 def test_only_code_files_under_screens_are_read():
     bad = 'import pad from "left-pad";\n'
     files = {"modules/tax/main.ts": bad, "screens/notes.md": bad, "AGENTS.md": bad, "types/x.ts": bad}
@@ -196,13 +283,18 @@ def test_the_check_answer_holds_the_import_problems():
     from gateway.routes.studio import packages
 
     files = {"screens/visits/index.tsx": 'import pad from "left-pad";\nexport default () => pad;\n'}
-    out = packages._check_out({"pages/visits/index.tsx": files["screens/visits/index.tsx"]}, [],
-                              {"added": [], "skipped": []}, files)
+    folder = {"pages/visits/index.tsx": files["screens/visits/index.tsx"]}
+    record = {"added": [], "skipped": []}
+    out = asyncio.run(packages._check_out(folder, [], record, files, joined=True))
     assert out["ok"] is False
     assert out["problems"] == [{"file": "pages/visits/index.tsx", "line": 1, "path": None,
                                 "message": _why("left-pad")}]
-    good = packages._check_out({}, [], {"added": [], "skipped": []}, {})
+    good = asyncio.run(packages._check_out({}, [], record, {}, joined=True))
     assert good["ok"] is True and good["problems"] == []
+    # A join that refused the folder: its problems stand alone, and the check reads no file.
+    refused = [{"file": "app.json", "line": 1, "path": "$", "message": "The join refused it."}]
+    out = asyncio.run(packages._check_out(folder, refused, record, files, joined=False))
+    assert out["problems"] == refused
 
 
 def test_both_check_routes_and_no_save_run_the_import_check():
@@ -221,7 +313,14 @@ def test_both_check_routes_and_no_save_run_the_import_check():
     for name in ("check_draft_tree", "check_folder"):
         (call,) = calls(tops[name], "_check_out")
         assert [a.id for a in call.args if isinstance(a, ast.Name)][-1] == "files", name
+        # P1-1: the check runs only on a folder that the join took.
+        (joined,) = [k.value for k in call.keywords if k.arg == "joined"]
+        assert ast.unparse(joined) == "_manifest is not None", name
+        assert any(isinstance(a, ast.Await) and a.value is call for a in ast.walk(tops[name])), name
     for name in ("save_draft_tree", "create_package_from_folder"):
         assert not calls(tops[name], "_check_out"), name
-    assert "screen_import_problems" in inspect.getsource(packages._check_out)
+    source = inspect.getsource(packages._check_out)
+    assert "screen_import_problems" in source
+    # P1-1: the lexer runs in a thread, never on the loop.
+    assert "asyncio.to_thread(screen_import_check.screen_import_problems" in source
     assert check.SCREENS_DIR == "screens"
