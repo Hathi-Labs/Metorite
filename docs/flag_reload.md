@@ -1606,7 +1606,8 @@ OWNER-GATE (`enforcement-flip`).
 STU-LOGO, task 5588). For each listed org, the owner makes a logo or uploads
 one. Each new logo costs one picture. `*` lists every org, and the default is
 empty. Empty means that each logo route answers 404, and the run drops the
-`studio-logo` pack and its tool.
+`studio-logo` pack and its tool. The shell read then says `studio_logo: false`,
+so the bar of the Studio IDE shows no logo menu.
 
 Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
 `STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and

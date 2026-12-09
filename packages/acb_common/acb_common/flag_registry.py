@@ -2293,7 +2293,8 @@ class FlagRegistry(BaseSettings):
     # lists the org ids where the logo of a Studio app is made or uploaded.
     # Each make buys one picture. `*` opens every org. Empty opens none: the
     # logo routes answer 404, and the run drops the `studio-logo` pack and its
-    # tool. Reader: `gateway.routes.studio.flags.logo_allowed`, which also
+    # tool. The shell read says `studio_logo: false`, so the IDE bar shows no
+    # logo menu. Reader: `gateway.routes.studio.flags.logo_allowed`, which also
     # needs STUDIO_ORGS. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.

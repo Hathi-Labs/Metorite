@@ -31,7 +31,7 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
-import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
   FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
@@ -127,6 +127,8 @@ export default function OneShell(p: OneShellProps) {
   const name = cleanAppName(draft.name, draft.manifest);
   const stamped = (draft.manifest as { logo?: unknown } | null)?.logo;
   const logoStamp = typeof stamped === "string" ? stamped : null;
+  // STU-LOGO: the menu shows only for an org on STUDIO_LOGO_ORGS. Off, the bar is main's: no Generate, no Upload.
+  const logoOn = useStudioLogoOn();
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
@@ -312,7 +314,7 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
-      <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} />
+      {logoOn ? <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
       {name}
     </>
   );
