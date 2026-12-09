@@ -43,10 +43,10 @@ from acb_common.invite import address
 
 from gateway.calendar_sync.http import CalendarHttp, Http
 from gateway.calendar_sync.provider import (
+    METORITE_CALENDAR_NAME,
     AccountIdentity,
     CalendarInfo,
     CursorExpired,
-    METORITE_CALENDAR_NAME,
     NeedsReconnect,
     OutEvent,
     OutResult,
@@ -357,7 +357,8 @@ class GoogleCalendar:
                     out.append(CalendarInfo(
                         id=str(item["id"]), name=str(item.get("summary") or ""),
                         primary=bool(item.get("primary")),
-                        writable=item.get("accessRole") in ("owner", "writer")))
+                        writable=item.get("accessRole") in ("owner", "writer"),
+                        special=_special_calendar(str(item["id"]))))
             token = str(body.get("nextPageToken") or "")
             if not token:
                 break
@@ -449,6 +450,17 @@ class GoogleCalendar:
             if getattr(exc, "code", "") in ("not_found", "cursor_expired"):
                 return  # 404 and 410 mean the event is gone
             raise
+
+
+#: CE-10e. Google's own holiday and birthday calendars (their ids end so).
+_SPECIAL_SUFFIXES = ("#holiday@group.v.calendar.google.com",
+                     "#contacts@group.v.calendar.google.com",
+                     "#birthday@group.v.calendar.google.com")
+
+
+def _special_calendar(cal_id: str) -> bool:
+    low = cal_id.lower()
+    return low.endswith(_SPECIAL_SUFFIXES) or "#holiday@" in low
 
 
 class PageTooLarge(ProviderError):

@@ -24,6 +24,7 @@ function row(over: Partial<CalendarConnection> = {}): CalendarConnection {
     metorite_calendar: true,
     entry_count: 12,
     push_tasks: true,
+    calendars: [],
     ...over,
   };
 }
@@ -114,6 +115,29 @@ describe("the Connected calendars section", () => {
     expect(o).toContain("work or school account may need an administrator to approve Metorite");
     expect(draw({ notice: { kind: "error", code: "no_refresh_token", provider: "outlook" } })).toContain("myapps.microsoft.com");
     expect(draw({ notice: { kind: "error", code: "other", provider: null } })).toContain("Connecting did not work. Try again.");
+  });
+
+  it("CE-10e: draws the tick list of a connection with more than one calendar, primary first", () => {
+    const calendars = [
+      { id: "ada@example.com", name: "Ada", primary: true, on: true },
+      { id: "team@group", name: "Team", primary: false, on: false },
+    ];
+    const html = draw({ list: list([row({ calendars })]), onToggleCalendar: noop });
+    expect(html).toContain("Calendars to show");
+    expect(html.indexOf("Ada")).toBeLessThan(html.indexOf("Team"));
+    expect(html).toContain("Main");
+    expect(html).toContain("Its events leave your calendar at the next sync.");
+    // One checked box (Ada) and one unchecked (Team).
+    expect(html.match(/type="checkbox"/g)?.length).toBe(2);
+    expect(html.match(/checked=""/g)?.length).toBe(1);
+  });
+
+  it("CE-10e: no tick list for one calendar, before the first list, or while the row needs sign-in", () => {
+    const one = [{ id: "ada@example.com", name: "Ada", primary: true, on: true }];
+    expect(draw({ list: list([row({ calendars: one })]) })).not.toContain("Calendars to show");
+    expect(draw({ list: list([row({ calendars: [] })]) })).not.toContain("Calendars to show");
+    const two = [...one, { id: "t", name: "Team", primary: false, on: true }];
+    expect(draw({ list: list([row({ calendars: two, status: "needs_reconnect" })]) })).not.toContain("Calendars to show");
   });
 
   it("draws a failing row with the warning badge and the cause, not the green reading line", () => {
