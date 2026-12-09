@@ -578,6 +578,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent session outside the tasks that it holds. It changes what an agent
     # may write, so only the owner writes it.
     "AGENT_WRITE_FENCE_ORGS",
+    # WS-MCP AMR-16: WAIT_SHARE_ORGS shows the share of run time that waits on
+    # people in the Agents view of an org. The owner previews it first, so
+    # only the owner writes it.
+    "WAIT_SHARE_ORGS",
     # WS-42 PST-4: STATUS_SET_GUARD_ORGS turns on the shared-set refusal of the
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
