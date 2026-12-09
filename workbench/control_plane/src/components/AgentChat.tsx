@@ -8,6 +8,7 @@
  * or dismiss the banner and configure later in the Integrations page.
  */
 
+import { useFileDrop } from "@/lib/useFileDrop";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useState, useRef, useEffect, useCallback, useId, useMemo, useReducer, useSyncExternalStore } from "react";
@@ -34,7 +35,6 @@ import {
   composeMessage,
   editStart,
   hasFailed,
-  hasFiles,
   isUploading,
   readyFiles,
 } from "@/lib/chatAttachments";
@@ -1056,7 +1056,6 @@ export default function AgentChat({
   const att = useChatAttachments(sessionId);
   const attRef = useRef(att);
   attRef.current = att;
-  const [dragOver, setDragOver] = useState(false);
   const hasReadyFiles = readyFiles(att.items).length > 0;
 
   // ── The composer's height (owner request, 2026-10-09) ─────────────────────
@@ -3032,6 +3031,15 @@ export default function AgentChat({
   // A watcher reads the room and cannot drive its agents. The composer says so
   // instead of failing the send with a 403 after they have typed a paragraph.
   const canSend = room ? room.you.canSend : true;
+  // Task 5783: the shared drop zone of the chat and of the mail composers.
+  const drop = useFileDrop({
+    enabled: canSend,
+    onFiles: (files, via) => {
+      att.add(files, via === "paste" ? { pasted: true } : undefined);
+      if (via === "drop") focusAfterPress();
+    },
+  });
+  const dragOver = drop.over;
   // Stop while a run is live and the box is empty, else Send (lib/chatSteer.ts).
   const primary = primaryAction({ runActive: isRunActive && !loadingHistory, hasText: !!input.trim() || hasReadyFiles });
   const uploadingFiles = isUploading(att.items);
@@ -3484,15 +3492,7 @@ export default function AgentChat({
             <div className="glass:glass-glow-ring" />
           </div>
           <div data-guide="chat.message-field" data-chat-composer data-drop={dragOver ? "over" : undefined}
-            onDragOver={(e) => { if (canSend && hasFiles(e.dataTransfer?.types)) { e.preventDefault(); setDragOver(true); } }}
-            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
-            onDrop={(e) => {
-              setDragOver(false);
-              if (!canSend || !hasFiles(e.dataTransfer?.types)) return;
-              e.preventDefault();
-              att.add(Array.from(e.dataTransfer.files));
-              focusAfterPress();
-            }}
+            {...drop.zoneProps}
             // Task 2867: a press anywhere in the composer notes whether the
             // box had focus, before the press can move it.
             onPointerDownCapture={() => { pressFocusRef.current = boxHadFocus(inputRef.current); }}
@@ -3514,10 +3514,7 @@ export default function AgentChat({
                 if (ghostBase) setGhostHidden(ghostBase.key);
                 // A pasted image goes the same way as an attach. Pasted text
                 // stays text: a copy from a page can carry a picture as well.
-                const cd = e.clipboardData;
-                if (!cd || !hasFiles(cd.types) || cd.getData("text/plain")) return;
-                e.preventDefault();
-                att.add(Array.from(cd.files), { pasted: true });
+                drop.onPaste(e);
               }}
               onKeyDown={handleKeyDown} rows={1}
               disabled={loadingHistory}

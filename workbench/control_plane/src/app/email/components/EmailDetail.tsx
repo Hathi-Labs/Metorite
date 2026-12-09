@@ -1,5 +1,7 @@
 "use client";
 
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState, useEffect, useRef } from "react";
@@ -1184,7 +1186,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   /** Read picked files into base64 and append them to the reply's attachments.
    *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
-  const addReplyFiles = async (files: FileList | null) => {
+  const addReplyFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
     const problem = pickProblem(replyAttachments, picked, readingRef.current);
@@ -1204,6 +1206,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       release();
     }
   };
+
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const drop = useFileDrop({ enabled: replyMode !== null && !sending, onFiles: (f) => void addReplyFiles(f) });
 
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
@@ -1752,9 +1757,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
             ref={composerRef}
             data-email-composer=""
             data-ask-clear=""
+            {...drop.zoneProps}
             style={composerSize.rootStyle}
-            className={`mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
+            className={`relative mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
           >
+            <DropOverlay show={drop.over} />
             <div className="px-4 py-2 bg-secondary text-xs text-muted-foreground border-b border-border flex items-center justify-between">
               <div className="flex items-center gap-2">
                 {replyMode === "forward" ? (
@@ -1884,6 +1891,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             <ComposerBody size={composerSize} value={replyBody}>
             <textarea
               ref={replyBoxRef}
+              onPaste={drop.onPaste}
               value={replyBody}
               readOnly={forwarding}
               onChange={(e) => { replyDirty.current = true; setReplyBody(e.target.value); }}
