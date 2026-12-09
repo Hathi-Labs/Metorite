@@ -3202,6 +3202,58 @@ async def test_a_licence_outside_the_list_stops_the_persist(
         assert verdict.reason in {pc.LICENCE_OUTSIDE, pc.LICENCE_MISSING}
 
 
+#: The licence fields of ``info`` that PyPI gave on 2026-12-08, as
+#: (``license_expression``, ``license``, the ``License ::`` classifiers).
+_RECORDED_LICENCES: dict[str, tuple[str | None, str, list[str]]] = {
+    "pillow 13.0.0": ("MIT-CMU", "", []),
+    "pillow 11.1.0": (None, "MIT-CMU", ["License :: OSI Approved :: CMU License (MIT-CMU)"]),
+    "pillow 10.4.0": (None, "HPND", [
+        "License :: OSI Approved :: Historical Permission Notice and Disclaimer (HPND)"]),
+    "qrcode 8.2": (None, "BSD", ["License :: OSI Approved :: BSD License",
+                                 "License :: Other/Proprietary License"]),
+}
+
+
+@pytest.mark.parametrize("expression,free_text,classifiers,ok", [
+    (*_RECORDED_LICENCES["pillow 13.0.0"], True),
+    (*_RECORDED_LICENCES["pillow 11.1.0"], True),
+    (*_RECORDED_LICENCES["pillow 10.4.0"], False),
+    (*_RECORDED_LICENCES["qrcode 8.2"], False),
+    ("mit-cmu", "", [], True),
+    ("MIT-CMU AND GPL-3.0-only", "", [], False),
+    ("MIT-CMU AND HPND", "", [], False),
+    ("MIT-Modern-Variant", "", [], False),
+    ("MIT-CMU-style", "", [], False),
+    ("HPND", "", [], False),
+    ("MIT-CMU+", "", [], False),
+    (None, "MIT-CMU", ["License :: OSI Approved :: CMU License (MIT-CMU)",
+                       "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"], False),
+    (None, "MIT-CMU", [], False),
+], ids=["pillow-13", "pillow-11.1", "pillow-10.4-hpnd", "qrcode-8.2", "lower-case",
+        "and-gpl", "and-hpnd", "other-mit-id", "unknown-id", "hpnd", "plus",
+        "classifier-and-gpl", "free-text-only"])
+async def test_mit_cmu_is_on_the_list_and_nothing_else_is(
+        expression: str | None, free_text: str, classifiers: list[str], ok: bool) -> None:
+    """Task 5539, owner decision of 2026-12-08 (``ai_studio.md`` §19.5).
+    ``MIT-CMU`` passes as an SPDX id and as its ``License ::`` classifier,
+    which are the two forms that Pillow publishes. The free text stays
+    unread. Pillow 10.4 says HPND, so it stays refused.
+
+    Mutation: drop ``MIT-CMU`` from either set of the list -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    body = _pkg_pypi(expression=expression, classifiers=classifiers)
+    body["info"]["license"] = free_text
+    world.pypi["/pypi/pkg/1.0/json"] = body
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    if ok:
+        assert verdict == pc.OK
+    else:
+        assert not verdict.ok and verdict.package == "pkg"
+        assert verdict.reason in {pc.LICENCE_OUTSIDE, pc.LICENCE_MISSING}
+
+
 @pytest.mark.parametrize("vuln,reason", [
     ({"database_specific": {"severity": "CRITICAL"}}, "advisory_high"),
     ({"database_specific": {"severity": "MODERATE"}}, None),

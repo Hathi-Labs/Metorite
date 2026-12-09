@@ -747,8 +747,8 @@ def _old_and_young(old: tuple[str, ...], young: tuple[str, ...]) -> dict[str, An
     # The qrcode case: no expression, and a classifier outside the list.
     ({"license_expression": None,
       "classifiers": ["License :: Other/Proprietary License"]}, "licence_outside"),
-    # The pillow case: an SPDX id that is not on the list.
-    ({"license_expression": "MIT-CMU"}, "licence_outside"),
+    # An SPDX id that is not on the list. HPND is the parent of MIT-CMU.
+    ({"license_expression": "HPND"}, "licence_outside"),
     ({"license_expression": None, "classifiers": []}, "licence_missing"),
 ])
 async def test_a_build_round_refuses_a_licence_before_the_grant(
@@ -799,7 +799,7 @@ def test_the_lock_rule_names_the_licences_and_prefers_pure_python() -> None:
 
     text = ute._session_instructions()
     assert pc.ALLOWED_LICENCES_TEXT in text
-    for name in ("MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"):
+    for name in ("MIT", "MIT-CMU", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"):
         assert name in pc.ALLOWED_LICENCES_TEXT
         low = name.lower()
         assert low in pc._ALLOWED_SPDX or pc._BSD_SPDX.fullmatch(low)
