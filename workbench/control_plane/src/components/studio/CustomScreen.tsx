@@ -196,7 +196,9 @@ function createDispatcherSlot() {
  */
 export function withoutVet(door: StudioDataDoor): StudioDataDoor {
   if (!door.vet) return door;
-  return new Proxy(door, { get: (t, k, r) => (k === "vet" ? undefined : Reflect.get(t, k, r)) });
+  // A new object over the door: each member resolves on the door, and an own `vet` of undefined hides its vet. It is
+  // defined, not assigned, so it works on a frozen door too, where an assignment or a hiding Proxy would throw.
+  return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
 }
 
 export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {

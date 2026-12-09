@@ -7,6 +7,8 @@
  */
 import { useEffect, useState } from "react";
 
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+
 import { NO_COMPILE, type CompileState, type IdeScreen } from "./ideShell";
 
 const OFF: CompileState = Object.freeze({ phase: "off", ms: null, errors: Object.freeze([]) });
@@ -14,6 +16,9 @@ const COMPILING: CompileState = Object.freeze({ phase: "compiling", ms: null, er
 
 export function useScreenCompile(screens: readonly IdeScreen[], enabled: boolean): CompileState {
   const [done, setDone] = useState<{ screens: readonly IdeScreen[]; state: CompileState } | null>(null);
+  // STU-LAND (task 5554): the strip compiles with the rule of the frame, so a curated library is no strip error in a
+  // code-first org, and main's rule holds in each other org.
+  const codeFirst = useStudioCodeFirstOn();
 
   useEffect(() => {
     if (!enabled || screens.length === 0) return;
@@ -27,7 +32,7 @@ export function useScreenCompile(screens: readonly IdeScreen[], enabled: boolean
         let ms = 0;
         for (const s of screens) {
           const from = performance.now();
-          const r = await mod.screenCompiler().compile(s.files, runtime.version, s.entry);
+          const r = await mod.screenCompiler().compile(s.files, runtime.version, s.entry, codeFirst);
           ms += performance.now() - from;
           if (r.ok) continue;
           const lines = r.error.problems?.map((p) => `${p.file}:${p.line}:${p.column} ${p.text}`) ?? [];
@@ -39,7 +44,7 @@ export function useScreenCompile(screens: readonly IdeScreen[], enabled: boolean
       }
     })();
     return () => { alive = false; };
-  }, [screens, enabled]);
+  }, [screens, enabled, codeFirst]);
 
   if (screens.length === 0) return NO_COMPILE;
   if (!enabled) return OFF;
