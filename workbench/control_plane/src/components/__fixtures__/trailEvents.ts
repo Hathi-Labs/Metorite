@@ -215,3 +215,20 @@ export const SAVE_CUT: ToolEvent = {
   endedAt: T0 + 16_900,
   segmentCutoff: 3,
 };
+
+/** A result card that a tool of the turn showed, after the first two segments. */
+export const RESULT_CARD = {
+  name: "generative_ui",
+  value: { type: "card", props: { title: "Sales chart ready" }, children: [] },
+  segmentCutoff: 2,
+};
+
+/** The line of the approval that the member gave to the first save, at its time. */
+export const SAVE_APPROVED = {
+  key: "rcpt-save-new",
+  label: "Save 1 file change in the draft?",
+  kind: "approved" as const,
+  intent: "approved" as const,
+  cutoff: 1,
+  at: (SAVE_NEW.startedAt ?? 0) + 900,
+};

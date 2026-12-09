@@ -18,15 +18,28 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import MarkdownMessage from "@/components/MarkdownMessage";
+import MessageBubble from "@/components/MessageBubble";
+import type { ChatMessage } from "@/lib/chatStore";
 import ThinkingContainer, { ToolStepRow, TrailStartsOpen } from "@/components/ThinkingContainer";
 import {
   CHECK_RUNNING,
   FINISHED_TURN,
   NOW,
+  RESULT_CARD,
   RUNNING_SEGMENTS,
   RUNNING_TURN,
+  SAVE_APPROVED,
   TURN_SEGMENTS,
 } from "@/components/__fixtures__/trailEvents";
+
+/** A finished build turn with a result card, and an approval line, in a chat that is no build thread. */
+const cardTurn = (cardAt: number): ChatMessage => ({
+  id: "a1", role: "assistant", timestamp: 0,
+  content: TURN_SEGMENTS[TURN_SEGMENTS.length - 1].text,
+  segments: TURN_SEGMENTS,
+  toolEvents: FINISHED_TURN,
+  customEvents: [{ ...RESULT_CARD, segmentCutoff: cardAt }],
+} as unknown as ChatMessage);
 
 const FILE = new URL("./__fixtures__/mainTrailMarkup.json", import.meta.url);
 const WRITE = process.env.TRAIL_MAIN_WRITE === "1";
@@ -61,6 +74,19 @@ function cases(): Record<string, ReactElement> {
       streaming: true,
     }),
   };
+  // STU-CHAT follow-up: a turn with cards. MessageBubble lays out its words and cards (`genUiFlow`).
+  for (const at of [2, 4]) {
+    out[`bubble:card-at-${at}`] = createElement(MessageBubble, {
+      message: cardTurn(at), sessionId: "s1", receipts: [SAVE_APPROVED],
+    } as never);
+  }
+  out["bubble:running"] = createElement(MessageBubble, {
+    message: {
+      id: "a2", role: "assistant", timestamp: 0, content: "", streaming: true, isThinkingActive: true,
+      segments: RUNNING_SEGMENTS, toolEvents: RUNNING_TURN, customEvents: [RESULT_CARD],
+    } as unknown as ChatMessage,
+    sessionId: "s1",
+  } as never);
   for (const event of [...FINISHED_TURN, CHECK_RUNNING]) {
     out[`row:${event.id}:open`] = createElement(ToolStepRow, { event, open: true });
     out[`row:${event.id}:closed`] = createElement(ToolStepRow, { event, open: false });
