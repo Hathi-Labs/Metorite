@@ -701,6 +701,7 @@
       "tests/unit/test_tenant_ladder_ledger_r8.py",
       "tests/unit/test_tenant_policy_empty_setting_r8.py",
       "tests/unit/test_tool_failure_tasks_r8.py",
+      "tests/unit/test_tool_gap_detection.py",
       "tests/unit/test_triage_github_r8.py",
       "tests/unit/test_triage_verdict_r8.py",
       "tests/unit/test_triage_verdict_route_r8.py",
