@@ -3107,8 +3107,7 @@ async def _live_review_run(task_id: str) -> bool:
             return False
         raise
     return any(
-        isinstance(r, dict) and not r.get("parent_run_id")
-        and str(r.get("status") or "") in _REVIEW_LIVE_RUN
+        isinstance(r, dict) and str(r.get("status") or "") in _REVIEW_LIVE_RUN
         for r in page.get("rows") or []
     )
 
