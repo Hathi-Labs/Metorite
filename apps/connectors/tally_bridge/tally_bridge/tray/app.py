@@ -8,8 +8,10 @@ tests never need them.
 **The click.** The setup page refuses a request with no setup key, and the
 guard stays as it is. CONN-7h: on Windows, a click first asks the setup pipe
 of the service (``request_setup_key``). The service gives the setup address
-with a new key that lives 15 minutes, to the person who installed the program
-and to an administrator, with no consent prompt (``windows/setup_pipe.py``).
+with a new key that lives 15 minutes, with no consent prompt
+(``windows/setup_pipe.py``). It gives it to the person who installed the
+program, and to an administrator whose token is elevated or has UAC off. An
+administrator with a filtered token gets the consent prompt.
 
 When the pipe fails (no service, a refusal, a timeout), the click falls back
 to the command that the installer uses (``setup-link --url-file``). That

@@ -94,7 +94,6 @@ CHOOSE_KIND = "Choose what this computer connects first."
 #: The product word in ``setup.html``. :meth:`page` puts the brand in its place.
 _PAGE_PRODUCT = "Metorite"
 
-
 def _asset(name: str) -> str:
     return (
         resources.files("tally_bridge.setup").joinpath("static", name).read_text(encoding="utf-8")

@@ -596,7 +596,11 @@ def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
 
 #: CONN-7h: the words of ``set-installer-sid``.
 INSTALLER_SID_NOBODY = "Nobody is signed in to this session. The recorded person stays as it is."
+INSTALLER_SID_LOOKUP = (
+    "The person of this session could not be found ({cause}). The recorded person stays as it is."
+)
 INSTALLER_SID_BAD = "set-installer-sid needs the SID of a person, such as S-1-5-21-...-1001."
+INSTALLER_SID_WRITE = "The SID file could not be written ({cause}). Run this command again."
 
 
 def _set_installer_sid(
@@ -619,8 +623,12 @@ def _set_installer_sid(
     if getattr(args, "from_session", False):
         try:
             raw = (session_sid or setup_pipe.session_user_sid)()
-        except Exception:
-            raw = None
+        except Exception as exc:
+            # Only the class: a message of the system could hold anything.
+            cause = type(exc).__name__
+            logging.getLogger("tally_bridge").warning("The session lookup failed (%s).", cause)
+            print(INSTALLER_SID_LOOKUP.format(cause=cause), file=sys.stderr)
+            return 1
         if not raw:
             # A silent install as SYSTEM, such as an update: no person.
             print(INSTALLER_SID_NOBODY)
@@ -635,6 +643,9 @@ def _set_installer_sid(
         setup_pipe.write_installer_sid(folder, sid)
     except PermissionError:
         print("Run this command as an administrator.", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(INSTALLER_SID_WRITE.format(cause=type(exc).__name__), file=sys.stderr)
         return 2
     print(f"Recorded {sid}. The service reads it when it starts.")
     return 0

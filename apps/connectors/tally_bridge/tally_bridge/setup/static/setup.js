@@ -31,6 +31,11 @@
   var chosenKind = null;    // the kind that the customer chose on this page
   var lastTest = null;      // the last good answer of Test connection
   var pendingPin = null;    // the fingerprint that the last test showed
+  var ended = false;        // CONN-7h: the key ended, so every call is refused
+
+  // CONN-7h: a key from the connector icon lives 15 minutes. After that the
+  // guard answers 403 "refused" to each call, and the page says so once.
+  var ENDED = "This page has ended. Click the connector icon to open it again.";
 
   function $(id) { return document.getElementById(id); }
   function text(id, value) { $(id).textContent = value; }
@@ -49,8 +54,21 @@
       init.body = JSON.stringify(body);
     }
     return fetch(path, init).then(function (r) {
-      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+      return r.json().then(function (data) {
+        if (r.status === 403 && data && data.error === "refused") { return endPage(); }
+        return { ok: r.ok, data: data };
+      });
     });
+  }
+
+  // The key ended (or never worked). Stop each timer, and show one sentence
+  // in the banner and in the line of the step that asked.
+  function endPage() {
+    ended = true;
+    stopLinkTimer();
+    stopClock();
+    banner(ENDED);
+    return { ok: false, ended: true, data: { error: ENDED } };
   }
 
   function linkOn() { return !!(last && last.link && last.link.mode !== "off"); }
@@ -85,6 +103,7 @@
 
   function banner(message, good) {
     var b = $("link-line");
+    if (ended) { message = ENDED; good = false; }
     b.textContent = message || "";
     b.hidden = !message;
     b.classList.toggle("good", !!good);

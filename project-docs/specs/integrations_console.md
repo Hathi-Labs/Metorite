@@ -10,8 +10,10 @@
 > ledger statement come from the local copy when TallyPrime is closed (§3.8.13 point 3).
 > 🔨 **CONN-7h is BUILT** (2026-12-09, task 5791), program only. The Windows service
 > serves a local named pipe. The tray click asks it first and gets a setup key that
-> lives 15 minutes, with no consent prompt, for the installer and the administrators.
-> When the pipe fails, the click shows the consent prompt as before.
+> lives 15 minutes, with no consent prompt. The pipe admits the installer, and an
+> administrator whose token is elevated or has UAC off. Open gap: an administrator
+> with a filtered token gets the consent prompt. When the pipe fails, the click shows
+> the consent prompt as before. Slice row: §7.6, CONN-7h.
 > 🔨 **FLOW-1 is BUILT** (2026-12-05, task 5240), gateway only. The list
 > `Row` and the status of Zoho Books and of Salesforce carry `attention`,
 > `reasons` and `missing` (§3.11.3). The Books connect stores the granted scopes of the
@@ -2867,6 +2869,7 @@ advisory.
 | **FLOW-5** (task 5244) | The deep link and the chat reconnect line (§3.11.4, §3.11.5) | STANDARD | Not built | The link grammar and the non-admin line: `apiConnect.test.ts`. The chat line by permission: `test_api_chat_tools.py` (extended) |
 | **FLOW-6** (task 5245) | The admin bell (§3.11.5) | STANDARD | Not built | One item until the state changes, admins only: `test_shell_needs.py` (extended) |
 | **NAV-1** (task 5237) | The sidebar is dead after a reload | LOW | Not built | A vitest case that reloads and then uses the sidebar. The builder names the file after it finds the cause |
+| **CONN-7h** (task 5791) | Scope: the Windows service serves a local named pipe (`windows/setup_pipe.py`). The tray click asks it first, then falls back to the consent prompt. The installer records the SID of the person in its session. The setup guard takes the live pipe key through one extra key check. Acceptance: (1) the installer, and an administrator whose token is elevated or has UAC off, open setup with no consent prompt. (2) Each request makes a new key, which ends the older key, and a key ends after 15 minutes. (3) The key never goes to a file, to the log or to a command line. (4) The pipe DACL admits SYSTEM, the administrators and the installer SID, and nobody else. (5) When the pipe fails, the click shows the consent prompt, and the stored setup secret works as before. Open gap: an administrator with a filtered token gets the consent prompt | HIGH: secrets, identity | **Built** (2026-12-09), program only. The Windows job must run the real pipe tests | `test_tally_bridge_setup_pipe.py`. The real pipe tests run only on Windows, and the "must pass, not skip" step of `tally-bridge-windows.yml` holds them |
 
 **The rung (D211).** The epic has one rung. Its demo task is 5246. The demo, on
 production: an admin sees one state and one act for Zoho Books, disconnects it,

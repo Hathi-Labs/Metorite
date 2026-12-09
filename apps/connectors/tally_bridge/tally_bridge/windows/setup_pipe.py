@@ -79,8 +79,10 @@ SYSTEM_SID = "S-1-5-18"
 #: as Everyone (S-1-1-0) or Users (S-1-5-32-545) never matches.
 _SID = re.compile(r"\AS-1-(?:5-21|12-1)((?:-[0-9]{1,10}){4})\Z")
 #: A RID under 1000 is a built-in account or group, such as Guest (501) or
-#: Domain Users (513). The installer SID is always a person.
+#: Domain Users (513). The installer SID is always a person. RID 500 is the
+#: built-in Administrator account, a person, so it passes too.
 _FIRST_PERSON_RID = 1000
+_ADMINISTRATOR_RID = 500
 _MAX_SUB = 0xFFFFFFFF
 
 #: The rights of a client on the pipe: read data, write data, read the
@@ -106,16 +108,27 @@ def valid_sid(text: str | None) -> str | None:
     parts = [int(p) for p in texts]
     if any(p > _MAX_SUB for p in parts):
         return None
-    if value.startswith("S-1-5-21-") and parts[-1] < _FIRST_PERSON_RID:
+    rid = parts[-1]
+    if value.startswith("S-1-5-21-") and rid < _FIRST_PERSON_RID and rid != _ADMINISTRATOR_RID:
         return None
     return value
 
 
-def pipe_sddl(installer_sid: str | None) -> str:
+#: The owner of the pipe in the service. Only a test passes another owner.
+OWNER = "SY"
+
+
+def pipe_sddl(installer_sid: str | None, owner: str = OWNER) -> str:
     """The security descriptor of the pipe. Owner SYSTEM. A protected DACL:
     deny the network logon, SYSTEM full, the administrators and the installer
-    SID the client rights. Nobody else."""
-    sddl = f"O:SYG:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;{CLIENT_RIGHTS};;;BA)"
+    SID the client rights. Nobody else.
+
+    *owner* is for a Windows test only. Windows refuses an owner that is not
+    in the token of the process, and a test does not run as SYSTEM. So the
+    test passes its own user SID. The DACL does not change."""
+    if owner != OWNER and valid_sid(owner) != owner:
+        raise ValueError("The owner is SYSTEM or the SID of a person.")
+    sddl = f"O:{owner}G:{owner}D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;{CLIENT_RIGHTS};;;BA)"
     if installer_sid is not None:
         sid = valid_sid(installer_sid)
         if sid is None:
@@ -259,6 +272,50 @@ class SetupPipe:
         return thread
 
 
+#: Seconds between two tries to make the pipe, while another process holds the
+#: name. The log line comes once a minute at most.
+RETRY_S = 5.0
+RETRY_LOG_S = 60.0
+
+
+def _pause(seconds: float, stopped: Stopped) -> None:
+    """Wait *seconds*, and end early when the service stops."""
+    end = time.monotonic() + seconds
+    while not stopped():
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.5, left))
+
+
+def open_with_retry[T](
+    make: Callable[[], T],
+    stopped: Stopped,
+    pause: Callable[[float, Stopped], None] = _pause,
+    clock: Callable[[], float] = time.monotonic,
+) -> T | None:
+    """CONN-7h: make the pipe, and try again every ``RETRY_S`` seconds until
+    the service stops. Another process can hold the name for a time. Without
+    the retry, the pipe would stay off until the next service start. The log
+    names the class of the error, once a minute at most. Returns None when
+    the service stops first."""
+    logged_at: float | None = None
+    while not stopped():
+        try:
+            return make()
+        except Exception as exc:
+            now = clock()
+            if logged_at is None or now - logged_at >= RETRY_LOG_S:
+                log.warning(
+                    "The setup pipe cannot open (%s). It tries again every %d s.",
+                    type(exc).__name__,
+                    int(RETRY_S),
+                )
+                logged_at = now
+        pause(RETRY_S, stopped)
+    return None
+
+
 # --- Windows only ------------------------------------------------------------------
 
 PIPE_ACCESS_DUPLEX = 0x00000003
@@ -396,10 +453,12 @@ def serve_pipe(
     installer_sid: str | None,
     stopped: Stopped,
     path: str = PIPE_PATH,
+    owner: str = OWNER,
 ) -> None:  # pragma: no cover - Windows
     """The pipe server. One instance, made once and used again for each
-    client, so no gap lets another process take the name. *path* is for a
-    test only."""
+    client, so no gap lets another process take the name. *path* and *owner*
+    are for a test only. When the name is taken, it tries again
+    (``open_with_retry``)."""
     import pywintypes
     import win32event
     import win32pipe
@@ -407,19 +466,24 @@ def serve_pipe(
 
     attrs = win32security.SECURITY_ATTRIBUTES()
     attrs.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-        pipe_sddl(installer_sid), win32security.SDDL_REVISION_1
+        pipe_sddl(installer_sid, owner), win32security.SDDL_REVISION_1
     )
     attrs.bInheritHandle = False
-    handle = win32pipe.CreateNamedPipe(
-        path,
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1,
-        MAX_ANSWER,
-        MAX_REQUEST + 1,
-        0,
-        attrs,
+    handle = open_with_retry(
+        lambda: win32pipe.CreateNamedPipe(
+            path,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            MAX_ANSWER,
+            MAX_REQUEST + 1,
+            0,
+            attrs,
+        ),
+        stopped,
     )
+    if handle is None:
+        return
     event = win32event.CreateEvent(None, True, False, None)
     log.info(
         "The setup pipe is open for the administrators%s.",
@@ -444,18 +508,27 @@ def serve_pipe(
         event.Close()
 
 
-def service_pid() -> int:  # pragma: no cover - Windows
-    """The process id of the running service, or 0."""
+def service_pid(name: str = SERVICE_NAME) -> int:  # pragma: no cover - Windows
+    """The process id of the running service, or 0 when it is not installed
+    or not running. *name* is for a test only."""
+    import pywintypes
     import win32service
 
-    scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
     try:
-        svc = win32service.OpenService(scm, SERVICE_NAME, win32service.SERVICE_QUERY_STATUS)
-        try:
-            return int(win32service.QueryServiceStatusEx(svc).get("ProcessId", 0))
-        finally:
-            win32service.CloseServiceHandle(svc)
+        scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+    except pywintypes.error:
+        return 0
+    try:
+        svc = win32service.OpenService(scm, name, win32service.SERVICE_QUERY_STATUS)
+    except pywintypes.error:
+        win32service.CloseServiceHandle(scm)
+        return 0
+    try:
+        return int(win32service.QueryServiceStatusEx(svc).get("ProcessId", 0))
+    except pywintypes.error:
+        return 0
     finally:
+        win32service.CloseServiceHandle(svc)
         win32service.CloseServiceHandle(scm)
 
 
@@ -518,9 +591,10 @@ def exchange(
 
 def session_user_sid() -> str | None:  # pragma: no cover - Windows
     """The SID of the person signed in to the session of this process, or
-    None (a silent install as SYSTEM has no person). The installer runs
-    elevated, maybe as another account, and its session stays the session
-    of the person who started it."""
+    None when nobody is signed in (a silent install as SYSTEM has no person).
+    The installer runs elevated, maybe as another account, and its session
+    stays the session of the person who started it. A failed lookup raises:
+    it is not the same as "nobody"."""
     import win32security
     import win32ts
 
@@ -540,5 +614,8 @@ def session_user_sid() -> str | None:  # pragma: no cover - Windows
         None, f"{domain}\\{user}" if domain else user
     )
     if kind != win32security.SidTypeUser:
-        return None
-    return valid_sid(win32security.ConvertSidToStringSid(sid))
+        raise LookupError("The account of this session is not a user account.")
+    value = valid_sid(win32security.ConvertSidToStringSid(sid))
+    if value is None:
+        raise LookupError("The SID of this session is not the SID of a person.")
+    return value

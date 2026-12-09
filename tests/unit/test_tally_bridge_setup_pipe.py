@@ -214,6 +214,17 @@ def test_the_client_rights_hold_no_create_pipe_instance():
     assert sp.CLIENT_ACCESS == 0x80000002
 
 
+def test_only_a_test_passes_another_owner_and_the_dacl_stays():
+    assert sp.OWNER == "SY"
+    assert sp.pipe_sddl(PERSON) == sp.pipe_sddl(PERSON, owner="SY")
+    own = sp.pipe_sddl(PERSON, owner=OTHER)
+    assert own.startswith(f"O:{OTHER}G:{OTHER}D:P(")
+    assert own.split("D:", 1)[1] == sp.pipe_sddl(PERSON).split("D:", 1)[1]
+    for bad in ("WD", "BA", "S-1-1-0", f"{OTHER}D:(A;;GA;;;WD)", ""):
+        with pytest.raises(ValueError):
+            sp.pipe_sddl(PERSON, owner=bad)
+
+
 def test_with_no_recorded_person_the_pipe_admits_the_admins_only():
     sddl = sp.pipe_sddl(None)
     assert sddl == "O:SYG:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x12008b;;;BA)"
@@ -244,8 +255,13 @@ def test_the_pipe_name_follows_the_service_name():
             "S-1-12-1-1234567890-1234567890-1234567890-1234567890",
             "S-1-12-1-1234567890-1234567890-1234567890-1234567890",
         ),
-        ("S-1-5-21-1-2-3-500", None),  # a built-in account
+        ("S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-500"),  # the built-in Administrator
+        ("S-1-5-21-1-2-3-1000", "S-1-5-21-1-2-3-1000"),  # the first person RID
+        ("S-1-5-21-1-2-3-499", None),
         ("S-1-5-21-1-2-3-501", None),  # Guest
+        ("S-1-5-21-1-2-3-502", None),  # krbtgt
+        ("S-1-5-21-1-2-3-512", None),  # Domain Admins, a group
+        ("S-1-5-21-1-2-3-999", None),
         ("S-1-5-21-1-2-3-513", None),  # Domain Users, a group
         ("S-1-1-0", None),  # Everyone
         ("S-1-5-11", None),  # Authenticated Users
@@ -310,13 +326,59 @@ def test_set_installer_sid_from_the_session(tmp_path):
     assert sp.read_installer_sid(tmp_path) == PERSON
 
 
-@pytest.mark.parametrize("session", [lambda: None, lambda: "", lambda: 1 / 0])
+@pytest.mark.parametrize("session", [lambda: None, lambda: ""])
 def test_a_session_with_nobody_keeps_the_recorded_person(tmp_path, capsys, session):
     sp.write_installer_sid(tmp_path, PERSON)
     args = _sid_args(from_session=True)
     assert cli._set_installer_sid(args, folder=tmp_path, session_sid=session) == 0
     assert sp.read_installer_sid(tmp_path) == PERSON
     assert cli.INSTALLER_SID_NOBODY in capsys.readouterr().out
+
+
+class _LookupFailed(Exception):
+    """Like ``pywintypes.error``: its text could hold anything."""
+
+
+@pytest.mark.parametrize(
+    "error,cause",
+    [
+        (_LookupFailed(1332, "LookupAccountName", "SECRET-TEXT"), "_LookupFailed"),
+        (LookupError("The account of this session is not a user account."), "LookupError"),
+    ],
+)
+def test_a_failed_session_lookup_says_so_and_keeps_the_person(
+    tmp_path, capsys, caplog, error, cause
+):
+    sp.write_installer_sid(tmp_path, PERSON)
+
+    def session():
+        raise error
+
+    args = _sid_args(from_session=True)
+    with caplog.at_level(logging.WARNING):
+        assert cli._set_installer_sid(args, folder=tmp_path, session_sid=session) == 1
+    assert sp.read_installer_sid(tmp_path) == PERSON
+    err = capsys.readouterr()
+    assert err.err.strip() == cli.INSTALLER_SID_LOOKUP.format(cause=cause)
+    assert cli.INSTALLER_SID_NOBODY not in err.out + err.err
+    assert cause in caplog.text and "SECRET-TEXT" not in caplog.text + err.err
+
+
+@pytest.mark.parametrize(
+    "error,words",
+    [
+        (PermissionError(13, "denied"), "Run this command as an administrator."),
+        (OSError(28, "No space left on device"), "The SID file could not be written (OSError)."),
+        (IsADirectoryError(21, "is a directory"), "(IsADirectoryError)"),
+    ],
+)
+def test_a_failed_sid_write_exits_2_with_a_sentence(tmp_path, capsys, monkeypatch, error, words):
+    def broken(folder, sid):
+        raise error
+
+    monkeypatch.setattr(sp, "write_installer_sid", broken)
+    assert cli._set_installer_sid(_sid_args(sid=PERSON), folder=tmp_path) == 2
+    assert words in capsys.readouterr().err
 
 
 def test_set_installer_sid_needs_windows_for_the_real_folder(capsys):
@@ -528,6 +590,61 @@ def test_the_windows_tray_asks_the_pipe_first():
 # --- The service ------------------------------------------------------------------
 
 
+class _Retry:
+    """A fake clock and pause for ``open_with_retry``."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.pauses: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def pause(self, seconds: float, stopped) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+def test_a_taken_pipe_name_is_tried_again_every_five_seconds(caplog):
+    fake = _Retry()
+    tries = []
+
+    def make():
+        tries.append(fake.now)
+        if len(tries) <= 2:
+            raise OSError(231, "All pipe instances are busy")
+        return "the handle"
+
+    with caplog.at_level(logging.WARNING):
+        got = sp.open_with_retry(make, lambda: False, fake.pause, fake.clock)
+    assert got == "the handle"
+    assert tries == [0.0, 5.0, 10.0] and fake.pauses == [5.0, 5.0]
+    assert sp.RETRY_S == 5.0
+    # Two failures inside one minute: one log line, with the class only.
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["The setup pipe cannot open (OSError). It tries again every 5 s."]
+
+
+def test_the_retry_logs_once_a_minute_and_ends_with_the_service(caplog):
+    fake = _Retry()
+
+    def make():
+        raise OSError(231, "busy")
+
+    with caplog.at_level(logging.WARNING):
+        got = sp.open_with_retry(make, lambda: fake.now >= 130, fake.pause, fake.clock)
+    assert got is None
+    assert len(fake.pauses) == 26  # 0, 5, ... 125: then the stop
+    # At 0 s, 60 s and 120 s.
+    assert len(caplog.records) == 3
+
+
+def test_a_stopped_service_makes_no_pipe():
+    made = []
+    assert sp.open_with_retry(lambda: made.append(1), lambda: True) is None
+    assert made == []
+
+
 def test_a_pipe_failure_ends_the_pipe_thread_only(caplog):
     issuer = sp.KeyIssuer(clock=Clock())
     key = issuer.mint()
@@ -701,15 +818,164 @@ def test_no_key_reaches_the_log(caplog):
     assert key not in caplog.text
 
 
+# --- The setup page after the key ends -------------------------------------------
+
+#: A small fake browser for ``setup.js``: any element id, a fetch that the
+#: test switches to 403 "refused", and timers that the test can see and fire.
+_PAGE_HARNESS = r"""
+const fs = require("fs");
+const vm = require("vm");
+const [script, stateText] = process.argv.slice(2);
+const els = {};
+function makeEl(id) {
+  const handlers = {};
+  const classes = new Set();
+  return {
+    id, textContent: "", hidden: false, value: "", disabled: false, checked: false,
+    className: "", type: "", name: "", handlers, style: {},
+    classList: {
+      add(...c) { c.forEach((x) => classes.add(x)); },
+      remove(...c) { c.forEach((x) => classes.delete(x)); },
+      toggle(c, on) { if (on === undefined ? !classes.has(c) : on) { classes.add(c); } else { classes.delete(c); } },
+      contains(c) { return classes.has(c); },
+    },
+    addEventListener(t, f) { (handlers[t] = handlers[t] || []).push(f); },
+    setAttribute() {}, getAttribute() { return null; }, focus() {},
+    click() { (handlers.click || []).forEach((f) => f({})); },
+    appendChild(c) { return c; },
+    querySelector() { return makeEl("inner"); },
+    querySelectorAll() { return []; },
+  };
+}
+function el(id) { if (!els[id]) { els[id] = makeEl(id); } return els[id]; }
+globalThis.document = {
+  getElementById: el,
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  createElement(tag) { return makeEl("new-" + tag); },
+};
+let nextId = 1;
+const timers = new Map();
+globalThis.window = globalThis;
+window.location = { search: "?k=" + "a".repeat(43) };
+window.history = { replaceState() {} };
+const store = {};
+window.sessionStorage = { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; } };
+window.setInterval = (f) => { const id = nextId++; timers.set(id, f); return id; };
+window.clearInterval = (id) => { timers.delete(id); };
+window.setTimeout = () => 0;
+let phase = "live";
+const calls = [];
+globalThis.fetch = (path, init) => {
+  calls.push([init.method, path, phase]);
+  const ok = phase === "live";
+  const body = ok ? (path === "/setup/api/state" ? JSON.parse(stateText) : { link: JSON.parse(stateText).link })
+                  : { error: "refused" };
+  return Promise.resolve({ ok, status: ok ? 200 : 403, json: () => Promise.resolve(body) });
+};
+async function flush() { for (let i = 0; i < 20; i++) { await new Promise((r) => setImmediate(r)); } }
+function snap() {
+  return { banner: el("link-line").textContent, bannerHidden: el("link-line").hidden,
+           companiesLine: el("companies-line").textContent, timers: timers.size };
+}
+(async () => {
+  vm.runInThisContext(fs.readFileSync(script, "utf-8"), { filename: script });
+  await flush();
+  const before = snap();
+  phase = "ended";
+  el("save-companies").click();
+  await flush();
+  const afterSave = snap();
+  // A timer that fires after the end must not start anything again.
+  for (const f of Array.from(timers.values())) { f(); }
+  await flush();
+  process.stdout.write(JSON.stringify({ before, afterSave, afterTimers: snap(), calls }));
+})().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
+"""
+
+ENDED_SENTENCE = "This page has ended. Click the connector icon to open it again."
+
+
+def _page_state(link_mode: str) -> dict:
+    stored = new_token()
+    with _client(stored) as c:
+        state = c.get("/setup/api/state", headers={"X-Setup-Key": stored}).json()
+    state["link"] = dict(state["link"], mode=link_mode, code="ABCD-EFGH" if link_mode else "")
+    return state
+
+
+def _run_page(tmp_path: Path, state: dict) -> dict:
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    harness = tmp_path / "harness.js"
+    harness.write_text(_PAGE_HARNESS, encoding="utf-8")
+    script = ROOT / "tally_bridge" / "setup" / "static" / "setup.js"
+    out = subprocess.run(
+        [node, str(harness), str(script), json.dumps(state)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_save_after_the_key_ends_shows_the_ended_banner(tmp_path):
+    got = _run_page(tmp_path, _page_state("off"))
+    assert got["before"]["banner"] == ""  # the live key: no banner
+    after = got["afterSave"]
+    assert after["banner"] == ENDED_SENTENCE and after["bannerHidden"] is False
+    assert after["companiesLine"] == ENDED_SENTENCE
+    assert "refused" not in after["banner"] + after["companiesLine"]
+    assert ["POST", "/setup/api/companies", "ended"] in got["calls"]
+
+
+def test_the_end_of_the_key_stops_the_link_poll_and_the_clock(tmp_path):
+    got = _run_page(tmp_path, _page_state("waiting_approval"))
+    assert got["before"]["timers"] >= 1  # the poll of the link (and the clock)
+    assert got["afterSave"]["timers"] == 0
+    assert got["afterTimers"]["timers"] == 0
+    assert got["afterTimers"]["banner"] == ENDED_SENTENCE
+
+
+def test_the_page_says_it_ended_in_one_place():
+    text = (ROOT / "tally_bridge" / "setup" / "static" / "setup.js").read_text(encoding="utf-8")
+    assert text.count(ENDED_SENTENCE) == 1
+    assert 'r.status === 403 && data && data.error === "refused"' in text
+
+
 # --- Windows only: the real pipe ------------------------------------------------------
+#
+# Each name starts with ``test_windows_real_``. The step "The real setup pipe
+# must pass, not skip" of tally-bridge-windows.yml selects them by that name
+# and fails the job on a skip. The runner of GitHub is an administrator with
+# UAC off, and it is not SYSTEM, so the server takes the runner's SID as owner.
 
 windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="named pipes exist on Windows only"
 )
+WINDOWS_REAL_TESTS = 7
 
 
 def _test_path() -> str:
     return rf"\\.\pipe\TallyBridgeSetupTest{new_token()[:12]}"
+
+
+def _current_sid() -> str:
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    return win32security.ConvertSidToStringSid(
+        win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    )
 
 
 def _start_real(path: str, installer_sid: str | None):
@@ -720,8 +986,12 @@ def _start_real(path: str, installer_sid: str | None):
 
     issuer = sp.KeyIssuer()
     done = threading.Event()
+    owner = sp.valid_sid(_current_sid())
+    assert owner is not None, "the runner account is not a person account"
     thread = threading.Thread(
-        target=sp.serve_pipe, args=(issuer, PORT, installer_sid, done.is_set, path), daemon=True
+        target=sp.serve_pipe,
+        args=(issuer, PORT, installer_sid, done.is_set, path, owner),
+        daemon=True,
     )
     thread.start()
     # Wait until the pipe exists. WaitNamedPipe does not connect, so it takes
@@ -735,39 +1005,114 @@ def _start_real(path: str, installer_sid: str | None):
     return issuer, done, thread
 
 
-def _current_sid() -> str:
+def _restricted_token():
+    """A copy of the runner's token with the administrators group set to
+    deny-only: the token of an unprivileged person with the same SID."""
     import win32api
     import win32security
 
-    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
-    return win32security.ConvertSidToStringSid(
-        win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    own = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(),
+        win32security.TOKEN_DUPLICATE
+        | win32security.TOKEN_QUERY
+        | win32security.TOKEN_IMPERSONATE
+        | win32security.TOKEN_ASSIGN_PRIMARY,
+    )
+    admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
+    return win32security.CreateRestrictedToken(
+        own, win32security.DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None
     )
 
 
+def _as(token, work):
+    import win32security
+
+    win32security.ImpersonateLoggedOnUser(token)
+    try:
+        return work()
+    finally:
+        win32security.RevertToSelf()
+
+
+def _key_from(raw: bytes) -> str:
+    url = tray_app.request_setup_key("unused", 5.0, opener=lambda *a: raw)
+    assert url is not None, raw
+    return url.split("k=", 1)[1]
+
+
 @windows_only
-def test_the_real_pipe_gives_the_current_user_a_live_key():
+def test_windows_real_pipe_gives_the_installer_a_live_key_and_a_new_key_revokes_it():
     import os
 
     path = _test_path()
-    sid = sp.valid_sid(_current_sid())
-    issuer, done, thread = _start_real(path, sid)
+    issuer, done, thread = _start_real(path, sp.valid_sid(_current_sid()))
     try:
-        raw = sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)
-        url = tray_app.request_setup_key(path, 5.0, opener=lambda *a: raw)
-        assert url is not None
-        key = url.split("k=", 1)[1]
+        key = _key_from(sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid))
         assert issuer.matches(key)
-        # A second request revokes the first key.
-        raw2 = sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)
-        assert not issuer.matches(key) and raw2 != raw
+        second = _key_from(sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid))
+        assert second != key and issuer.matches(second) and not issuer.matches(key)
     finally:
         done.set()
         thread.join(5)
 
 
 @windows_only
-def test_the_real_pipe_refuses_a_server_that_is_not_the_service():
+def test_windows_real_pipe_admits_an_elevated_admin_with_no_installer_sid():
+    """The admin branch of ``_client_identity``: no recorded person, and the
+    runner's token holds the administrators group enabled."""
+    import os
+
+    path = _test_path()
+    issuer, done, thread = _start_real(path, None)
+    try:
+        assert issuer.matches(_key_from(sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)))
+    finally:
+        done.set()
+        thread.join(5)
+
+
+@windows_only
+def test_windows_real_pipe_admits_the_installer_with_no_admin_group():
+    """The installer branch: the token has the administrators group as
+    deny-only, and its SID is the recorded person."""
+    import os
+
+    path = _test_path()
+    issuer, done, thread = _start_real(path, sp.valid_sid(_current_sid()))
+    try:
+        raw = _as(
+            _restricted_token(), lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)
+        )
+        assert issuer.matches(_key_from(raw))
+    finally:
+        done.set()
+        thread.join(5)
+
+
+@windows_only
+def test_windows_real_pipe_refuses_a_token_with_no_admin_group_and_no_installer_sid():
+    """An unprivileged client. With no recorded person, the DACL admits the
+    administrators only, so the open fails with "access denied"."""
+    import os
+
+    import pywintypes
+
+    path = _test_path()
+    _issuer, done, thread = _start_real(path, None)
+    try:
+        with pytest.raises(pywintypes.error) as err:
+            _as(
+                _restricted_token(),
+                lambda: sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid),
+            )
+        assert err.value.winerror == 5  # ERROR_ACCESS_DENIED
+    finally:
+        done.set()
+        thread.join(5)
+
+
+@windows_only
+def test_windows_real_pipe_client_refuses_a_server_that_is_not_the_service():
     import os
 
     path = _test_path()
@@ -781,39 +1126,34 @@ def test_the_real_pipe_refuses_a_server_that_is_not_the_service():
 
 
 @windows_only
-def test_the_real_pipe_refuses_a_token_with_no_admin_group_and_no_installer_sid():
-    """An unprivileged client. The CI user is an administrator, so the test
-    makes a restricted copy of its token with the administrators group set to
-    deny-only, and asks the pipe while it impersonates that copy. With no
-    recorded person, the DACL admits the administrators only, so the open
-    fails with "access denied"."""
-    import os
+def test_windows_real_session_user_sid_names_a_person_or_nobody():
+    """On the runner, the session may have nobody (a service session) or the
+    runner account. Either way the call answers, and a SID is a person."""
+    got = sp.session_user_sid()
+    assert got is None or sp.valid_sid(got) == got
 
-    import pywintypes
-    import win32api
-    import win32security
 
-    path = _test_path()
-    _issuer, done, thread = _start_real(path, None)
-    own = win32security.OpenProcessToken(
-        win32api.GetCurrentProcess(),
-        win32security.TOKEN_DUPLICATE
-        | win32security.TOKEN_QUERY
-        | win32security.TOKEN_IMPERSONATE
-        | win32security.TOKEN_ASSIGN_PRIMARY,
-    )
-    admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
-    restricted = win32security.CreateRestrictedToken(
-        own, win32security.DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None
-    )
-    try:
-        win32security.ImpersonateLoggedOnUser(restricted)
-        try:
-            with pytest.raises(pywintypes.error) as err:
-                sp.exchange(path, sp.REQUEST, 5.0, server_pid=os.getpid)
-            assert err.value.winerror == 5  # ERROR_ACCESS_DENIED
-        finally:
-            win32security.RevertToSelf()
-    finally:
-        done.set()
-        thread.join(5)
+@windows_only
+def test_windows_real_service_pid_reads_a_running_service_and_zero_for_none():
+    assert sp.service_pid("EventLog") > 0
+    assert sp.service_pid("TallyBridgeNoSuchService" + new_token()[:8]) == 0
+
+
+def test_the_windows_job_runs_each_real_test_and_fails_on_a_skip():
+    """Seven tests run only on Windows. A skip there would prove nothing, so
+    one step of the PR workflow selects them and fails unless all pass."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    names = [
+        n.name
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name.startswith("test_windows_real_")
+    ]
+    assert len(names) == WINDOWS_REAL_TESTS
+    flow = (REPO / ".github" / "workflows" / "tally-bridge-windows.yml").read_text(encoding="utf-8")
+    step = flow.split("- name: The real setup pipe must pass, not skip", 1)[1].split("- name:", 1)[
+        0
+    ]
+    assert "tests/unit/test_tally_bridge_setup_pipe.py -k windows_real" in step
+    assert f"{WINDOWS_REAL_TESTS} passed" in step and "-match 'skipped'" in step
