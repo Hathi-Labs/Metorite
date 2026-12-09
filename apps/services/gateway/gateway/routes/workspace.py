@@ -1898,10 +1898,14 @@ async def get_workspace_tree(
 async def get_workspace_file(
     session_id: str,
     path: str = Query(..., description="Relative path within the workspace"),
-    format_: Literal["pdf"] | None = Query(
+    format_: Literal["pdf", "table", "slides"] | None = Query(
         None,
         alias="format",
-        description="`pdf` converts a Markdown or HTML file and sends it as a download",
+        description=(
+            "`pdf` converts a Markdown or HTML file and sends it as a download. "
+            "`table` (FV-1) gives a workbook, a CSV or a TSV as JSON sheets. "
+            "`slides` (FV-2) gives a deck as JSON slides"
+        ),
     ),
     _user: UserContext = Depends(get_current_user),
 ) -> StreamingResponse | Response:
@@ -1973,6 +1977,9 @@ async def get_workspace_file(
             detail=f"File too large ({file_size} bytes). Maximum is {_MAX_FILE_BYTES} bytes.",
         )
 
+    if format_ in ("table", "slides"):
+        return await _file_as_preview(workspace, rel, name, format_)
+
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
 
@@ -1984,6 +1991,27 @@ async def get_workspace_file(
             "Content-Length": str(file_size),
         },
     )
+
+
+async def _file_as_preview(workspace: Path, rel: str, name: str, fmt: str) -> Response:
+    """A workbook, CSV, TSV (``table``, FV-1) or deck (``slides``, FV-2) of the workspace as JSON.
+
+    The caller ran the workspace, containment, size and loose-file checks of a
+    raw read first. The read is the safe opener, and the parse is the capped
+    reader (``gateway.table_preview``).
+    """
+    from acb_skills import safe_open
+    from gateway.table_preview import preview_response
+
+    try:
+        raw = await asyncio.to_thread(
+            safe_open.read_bytes, workspace, rel, limit=_MAX_FILE_BYTES,
+        )
+    except (safe_open.UnsafePath, OSError) as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    if raw is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return await preview_response(fmt, raw, Path(name).suffix)
 
 
 async def _file_as_pdf(
@@ -3031,12 +3059,17 @@ async def get_artifacts(
     return ArtifactListResponse(artifacts=all_artifacts)
 
 
-@router.get("/artifacts/file")
+@router.get("/artifacts/file", response_model=None)
 async def get_artifact_file(
     agent: str = Query(..., description="Agent name"),
     path: str = Query(..., description="Relative path within the workspace"),
+    format_: Literal["table", "slides"] | None = Query(
+        None,
+        alias="format",
+        description="`table` (FV-1) gives a sheet as JSON. `slides` (FV-2) gives a deck as JSON",
+    ),
     _user: UserContext = Depends(get_current_user),
-) -> StreamingResponse:
+) -> StreamingResponse | Response:
     """Stream a single file from the caller's own workspace for *agent*.
 
     A shared agent, or an agent the caller has no workspace for, is 404
@@ -3077,6 +3110,8 @@ async def get_artifact_file(
         )
 
     name = rel.rsplit("/", 1)[-1]
+    if format_ in ("table", "slides"):
+        return await _file_as_preview(workspace, rel, name, format_)
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
 

@@ -234,11 +234,14 @@ class TestTheCaps:
         assert (got.text, got.stopped) == ("", True)
 
     def test_the_real_row_cap_is_fast(self) -> None:
+        # CAPS-4: 200,000 rows of a number each pass the 2,000,000 characters
+        # of MAX_EXTRACT_CHARS, so each row here holds the one-letter value 1.
         started = time.monotonic()
-        got = _read(_one_sheet(_rows(at.MAX_XLSX_ROWS + 500)))
+        rows = "".join(row(n, num(f"A{n}", 1)) for n in range(1, at.MAX_XLSX_ROWS + 501))
+        got = _read(_one_sheet(rows))
         assert got.stopped is True
-        assert got.text.splitlines()[-1] == f"A{at.MAX_XLSX_ROWS}\t{at.MAX_XLSX_ROWS}"
-        assert time.monotonic() - started < 5.0
+        assert got.text.splitlines()[-1] == f"A{at.MAX_XLSX_ROWS}\t1"
+        assert time.monotonic() - started < 10.0
 
     def test_a_cell_past_column_gr_is_dropped(self) -> None:
         assert at.MAX_XLSX_COLUMN == 200

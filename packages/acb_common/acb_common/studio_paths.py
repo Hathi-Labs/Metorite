@@ -33,6 +33,7 @@ from collections.abc import Mapping
 __all__ = [
     "AGENTS_FILE",
     "FILE_EXTENSIONS",
+    "LISTING_FILE",
     "MAX_FILES_BYTES",
     "MAX_FILE_PATH_CHARS",
     "MAX_FILE_PATH_DEPTH",
@@ -46,6 +47,7 @@ __all__ = [
     "StudioPathError",
     "check_file_paths",
     "check_files_text",
+    "code_paths",
     "is_module_path",
     "is_screen_source",
     "is_source_file",
@@ -79,9 +81,14 @@ MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
 #: or the old shape ``screens/<name>/index.tsx``. ``studio_folder`` shows it
 #: as ``pages/``.
 SCREENS_DIR = "screens"
-#: ONE-3 (``ai_studio.md`` §6.5). The one file of the draft that is not code: the
-#: rules for a coding agent, at the top level of the folder, in this exact case.
+#: ONE-3 (``ai_studio.md`` §6.5). The rules for a coding agent, at the top level
+#: of the folder, in this exact case. It is not a ``.ts`` file, but the code
+#: right and the approve rule count it as code (:func:`code_paths`).
 AGENTS_FILE = "AGENTS.md"
+#: PUB-2a (``app_store.md`` §4). The facts of a release, at the top level of the
+#: folder, in this exact case. It runs nothing, so it is the one file that is
+#: not code (:func:`code_paths`). :data:`AGENTS_FILE` stays code.
+LISTING_FILE = "listing.json"
 #: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
 #: and of a bad module name. ``filePaths.ts`` gives the same sentence.
 MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
@@ -190,9 +197,10 @@ def only_module_files(paths: object) -> bool:
 def is_source_file(path: object) -> bool:
     """True when *path* alone passes each path rule of :func:`check_file_paths`
     (:func:`_check_one_path`), and it is a ``.ts`` or ``.tsx`` file outside
-    ``modules/`` in any case (L1b-2 D9). A module file and :data:`AGENTS_FILE`
-    are not. The approve takes such a file (:func:`only_code_files`), so the
-    approver reads it and the hash covers it. ``isSourceFile`` of
+    ``modules/`` in any case (L1b-2 D9). A module file, :data:`AGENTS_FILE`
+    and :data:`LISTING_FILE` are not. The approve takes such a file
+    (:func:`only_code_files`), so the approver reads it and the hash covers
+    it. ``isSourceFile`` of
     ``workbench/.../studio/filePaths.ts`` is its client twin, and
     ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
     if not isinstance(path, str):
@@ -201,7 +209,28 @@ def is_source_file(path: object) -> bool:
         _check_one_path(path)
     except StudioPathError:
         return False
-    return path.split("/")[0].lower() != MODULES_DIR and path != AGENTS_FILE
+    return (path.split("/")[0].lower() != MODULES_DIR
+            and path not in (AGENTS_FILE, LISTING_FILE))
+
+
+def code_paths(paths: object) -> list[object]:
+    """The paths of *paths* that are code: each path but :data:`LISTING_FILE`
+    (PUB-2a, ``app_store.md`` §4 items 5 and 6). *paths* is the files of a
+    version as a map, or their paths as a list. None, text, bytes and a value
+    that is not a collection give an empty list.
+
+    The ONE predicate of the files that the code right, the approve rule and
+    the screen file rule read. Only the exact top-level ``listing.json`` drops
+    out. Each other value stays, a look-alike and a value that is not text
+    too, so a check that reads this list fails closed. :data:`AGENTS_FILE`
+    stays: it is code."""
+    if paths is None or isinstance(paths, str | bytes):
+        return []
+    try:
+        listed = list(paths)  # type: ignore[call-overload]
+    except TypeError:
+        return []
+    return [p for p in listed if not (isinstance(p, str) and p == LISTING_FILE)]
 
 
 def is_screen_source(path: object) -> bool:
@@ -221,19 +250,16 @@ def is_screen_source(path: object) -> bool:
 
 
 def only_code_files(paths: object, *, screens: bool) -> bool:
-    """True when *paths* hold one file or more, and each path is a module
-    file, or, when *screens* is exactly True, :data:`AGENTS_FILE` or a
-    source file (:func:`is_source_file`, L1b-2 D9). With *screens* False
-    it is :func:`only_module_files`, which takes no :data:`AGENTS_FILE`
-    (CE-4a decision 1)."""
+    """True when the code paths of *paths* (:func:`code_paths`) are one file
+    or more, and each is a module file, or, when *screens* is exactly True,
+    :data:`AGENTS_FILE` or a source file (:func:`is_source_file`, L1b-2 D9).
+    With *screens* False it is :func:`only_module_files` of the code paths,
+    which takes no :data:`AGENTS_FILE` (CE-4a decision 1). PUB-2a:
+    :data:`LISTING_FILE` beside the code changes no answer, and alone it
+    gives False, because it is not code."""
+    listed = code_paths(paths)
     if screens is not True:
-        return only_module_files(paths)
-    if paths is None or isinstance(paths, str | bytes):
-        return False
-    try:
-        listed = list(paths)  # type: ignore[call-overload]
-    except TypeError:
-        return False
+        return only_module_files(listed)
     return len(listed) > 0 and all(
         is_module_path(p) or p == AGENTS_FILE or is_source_file(p) for p in listed)
 
@@ -269,7 +295,12 @@ def check_file_paths(files: object) -> None:
 
     ONE-3 adds one more shape: :data:`AGENTS_FILE` at the top level needs no
     ``.ts`` or ``.tsx`` extension. ``agents.md`` and ``docs/AGENTS.md`` stay
-    refused, with the G8a sentence."""
+    refused, with the G8a sentence.
+
+    PUB-2a adds the last shape: :data:`LISTING_FILE` at the top level, in this
+    exact case. ``Listing.json``, ``docs/listing.json`` and
+    ``screens/listing.json`` stay refused, with the G8a sentence. A
+    ``modules/<name>/listing.json`` gets :data:`MODULE_PATH_TEXT`."""
     if not isinstance(files, Mapping):
         raise StudioPathError("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
@@ -314,5 +345,5 @@ def _check_one_path(path: object) -> None:
     name = segments[-1]
     ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
     if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
-            and path != AGENTS_FILE):
+            and path not in (AGENTS_FILE, LISTING_FILE)):
         raise StudioPathError("Each file is a .ts or a .tsx file with a name.")

@@ -1569,11 +1569,14 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
     """The code-right gate of a save, as a problem of a check route (STU-ONE-5
     review P2b). A push answers 403 for it. A check asks the same gate
     (``store.tree_code_refusal``), so a check and a push agree. The problem
-    names the first file that the save changes, and carries the code."""
+    names the first code file that the save changes, and carries the code.
+    PUB-2a: ``listing.json`` needs no right (``store.code_paths``), so the
+    problem names it only when no code file changed."""
     if refused is None:
         return []
     changed = sorted(p for p in {*files, *stored} if files.get(p) != stored.get(p))
-    return [{"file": folder_path(changed[0]), "line": None, "path": "$",
+    named = store.code_paths(changed) or changed
+    return [{"file": folder_path(str(named[0])), "line": None, "path": "$",
              "message": ERROR_CODES[refused], "code": refused}]
 
 

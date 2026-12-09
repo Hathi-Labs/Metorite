@@ -966,11 +966,12 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # so a change of the wording fails here and not silently (review P3). Task
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
     # Its fix round 2 added the allowed licences, the age rule and the advice to
-    # prefer a pure-Python package.
+    # prefer a pure-Python package. The owner added MIT-CMU to that list on
+    # 2026-12-08.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "7cdc0d1639b58eaf018e728091d9cc90be2beaa77c1d5bb6964504d54e203dbf")
+        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 
