@@ -610,7 +610,7 @@ export function ComposePanel({
       {/* Compose window — height-capped (the layer, which ends at the phone bar's
           top edge, minus its pt-12 offset) with the fields scrolling inside, so the footer
           with Send/Discard is always on screen, even on short phone viewports. */}
-      <div data-ask-clear="" {...drop.zoneProps} className="relative w-full max-w-2xl bg-card border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-full sm:max-h-[85vh]">
+      <div data-ask-clear="" className="relative w-full max-w-2xl bg-card border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-full sm:max-h-[85vh]" {...drop.zoneProps}>
         <DropOverlay show={drop.over} />
         {/* Header */}
         <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-border bg-secondary/50">
