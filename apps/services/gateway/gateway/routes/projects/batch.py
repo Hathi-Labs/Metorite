@@ -33,11 +33,23 @@ this module in their own slices.
 These have no cascade. A status, an assignee, a tag, a move, a parent, a
 project, a Check and an epic contract stay on their own routes.
 
-**What the call does not do, as ``bulk_edit`` does not.** It does not make
-the editor a watcher, send a mention, or queue the alignment, vector and
-triage jobs of one task. The reconcile jobs take those up. After the commit
-it emits ``pm.task.updated`` for each changed task and links the new text
-(``text_links.link_from_text``).
+**After the commit.** The PATCH of one task does three more things, and the
+batch does them too, with the same helpers, after the commit of the write:
+
+* It makes the editor a watcher of each changed task
+  (``watchers.ensure_watchers``).
+* It notifies each person whom a new description names for the first time,
+  and makes each one a watcher (``notifications.new_mentions`` and
+  ``notify``).
+* It links the new text of each task whose title or description changed
+  (``text_links.link_from_text``), in groups of at most
+  ``MAX_TASKS_PER_SAVE`` tasks.
+
+The watchers and the notices run in one transaction of their own, so the
+write transaction keeps a fixed count of statements. A failure there logs,
+and the write stands. Then the call emits ``pm.task.updated`` for each
+changed task. The batch does not queue the alignment, vector and triage jobs
+of one task, as ``bulk_edit`` does not. The reconcile jobs take those up.
 """
 
 from __future__ import annotations
@@ -74,9 +86,11 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.due_day import date_only, noon_of
 from gateway.routes.projects.filters import attach_agent_state, hide_run_parents
+from gateway.routes.projects.notifications import excerpt_of, new_mentions, notify
 from gateway.routes.projects.personal import stored_zone
 from gateway.routes.projects.tasks import _refuse_agent_values
-from gateway.routes.projects.text_links import link_from_text, saved_texts
+from gateway.routes.projects.text_links import MAX_TASKS_PER_SAVE, link_from_text, saved_texts
+from gateway.routes.projects.watchers import ensure_watchers
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -113,6 +127,13 @@ _FIELD_TYPES: dict[str, str] = {
 }
 if set(_FIELD_TYPES) != set(BATCH_FIELDS):  # pragma: no cover - an import-time guard
     raise RuntimeError("_FIELD_TYPES must name each field of BATCH_FIELDS")
+
+#: The range of each whole-number column. A value outside it fails its item
+#: in memory, so Postgres never refuses the write of the whole call.
+_INT_RANGES: dict[str, tuple[int, int]] = {
+    "importance": (-(2**15), 2**15 - 1),
+    "estimate_mins": (-(2**31), 2**31 - 1),
+}
 
 #: Decision 2: ONE locked read of every row of the call. ``ORDER BY t.id``
 #: takes the row locks in id order, so two calls with crossed sets wait and
@@ -193,7 +214,23 @@ def _check_values(user: UserContext, item: _Item, fields: dict[str, Any]) -> Non
     if "title" in values and not str(values["title"] or "").strip():
         item.error = ITEM_INVALID
         return
+    if not _fits_columns(values):
+        item.error = ITEM_INVALID
+        return
     item.values = values
+
+
+def _fits_columns(values: dict[str, Any]) -> bool:
+    """True when Postgres takes each value: a whole number in the range of
+    its column, and a text with no NUL character."""
+    for name, (low, high) in _INT_RANGES.items():
+        value = values.get(name)
+        if value is not None and not low <= value <= high:
+            return False
+    return not any(
+        isinstance(values.get(name), str) and "\x00" in values[name]
+        for name in ("title", "description")
+    )
 
 
 def _check_items(user: UserContext, payload: BatchIn) -> list[_Item]:
@@ -340,6 +377,52 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
     return _Written(items=items, after=after, answers={str(a["id"]): a for a in answers})
 
 
+async def _watch_and_mention(user: UserContext, written: _Written, changed: list[_Item]) -> None:
+    """The watchers and the mention notices of the PATCH of one task, for
+    each changed task, in one transaction after the commit of the write.
+
+    The editor watches each changed task. A description notifies only the
+    people that it names for the first time, and each one becomes a watcher.
+    A failure logs, and the write stands.
+    """
+    if not changed:
+        return
+    by = actor(user)
+    try:
+        async with _tenant_session() as db:
+            # In id order, as the write locks its rows, so two calls with
+            # crossed sets never deadlock on the watcher rows.
+            for item in sorted(changed, key=lambda i: i.key):
+                await ensure_watchers(db, item.key, [by], by=by)
+                if "description" not in item.values:
+                    continue
+                after = written.after[item.key]
+                added = new_mentions(getattr(item.row, "description", None), after.description)
+                mentioned = await notify(
+                    db,
+                    recipients=added,
+                    kind="mention",
+                    task_id=item.key,
+                    actor_id=by,
+                    excerpt=excerpt_of(after.description),
+                )
+                await ensure_watchers(db, item.key, mentioned["notified"], by=by)
+    except SQLAlchemyError as exc:
+        _log.warning(
+            "projects.batch.follow_up_failed", error=type(exc).__name__, tasks=len(changed)
+        )
+
+
+async def _link_texts(user: UserContext, changed: list[_Item]) -> None:
+    """Link the new text of each task whose title or description changed.
+    ``link_from_text`` reads at most ``MAX_TASKS_PER_SAVE`` tasks in one
+    save, so the call sends the tasks in groups of that size."""
+    saved = [(item.key, saved_texts(item.values, item.row)) for item in changed]
+    saved = [(task_id, texts) for task_id, texts in saved if texts]
+    for start in range(0, len(saved), MAX_TASKS_PER_SAVE):
+        await link_from_text(user, saved[start : start + MAX_TASKS_PER_SAVE])
+
+
 def _results(items: list[_Item], answers: dict[str, dict[str, Any]]) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     for item in items:
@@ -377,11 +460,12 @@ async def batch_edit(
         return _results(items, {})
     answer = _results(written.items, written.answers)
     changed = [item for item in written.items if item.key in written.answers]
-    # After the commit, as `bulk_edit` does: `emit` is best effort, and the
-    # links of the new text run in a transaction of their own.
+    # After the commit. The watchers, the notices and the links each run in a
+    # transaction of their own, and `emit` is best effort.
+    await _watch_and_mention(user, written, changed)
+    await _link_texts(user, changed)
     for item in changed:
         await emit("pm.task.updated", {"task_id": item.key})
-    await link_from_text(user, [(item.key, saved_texts(item.values, item.row)) for item in changed])
     return answer
 
 

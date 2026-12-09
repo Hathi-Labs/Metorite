@@ -12,10 +12,18 @@ as the non-privileged role of the phase-4 rehearsal. The fixture seeds its
 own data (decision 5): the target org gets 20,000 tasks in 40 projects with
 2 activities each, and two other orgs get 5,000 tasks each. It proves:
 
-* one call binds the tenant once and runs in one transaction;
-* a call of 10 items and a call of 50 items run the same number of
+* the write of one call binds the tenant once, in one transaction. The
+  watchers and the notices of the PATCH run after the commit, in one more
+  transaction that binds once too;
+* the write of 10 items and the write of 50 items run the same number of
   statements, so no statement runs in a loop;
-* the p95 of 20 calls of 50 items, after 3 warm-ups, is 1 second or less;
+* the p95 of 20 whole calls of 50 items, after 3 warm-ups, is 1 second or
+  less. Each item adds a link and a mention, so the time holds the work
+  after the commit;
+* a mention notifies and makes a watcher, and the editor watches each
+  changed task, as on the PATCH;
+* each of 50 changed titles gets its link;
+* a value that its column cannot hold fails its own item;
 * two calls with crossed id sets end with no deadlock and no 500;
 * a failed item never stops the others: a task of another org reads as not
   found, a stale ``If-Match`` gives the conflict of its item, an archived
@@ -225,7 +233,9 @@ def world(promoted):  # noqa: F811 — a fixture
     _member(p, p.org_a, ns.alice)
     _member(p, p.org_b, ns.bob)
     _member(p, ns.org_c, ns.cleo)
-    ns.space = _node(p, p.org_a, ns.alice, grants=(ns.alice,))
+    ns.ana = "ana@batch-r8.test"
+    _member(p, p.org_a, ns.ana)
+    ns.space = _node(p, p.org_a, ns.alice, grants=(ns.alice, ns.ana))
     ns.projects = [_node(p, p.org_a, ns.alice, parent=ns.space) for _ in range(TARGET_PROJECTS)]
     ns.archived = _node(p, p.org_a, ns.alice, parent=ns.space)
     _seed_tasks(
@@ -270,6 +280,15 @@ def world(promoted):  # noqa: F811 — a fixture
             )
         ]
     assert len(ns.ids) == TARGET_TASKS
+    # The target of the links: the task number 123 in the root of the space.
+    ns.target_number = 123
+    _seed_tasks(
+        p, p.org_a, ns.alice, [ns.projects[0]], 1, tag="g28b target", base=ns.target_number - 1
+    )
+    with p.admin_engine.connect() as c:
+        ns.target = str(
+            c.execute(text("SELECT id FROM pm_tasks WHERE title LIKE 'g28b target %'")).scalar()
+        )
     ns.u_alice = _principal(ns.alice, p.org_a)
     ns.next = 0
     return ns
@@ -326,14 +345,28 @@ class _Statements:
 
     def __init__(self) -> None:
         self.statements: list[str] = []
+        #: The statements of each transaction, in the order of its begin.
+        self.by_transaction: list[list[str]] = []
         self.begins = 0
         self.ends = 0
 
     def _statement(self, conn, cursor, statement, parameters, context, executemany) -> None:
         self.statements.append(statement)
+        if self.by_transaction:
+            self.by_transaction[-1].append(statement)
 
     def _begin(self, conn) -> None:
         self.begins += 1
+        self.by_transaction.append([])
+
+    @property
+    def write(self) -> list[str]:
+        """The statements of the write transaction: the first of the call,
+        the one with the locked read."""
+        assert self.by_transaction and any(
+            "FOR UPDATE OF t" in s for s in self.by_transaction[0]
+        ), self.by_transaction
+        return self.by_transaction[0]
 
     def _end(self, conn) -> None:
         self.ends += 1
@@ -400,19 +433,26 @@ class TestTheBatchPathOnARealDatabase:
             r, seen = await _counted(call, world.u_alice, _items(_take(world, 50), importance=3))
         assert r.status_code == 200, r.text
         assert r.json()["changed"] == 50
-        assert seen.binds == 1, seen.statements
-        assert (seen.begins, seen.ends) == (1, 1), (seen.begins, seen.ends)
+        # Decision 2: the write is ONE transaction with ONE tenant bind. The
+        # watchers of the editor run after the commit, in one more
+        # transaction that binds once too.
+        assert sum("set_config('app.tenant_id'" in s for s in seen.write) == 1, seen.write
+        assert any(s.startswith("UPDATE pm_tasks t SET") for s in seen.write)
+        assert (seen.begins, seen.ends) == (2, 2), (seen.begins, seen.ends)
+        assert seen.binds == seen.begins
 
     async def test_10_and_50_items_run_the_same_statements(self, world):
-        """Decision 2: no query in a loop. The count holds for a change of a
-        number and for a change of a title, which folds nothing."""
+        """Decision 2: no query in a loop in the write transaction. The count
+        holds for a change of a number and for a change of a title, which
+        folds nothing. The watchers, the notices and the links run after the
+        commit, as the PATCH of one task runs them for its task."""
         counts = {}
         async with _session(world.p) as call:
             for n in (10, 50):
                 tasks = _take(world, n)
                 r, seen = await _counted(call, world.u_alice, _items(tasks, importance=2))
                 assert r.status_code == 200 and r.json()["changed"] == n, r.text
-                counts[("number", n)] = len(seen.statements)
+                counts[("number", n)] = len(seen.write)
                 r, seen = await _counted(
                     call,
                     world.u_alice,
@@ -427,12 +467,14 @@ class TestTheBatchPathOnARealDatabase:
                     },
                 )
                 assert r.status_code == 200 and r.json()["changed"] == n, r.text
-                counts[("title", n)] = len(seen.statements)
+                counts[("title", n)] = len(seen.write)
         assert counts[("number", 10)] == counts[("number", 50)], counts
         assert counts[("title", 10)] == counts[("title", 50)], counts
         print(f"\nMCP-G28b statements of one call: {counts}")
 
     async def test_the_p95_of_50_items_is_under_one_second(self, world):
+        """The time of the WHOLE call: the write, then the watchers, a
+        mention notice for each task and a link for each task."""
         timings: list[float] = []
         async with _session(world.p) as call:
             for n in range(WARM_UPS + TIMED_CALLS):
@@ -443,7 +485,8 @@ class TestTheBatchPathOnARealDatabase:
                             "task_id": t,
                             "if_match": _version(world, t),
                             "fields": {
-                                "title": f"g28b timed {n} {i}",
+                                "title": f"g28b timed {n} {i} #{world.target_number}",
+                                "description": f"For @{world.ana} {n} {i}",
                                 "importance": 1 + i % 3,
                                 "estimate_mins": 30,
                             },
@@ -465,9 +508,18 @@ class TestTheBatchPathOnARealDatabase:
         )
         assert p95 <= P95_BUDGET_S, timings
 
-    async def test_crossed_id_sets_end_with_no_deadlock_and_no_500(self, world):
+    async def test_crossed_id_sets_end_with_no_deadlock_and_no_500(self, world, monkeypatch):
         """Two calls with the same 50 tasks, in opposite order, wait behind a
-        held row. When it goes, both end, each with 50 changes."""
+        held row. When it goes, both end, each with 50 changes. The work after
+        the commit of each call ends with no failure too."""
+        warned: list[str] = []
+        real_warning = batch._log.warning
+
+        def warning(event_name: str, **kw: Any) -> None:
+            warned.append(event_name)
+            real_warning(event_name, **kw)
+
+        monkeypatch.setattr(batch._log, "warning", warning)
         tasks = _take(world, 50)
         held = tasks[25]
         first = second = None
@@ -514,6 +566,18 @@ class TestTheBatchPathOnARealDatabase:
             assert r.status_code == 200, r.text
             assert r.json()["changed"] == 50, r.json()["results"][:2]
         assert {_row(world, t).importance for t in tasks} in ({1}, {3})
+        # The work after the commit ran for both calls too, in id order, so
+        # the watcher rows did not deadlock.
+        assert warned == [], warned
+        with world.p.admin_engine.connect() as c:
+            watched = c.execute(
+                text(
+                    "SELECT count(*) FROM pm_task_watchers WHERE watcher = :w"
+                    " AND task_id = ANY(CAST(:t AS uuid[]))"
+                ),
+                {"w": world.alice, "t": tasks},
+            ).scalar()
+        assert watched == 50
 
     async def test_a_failed_item_never_stops_the_others(self, world):
         good, stale, field, empty = _take(world, 4)
@@ -599,6 +663,116 @@ class TestTheBatchPathOnARealDatabase:
         assert (body["changed"], body["failed"]) == (0, 5)
         assert {t: _row(world, t).title for t in tasks} == before
         assert _changes(world, tasks, since) == {}
+
+    async def test_a_mention_notifies_and_each_editor_watches_as_on_the_patch(self, world):
+        """P2-1 of the review. The batch uses the helpers of the PATCH: the
+        editor watches each changed task, and a new mention in a description
+        notifies the person and makes them a watcher. A mention that the
+        description held before notifies nobody again."""
+        named, plain = _take(world, 2)
+        body = {
+            "items": [
+                {"task_id": named, "fields": {"description": f"Ask @{world.ana} first."}},
+                {"task_id": plain, "fields": {"importance": 2}},
+            ]
+        }
+        async with _session(world.p) as call:
+            r = await call(world.u_alice, "POST", ROUTE, body)
+            assert r.status_code == 200 and r.json()["changed"] == 2, r.text
+            again = await call(
+                world.u_alice,
+                "POST",
+                ROUTE,
+                {
+                    "items": [
+                        {
+                            "task_id": named,
+                            "fields": {"description": f"Ask @{world.ana} first, today."},
+                        }
+                    ]
+                },
+            )
+            assert again.status_code == 200 and again.json()["changed"] == 1, again.text
+        with world.p.admin_engine.connect() as c:
+            watchers = {
+                (str(r.task_id), r.watcher)
+                for r in c.execute(
+                    text(
+                        "SELECT task_id, watcher FROM pm_task_watchers"
+                        " WHERE task_id = ANY(CAST(:t AS uuid[]))"
+                    ),
+                    {"t": [named, plain]},
+                )
+            }
+            notices = c.execute(
+                text(
+                    "SELECT recipient, kind FROM pm_notifications WHERE task_id = CAST(:t AS uuid)"
+                ),
+                {"t": named},
+            ).fetchall()
+        assert watchers == {(named, world.alice), (named, world.ana), (plain, world.alice)}
+        assert [(n.recipient, n.kind) for n in notices] == [(world.ana, "mention")]
+
+    async def test_50_items_each_get_the_link_of_their_new_title(self, world):
+        """P2-2 of the review. ``link_from_text`` reads at most 25 tasks in
+        one save, so the batch sends its tasks in groups. Each of 50 titles
+        that names #123 gets its link."""
+        tasks = _take(world, 50)
+        body = {
+            "items": [
+                {"task_id": t, "fields": {"title": f"g28b link {i} #{world.target_number}"}}
+                for i, t in enumerate(tasks)
+            ]
+        }
+        async with _session(world.p) as call:
+            r = await call(world.u_alice, "POST", ROUTE, body)
+        assert r.status_code == 200 and r.json()["changed"] == 50, r.text
+        with world.p.admin_engine.connect() as c:
+            linked = {
+                str(x.source_task_id)
+                for x in c.execute(
+                    text(
+                        "SELECT source_task_id FROM pm_task_links"
+                        " WHERE target_task_id = CAST(:g AS uuid) AND link_type = 'relates_to'"
+                        "   AND source_task_id = ANY(CAST(:t AS uuid[]))"
+                    ),
+                    {"g": world.target, "t": tasks},
+                )
+            }
+        assert linked == set(tasks)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("importance", 40_000),
+            ("importance", -40_000),
+            ("estimate_mins", 2**31),
+            ("title", "bad\x00title"),
+            ("description", "bad\x00text"),
+        ],
+    )
+    async def test_a_value_its_column_cannot_hold_fails_alone(self, world, field, value):
+        """P3-5 of the review. Postgres would refuse the value and roll the
+        whole call back. The check in memory fails that item alone."""
+        bad, good = _take(world, 2)
+        async with _session(world.p) as call:
+            r = await call(
+                world.u_alice,
+                "POST",
+                ROUTE,
+                {
+                    "items": [
+                        {"task_id": bad, "fields": {field: value}},
+                        {"task_id": good, "fields": {"importance": 2}},
+                    ]
+                },
+            )
+        assert r.status_code == 200, r.text
+        assert [(x["ok"], x.get("error")) for x in r.json()["results"]] == [
+            (False, batch.ITEM_INVALID),
+            (True, None),
+        ]
+        assert _row(world, good).importance == 2
 
     @pytest.mark.parametrize("count", [0, 51])
     async def test_an_empty_or_an_oversize_list_gets_422(self, world, count):
