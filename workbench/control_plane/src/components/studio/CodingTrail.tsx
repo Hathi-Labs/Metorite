@@ -143,7 +143,7 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
         <Lines lines={tail} />
         {view.cut && (
           <div data-term-cut="" className="text-term-muted">
-            The chat keeps the first {STREAM_CAP.toLocaleString()} characters of a result.
+            The chat keeps the first {STREAM_CAP.toLocaleString("en-US")} characters of a result.
           </div>
         )}
         {view.files.length > 0 && (
