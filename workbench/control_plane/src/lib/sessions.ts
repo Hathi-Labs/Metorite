@@ -124,7 +124,7 @@ const NS_PREFIX = "cc-chat::";
  * the Studio IDE that a member keeps, such as the Files fold (ONE-1a,
  * `lib/studio/oneIdeLayout.ts`).
  */
-export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde" | "studioBuild";
+export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde" | "studioBuild" | "clipboard";
 
 /**
  * The window event that says the unread map changed in THIS tab. Another tab

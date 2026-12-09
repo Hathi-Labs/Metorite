@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 
+from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
     Attachment,
@@ -38,6 +39,7 @@ from .base import (
     FolderCheckIncomplete,
     InlineImage,
     InlineRead,
+    MailInvite,
     ProviderAttachmentFailed,
     ProviderMailTooLarge,
     ProviderRateLimited,
@@ -163,6 +165,20 @@ _INVITE_TYPES = frozenset({
 INVITE_MIME_MAX = 2 * 1024 * 1024
 #: The most MIME parts that the invite read looks at.
 _INVITE_PARTS_MAX = 100
+
+
+def _mail_invite(raw: bytes) -> MailInvite | None:
+    """The calendar part and the first ``Authentication-Results`` header of the
+    raw mail *raw* (CE-16i item 1). It runs in a worker thread, because a
+    stranger's mail of 2 MiB takes about 0.5 s to parse (item 2)."""
+    data = _calendar_text(raw)
+    if data is None:
+        return None
+    try:
+        found = message_from_bytes(raw).get_all("Authentication-Results") or []
+    except (RecursionError, ValueError, TypeError, LookupError):
+        found = []
+    return MailInvite(data, first_header([str(v) for v in found]))
 
 
 def _calendar_text(raw: bytes) -> str | None:
@@ -2734,7 +2750,13 @@ class OutlookProvider(BaseEmailProvider):
         return base64.b64decode(data.get("contentBytes", ""))
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
-        """The text of the calendar part of one mail (CE-16c). One read of the
+        """The text of the calendar part of one mail, or None (CE-16c)."""
+        found = await self.get_calendar_invite(provider_message_id)
+        return None if found is None else found.text
+
+    async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
+        """The calendar part of one mail (CE-16c), with its sender check
+        (CE-16i). One read of the
         raw mail (``$value``). None means that there is no invite to read: no
         calendar part, a mail over ``INVITE_MIME_MAX`` or a part over the size
         bound of the parser. A rate limit raises ``ProviderRateLimited``, and
@@ -2757,7 +2779,8 @@ class OutlookProvider(BaseEmailProvider):
                 raw += chunk
                 if len(raw) > INVITE_MIME_MAX:
                     return None
-        return _calendar_text(bytes(raw))
+        # CE-16i item 2: the parse runs off the loop of the sync.
+        return await asyncio.to_thread(_mail_invite, bytes(raw))
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
