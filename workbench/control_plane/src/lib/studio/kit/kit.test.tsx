@@ -537,6 +537,45 @@ describe("DataTable scrolls inside its own box (task 5761)", () => {
     expect(html).toContain("data-table-box");
     expect(html).toContain("overflow-x-auto");
   });
+
+  const pinned = (columns: object[]) => (renderToStaticMarkup(<DataTable columns={columns as never} data={[{ a: 1 }]} />).match(/sticky right-0/g) ?? []).length;
+  const cell = () => <b>x</b>;
+
+  it("pins the last column when it says it is the action column (header, key or pin)", () => {
+    expect(pinned([{ key: "a", header: "A" }, { header: "Actions", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { header: "action", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { key: "actions", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { key: "go", header: "Go", pin: "end", cell }])).toBe(2);
+  });
+
+  it("does not pin a leading empty-header column, a middle one, or a last column that does not say so", () => {
+    expect(pinned([{ header: "", cell }, { key: "a", header: "A" }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { key: "actions", cell }, { key: "b", header: "B" }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { key: "b", header: "B", cell }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { header: "", cell }])).toBe(0);
+  });
+
+  it("gives the pinned cell the hover tint of its row", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ key: "a" }, { key: "actions", cell }]} data={[{ a: 1 }]} />);
+    expect(html).toContain("group/row");
+    expect(html).toContain("group-hover/row:bg-secondary");
+  });
+
+  it("turns the filter box on for searchPlaceholder, and keeps filterable={false} off", () => {
+    const on = renderToStaticMarkup(<DataTable searchPlaceholder="Search visits" columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    expect(on).toContain('placeholder="Search visits"');
+    const off = renderToStaticMarkup(<DataTable filterable={false} searchPlaceholder="Search visits" columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    expect(off).not.toContain("Search visits");
+  });
+
+  it("every DataTable of the examples and the gallery either has a FilterBar or sets filterable", () => {
+    const root = path.resolve(SRC, "../../..");
+    const files = [
+      path.join(SRC, "lib/studio/kitGalleryFixture.tsx"),
+      path.join(root, "packages/acb_playbook/acb_playbook/studio_examples/field-visits/screens/visits/index.tsx"),
+    ];
+    for (const f of files) expect(readFileSync(f, "utf8"), f).toMatch(/<DataTable[\s\S]{0,120}?\sfilterable\s/);
+  });
 });
 
 describe("AppShell draws the page label once (task 5761)", () => {

@@ -50,6 +50,8 @@ export interface DataTableColumn {
   minWidth?: number | string;
   /** One line with an ellipsis, and the whole text in a tooltip. The widest it grows is `width` (default 20rem). */
   truncate?: boolean;
+  /** `end` keeps the column at the right edge of a wide table. A column named `actions`, or headed "Action(s)", is pinned by itself. */
+  pin?: "end";
   /** No wrap. Ids, dates, numbers and money never wrap by themselves, so this is for the rest. */
   nowrap?: boolean;
 }
@@ -62,6 +64,7 @@ export interface DataTableProps {
   /**
    * The table's own filter box. OFF by default (task 5761). A screen has a FilterBar search in most views, and a
    * second "Filter rows" box beside it confuses the member. Set `filterable` for a table with no FilterBar.
+   * A `searchPlaceholder` or `searchable` turns the box on too, so those props are never dead.
    */
   filterable?: boolean;
   /** The words in the empty filter box. */
@@ -83,7 +86,7 @@ const DATA_TABLE: PartSpec = {
 };
 
 const COLUMN: ItemSpec = {
-  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "id"],
+  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "pin", "id"],
   aliases: { accessor: "key", dataKey: "key", Header: "header", Cell: "cell", render: "cell", enableSorting: "sortable", size: "width", minSize: "minWidth" },
   hint: "Use {key, header, cell?, align?, width?, minWidth?, truncate?}.",
 };
@@ -114,15 +117,18 @@ function label(value: object): string {
 }
 
 /**
- * A column that draws the buttons of a row: a `cell`, and a header that is empty or says "Action(s)", or a key that
- * says "actions". It stays at the right edge, so a wide table never hides it.
+ * The column that stays at the right edge. Only the LAST column, and only when it says it is the action column:
+ * `pin: "end"`, a key `actions`, or a header "Action" or "Actions". A leading column with no header (an avatar, a
+ * status dot) is never pinned.
  */
-export function isActionColumn(c: DataTableColumn): boolean {
-  if (!c.cell) return false;
+export function isActionColumn(c: DataTableColumn, index: number, count: number): boolean {
+  if (index !== count - 1) return false;
+  if (c.pin === "end") return true;
   const head = (c.header ?? c.label ?? c.title)?.trim();
-  return head === "" || /^actions?$/i.test(head ?? "") || (head === undefined && /^actions?$/i.test(keyOf(c)));
+  return /^actions?$/i.test(keyOf(c)) || /^actions?$/i.test(head ?? "");
 }
-const STICKY_ACTION = "sticky right-0 z-20 bg-background";
+// `group-hover` follows the tint of the row, so a hovered row has no pale patch at its pinned cell.
+const STICKY_ACTION = "sticky right-0 z-20 bg-background group-hover/row:bg-secondary";
 
 const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
 
@@ -149,8 +155,10 @@ function useMoreRight(): [React.RefObject<HTMLDivElement | null>, boolean] {
 }
 
 export function DataTable(raw: DataTableProps): ReactElement {
-  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable = false, searchPlaceholder = "Filter rows", emptyText = "No rows to show.", onRowClick, className } =
+  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable: filterableIn, searchPlaceholder: placeholderIn, emptyText = "No rows to show.", onRowClick, className } =
     kitProps("DataTable", raw, DATA_TABLE);
+  const filterable = filterableIn ?? placeholderIn !== undefined;
+  const searchPlaceholder = placeholderIn ?? "Filter rows";
   const columns = kitItems<DataTableColumn>("DataTable", columnsIn, COLUMN);
   const data = Array.isArray(dataIn) ? dataIn : [];
   const [sort, setSort] = useState<SortState | null>(null);
@@ -204,7 +212,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                     key={key || label}
                     aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : undefined}
                     style={widthOf(c)}
-                    className={cx(right && "text-right", isActionColumn(c) && STICKY_ACTION)}
+                    className={cx(right && "text-right", isActionColumn(c, ci, columns.length) && STICKY_ACTION)}
                   >
                     {canSort ? (
                       <Button
@@ -238,7 +246,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                 <TableRow
                   key={i}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
-                  className={onRowClick ? "cursor-pointer" : undefined}
+                  className={cx("group/row", onRowClick && "cursor-pointer")}
                 >
                   {columns.map((c, ci) => {
                     const key = keyOf(c);
@@ -251,7 +259,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                       <TableCell
                         key={key || c.header || c.label}
                         style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
-                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap", isActionColumn(c) && STICKY_ACTION)}
+                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap", isActionColumn(c, ci, columns.length) && STICKY_ACTION)}
                       >
                         {c.truncate ? <OverflowTip>{content}</OverflowTip> : content}
                       </TableCell>

@@ -71,7 +71,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 2. Work that moves through stages is a `KanbanBoard`.
 3. A record opens in a `RecordPanel`.
 4. Table, board and calendar views switch with `ViewSwitcher`, and `FilterBar` filters them.
-5. A KPI is a `StatTile`. A list is a `DataTable` with a search.
+5. A KPI is a `StatTile`. A list is a `DataTable`. A view has ONE search box: the `FilterBar` search, or `filterable` on a `DataTable` that stands alone.
 6. A chart is `BarChartCard`, `LineChartCard`, `AreaChartCard` or `DonutChartCard`. For another chart, import `recharts` and take the colours from `chartTheme()`.
 7. Dates use `CalendarMonth`. A list with no rows shows an `EmptyState`.
 
