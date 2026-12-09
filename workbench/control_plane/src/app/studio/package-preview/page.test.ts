@@ -253,4 +253,9 @@ describe("the app page and the IDE off the code-first fact", () => {
     expect(page).toContain("(codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions))");
     expect(page).toContain("const draftLine = codeFirst && d?.draft ?");
   });
+  it("mounts no hidden check in the IDE, so no check that main never wrote is stored", () => {
+    const ide = readFileSync(new URL("../build/page.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(ide).toContain("const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;");
+    expect(ide).toContain("const codeFirst = useStudioCodeFirstOn();");
+  });
 });

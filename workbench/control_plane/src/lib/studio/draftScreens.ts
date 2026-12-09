@@ -402,6 +402,12 @@ export function dueChecks(ledger: CheckLedger, sha: string, now: number): { ledg
   return { ledger: due.length || next.size !== ledger.size ? next : ledger, due };
 }
 
+/** STU-CF-R2: how long the frame of a screen runs, after its load, before the page calls the screen `ok`. */
+export const RUNTIME_SETTLE_MS = 2_500;
+
+/** The most runtime error lines in one result. */
+export const MAX_RUNTIME_LINES = 5;
+
 /**
  * STU-CF-R3. How long after its load a frame has to report its first paint. A frame that says nothing in
  * this time is a blank screen: the result is not `ok`.
@@ -410,6 +416,14 @@ export const RENDER_WAIT_MS = 8_000;
 
 /** The words of a screen that never painted, for a member who reads the check lines. */
 export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";
+
+/**
+ * The box of the hidden frames of the render check (task 5554, round 2). It stays INSIDE the window, behind
+ * the page and transparent. Chrome does not draw a cross-origin frame that is off screen, and a sandboxed
+ * frame is cross-origin. So a frame at -10000px got no animation frame, never reported its paint, and every
+ * screen read as blank. A screen with a canvas, such as 3D, needs a real size to draw.
+ */
+export const CHECK_FRAME_BOX = "pointer-events-none fixed bottom-0 right-0 -z-10 h-[480px] w-[720px] overflow-hidden opacity-0";
 
 /**
  * The body of a result that holds the verdict of the first paint (STU-CF-R3). `painted` true keeps a body that
@@ -421,6 +435,78 @@ export function withRender(body: CheckBody, painted: boolean, note?: string): Ch
   if (painted) return { ...body, rendered: true };
   const line = cleanCheckLine(`${body.entry}:1:1 render error: ${(note ?? "").replace(/\s+/g, " ").trim() || NO_PAINT_LINE}`);
   return { ...body, ok: false, rendered: false, errors: [line] };
+}
+
+/**
+ * The body of a result that also holds the runtime errors of the frame (STU-CF-R2). A screen that throws,
+ * rejects a promise or logs `console.error` is not `ok`. The lines keep the six keys of the body, and each line
+ * loses its hidden characters and is cut. No line: the body stays as it is.
+ */
+export function withRuntimeErrors(body: CheckBody, messages: readonly string[]): CheckBody {
+  const lines = messages
+    .map((m) => cleanCheckLine(`${body.entry}:1:1 runtime error: ${m.replace(/\s+/g, " ").trim()}`))
+    .filter((l) => l.trim() !== "")
+    .slice(0, MAX_RUNTIME_LINES);
+  if (!lines.length) return body;
+  const errors = [...body.errors, ...lines].slice(0, MAX_CHECK_ERRORS);
+  return { ...body, ok: false, rendered: false, errors };
+}
+
+/** A new body for a key that the ledger holds: a runtime error that came after the first send. The send is pending. */
+export function replaceCheck(ledger: CheckLedger, body: CheckBody): CheckLedger {
+  const next = new Map(ledger);
+  next.set(sentKey(body), { body, state: "pending", at: 0, fails: 0 });
+  return next;
+}
+
+/**
+ * What the check frame of one screen has seen (`DraftScreenChecker`): the compile verdict, the verdict of the first
+ * paint, the runtime errors of the frame, and whether a body went out. A new draft hash starts a new probe.
+ */
+export interface ProbeSeen {
+  outcome: ScreenCompileOutcome | null;
+  render: { painted: boolean; note: string } | null;
+  runtime: readonly string[];
+  sent: boolean;
+}
+
+/** A probe that has seen nothing. */
+export const PROBE_START: ProbeSeen = Object.freeze({ outcome: null, render: null, runtime: Object.freeze([]) as readonly string[], sent: false });
+
+/**
+ * A console event of the check frame. An error joins the runtime errors, at most `MAX_RUNTIME_LINES`. After a body
+ * went out, the error goes out at once (`resend`), so it replaces a stored ok of the same draft hash. Before that,
+ * the timer of the paint sends it. Each other level changes nothing.
+ */
+export function probeConsole(seen: ProbeSeen, e: { level: string; message: string }): { seen: ProbeSeen; resend: boolean } {
+  if (e.level !== "error" || seen.runtime.length >= MAX_RUNTIME_LINES) return { seen, resend: false };
+  return { seen: { ...seen, runtime: [...seen.runtime, e.message] }, resend: seen.sent };
+}
+
+/**
+ * The body that the check frame sends now: the compile verdict, the paint verdict and the runtime errors. A frame
+ * that never reported a paint counts as a blank screen, so an ok always holds a paint. Null before the compile answers.
+ */
+export function probeBody(seen: ProbeSeen, entry: string, basedOn: string, notes: readonly string[]): CheckBody | null {
+  if (!seen.outcome) return null;
+  // The outcome of a folder screen names `index.tsx`. The body names the path of the draft.
+  const base = checkBody(entry, basedOn, { ...seen.outcome, entry });
+  if (!base) return null;
+  const render = seen.render ?? { painted: false, note: "" };
+  return withRuntimeErrors(withRender(base, render.painted, render.note), [...notes, ...seen.runtime]);
+}
+
+/**
+ * The ledger move of a body of the check frame. A first body is offered, so one key goes out once. A body that a later
+ * runtime error made (`again`) replaces the body that this page sent for the same key, and it always goes out.
+ */
+export function reportCheck(ledger: CheckLedger, body: CheckBody, again: boolean): { ledger: CheckLedger; send: boolean } {
+  if (again) return { ledger: replaceCheck(ledger, body), send: true };
+  // A first body for a key that holds ANOTHER body: the manifest changed (sample rows, action names) while the
+  // files hash stayed. The new result replaces the stored one. The same body for the same key sends nothing.
+  const held = ledger.get(sentKey(body));
+  if (held && JSON.stringify(held.body) !== JSON.stringify(body)) return { ledger: replaceCheck(ledger, body), send: true };
+  return offerCheck(ledger, body);
 }
 
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */

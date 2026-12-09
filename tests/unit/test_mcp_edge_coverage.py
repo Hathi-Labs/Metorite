@@ -244,6 +244,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         " gives out through dispatch_task, from its own open run. The chat gives"
         " out no task, and a person gets 403."
     ),
+    # WS-55 MCP-G28b (external_agent_access.md §9.2, task 2541).
+    ("POST", "/projects/tasks/batch"): (
+        "MCP-G28b. The MCP door only: update_tasks sends its whole call as one"
+        " signed write, up to 50 items of the seven plain fields. The chat"
+        " edits many tasks through bulk_edit and its card."
+    ),
 }
 
 #: The pairs of ``MCP_WRITE_ROUTES`` that are class C in the manifest, each
@@ -374,6 +380,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/packages/tree"),
         ("POST", "/studio/packages/{package_id}/tree/check"),
         ("POST", "/studio/folder/check"),
+        # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
+        ("POST", "/projects/tasks/batch"),
     }
     assert expected == set(MCP_WRITE_ROUTES)
 
@@ -871,9 +879,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("move_tasks", "preview_id"),
     # CIV-14c. The edge picks the page size and pages the timeline itself.
     ("get_task_context", "comments"),
-    # MCP-G20. The edge unpacks the list and sends each item as one call of
-    # `update_task`. No route takes a list. Each item is the input of
-    # `update_task`, so rule 4 holds for it through that record
+    # MCP-G20, MCP-G28b. The edge sends the list as the `items` of the batch
+    # route, one item for each entry. Each entry holds the task, its version
+    # and the seven plain fields, each with the rule of `update_task`
     # (`test_rule_4_each_item_of_update_tasks_is_an_update_task_input`).
     ("update_tasks", "updates"),
     # MCP-G9. The slot of `add_comment`, keyed by the tool name. The comment
@@ -1208,13 +1216,12 @@ def test_rule_4_only_update_task_sends_a_write_in_place_of_its_own():
     move for ``parent_task_id``, because the PATCH refuses that field. SP-8a:
     it sends the PUT of the epic contract for ``epic_contract``. MCP-G20:
     ``update_tasks`` sends the same writes for an item, the move and the PUT
-    of a contract, because each item is a call of ``update_task``. Mutation:
+    of a contract. MCP-G28b removes them: ``update_tasks`` sends one batch
+    write, and the edge refuses a parent or a contract in an item. Mutation:
     give ``set_assignees`` an alt write, and this test fails."""
     declared = {(tool.name, pair) for tool in _tools() for pair in tool.alt_writes}
     assert declared == {("update_task", ("POST", "/projects/tasks/{task_id}/move")),
                         ("update_task", ("PUT", "/projects/tasks/{task_id}/epic-contract")),
-                        ("update_tasks", ("POST", "/projects/tasks/{task_id}/move")),
-                        ("update_tasks", ("PUT", "/projects/tasks/{task_id}/epic-contract")),
                         # STU-ONE-5: the edge picks the route from the inputs.
                         ("studio_check", ("POST", "/studio/folder/check")),
                         ("studio_push", ("POST", "/studio/packages/tree"))}
@@ -1226,20 +1233,28 @@ def test_rule_4_only_update_task_sends_a_write_in_place_of_its_own():
 
 
 def test_rule_4_each_item_of_update_tasks_is_an_update_task_input():
-    """MCP-G20 (§9.2). ``update_tasks`` adds no write path and no input of
-    its own: its one input ``updates`` is a list of the input of
-    ``update_task``, and it writes through the routes of ``update_task``. So
-    rule 4 of ``update_task`` covers each item. Mutation: add a key to the
-    item schema, or give the tool another route, and this test fails."""
-    from agent_edge.tools import TOOLS
+    """MCP-G20, MCP-G28b (§9.2). Its one input ``updates`` is a list of
+    items. Each item holds the task, its version and the seven plain fields,
+    each the same rule as in the input of ``update_task``. It writes through the batch route only, and
+    each field that an item sends is one of the seven plain fields, each a
+    field of the PATCH of ``update_task``. Mutation: add a key to the item
+    schema, give the tool another route, or add a field to
+    ``BATCH_FIELDS``, and this test fails."""
+    from agent_edge.tools import BATCH_FIELDS, BATCH_ROUTE, TOOLS
 
     bulk, one = TOOLS["update_tasks"], TOOLS["update_task"]
-    assert bulk.input_schema["properties"]["updates"]["items"] is one.input_schema
+    item = bulk.input_schema["properties"]["updates"]["items"]
+    assert set(item["properties"]) == {"task_id", "expected_version", *BATCH_FIELDS}
+    assert all(rule is one.input_schema["properties"][name]
+               for name, rule in item["properties"].items())
+    # Decisions 2 and 6: another key fails its own item in the tool.
+    assert item["additionalProperties"] is True
     assert set(bulk.input_schema["properties"]) == {"updates"}
-    assert (bulk.method, bulk.route) == (one.method, one.route)
-    assert bulk.routes == one.routes and bulk.alt_writes == one.alt_writes
-    assert bulk.params == {} and bulk.prior_writes == ()
+    assert (bulk.method, bulk.route) == ("POST", BATCH_ROUTE)
+    assert bulk.alt_writes == () and bulk.prior_writes == () and bulk.params == {}
     assert bulk.required_scope == one.required_scope
+    assert set(BATCH_FIELDS) <= set(one.input_schema["properties"])
+    assert set(BATCH_FIELDS) <= _route_parameters()[("PATCH", "/projects/tasks/{task_id}")]
 
 
 def test_the_sequence_name_rule_is_one_rule():

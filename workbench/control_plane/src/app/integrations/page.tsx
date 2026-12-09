@@ -181,7 +181,7 @@ function IntegrationsPageInner() {
 
   const actions =
     canManage && !isMobile ? (
-      <div ref={addRef}>
+      <div ref={addRef} data-guide="integrations.add">
         <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
           Add
         </Button>
@@ -253,7 +253,7 @@ function IntegrationsPageInner() {
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
             ...(linkOn
-              ? [{ kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) }]
+              ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
               : []),
             ...guides.map((g) => ({ kind: "item" as const, label: g.label, onSelect: () => setGuide(g.kind) })),
             {

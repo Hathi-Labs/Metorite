@@ -517,6 +517,14 @@ async def put_epic_contract(
         # the edge reports the save with the new version (as a PATCH does).
         result["task"] = row_to_dict(after, TaskModel)
     if changes:
+        # WS-MCP EOS-4. The open run of the task hears that the contract
+        # changed, AFTER the commit (`agent_notices`, the note on the edit
+        # notice). Imported here because `agent_notices` imports
+        # `agent_runs`, which imports `tasks`, which imports this file.
+        from gateway.routes.projects import agent_notices
+
+        await agent_notices.notify_task_changed(
+            user, [(str(task.id), [c["field"] for c in changes])])
         await emit("pm.task.updated", {"task_id": str(task.id)})
     return result
 

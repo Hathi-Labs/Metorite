@@ -3,9 +3,15 @@
 <!-- ste-tier: strict -->
 
 - **Status:** ACTIVE, 2026-10-27. SBX-12a built dark (task 3427, PR
-  pending, 2026-12-09, §12.12). SBX-2d (task 3993, 2026-12-09) is built
-  dark on branch `sbx2d-spec-mt-623f1a35`, and it is not merged. The owner
-  approved its seven decisions (answer `4fc938df`).
+  pending, 2026-12-09, §12.12). SBX-5c2b is built dark and is not merged
+  (task 4567, 2026-12-09, §12.6 decision 9). The owner decided B3 part (b)
+  as option b1 (answer 67ded74d, 2026-12-09). The first run of a new write
+  tool is dry, and each write asks on a card in `run_tool`. SBX-5c2b has no
+  flag of its own. The build of a write tool opens wherever the `build_tool`
+  switches are on. So §12.11 decision 7 needs the new card words (O5) first.
+  SBX-2d (task 3993, 2026-12-09) is built dark on branch
+  `sbx2d-spec-mt-623f1a35`, and it is not merged. The owner approved its
+  seven decisions (answer `4fc938df`).
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
@@ -41,9 +47,10 @@
   merged dark (PR 2935, `be49e45e9`). SBX-5a is merged dark (2026-11-29,
   task 3804, PR 2982, `541b395f37`, migration 534). SBX-5b1 to SBX-5b4 are
   merged dark, and SBX-5c1 is merged dark (task 4232, PR 3184, `6077e312b`).
-  SBX-5c2 is in two parts (task 4567). SBX-5c2a is built dark on branch
-  `sbx5c2-mt-8aee071e` and is not merged (2026-12-09): the dry batch of B3
-  part (a). SBX-5c2b waits on B3 part (b). §12.7 holds the
+  SBX-5c2 is in two parts (task 4567). SBX-5c2a is merged dark (PR 4140,
+  `3b27ebcc79`, 2026-12-09): the dry batch of B3 part (a). SBX-5c2b is built
+  dark on branch `sbx5c2b-mt-8aee071e` and is not merged (2026-12-09): B3
+  part (b), decided as option b1 (owner answer 67ded74d). §12.7 holds the
   spec of SBX-6 (task 3805). SBX-6a (task 4799) is merged dark (PR 3380,
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
   4800) is merged dark (PR 3411, `fe4a63e52`). It holds
@@ -588,7 +595,7 @@ reading.
 | SBX-2 | Built, dark behind `SANDBOX_DOOR_ORGS` (task 3801, merged 2026-11-26, `209884bac`). Migration 503 | `SANDBOX_ROUTES` in `acb_common/app_manifests`. `acb_auth/sandbox_capabilities.py`. `tests/unit/test_sandbox_capability.py` |
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
-| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2a built dark, not merged (task 4567, B3 part (a), the dry batch). SBX-5c2b waits on B3 part (b). §12.6 holds the spec, the split and the done-when 1 to 46b (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
+| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2a merged dark (PR 4140, `3b27ebcc79`, task 4567, B3 part (a), the dry batch). SBX-5c2b built dark, not merged (task 4567, B3 part (b), option b1: the build card shows the write scopes, and the first run is dry). §12.6 holds the spec, the split and the done-when 1 to 49 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is merged dark (PR 3740, `50354da1b0`). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Built, dark (task 4173). Two distinct built apps for one need set `core_candidate` and `built_count` on each gap row of that need. The Tool gaps view shows the mark | `normalise_need` and `gap_summary` in `studio/tool_gaps.py`, `ToolGaps.tsx`. Fence: `test_tool_gap_detection.py` (R8). The match is a Unicode casefold, one space for each run of white space, and a strip, on `need` only |
 | SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). SBX-7c (task 5511), the mode `included`, merged dark (PR 3964, `d0e5149597`, 2026-12-07). The estimate on the build card and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
@@ -4947,8 +4954,8 @@ box act turns one on.
 | SBX-5b3 | 4294 | Merged (`9622a1a2a0`) | 7 to 11, 18, 20, 23, 31 to 33 pass |
 | SBX-5b4 | 4295 | Merged (PR 3154, `aae416ce68`) | 12 to 15, 24, 34, 35 pass. 25 is open |
 | SBX-5c1 | 4232 | Merged dark (PR 3184, `6077e312b`) | 28 to 30 and 36 to 39 |
-| SBX-5c2a | 4567 | Built dark on branch `sbx5c2-mt-8aee071e`, not merged (2026-12-09). B3 part (a), option a1 | 43 to 45, 46, 46b |
-| SBX-5c2b | 4567 | Not built. It waits on B3 part (b) | 26, 27, 40 to 42 |
+| SBX-5c2a | 4567 | Merged dark (PR 4140, `3b27ebcc79`, 2026-12-09). B3 part (a), option a1 | 43 to 45, 46, 46b |
+| SBX-5c2b | 4567 | Built dark on branch `sbx5c2b-mt-8aee071e`, not merged (2026-12-09). B3 part (b), option b1 (owner answer 67ded74d) | 26, 27, 40 to 42, 47 to 49 |
 
 The pre-work of SBX-5b (task 4231) wrote the done-when 7 to 30. It closed
 the gaps G1, G4, G6, G7 and G8 (decisions 10 to 15).
@@ -5007,8 +5014,8 @@ no route and no migration. `sandbox_capabilities.py`, its digest and
 
 - `_stored_tool` takes a write scope only from the hash-checked stored
   `tool.json`, and only a scope of `SANDBOX_WRITE_SCOPES`. Any other write
-  scope refuses the run with no mint. The build path still refuses each
-  write scope, until SBX-5c2.
+  scope refuses the run with no mint. The build path refuses each write
+  scope that its card did not show (SBX-5c2b).
 - A stored run mints the write scopes of that copy, with the `app_id` and
   the `version` of `start_run`. The first run of a build mints no write
   scope.
@@ -5022,7 +5029,8 @@ The audit of 2026-11-30 (Opus) gave NO-GO for SBX-5c as written. It gave
 GO-NARROWED for the run half, after the edits B1, B2 and B4 of this
 section. The build half is SBX-5c2 (task 4567). **B3 on SBX-5c2** is a
 design decision of the build half. The slice audit of 2026-12-09 decided
-part (a) as option a1 (SBX-5c2a). Part (b) waits for the owner.
+part (a) as option a1 (SBX-5c2a). The owner decided part (b) as option b1
+on 2026-12-09 (answer 67ded74d, SBX-5c2b).
 
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
@@ -5174,7 +5182,13 @@ lifts that refusal for the approved write scopes only. Two pull requests do it.
 SBX-5c2 (task 4567), the build half:
 
 - The build card shows the write scopes beside the read scopes, fenced.
-- `check_package` takes a write scope only when the card showed it.
+  `build_tool` takes them in its argument `write_scopes`, and the card
+  shows them before the build starts (SBX-5c2b, done-when 26 and 40). A
+  tool with a write scope never builds inline, because the member approves
+  a write scope on the card.
+- `check_package` takes a write scope only when the card showed it
+  (`writable`, SBX-5c2b, done-when 27). `ToolBuild.approved` stays the read
+  scopes, and `ToolBuild.approved_writes` holds the write scopes of the card.
 - **B3 part (a), decided by the slice audit (2026-12-09): option a1.** A
   batch from a capability with no write scope is a dry batch. This covers
   the smoke round and a run with `write_scopes=()`. The gateway reads the
@@ -5186,10 +5200,35 @@ SBX-5c2 (task 4567), the build half:
   of the capability store. A lost count answers 503, so the round fails
   closed. In SBX-5c2a any dry count fails the round with
   `smoke_scope_refusal`, as today.
-- **B3 part (b) is open.** It waits for the answer of Vijay on task 4567.
-  Option b1: the first run is dry, and then `run_tool` runs the writes.
-  Option b2: the build persists first, and then the run writes. SBX-5c2b
-  builds the answer.
+- **B3 part (b), decided by the owner (answer 67ded74d, 2026-12-09):
+  option b1.** The first run of a new write tool is DRY. It counts the
+  writes, as the smoke round does, and makes none. The tool persists when
+  each counted write scope is one that the build card showed. The saved
+  answer (`SAVED_WRITES`) then tells the model to call `run_tool`, and each
+  write asks on its own card (SBX-5c1). No write lands before its card.
+  Option b2 (persist first, then write in the build) is not built.
+  `mint` and the capability digest (`sandbox_capabilities.py`) do not
+  change.
+- **The rule of `_judge` under b1 (SBX-5c2b, done-when 42).** The round
+  reads the dry counts of its token. A dry write passes only when its scope
+  is in the approved write scopes of the card AND in the `write_scopes` of
+  `tool.json`. It counts in `RoundResult.dry_writes`. A dry write of any
+  other scope, and each dry refusal, fail the round with
+  `smoke_scope_refusal` (`run_scope_refusal` for the first run). A count
+  that cannot be read fails the round with `counts_unreadable`. A
+  `tool.json` that names a write scope that the card did not show fails the
+  package check (`package_write_scope`) before any capability. A build with
+  no approved write scope fails on each dry write, as in SBX-5c2a.
+- **The session text (done-when 41).** The first message of the build
+  session lists the approved write scopes and the routes of a write. The
+  rules say that a write goes through `md.Door().batch(rows)`. The test and
+  the first run get 403 `sandbox_read_only` for each row, and `main.py`
+  must not stop on that answer. A build with no approved write scope keeps
+  the old rule: `write_scopes` is `[]`.
+- **The read scopes of a write tool.** `_clean_scopes` keeps its rule of 1
+  to 8 read scopes (SBX-5c2b choice). A tool that only writes sends one read
+  scope, as the refusal already tells the model. The write path needs no change
+  here.
 
 SBX-5c1 (task 4232), the run half:
 
@@ -5198,7 +5237,8 @@ SBX-5c1 (task 4232), the run half:
   scope only from the hash-checked copy, and only a scope of
   `SANDBOX_WRITE_SCOPES`. It refuses any other write scope with no mint.
 - A read-only tool mints `write_scopes=()`. The first run of a build mints
-  `write_scopes=()` too, until SBX-5c2.
+  `write_scopes=()` too, also after SBX-5c2b (option b1: the first run is
+  dry).
 - `run_tool` runs `watch_held` beside the run command. It passes the run
   id and the thread of the run binding, through the `ToolBuild` of
   `start_run`, never a model argument. The run step sets `stop` when the
@@ -5215,13 +5255,21 @@ SBX-5c1 (task 4232), the run half:
   (`test_sandbox_held_card.py::test_no_card_from_an_ask_that_ends_after_the_stop`).
 - **Accepted: the run stays open during that wait.** The run capability
   and the door grant stay live until the run step revokes them, after the
-  watcher ends. So for up to
-  the cap, a process that the tool left in the container can still call
-  the door. The door still checks each scope, the capability TTL of 900 s
-  still binds, and the watcher shows no new card after `stop`. So a new
-  write of that process waits for a card that never shows, and gets 403.
-  The wait lets the results of the cards that the member answered reach
-  the chat.
+  watcher ends. So for up to the cap, a process that the tool left in the
+  container could call the door. But the broker kills each stray process
+  after the exec ends, and it restarts the container when one survives
+  (`SURVIVOR_MESSAGE`, WS43-F4). So a stray process can call the door only
+  in the short time before that kill. The door still checks each scope, the
+  capability TTL of 900 s still binds, and the watcher shows no new card
+  after `stop`. So a new write of such a process waits for a card that never
+  shows, and gets 403. The wait lets the results of the cards that the
+  member answered reach the chat.
+- **Accepted: a second cancel during the wait.** A second cancel of the run
+  step during `await watcher` in `ToolBuild._drain` raises before the
+  watcher unwinds. The revoke of the `run` phase after it runs under a
+  shield, and the broker stops each stray process. So the capability does not outlive
+  the run step, and no card shows after `stop`. `_drain` gets no
+  shield.
 - **A failed act (the P3 of §12.5).** The gateway can refuse an act with
   any answer that is not 200, or give no answer. After the first such act,
   the watcher shows no further card for that run. It still delivers results. Each
@@ -5606,10 +5654,11 @@ Added by the audit of the pre-work (SBX-5b3 and SBX-5b4):
 
 SBX-5c (tasks 4232 and 4567). Each line names its pull request.
 
-26. (SBX-5c2) The build card shows the write scopes beside the read
-    scopes, fenced (decision 9).
+26. (SBX-5c2b) The build card shows the write scopes beside the read
+    scopes, fenced (decision 9). The sandbox line of that card does not say
+    that the test and the run "can only read".
     `::test_the_build_card_shows_the_write_scopes`.
-27. (SBX-5c2) `check_package` takes a write scope only when the card
+27. (SBX-5c2b) `check_package` takes a write scope only when the card
     showed it, and refuses each other write scope.
     `::test_check_package_takes_only_the_approved_write_scopes`.
 28. (SBX-5c1) The run mints the write scopes of the stored `tool.json`.
@@ -5648,15 +5697,29 @@ Added by the audit of 2026-11-30 (SBX-5c1):
     `_VERSION_COPY_SQL` included.
     `tests/unit/test_studio_packages_store.py::test_only_persist_tool_writes_files`.
 
-SBX-5c2 (task 4567). The audit named these three. SBX-5c2 writes their
-tests after it decides B3:
+SBX-5c2 (task 4567). The audit named these three. SBX-5c2b wrote their
+tests after the owner decided B3 part (b) as option b1:
 
-40. (SBX-5c2) `build_tool` takes the write scopes as an argument, and the
-    card shows them before the build.
-41. (SBX-5c2) The session text of the build tells the model which write
+40. (SBX-5c2b) `build_tool` takes the write scopes as an argument, and the
+    card shows them before the build. A tool with a write scope never
+    builds inline. A bad `write_scopes` refuses before the card, and a Studio
+    build takes none.
+    `::test_the_build_card_shows_the_write_scopes`,
+    `::test_a_bad_write_scopes_argument_refuses_before_the_card`,
+    `::test_a_build_takes_only_door_write_scopes`,
+    `::test_a_write_tool_never_builds_inline` and
+    `tests/unit/test_user_tool_inline_build.py::test_only_an_unmarked_inline_build_skips_the_card`.
+41. (SBX-5c2b) The session text of the build tells the model which write
     scopes it may put in `tool.json`.
-42. (SBX-5c2) The smoke round and the first run count the writes of the
-    tool, and a write that the card did not show fails the round.
+    `::test_the_session_text_names_the_approved_write_scopes`.
+42. (SBX-5c2b) The smoke round and the first run count the writes of the
+    tool, and make none. A dry write of a scope that the card showed and
+    that `tool.json` names passes. A write of any other scope, a dry
+    refusal and a count that cannot be read fail the round. A write scope
+    that the card did not show fails the package check.
+    `::test_the_dry_round_counts_the_writes_of_the_tool`,
+    `::test_the_first_run_counts_the_writes_of_the_tool` and
+    `::test_a_write_tool_with_no_approval_is_refused_in_each_round`.
 
 SBX-5c2a (task 4567, B3 part (a), option a1). Added by the slice audit of
 2026-12-09:
@@ -5678,6 +5741,37 @@ SBX-5c2a (task 4567, B3 part (a), option a1). Added by the slice audit of
 46b. (SBX-5c2a) The run step mints write scopes only for a stored version.
     A Studio build has an app id and no version, so its first run mints no
     write scope. `::test_a_studio_build_first_run_mints_no_write_scope`.
+
+SBX-5c2b (task 4567, B3 part (b), option b1, owner answer 67ded74d). Added
+by the build of 2026-12-09:
+
+47. (SBX-5c2b) The saved answer of a tool that writes tells the model that
+    no write was made yet, gives the count of the dry writes, and tells it
+    to call `run_tool` with the `pkg:` id. The test and the first run mint
+    no write scope and run no watcher. A tool that fails a dry count is not
+    saved.
+    `::test_the_saved_answer_tells_the_model_to_call_run_tool` and
+    `::test_a_write_tool_that_fails_the_dry_count_is_not_saved`.
+48. (SBX-5c2b) The first stored run of a saved write tool mints the write
+    scopes of its stored `tool.json`, with the package and the version, and
+    runs the watcher of the cards (SBX-5c1). The test feeds the files that
+    the persist stored back through `run_tool`. The write itself is done-when
+    28 (docker).
+    `::test_a_saved_write_tool_mints_its_write_scopes_on_its_first_stored_run`.
+49. (SBX-5c2b) A read-only tool stays as it was: the same card, the same
+    session text, the answer `SAVED`, no write scope in any mint, and a dry
+    count above 0 still fails it.
+    `::test_a_read_only_tool_is_unchanged`.
+
+Follow-ups of the review of SBX-5c1 (P3), built with SBX-5c2b:
+
+- `watch_held` checks `stop` again after `_next_card`. A hermetic pin joins
+  the test of the door (done-when 30 and 38).
+  `tests/unit/test_sandbox_held_card.py::test_watch_held_checks_the_stop_again_after_the_next_card`.
+- The scan of done-when 39 reads the callers of the allowed SQL names too.
+  Only `_append_version` uses them, and only three functions call it. Only
+  `rollback` passes `copy_from`.
+  `tests/unit/test_studio_packages_store.py::test_only_the_named_callers_reach_the_files_sql`.
 
 #### Verification commands
 
@@ -5721,7 +5815,7 @@ GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
 |---|---|---|
 | SBX-F30 | `tests/unit/test_app_versions_files_r8.py` | Done when 1 to 5 of SBX-5a |
 | — | `tests/unit/test_studio_packages_store.py` | Done when 6 of SBX-5a |
-| SBX-F31 | `tests/unit/test_user_tool_build.py` | Done when 7 to 9, 11 to 17, 20, 23 and 31 to 33 of SBX-5b, 28 to 30 and 36 to 38 of SBX-5c1, 46 and 46b of SBX-5c2a, and 26 and 27 of SBX-5c2 |
+| SBX-F31 | `tests/unit/test_user_tool_build.py` | Done when 7 to 9, 11 to 17, 20, 23 and 31 to 33 of SBX-5b, 28 to 30 and 36 to 38 of SBX-5c1, 46 and 46b of SBX-5c2a, and 26, 27, 40 to 42 and 47 to 49 of SBX-5c2b |
 | — | `tests/unit/test_sandbox_door_writes.py` | Done when 43 to 45 of SBX-5c2a: the dry batch |
 | — | `tests/unit/test_sandbox_held_card.py` | Done when 30 of SBX-5c1: no card after a failed act |
 | SBX-F32 | `tests/unit/test_sandbox_capability.py` | Done when 18 and 19 of SBX-5b (R8) |
@@ -6057,13 +6151,14 @@ capability change, any migration.
     `NOT_STARTED_INLINE` goes out, and the gap stays `no_match`.
 11. **Unchanged:** the 30-minute gap rule, persist after the first good run
     (§6.5), the approval of §8, and a Stop that moves the gap to `build_failed`.
-12. **Writes.** SBX-20 is read-only. After SBX-5c2, a call that asks for a write
+12. **Writes.** SBX-20 is read-only. Since SBX-5c2b, a call that asks for a write
     scope takes the card path, even with the flag on.
 
 **Owner decisions that do not block the dark build:** (O1) at the flip, must
 SBX-7 metering or a daily cap land first? A silent build spends model tokens and
 shows no estimate. (O2) With B3 of SBX-5c2: may an inline build take write
-scopes with no card? The recommendation is no. (O3) Confirm the three agent
+scopes with no card? The recommendation is no, and SBX-5c2b builds it: the
+rule of `inline` holds `not writes`. (O3) Confirm the three agent
 defaults of §0d.
 
 #### The slices and their done-when
@@ -6898,7 +6993,7 @@ option (a): the narrowing of signal 3. Decisions 2 to 10 merged with PR 3436
 | Slice | Task | Work | Depends on | Tier |
 |---|---|---|---|---|
 | SBX-12a | 3427 | Level (a) for a read-only tool: the signals, the cap, the contract check and version N+1 of the owner | SBX-5 (merged) | HIGH |
-| SBX-12b | 4888 | Level (a) for a tool that writes. The card of the new run names the writes of the failed run that landed (§6.7) | SBX-12a, SBX-5c2 (task 4567, B3 open) | HIGH |
+| SBX-12b | 4888 | Level (a) for a tool that writes. The card of the new run names the writes of the failed run that landed (§6.7) | SBX-12a, SBX-5c2 (task 4567, B3 decided: option b1) | HIGH |
 | SBX-12c | 4889 | Level (b): a repair version of a member who is not the owner, and its private pin (§8.2) | SBX-12a, SBX-6b (task 4800) | HIGH |
 
 SBX-12 does not need SBX-9 or BH-3. Each slice ships dark. SBX-12b and
@@ -6906,9 +7001,9 @@ SBX-12c each get their own spec audit before code. Their tasks (4888 and
 4889) wait in Backlog under epic 810 for those audits.
 
 **Why 12a holds read-only tools only.** `_check_tool_json`
-(`user_tool_build.py:464`) refuses each write scope on a build until
-SBX-5c2. So a repair build cannot keep the write scopes of a tool that
-writes.
+(`user_tool_build.py:464`) refuses each write scope that the build card did
+not show (SBX-5c2b). A repair build starts with no approved write scope. So
+a repair build cannot keep the write scopes of a tool that writes.
 
 **Why 12c waits.** SBX-6b added the reader `runnable_tool_files`
 (`packages_store.py:2521`). Its field `via` tells how the member reaches
@@ -8058,3 +8153,10 @@ here, and each needs its own check before anyone acts on it.
   a1, the dry batch. SBX-5c2a (task 4567) is built dark on branch
   `sbx5c2-mt-8aee071e`, with done-when 43 to 45, 46 and 46b. B3 part (b)
   waits for the answer of Vijay on task 4567.
+- 2026-12-09 — The owner decided B3 part (b) as option b1 (answer 67ded74d,
+  task 4567): the first run of a new write tool is dry. Then `run_tool` makes
+  each write behind a card. SBX-5c2b is built dark on branch
+  `sbx5c2b-mt-8aee071e`. The build card shows the write scopes, the package
+  check takes only those scopes, and `_judge` counts the dry writes of the
+  approved scopes. Done-when 26, 27, 40 to 42 and 47 to 49 have tests. The
+  P3 notes of decision 9 changed: the stray process and the second cancel.

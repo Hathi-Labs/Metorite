@@ -1459,6 +1459,24 @@ modules keeps the 409 of today. Its one reader is
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_FIRST_ORGS` makes Mira build a Studio app code first
+(`ai_studio.md` §6.3, STU-CF-R2, task 5548). For each listed org, the
+`studio-code` pack follows `studio` and has the Studio surface. So each Studio
+turn of a code writer holds the code tools. A file save of a draft shows no
+card there. The code right still decides who may save. `*` lists every org.
+
+The default is empty. Empty means that the pack has no surface and follows no
+pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
+`ai_studio_rows/G16.md` lists each behaviour that the flag holds.
+
+Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
+each save ask it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+Flip it together with `STUDIO_REVISIONS_ORGS`, for the same orgs. The rules of
+the pack tell the member that each file save writes a draft revision that they
+can undo. Only `STUDIO_REVISIONS_ORGS` opens the save history and the revert.
+
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin

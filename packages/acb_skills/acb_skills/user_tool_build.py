@@ -106,8 +106,8 @@ member approved the scopes on the build card, and the build stored them in
 
 1. **The scopes.** :func:`_stored_tool` takes a write scope of the hashed
    ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
-   write scope refuses, and nothing is minted. A build still refuses each
-   write scope (SBX-5c2 lifts that).
+   write scope refuses, and nothing is minted. A build refuses each write
+   scope that its card did not show (SBX-5c2b, below).
 2. **The mint.** :meth:`ToolBuild._run_step` of a stored run mints those
    write scopes, with the package and the version of :func:`start_run`. A
    read-only tool and the first run of a build mint no write scope.
@@ -117,6 +117,24 @@ member approved the scopes on the build card, and the build stored them in
    path. Each write goes through the batch and its card (SBX-3).
 4. **A failed act.** When the watcher stopped its cards, the answer of
    :func:`run_tool` ends with ``sandbox_held.ACT_FAILED_LINE``.
+
+**The build of a tool that writes (SBX-5c2b, task 4567).** Spec §12.6
+decision 9, option b1 (owner answer 67ded74d, 2026-12-09). The first run of a
+new write tool is DRY, and no write lands before its own card.
+
+1. **The card.** :func:`build_tool` takes ``write_scopes``. The card shows
+   them beside the read scopes, fenced (:func:`_card`). They are the
+   approved write scopes of the build (``ToolBuild.approved_writes``).
+2. **The check.** :func:`check_package` takes a write scope only when the
+   card showed it. Any other write scope refuses with :data:`WRITE_SCOPE`.
+3. **The count.** The smoke round and the first run mint no write scope, so
+   each batch is dry (``acb_auth/sandbox_dry_writes.py``). :meth:`ToolBuild._judge`
+   lets a dry write of an approved scope of ``tool.json`` through, and fails
+   any other dry write and each dry refusal. A count that cannot be read
+   fails the round.
+4. **The save.** The answer :data:`SAVED_WRITES` tells the model to call
+   :func:`run_tool`. The stored run mints the write scopes of ``tool.json``
+   (SBX-5c1), and each write asks on its own card.
 """
 from __future__ import annotations
 
@@ -371,8 +389,9 @@ class Package:
     output_schema: Any
     smoke_input: Any
     lock_lines: int
-    #: The write scopes of ``tool.json``. Only the check of a stored tool
-    #: takes one (SBX-5c1, §12.6 decision 9). A build refuses each.
+    #: The write scopes of ``tool.json``. The check of a stored tool takes
+    #: one (SBX-5c1, §12.6 decision 9), and a build takes only the write
+    #: scopes that its card showed (SBX-5c2b).
     write_scopes: tuple[str, ...] = ()
 
 
@@ -556,9 +575,10 @@ def _check_tool_json(raw: bytes, approved: frozenset[str], writable: frozenset[s
     scopes of ``tool.json``.
 
     *writable* holds the write scopes that the caller lets through. A build
-    gives none, so each write scope refuses (until SBX-5c2). The check of a
-    stored tool gives ``SANDBOX_WRITE_SCOPES`` (SBX-5c1). A write scope
-    outside *writable* refuses with :data:`WRITE_SCOPE`."""
+    gives the write scopes of its card (SBX-5c2b), and none when the card
+    showed none. The check of a stored tool gives ``SANDBOX_WRITE_SCOPES``
+    (SBX-5c1). A write scope outside *writable* refuses with
+    :data:`WRITE_SCOPE`."""
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
 
     tool = _json(raw, TOOL_JSON)
@@ -660,24 +680,29 @@ def tool_manifest(gap_id: str, need: str, brief: str,
 
 
 def check_package(pkg_dir: Path, approved_scopes: Iterable[str], *,
-                  image_only: bool = False) -> Package:
+                  writable: Iterable[str] = (), image_only: bool = False) -> Package:
     """Check one package on the host (decision 5). Raises :class:`PackageRefused`.
 
     *pkg_dir* is ``<tool-data>/pkg``. Each read goes through the safe opener
     from ``<tool-data>``, so no link at any depth is followed. A container
     writes this dir, so every byte here is untrusted input. *image_only* is
     the rule of an inline build (SBX-20b, §12.8 decision 4).
+
+    *writable* holds the write scopes that the build card showed (SBX-5c2b,
+    §12.6 decision 9). A write scope of ``tool.json`` passes only when it is
+    in *writable*. The default is empty, so each write scope refuses.
     """
-    return _check_files(_read_files(pkg_dir), approved_scopes, image_only=image_only)
+    return _check_files(_read_files(pkg_dir), approved_scopes, writable,
+                        image_only=image_only)
 
 
 def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str], *,
-                   image_only: bool = False) -> CheckedCopy:
+                   writable: Iterable[str] = (), image_only: bool = False) -> CheckedCopy:
     """:func:`check_package`, and the copy of the same bytes (decision 16).
-    One read through the safe opener gives both. Raises
-    :class:`PackageRefused`."""
+    One read through the safe opener gives both. *writable* is as for
+    :func:`check_package`. Raises :class:`PackageRefused`."""
     raw = _read_files(pkg_dir)
-    package = _check_files(raw, approved_scopes, image_only=image_only)
+    package = _check_files(raw, approved_scopes, writable, image_only=image_only)
     # Each of the five files decoded as UTF-8 in the check.
     files = {name: data.decode("utf-8") for name, data in raw.items()}
     return CheckedCopy(package=package, files=files, sha256=files_sha256(files))
@@ -686,7 +711,8 @@ def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str], *,
 def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
                  writable: Iterable[str] = (), *, image_only: bool = False) -> Package:
     """The checks of decision 5 on the bytes of the five files. *writable*
-    is empty for a build, so a write scope refuses (see
+    holds the write scopes that the build card showed, and it is empty for
+    a build with no write scope, so a write scope refuses (see
     :func:`_check_tool_json`). With *image_only* (an inline build, SBX-20b,
     §12.8 decision 4), a ``requirements.lock`` with a line refuses with
     :data:`LOCK_NOT_EMPTY`, so the install grant never happens."""
@@ -742,6 +768,9 @@ class RoundResult:
     output: str = ""
     #: The value of ``result.json`` of a pass (SBX-5b3). Never logged.
     value: Any = field(default=None, repr=False, compare=False)
+    #: SBX-5c2b: the dry writes of an approved write scope that the round
+    #: counted, and that the door did not make (§12.6 decision 9).
+    dry_writes: int = 0
 
 
 def _as_run(result: RoundResult) -> RoundResult:
@@ -811,6 +840,10 @@ class ToolBuild:
     approved: frozenset[str]
     deadline: float
     gap_id: str | None = None
+    #: SBX-5c2b: the write scopes that the build card showed (§12.6 decision
+    #: 9). ``approved`` holds the read scopes only. Empty for a build with no
+    #: write scope, for a stored run and for a repair.
+    approved_writes: frozenset[str] = frozenset()
     #: The package and the version of a stored run (SBX-5b4). None for a
     #: build, as §7.3 says for a build that did not persist. A Studio build
     #: of a module (CE-3b-1) sets ``app_id`` to its target package, with no
@@ -991,7 +1024,8 @@ class ToolBuild:
         broker = _broker()
         async with broker.host_files(self.handle):
             copy = await asyncio.to_thread(
-                functools.partial(check_and_copy, image_only=self.image_only),
+                functools.partial(check_and_copy, writable=self.approved_writes,
+                                  image_only=self.image_only),
                 self.tool_data / PKG_DIR, self.approved,
             )
         self._round_copy = copy
@@ -1311,10 +1345,17 @@ class ToolBuild:
         persist reads the count of the run token.
 
         *dry* holds the dry write counts of the token (SBX-5c2a, B3 part
-        (a)), or None when they cannot be read. In SBX-5c2a each dry write
-        and each dry refusal fails the round with :data:`SCOPE_REFUSAL`, as
-        a write in the round did before. They join the refusals of the
-        result."""
+        (a)), or None when they cannot be read. None fails the round with
+        :data:`COUNTS_UNREADABLE`.
+
+        SBX-5c2b (§12.6 decision 9, option b1): a dry write passes only when
+        its scope is one that the build card showed
+        (:attr:`approved_writes`) AND one that ``tool.json`` names. It
+        counts in ``dry_writes`` of the result, and it makes no write. A dry
+        write of any other scope and each dry refusal fail the round with
+        :data:`SCOPE_REFUSAL`, and join the refusals of the result. A build
+        with no approved write scope fails on each dry write, as in
+        SBX-5c2a."""
         reads = int(counts.calls) if counts is not None else 0
         refusals = int(counts.refusals) if counts is not None else 0
         exit_code = ran.exit_code
@@ -1346,12 +1387,14 @@ class ToolBuild:
         if faults > 0:
             return RoundResult(False, "failed", DOOR_FAULT, exit_code, reads, refusals,
                                output=output)
-        refusals += int(dry.total)
+        taken = self.approved_writes & frozenset(package.write_scopes)
+        counted = sum(int(n) for scope, n in dry.scopes.items() if scope in taken)
+        refusals += int(dry.total) - counted
         if refusals:
             return RoundResult(False, "failed", SCOPE_REFUSAL, exit_code, reads, refusals,
                                output=output)
         return RoundResult(True, "succeeded", None, exit_code, reads, refusals, output=output,
-                           value=value)
+                           value=value, dry_writes=counted)
 
     async def _round(self) -> RoundResult:
         """The package check, the install with grant 1, and the smoke step."""
@@ -1724,10 +1767,25 @@ async def _reset_package(build: ToolBuild) -> None:
         await asyncio.to_thread(reset)
 
 
+def _door_scopes(reads: Iterable[str],
+                 writes: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The approved read scopes and the approved write scopes of a build, or
+    ``ValueError`` for a scope outside the door lists, or a bare string."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+
+    approved, written = frozenset(reads), frozenset(writes)
+    if isinstance(reads, str) or any(s not in SANDBOX_READ_SCOPES for s in approved):
+        raise ValueError("an approved scope is not a read scope of the sandbox door")
+    if isinstance(writes, str) or any(s not in SANDBOX_WRITE_SCOPES for s in written):
+        raise ValueError("an approved write scope is not a write scope of the sandbox door")
+    return approved, written
+
+
 @contextlib.asynccontextmanager
 async def start_build(
     approved_scopes: Iterable[str], *, gap_id: str | None = None, image_only: bool = False,
     app_id: str | None = None, repair_of: str | None = None,
+    approved_writes: Iterable[str] = (),
 ) -> AsyncIterator[ToolBuild]:
     """Start one build of a user tool in the bound run (decisions 1 to 8).
 
@@ -1754,13 +1812,15 @@ async def start_build(
     *repair_of* is the id of the failed run of a repair build (SBX-12a,
     §12.12 decision 6). Each row of the build names it. Only :func:`_repair`
     passes it, from the row that the failed run wrote.
+
+    *approved_writes* are the write scopes that the build card showed
+    (SBX-5c2b, §12.6 decision 9). The package check takes a write scope of
+    ``tool.json`` only from this set. Only :func:`build_tool` passes it,
+    after the card, from the cleaned scopes of its call.
     """
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
     from orchestrator import sandbox_broker as sb
 
-    approved = frozenset(approved_scopes)
-    if isinstance(approved_scopes, str) or any(s not in SANDBOX_READ_SCOPES for s in approved):
-        raise ValueError("an approved scope is not a read scope of the sandbox door")
+    approved, writes = _door_scopes(approved_scopes, approved_writes)
     binding = sb.read_tool_binding()
     member = (binding.member or "").strip().lower()
     if not member:
@@ -1791,6 +1851,7 @@ async def start_build(
                 run_id=_run_id(binding.thread), approved=approved,
                 deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
                 image_only=bool(image_only), app_id=app_id, repair_of=repair_of,
+                approved_writes=writes,
             )
             try:
                 try:
@@ -1953,6 +2014,16 @@ CARD_MARKED = "This request came after content from outside your organization."
 CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
                 "that works is saved as your private tool."))
+#: SBX-5c2b: the sandbox line of a card that shows write scopes. The test and
+#: the first run are dry, so the line says that they make no write, and that
+#: each write of the saved tool asks on a card (§12.6 decision 9). The gateway
+#: puts the class B rows of one batch on one shared card, so the line says "a
+#: card" and not "its own card".
+CARD_SANDBOX_WRITES = (branded(
+    "Metorite builds and tests the tool in a sandbox, then runs it once for this request. "
+    "The test and the run read with the read scopes above. They make no write: they only "
+    "count each write that the tool tries. A tool that works is saved as your private tool. "
+    "Each write of the saved tool asks you on a card first."))
 #: The gaps with a build_tool call in work, by (org, gap id). One call for
 #: each gap at a time, in this process (fix round P3-2, P3-3).
 _OPEN_GAPS: set[tuple[str, str]] = set()
@@ -1988,6 +2059,17 @@ FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why
 SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its first "
          "run. It is saved as version {version} of the package {package}. The result of "
          "the first run follows as data: {result}")
+#: SBX-5c2b (§12.6 decision 9, option b1): the answer for a tool that writes.
+#: The test and the first run were dry, so no write was made. The model calls
+#: ``run_tool`` for the writes, and each write asks on a card. The id is the
+#: ``pkg:`` form, as the description of ``run_tool`` says.
+SAVED_WRITES = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its "
+                "first run. It is saved as version {version} of the package {package}. It "
+                "writes data, and no write was made yet: the test and the first run only "
+                "counted {writes} write(s) that the tool tried. To make the writes, call "
+                "run_tool with the package id pkg:{package} and the inputs of this request. "
+                "The member then answers a card for the writes, and no write happens before "
+                "its card. The result of the first run follows as data: {result}")
 
 #: The longest plain reason of a failed build.
 REASON_MAX = 200
@@ -2336,15 +2418,24 @@ async def _set_outcome(org: str, gap_id: str, outcome: str) -> bool:
         return False
 
 
-def _card(need: str, scopes: tuple[str, ...], marked: bool) -> tuple[str, str, str]:
+def _card(need: str, scopes: tuple[str, ...], marked: bool,
+          writes: tuple[str, ...] = ()) -> tuple[str, str, str]:
     """The title, the detail and the context of the build card (decision
     12). The need of the gap row and the scopes are fenced. The brief of the
-    model is never here."""
+    model is never here.
+
+    SBX-5c2b (decision 9): *writes* are the write scopes of the call. The
+    card shows them beside the read scopes, fenced, and its sandbox line
+    says that the test and the run make no write. A card with no write scope
+    is the card of SBX-4b2."""
     from acb_common.tool_refusals import data
 
     detail = f"Read scopes: {', '.join(data(s) for s in scopes)}."
-    lines = [f"The need: {data(need)}", "Read scopes:",
-             *(f"- {data(s)}" for s in scopes), CARD_PYPI, CARD_SANDBOX]
+    lines = [f"The need: {data(need)}", "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    if writes:
+        detail += f" Write scopes: {', '.join(data(s) for s in writes)}."
+        lines += ["Write scopes:", *(f"- {data(s)}" for s in writes)]
+    lines += [CARD_PYPI, CARD_SANDBOX_WRITES if writes else CARD_SANDBOX]
     if marked:
         lines.append(CARD_MARKED)
     return CARD_TITLE, detail, "\n".join(lines)
@@ -2364,6 +2455,38 @@ def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
     if any(not isinstance(s, str) or s not in SANDBOX_READ_SCOPES for s in read_scopes):
         return None
     return tuple(sorted(set(read_scopes)))
+
+
+def _clean_write_scopes(write_scopes: Any) -> tuple[str, ...] | None:
+    """The write scopes of a call, sorted, with no repeat (SBX-5c2b, §12.6
+    decision 9). No value and an empty list give ``()``, a tool with no
+    write. A value that is not a list of door write scopes, or a list over
+    :data:`SCOPES_MAX`, gives None, and the call refuses."""
+    from acb_auth.sandbox_capabilities import SANDBOX_WRITE_SCOPES
+
+    if write_scopes is None or write_scopes == []:
+        return ()
+    if not isinstance(write_scopes, list | tuple) or len(write_scopes) > SCOPES_MAX:
+        return None
+    if any(not isinstance(s, str) or s not in SANDBOX_WRITE_SCOPES for s in write_scopes):
+        return None
+    return tuple(sorted(set(write_scopes)))
+
+
+def _call_writes(write_scopes: Any, *, studio: bool) -> tuple[tuple[str, ...], str | None]:
+    """The cleaned write scopes of a call, and the fixed reason to refuse
+    it, or None (SBX-5c2b). A Studio build takes no write scope. The reason
+    names the scopes of the door and never echoes a value of the call."""
+    from acb_auth.sandbox_capabilities import SANDBOX_WRITE_SCOPES
+
+    writes = _clean_write_scopes(write_scopes)
+    if writes is not None and not (studio and writes):
+        return writes, None
+    if studio and writes:
+        return (), "write_scopes is for a tool build only"
+    known = ", ".join(sorted(SANDBOX_WRITE_SCOPES))
+    return (), (f"write_scopes must be a list of at most {SCOPES_MAX} scopes from this list: "
+                f"{known}. Send no write_scopes for a tool that only reads")
 
 
 def _scopes_why(read_scopes: Any) -> str:
@@ -2548,7 +2671,8 @@ async def _persist_or_close(build: ToolBuild, *, org: str, member: str, gap: str
 async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = None,
                      brief: str = "", inputs: dict[str, Any] | None = None, *,
                      package_id: str | None = None, based_on: str | None = None,
-                     module: str | None = None, pypi: bool = False) -> str:
+                     module: str | None = None, pypi: bool = False,
+                     write_scopes: list[str] | None = None) -> str:
     """Build a new tool for a need that no tool covers, run it once for this
     request, and save it when it works. Or build a module into the draft of
     your own AI Studio app. The member approves each build on a card first.
@@ -2581,6 +2705,11 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             first, at most 40 characters. A Studio build only.
         pypi: True when the tool needs a Python package from PyPI. A tool
             build only.
+        write_scopes: The write scopes the tool needs, for example
+            ["crm:write"]. Leave it out for a tool that only reads. The card
+            shows them to the member. The test and the first run make no
+            write. When the tool is saved, run_tool makes each write, and
+            the member answers a card for each one. A tool build only.
 
     Returns:
         Whether the tool passed, ran and was saved, and the result of its
@@ -2597,6 +2726,13 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
     if turn is None or not build_tool_open(turn[0]):
         return REFUSED_OFF
     org, member, thread, run = turn
+    # SBX-5c2b (§12.6 decision 9): the write scopes of the call are the
+    # approved write scopes after the card, which shows them. A Studio build
+    # runs nothing, so it takes none.
+    writes, why_writes = _call_writes(
+        write_scopes, studio=_studio_form(gap_id, package_id, based_on, module))
+    if why_writes is not None:
+        return REFUSED_INPUT.format(why=why_writes)
     if _studio_form(gap_id, package_id, based_on, module):
         # CE-3b-1: the Studio form. The checks before the card read the
         # store (R5). The card always shows, and the build never runs inline.
@@ -2648,7 +2784,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         # Task 5530 (§12.4 decision 12): an inline build uses the packages of
         # the image only, so a need of a PyPI package always shows the card.
         # A gap that a member's build ask made always shows the card too.
-        inline = (inline_on(org) and not marked and not pypi
+        # SBX-5c2b: a tool that writes always shows the card, because the
+        # card is where the member approves its write scopes.
+        inline = (inline_on(org) and not marked and not pypi and not writes
                   and not asked_gap(org, run, gap))
         if inline:
             if not _claim_inline_run(org, run):
@@ -2662,7 +2800,7 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             # (done-when 6), and a read of the organization's own records is
             # not "from outside".
             title, detail, context = _card(
-                row.need, scopes, marked and await egress.session_is_marked())
+                row.need, scopes, marked and await egress.session_is_marked(), writes)
             approved = await request_confirmation(
                 title, detail, context,
                 non_interactive_default="deny",
@@ -2695,8 +2833,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         async with quiet, progress_notice.hold_alive(_beat_ceiling(build=True)):
             stack = contextlib.AsyncExitStack()
             build = await _enter_chat_build(
-                stack, lambda: start_build(scopes, gap_id=gap, image_only=inline), turn,
-                gap=gap, inline=inline, started=started)
+                stack, lambda: start_build(scopes, gap_id=gap, image_only=inline,
+                                           approved_writes=writes),
+                turn, gap=gap, inline=inline, started=started)
             if isinstance(build, str):
                 return build
             return await _build_run_persist(
@@ -2778,6 +2917,12 @@ async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
             result = _result_text(build.run_result.value)
             if inline:
                 return SAVED_INLINE.format(result=result)
+            if build.checked is not None and build.checked.package.write_scopes:
+                # SBX-5c2b (decision 9, option b1): the first run was dry.
+                return SAVED_WRITES.format(
+                    gap=gap, rounds=rounds, version=version.version,
+                    package=version.package_id, writes=build.run_result.dry_writes,
+                    result=result)
             return SAVED.format(gap=gap, rounds=rounds, version=version.version,
                                 package=version.package_id, result=result)
     wall_ms = int((time.monotonic() - started) * 1000)
@@ -3155,8 +3300,10 @@ def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,
                   ) -> tuple[tuple[str, ...] | None, str | None, str | None]:
     """The cleaned scopes and the gap id of a call, or the fixed refusal of
     a bad argument, before the card and the acquire. A write scope is not a
-    read scope of the door, so it refuses here, on each path (SBX-20b,
-    decision 12, until SBX-5c2)."""
+    read scope of the door, so it refuses here as a read scope, on each path
+    (SBX-20b, decision 12). The write scopes of a call have their own
+    argument (:func:`_clean_write_scopes`, SBX-5c2b). A tool that only
+    writes still sends one read scope."""
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
         return None, None, REFUSED_INPUT.format(why=_scopes_why(read_scopes))
@@ -3323,12 +3470,13 @@ def _log_run(org: str, run: str, package: str, version: int | None, backend: str
 
 async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     """Run a saved tool of the member again, with no build. Call it only
-    when find_tools names a pkg: id and tells you to call run_tool. The run
-    happens in a sandbox.
+    when find_tools names a pkg: id and tells you to call run_tool, or when
+    the saved answer of build_tool names a pkg: id and tells you to call
+    run_tool. The run happens in a sandbox.
 
     Args:
-        package_id: The pkg: id from the answer of find_tools, for example
-            "pkg:<id>".
+        package_id: The pkg: id from the answer of find_tools or of
+            build_tool, for example "pkg:<id>".
         inputs: The input of this request, a JSON object of at most 16384
             bytes. It must match the input_schema of the tool.
 
@@ -4105,7 +4253,7 @@ It is the only step that can read Metorite data. You have at most 3 smoke tests.
 The package holds exactly these five files:
 1. `tool.json`: one JSON object with `input_schema`, `output_schema`, \
 `read_scopes` and `write_scopes`. `read_scopes` holds only scopes of the list \
-below. `write_scopes` is `[]`.
+below. {write_rule}
 2. `main.py`: it reads its input from `/workspace/.run/input.json` and \
 writes one JSON value to `/workspace/outputs/result.json`. It reads Metorite \
 data with `import metorite_door as md` and `md.Door(timeout_s=30).get(path)`.
@@ -4134,20 +4282,41 @@ _LOCK_RULE = ("one line `<name>==<version>` for each package that main.py import
               "Each package must have one of these licences: " + _pc_licences() + ". "
               "Each release must be at least 14 days old. Prefer a pure-Python package "
               "with few dependencies. Leave it empty when the image packages are enough.")
+#: SBX-5c2b (§12.6 decision 9, option b1): the rule of ``write_scopes`` in
+#: the session text. A build with no approved write scope keeps ``[]``. A
+#: build with approved write scopes learns that the test and the first run
+#: are dry, so its ``main.py`` must not stop on the answer of a dry write.
+_WRITE_RULE_NONE = "`write_scopes` is `[]`."
+_WRITE_RULE = ("`write_scopes` holds only the write scopes that the first message lists as "
+               "approved, and no other. A write goes through `md.Door().batch(rows)`: each "
+               "row is `{\"method\", \"path\", \"body\"}` for one route that the first "
+               "message lists. In `smoke_test` and in the first run, no write is made: each "
+               "row comes back with status 403 and the code `sandbox_read_only`, and the host "
+               "counts it. `main.py` must not stop with an error on that answer. It must put "
+               "in its result what it tried to write. Each write of the saved tool later asks "
+               "the member on a card.")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 
 
-def _session_instructions(*, image_only: bool = False) -> str:
+def _session_instructions(*, image_only: bool = False, writes: bool = False) -> str:
     """The text of the build session. *image_only* (an inline build) puts the
-    rule "leave requirements.lock empty" in place of the lock rule."""
+    rule "leave requirements.lock empty" in place of the lock rule. *writes*
+    (SBX-5c2b) puts the rule of the approved write scopes in place of
+    "`write_scopes` is `[]`"."""
     return _SESSION_INSTRUCTIONS.replace(
-        "{lock_rule}", _LOCK_RULE_IMAGE_ONLY if image_only else _LOCK_RULE)
+        "{lock_rule}", _LOCK_RULE_IMAGE_ONLY if image_only else _LOCK_RULE,
+    ).replace("{write_rule}", _WRITE_RULE if writes else _WRITE_RULE_NONE)
 
 
-def _session_task(need: str, brief: str, scopes: tuple[str, ...]) -> str:
+def _session_task(need: str, brief: str, scopes: tuple[str, ...],
+                  writes: Iterable[str] = ()) -> str:
     """The first message of the session: the need of the gap row, the
-    approved scopes, the routes of the door, and the brief of the model."""
+    approved scopes, the routes of the door, and the brief of the model.
+    SBX-5c2b: *writes* are the approved write scopes. The message lists them
+    with the routes of a write, so the model knows which write scopes it may
+    put in ``tool.json``. The scopes and the routes are fixed text of the
+    door manifest, never text of the member."""
     from acb_common.app_manifests import SANDBOX_APPS, SANDBOX_BUILD_READ_SCOPES
     from acb_common.tool_refusals import data
 
@@ -4158,13 +4327,22 @@ def _session_task(need: str, brief: str, scopes: tuple[str, ...]) -> str:
     routes = sorted(f"{row.method} {row.path} ({app.read_scope})"
                     for app in SANDBOX_APPS if app.read_scope in scopes
                     for row in app.routes if row.sandbox and not row.sandbox_post_read)
-    return "\n".join([
+    granted = tuple(sorted(writes))
+    lines = [
         f"The need of the member: {data(need)}",
         f"The approved read scopes: {', '.join(scopes)}",
         "The routes that the tool may read:",
         *(f"- {r}" for r in routes),
-        f"The brief: {data(brief)}",
-    ])
+    ]
+    if granted:
+        written = sorted(f"{row.method} {row.path} ({app.write_scope})"
+                         for app in SANDBOX_APPS if app.write_scope in granted
+                         for row in app.routes if row.sandbox_write)
+        lines += [f"The approved write scopes: {', '.join(granted)}",
+                  "The routes that the tool may write, in a row of a batch:",
+                  *(f"- {r}" for r in written)]
+    lines.append(f"The brief: {data(brief)}")
+    return "\n".join(lines)
 
 
 class PackageFileStore:
@@ -4536,7 +4714,8 @@ def _session_agent(build: ToolBuild, done: asyncio.Event) -> Any:
     client = code_session.harness_client(model, agent="tool-builder", source=BUILD_TOOL)
     return code_session.coding_harness_agent(
         client, name="tool-builder",
-        instructions=_session_instructions(image_only=build.image_only),
+        instructions=_session_instructions(image_only=build.image_only,
+                                           writes=bool(build.approved_writes)),
         tools=_session_tools(build, done), store=_store_of(build), skills=None,
         middleware=_session_pin(), **code_session.HARNESS_FLAGS,
     )
@@ -4554,7 +4733,8 @@ async def _build_session(build: ToolBuild, *, need: str, brief: str,
     done = asyncio.Event()
     agent = _session_agent(build, done)
     session = agent.create_session()
-    first = task if task is not None else _session_task(need, brief, scopes)
+    first = task if task is not None else _session_task(need, brief, scopes,
+                                                         build.approved_writes)
     work = asyncio.ensure_future(agent.run(first, session=session))
     stop = asyncio.ensure_future(done.wait())
     try:

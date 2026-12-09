@@ -297,6 +297,141 @@ async def test_an_unknown_revoke_reason_raises_before_any_sql(fake_run) -> None:
     assert fake_run == []
 
 
+# ── The global ceiling of starts (LNK-OPEN-ab, §3.8.12 row b) ───────────────
+
+
+class _CountSession(_Session):
+    """The fake session, with a set count of the starts of every source."""
+
+    def __init__(self, sql: list[str], every: int, params: list[dict[str, Any]]) -> None:
+        super().__init__(sql)
+        self.every = every
+        self.params = params
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.params.append(dict(params or {}))
+        if "start_window" in (params or {}):
+            self.sql.append(str(statement))
+            if "count(*)" in str(statement):
+                return _Result([], scalar=self.every)
+            return _Result([], scalar=1234)  # the retry of the ceiling
+        return await super().execute(statement, params)
+
+
+def _counted_run(monkeypatch, every: int) -> tuple[list[str], list[dict[str, Any]]]:
+    sql: list[str] = []
+    params: list[dict[str, Any]] = []
+    monkeypatch.setattr(cp, "_ceiling_alert_at", None)
+
+    async def _run(work: Any) -> Any:
+        return await work(_CountSession(sql, every, params))
+
+    monkeypatch.setattr(agent_tokens, "_run", _run)
+    return sql, params
+
+
+def test_the_alert_and_the_ceiling_are_the_owners_numbers_over_one_hour() -> None:
+    """Row b: the owner chose alert at 2000 and refuse at 20000 (task 5797,
+    answer 5211849a, 2026-12-09)."""
+    assert cp.START_ALERT == 2000 and cp.START_CEILING == 20000
+    assert cp.START_WINDOW_S == 3600
+    assert cp.START_LIMIT < cp.START_ALERT < cp.START_CEILING
+
+
+async def test_a_start_at_the_ceiling_is_refused_and_writes_no_row(keys, monkeypatch) -> None:
+    sql, params = _counted_run(monkeypatch, cp.START_CEILING + 3)
+    with structlog.testing.capture_logs() as logs, pytest.raises(cp.StartCeiling) as refused:
+        await cp.start(cp.check_start(START_BODY), "203.0.113.7")
+    assert refused.value.retry_after == 1234
+    assert [p["over"] for p in params if "over" in p] == [3]
+    assert not any("INSERT INTO connector_pairing" in s for s in sql), sql
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["refused"] is True
+    assert errors[0]["starts"] == cp.START_CEILING + 3
+
+
+async def test_the_start_that_reaches_the_alert_succeeds_with_one_error_line(keys,
+                                                                             monkeypatch) -> None:
+    _sql, params = _counted_run(monkeypatch, cp.START_ALERT - 1)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert errors[0]["starts"] == cp.START_ALERT and errors[0]["refused"] is False
+    assert not [p for p in params if "over" in p]
+
+
+@pytest.mark.parametrize("every", [cp.START_ALERT, cp.START_ALERT + 500, cp.START_CEILING - 1])
+async def test_a_start_between_the_alert_and_the_ceiling_succeeds(every: int, keys,
+                                                                  monkeypatch) -> None:
+    """Row b: the alert refuses nothing. Only the ceiling refuses."""
+    sql, _params = _counted_run(monkeypatch, every)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert any("INSERT INTO connector_pairing" in s for s in sql), sql
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["starts"] == every + 1
+
+
+async def test_a_start_below_the_alert_writes_no_error_line(keys, monkeypatch) -> None:
+    _counted_run(monkeypatch, cp.START_ALERT - 2)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_global_lock_comes_after_the_lock_of_the_source(keys, monkeypatch) -> None:
+    """One lock order for every start, so two starts never deadlock."""
+    _, params = _counted_run(monkeypatch, 0)
+    await cp.start(cp.check_start(START_BODY), "203.0.113.7")
+    locks = [p["key"] for p in params if "key" in p]
+    assert locks == ["connector-pair-start:203.0.113.7", "connector-pair-start-all"]
+
+
+# ── The share of one org in the pause (LNK-OPEN-ab, §3.8.12 row a) ──────────
+
+
+class _MissDb:
+    def __init__(self, all_misses: int, org_misses: int) -> None:
+        self.row = _Row(all_misses=all_misses, org_misses=org_misses)
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append((str(statement), dict(params or {})))
+        return _Result([self.row], scalar=self.row.all_misses)
+
+
+def test_the_share_is_one_named_constant_that_binds() -> None:
+    """Review round 1: the lock of one org allows about 20 wrong codes an
+    hour, so a share must be under that to bind."""
+    hour_per_org = cp.MISS_LIMIT * (cp.PAUSE_WINDOW_S // cp.MISS_WINDOW_S)
+    assert cp.ORG_PAUSE_SHARE == 10 and hour_per_org > cp.ORG_PAUSE_SHARE
+
+
+@pytest.mark.parametrize(("org_misses", "logged"), [(0, 1), (9, 1), (10, 0), (80, 0)])
+async def test_a_miss_crosses_the_pause_only_inside_the_share_of_its_org(
+        org_misses: int, logged: int) -> None:
+    db = _MissDb(cp.PAUSE_LIMIT, org_misses)
+    with structlog.testing.capture_logs() as logs:
+        await cp.record_miss(db, ORG)
+    errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
+    assert len(errors) == logged, (org_misses, errors)
+
+
+async def test_the_counts_of_the_pause_take_the_share_of_each_org() -> None:
+    db = _MissDb(0, 0)
+    await cp.record_miss(db, ORG)
+    counted = [p for s, p in db.sql if "all_misses" in s]
+    assert counted and counted[0]["org_share"] == cp.ORG_PAUSE_SHARE
+    assert counted[0]["org"] == ORG
+    gate_db = _MissDb(0, 0)
+    gate_db.row = _Row(all_misses=0, org_misses=0, org_retry=None, pause_retry=None)
+    assert await cp.gate(gate_db, ORG) is None
+    [(statement, params)] = gate_db.sql
+    assert params["org_share"] == cp.ORG_PAUSE_SHARE
+    assert "PARTITION BY organization_id" in statement
+
+
 # ── The edge routes ─────────────────────────────────────────────────────────
 
 
@@ -372,6 +507,31 @@ async def test_a_start_over_its_limit_is_429(edge_on, flag_on, monkeypatch) -> N
     monkeypatch.setattr(cp, "start", _limited)
     res = await _edge("/connectors/pair/start", body=START_BODY)
     assert res.status_code == 429 and res.headers["cache-control"] == "no-store"
+
+
+async def test_a_start_over_the_ceiling_is_the_same_429(edge_on, flag_on, keys, monkeypatch) -> None:
+    """Row b: the ceiling answers as the limit of one source does."""
+    _counted_run(monkeypatch, cp.START_CEILING)
+    res = await _edge("/connectors/pair/start", body=START_BODY)
+    assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
+    assert res.headers["cache-control"] == "no-store" and res.headers["retry-after"] == "1234"
+
+
+async def test_the_error_line_of_the_ceiling_is_once_in_ten_minutes(keys, monkeypatch) -> None:
+    """Review round 1: each refill at the ceiling crosses it again. One
+    process writes the line at most once in 10 minutes."""
+    clock = [1000.0]
+    monkeypatch.setattr(cp, "_monotonic", lambda: clock[0])
+    _counted_run(monkeypatch, cp.START_ALERT - 1)
+    with structlog.testing.capture_logs() as logs:
+        for step in (0, 60, 539):
+            clock[0] += step
+            assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+        first = len([e for e in logs if e.get("event") == "connector_pair.start_ceiling"])
+        clock[0] += 1
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert first == 1 and len(errors) == 2
 
 
 @pytest.mark.parametrize("answer", [cp.PENDING, cp.SLOW_DOWN, cp.EXPIRED])

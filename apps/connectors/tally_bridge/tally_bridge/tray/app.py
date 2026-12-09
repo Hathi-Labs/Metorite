@@ -6,19 +6,27 @@ runs it with a fake icon. ``run_tray`` is the Windows entry: it imports
 tests never need them.
 
 **The click.** The setup page refuses a request with no setup key, and the
-guard stays as it is. A click makes a new key with the command that the
-installer uses (``setup-link --url-file``). That command replaces the setup
-secret in ``secrets.bin``, and only SYSTEM and the administrators may write
-that file. So the click starts the command with a Windows consent prompt
-(``runas``, UAC), and it opens the address that the command wrote. A person
-who is not an administrator sees the prompt and cannot go on, which is the
-rule: no user right on the secret store changes. The installer opens
-``status.json`` for read only, in its own folder.
+guard stays as it is. CONN-7h: on Windows, a click first asks the setup pipe
+of the service (``request_setup_key``). The service gives the setup address
+with a new key that lives 15 minutes, with no consent prompt
+(``windows/setup_pipe.py``). It gives it to the person who installed the
+program, and to an administrator whose token is elevated or has UAC off. An
+administrator with a filtered token gets the consent prompt.
+
+When the pipe fails (no service, a refusal, a timeout), the click falls back
+to the command that the installer uses (``setup-link --url-file``). That
+command replaces the setup secret in ``secrets.bin``, and only SYSTEM and the
+administrators may write that file. So the click starts the command with a
+Windows consent prompt (``runas``, UAC), and it opens the address that the
+command wrote. A person who is not an administrator sees the prompt and
+cannot go on, which is the rule: no user right on the secret store changes.
+The installer opens ``status.json`` for read only, in its own folder.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 import webbrowser
 from collections.abc import Callable
@@ -37,6 +45,7 @@ from tally_bridge.tray.status import (
     read_status,
     state_of,
 )
+from tally_bridge.windows import setup_pipe
 
 log = logging.getLogger("tally_bridge.tray")
 
@@ -74,13 +83,60 @@ def setup_link_params(url_file: Path) -> str:
     return f'setup-link --windows --url-file "{url_file}"'
 
 
+#: CONN-7h: ``exchange(pipe_path, request, timeout_s)`` sends one request on
+#: the setup pipe and returns the answer bytes. It may raise any error.
+Exchange = Callable[[str, bytes, float], bytes]
+#: Seconds that the click waits for the setup pipe before the consent prompt.
+PIPE_TIMEOUT_S = 3.0
+_PIPE_QUERY = re.compile(r"\Ak=[A-Za-z0-9_-]{43}\Z")
+
+
+def request_setup_key(
+    pipe_name: str = setup_pipe.PIPE_PATH,
+    timeout_s: float = PIPE_TIMEOUT_S,
+    opener: Exchange | None = None,
+) -> str | None:
+    """CONN-7h: the setup address from the setup pipe of the service, or None
+    when the pipe fails. The answer must be ``http://127.0.0.1:<port>/setup``
+    with one key of 43 characters and nothing more. Nothing of the answer
+    goes to the log."""
+    exchange = opener or setup_pipe.exchange
+    try:
+        raw = exchange(pipe_name, setup_pipe.REQUEST, timeout_s)
+    except Exception as exc:  # pywintypes.error is not an OSError
+        log.info("The setup pipe did not answer (%s).", type(exc).__name__)
+        return None
+    if not isinstance(raw, bytes) or not raw or len(raw) > setup_pipe.MAX_ANSWER:
+        return None
+    try:
+        url = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    if not _is_local(url):
+        return None
+    parts = urlsplit(url)
+    if parts.path != "/setup" or parts.fragment or not _PIPE_QUERY.match(parts.query):
+        return None
+    return url
+
+
 def open_setup_page(
     launch: Launch,
     open_url: Callable[[str], object] = webbrowser.open,
     folder: str | None = None,
+    pipe: Callable[[], str | None] | None = None,
 ) -> str | None:
     """Make a new setup address and open it. Returns None, or one plain
-    sentence when it failed."""
+    sentence when it failed. CONN-7h: *pipe* (``request_setup_key``) goes
+    first. When it gives no address, *launch* runs as before."""
+    if pipe is not None:
+        try:
+            url = pipe()
+        except Exception:
+            url = None
+        if url is not None and _is_local(url):
+            open_url(url)
+            return None
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         url_file = Path(tmp) / "setup-url.txt"
         try:
@@ -382,7 +438,8 @@ def run_tray(
     if open_url is not None and _is_local(open_url):
         # CONN-7g: the installer's address, on a PC with no WebView2.
         webbrowser.open(open_url)
-    tray = Tray(status_path, lambda: open_setup_page(launch))
+    # CONN-7h: the setup pipe first, then the consent prompt.
+    tray = Tray(status_path, lambda: open_setup_page(launch, pipe=request_setup_key))
     stop = threading.Event()
     icon = pystray.Icon(
         "tally_bridge",
@@ -440,10 +497,10 @@ __all__ = [
     "open_setup_page",
     "refresh_icon",
     "release_mutex",
+    "request_setup_key",
     "run_tray",
     "run_tray_macos",
     "setup_link_params",
     "take_mutex",
-    "title",
     "title",
 ]

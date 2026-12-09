@@ -79,6 +79,8 @@ const VERB: Record<string, string> = {
   nudge: "has gone quiet on",
   // WS-ALN ALN-2a — one person decides: the asker needs this member's choice.
   decision: "asks you to decide on",
+  // SW-18c — an agent's done waits for review: the reviewer, or a lead, decides.
+  agent_review: "asked you to review its work on",
 };
 
 /**

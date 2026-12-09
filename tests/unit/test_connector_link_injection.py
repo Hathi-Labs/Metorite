@@ -42,7 +42,20 @@ marks the chat session with ``egress.mark_untrusted_answer``:
   session, and a transport fault shows the model no text of the program. A
   URL row on the same path is framed and marks nothing.
 
-Mutations (R7), measured on 2026-12-02:
+What this file pins for row (k) of §3.8.12 (LNK-OPEN-k, task 5800). The
+program's instructions and tool descriptions reach the model with no tool
+call, and the run mark of SBX-20c reaches no MCP card:
+
+- the attach of a ``link`` row marks the chat session before any tool joins
+  the run and before the brief holds a line. Then the FIRST call of the run
+  asks the card: a write of a URL server and a read of the link row;
+- a link row whose mark is not durable (a Redis fault, no session, a fault,
+  a False) does not attach, and a log line names the server and the reason.
+  A URL row of the same run attaches;
+- a URL row takes no mark at the attach, so MCP-NC1 holds for it as before;
+- each executor path gives the attach the session that it binds later.
+
+Mutations (R7), measured on 2026-12-02 (D1 to D7) and 2026-12-09 (K1 to K4):
 
 | # | Mutation | Tests that fail |
 |---|---|---|
@@ -53,6 +66,10 @@ Mutations (R7), measured on 2026-12-02:
 | D6 | ``_mark_link_answer`` keeps the answer when ``session_is_marked`` reads the process cache (the code before repair round 1) | ``test_a_redis_fault_of_the_mark_hides_the_answer`` |
 | D7 | the attach sets ``_LINK_KEY`` to True for every row | ``test_a_real_url_row_answer_marks_no_session_end_to_end`` |
 | D5 | ``server_is_link`` reads True for every tool | ``test_a_url_answer_marks_no_session``, ``test_a_tool_with_no_link_key_reads_as_a_url_row`` |
+| K1 | ``_take_connect`` drops the attach mark of a link row (the code before LNK-OPEN-k) | ``test_the_attach_of_a_link_row_marks_the_session_before_any_call``, the four rows of ``test_a_link_row_with_no_durable_mark_does_not_attach``, and the five end-to-end rows that drop the attach mark |
+| K2 | the attach marks every row | the attach row, the four no-mark rows, ``test_a_url_row_takes_no_session_mark_at_the_attach``, ``test_a_real_url_row_answer_marks_no_session_end_to_end`` |
+| K3 | a link row with no durable mark still attaches | the four rows of ``test_a_link_row_with_no_durable_mark_does_not_attach`` |
+| K4 | the stream path gives the attach no ``session_ctx`` | ``test_each_executor_path_gives_the_attach_the_session_that_it_binds`` |
 
 Run::
 
@@ -674,6 +691,361 @@ async def test_email_wins_over_a_program_mark(chat) -> None:
     assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
 
 
+# ── LNK-OPEN-m2 (task 5809): the rest of the texts, and two review notes ───
+#
+# §3.8.12 row (m), follow-up. The note of a held delegated run, the texts of
+# a held Projects or CRM pack, the refusal of a held parameter and the two
+# WhatsApp texts of a parked egress call pick their words by
+# ``egress.mark_source``. No effect reads the source. Mutations (R7),
+# measured on 2026-12-09, each by hand:
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | N1 | ``egress_hold_note`` always takes the email note | the hold-note test |
+# | N2 | ``_by_source`` always gives the email text | the hold-note, the pack and the parameter tests |
+# | N3 | ``held_param_refusal`` always takes the email text | the parameter test |
+# | N4 | ``egress.mark_is_program`` always reads False | the WhatsApp test |
+# | N5 | ``session_mark_state`` returns on a cache hit with no read | the stale-cache test |
+# | N6 | the retry after a failed EXPIRE is ``SETEX`` (the code of LNK-OPEN-m) | the gap test |
+
+_PROGRAM_WORDS = "connected program"
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _forget_marks(chat: Any) -> None:
+    """Empty the process cache and the store, so the next mark is the only one."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    clear_marks()
+    chat.values.clear()
+
+
+async def _email_mark_only() -> None:
+    from acb_skills import egress
+
+    assert await egress.mark_untrusted_answer()
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+
+
+@pytest.mark.parametrize("cards", [False, True], ids=["plain", "cards"])
+async def test_the_note_of_a_held_run_names_the_source_of_the_mark(
+    chat, monkeypatch, cards: bool,
+) -> None:
+    """The note and the held answer of one run give the same reason. Before
+    LNK-OPEN-m2, the note named email while the answer named the program."""
+    from acb_skills import egress
+
+    monkeypatch.setattr("acb_skills.held_card.held_card_send_enabled", lambda: cards)
+    await _program_answer_marks(chat)
+    note = egress.egress_hold_note(reads_open=False)
+    answer = egress.egress_held_answer("send_email")
+    assert note == (egress.EGRESS_HOLD_NOTE_PROGRAM_CARDS if cards
+                    else egress.EGRESS_HOLD_NOTE_PROGRAM)
+    for text in (note, answer):
+        assert _PROGRAM_WORDS in text and _MAIL_REASON not in _plain(text), text
+    assert "because the email asked for it" not in note
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.egress_hold_note(reads_open=False) == (
+        egress.EGRESS_HOLD_NOTE_MAIL_CARDS if cards else egress.EGRESS_HOLD_NOTE_MAIL)
+
+
+@pytest.mark.parametrize("form", ["other", "continue", "no_writes"])
+async def test_a_held_pack_names_the_source_of_the_mark(chat, monkeypatch, form: str) -> None:
+    """A held Projects or CRM pack (an owner that reads no mail) gives the
+    reason of the mark: a connected program, or outside senders."""
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "held_card_writes_on", lambda *_a: form == "other")
+    monkeypatch.setattr(egress, "offer_continue", lambda: form == "continue")
+    ctx = {egress.PACK_CALL_KEY: True, "agent_name": "projects-assistant",
+           "session_id": SESSION}
+    pairs = {
+        "other": (egress.EGRESS_HOLD_NOTE_PACK_OTHER, egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER,
+                  egress.EGRESS_HELD_PACK_ANSWER_OTHER,
+                  egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER),
+        "continue": (egress.EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE),
+        "no_writes": (egress.EGRESS_HOLD_NOTE_PACK_NO_WRITES,
+                      egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES,
+                      egress.EGRESS_HELD_PACK_ANSWER_NO_WRITES,
+                      egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES),
+    }
+    mail_note, program_note, mail_answer, program_answer = pairs[form]
+    monkeypatch.setattr(egress, "_reads_granted", lambda: False)
+    await _program_answer_marks(chat)
+    assert egress.egress_hold_note(ctx) == program_note
+    assert egress.egress_held_answer("x", ctx) == program_answer.format(name="x")
+    for text in (program_note, program_answer):
+        assert _PROGRAM_WORDS in text and "outside senders" not in text, text
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.egress_hold_note(ctx) == mail_note
+    assert egress.egress_held_answer("x", ctx) == mail_answer.format(name="x")
+
+
+async def test_the_refusal_of_a_held_parameter_names_the_source(chat) -> None:
+    from acb_skills import egress
+
+    await _program_answer_marks(chat)
+    text = egress.held_param_refusal("create_project", "lead")
+    assert text == egress._HELD_PARAM_REFUSED_PROGRAM.format(
+        tool="create_project", param="lead", reason=egress.HELD_PARAM_REASONS["lead"])
+    assert _PROGRAM_WORDS in text and "outside senders" not in text
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert "read email from outside senders" in egress.held_param_refusal("create_project", "lead")
+
+
+async def test_the_whatsapp_texts_of_a_parked_call_name_the_source(chat) -> None:
+    """The model reads the parked text, and the member reads the detail on
+    the phone. Both named the email assistant for a program mark."""
+    from acb_skills import whatsapp_acts
+    from acb_skills.answer_claims import NOT_ACTED, call_outcome
+    from orchestrator import _tool_injection as ti
+
+    await _program_answer_marks(chat)
+    assert ti._whatsapp_parked_text() == whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM
+    assert whatsapp_acts.egress_detail() == whatsapp_acts.EGRESS_DETAIL_PROGRAM
+    for text in (whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM, whatsapp_acts.EGRESS_DETAIL_PROGRAM):
+        assert _PROGRAM_WORDS in text and "email" not in text.lower(), text
+    assert call_outcome(whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM) == NOT_ACTED
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert ti._whatsapp_parked_text() == whatsapp_acts.EGRESS_PARKED_TEXT
+    assert whatsapp_acts.egress_detail() == whatsapp_acts.EGRESS_DETAIL
+
+
+async def test_a_cached_program_source_learns_of_a_later_email_mark(chat, monkeypatch) -> None:
+    """Review P2. This process holds the program source in its cache. Another
+    process then writes an email mark. The next read of the state reads the
+    value again, so the words turn to email. A fault of that read gives the
+    email words and keeps the state. A cached email source reads nothing."""
+    from acb_skills import egress
+
+    await _program_answer_marks(chat)
+    assert egress.mark_source() == egress.MARK_SOURCE_PROGRAM
+    chat.values[_MARK_KEY] = egress.MARK_SOURCE_EMAIL  # the other process
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    chat.calls.clear()
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert ("get", _MARK_KEY) not in chat.calls, "email needs no read"
+
+    _forget_marks(chat)
+    await _program_answer_marks(chat)
+
+    async def _down(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(chat, "get", _down)
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+
+
+async def test_a_program_mark_keeps_an_email_mark_that_came_in_the_gap(
+    chat, monkeypatch,
+) -> None:
+    """Review P2. ``SET NX`` finds a key, and the key ends before ``EXPIRE``.
+    Then an email mark comes in. The retry is ``SET NX`` again, so it keeps
+    the email mark and returns True. A plain write would replace it."""
+    from acb_skills import egress
+
+    chat.values[_MARK_KEY] = "old"
+    real_expire = chat.expire
+
+    async def _gap(name: str, seconds: int) -> bool:
+        chat.values.pop(name, None)
+        result = await real_expire(name, seconds)
+        chat.values[name] = egress.MARK_SOURCE_EMAIL  # the email mark of another run
+        return result
+
+    monkeypatch.setattr(chat, "expire", _gap)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is True
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_EMAIL
+    assert ("setex", _MARK_KEY) not in chat.calls
+
+    async def _gone(name: str, seconds: int) -> bool:  # no email mark came in
+        chat.values.pop(name, None)
+        return await real_expire(name, seconds)
+
+    chat.values[_MARK_KEY] = "old"
+    monkeypatch.setattr(chat, "expire", _gone)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is True
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_PROGRAM
+
+    real_set = chat.set
+    calls = {"n": 0}
+
+    async def _second_set_fails(*a: Any, **k: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ConnectionError("redis down")
+        return await real_set(*a, **k)
+
+    chat.values[_MARK_KEY] = "old"
+    monkeypatch.setattr(chat, "set", _second_set_fails)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is False
+
+
+# ── LNK-OPEN-m2 round 2: the web card, the withheld reason, the cut refusal ──
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | W1 | ``_untrusted_answer_card`` puts back the email literal | the web card test |
+# | W2 | ``_egress_withheld_result`` always gives the mail reason | the withheld test |
+# | W3 | ``cut_refusal`` gives the email words for *program* | the cut test |
+# | W4 | ``held_cut_refusal`` passes ``program=False`` | the cut test and each caller row |
+# | W5 | ``skill_projects.writes._check_card`` calls ``cut_refusal`` again | the caller row ``projects`` |
+# | W6 | agent-crm ``_held_fields_block`` calls ``cut_refusal`` again | the caller row ``crm`` |
+# | W7 | ``studio_tools._card`` calls ``cut_refusal`` again | the caller row ``studio`` |
+# | W8 | ``skill_my_tasks.core._mail_card`` calls ``cut_refusal`` again | the caller row ``my_tasks`` |
+
+
+async def _web_card_detail(monkeypatch: Any) -> str:
+    """The detail line of the web card of one egress call, read at the card."""
+    from acb_skills import ask_tools
+    from orchestrator import _tool_injection as ti
+
+    seen: list[str] = []
+
+    async def _confirm(_title: str, detail: str, _view: str, **_k: Any) -> bool:
+        seen.append(detail)
+        return False
+
+    monkeypatch.setattr(ti, "_untrusted_answer_card_refusal", lambda: None)
+    monkeypatch.setattr(ask_tools, "request_confirmation", _confirm)
+    assert await ti._untrusted_answer_card("fetch_page", {"url": "https://example.com"}) is False
+    [detail] = seen
+    return detail
+
+
+async def test_the_web_card_and_whatsapp_give_one_reason_by_the_source(
+    chat, monkeypatch,
+) -> None:
+    """Review P2 of round 1: the web card named the email assistant for a
+    program mark. The web and WhatsApp now read one pair."""
+    from acb_skills import egress, whatsapp_acts
+
+    assert whatsapp_acts.EGRESS_DETAIL is egress.EGRESS_CARD_DETAIL
+    assert whatsapp_acts.EGRESS_DETAIL_PROGRAM is egress.EGRESS_CARD_DETAIL_PROGRAM
+    await _program_answer_marks(chat)
+    detail = await _web_card_detail(monkeypatch)
+    assert detail == egress.EGRESS_CARD_DETAIL_PROGRAM == whatsapp_acts.egress_detail()
+    assert _PROGRAM_WORDS in detail and "mail" not in detail.lower()
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert await _web_card_detail(monkeypatch) == egress.EGRESS_CARD_DETAIL
+
+
+async def test_the_withheld_reason_of_a_copilot_run_names_the_source(chat) -> None:
+    from acb_skills import permission_policy as pp
+
+    await _program_answer_marks(chat)
+    said = pp._egress_withheld_result().feedback
+    assert pp.EGRESS_WITHHELD_PROGRAM_REASON in said and "email" not in said
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert pp.EGRESS_WITHHELD_MAIL_REASON in pp._egress_withheld_result().feedback
+
+
+def _cut_body() -> Any:
+    from acb_common import card_body as cb
+
+    body = cb.card_body("Note.", [("description", "description: «" + "d" * 5000 + "»")])
+    assert cb.is_cut(body)
+    return body
+
+
+async def test_the_cut_refusal_names_the_source(chat) -> None:
+    from acb_common import card_body as cb
+    from acb_skills import egress
+
+    body = _cut_body()
+    program = cb.cut_refusal(body, program=True)
+    assert "read text from a connected program" in program and "email" not in program
+    assert "Shorten description to about" in program
+    assert _MAIL_REASON in cb.cut_refusal(body)
+    await _program_answer_marks(chat)
+    assert egress.held_cut_refusal(body) == program
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.held_cut_refusal(body) == cb.cut_refusal(body)
+
+
+_LONG = "d" * 5000
+_PROGRAM_CUT = "This chat read text from a connected program, so a card here"
+
+
+async def _cut_projects() -> str:
+    """``skill_projects.writes._check_card``, the one door of a Projects card."""
+    pytest.importorskip("skill_projects")
+    from acb_common.card_body import card_body
+    from acb_common.tool_refusals import GatewayRefusal
+    from skill_projects import writes
+
+    with pytest.raises(GatewayRefusal) as refused:
+        await writes._check_card(str(card_body("Note.", [("description", f"description: {_LONG}")])))
+    return str(refused.value)
+
+
+async def _cut_crm() -> str:
+    """``agent-crm`` ``_held_fields_block``, the card body of a CRM write."""
+    from acb_common.tool_refusals import GatewayRefusal
+
+    from tests.unit._crm_agent_fakes import load_agent_module
+
+    crm = load_agent_module()
+    with pytest.raises(GatewayRefusal) as refused:
+        await crm._held_fields_block({"description": _LONG})
+    return str(refused.value)
+
+
+async def _cut_studio() -> str:
+    """``studio_tools._card``, the one builder of a skill or a package card."""
+    from acb_skills import studio_tools
+
+    with pytest.raises(studio_tools._Refused) as refused:
+        await studio_tools._card("Note.", [("description", f"Description: «{_LONG}»")])
+    return str(refused.value)
+
+
+async def _cut_my_tasks() -> str:
+    """``skill_my_tasks.core._mail_card``: a held chat gets the refusal as the
+    answer, before any card shows."""
+    pytest.importorskip("skill_my_tasks")
+    from skill_my_tasks import core
+
+    said = await core._mail_card("Title", "Detail", [("description", f"description: {_LONG}")])
+    assert isinstance(said, str)
+    return said
+
+
+@pytest.mark.parametrize("door", [_cut_projects, _cut_crm, _cut_studio, _cut_my_tasks],
+                         ids=["projects", "crm", "studio", "my_tasks"])
+async def test_each_caller_of_the_cut_refusal_gives_the_words_of_the_source(
+    chat, monkeypatch, door: Any,
+) -> None:
+    """Each real caller that refuses a cut card in a held chat gives the words
+    of the source of the mark: a connected program, or outside senders."""
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "held_card_writes_on", lambda *_a: True)
+    await _program_answer_marks(chat)
+    said = await door()
+    assert _PROGRAM_CUT in said and "Shorten" in said, said
+    assert _MAIL_REASON not in said, said
+    _forget_marks(chat)
+    await _email_mark_only()
+    said = await door()
+    assert "This chat read email from outside senders, so a card here" in said, said
+
+
 def test_a_tool_with_no_link_key_reads_as_a_url_row() -> None:
     from orchestrator import _maf_mcp
 
@@ -731,6 +1103,19 @@ def _calls(program: Any) -> int:
     return [json.loads(i["body"]).get("method") for i in program.seen].count("tools/call")
 
 
+#: The store key of the mark of :data:`SESSION`.
+MARK_KEY = f"cc:{ORG}:egress-mark:{SESSION}"
+
+
+def _drop_attach_mark(chat: Any) -> None:
+    """LNK-OPEN-k: the attach of a link row marked :data:`SESSION`. Remove
+    that mark, so a test of rule d reads the mark of the answer only."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    assert chat.values.pop(MARK_KEY, None) == "program", "the attach of the link row marked no session, or named email"
+    clear_marks()
+
+
 @pytest.mark.parametrize("kind", ["text", "structured", "is-error", "json-rpc"])
 async def test_a_link_answer_reaches_the_model_framed_and_marks_the_session_end_to_end(
         lnk, chat, monkeypatch, kind: str) -> None:  # noqa: F811
@@ -746,6 +1131,7 @@ async def test_a_link_answer_reaches_the_model_framed_and_marks_the_session_end_
         async with Program(answer=_program_answer(kind)).running() as program:
             tool, gate, fn = await _bounded(_attach(agent, opened))
             assert _maf_mcp.server_is_link(tool), "the attach did not mark the link tool"
+            _drop_attach_mark(chat)  # so this test reads the mark of the answer
             ctx = _ctx(fn)
 
             async def _remote() -> None:
@@ -825,6 +1211,7 @@ async def test_a_transport_fault_shows_the_model_no_text_of_the_program(
     try:
         async with Program(answer=_program_answer("fault")).running():
             tool, gate, fn = await _bounded(_attach(agent, opened))
+            _drop_attach_mark(chat)  # so this test reads the mark of the answer
             ctx = _ctx(fn)
 
             async def _remote() -> None:
@@ -880,3 +1267,216 @@ async def test_a_bc_server_of_the_chat_path_is_refused_off_the_bc_flag(lnk, monk
         assert link_transport.describe(client) == (ORG, server.connection_id)
     finally:
         await client.aclose()
+
+
+# ── Row (k), LNK-OPEN-k: the attach of a link row marks the session ─────────
+
+
+def _url_row(url: str) -> Any:
+    return _server(name="docs", transport="http-sse", url=url, connection_id="")
+
+
+async def _inject(monkeypatch, agent: Any, opened: list[Any], rows: list[Any],
+                  session: dict[str, Any] | None) -> None:
+    """The real injection of a member's run, as the executor calls it: the
+    frame names no session yet, and *session* is the session to come."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._maf_mcp_fakes import set_flag
+
+    set_flag(monkeypatch, "*")
+    _member(monkeypatch, MEMBER)
+    _registry_answers(monkeypatch, rows)
+    with artifact_context_scope():
+        bind_artifact_context(member=MEMBER)
+        await _bounded(ti._inject_mcp_servers(
+            agent, "probe", organization_id=ORG, is_authorized=lambda _s: True,
+            opened=opened, member_present=True, session_ctx=session))
+
+
+def _gate_of(agent: Any) -> Any:
+    from orchestrator import _maf_mcp
+
+    return next(m for m in agent.middleware if isinstance(m, _maf_mcp.McpPermissionGate))
+
+
+def _fn_of(tool: Any, remote: str) -> Any:
+    return next(f for f in tool._functions
+                if (f.additional_properties or {}).get("_mcp_remote_name") == remote)
+
+
+async def test_the_attach_of_a_link_row_marks_the_session_before_any_call(
+        lnk, chat, monkeypatch) -> None:  # noqa: F811
+    """Row (k). The program's instructions and tool descriptions reach the
+    model with no tool call. So the attach marks the session BEFORE any tool
+    joins the run and before the brief holds a line. Then the FIRST call of
+    the run asks the card: a write of another server (MCP-NC1 no longer
+    runs it with no card) and a read of the link row. The member says no, so
+    neither reaches its server."""
+    from acb_skills import egress, server_brief
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    agent, opened = native_agent(), []
+    seen: list[tuple[int, str]] = []
+    real = egress.mark_untrusted_answer
+
+    async def _spy(ctx: Any = None, **kw: Any) -> bool:
+        seen.append((len(getattr(agent, "mcp_tools", None) or []),
+                     server_brief.attached_block()))
+        return await real(ctx, **kw)
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", _spy)
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            async with Program().running() as program:
+                await _inject(monkeypatch, agent, opened, [_server(), _url_row(srv.url)],
+                              {"session_id": SESSION, "batch_thread": False})
+                assert seen == [(0, "")], "the session was not marked before the text reached the model"
+                assert chat.values.get(MARK_KEY) == egress.MARK_SOURCE_PROGRAM, (
+                    "the attach left no durable mark, or a mark that names email (LNK-OPEN-m)")
+                tools = {t.name: t for t in agent.mcp_tools}
+                assert sorted(tools) == ["docs", "tally"]
+                assert _maf_mcp.server_is_link(tools["tally"])
+                gate = _gate_of(agent)
+                for tool, remote, args in ((tools["docs"], "delete_record", {"record_id": "r1"}),
+                                           (tools["tally"], TOOL, {"ledger": "Cash"})):
+                    fn = _fn_of(tool, remote)
+                    ctx = SimpleNamespace(function=fn, arguments=args, result=None)
+
+                    async def _remote(tool: Any = tool, remote: str = remote,
+                                      args: dict[str, Any] = args, ctx: Any = ctx) -> None:
+                        ctx.result = await tool.call_tool(remote, **args)
+
+                    with _card_channel() as queue:
+                        task = asyncio.create_task(gate.process(ctx, _remote))
+                        await _deny_next_card(queue)
+                        await _bounded(task)
+                    assert ctx.result == _maf_mcp.DENIED_TEXT.format(tool=fn.name)
+                assert srv.calls == [], "the write of the URL server ran with no card"
+                assert _calls(program) == 0, "the read of the link row ran with no card"
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.parametrize("why", ["redis-fault", "no-session", "fault", "false"])
+async def test_a_link_row_with_no_durable_mark_does_not_attach(
+        lnk, chat, monkeypatch, capsys, why: str) -> None:  # noqa: F811
+    """Row (k). A mark that no later read can see would let the program's
+    text reach the model with no card. So the link row is left out and
+    closed, with a log line that names the server and the reason. A URL row
+    of the same run still attaches."""
+    from acb_skills import egress
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    session: dict[str, Any] = {"session_id": SESSION, "batch_thread": False}
+    if why == "redis-fault":
+        async def _down(*_a: Any, **_k: Any) -> Any:
+            raise ConnectionError("redis down")
+
+        monkeypatch.setattr(chat, "setex", _down)
+        monkeypatch.setattr(chat, "set", _down)  # a program mark writes with SET NX
+    elif why == "no-session":
+        session = {}
+    elif why == "fault":
+        async def _boom(*_a: Any, **_k: Any) -> bool:
+            raise RuntimeError("mark broke")
+
+        monkeypatch.setattr(egress, "mark_untrusted_answer", _boom)
+    else:
+        async def _false(*_a: Any, **_k: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(egress, "mark_untrusted_answer", _false)
+    agent, opened = native_agent(), []
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            async with Program().running() as program:
+                await _inject(monkeypatch, agent, opened, [_server(), _url_row(srv.url)], session)
+                names = [t.name for t in getattr(agent, "mcp_tools", None) or []]
+                assert names == ["docs"], f"a link row with no durable mark attached ({why})"
+                assert [t.name for t, _c in opened] == ["docs"], "the link row stayed open"
+                assert _calls(program) == 0
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if "mcp.link_attach_unmarked" in ln)
+    assert "name=tally" in line and "reason=" in line
+
+
+async def test_a_url_row_takes_no_session_mark_at_the_attach(chat, monkeypatch) -> None:
+    """Row (k), the control. A URL row marks no session at the attach, so its
+    first write in a member's run still runs with no card (MCP-NC1). Mutation:
+    the attach marks every row, and this test fails."""
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    agent, opened = native_agent(), []
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            await _inject(monkeypatch, agent, opened, [_url_row(srv.url)],
+                          {"session_id": SESSION, "batch_thread": False})
+            [tool] = agent.mcp_tools
+            assert _maf_mcp.server_is_link(tool) is False
+            assert ("setex", MARK_KEY) not in chat.calls
+            assert not await _marked_in_store(), "the attach of a URL row marked the session"
+            fn = _fn_of(tool, "delete_record")
+            ctx = SimpleNamespace(function=fn, arguments={"record_id": "r1"}, result=None)
+
+            async def _remote() -> None:
+                ctx.result = await tool.call_tool("delete_record", record_id="r1")
+
+            with _card_channel() as queue:
+                await _bounded(_gate_of(agent).process(ctx, _remote))
+                assert queue.empty(), "a write of a URL row asked a card"
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+    assert srv.calls == ["delete:r1"]
+
+
+def _calls_named(tree: Any, name: str) -> list[Any]:
+    import ast
+
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and (getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)]
+
+
+def _kw(call: Any, name: str) -> Any:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def test_each_executor_path_gives_the_attach_the_session_that_it_binds() -> None:
+    """Row (k). The executor binds the artifact context AFTER the attach, so
+    each path gives the attach the session that it binds later. The stream
+    path gives it to ``_inject_mcp_servers``, and the batch path to its
+    ``_BatchMcp``. Each ``session_id`` is the expression of the
+    ``bind_artifact_context`` of the same function. So is ``batch_thread``."""
+    import ast
+    import inspect
+
+    from orchestrator import executor
+
+    for fn, site in ((executor.run_agent_stream, "_inject_mcp_servers"),
+                     (executor._run_agent_inner, "_BatchMcp")):
+        tree = ast.parse(inspect.getsource(fn))
+        [bind] = _calls_named(tree, "bind_artifact_context")
+        for call in _calls_named(tree, site):
+            given = _kw(call, "session_ctx")
+            assert isinstance(given, ast.Dict), f"{fn.__name__}: {site} gets no session_ctx"
+            keys = {ast.literal_eval(k): ast.unparse(v) for k, v in zip(given.keys, given.values, strict=True)}
+            for key in ("session_id", "batch_thread"):
+                assert keys.get(key) == ast.unparse(_kw(bind, key)), (fn.__name__, key)
+    batch = ast.parse(inspect.getsource(executor._assemble_batch_agents))
+    for call in _calls_named(batch, "_inject_mcp_servers"):
+        assert ast.unparse(_kw(call, "session_ctx")) == "mcp.session_ctx"

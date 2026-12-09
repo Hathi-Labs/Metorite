@@ -125,6 +125,9 @@ async def start(request: Request) -> JSONResponse:
     except pairing.PairingUnavailable:
         _log.error("connector_pair.start_no_key")
         return _answer({"error": "temporarily_unavailable"}, 503, OUTAGE_RETRY_AFTER_S)
+    except pairing.StartCeiling as ceiling:
+        # The same 429 as the limit of one source, with the time the ceiling frees.
+        return _answer({"error": "rate_limited"}, 429, ceiling.retry_after)
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("connector_pair.start_failed", error=type(exc).__name__,
                      outage=is_db_outage(exc))
