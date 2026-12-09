@@ -27,7 +27,7 @@ import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageAccess } from "@/lib/studio/realDoor";
-import { type ScreenLoad, loadScreen } from "@/lib/studio/screenFiles";
+import { type ScreenLoad, loadScreen, screenCacheKey } from "@/lib/studio/screenFiles";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /**
@@ -42,12 +42,14 @@ export interface CodeScreenCellProps {
   /** The `screen` of the view: the file `screens/<Name>.tsx`, or the old folder `screens/<name>/` (L1b-2 D9). */
   screen: string;
   door: StudioDataDoor;
+  /** The `sha` of the draft files. A new one reads the screen again, so a file written after the mount shows. */
+  version?: string | null;
 }
 
-function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, screen, door, version = null }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
-  const read = useCachedResource<ScreenLoad>(`studio:screen:${access}:${pkg}:${screen}`,
+  const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, access, screen, version),
     () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
   const load = read.data;
   // A revalidation that gives the same files keeps the same map, so the frame does not mount again.
