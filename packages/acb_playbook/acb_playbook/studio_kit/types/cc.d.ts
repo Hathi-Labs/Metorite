@@ -11,6 +11,7 @@ export interface ScreenSdk {
         email: string;
         name: string;
     };
+    walk?: boolean;
     rendered?: (painted: boolean, note?: string) => void;
 }
 
