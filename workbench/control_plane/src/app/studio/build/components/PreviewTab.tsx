@@ -24,6 +24,7 @@ import { computedKeys } from "@/lib/studio/inlineEdit";
 import { noBoardReason, objectBoardBlock, tableFields } from "@/lib/studio/packagePreview";
 import { frameDoorActions, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { SAMPLE_LABEL, makeDraftDoor } from "@/lib/studio/sampleRows";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import AppPreview from "./AppPreview";
 
@@ -87,11 +88,13 @@ function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {}
   const objects = useMemo(() => draftObjects(manifest), [manifest]);
   const [own, setPhone] = useState(false);
   const phone = device ? device === "phone" : own;
+  // STU-LAND (task 5554): the code-first parts of the sample door only on the fact of the org. Off, main's rows.
+  const codeFirst = useStudioCodeFirstOn();
   const door = useMemo(
     () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields])), {
-      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
+      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
     }),
-    [pkg, hash, objects, manifest],
+    [pkg, hash, objects, manifest, codeFirst],
   );
   const picked = objects.find((o) => o.name === object) ?? objects[0];
 

@@ -21,6 +21,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { APP_PAGE, FILES_FAILED, WAITING_LINE, partOf, type IdeScreen } from "@/lib/studio/ideShell";
 import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import PreviewTab from "./PreviewTab";
 
@@ -88,9 +89,11 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
   screen: IdeScreen; pkg: string; manifest: unknown; hash: string; device: StageDevice; runKey: number;
   screensOn: boolean; onConsole: (e: CcConsoleEvent) => void;
 }) {
+  // STU-LAND (task 5554): the code-first parts of the sample door only on the fact of the org.
+  const codeFirst = useStudioCodeFirstOn();
   const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}:${runKey}`, frameDoorFields(manifest), {
-    samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest),
-  }), [pkg, hash, manifest, runKey]);
+    samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
+  }), [pkg, hash, manifest, runKey, codeFirst]);
   const phone = device === "phone";
   return (
     <div className="flex min-h-full flex-col items-center gap-2 p-4">

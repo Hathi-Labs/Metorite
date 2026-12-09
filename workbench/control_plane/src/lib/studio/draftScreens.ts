@@ -459,6 +459,51 @@ export function replaceCheck(ledger: CheckLedger, body: CheckBody): CheckLedger 
   return next;
 }
 
+/**
+ * What the check frame of one screen has seen (`DraftScreenChecker`): the compile verdict, the verdict of the first
+ * paint, the runtime errors of the frame, and whether a body went out. A new draft hash starts a new probe.
+ */
+export interface ProbeSeen {
+  outcome: ScreenCompileOutcome | null;
+  render: { painted: boolean; note: string } | null;
+  runtime: readonly string[];
+  sent: boolean;
+}
+
+/** A probe that has seen nothing. */
+export const PROBE_START: ProbeSeen = Object.freeze({ outcome: null, render: null, runtime: Object.freeze([]) as readonly string[], sent: false });
+
+/**
+ * A console event of the check frame. An error joins the runtime errors, at most `MAX_RUNTIME_LINES`. After a body
+ * went out, the error goes out at once (`resend`), so it replaces a stored ok of the same draft hash. Before that,
+ * the timer of the paint sends it. Each other level changes nothing.
+ */
+export function probeConsole(seen: ProbeSeen, e: { level: string; message: string }): { seen: ProbeSeen; resend: boolean } {
+  if (e.level !== "error" || seen.runtime.length >= MAX_RUNTIME_LINES) return { seen, resend: false };
+  return { seen: { ...seen, runtime: [...seen.runtime, e.message] }, resend: seen.sent };
+}
+
+/**
+ * The body that the check frame sends now: the compile verdict, the paint verdict and the runtime errors. A frame
+ * that never reported a paint counts as a blank screen, so an ok always holds a paint. Null before the compile answers.
+ */
+export function probeBody(seen: ProbeSeen, entry: string, basedOn: string, notes: readonly string[]): CheckBody | null {
+  if (!seen.outcome) return null;
+  // The outcome of a folder screen names `index.tsx`. The body names the path of the draft.
+  const base = checkBody(entry, basedOn, { ...seen.outcome, entry });
+  if (!base) return null;
+  const render = seen.render ?? { painted: false, note: "" };
+  return withRuntimeErrors(withRender(base, render.painted, render.note), [...notes, ...seen.runtime]);
+}
+
+/**
+ * The ledger move of a body of the check frame. A first body is offered, so one key goes out once. A body that a later
+ * runtime error made (`again`) replaces the body that this page sent for the same key, and it always goes out.
+ */
+export function reportCheck(ledger: CheckLedger, body: CheckBody, again: boolean): { ledger: CheckLedger; send: boolean } {
+  return again ? { ledger: replaceCheck(ledger, body), send: true } : offerCheck(ledger, body);
+}
+
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */
 export interface DraftPollParts {
   /** Read the draft files again. */

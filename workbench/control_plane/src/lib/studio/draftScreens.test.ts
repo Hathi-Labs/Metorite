@@ -38,6 +38,7 @@ import {
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
   MAX_RUNTIME_LINES, NO_PAINT_LINE, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRender, withRuntimeErrors,
+  PROBE_START, probeBody, probeConsole, reportCheck, type ProbeSeen,
   draftPageState, FLAT_NO_SCREEN_LINE,
 } from "./draftScreens";
 import { rootPainted } from "./rootPainted";
@@ -167,6 +168,65 @@ describe("the runtime errors of the frame (STU-CF-R2)", () => {
     });
     stop();
     expect(periods).toEqual([3_000]);
+  });
+});
+
+// STU-LAND (task 5554). The check frame of DraftScreenChecker: a console error of the frame fails the stored check.
+// Mutations, each turns a case red:
+//   - drop `resend: seen.sent` from probeConsole -> "an error after the ok goes out again and replaces it".
+//   - send an `again` body through offerCheck in reportCheck -> the same case (offerCheck refuses a held key).
+//   - drop `seen.runtime` from probeBody -> "an error before the paint settles fails the first body".
+//   - wire onConsoleEvent to anything but probeConsole and emit -> "the checker wires the frame console".
+describe("the check frame: a console error fails the stored check (STU-LAND)", () => {
+  const HASH = "c".repeat(64);
+  const ENTRY = "screens/calc/index.tsx";
+  const painted = (): ProbeSeen => ({ ...PROBE_START, outcome: outcome({ entry: "index.tsx" }), render: { painted: true, note: "" } });
+
+  it("an error after the ok goes out again and replaces it", () => {
+    const first = probeBody(painted(), ENTRY, HASH, []) as CheckBody;
+    expect(first).toMatchObject({ entry: ENTRY, based_on: HASH, ok: true, rendered: true, errors: [] });
+    const sent = reportCheck(NO_SENDS, first, false);
+    expect(sent.send).toBe(true);
+    const err = probeConsole({ ...painted(), sent: true }, { level: "error", message: "TypeError: rows.map is not a function" });
+    expect(err.resend).toBe(true);
+    const second = probeBody(err.seen, ENTRY, HASH, []) as CheckBody;
+    expect(second.ok).toBe(false);
+    expect(second.errors).toEqual([`${ENTRY}:1:1 runtime error: TypeError: rows.map is not a function`]);
+    const again = reportCheck(sent.ledger, second, true);
+    expect(again.send).toBe(true);
+    // One key, and the stored body is now the failing one.
+    expect([...again.ledger.keys()]).toEqual([sentKey(first)]);
+    expect(again.ledger.get(sentKey(first))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+
+  it("an error before the paint settles fails the first body, and waits for the timer", () => {
+    const err = probeConsole(painted(), { level: "error", message: "Unhandled rejection: boom" });
+    expect(err.resend).toBe(false);
+    const body = probeBody(err.seen, ENTRY, HASH, []) as CheckBody;
+    expect(body.ok).toBe(false);
+    expect(body.errors).toEqual([`${ENTRY}:1:1 runtime error: Unhandled rejection: boom`]);
+  });
+
+  it("a warning or a log changes nothing, and the errors stop at the cap", () => {
+    const quiet = painted();
+    for (const level of ["warn", "log", "info"]) expect(probeConsole(quiet, { level, message: "x" })).toEqual({ seen: quiet, resend: false });
+    let seen: ProbeSeen = { ...quiet, sent: true };
+    for (let i = 0; i < MAX_RUNTIME_LINES; i++) seen = probeConsole(seen, { level: "error", message: `e${i}` }).seen;
+    expect(probeConsole(seen, { level: "error", message: "one more" })).toEqual({ seen, resend: false });
+  });
+
+  it("a frame that never painted is not ok, and no compile answer sends nothing", () => {
+    expect(probeBody(PROBE_START, ENTRY, HASH, [])).toBeNull();
+    const blank = probeBody({ ...PROBE_START, outcome: outcome({ entry: "index.tsx" }) }, ENTRY, HASH, []) as CheckBody;
+    expect(blank).toMatchObject({ ok: false, rendered: false });
+  });
+
+  it("the checker wires the frame console and the ledger through these parts", () => {
+    const src = readFileSync(path.resolve(__dirname, "../../components/studio/DraftScreenChecker.tsx"), "utf8").replace(/\r\n/g, "\n");
+    expect(src).toMatch(/onConsoleEvent=\{\(e\) => \{[\s\S]*?const next = probeConsole\(seen\.current, e\);\s*seen\.current = next\.seen;\s*if \(next\.resend\) emit\(\);/);
+    expect(src).toContain("const body = probeBody(seen.current, entry, basedOn, notes);");
+    expect(src).toContain("const move = reportCheck(sends.current, body, again);");
+    expect(src).toContain("codeFirst: true,");
   });
 });
 

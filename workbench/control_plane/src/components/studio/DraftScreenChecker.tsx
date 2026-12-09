@@ -24,14 +24,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
-  type CheckBody, type CheckLedger, NO_SENDS, RUNTIME_SETTLE_MS, answerCheck, checkBody, draftScreenPaths, dueChecks, keptRead,
-  CHECK_FRAME_BOX, mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
+  type CheckBody, type CheckLedger, type ProbeSeen, NO_SENDS, PROBE_START, RUNTIME_SETTLE_MS, answerCheck, draftScreenPaths, dueChecks, keptRead,
+  CHECK_FRAME_BOX, mayStoreChecks, probeBody, probeConsole, RENDER_WAIT_MS, reportCheck, screenSource, sentKey, startDraftPoll,
 } from "@/lib/studio/draftScreens";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { getPackage } from "@/lib/studio/realDoor";
 import { droppedSampleLines, makeRefusingDoor } from "@/lib/studio/sampleRows";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import type { ScreenCompileOutcome } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /** The files are read this often while the IDE is open, so a save of Mira is checked within a few seconds. */
@@ -55,24 +54,15 @@ interface ProbeProps {
  */
 function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
   const source = useMemo(() => screenSource(files, entry), [files, entry]);
-  const outcome = useRef<ScreenCompileOutcome | null>(null);
-  const runtime = useRef<string[]>([]);
-  const sent = useRef(false);
+  // The compile verdict, the paint verdict (STU-CF-R3) and the runtime errors of the frame (`probeConsole`).
+  const seen = useRef<ProbeSeen>(PROBE_START);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // STU-CF-R3: the verdict of the first paint. null = the frame has not said yet.
-  const render = useRef<{ painted: boolean; note: string } | null>(null);
 
   const emit = useCallback(() => {
-    const found = outcome.current;
-    if (!found) return;
-    // The outcome of a folder screen names `index.tsx`. The body names the path of the draft.
-    const base = checkBody(entry, basedOn, { ...found, entry });
-    if (!base) return;
-    // A frame that never reported counts as a blank screen, so an `ok` always holds a paint.
-    const seen = render.current ?? { painted: false, note: "" };
-    const body = withRuntimeErrors(withRender(base, seen.painted, seen.note), [...notes, ...runtime.current]);
-    report(body, sent.current);
-    sent.current = true;
+    const body = probeBody(seen.current, entry, basedOn, notes);
+    if (!body) return;
+    report(body, seen.current.sent);
+    seen.current = { ...seen.current, sent: true };
   }, [entry, basedOn, report, notes]);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -87,7 +77,7 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
         onNavigate={() => undefined}
         author
         onResult={(o) => {
-          outcome.current = o;
+          seen.current = { ...seen.current, outcome: o };
           // A compile error is final for this hash, so it goes at once. An ok waits for the frame.
           if (o.error) emit();
         }}
@@ -97,16 +87,17 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
           timer.current = setTimeout(emit, RENDER_WAIT_MS);
         }}
         onRendered={(painted, note) => {
-          render.current = { painted, note };
+          seen.current = { ...seen.current, render: { painted, note } };
           if (timer.current) clearTimeout(timer.current);
           // A blank frame is final. A painted one waits for the quiet window of runtime errors.
           timer.current = setTimeout(emit, painted ? RUNTIME_SETTLE_MS : 0);
         }}
         onConsoleEvent={(e) => {
-          if (e.level !== "error" || runtime.current.length >= 5) return;
-          runtime.current.push(e.message);
-          // After the ok went out, the new error goes out too and replaces it. Before, the timer sends it.
-          if (sent.current) emit();
+          // A console error of the frame fails the check. After the ok went out, the error goes out too and replaces
+          // it (`reportCheck` with `again`). Before, the timer of the paint sends it.
+          const next = probeConsole(seen.current, e);
+          seen.current = next.seen;
+          if (next.resend) emit();
         }}
       />
     </ScreenCellBoundary>
@@ -131,7 +122,8 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   const draftKey = detail.data?.draftHash ?? sha;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const door = useMemo(() => (draft === undefined ? null : makeRefusingDoor(`${pkg}:check:${draftKey}`, frameDoorFields(draft), {
-    samples: frameDoorSamples(draft), actions: frameDoorActions(draft),
+    // The checker mounts only on the code-first fact (build/page.tsx), so it draws what a code-first org sees.
+    samples: frameDoorSamples(draft), actions: frameDoorActions(draft), codeFirst: true,
   })), [pkg, draftKey, draft !== undefined]);
   // STU-CF-R4: an own sample row that the preview would swap in silence is an error of the check.
   const sampleNotes = useMemo(
@@ -161,14 +153,9 @@ export default function DraftScreenChecker({ pkg }: { pkg: string }) {
   const report = useCallback((body: CheckBody, again: boolean) => {
     const now = latest.current;
     if (!now || now.sha !== body.based_on || !mayStoreChecks(now)) return;
-    if (again) {
-      sends.current = replaceCheck(sends.current, body);
-      send(body);
-      return;
-    }
-    const offer = offerCheck(sends.current, body);
-    sends.current = offer.ledger;
-    if (offer.send) send(body);
+    const move = reportCheck(sends.current, body, again);
+    sends.current = move.ledger;
+    if (move.send) send(body);
   }, [send]);
   const sendDue = useCallback(() => {
     const now = latest.current;
