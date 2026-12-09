@@ -113,6 +113,17 @@ function label(value: object): string {
   return JSON.stringify(value);
 }
 
+/**
+ * A column that draws the buttons of a row: a `cell`, and a header that is empty or says "Action(s)", or a key that
+ * says "actions". It stays at the right edge, so a wide table never hides it.
+ */
+export function isActionColumn(c: DataTableColumn): boolean {
+  if (!c.cell) return false;
+  const head = (c.header ?? c.label ?? c.title)?.trim();
+  return head === "" || /^actions?$/i.test(head ?? "") || (head === undefined && /^actions?$/i.test(keyOf(c)));
+}
+const STICKY_ACTION = "sticky right-0 z-20 bg-background";
+
 const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
 
 /** True while the box has columns past its right edge. The edge fade and the cue read it. */
@@ -193,7 +204,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                     key={key || label}
                     aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : undefined}
                     style={widthOf(c)}
-                    className={right ? "text-right" : undefined}
+                    className={cx(right && "text-right", isActionColumn(c) && STICKY_ACTION)}
                   >
                     {canSort ? (
                       <Button
@@ -240,7 +251,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                       <TableCell
                         key={key || c.header || c.label}
                         style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
-                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap")}
+                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap", isActionColumn(c) && STICKY_ACTION)}
                       >
                         {c.truncate ? <OverflowTip>{content}</OverflowTip> : content}
                       </TableCell>
