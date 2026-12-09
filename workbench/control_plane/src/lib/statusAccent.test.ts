@@ -24,7 +24,10 @@ import {
   type AccentHue,
   PROJECT_STATE_ORDER,
   PROJECT_STATES,
+  FLOW_STATES,
+  type FlowState,
   accentForHue,
+  flowStateTermChip,
   projectState,
   projectStateAccent,
   resolveHue,
@@ -445,5 +448,24 @@ describe("hex colours map to the six hues", () => {
 
   it("text that is not a colour still falls through", () => {
     expect(resolveHue({ color: "#12", category: "done" })).toBe("green");
+  });
+});
+
+// STU-CHAT (task 5842): the exit chip of a terminal block. The block is black in both modes.
+describe("a flow state on the black terminal block", () => {
+  const states = Object.keys(FLOW_STATES) as FlowState[];
+
+  it.each(states)("%s takes a --term-* ink, never a mode token", (state) => {
+    const cls = flowStateTermChip(state);
+    expect(cls).toMatch(/\btext-term-[a-z]+\b/);
+    expect(cls).toMatch(/\bborder-term-[a-z]+\/\d+\b/);
+    // A mode token flips with the mode, and went dark on black in light mode.
+    expect(cls).not.toMatch(/\b(?:text|border)-(?:destructive|success|warning|info|primary|muted-foreground)\b/);
+  });
+
+  it("red and green stay apart, so a failed run never reads as a passed one", () => {
+    expect(flowStateTermChip("failed")).toContain("text-term-error");
+    expect(flowStateTermChip("ok")).toContain("text-term-success");
+    expect(flowStateTermChip("running")).toContain("text-term-running");
   });
 });

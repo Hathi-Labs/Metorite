@@ -661,6 +661,25 @@ export function flowStateChip(state: FlowState): string {
   return visual.muted ? `${accent.soft} ${accent.text}` : accent.chip;
 }
 
+/**
+ * STU-CHAT (task 5842): the same hue as ink of the black terminal block. The block is black in both
+ * modes, so a mode token such as `text-destructive` goes dark on it in light mode. Each hue maps to
+ * a `--term-*` ink that `contrast.test.ts` measures on `--term-bg`.
+ */
+const TERM_INK: Record<AccentHue, string> = {
+  gray: "border-term-muted/40 text-term-muted",
+  red: "border-term-error/50 text-term-error",
+  amber: "border-term-command/50 text-term-command",
+  green: "border-term-success/50 text-term-success",
+  blue: "border-term-running/50 text-term-running",
+  violet: "border-term-keyword/50 text-term-keyword",
+};
+
+/** The exit chip of a terminal block: its border and its ink, for a flow state. */
+export function flowStateTermChip(state: FlowState): string {
+  return TERM_INK[FLOW_STATES[state].hue];
+}
+
 /* ── Pull request chip (WS-55 EA-13d, `external_agent_access.md` §12.2 item 2) ──
  *
  * The chip on a card that names one pull request of the task and its CI. This
