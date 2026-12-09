@@ -112,9 +112,13 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
 /** Knowledge write tools: a proposal lands in the review queue. */
 const KNOWLEDGE_WRITES: ReadonlySet<string> = new Set(["propose_page", "propose_edit"]);
 
-/** Tools that make a file in the chat's workspace, which Artifacts lists. */
+/**
+ * Tools that make a file in the chat's workspace, which Artifacts lists.
+ * `compute_run` (SBX-19) saves each `out/` file through `write_artifact`, so a
+ * run that wrote a file changes the list (task 3983).
+ */
 const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
-  "write_artifact", "make_document", "make_report", "package_artifacts",
+  "write_artifact", "make_document", "make_report", "package_artifacts", "compute_run",
 ]);
 
 /**

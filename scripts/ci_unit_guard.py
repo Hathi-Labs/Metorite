@@ -73,7 +73,13 @@ from pathlib import Path
 MAX_SELECTION_CHARS = 200_000
 _SAFE_PATH = re.compile(r"^tests/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
 
-DISARMED = ("CUSTOMER_CONSOLE_DATABASE_URL unset", "TENANT_LADDER_DATABASE_URL unset")
+# Task 5796: pr-check, deploy.yml and the local lane start a Redis 7 for the
+# link suites, so "LINK_R8_REDIS_URL unset" is a disarmed gate too.
+DISARMED = (
+    "CUSTOMER_CONSOLE_DATABASE_URL unset",
+    "LINK_R8_REDIS_URL unset",
+    "TENANT_LADDER_DATABASE_URL unset",
+)
 
 
 def _cases(junit_dir: Path) -> list[ET.Element]:

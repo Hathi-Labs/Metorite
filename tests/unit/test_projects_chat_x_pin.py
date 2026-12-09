@@ -148,12 +148,8 @@ PENDING_TOOL: dict[str, str] = {
     "POST /projects/my/focus-sessions": "CC-10",
     "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
     "GET /projects/my/focus-sessions": "CC-10",
-    # SW-121a (task 5037) ships the stand-in record, and SW-121c (task 5039)
-    # adds its chat tools. SW-121c deletes these lines.
-    "GET /projects/answer-stand-ins": "SW-121c",
-    "GET /projects/answer-stand-ins/candidates": "SW-121c",
-    "POST /projects/answer-stand-ins": "SW-121c",
-    "DELETE /projects/answer-stand-ins/{record_id}": "SW-121c",
+    # SW-121c (task 5039) built the chat tools of the stand-in record of
+    # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
     # route is class A and its line left this dict.
 }
@@ -162,7 +158,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "SW-121c"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
 
 
 def _class_x() -> dict[str, str]:
@@ -223,11 +219,13 @@ def test_the_counts_the_spec_states() -> None:
     SW-121c: 39 stay, and 48 in all. SW-64 (task 5462) added the steer of a
     running agent, a person act on the run panel and the map: 40 stay, and
     49 in all. EOS-3 (task 5463) added the same steer to each run of a
-    target, a person act too: 41 stay, and 50 in all."""
+    target, a person act too: 41 stay, and 50 in all. SW-121c (task 5039)
+    built the chat tools of the stand-in record, and its four routes left
+    class X: 41 stay, and 46 in all."""
     assert len(STAYS_X) == 41
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 9
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 50
+    assert len(PENDING_TOOL) == 5
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 46
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

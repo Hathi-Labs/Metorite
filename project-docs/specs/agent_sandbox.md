@@ -39,7 +39,9 @@
   merged dark (PR 2935, `be49e45e9`). SBX-5a is merged dark (2026-11-29,
   task 3804, PR 2982, `541b395f37`, migration 534). SBX-5b1 to SBX-5b4 are
   merged dark, and SBX-5c1 is merged dark (task 4232, PR 3184, `6077e312b`).
-  SBX-5c2 is not built (read 2026-12-01 at `774fb29e2`). §12.7 holds the
+  SBX-5c2 is in two parts (task 4567). SBX-5c2a is built dark on branch
+  `sbx5c2-mt-8aee071e` and is not merged (2026-12-09): the dry batch of B3
+  part (a). SBX-5c2b waits on B3 part (b). §12.7 holds the
   spec of SBX-6 (task 3805). SBX-6a (task 4799) is merged dark (PR 3380,
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
   4800) is merged dark (PR 3411, `fe4a63e52`). It holds
@@ -584,7 +586,7 @@ reading.
 | SBX-2 | Built, dark behind `SANDBOX_DOOR_ORGS` (task 3801, merged 2026-11-26, `209884bac`). Migration 503 | `SANDBOX_ROUTES` in `acb_common/app_manifests`. `acb_auth/sandbox_capabilities.py`. `tests/unit/test_sandbox_capability.py` |
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
-| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
+| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2a built dark, not merged (task 4567, B3 part (a), the dry batch). SBX-5c2b waits on B3 part (b). §12.6 holds the spec, the split and the done-when 1 to 46b (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is merged dark (PR 3740, `50354da1b0`). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). SBX-7c (task 5511), the mode `included`, merged dark (PR 3964, `d0e5149597`, 2026-12-07). The estimate on the build card and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
@@ -4943,7 +4945,8 @@ box act turns one on.
 | SBX-5b3 | 4294 | Merged (`9622a1a2a0`) | 7 to 11, 18, 20, 23, 31 to 33 pass |
 | SBX-5b4 | 4295 | Merged (PR 3154, `aae416ce68`) | 12 to 15, 24, 34, 35 pass. 25 is open |
 | SBX-5c1 | 4232 | Merged dark (PR 3184, `6077e312b`) | 28 to 30 and 36 to 39 |
-| SBX-5c2 | 4567 | Not built. Its first step is the open question B3 | 26, 27, 40 to 42 |
+| SBX-5c2a | 4567 | Built dark on branch `sbx5c2-mt-8aee071e`, not merged (2026-12-09). B3 part (a), option a1 | 43 to 45, 46, 46b |
+| SBX-5c2b | 4567 | Not built. It waits on B3 part (b) | 26, 27, 40 to 42 |
 
 The pre-work of SBX-5b (task 4231) wrote the done-when 7 to 30. It closed
 the gaps G1, G4, G6, G7 and G8 (decisions 10 to 15).
@@ -5015,9 +5018,9 @@ no route and no migration. `sandbox_capabilities.py`, its digest and
 
 The audit of 2026-11-30 (Opus) gave NO-GO for SBX-5c as written. It gave
 GO-NARROWED for the run half, after the edits B1, B2 and B4 of this
-section. The build half is SBX-5c2 (task 4567). **Open on SBX-5c2: B3**, a
-design decision of the build half. SBX-5c2 decides B3 as its first step,
-before any code.
+section. The build half is SBX-5c2 (task 4567). **B3 on SBX-5c2** is a
+design decision of the build half. The slice audit of 2026-12-09 decided
+part (a) as option a1 (SBX-5c2a). Part (b) waits for the owner.
 
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
@@ -5170,8 +5173,21 @@ SBX-5c2 (task 4567), the build half:
 
 - The build card shows the write scopes beside the read scopes, fenced.
 - `check_package` takes a write scope only when the card showed it.
-- **Open: B3.** A design decision of the build half. SBX-5c2 decides it
-  first, and records the answer here.
+- **B3 part (a), decided by the slice audit (2026-12-09): option a1.** A
+  batch from a capability with no write scope is a dry batch. This covers
+  the smoke round and a run with `write_scopes=()`. The gateway reads the
+  body and checks each row as for a write scope. It holds nothing, issues
+  no ticket and runs no row. Each row that passes gets 403
+  `sandbox_read_only` and adds 1 to the count of its write scope. Each row
+  that fails a check keeps its code and adds 1 to the dry refusal count.
+  The counts live in `acb_auth/sandbox_dry_writes.py`, outside the digest
+  of the capability store. A lost count answers 503, so the round fails
+  closed. In SBX-5c2a any dry count fails the round with
+  `smoke_scope_refusal`, as today.
+- **B3 part (b) is open.** It waits for the answer of Vijay on task 4567.
+  Option b1: the first run is dry, and then `run_tool` runs the writes.
+  Option b2: the build persists first, and then the run writes. SBX-5c2b
+  builds the answer.
 
 SBX-5c1 (task 4232), the run half:
 
@@ -5640,6 +5656,27 @@ tests after it decides B3:
 42. (SBX-5c2) The smoke round and the first run count the writes of the
     tool, and a write that the card did not show fails the round.
 
+SBX-5c2a (task 4567, B3 part (a), option a1). Added by the slice audit of
+2026-12-09:
+
+43. (SBX-5c2a) A dry batch holds nothing. It answers 200, and each row
+    gets 403 `sandbox_read_only`. The write scope of each row is counted.
+    No hold key, no ticket and no inner request exist.
+    `tests/unit/test_sandbox_door_writes.py::test_a_dry_batch_holds_nothing`.
+44. (SBX-5c2a) A dry row that fails a check (a 422, a 404 or a 403
+    `route_excluded`) adds 1 to the dry refusal count. A dry batch that
+    fails as a whole (bad JSON, too many rows, too large) adds 1 too.
+    `_judge` fails the round on each count.
+    `tests/unit/test_sandbox_door_writes.py::test_a_dry_row_refusal_is_counted`.
+45. (SBX-5c2a) When the INCR of a dry count fails, the batch answers 503,
+    and the round fails with `smoke_door_5xx`.
+    `tests/unit/test_sandbox_door_writes.py::test_a_lost_dry_count_answers_503`.
+46. (SBX-5c2a) A stored read-only tool that posts a batch still fails its
+    run. `::test_a_stored_read_only_run_that_posts_a_batch_fails`.
+46b. (SBX-5c2a) The run step mints write scopes only for a stored version.
+    A Studio build has an app id and no version, so its first run mints no
+    write scope. `::test_a_studio_build_first_run_mints_no_write_scope`.
+
 #### Verification commands
 
 SBX-5a:
@@ -5666,9 +5703,9 @@ timeout 900 uv run pytest tests/unit/test_tool_gap_detection.py tests/unit/test_
 timeout 900 uv run pytest tests/unit/test_sandbox_capability.py -q -rs
 timeout 900 uv run pytest tests/unit/test_studio_packages_store.py -q -rs
 timeout 1800 uv run pytest -m sandbox_docker tests/unit/test_user_tool_build.py -q -rs
-timeout 900 uv run pytest tests/unit/test_sandbox_held_card.py tests/unit/test_sandbox_door_identity.py -q -rs
+timeout 900 uv run pytest tests/unit/test_sandbox_door_writes.py tests/unit/test_sandbox_held_card.py tests/unit/test_sandbox_door_identity.py -q -rs
 uv run ruff check packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py tests/unit/test_user_tool_build.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_packages_store.py
-uv run mypy packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py
+uv run mypy packages/acb_skills/acb_skills/user_tool_build.py packages/acb_skills/acb_skills/sandbox_held.py packages/acb_auth/acb_auth/sandbox_dry_writes.py apps/services/gateway/gateway/sandbox_batch.py
 bash scripts/premerge.sh
 ```
 
@@ -5682,7 +5719,8 @@ GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
 |---|---|---|
 | SBX-F30 | `tests/unit/test_app_versions_files_r8.py` | Done when 1 to 5 of SBX-5a |
 | — | `tests/unit/test_studio_packages_store.py` | Done when 6 of SBX-5a |
-| SBX-F31 | `tests/unit/test_user_tool_build.py` | Done when 7 to 9, 11 to 17, 20, 23 and 31 to 33 of SBX-5b, 28 to 30 and 36 to 38 of SBX-5c1, and 26 and 27 of SBX-5c2 |
+| SBX-F31 | `tests/unit/test_user_tool_build.py` | Done when 7 to 9, 11 to 17, 20, 23 and 31 to 33 of SBX-5b, 28 to 30 and 36 to 38 of SBX-5c1, 46 and 46b of SBX-5c2a, and 26 and 27 of SBX-5c2 |
+| — | `tests/unit/test_sandbox_door_writes.py` | Done when 43 to 45 of SBX-5c2a: the dry batch |
 | — | `tests/unit/test_sandbox_held_card.py` | Done when 30 of SBX-5c1: no card after a failed act |
 | SBX-F32 | `tests/unit/test_sandbox_capability.py` | Done when 18 and 19 of SBX-5b (R8) |
 | — | `tests/unit/test_user_tool_registry.py` | Done when 10 of SBX-5b (R8, in `must_run`) |
@@ -7954,3 +7992,7 @@ here, and each needs its own check before anyone acts on it.
   open). SBX-5c1 edits `watch_held` (B1). Decision 9 names the line of
   done-when 30 and its seam (B2). The status header agrees with the body
   (B4). Done-when 36 to 42 are new.
+- 2026-12-09 — The slice audit of SBX-5c2 decided B3 part (a) as option
+  a1, the dry batch. SBX-5c2a (task 4567) is built dark on branch
+  `sbx5c2-mt-8aee071e`, with done-when 43 to 45, 46 and 46b. B3 part (b)
+  waits for the answer of Vijay on task 4567.

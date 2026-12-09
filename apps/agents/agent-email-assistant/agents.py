@@ -2919,6 +2919,22 @@ async def _folder_counts(account_id: str | None, folder: str) -> str:
     return "\n".join(lines)
 
 
+#: The timeout class of the mail read, bound at import. A test may swap the
+#: module's ``httpx`` for a stub, and the except clause must still name a class.
+_READ_TIMEOUT = httpx.TimeoutException
+
+#: What query_inbox answers when the mail read passes its time limit (task
+#: 5808). A read changes nothing, so the line says so, and it names the
+#: filters that make a word search fast.
+SLOW_SEARCH_TEXT = (
+    "Nothing read: the mail search took too long and was stopped. Nothing "
+    "changed. A word search over every mail of a large mailbox is slow. Next: "
+    "search once more with a narrower filter, such as from_email, to_email, "
+    "days or one folder, or tell the member that the search was too slow. Do "
+    "not repeat the same search."
+)
+
+
 @_annotate_risk(open_world=False)
 async def query_inbox(
     account_id: str | None = None,
@@ -3017,9 +3033,16 @@ async def query_inbox(
         params["has_attachments"] = "true" if has_attachments else "false"
     if importance:
         params["importance"] = importance
-    if everywhere:
-        return await _search_everywhere(account_id, query, params, start, size)
-    data = await _get("/email/messages", params)
+    try:
+        if everywhere:
+            return await _search_everywhere(account_id, query, params, start, size)
+        data = await _get("/email/messages", params)
+    except _READ_TIMEOUT:
+        # Task 5808: a word search over a large mailbox can pass the time
+        # limit. The generic failure line told the model that the step "may
+        # have changed" something, so it searched again and again. This line
+        # says what happened and what to do next.
+        return SLOW_SEARCH_TEXT
     emails = data.get("emails", [])
     total = data.get("total", 0)
     # The total, not the page: a page past the end holds no row of a total

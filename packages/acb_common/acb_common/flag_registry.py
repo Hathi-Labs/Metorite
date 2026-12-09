@@ -2519,6 +2519,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     user_tool_share_orgs: str = ""
 
+    # ── Agents: the wait share in the program strip (WS-MCP AMR-16, task 4299,
+    #    software_factory.md §5.1) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the summary read and the tree read of the Agents map
+    # (`detail=summary`, `detail=tree`) add `wait_share`: the share of the run
+    # time of today (UTC) that waited on an ask to a person. Off, the key is
+    # not in the answer. The read still needs AGENTS_VIEW_ORGS, AGENT_MAP_ORGS
+    # and AGENT_LENSES_ORGS. The one reader is
+    # `gateway.wait_share_flag.wait_share_allowed`. A SIGHUP reload applies a
+    # change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_map_wait_share_r8.py.
+    wait_share_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
