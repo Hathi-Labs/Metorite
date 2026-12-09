@@ -128,7 +128,10 @@ The route names no record. A staged row has `record_id` NULL until a create or a
   - `keep` is a file that the record holds.
   - `remove` is a file that the write takes out.
   - `unknown` is an id that the claim refuses.
-- Each file field keeps one row on the card, with one line for each file. A line is the name, "A file that the record holds", "Removes a file", or the words of a refused id. The value of the field leaves the `data` row, so the card never shows a file id.
+- Each file field keeps one row on the card, with one bullet for each file. A bullet is the name, "A file that the record holds", "Removes" and the name, or the words of a refused id. The words are server words in muted text, and only a name has the style of a value (verifier P2-B). The value of the field leaves the `data` row, so the card never shows a file id.
+- A card that names a refused id says so before the buttons, and Approve is a secondary button there.
+- **A write after the ask refuses the spend** (verifier P2-A). For an update that names a file field, the stored call holds the `updated_at` of the record that the ask read, as `if_match`. The spend locks the record and compares. A moved record gives 409 `record_changed`, and nothing is written. So a file that a direct write adds after the ask is never released by the spend. A busy read of the record at the ask opens no card (verifier P3-2).
+- A file field with more ids than `MAX_FILES_PER_FIELD` gets the 422 of the store at the ask (verifier P3-1).
 - The digest covers the call and the binding only, so neither part changes the digest.
 - No statement UPDATEs the name, the type or the size of a row. So the names of `card.files` match the rows that the write claims. A fence scans the SQL of `files_store.py` (slice 1).
 
