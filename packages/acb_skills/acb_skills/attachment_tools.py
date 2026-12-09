@@ -411,6 +411,15 @@ async def _parse_text(
         return "The file could not be read."
 
 
+_SHEET_KINDS = frozenset({"xlsx", "ods"})
+#: A cut sheet: the text is the head of the data, so a total over it is wrong.
+_BIG_SHEET_NOTE = (
+    "[This sheet is bigger than one read. Do not total, count or average from "
+    "these rows. If the data_query tool is available, load the file as a dataset "
+    "and ask it with SQL. If not, ask the member for a smaller export.]"
+)
+
+
 def _render(name: str, got: Extracted, offset: int) -> str:
     total = len(got.text)
     start = min(max(int(offset or 0), 0), total)
@@ -433,6 +442,8 @@ def _render(name: str, got: Extracted, offset: int) -> str:
             f"[The read stopped at a limit after {count}{of}. Say so to the member, "
             "and do not guess at the rest.]"
         )
+        if got.kind in _SHEET_KINDS:
+            lines.append(_BIG_SHEET_NOTE)
     return "\n".join(lines)
 
 
