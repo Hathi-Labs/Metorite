@@ -17,8 +17,8 @@
  *   runtime.js          the frame runtime: React 19.2.4, react-dom/client,
  *                       @cc/ui/blocks and the shims, one minified IIFE
  *   kit.css             the frame stylesheet of the kit closure, for an org on the code-first fact
- *   kit-main.css        main's frame stylesheet, from the frozen class list of main's kit
- *                       (`__fixtures__/mainKitClasses.json`), for an org off the fact (STU-LAND review P0b)
+ *   kit-main.css        main's frame stylesheet, from the class closure of main's kit names only
+ *                       (`mainKitClosure`), for an org off the fact (STU-LAND review P0b and P1)
  *   compile-worker.js   the compile worker, with the browser build of esbuild-wasm
  *   esbuild.wasm        the compiler, copied from node_modules/esbuild-wasm
  *   fixture.json        the fixture screen of the repo, for the dark preview page

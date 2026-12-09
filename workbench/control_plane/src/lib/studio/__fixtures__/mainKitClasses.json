@@ -1,5 +1,5 @@
 {
- "source": "origin/main 8a0cedcf7e: kitClassNames() of the kit.css that main builds from its kit closure (90 files), and the theme variables that a file of that closure names as text. STU-LAND review P0b of PR 4156. Do not edit by hand.",
+ "source": "origin/main 8a0cedcf7e: kitClassNames() of the kit.css that main builds from its kit closure (90 files), and the theme variables in it. The fence of kitMainSheet.test.ts only: the build makes kit-main.css from the class closure of main's kit names (mainKitClosure), not from this list. A change of a shared block turns the fence red, and the same change refreshes this list. STU-LAND review P0b and P1 of PR 4156.",
  "classes": [
   "!fixed",
   "-mb-1.5",

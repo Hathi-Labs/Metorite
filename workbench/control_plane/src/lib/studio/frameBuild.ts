@@ -22,12 +22,12 @@
  * which this file does not touch. The runtime and the worker are repo code.
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
 
+import { KIT_PART_NAMES } from "./kit/partNames";
 import { SCREEN_RUNTIME_GLOBAL, SCREEN_TAILWIND_GLOBAL, SCREEN_TAILWIND_LIB, SCREEN_VENDOR_IMPORTS } from "./screenCompile";
 
 import {
@@ -115,19 +115,70 @@ function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {
   };
 }
 
-/** The source files of the kit closure, relative to the root and sorted. node_modules is left out. */
-export async function kitClosure(root: string = ROOT): Promise<string[]> {
+/**
+ * STU-LAND review P1 of PR 4156. Main's kit names: each value export of `@cc/ui/blocks` that is not a part of
+ * the code-first kit (`KIT_PART_NAMES`), in source order. Today these are main's 13 names, and
+ * `test_studio_code_tools.py` holds the rules off the fact to them.
+ */
+export function mainKitNames(root: string = ROOT): string[] {
+  const parts = new Set(KIT_PART_NAMES);
+  return kitEntryExports(root).map((e) => e.name).filter((n) => !parts.has(n));
+}
+
+/** Each value export of the kit entry: its name, its clause (`default as X`) and the module that it comes from. */
+function kitEntryExports(root: string): { name: string; clause: string; from: string }[] {
+  const src = readFileSync(path.join(root, KIT_BLOCKS_ENTRY), "utf8");
+  const out: { name: string; clause: string; from: string }[] = [];
+  for (const m of src.matchAll(/^export \{([^}]*)\} from "([^"]+)";/gm)) {
+    for (const clause of m[1].split(",").map((c) => c.trim()).filter(Boolean)) {
+      out.push({ name: clause.split(/\s+as\s+/).pop() as string, clause, from: m[2] });
+    }
+  }
+  return out;
+}
+
+/**
+ * The source of an entry that re-exports main's kit names from their own modules, never through the
+ * barrel. So its closure holds the files that main's blocks draw with, and no file of a new kit part.
+ */
+export function mainKitEntry(root: string = ROOT): string {
+  const main = new Set(mainKitNames(root));
+  return kitEntryExports(root)
+    .filter((e) => main.has(e.name))
+    .map((e) => `export { ${e.clause} } from ${JSON.stringify(e.from)};`)
+    .join("\n");
+}
+
+/** The source files that `entry` (or the kit entry) reaches, relative to the root and sorted. node_modules is left out. */
+async function closureOf(root: string, entry?: string): Promise<string[]> {
+  const STDIN = "cc-main-kit-entry.ts";
   const result = await build({
     ...kitOptions(root),
-    entryPoints: [path.join(root, KIT_BLOCKS_ENTRY)],
+    ...(entry === undefined
+      ? { entryPoints: [path.join(root, KIT_BLOCKS_ENTRY)] }
+      : { stdin: { contents: entry, resolveDir: root, sourcefile: STDIN, loader: "ts" as const } }),
     format: "esm",
     // React is the runtime, not a file of the kit.
     external: ["react", "react-dom", "react/jsx-runtime"],
   });
   return Object.keys(result.metafile?.inputs ?? {})
-    .filter((p) => !p.includes("node_modules/"))
+    .filter((p) => !p.includes("node_modules/") && p !== STDIN)
     .map((p) => rel(path.resolve(root, p), root))
     .sort();
+}
+
+/**
+ * STU-LAND review P1 of PR 4156. The class closure of main's kit names (`mainKitEntry`). Main's sheet comes
+ * from these files, so a class that a later PR adds to Button, Input or a Studio block reaches it, and a file
+ * of a new kit part never does.
+ */
+export function mainKitClosure(root: string = ROOT): Promise<string[]> {
+  return closureOf(root, mainKitEntry(root));
+}
+
+/** The source files of the kit closure, relative to the root and sorted. node_modules is left out. */
+export function kitClosure(root: string = ROOT): Promise<string[]> {
+  return closureOf(root);
 }
 
 export interface FrameBundle {
@@ -165,26 +216,11 @@ function strippedInFrame(prop: string, value: string): boolean {
 }
 
 /**
- * The candidates of `classes` as the one string of `@source inline`. Tailwind splits that string at
- * each space and expands each brace, and it undoes no escape. So a class with a quote, a brace, a
- * backslash or a space cannot go in, and the build stops on it.
- */
-function inlineCandidates(classes: readonly string[]): string {
-  for (const c of classes) {
-    if (!c || /["{}\\\s]/.test(c)) throw new Error(`The class ${JSON.stringify(c)} cannot go into @source inline.`);
-  }
-  return `"${classes.join(" ")}"`;
-}
-
-/**
  * The frame stylesheet: the CSS of the app, with utilities from `files` only.
  * `files` is the kit closure (`kitClosure`). The token blocks of `globals.css`
  * lose every colour value, and the aliases to `--cc-*` take their place.
- *
- * `classes` adds each class of the list as a candidate (`@source inline`), with no
- * file to scan. `buildMainFrameCss` builds main's sheet that way.
  */
-export async function buildFrameCss(files: readonly string[], root: string = ROOT, classes: readonly string[] = []): Promise<string> {
+export async function buildFrameCss(files: readonly string[], root: string = ROOT): Promise<string> {
   // `@tailwindcss/postcss` is the plugin of the app build (`postcss.config.mjs`).
   // `postcss` is its own dependency, from the same lock file.
   const [{ default: postcss }, { default: tailwind }] = await Promise.all([
@@ -194,11 +230,7 @@ export async function buildFrameCss(files: readonly string[], root: string = ROO
   const globals = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
   const IMPORT = '@import "tailwindcss";';
   if (!globals.includes(IMPORT)) throw new Error(`globals.css has no ${IMPORT} line, so the frame build cannot scope it.`);
-  // `resolve`, not `join`: a file of the kit closure is relative to the root, and the temp file of
-  // `buildMainFrameCss` is absolute.
-  const lines = files.map((f) => `@source ${JSON.stringify(path.resolve(root, f))};`);
-  if (classes.length) lines.push(`@source inline(${inlineCandidates(classes)});`);
-  const sources = lines.join("\n");
+  const sources = files.map((f) => `@source ${JSON.stringify(path.join(root, f))};`).join("\n");
   const input = globals.replace(IMPORT, `@import "tailwindcss" source(none);\n${sources}`);
   const out = await postcss([
     tailwind({ base: root }),
@@ -220,51 +252,14 @@ export async function buildFrameCss(files: readonly string[], root: string = ROO
 }
 
 /**
- * STU-LAND review P0b of PR 4156. The classes of main's kit sheet, frozen, relative to the root.
- * Every org shares one runtime, so main's sheet must not grow with the kit of the code-first fact.
- */
-export const MAIN_KIT_CLASSES_FIXTURE = "src/lib/studio/__fixtures__/mainKitClasses.json";
-
-/**
- * What `MAIN_KIT_CLASSES_FIXTURE` holds. `classes` are the classes of main's kit sheet, sorted. `variables`
- * are the theme variables that a file of main's kit closure names as text (a comment names `--font-mono`).
- * Tailwind keeps such a variable in the theme layer, so main's sheet holds it too.
- */
-export interface MainKitClasses {
-  classes: string[];
-  variables: string[];
-}
-
-/** The fixture of main's kit sheet (`MAIN_KIT_CLASSES_FIXTURE`). */
-export function mainKitClasses(root: string = ROOT): MainKitClasses {
-  const fixture = JSON.parse(readFileSync(path.join(root, MAIN_KIT_CLASSES_FIXTURE), "utf8")) as Record<string, unknown>;
-  const list = (key: string): string[] => {
-    const v = fixture[key];
-    if (!Array.isArray(v) || !v.every((c) => typeof c === "string")) throw new Error(`${MAIN_KIT_CLASSES_FIXTURE} holds no list "${key}".`);
-    return v as string[];
-  };
-  return { classes: list("classes"), variables: list("variables") };
-}
-
-/**
- * Main's frame stylesheet, for an org off the code-first fact (STU-LAND review P0b of PR 4156). It is
- * the sheet of `buildFrameCss` with main's classes only, and no file of the kit closure. So a live screen
- * of such an org keeps main's layout when the kit grows, and `grid-cols-3` or `md:hidden` come only from
- * the sheet of a code-first org.
+ * Main's frame stylesheet, for an org off the code-first fact (STU-LAND review P0b and P1 of PR 4156). It is the
+ * sheet of `buildFrameCss` over the class closure of main's kit names (`mainKitClosure`), not over the whole
+ * kit. So a live screen of such an org keeps main's layout when the kit grows: `grid-cols-3` or `md:hidden`
+ * come only from the sheet of a code-first org. A class that a later PR adds to a shared block, such as
+ * Button, reaches both sheets, because `runtime.js` draws that block for every org.
  */
 export async function buildMainFrameCss(root: string = ROOT): Promise<string> {
-  const { classes, variables } = mainKitClasses(root);
-  if (!variables.length) return buildFrameCss([], root, classes);
-  // Tailwind takes an inline candidate as a class only. It keeps a theme variable when a scanned file
-  // names it, so the variables go into one temp file that the build scans.
-  const dir = mkdtempSync(path.join(tmpdir(), "cc-main-kit-"));
-  try {
-    const file = path.join(dir, "variables.txt");
-    writeFileSync(file, `${variables.join("\n")}\n`);
-    return await buildFrameCss([file], root, classes);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return buildFrameCss(await mainKitClosure(root), root);
 }
 
 /** The frame runtime of a custom screen (L1a D3), as the build step writes it. */
