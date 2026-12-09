@@ -24,16 +24,25 @@ What this proves, with fakes at each seam (``tests/unit/_tool_gap_fakes.py``):
 8. SBX-5b4 (task 4295, §12.6 done-when 35): for a ``pkg:`` pick of a stored
    tool of the member, the reuse sentence names ``run_tool`` and the id.
 
+9. SBX-22 (task 4173): ``test_a_need_filled_twice_is_a_core_tool_candidate``
+   runs on a real database (R8) as the NOBYPASSRLS role. Two persisted builds
+   of one need set the core-tool mark, one build does not, and the builds of
+   another org never count. The pure key is ``tool_gaps.normalise_need``.
+
 Mutations (R7), each red here: map ``compose`` to ``no_match`` in
 ``decide_outcome``; call the hook when ``ranked`` is not empty; drop the
 ``asyncio.wait_for`` of ``_no_match``; drop the ``candidates`` length check
-of ``check_row``.
+of ``check_row``. SBX-22: drop the ``outcome = 'built'`` filter of
+``_BUILT_SQL``, count rows and not distinct ``app_id``, or skip
+``normalise_need`` -> the SBX-22 test goes red.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -41,14 +50,34 @@ from typing import Any
 import pytest
 
 pytest.importorskip("agent_framework", reason="MAF not installed")
-
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_skills import tool_packs as tp
 from acb_skills.skill_families import SKILL_FAMILIES
 from agent_framework import FunctionInvocationContext, tool
 from gateway.studio import tool_gaps as gaps_store
 from orchestrator import tool_gap_path as tgp
+from sqlalchemy import text
 
 from tests.unit import _tool_gap_fakes as fk
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_user_tool_registry import (  # noqa: F401
+    _EMAIL_LIKE,
+    ANA,
+    BEN,
+    PAT,
+    PUBLISHER,
+    ZED,
+    _run,
+    _user,
+    route,
+    runs_world,
+)
+from tests.unit.test_user_tool_registry import _record as _record_gap
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MARK = "CREATE TABLE IF NOT EXISTS tool_gaps ("
@@ -799,3 +828,103 @@ def test_an_mcp_tool_named_run_tool_is_not_run_tool() -> None:
     platform_tool = SimpleNamespace(name="run_tool", additional_properties={})
     assert run_tool_in([platform_tool]) is True
     assert run_tool_in([mcp_tool, platform_tool]) is True
+
+
+# ── SBX-22 (task 4173): the core-tool candidate mark, on a real database (R8) ──
+
+
+def test_normalise_need_is_a_casefold_with_one_space_and_a_strip() -> None:
+    assert gaps_store.normalise_need("  Track   the\tLEAVE\nrequests ") == "track the leave requests"
+    assert gaps_store.normalise_need("Stra\u00dfe") == gaps_store.normalise_need("STRASSE")
+    assert gaps_store.normalise_need("a b") != gaps_store.normalise_need("ab")
+
+
+def test_the_core_candidate_threshold_is_two() -> None:
+    assert gaps_store.CORE_CANDIDATE_MIN == 2
+
+
+@_DB_GATE
+def test_a_need_filled_twice_is_a_core_tool_candidate(runs_world, monkeypatch) -> None:  # noqa: F811
+    """SBX-22, the fence. As the NOBYPASSRLS role bound to org A: two persisted
+    builds (two app ids) of one need set the mark and count 2, though the
+    texts differ in case and white space. One build does not set it. The
+    same package twice is one build. Rows that did not build never count.
+    Two builds in org B never count for org A. The route carries the keys.
+
+    Mutations: drop ``AND outcome = 'built'`` from ``_BUILT_SQL``, count rows
+    and not ``DISTINCT app_id``, or skip ``normalise_need`` -> red."""
+    w = runs_world
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "user_tool_find_enabled", True)
+    twice, once, same_app = "Track the leave requests", "Merge two leads", "Sum the invoices"
+    other_org, not_built = "Rare need of org b", "Convert a quote"
+
+    async def built(org: str, member: str, thread: str, need: str, app: str | None = None) -> str:
+        gap = await _record_gap(org, member, thread, need=need)
+        assert gap
+        app_id = app or str(uuid.uuid4())
+        async with tenant_session(org) as db:
+            assert await gaps_store.set_gap_outcome(db, gap, "built", app_id=app_id)
+        return app_id
+
+    async def go() -> tuple[Any, Any, Any]:
+        await built(w.a, ANA, w.chat_ana, twice)
+        await built(w.a, BEN, w.chat_ben, "  TRACK the   leave\trequests ")
+        await built(w.a, ANA, w.chat_ana, once)
+        shared = str(uuid.uuid4())
+        await built(w.a, ANA, w.chat_ana, same_app, shared)
+        await built(w.a, BEN, w.chat_ben, same_app, shared)
+        await built(w.a, ANA, w.chat_ana, other_org)
+        await built(w.b, ZED, w.chat_zed, other_org)
+        await built(w.b, ZED, w.chat_zed, other_org)
+        await built(w.b, ZED, w.chat_zed, "another need of b")
+        for outcome in ("no_match", "declined", "build_failed", "reuse"):
+            await _record_gap(w.a, ANA, w.chat_ana, need=not_built, outcome=outcome)
+        async with tenant_session(w.a) as db:
+            summary = await gaps_store.gap_summary(db)
+        token = bind_tenant(w.a)
+        try:
+            body = await route.list_tool_gaps(user=_user(w.a, PAT, PUBLISHER))
+        finally:
+            release_tenant(token)
+        async with tenant_session(w.b) as db:
+            summary_b = await gaps_store.gap_summary(db)
+        return summary, body, summary_b
+
+    try:
+        summary, body, summary_b = _run(w, go)
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM tool_gaps WHERE member_email LIKE :e"),
+                      {"e": _EMAIL_LIKE})
+
+    def marks(rows: Any, key: str) -> dict[str, set[tuple[int, bool]]]:
+        out: dict[str, set[tuple[int, bool]]] = {}
+        for r in rows:
+            need = r["need"] if isinstance(r, dict) else r.need
+            n = r["built_count"] if isinstance(r, dict) else r.built_count
+            m = r["core_candidate"] if isinstance(r, dict) else r.core_candidate
+            out.setdefault(gaps_store.normalise_need(need), set()).add((n, m))
+        return out
+
+    got = marks(summary.rows, "a")
+    # (a) two builds, case and white space aside: marked, count 2, on each row of the need
+    assert got[gaps_store.normalise_need(twice)] == {(2, True)}
+    assert sum(1 for r in summary.rows if gaps_store.normalise_need(r.need)
+               == gaps_store.normalise_need(twice)) == 2
+    # (b) one build is not marked
+    assert got[gaps_store.normalise_need(once)] == {(1, False)}
+    # the same package twice is one build
+    assert got[gaps_store.normalise_need(same_app)] == {(1, False)}
+    # (c) org B has 2 builds of the need, org A has 1: A is not marked
+    assert got[gaps_store.normalise_need(other_org)] == {(1, False)}
+    assert marks(summary_b.rows, "b")[gaps_store.normalise_need(other_org)] == {(2, True)}
+    # (d) rows that did not build never count
+    assert got[gaps_store.normalise_need(not_built)] == {(0, False)}
+    # (e) the route carries both keys on each gap, and keeps the old keys
+    assert body["gaps"] and all(
+        set(g) == {"need", "category", "outcome", "created_at", "built_count", "core_candidate"}
+        for g in body["gaps"])
+    assert {(g["built_count"], g["core_candidate"]) for g in body["gaps"]
+            if gaps_store.normalise_need(g["need"]) == gaps_store.normalise_need(twice)} == {(2, True)}
+    assert "another need of b" not in json.dumps(body)
