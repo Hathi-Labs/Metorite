@@ -2423,6 +2423,8 @@ A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
 9. **The move.** Task 701 (MT-1g) moves files to the one object store (`acb_common/object_store.py`, D108). No slice of MT-1g names `studio_record_files` yet. FO-10 adds that row to MT-1g in `saas_multitenancy.md`. The move keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).
 10. **The purge keeps the files.** A member purge keeps the clinic records and their files (FO-11, task 4432).
 
+**STU-FILE (task 5760), on items 7 to 9.** Under D108 the bytes are in the object store, so FO-10 encrypts before the put (`ai_studio_rows/STU-FILE.md`).
+
 #### 19.11.5 The read audit
 
 C9 writes one audit row for each read of a restricted field, with no value (FO-8, task 1417). The clinic needs four more facts. The C9 row holds the first three (`ai_studio_rows/C9.md`), and K9a builds the fourth.
