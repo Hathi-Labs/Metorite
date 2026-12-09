@@ -1180,7 +1180,8 @@ def dark_key_errors(manifest: Any, stored: Any, open_keys: Mapping[str, bool] | 
 
     *open_keys* names each gated key and whether the org may add it. A key that it does not name is open.
     ``samples`` follows ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R3).
-    ``logo`` follows ``STUDIO_LOGO_ORGS`` (STU-LOGO). Off, a key that the stored draft does not hold with the same value
+    ``logo`` follows ``STUDIO_LOGO_ORGS`` (STU-LOGO).
+    Off, a key that the stored draft does not hold with the same value
     gets main's refusal of an unknown key, so an org that is off sees main's check. A key that the
     stored draft already holds, with the same value, passes: a save after a flip to off keeps working,
     and it widens nothing. The callers that take input pass the flags of the bound tenant
