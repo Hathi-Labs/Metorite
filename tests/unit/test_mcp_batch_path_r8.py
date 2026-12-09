@@ -670,6 +670,179 @@ class TestTheBatchPathOnARealDatabase:
         assert _row(world, task).importance == 2
         assert warned == ["projects.batch.follow_up_failed"]
 
+    def _jobs_on(self, world: Any, monkeypatch: Any, orgs: str) -> None:
+        """The worker on with the two align kinds, and ALIGN_JOBS_ORGS and
+        TRIAGE_VERDICT_ORGS set to *orgs*."""
+        from acb_common import get_settings
+        from gateway.align import trigger
+        from gateway.jobs import worker
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "job_queue", True, raising=False)
+        monkeypatch.setattr(settings, "align_jobs_orgs", orgs, raising=False)
+        monkeypatch.setattr(settings, "triage_verdict_orgs", orgs, raising=False)
+        monkeypatch.setattr(settings, "task_vectors_orgs", "", raising=False)
+        monkeypatch.setattr(worker, "kinds", lambda: [trigger.KIND, trigger.TRIAGE_KIND])
+
+    def _pending_intake(self, world: Any, task: str) -> None:
+        with _bound(world.p, world.p.org_a) as c:
+            c.execute(
+                text(
+                    "INSERT INTO pm_intake (task_id, organization_id, created_by)"
+                    " VALUES (CAST(:t AS uuid), CAST(:o AS uuid), :e)"
+                ),
+                {"t": task, "o": world.p.org_a, "e": world.alice},
+            )
+
+    def _queued(self, world: Any, tasks: list[str]) -> set[tuple[str, str]]:
+        with world.p.admin_engine.connect() as c:
+            return {
+                (r.kind, r.task_id)
+                for r in c.execute(
+                    text(
+                        "SELECT kind, payload->>'task_id' AS task_id FROM jobs"
+                        " WHERE kind IN ('align.check', 'align.triage')"
+                        "   AND payload->>'task_id' = ANY(:t)"
+                    ),
+                    {"t": tasks},
+                )
+            }
+
+    async def test_a_new_text_queues_the_jobs_of_the_patch(self, world, monkeypatch):
+        """P2 of the diff review. A retitle queues align.check and
+        align.triage, after the commit. A change that keeps the text equal
+        queues none, and the write keeps its 9 statements."""
+        self._jobs_on(world, monkeypatch, world.p.org_a)
+        retitled, same, number = _take(world, 3)
+        for task in (retitled, same):
+            self._pending_intake(world, task)
+        same_title = _row(world, same).title
+        async with _session(world.p) as call:
+            r, seen = await _counted(
+                call,
+                world.u_alice,
+                {
+                    "items": [
+                        {"task_id": retitled, "fields": {"title": "g28b jobs, new title"}},
+                        {"task_id": same, "fields": {"title": same_title}},
+                        {"task_id": number, "fields": {"importance": 2}},
+                    ]
+                },
+            )
+        assert r.status_code == 200 and r.json()["changed"] == 3, r.text
+        assert len(seen.write) == 9, seen.write
+        assert self._queued(world, [retitled, same, number]) == {
+            ("align.check", retitled),
+            ("align.triage", retitled),
+        }
+
+    async def test_an_org_that_is_off_queues_no_job(self, world, monkeypatch):
+        self._jobs_on(world, monkeypatch, "")
+        [task] = _take(world, 1)
+        self._pending_intake(world, task)
+        async with _session(world.p) as call:
+            r = await call(
+                world.u_alice,
+                "POST",
+                ROUTE,
+                {"items": [{"task_id": task, "fields": {"title": "g28b jobs off, new title"}}]},
+            )
+        assert r.status_code == 200 and r.json()["changed"] == 1, r.text
+        assert self._queued(world, [task]) == set()
+
+    async def test_one_failed_task_after_the_commit_keeps_the_others(self, world, monkeypatch):
+        """P3-3 of the diff review. Each task of the pass after the commit
+        runs in its own savepoint. A task whose watcher write fails logs one
+        line, and the watcher and the notice of the other task stay."""
+        bad, good = sorted(_take(world, 2))
+        real = batch.ensure_watchers
+        warned: list[str] = []
+        real_warning = batch._log.warning
+
+        def warning(event_name: str, **kw: Any) -> None:
+            warned.append(event_name)
+            real_warning(event_name, **kw)
+
+        async def failing(db: Any, task_id: str, recipients: Any, *, by: str) -> list[str]:
+            if task_id == bad:
+                await db.execute(text("SELECT 1 / 0"))
+            return await real(db, task_id, recipients, by=by)
+
+        monkeypatch.setattr(batch._log, "warning", warning)
+        monkeypatch.setattr(batch, "ensure_watchers", failing)
+        async with _session(world.p) as call:
+            r = await call(
+                world.u_alice,
+                "POST",
+                ROUTE,
+                {
+                    "items": [
+                        {"task_id": t, "fields": {"description": f"Ask @{world.ana} now."}}
+                        for t in (bad, good)
+                    ]
+                },
+            )
+        assert r.status_code == 200 and r.json()["changed"] == 2, r.text
+        assert warned == ["projects.batch.follow_up_failed"]
+        with world.p.admin_engine.connect() as c:
+            watchers = {
+                (str(x.task_id), x.watcher)
+                for x in c.execute(
+                    text(
+                        "SELECT task_id, watcher FROM pm_task_watchers"
+                        " WHERE task_id = ANY(CAST(:t AS uuid[]))"
+                    ),
+                    {"t": [bad, good]},
+                )
+            }
+            notices = {
+                str(x.task_id)
+                for x in c.execute(
+                    text(
+                        "SELECT task_id FROM pm_notifications WHERE kind = 'mention'"
+                        " AND task_id = ANY(CAST(:t AS uuid[]))"
+                    ),
+                    {"t": [bad, good]},
+                )
+            }
+        assert watchers == {(good, world.alice), (good, world.ana)}
+        assert notices == {good}
+
+    async def test_the_gateway_refuses_an_agent_value_for_its_item(self, world):
+        """P3-2 of the diff review. A signed agent sends importance 3 straight
+        to the route. The gateway copy of the agent limits
+        (``tasks._refuse_agent_values``) fails that item alone."""
+        from acb_auth import AgentScope
+
+        agent = _principal(
+            world.alice,
+            world.p.org_a,
+            agent=AgentScope(
+                connection_id=str(uuid.uuid4()),
+                pinned_projects=(world.space["id"],),
+                actor_via="mcp:test",
+            ),
+        )
+        bad, good = _take(world, 2)
+        async with _session(world.p) as call:
+            r = await call(
+                agent,
+                "POST",
+                ROUTE,
+                {
+                    "items": [
+                        {"task_id": bad, "fields": {"importance": 3}},
+                        {"task_id": good, "fields": {"importance": 2}},
+                    ]
+                },
+            )
+        assert r.status_code == 200, r.text
+        assert [(x["ok"], x.get("error")) for x in r.json()["results"]] == [
+            (False, batch.ITEM_INVALID),
+            (True, None),
+        ]
+        assert _row(world, bad).importance != 3
+
     async def test_a_database_error_rolls_the_whole_call_back(self, world, monkeypatch):
         """The UPDATE runs, then the field-change write fails in the database.
         Nothing stays, and each item answers busy."""

@@ -33,7 +33,7 @@ this module in their own slices.
 These have no cascade. A status, an assignee, a tag, a move, a parent, a
 project, a Check and an epic contract stay on their own routes.
 
-**After the commit.** The PATCH of one task does three more things, and the
+**After the commit.** The PATCH of one task does four more things, and the
 batch does them too, with the same helpers, after the commit of the write:
 
 * It makes the editor a watcher of each changed task
@@ -41,17 +41,22 @@ batch does them too, with the same helpers, after the commit of the write:
 * It notifies each person whom a new description names for the first time,
   and makes each one a watcher (``notifications.new_mentions`` and
   ``notify``).
+* It queues the alignment check, the vector and the triage jobs of each
+  task whose title or description changed (``align.trigger.enqueue_check``,
+  ``task_vectors.enqueue_embed`` and ``align.trigger.enqueue_triage``).
+  Each helper compares the row of the locked read with the new row, and
+  queues nothing when the text is the same or its flag is off.
 * It links the new text of each task whose title or description changed
   (``text_links.link_from_text``), in groups of at most
   ``MAX_TASKS_PER_SAVE`` tasks.
 
 The write is ONE transaction with one tenant bind. After the commit, the
-watchers and the notices run in ONE second transaction, in id order, so
-the write keeps a fixed count of statements. Any failure there logs, and
-the write stands. Each group of links runs in its own transaction inside
-``link_from_text``. Then the call emits ``pm.task.updated`` for each
-changed task. The batch does not queue the alignment, vector and triage jobs
-of one task, as ``bulk_edit`` does not. The reconcile jobs take those up.
+watchers, the notices and the jobs run in ONE second transaction, in id
+order, so the write keeps a fixed count of statements. Each task of that
+pass runs in its own savepoint. A task that fails logs one line, and the
+other tasks and the write stand. Each group of links runs in its own
+transaction inside ``link_from_text``. Then the call emits
+``pm.task.updated`` for each changed task.
 """
 
 from __future__ import annotations
@@ -66,6 +71,8 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import WRITE_ROWS_PER_CALL
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
+from gateway.align.trigger import enqueue_check, enqueue_triage
+from gateway.db import current_tenant
 from gateway.routes.projects.automation import PATCHABLE_FIELDS
 from gateway.routes.projects.core import (
     _PLAIN_UUID,
@@ -90,6 +97,7 @@ from gateway.routes.projects.due_day import date_only, noon_of
 from gateway.routes.projects.filters import attach_agent_state, hide_run_parents
 from gateway.routes.projects.notifications import excerpt_of, new_mentions, notify
 from gateway.routes.projects.personal import stored_zone
+from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.tasks import _refuse_agent_values
 from gateway.routes.projects.text_links import MAX_TASKS_PER_SAVE, link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
@@ -380,39 +388,59 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
 
 
 async def _watch_and_mention(user: UserContext, written: _Written, changed: list[_Item]) -> None:
-    """The watchers and the mention notices of the PATCH of one task, for
-    each changed task, in one transaction after the commit of the write.
+    """The watchers, the mention notices and the jobs of the PATCH of one
+    task, for each changed task, in one transaction after the commit of the
+    write.
 
     The editor watches each changed task. A description notifies only the
     people that it names for the first time, and each one becomes a watcher.
-    A failure logs, and the write stands.
+    A task whose title or description changed queues its jobs, with the row
+    of the locked read as ``before``. Each task runs in its own savepoint, so
+    a task that fails logs one line, and the other tasks keep their work.
     """
     if not changed:
         return
     by = actor(user)
+    org = current_tenant()
     try:
         async with _tenant_session() as db:
             # In id order, as the write locks its rows, so two calls with
             # crossed sets never deadlock on the watcher rows.
             for item in sorted(changed, key=lambda i: i.key):
-                await ensure_watchers(db, item.key, [by], by=by)
-                if "description" not in item.values:
-                    continue
-                after = written.after[item.key]
-                added = new_mentions(getattr(item.row, "description", None), after.description)
-                mentioned = await notify(
-                    db,
-                    recipients=added,
-                    kind="mention",
-                    task_id=item.key,
-                    actor_id=by,
-                    excerpt=excerpt_of(after.description),
-                )
-                await ensure_watchers(db, item.key, mentioned["notified"], by=by)
+                try:
+                    async with db.begin_nested():
+                        await _follow_up_one(db, item, written.after[item.key], by)
+                except Exception as exc:  # One task only. The others go on.
+                    _log.warning(
+                        "projects.batch.follow_up_failed", error=type(exc).__name__, tasks=1
+                    )
+                if {"title", "description"} & set(item.values):
+                    after = written.after[item.key]
+                    # Each helper takes its own savepoint and never raises.
+                    await enqueue_check(db, item.key, org, row=after, before=item.row)
+                    await enqueue_embed(db, item.key, org, row=after, before=item.row)
+                    await enqueue_triage(db, item.key, org, row=after, before=item.row)
     except Exception as exc:  # The write has landed, so any failure here only logs.
         _log.warning(
             "projects.batch.follow_up_failed", error=type(exc).__name__, tasks=len(changed)
         )
+
+
+async def _follow_up_one(db: Any, item: _Item, after: Any, by: str) -> None:
+    """The watchers and the mention notices of one changed task."""
+    await ensure_watchers(db, item.key, [by], by=by)
+    if "description" not in item.values:
+        return
+    added = new_mentions(getattr(item.row, "description", None), after.description)
+    mentioned = await notify(
+        db,
+        recipients=added,
+        kind="mention",
+        task_id=item.key,
+        actor_id=by,
+        excerpt=excerpt_of(after.description),
+    )
+    await ensure_watchers(db, item.key, mentioned["notified"], by=by)
 
 
 async def _link_texts(user: UserContext, changed: list[_Item]) -> None:
@@ -462,7 +490,7 @@ async def batch_edit(
         return _results(items, {})
     answer = _results(written.items, written.answers)
     changed = [item for item in written.items if item.key in written.answers]
-    # After the commit. The watchers and the notices run in one transaction,
+    # After the commit. The watchers, the notices and the jobs run in one transaction,
     # each group of links runs in its own, and `emit` is best effort.
     await _watch_and_mention(user, written, changed)
     await _link_texts(user, changed)

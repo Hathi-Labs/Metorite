@@ -476,6 +476,22 @@ class TestTheCapCountsTheCall:
         assert singles[2]["structuredContent"]["retry_after"] == 600
         assert board.writes == 3
 
+    async def test_the_edge_never_signs_a_batch_key_on_the_batch_pair(self, edge, redis_fake):
+        """P3-1 of the diff review. Branch 0 still takes a signed
+        ``X-Agent-Batch`` on any write pair (``deps.py`` is not in this
+        slice). The edge never sends one on ``BATCH_TASKS_PAIR``: each call
+        of 1 to 50 items is one write with no batch key."""
+        board = _Board(60)
+        gate = c._CapGateway(board)
+        with gateway_client.use_transport(httpx.ASGITransport(app=gate)):
+            for count in (1, 50):
+                _results(await _tool("update_tasks", {"updates": [
+                    _item(_id(i), title=f"k{i}") for i in range(count)]}))
+        writes = [sent for sent in board.sent if sent[0] != "GET"]
+        assert [(m, path) for m, path, _, _ in writes] == [agent_oauth.BATCH_TASKS_PAIR] * 2
+        assert all(agent_signing.HEADER_BATCH.lower() not in h for _, _, h, _ in writes)
+        assert gate.batches == [None, None]
+
     async def test_with_the_default_cap_a_300_write_sweep_lands(self, edge, redis_fake):
         """Before MCP-G28a, this sweep stopped at 120 rows. Now six calls of
         50 are 6 calls and 300 rows, under 120 calls and 5000 rows."""
