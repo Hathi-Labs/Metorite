@@ -3,7 +3,7 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
-import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
+import { BEAT_CHECK_MS, BEAT_EVERY_MS, BEAT_LIMIT_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
@@ -19,6 +19,7 @@ import {
   bridgeErrorReply,
   buildAppSrcDoc,
   buildScreenSdk,
+  createAppFrameGate,
   createBridgeListener,
   extractCcIconNames,
   newBridgeNonce,
@@ -106,22 +107,209 @@ describe("the bridge nonce in the frame", () => {
     expect(a).not.toBe(b);
   });
 
-  it("is written into the SDK, which sends it and takes replies only from its parent", () => {
+  it("is written into the SDK, the first script of the document, which takes replies only from the parent it took at the start", () => {
     const doc = buildAppSrcDoc("<html><head></head><body></body></html>", {
       slug: "demo",
       mode: "live",
       nonce: "abc123",
     });
-    expect(doc).toContain('var NONCE = "abc123";');
+    expect(firstScript(doc)).toContain('var NONCE = "abc123";');
     expect(doc).not.toContain("__NONCE__");
     expect(doc).toMatch(/slug: SLUG, mode: MODE, nonce: NONCE/);
-    expect(doc).toContain("if (ev.source !== parent) return;");
+    expect(doc).toContain("if (ev.source !== P) return;");
+    expect(doc).not.toMatch(/\bparent\.postMessage/);
+  });
+
+  // Task 5805. Mutation: put back /^\s*<!doctype[^>]*>/ -> "goes after a doctype behind comments".
+  it("goes after a doctype behind comments and whitespace, so the frame keeps standards mode (task 5805)", () => {
+    const opts = { slug: "demo", mode: "live" as const, nonce: "n-5805" };
+    const head = "<!-- x -->\n <!--a--><!doctype html>";
+    const doc = buildAppSrcDoc(`${head}<html><head><script>app</script></head></html>`, opts);
+    expect(doc.startsWith(head)).toBe(true);
+    expect(firstScript(doc)).toContain('var NONCE = "n-5805";');
+    // A comment with no doctype keeps the place of today: the SDK goes first.
+    expect(buildAppSrcDoc("<!-- x --><script>app</script>", opts).startsWith("\n<script>")).toBe(true);
+  });
+
+  it("never passes over an app script in a comment that the HTML parser closes early (task 5805)", () => {
+    const opts = { slug: "demo", mode: "live" as const, nonce: "n-5805" };
+    // The parser reads `<!-->`, `<!--->` and `<!-- a --!>` as whole comments, so the script after each one runs.
+    for (const lead of ["<!-->", "<!--->", "<!-- a --!>"]) {
+      const doc = buildAppSrcDoc(`${lead}<script>app</script><!-- --><!doctype html>`, opts);
+      expect(doc.startsWith("\n<script>"), lead).toBe(true);
+      expect(firstScript(doc)).toContain('var NONCE = "n-5805";');
+    }
+  });
+
+  it("goes in front of a bundle script that comes before the bundle's <head>, and after a leading doctype", () => {
+    const doc = buildAppSrcDoc("<script>x</script><head></head>", { slug: "demo", mode: "live", nonce: "n-1" });
+    expect(firstScript(doc)).toContain('var NONCE = "n-1";');
+    const typed = buildAppSrcDoc("<!DOCTYPE html><html><head><script>y</script></head></html>", { slug: "demo", mode: "live", nonce: "n-2" });
+    expect(typed.startsWith("<!DOCTYPE html>")).toBe(true);
+    expect(firstScript(typed)).toContain('var NONCE = "n-2";');
   });
 
   it("keeps a `$` in a value as it is", () => {
     const doc = buildAppSrcDoc("<head></head>", { slug: "a$&b", mode: "live", nonce: "n$'1" });
     expect(doc).toContain('var SLUG = "a$&b";');
     expect(doc).toContain(`var NONCE = "n$'1";`);
+  });
+});
+
+/** The body of the first `<script>` of a document. */
+function firstScript(doc: string): string {
+  const m = /<script>([\s\S]*?)<\/script>/.exec(doc);
+  if (!m) throw new Error("no script");
+  return m[1];
+}
+
+// Task 4899: the App Runtime SDK hides its nonce from app code, as the screen
+// SDK does (L1a). The first script of `buildAppSrcDoc` runs in a fake frame, and
+// then "app code" runs in the same realm and hunts the nonce.
+//
+// Mutations, each turns a case red (recorded in the task):
+//   - drop the removeChild of currentScript -> "app code cannot read the nonce".
+//   - read `parent` at each send, not once -> "app code cannot read the nonce".
+//   - write `payload.stack = stk` after the literal -> "app code cannot read the nonce".
+//   - put the SDK after the bundle's <head> -> "goes in front of a bundle script" and "app code cannot read the nonce".
+//   - write `window.__n = NONCE` -> "app code cannot read the nonce".
+function runAppSdk(nonce: string, bundle = "<script>x</script><head></head><body></body>") {
+  const order: string[] = [];
+  const sent: Record<string, unknown>[] = [];
+  const spy = { postMessage: (m: Record<string, unknown>) => sent.push(m) };
+  const listeners: Record<string, ((ev: unknown) => void)[]> = {};
+  const registered: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
+  const intervals: { fn: () => void; ms: number }[] = [];
+  const script = { parentNode: { removeChild: () => order.push("removed") } };
+  const box: Record<string, unknown> = {
+    parent: spy,
+    document: { currentScript: script, querySelector: (sel: string) => (sel === "#here" ? { textContent: "hi" } : null) },
+    console: { error: () => undefined },
+    addEventListener: (t: string, fn: (ev: unknown) => void, opt?: boolean | { capture?: boolean }) => {
+      (listeners[t] ??= []).push(fn);
+      registered.push({ type: t, fn, capture: opt === true || (typeof opt === "object" && opt?.capture === true) });
+    },
+    // A call waits 30 s. The test never fires that timer.
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
+  };
+  box.window = box;
+  box.__order = order;
+  const ctx = vm.createContext(box);
+  vm.runInContext(firstScript(buildAppSrcDoc(bundle, { slug: "demo", mode: "live", nonce })), ctx);
+  const app = (src: string) => vm.runInContext(src, ctx);
+  /**
+   * Fire an event at the window, as the DOM does at the target: each capture
+   * listener first, then each other listener, each group in the order it was
+   * added. `stopImmediatePropagation` stops every listener after it.
+   */
+  const fire = (type: string) => {
+    let stopped = false;
+    const ev = { type, stopImmediatePropagation: () => { stopped = true; }, stopPropagation: () => undefined };
+    const all = registered.filter((r) => r.type === type);
+    for (const r of [...all.filter((x) => x.capture), ...all.filter((x) => !x.capture)]) {
+      if (stopped) return;
+      r.fn(ev);
+    }
+  };
+  return { order, sent, spy, listeners, box, app, fire, intervals };
+}
+
+describe("the App Runtime SDK hides its nonce (task 4899)", () => {
+  it("app code cannot read the nonce: not the DOM, not a global, not cc, not a swapped parent, not a setter", () => {
+    const nonce = "4899aaaabbbbccccddddeeeeffff0000";
+    const { order, sent, box, app } = runAppSdk(nonce);
+    app(
+      'globalThis.__trap = []; globalThis.__seen = [];' +
+        'window.parent = { postMessage: function (m) { __trap.push(JSON.stringify(m)); } };' +
+        "Object.defineProperty(Object.getPrototypeOf({}), 'stack', { configurable: true, set: function () { __seen.push(JSON.stringify(this)); } });" +
+        "__order.push('app');" +
+        'cc.user();' +
+        'console.error(new Error("x"));',
+    );
+    // The SDK removed its element before the first line of app code ran.
+    expect(order).toEqual(["removed", "app"]);
+    const dump: string[] = [];
+    const take = (holder: Record<string, unknown>) => {
+      for (const k of Object.getOwnPropertyNames(holder)) {
+        const v = holder[k];
+        dump.push(k);
+        if (typeof v === "string" || typeof v === "function") dump.push(String(v));
+        else if (v && typeof v === "object" && v !== holder) {
+          try {
+            dump.push(JSON.stringify(v, (_k, x) => (typeof x === "function" ? String(x) : x)) ?? "");
+          } catch {
+            /* a cycle */
+          }
+          for (const inner of Object.values(v)) if (typeof inner === "function") dump.push(String(inner));
+        }
+      }
+    };
+    take(box);
+    take(box.cc as Record<string, unknown>);
+    take(box.__ccTest as Record<string, unknown>);
+    for (const t of Object.values((box.cc as { storage: Record<string, unknown> }).storage)) if (typeof t === "function") dump.push(String(t));
+    expect(JSON.stringify(box.__trap)).not.toContain(nonce);
+    expect(JSON.stringify(box.__seen)).not.toContain(nonce);
+    expect(dump.join("\n")).not.toContain(nonce);
+    // Not a vacuous pass: the real parent got the call and the console event, with the nonce.
+    expect(sent.find((m) => m.method === "user.me")).toMatchObject({ __ccsdk: true, slug: "demo", mode: "live", nonce });
+    expect(sent.find((m) => m.event === "console")).toMatchObject({ message: "x", nonce });
+    expect(typeof sent.find((m) => m.event === "console")?.stack).toBe("string");
+  });
+
+  it("posts left on pagehide, with the nonce, to the parent it took at the start", () => {
+    const { sent, listeners, app } = runAppSdk("n-left");
+    app("window.parent = { postMessage: function () {} };");
+    expect(listeners.pagehide).toHaveLength(1);
+    listeners.pagehide?.[0]({});
+    expect(sent.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: "n-left" });
+  });
+
+  // Task 5805. Mutation: drop the capture flag of the pagehide listener -> this case.
+  it("an app capture pagehide listener that calls stopImmediatePropagation does not stop the left post (task 5805)", () => {
+    const { sent, fire, app } = runAppSdk("n-cap");
+    app(
+      "globalThis.__ran = 0;" +
+        'window.addEventListener("pagehide", function (e) { __ran += 1; e.stopImmediatePropagation(); }, true);' +
+        'window.addEventListener("pagehide", function (e) { e.stopImmediatePropagation(); });',
+    );
+    fire("pagehide");
+    expect(sent.filter((m) => m.event === "left")).toEqual([{ __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: "n-cap" }]);
+    // Not a vacuous pass: the app listener ran too.
+    expect(app("__ran")).toBe(1);
+  });
+
+  it("posts a beat at once, then every BEAT_EVERY_MS, with the nonce, to the parent it took at the start (task 5805)", () => {
+    const { sent, intervals, app } = runAppSdk("n-beat");
+    const beat = { __ccsdk: true, event: "beat", slug: "demo", mode: "live", nonce: "n-beat" };
+    expect(sent.filter((m) => m.event === "beat")).toEqual([beat]);
+    expect(intervals.map((i) => i.ms)).toEqual([BEAT_EVERY_MS]);
+    app("window.parent = { postMessage: function () {} }; setInterval = function () { throw new Error('x'); };");
+    intervals[0].fn();
+    expect(sent.filter((m) => m.event === "beat")).toEqual([beat, beat]);
+  });
+
+  it("answers a test request only from that parent, so the test runner still drives the frame", async () => {
+    const { sent, spy, listeners, app } = runAppSdk("n-test");
+    const msg = (source: unknown, id: string, sel: string) =>
+      listeners.message?.forEach((fn) => fn({ source, data: { __ccsdk: true, id, method: "test.text", args: [sel] } }));
+    msg({ postMessage: () => undefined }, "t-foreign", "#here");
+    expect(sent.filter((m) => m.id === "t-foreign")).toEqual([]);
+    msg(spy, "t-1", "#here");
+    msg(spy, "t-2", "#nothing");
+    expect(sent.filter((m) => typeof m.id === "string" && m.id.startsWith("t-"))).toEqual([
+      { __ccsdk: true, id: "t-1", result: "hi" },
+      { __ccsdk: true, id: "t-2", result: null },
+    ]);
+    // A reply to a cc.* call from that parent resolves it, even after app code swaps parent.
+    app("window.parent = null;");
+    const asked = app("cc.user()") as Promise<unknown>;
+    const id = sent.find((m) => m.method === "user.me")?.id;
+    listeners.message?.forEach((fn) => fn({ source: null, data: { __ccsdk: true, id, result: { email: "x@y" } } }));
+    listeners.message?.forEach((fn) => fn({ source: spy, data: { __ccsdk: true, id, result: { email: "me@y" } } }));
+    await expect(asked).resolves.toEqual({ email: "me@y" });
   });
 });
 
@@ -965,5 +1153,139 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(p)).toBe("runtime_busy");
     expect(await codeOf(d(RUN()))).toBe("runtime_busy");
     expect(calls).toHaveLength(1);
+  });
+});
+
+// Task 4899: the page side of an App Workshop frame (`useAppFrame`). The gate
+// wires `createFrameWatch` to the broker. Mutations, each turns a case red:
+//   - drop the `shown === nonce` check of the gate -> "the left event of a removed frame".
+//   - drop the `isDead` check of the gate -> "dies at its second load" and "dies at its left event".
+describe("the app frame gate (task 4899)", () => {
+  function page() {
+    const gate = createAppFrameGate();
+    const calls: string[] = [];
+    let left = 0;
+    let current: HTMLIFrameElement | null = null;
+    const dispatcher = Object.assign(async (c: { method: string; args: unknown[] }) => { calls.push(String(c.args[0])); return null; }, {});
+    const mount = (nonce: string) => {
+      const win = { postMessage: () => undefined } as unknown as Window;
+      const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+      current = frame;
+      gate.show(nonce);
+      const l = createBridgeListener({
+        slug: "demo",
+        nonce,
+        getFrame: () => gate.frame(nonce, current),
+        current: () => ({
+          dispatcher,
+          onFrameLeft: () => {
+            left += 1;
+            if (current) gate.left(current);
+          },
+        }),
+      });
+      const ask = (table: string, n = nonce) =>
+        l.onMessage({ source: win, data: { __ccsdk: true, id: table, method: "storage.list", args: [table], slug: "demo", nonce: n } } as unknown as MessageEvent);
+      const leave = (n = nonce) => l.onMessage({ source: null, data: { __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: n } } as unknown as MessageEvent);
+      return { frame, ask, leave };
+    };
+    return { gate, calls, mount, left: () => left };
+  }
+
+  it("answers the live frame, and stops at its second load", () => {
+    const p = page();
+    const a = p.mount("n-a");
+    expect(p.gate.load(a.frame)).toBe(false);
+    a.ask("first");
+    expect(p.gate.load(a.frame)).toBe(true);
+    a.ask("after-move");
+    expect(p.calls).toEqual(["first"]);
+  });
+
+  it("dies at its left event, and then a request with the real nonce gets no call", () => {
+    const p = page();
+    const a = p.mount("n-a");
+    p.gate.load(a.frame);
+    a.leave();
+    expect(p.left()).toBe(1);
+    a.ask("with-real-nonce");
+    expect(p.calls).toEqual([]);
+  });
+
+  // Task 5805: the beat of a real App Runtime SDK, through the real listener, into
+  // the gate, under fake timers. The test runs the check of useAppFrame each
+  // BEAT_CHECK_MS. Mutations, each turns this case red:
+  //   - drop `beat` of the SDK -> "keeps a frame that beats".
+  //   - make `check` of the gate always false -> "kills a frame with no beat".
+  it("kills a frame with no beat for BEAT_LIMIT_MS, and keeps a frame that beats (task 5805)", () => {
+    vi.useFakeTimers();
+    try {
+      const gate = createAppFrameGate();
+      const run = (nonce: string) => {
+        const win = { postMessage: () => undefined } as unknown as Window;
+        const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+        const l = createBridgeListener({
+          slug: "demo",
+          nonce,
+          getFrame: () => gate.frame(nonce, frame),
+          current: () => ({ onFrameBeat: () => gate.beat(frame, Date.now()) }),
+        });
+        // The SDK of this document posts to the listener with the frame window as the source.
+        const timers: ReturnType<typeof setInterval>[] = [];
+        const box: Record<string, unknown> = {
+          parent: { postMessage: (data: unknown) => l.onMessage({ source: win, data } as unknown as MessageEvent) },
+          document: { currentScript: null },
+          console: { error: () => undefined },
+          addEventListener: () => undefined,
+          setTimeout,
+          clearTimeout,
+          setInterval: (fn: () => void, ms: number) => {
+            const t = setInterval(fn, ms);
+            timers.push(t);
+            return t;
+          },
+        };
+        box.window = box;
+        const ctx = vm.createContext(box);
+        gate.show(nonce);
+        vm.runInContext(firstScript(buildAppSrcDoc("<body></body>", { slug: "demo", mode: "live", nonce })), ctx);
+        let dead = false;
+        const check = setInterval(() => {
+          if (!dead && gate.check(frame, Date.now(), false)) dead = true;
+        }, BEAT_CHECK_MS);
+        const quiet = () => timers.forEach((t) => clearInterval(t));
+        return { frame, quiet, dead: () => dead, stop: () => clearInterval(check) };
+      };
+      const live = run("n-live");
+      gate.load(live.frame);
+      vi.advanceTimersByTime(BEAT_LIMIT_MS * 3);
+      expect(live.dead()).toBe(false);
+      expect(gate.frame("n-live", live.frame)).toBe(live.frame);
+      // The app stops the beat, as a frame that moved on does: its window and its timers go.
+      live.quiet();
+      // The last beat came at most BEAT_EVERY_MS ago, so the frame lives this long still.
+      vi.advanceTimersByTime(BEAT_LIMIT_MS - BEAT_EVERY_MS);
+      expect(live.dead()).toBe(false);
+      vi.advanceTimersByTime(BEAT_EVERY_MS + BEAT_CHECK_MS);
+      expect(live.dead()).toBe(true);
+      expect(gate.frame("n-live", live.frame)).toBeNull();
+      live.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the left event of a removed frame never kills the new frame of the next document", () => {
+    const p = page();
+    const old = p.mount("n-old");
+    p.gate.load(old.frame);
+    // The page shows a new bundle: a new frame with a new nonce. Then the pagehide of the old one arrives.
+    const next = p.mount("n-new");
+    p.gate.load(next.frame);
+    old.leave();
+    expect(p.left()).toBe(0);
+    old.ask("old-frame");
+    next.ask("new-frame");
+    expect(p.calls).toEqual(["new-frame"]);
   });
 });

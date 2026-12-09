@@ -280,6 +280,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
     "agents_list": ("show the agents at work", "what are the agents at work doing?"),
     "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
+    # WS-MCP SW-121c: who answers agent questions for the member.
+    "answer_stand_ins": ("who answers for me?", "who can answer agent questions for me?"),
+    "add_answer_stand_in": ("let Ravi answer for me", "let an admin answer agent questions for me"),
+    "remove_answer_stand_in": ("stop letting Ravi answer for me", "remove my stand-in"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),

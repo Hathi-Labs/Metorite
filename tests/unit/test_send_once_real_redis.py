@@ -95,7 +95,8 @@ async def _begin() -> Any:
 
 async def _push(client: Any, thread: str, events: list[dict[str, Any]]) -> None:
     for evt in events:
-        await client.xadd(f"cc:stream:{thread}", {"event": json.dumps(evt)})
+        # MT-1e slice 2b-2b (task 4923): the stream of the run's org.
+        await client.xadd(f"cc:{ORG}:stream:{thread}", {"event": json.dumps(evt)})
 
 
 async def test_a_run_whose_stream_is_gone_answers_finished_at_once(real) -> None:

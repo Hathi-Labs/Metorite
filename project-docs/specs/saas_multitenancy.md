@@ -2184,7 +2184,7 @@ constructed without one **refuses to run** rather than defaulting.
 > belongs to WS-29's H4 slice, not to Projects. Fence:
 > `tests/unit/test_workflows_lifecycle_rls_r8.py`.
 
-#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, SITES CONVERTING: task 570 slice 1 MERGED (8d79884d2, PR 3075). Slice 2a (task 4348, steer) MERGED (e09c5ba62f, PR 3367). Slice 2b-1 (task 4922, the org of a run, no key moves) MERGED (8571304d9d, PR 3497). Slice 2b-2a (task 5003, the org keyword, no key moves) BUILT, not merged. 107 raw sites left (the ratchet's baseline)**
+#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, SITES CONVERTING: task 570 slice 1 MERGED (8d79884d2, PR 3075). Slice 2a (task 4348, steer) MERGED (e09c5ba62f, PR 3367). Slice 2b-1 (task 4922, the org of a run, no key moves) MERGED (8571304d9d, PR 3497). Slice 2b-2a (task 5003, the org keyword, no key moves) MERGED (b8a04e7ce7, PR 3549). Slice 2b-2b (task 4923, the cutover: the run keys under `cc:<org>:`) BUILT 2026-12-08, not merged. 61 raw sites left (the ratchet's baseline)**
 
 > **Built:** `acb_common/tenant_redis.py` — a client that *cannot* express an unprefixed key,
 > plus two AST ratchets (a direct `redis` import, and a hand-written `cc:` literal).
@@ -2221,7 +2221,9 @@ constructed without one **refuses to run** rather than defaulting.
 > pass (`tests/unit/_redis_key_sites.py`). A raw site is one of three things. A module
 > builds a raw client, or it sends a command on one, or it gives one to a third party. Main held 131 raw
 > sites on 2026-11-29. Slice 1 moved 12, and slice 2a moved the 12 of `steer.py`, so 107
-> are left. `BASELINE_SITES` holds the figure, and it only goes down. A new site fails
+> were left. Slice 2b-2b moved the 47 class `a` sites of the run relay and added one class
+> `b` read for the rule C6, so 61 are left. `BASELINE_SITES` holds the figure, and it only
+> goes down. A new site fails
 > with its file, its line and the wrapper.
 >
 > Each left site has a class. Class `a` holds tenant data, and it names slice 2 or a
@@ -2441,7 +2443,7 @@ constructed without one **refuses to run** rather than defaulting.
 > 45 files and 2,000 lines. Each part keeps one rule: no guard reads a key that no writer
 > writes. Slice 2b-2a merges first. Slice 2b-2b is the cutover.
 >
-> **Slice 2b-2a (task 5003, BUILT, not merged).** Scope:
+> **Slice 2b-2a (task 5003, MERGED b8a04e7ce7, PR 3549).** Scope:
 >
 > 1. **The org keyword.** Each function of `stream_relay.py` and `run_liveness.py` that reads
 >    or writes a key that moves in slice 2b-2b takes `organization_id` as a required keyword.
@@ -2588,8 +2590,11 @@ constructed without one **refuses to run** rather than defaulting.
 > **Gates of slice 2b-2a.** HIGH, tenancy. No flag, no migration, no deploy write, no owner
 > gate. The release is the change: the checks act at once, and no key moves.
 >
-> **Slice 2b-2b (task 4923), the cutover. A PLAN, not built here.** The builder must check
-> each anchor against the tree again before it builds.
+> **Slice 2b-2b (task 4923), the cutover. BUILT 2026-12-08, not merged.** The builder
+> checked each anchor of the audit against the tree of 2026-12-08 (main 52d8811c7a). The
+> functions are the same, and their line numbers moved with slice 2b-2a. The build follows
+> items 1 to 11 below. "As built" after the list says what the code does, and where it
+> differs from the plan.
 >
 > 1. All class `a` keys of `stream_relay.py` and `run_liveness.py` move in ONE release
 >    (47 sites). The class `b` keys stay raw: `cc:instance`, `cc:instances`,
@@ -2632,31 +2637,120 @@ constructed without one **refuses to run** rather than defaulting.
 >     next slot carries it. Never merge in a freeze (09:50, 17:50 and 01:50 IST, to the
 >     slot). The 03:00 IST slot has the fewest live runs.
 >
-> **Acceptance of slice 2b-2b (planned).**
+> **As built (slice 2b-2b).**
 >
-> - B1. No raw site holds a class `a` key. `BASELINE_SITES = 60`, or 61 with C6. Fences:
->   `test_redis_key_sites.py`, `test_tenant_redis.py`.
+> - Each class `a` key is a `TenantKey` of the wrapper: `cc:<org>:stream`, `active`,
+>   `runactor`, `runsource`, `runfloor`, `control` and `recover`, each with the thread id as
+>   its part. The org comes from the server side only: the session, the run's own argument,
+>   or the record of the dead process. `stream_relay._key_org` decides "no org". An empty org,
+>   an org that is not a legal org id, and a thread id that is not a legal key part each
+>   count as no org. Then the function touches no run key, the holder too. It logs
+>   `stream_relay.no_org` and returns its empty answer.
+> - `start_detached` refuses an org that is not legal with `RunOrgMissing`, as it refuses no
+>   org.
+> - `push_event` and `touch_active` send their writes in one pipeline of the wrapper.
+>   `TenantPipeline` got `xadd`. `_keep_holder_alive` sends the holder EXPIRE, at most once a
+>   minute (it was `_keep_run_alive`).
+> - `run_control_verdict` answers per the rows of the audit §5a. The live-run index fallback
+>   is gone (N1). `stream_relay.live_run_listed` had no other caller, so it is deleted.
+>   `_refuse_start_over_another_org` drops the same fallback: a holder of another process
+>   with no record org refuses every org.
+> - `stream_read_check` answers per the rows of the audit §5b. It reads no mark, and it runs
+>   no second verdict. `stream_marked_by` has no production caller now. The mark writes stay
+>   for slice 2b-3.
+> - The rule C6 is in `run_liveness._dead_run_snapshot`, with `live_too` only. A holder of
+>   another process that has no heartbeat key and no record reads as no holder.
+> - The control channel is `cc:<org>:control:<thread>` of the run's org. The listener applies
+>   a command under its own org, and the org check of `_apply_control_local` stays.
+> - The sweep reads the flag through `stream_relay.is_active` with the org of each record. A
+>   record with no org reads no flag, so its run is skipped.
+> - `chat_supersede.settle_active_run` asks the verdict FIRST for a caller with an org. Org B
+>   reads no flag of org A's run now, so the flag read alone said "no run". The route guard
+>   refused first, and still does. This keeps the second check of task 4831.
+> - `scripts/_test_reconnect_e2e.py` is a manual script (class `c`). It still reads the old
+>   raw keys. No service runs it.
+> - Review fix (P1): a callback with no ContextVar of its run. The Copilot SDK calls the
+>   native `ask_user` handler from its JSON-RPC reader thread, so the handler had an empty
+>   context, no org, and its card was not written. `executor._make_user_input_handler` now
+>   captures the run's org and context on the run's frame, and runs each request in a copy
+>   of that context. `executor.run_org_for_thread` reads the run's own record
+>   `_RUN_ORG[thread]` after the ambient org, for `_push_sse_to_stream`, the heartbeat of
+>   `wait_user_future` and the steer discard (`steer._forget_durable`). Fences:
+>   `test_hitl_both_runtimes.py` (`test_the_native_ask_user_card_*`,
+>   `test_the_wait_heartbeat_*`), `test_steer_tenant.py`
+>   (`test_the_discard_of_a_read_steer_*`).
+> - `TenantRedis.subscribe` closes its pubsub when the subscribe raises, so the control
+>   listener strands no pool connection.
+> - `run_liveness.keep_instance_runs` pushes out the life of the process's run records with
+>   the holder, at most once a minute. A run of more than two hours keeps its record, so the
+>   rule C6 never reads its live holder as absent after a late heartbeat. The EXPIRE moved
+>   from `record_instance_run`, so the ratchet stays at 61.
+>
+> **Costs of slice 2b-2b that a member can see.**
+>
+> - C1 to C5 and C8 hold, as the plan says. A reconnect to a run that ended before the
+>   release reads the saved reply. A late Approve of a stream parked before the release opens
+>   a new reply. The sweep skips a run that the release killed: it saves no `run_interrupted`
+>   marker and no fold. Its reply keeps what the fold of an earlier step saved. A recovery
+>   claim, a control ack and a Stop or steer in flight are lost once.
+> - C6 is closed by the rule: the next message of the same org on that thread starts a run.
+> - C7 is question O2 for Vijay (item 8).
+> - A run that `run_agent_stream` starts with no `start_detached` writes a holder with no
+>   record (the Studio skill test, and the direct stream when Redis was down). The verdict
+>   reads it as `foreign` for every org (row 7). So a Stop or an edit of such a run is
+>   refused, the same org too. Before, the live-run index placed it in its org.
+> - C9 holds: one gateway process on each box.
+>
+> **Acceptance of slice 2b-2b.** Status on 2026-12-08: B1 to B10 met on the branch. The
+> fences named in each row pass. B2, B5 and B6 also pass on a private real Redis.
+>
+> - B1. No raw site holds a class `a` key. `BASELINE_SITES = 61`, with C6. Fences:
+>   `test_redis_key_sites.py` (`test_the_run_relay_keeps_no_class_a_site`),
+>   `test_tenant_redis.py`.
 > - B2. On a real Redis, a run of org A writes only keys under `cc:A:`. Org B with the same
 >   thread id reads `idle`, no stream, no actor and no floor, and it hears no control
 >   command. Fence: `test_tenant_keys_real_redis.py` (`test_relay_*`, advisory, R7).
+>   `test_relay_a_run_of_org_a_writes_only_keys_of_org_a` lists each key on the server.
 > - B3. Design G holds with NO forced verdict. A start and a Stop of org B on a live run of
->   org A refuse, and A's holder stays. Fences: `test_run_org_guard_design_g.py`,
->   `test_run_control_tenant_r8.py`.
+>   org A refuse, and A's holder stays. Fences: `test_run_org_guard_design_g.py`
+>   (`test_after_the_cutover_*`), `test_run_control_tenant_r8.py`
+>   (`test_org_b_stop_leaves_the_holder_of_org_a`), `test_tenant_keys_real_redis.py`
+>   (`test_relay_org_b_cannot_start_or_stop_a_live_run_of_org_a`).
 > - B4. `run_control_verdict` and `stream_read_check` answer per the tables of the audit
->   (§5a, §5b), and read no mark. Fence: `test_run_control_tenant.py`.
+>   (§5a, §5b), and read no mark. Fence: `test_run_control_tenant.py` (`test_row*`,
+>   `test_read_*`).
 > - B5. The control bus uses `cc:<org>:control:<thread>`. A command of org B never reaches a
->   run of org A. Fences: `test_run_org_guard.py` (row 3), `test_tenant_keys_real_redis.py`.
+>   run of org A. Fences: `test_run_org_guard.py`
+>   (`test_row3_the_relayed_command_goes_on_the_channel_of_the_callers_org`,
+>   `test_row3_the_real_listener_hears_only_its_own_orgs_channel`),
+>   `test_tenant_keys_real_redis.py`
+>   (`test_relay_a_command_of_another_org_on_the_wire_never_reaches_the_run`).
 > - B6. Across the cutover, the sweep skips a dead run with old keys, and the next start of
->   the same org on that thread passes (C6). Fence: `test_chat_deploy_recovery.py`.
+>   the same org on that thread passes (C6). Fences: `test_chat_deploy_recovery.py`
+>   (`test_a_dead_run_of_the_old_shape_does_not_block_its_thread`),
+>   `test_tenant_keys_real_redis.py`
+>   (`test_relay_a_dead_run_of_the_old_shape_does_not_block_its_thread`).
 > - B7. After a full iteration of `subscribe_events`, the caller's bound org is unchanged.
->   Fence: a new `test_subscribe_events_leaves_the_callers_binding`.
+>   Fence: `test_run_control_tenant.py` (`test_subscribe_events_leaves_the_callers_binding`).
 > - B8. The suites of row 12 of slice 2b-2a pass.
 > - B9. Each fake of a run-key function asserts the org that it gets. The verifier of slice
 >   2b-2a counted 96 fakes that take `**kw`, 42 that take the keyword and never read it, and
 >   10 that read it. A wrong org then turns a test red, not only a missing org.
 > - B10. `tests/integration/test_stream_relay.py` reads a Redis on `localhost:6379` only, so
 >   it skips on a shared box. Give it a private URL, as the real-Redis suites have, and run it
->   for the cutover. Its `_ORG = "org-integration"` passes `_validated_org`.
+>   for the cutover. Its `_ORG = "org-integration"` passes `_validated_org`. It reads
+>   `TENANT_KEYS_REDIS_URL` now, else `localhost:6379`.
+>
+> **Verify slice 2b-2b.** Set `UV_PYTHON=3.12` in a new worktree first. Run each command on
+> its own, each under `timeout`:
+>
+> 1. `uv run pytest tests/unit/test_redis_key_sites.py tests/unit/test_tenant_redis.py -q`
+> 2. `uv run pytest tests/unit/test_run_org_guard.py tests/unit/test_run_org_guard_design_g.py tests/unit/test_run_control_tenant.py tests/unit/test_chat_deploy_recovery.py -q`
+> 3. `TENANT_KEYS_REDIS_URL=<a private Redis> uv run pytest tests/unit/test_tenant_keys_real_redis.py tests/integration/test_stream_relay.py -v -rs`.
+>    A skip is not a pass.
+> 4. R8: `~/lanes/r8run timeout 540 uv run pytest <one R8 file> -q`, one file at a time.
+> 5. The suites of row 12 of slice 2b-2a, one at a time.
+> 6. `uv run ruff check . --select F821,F601,F602,F502,F7,B006`
 >
 > **Gates of slice 2b-2b.** HIGH, tenancy. No flag, no migration, no deploy write. The
 > release is the cutover.

@@ -348,6 +348,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
+    # windows, with a time budget. It changes what the read returns, so only
+    # the operator writes it.
+    "MAIL_SEARCH_WINDOWS_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
@@ -574,6 +578,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
+    # WS-MCP AMR-16: WAIT_SHARE_ORGS shows the share of run time that waits on
+    # people in the Agents view of an org. The owner previews it first, so
+    # only the owner writes it.
+    "WAIT_SHARE_ORGS",
     # WS-42 PST-4: STATUS_SET_GUARD_ORGS turns on the shared-set refusal of the
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.

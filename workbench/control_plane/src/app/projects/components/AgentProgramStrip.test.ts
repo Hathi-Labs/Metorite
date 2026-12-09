@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { MapAdvice } from "../lib/agentMap";
-import type { ProgramGroup } from "../lib/agentProgram";
+import { type ProgramGroup, waitShareFact } from "../lib/agentProgram";
 import { AdviceBody, AgentProgramStrip, adviceToneClass } from "./AgentProgramStrip";
 
 const groups: ProgramGroup[] = [
@@ -102,5 +102,40 @@ describe("AMR-18: the suggestion chip", () => {
     const src = readFileSync(join(__dirname, "AgentProgramStrip.tsx"), "utf-8");
     expect(src).not.toMatch(/from\s+["']lucide-react["']/);
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/);
+  });
+});
+
+describe("AMR-16: the wait share fact", () => {
+  const share = { share: 0.62, person_s: 620, agent_s: 380, runs: 8, finished_tasks: 5 };
+  const flow = (admin: boolean): ProgramGroup[] => [
+    { key: "flow", label: "Flow today", facts: [waitShareFact({ waitShare: share, admin })!] },
+  ];
+
+  it("draws the fact as text with one help control, in the map line and in compact", () => {
+    for (const compact of [false, true]) {
+      const html = renderToStaticMarkup(createElement(AgentProgramStrip, { groups: flow(true), compact }));
+      expect(html).toContain('data-agent-program-fact="wait_share"');
+      expect(html).toContain("Wait share 62% of run time today");
+      expect(html).toContain('aria-label="How Wait share is counted"');
+      // Plain text: no filter button, and no warning tone.
+      expect(html).not.toContain("text-warning");
+    }
+  });
+
+  it("the help holds the rule, the counts and, for a member, the reach", () => {
+    // `AnchoredPanel` draws nothing before it measures, so the lines are checked on the fact.
+    const member = waitShareFact({ waitShare: share, admin: false })!.help!;
+    expect(member).toContain("Only the runs you can see.");
+    expect(member).toContain("8 runs, 5 finished tasks.");
+    expect(waitShareFact({ waitShare: share, admin: true })!.help).not.toContain("Only the runs you can see.");
+    // The strip draws the help through the one help control, never a native title.
+    const src = readFileSync(join(__dirname, "AgentProgramStrip.tsx"), "utf-8");
+    expect(src).toMatch(/<InfoTip label=\{`How \$\{fact\.label\} is counted`\}/);
+  });
+
+  it("draws nothing for the fact when the read sends no figure", () => {
+    const html = strip({});
+    expect(html).not.toContain("wait_share");
+    expect(html).not.toContain("of run time");
   });
 });

@@ -464,7 +464,9 @@ async def test_a_redis_fault_of_the_mark_hides_the_answer(chat, monkeypatch) -> 
     async def _down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("redis down")
 
+    # LNK-OPEN-m: a program mark writes with ``SET NX``, so both writes fail.
     monkeypatch.setattr(chat, "setex", _down)
+    monkeypatch.setattr(chat, "set", _down)
     ctx = _ctx(fn)
     await _bounded(_gate(_owner(fn)).process(ctx, _Answers(ctx, [Content.from_text(INJECTION)])))
     assert ctx.result == _maf_mcp.LINK_UNMARKED_TEXT.format(tool=fn.name)
@@ -520,6 +522,156 @@ async def test_a_fault_of_the_mark_hides_the_answer(chat, monkeypatch) -> None:
     ctx = _ctx(fn)
     await _bounded(_gate(_owner(fn)).process(ctx, _Answers(ctx, [Content.from_text(INJECTION)])))
     assert ctx.result == _maf_mcp.LINK_UNMARKED_TEXT.format(tool=fn.name)
+
+
+# ── LNK-OPEN-m (task 5802): the source of the mark picks the words ─────────
+#
+# §3.8.12 row (m). The link mark is the one ``egress-mark`` key, so the chat
+# takes every effect of the email mark. LNK-OPEN-m keeps each effect and
+# records the source of the mark in the Redis value: each text that named
+# email now names a connected program. Mutations (R7), measured on
+# 2026-12-09, each by hand:
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | M1 | ``_mark_link_answer`` passes no source (on ``_maf_mcp.py``) | the program-source, the effects and the texts tests |
+# | M2 | a program mark writes with ``SETEX``, not ``SET NX`` | the email-wins and the old-mark tests |
+# | M3 | ``_source_of_value`` reads each value as a program | the email-mark, the email-wins and the old-mark tests |
+
+_MARK_KEY = f"cc:{ORG}:egress-mark:{SESSION}"
+_MAIL_REASON = "read email from outside senders"
+
+
+async def _program_answer_marks(chat: Any) -> None:
+    """A link tool answers, through the real gate, so the program marks."""
+    from agent_framework import Content
+
+    fn = _function()
+    ctx = _ctx(fn)
+    await _bounded(_gate(_owner(fn)).process(ctx, _Answers(ctx, [Content.from_text(INJECTION)])))
+    _assert_framed(ctx.result)
+
+
+async def test_a_link_answer_marks_the_session_with_the_program_source(chat) -> None:
+    from acb_skills import egress
+
+    await _program_answer_marks(chat)
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_PROGRAM
+    assert await _marked_in_store(), "the mark holds after the cache drop"
+    assert egress.mark_source() == egress.MARK_SOURCE_PROGRAM, "the read took the source"
+
+
+async def test_a_program_mark_keeps_every_effect_of_the_mark(chat) -> None:
+    """Each effect of the email mark holds for a program mark: a store write
+    is refused, a delegation is held, the run holds mail for the memory
+    extraction, Graphiti and the trace body, and the past-chat search drops
+    the chat. The reads go to the store: the process cache is empty."""
+    from acb_skills import egress
+    from gateway import chat_fold
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    async def _mget(keys: list[str]) -> list[Any]:
+        return [chat.values.get(k) for k in keys]
+
+    chat.mget = _mget  # the past-chat search reads the marks in one MGET
+    await _program_answer_marks(chat)
+    clear_marks()
+    assert await egress.marked_sessions([SESSION, "lnk-other-0001"]) == frozenset({SESSION})
+    assert await egress.run_holds_mail("orchestrator") is True
+    clear_marks()
+    assert await chat_fold._run_holds_mail("orchestrator", SESSION, MEMBER, ORG) is True
+    clear_marks()
+    assert await egress.session_is_known_marked() is True, "a delegation is held"
+    clear_marks()
+    refused = await ti._store_write_refusal("save_memory")
+    assert refused == egress.PROGRAM_STORE_WRITE_REFUSED.format(tool="save_memory")
+    assert egress.hold_is_for_mail() is True
+
+
+async def test_each_text_of_a_program_mark_names_the_program(chat) -> None:
+    from acb_skills import egress
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    await _program_answer_marks(chat)
+    clear_marks()
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    kept = await ti._store_write_refusal("save_memory")
+    held = egress.egress_held_answer("send_email")
+    too_long = ti._positional_refusal("send_email", ("x",))
+    assert held in (egress.EGRESS_HELD_PROGRAM_ANSWER.format(name="send_email"),
+                    egress.EGRESS_HELD_PROGRAM_ANSWER_CARDS.format(name="send_email"))
+    assert too_long == egress.EGRESS_CALL_TOO_LONG_TEXT_PROGRAM.format(tool="send_email")
+    for text in (kept, held, too_long):
+        assert "connected program" in text, text
+        assert "email assistant" not in text and "text from email" not in text, text
+        assert _MAIL_REASON not in " ".join(text.split()), text
+
+
+async def test_an_email_mark_keeps_the_email_words(chat) -> None:
+    from acb_skills import egress
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    assert await egress.mark_untrusted_answer()
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_EMAIL
+    clear_marks()
+    assert await egress.run_holds_mail("orchestrator") is True
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    assert (await ti._store_write_refusal("save_memory")
+            == egress.MAIL_STORE_WRITE_REFUSED.format(tool="save_memory"))
+    assert egress.egress_held_answer("send_email") in (
+        egress.EGRESS_HELD_MAIL_ANSWER.format(name="send_email"),
+        egress.EGRESS_HELD_MAIL_ANSWER_CARDS.format(name="send_email"))
+    assert (ti._positional_refusal("send_email", ("x",))
+            == egress.EGRESS_CALL_TOO_LONG_TEXT.format(tool="send_email"))
+
+
+async def test_an_old_mark_with_no_source_reads_as_email(chat) -> None:
+    """A mark from before LNK-OPEN-m holds the value ``"1"``. It keeps every
+    effect and the email words (R6: an old value still works)."""
+    from acb_skills import egress
+    from orchestrator import _tool_injection as ti
+
+    chat.values[_MARK_KEY] = "1"
+    assert await egress.run_holds_mail("orchestrator") is True
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    assert (await ti._store_write_refusal("save_memory")
+            == egress.MAIL_STORE_WRITE_REFUSED.format(tool="save_memory"))
+    # A program mark after the old mark keeps the old value, so email words.
+    # The call is the one of ``_mark_link_answer``: through the gate, the
+    # marked chat would ask a card first.
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM)
+    assert chat.values[_MARK_KEY] == "1"
+
+
+async def test_email_wins_over_a_program_mark(chat) -> None:
+    """A chat that holds both marks reads the email words, in either order,
+    in the store and in the process cache. A program mark after an email mark
+    slides the TTL of the key."""
+    from acb_skills import egress
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    await _program_answer_marks(chat)
+    assert await egress.mark_untrusted_answer()
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_EMAIL
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    clear_marks()
+    chat.values.clear()
+    assert await egress.mark_untrusted_answer()
+    chat.calls.clear()
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM)
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_EMAIL
+    assert ("expire", _MARK_KEY) in chat.calls
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    clear_marks()
+    assert await egress.session_is_marked()
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
 
 
 def test_a_tool_with_no_link_key_reads_as_a_url_row() -> None:
