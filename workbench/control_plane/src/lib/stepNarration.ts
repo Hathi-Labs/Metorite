@@ -7,12 +7,19 @@
  * `step_narration` (`acb_skills.step_narration`). Both savers keep that event
  * on the row, so the live turn and a reload read the same mark.
  *
- * The rule of a step line: a text segment that a step followed. A tool's
- * `segmentCutoff` is the count of segments when it started, so segment `i` is
- * a step line when a tool has a cutoff above `i`. Two texts stay answer text:
- * a text that a card followed (an ask or an answer card, `placementOf`),
- * because the member must read it beside the card, and the last text of a
- * finished turn whose body would be empty (a turn that ended on a step).
+ * The rule of a step line (fix round 1). A text segment is a step line only
+ * when all four are true:
+ *
+ * 1. Each step that started right after it is a READ of the one map
+ *    (`placementOf` gives `evidence`) or a HAND-OFF (`isHandoffTool`,
+ *    `isSpecialistTool` of `lib/chatStream.ts`). A text before a write, a
+ *    card, a receipt or a tool that the map does not name stays answer text.
+ *    A tool's `segmentCutoff` is the count of segments when it started.
+ * 2. It has the shape of a step line (`stepLineShape`): one short paragraph,
+ *    with no list, table, heading or code.
+ * 3. A finished turn has two steps or more. With fewer, every text is answer.
+ * 4. A finished turn keeps an answer: when every text would be a step line,
+ *    the last one is the answer.
  *
  * The split blanks a step line in the body and never removes it, because a
  * card's and a tool's cutoff count the segments. With no mark, the message is
@@ -22,16 +29,42 @@
  */
 
 import { placementOf } from "@/lib/chatPlacement";
-import type { ChatMessage } from "@/lib/chatStore";
+import { isHandoffTool, isSpecialistTool } from "@/lib/chatStream";
+import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
 
 /** The CUSTOM event of a run with step lines (`acb_skills.step_narration.EVENT`). */
 export const STEP_NARRATION_EVENT = "step_narration";
 
+/** The longest text that can be a step line, in characters. */
+export const STEP_LINE_MAX = 300;
+
 type Segment = { id: string; text: string };
 
-/** The kinds of a step whose text before it stays answer text: a card that
- *  the member answers or reads (`lib/chatPlacement.ts`). */
-const CARD_PLACEMENTS: ReadonlySet<string> = new Set(["ask", "answer"]);
+/**
+ * True when the text before *step* may be a step line: the step is a read of
+ * the one map (`lib/chatPlacement.ts`) or a hand-off to another agent. A
+ * write, a card, a receipt and a tool that the map does not name are not.
+ */
+export function narratedStep(step: Pick<ToolEvent, "name" | "subAgentName">): boolean {
+  return placementOf(step.name) === "evidence"
+    || isHandoffTool(step.name)
+    || isSpecialistTool(step.name, step.subAgentName);
+}
+
+/**
+ * True when *text* has the shape of a step line: one paragraph of at most
+ * `STEP_LINE_MAX` characters, with no list, table, heading or code. A longer
+ * or structured text is always answer text.
+ */
+export function stepLineShape(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > STEP_LINE_MAX) return false;
+  if (/\n\s*\n/.test(t)) return false;
+  if (/^\s*([-*+]|\d+[.)])\s/m.test(t)) return false;
+  if (/^\s*#{1,6}\s/m.test(t)) return false;
+  if (/^\s*\|.*\|\s*$/m.test(t)) return false;
+  return !t.includes("```");
+}
 
 /** True when the turn carries the step-line mark. */
 export function stepNarrationOn(customEvents: ChatMessage["customEvents"]): boolean {
@@ -66,22 +99,25 @@ export function splitStepLines(
   const segments = m.segments;
   const none: StepSplit = { body: segments, lines: [], trail: [] };
   if (!segments?.length || !stepNarrationOn(m.customEvents)) return none;
-  const cuts = (m.toolEvents ?? [])
+  const tools = m.toolEvents ?? [];
+  // Rule 3: a finished turn of fewer than 2 steps has no step line.
+  if (!live && new Set(tools.map((t) => t.id)).size < 2) return none;
+  const cuts = tools
     .map((t) => t.segmentCutoff)
     .filter((c): c is number => typeof c === "number" && Number.isInteger(c) && c > 0);
   if (cuts.length === 0) return none;
   const lastCut = Math.min(Math.max(...cuts), segments.length);
-  const tools = m.toolEvents ?? [];
   const steps: number[] = [];
   for (let i = 0; i < lastCut; i++) {
-    if (!segments[i].text.trim()) continue;
-    // The steps that started right after this text.
+    // Rule 2: the shape of a step line.
+    if (!stepLineShape(segments[i].text)) continue;
+    // Rule 1: each step that started right after this text is a read or a hand-off.
     const next = Math.min(...cuts.filter((c) => c > i));
-    const card = tools.some((t) => t.segmentCutoff === next && CARD_PLACEMENTS.has(placementOf(t.name) ?? ""));
-    if (!card) steps.push(i);
+    const after = tools.filter((t) => t.segmentCutoff === next);
+    if (after.length > 0 && after.every(narratedStep)) steps.push(i);
   }
-  // A finished turn keeps an answer: when every text is a step line, the
-  // last one is the answer.
+  // Rule 4: a finished turn keeps an answer. When every text is a step line,
+  // the last one is the answer.
   if (!live && segments.every((s, i) => steps.includes(i) || !s.text.trim())) steps.pop();
   if (steps.length === 0) return none;
   const isStep = new Set(steps);

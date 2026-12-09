@@ -6954,18 +6954,36 @@ steps. The member opens the trail to read them again.
 3. **After the run, the lines fold into the trail.** Each line sits between
    the step before it and the step after it. The trail stays closed until the
    member opens it.
-4. **The rule of a step line.** It is a text segment that a step followed. A
-   tool's `segmentCutoff` is the count of segments when it started, so the
-   client needs no new field. The newest text is the answer until a step
-   follows it. A turn that ended on a step keeps its last text as the answer.
-   A text before a card stays in the answer, because the member reads it
-   beside the card. A card is an ask or an answer card of `placementOf`.
+4. **The rule of a step line** (amended by fix round 1, 2026-12-10). A text
+   segment is a step line only when each of these is true:
+   - Each step that started right after it is a READ or a HAND-OFF. A read
+     is a tool that `placementOf` in `lib/chatPlacement.ts` calls
+     `evidence`. A hand-off is a tool of `isHandoffTool` or
+     `isSpecialistTool` in `lib/chatStream.ts`. The client never guesses a
+     kind from a tool name.
+   - It is short: one paragraph of 300 characters at most, with no list,
+     table, heading or code.
+   - The turn still works, or it ended with two steps or more.
+
+   A text before a write, a card, a receipt or a tool that the map does not
+   name stays in the answer. So does a long or structured text. The member
+   reads such a text as the answer, or beside its card. A tool's
+   `segmentCutoff` is the count of segments when it started, so the client
+   needs no new field. The newest text is the answer until a step follows
+   it. When every text of a finished turn would be a step line, the last
+   text is the answer.
 5. **A one-step turn has no step line.** The prompt asks for no line before
-   the first step, and a text that no step followed is the answer.
+   the first step. When the model still writes one, the line can show
+   while the run works. When the turn ends with fewer than two steps, the
+   text goes back into the answer.
 6. **The same on a reload.** The run sends the CUSTOM label event
    `step_narration`. Both savers keep it on the row with every segment, so a
    reload splits the turn by the same rule. It is a label, so a row of labels
    alone is no answer.
+7. **The label moves no run.** The chat keeps the label on the message. It
+   sends no run event for it, so the phase words of the run row stay.
+8. **A step line has its own glyph.** It draws with `CornerDownRight`, in
+   the flow and in the trail. A read step keeps the book.
 
 **The prompt.** `agent_writing_voice.md` §12 holds the rule and its text. Only
 a web chat run of the orchestrator reads it. A delegated run, a batch run and

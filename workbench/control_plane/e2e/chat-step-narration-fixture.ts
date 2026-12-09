@@ -30,9 +30,9 @@ const MARK: Ev = { type: "custom", name: "step_narration", value: { on: true } }
 
 /** The events before the pause: two steps, two lines, and a third step running. */
 export function multiStep(flag: boolean): { head: Ev[]; tail: Ev[] } {
-  const [s1, e1] = tool("t-1", "search_company", { query: "Lutz purchase orders S14446" }, "4 purchase orders");
+  const [s1, e1] = tool("t-1", "find_tasks", { query: "Lutz purchase orders S14446" }, "4 purchase orders");
   const [s2, e2] = tool("t-2", "read_email", { id: "po-1182" }, "PO-1182, 2 Dec");
-  const [s3, e3] = tool("t-3", "search_company", { query: "price list PO-1182" }, "list price 4,520");
+  const [s3, e3] = tool("t-3", "task_detail", { task: "price list PO-1182" }, "list price 4,520");
   return {
     head: [...(flag ? [MARK] : []), s1, e1, ...text("m-1", LINE_1), s2, e2, ...text("m-2", LINE_2), s3],
     tail: [e3, ...text("m-3", ANSWER), { type: "done" }],
@@ -115,6 +115,10 @@ export async function startTurn(page: Page, words: string) {
     await page.getByRole("button", { name: /General-purpose AI company brain/i }).click();
   }
   await expect(box).toBeEnabled({ timeout: 30_000 });
+  // A stack with real data can open its first-run dialog over the chat.
+  await page.waitForTimeout(1500);
+  const skip = page.getByRole("button", { name: "Skip for now" });
+  if (await skip.isVisible()) await skip.click();
   await box.fill(words);
   await page.getByRole("button", { name: "Send", exact: true }).click();
 }
