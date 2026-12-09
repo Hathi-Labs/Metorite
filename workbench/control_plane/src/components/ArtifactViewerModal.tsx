@@ -26,7 +26,9 @@ import { markdownUrlTransform, rehypeGateRemoteMedia } from "@/lib/markdownMedia
 import { sanitizeDocxHtml } from "@/lib/untrustedHtml";
 import SandboxedHtml from "@/components/SandboxedHtml";
 import SandboxedReact from "@/components/SandboxedReact";
+import SheetView from "@/components/SheetView";
 import { iconsUsedIn } from "@/lib/iconSvg";
+import { refusalSentence, tableUrl, type SheetsAnswer } from "@/lib/sheetTable";
 import { useShikiTheme } from "@/lib/theme/surfaces";
 import {
   canDownloadPdf,
@@ -81,6 +83,10 @@ type ViewerState =
   | { status: "image"; url: string }
   | { status: "pdf"; url: string }
   | { status: "docx"; html: string }
+  /** A workbook, CSV or TSV that the server parsed (FV-1). */
+  | { status: "sheet"; data: SheetsAnswer }
+  /** The server refused the file. `message` is its sentence. */
+  | { status: "sheet-refused"; message: string }
   | { status: "binary"; hex: string; filename: string }
   /** A zip: no preview, and the bytes are never fetched for one. */
   | { status: "archive" };
@@ -363,6 +369,20 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
 
     (async () => {
       try {
+        if (kind === "sheet") {
+          // The server parses the file and the answer is the grid, so the raw
+          // bytes are never fetched for one (FV-1).
+          const grid = await fetch(tableUrl(fileUrl));
+          if (grid.status === 422) {
+            if (!cancelled) setState({ status: "sheet-refused", message: refusalSentence(await grid.text()) });
+            return;
+          }
+          if (!grid.ok) throw new Error(`HTTP ${grid.status} ${grid.statusText}`);
+          const data = (await grid.json()) as SheetsAnswer;
+          if (!cancelled) setState({ status: "sheet", data });
+          return;
+        }
+
         const res = await fetch(fileUrl);
         if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
 
@@ -818,6 +838,21 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
               className="cc-prose prose prose-sm max-w-none overflow-x-auto"
               dangerouslySetInnerHTML={{ __html: state.html }}
             />
+          )}
+
+          {state.status === "sheet" && <SheetView data={state.data} />}
+
+          {state.status === "sheet-refused" && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-foreground">{state.message}</p>
+              <a
+                href={downloadUrl}
+                download={entry.name}
+                className="self-start rounded px-3 py-1.5 text-sm bg-secondary hover:bg-secondary text-foreground transition-colors"
+              >
+                Download file
+              </a>
+            </div>
           )}
 
           {state.status === "archive" && (
