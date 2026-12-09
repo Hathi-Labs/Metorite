@@ -126,6 +126,13 @@ the one call. A list of 1000 ids, or a failed call, takes the old read. A
 read with the ids takes no FS-2 window, because it reads at most 1000 rows by
 their key.
 
+**Measured on a scratch base** (PC, Postgres 16, 53k mails of one org, warm
+cache, 2026-12-10). A rare word: the old page took 23 ms, and the call and the
+page with the ids took 8 ms and 2 ms. A word in every mail: the call took 60 ms
+and gave 1000 ids, so the old page (30 ms) ran after it. So a word with more
+than 1000 matches costs more with the flag on. Measure production before a
+flip.
+
 **Where RLS binds the owner** (Cloud SQL). The rows stay correct, and the
 planner gets no index for `@@`. Do not move the function to `acb_definer`.
 That role has a `USING (true)` policy, and this function must see one tenant

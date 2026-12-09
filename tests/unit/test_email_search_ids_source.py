@@ -273,6 +273,44 @@ def test_the_flag_is_registered() -> None:
     assert "MAIL_SEARCH_INDEX_ORGS" in PLATFORM_ENV_NAMES
 
 
+# ── One caller, one reader ──────────────────────────────────────────────────
+
+#: The code trees that run in production. Tests are out of scope.
+_CODE_ROOTS = ("apps", "packages", "scripts")
+_FTS_INDEX = "apps/services/gateway/gateway/routes/email/transport/fts_index.py"
+_FLAG_REGISTRY = "packages/acb_common/acb_common/flag_registry.py"
+
+
+def _code_files_that_name(needle: str) -> set[str]:
+    """The code files whose text matches the regex *needle*."""
+    pattern = re.compile(needle)
+    found: set[str] = set()
+    for root in _CODE_ROOTS:
+        for path in (_ROOT / root).rglob("*.py"):
+            if ".venv" in path.parts or "node_modules" in path.parts:
+                continue
+            try:
+                body = path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if pattern.search(body):
+                found.add(path.relative_to(_ROOT).as_posix())
+    return found
+
+
+def test_fts_index_is_the_one_caller_of_the_function() -> None:
+    """The member check of a keyword read lives in the caller: the mailboxes
+    come from the mailbox seam. A second caller could give the function a
+    mailbox id from a request, so it needs a review of its own."""
+    assert _code_files_that_name(r"\bemail_search_ids\s*\(") == {_FTS_INDEX}
+
+
+def test_index_allowed_is_the_one_reader_of_the_flag() -> None:
+    # The settings attribute: the name that a reader must write.
+    assert _code_files_that_name(r"\bmail_search_index_orgs\b") == {
+        _FTS_INDEX, _FLAG_REGISTRY}
+
+
 # ── The callers, with a recording double ────────────────────────────────────
 
 
