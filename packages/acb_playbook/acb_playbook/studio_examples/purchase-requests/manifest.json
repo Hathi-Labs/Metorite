@@ -27,7 +27,7 @@
         },
         {
           "key": "amount",
-          "type": "number"
+          "type": "money"
         },
         {
           "key": "needed_by",

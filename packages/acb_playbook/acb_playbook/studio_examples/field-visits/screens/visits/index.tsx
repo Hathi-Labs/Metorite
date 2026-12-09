@@ -30,6 +30,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [view, setView] = useState("table");
   const [editing, setEditing] = useState<Visit | null>(null);
   const [form, setForm] = useState(EMPTY);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -45,15 +46,21 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setForm(visit ? { customer: visit.customer ?? "", when: visit.when ?? "", status: visit.status ?? "planned", notes: visit.notes ?? "" } : EMPTY);
   };
 
-  // A write waits for the viewer to approve it. Read the rows again after it.
+  // A write waits for the viewer to approve it, so Save stays off until the door answers. Read the rows again after it.
   const save = async () => {
-    const data = { ...form, customer: form.customer.trim(), when: form.when || null };
-    const res = editing?.id
-      ? await door.run("object:visit.update", { id: editing.id, data })
-      : await door.run("object:visit.create", { data });
-    toast.show({ variant: res.ok ? "success" : "error", title: res.ok ? "Visit saved." : res.message ?? "Not saved." });
-    setEditing(null);
-    if (res.ok) await load();
+    if (saving) return;
+    setSaving(true);
+    try {
+      const data = { ...form, customer: form.customer.trim(), when: form.when || null };
+      const res = editing?.id
+        ? await door.run("object:visit.update", { id: editing.id, data })
+        : await door.run("object:visit.create", { data });
+      toast.show({ variant: res.ok ? "success" : "error", title: res.ok ? "Visit saved." : res.message ?? "Not saved." });
+      setEditing(null);
+      if (res.ok) await load();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const thisWeek = useMemo(() => rows.filter((r) => r.when && isThisWeek(parseISO(r.when), { weekStartsOn: 1 })), [rows]);
@@ -128,7 +135,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button variant="primary" disabled={!form.customer.trim()} onClick={() => void save()}>Save visit</Button>
+            <Button variant="primary" disabled={saving || !form.customer.trim()} onClick={() => void save()}>
+              {saving ? "Saving" : "Save visit"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

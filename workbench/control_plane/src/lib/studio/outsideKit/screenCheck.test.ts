@@ -8,7 +8,9 @@
 //   - drop the folder base of a problem -> "names the folder path, the line and the column".
 //   - allow each bare import in `resolveScreenImport` -> "refuses an import outside the list".
 //   - pass allowVendors true with no stamp -> "off the code-first fact, refuses a library" (PR 4172 P1-2).
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+//   - each case of tests/fixtures/studio_screen_import_parity.json -> "esbuild refuses what the fixture says"
+//     (PR 4172 P2-1). test_studio_screen_imports.py holds the gateway check to the same rows.
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,6 +25,36 @@ import {
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const OK = 'import { useState } from "react";\nimport { Button } from "@cc/ui/blocks";\nimport { format } from "date-fns";\n' +
   'export default function Screen() { const [n] = useState(0); return <Button>{format(n, "PP")}</Button>; }\n';
+
+// PR 4172 review P2-1: the rows that the gateway import check must agree with. `refused` is what esbuild refuses.
+type ParityCase = { name: string; files: Record<string, string>; refused: [string, number, string | null][]; code_first?: boolean };
+const PARITY = (JSON.parse(
+  readFileSync(path.resolve(__dirname, "../../../../../../tests/fixtures/studio_screen_import_parity.json"), "utf-8"),
+) as { cases: ParityCase[] }).cases;
+
+/** `[folder path, line, spec]` of a problem line. The spec is null for a computed import. */
+function refusedOf(line: string): [string, number, string | null] {
+  const m = /^(.+?):(\d+):\d+ (.*)$/.exec(line);
+  if (!m) throw new Error(`not a problem line: ${line}`);
+  const spec = m[3].startsWith("A screen may not import a computed name") ? null : m[3].split('"')[1];
+  return [m[1], Number(m[2]), spec];
+}
+
+describe("the parity of the gateway import check with esbuild", () => {
+  it("has the two gaps of the review", () => {
+    expect(PARITY.map((c) => c.name)).toEqual(expect.arrayContaining([
+      "a stray backtick in JSX text hides no later require (review P2-1, fixed)",
+      "a JSX text line that starts with an import (review P2-1, pinned)",
+    ]));
+  });
+  for (const c of PARITY) {
+    it(`esbuild refuses what the fixture says: ${c.name}`, async () => {
+      const folder = Object.fromEntries(Object.entries(c.files).map(([p, t]) => [folderScreenPath(p), t]));
+      const out = await checkFolderScreens(node, folder, c.code_first ?? true);
+      expect(out.lines.map(refusedOf)).toEqual(c.refused);
+    });
+  }
+});
 
 describe("the screen compile of the outside kit", () => {
   it("maps the folder paths to the stored paths and back", () => {

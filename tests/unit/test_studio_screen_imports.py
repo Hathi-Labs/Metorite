@@ -35,6 +35,12 @@ PR 4172 review P1-2, the contract of the org:
   ``test_off_the_code_first_fact_a_library_is_refused_with_mains_words``.
 * M11. A check route passes ``code_first=True``, or the org of the request:
   ``test_both_check_routes_and_no_save_run_the_import_check``.
+
+PR 4172 review P2-1, the parity with esbuild:
+
+* M12. ``_lex`` reads the rest of the file after a stray backtick as a template:
+  ``test_the_server_check_agrees_with_esbuild_on_each_parity_case`` (the stray
+  backtick cases). ``screenCheck.test.ts`` holds esbuild to the same fixture.
 """
 
 from __future__ import annotations
@@ -42,8 +48,10 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 from acb_common.studio_flags import code_first_on
@@ -299,6 +307,38 @@ def test_only_code_files_under_screens_are_read():
     files = {"modules/tax/main.ts": bad, "screens/notes.md": bad, "AGENTS.md": bad, "types/x.ts": bad}
     assert _problems(files) == []
     assert [s.spec for s in import_sites(bad)] == ["left-pad"]
+
+
+# ── the parity with esbuild (PR 4172 review P2-1) ──────────────────────────
+
+PARITY = Path(__file__).resolve().parents[1] / "fixtures" / "studio_screen_import_parity.json"
+
+
+def _spec_of(message: str) -> str | None:
+    """The quoted name of a refusal, or None for a computed import."""
+    return None if message == load_policy().computed_text else message.split('"')[1]
+
+
+def _parity_cases() -> list[dict]:
+    return json.loads(PARITY.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _parity_cases(), ids=lambda c: c["name"])
+def test_the_server_check_agrees_with_esbuild_on_each_parity_case(case):
+    """``refused`` is what esbuild refuses, and the vitest ``screenCheck.test.ts``
+    holds esbuild to it. ``server`` replaces it only for a pinned gap, with ``gap``."""
+    found = screen_import_problems(case["files"], code_first=case.get("code_first", True))
+    got = [[p["file"], p["line"], _spec_of(p["message"])] for p in found]
+    assert got == case.get("server", case["refused"])
+    assert ("server" in case) == ("gap" in case), "a pinned gap says why"
+
+
+def test_the_parity_fixture_pins_the_two_gaps_of_the_review():
+    names = {c["name"]: c for c in _parity_cases()}
+    fixed = names["a stray backtick in JSX text hides no later require (review P2-1, fixed)"]
+    assert "server" not in fixed and fixed["refused"]
+    pinned = names["a JSX text line that starts with an import (review P2-1, pinned)"]
+    assert pinned["refused"] == [] and pinned["server"] and pinned["gap"]
 
 
 # ── the routes ────────────────────────────────────────────────────────────
