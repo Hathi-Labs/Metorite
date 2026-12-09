@@ -116,7 +116,7 @@ PAUSE_WINDOW_S = 3600
 #: many in the 60 minutes (§3.8.12 row a). The lock of one org already holds
 #: it to about 20 wrong codes an hour, so a share must be under 20 to bind.
 #: With 10, a pause needs ceil(201 / 10) = 21 orgs that each send 10 or more.
-#: A proposal: the owner confirms the number on task 5797.
+#: The owner accepted the number on task 5797 (answer 5211849a, 2026-12-09).
 ORG_PAUSE_SHARE = 10
 
 #: A credential ends after this many days with no use (§3.8.4).

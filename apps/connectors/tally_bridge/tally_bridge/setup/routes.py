@@ -94,6 +94,7 @@ CHOOSE_KIND = "Choose what this computer connects first."
 #: The product word in ``setup.html``. :meth:`page` puts the brand in its place.
 _PAGE_PRODUCT = "Metorite"
 
+
 def _asset(name: str) -> str:
     return (
         resources.files("tally_bridge.setup").joinpath("static", name).read_text(encoding="utf-8")
@@ -115,6 +116,7 @@ def build_setup_routes(
     machine_check: Callable[[Settings], str | None] | None = None,
     credentials: Any = None,
     bc_client: Any = None,
+    extra_setup_key: Callable[[str], bool] | None = None,
 ) -> list[Route]:
     """``on_saved`` runs after a new allow-list is saved. Address mode passes
     the delete of the local copy of each company that left the list (TLY-4).
@@ -124,8 +126,21 @@ def build_setup_routes(
     Windows side.
 
     BC-OP-4b: *credentials* is the store of the BC credential (``linkcli.bc_store``),
-    or None. *bc_client* builds the BC reader of the Test, for a test only."""
-    api = _SetupApi(live, store, secrets, reader, on_saved, link, on_machine_saved, machine_check)
+    or None. *bc_client* builds the BC reader of the Test, for a test only.
+
+    CONN-7h: *extra_setup_key* is the extra key check of ``SetupGuard``: the
+    live key of the setup pipe of the Windows service, or None."""
+    api = _SetupApi(
+        live,
+        store,
+        secrets,
+        reader,
+        on_saved,
+        link,
+        on_machine_saved,
+        machine_check,
+        extra_setup_key=extra_setup_key,
+    )
     bc = BcSetupApi(
         live, store, credentials, api._refused_api, api.link_mode, bc_client, on_saved=on_saved
     )
@@ -169,6 +184,7 @@ class _SetupApi:
         link: Any = None,
         on_machine_saved: Callable[[Settings], str | None] | None = None,
         machine_check: Callable[[Settings], str | None] | None = None,
+        extra_setup_key: Callable[[str], bool] | None = None,
     ) -> None:
         #: Task 3974: why the sign-in task is off, or None. The page shows it
         #: whenever the start switch is on, so a refusal at install shows too.
@@ -180,7 +196,7 @@ class _SetupApi:
         self._store = store
         self._secrets = secrets
         self._reader = reader
-        self._guard = SetupGuard(live.current.bind_port, secrets)
+        self._guard = SetupGuard(live.current.bind_port, secrets, extra_setup_key)
         #: BC-OP-4b: the kind that this process serves. A new kind needs a restart.
         self._running_kind = live.current.kind
         self.bc: BcSetupApi | None = None

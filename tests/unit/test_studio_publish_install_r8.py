@@ -316,7 +316,6 @@ def test_r8_off_the_code_first_flag_the_nav_claim_is_mains(world, monkeypatch) -
     assert _claims(world, row["id"]) == [("nav", f"/apps/{pid}", payload, 0)]
 
 
-
 def test_r8_off_code_first_a_save_may_not_add_samples(world, monkeypatch) -> None:
     """STU-LAND (task 5554), item 7 of the verifier, on the real store: off STUDIO_CODE_FIRST_ORGS a create that
     adds ``samples`` gets main's refusal of an unknown key and writes nothing. On the flag it passes."""

@@ -117,9 +117,13 @@ def test_the_edge_maps_each_item_code_of_the_gateway():
         batch.ITEM_EMPTY,
         batch.ITEM_INVALID,
         batch.ITEM_BUSY,
+        batch.ITEM_FENCE,
     }
     assert set(tools.BATCH_ITEM_TEXTS) == codes
     assert tools.BATCH_ITEM_TEXTS[batch.ITEM_FIELD] == tools.TEXT_BULK_FIELD
+    # SW-16b: an item outside the write fence reads the fence text of the edge.
+    assert batch.ITEM_FENCE == tools.WRITE_FENCE_CODE
+    assert tools.BATCH_ITEM_TEXTS[batch.ITEM_FENCE] == tools.TEXT_WRITE_FENCE
     assert "update_task" in tools.TEXT_BULK_FIELD
 
 

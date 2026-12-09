@@ -160,8 +160,8 @@ describe("the Add-menu entries", () => {
     expect(connectGuideOf({})).toBe(false);
     expect(connectGuideOf(null)).toBe(false);
   });
-  it("sit after Pair a local connector, which keeps its own gate", () => {
-    const pair = PAGE_TSX.indexOf('label: "Pair a local connector"');
+  it("sit after Connect a computer, which keeps its own gate", () => {
+    const pair = PAGE_TSX.indexOf('label: "Connect a computer"');
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
@@ -198,6 +198,33 @@ describe("the live line after the approval", () => {
       "Connected. Business Central answers.",
     );
   });
+  it("says Connected for a first poll after the approval, with the row still needs_reconnect", () => {
+    const approved = Date.parse("2026-12-09T09:59:00Z");
+    const first = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
+    // The row (accepted 10:00) is newer than the approval (09:59).
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, approved)).toBe(
+      "Connected. TallyPrime is open.",
+    );
+    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [first], now, approved)).toBe(
+      "Connected. Business Central answers.",
+    );
+  });
+  it("waits for a first poll before the approval", () => {
+    const later = Date.parse("2026-12-09T10:06:00Z");
+    const approved = Date.parse("2026-12-09T10:05:00Z");
+    // The row (accepted 10:00) is older than the approval: the old pairing.
+    const first = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], later, approved)).toBe(
+      "Waiting for OFFICE-PC to confirm…",
+    );
+  });
+  it("waits when a needs_reconnect row has no first poll", () => {
+    const approved = Date.parse("2026-12-09T10:00:00Z");
+    const none = row("needs_reconnect", { link_first_poll_at: null });
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [none], now, approved)).toBe(
+      "Waiting for OFFICE-PC to confirm…",
+    );
+  });
   it("does not say TallyPrime is open for a connected row that never polled", () => {
     const line = liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected")], now);
     expect(line).not.toBe("Connected. TallyPrime is open.");
@@ -225,6 +252,6 @@ describe("the live line after the approval", () => {
     ).toBe("TallyPrime is closed on OFFICE-PC.");
     expect(
       liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("needs_reconnect")], Date.parse("2026-12-09T10:30:00Z")),
-    ).toBe("Pair this machine again.");
+    ).toBe("Connect this computer again.");
   });
 });

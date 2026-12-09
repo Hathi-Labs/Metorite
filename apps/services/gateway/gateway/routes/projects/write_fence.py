@@ -138,6 +138,25 @@ def _refuse() -> None:
         "error": WRITE_FENCE, "message": REFUSED_TEXT})
 
 
+async def outside_of(db: Any, user: Any, task_ids: Any) -> set[str]:
+    """The ids of *task_ids* that are outside the fence of the caller's
+    session, in one query, for a route that changes many tasks at once (the
+    batch path of MCP-G28b). The ids are in the form of ``str(uuid)``. The
+    route loaded each task through the visibility seam first, so a hidden
+    task never reaches this check. A person, an org off the flag and a
+    session with no MCP stamp get an empty set with no query. A fenced
+    session that holds no task runs the one query and gets an empty set, as
+    :func:`check_task` does."""
+    binds = _binds(user)
+    if binds is None:
+        return set()
+    ids = _ids(task_ids)
+    if not ids:
+        return set()
+    fenced, outside = await _outside(db, binds, ids)
+    return set(outside) if fenced else set()
+
+
 async def check_task(db: Any, user: Any, *task_ids: Any) -> None:
     """Refuse with 403 when one of *task_ids* is outside the fence of the
     caller's session. The route loaded each task through the visibility seam
@@ -226,5 +245,6 @@ __all__ = [
     "check_parent",
     "check_task",
     "fence_on",
+    "outside_of",
     "owned_end",
 ]
