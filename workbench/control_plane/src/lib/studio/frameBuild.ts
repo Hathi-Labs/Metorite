@@ -419,6 +419,8 @@ export interface ScreenVendorBuild {
   version: string;
   js: string;
   sha256: string;
+  /** Every input of the bundle, relative to the root. A test reads which package went in. */
+  inputs: string[];
 }
 
 /**
@@ -434,13 +436,15 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
       const result = await build({
         absWorkingDir: root,
         stdin: {
-          contents: `import * as m from ${JSON.stringify(v.spec)};\nglobalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`,
+          // An alias (`pkg`) is the package that goes in. The frame names the module `spec`.
+          contents: `import * as m from ${JSON.stringify(v.pkg ?? v.spec)};\nglobalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`,
           resolveDir: root,
           sourcefile: "vendor-entry.js",
           loader: "js",
         },
         bundle: true,
         write: false,
+        metafile: true,
         format: "iife",
         platform: "browser",
         mainFields: ["browser", "module", "main"],
@@ -461,7 +465,8 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
         ],
       });
       const js = result.outputFiles?.[0]?.text ?? "";
-      return { spec: v.spec, version: v.version, js, sha256: createHash("sha256").update(js).digest("hex") };
+      const inputs = Object.keys(result.metafile?.inputs ?? {}).map((f) => rel(path.resolve(root, f), root));
+      return { spec: v.spec, version: v.version, js, sha256: createHash("sha256").update(js).digest("hex"), inputs };
     }),
   );
 }

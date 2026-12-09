@@ -74,6 +74,11 @@ export const SCREEN_ALLOWED_IMPORTS: readonly string[] = Object.freeze([
  */
 export interface ScreenVendor {
   spec: string;
+  /**
+   * The name in `package.json` when it is an npm alias of `spec`. The vendor build reads this package, and the
+   * frame still names the module `spec`. Absent: the package is `spec`.
+   */
+  pkg?: string;
   /** The version in `package.json`. */
   version: string;
   /** The libraries of this list that this one reads from the frame, not from its own file. */
@@ -86,7 +91,9 @@ export interface ScreenVendor {
 export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "recharts", version: "3.11.3", needs: [] },
   { spec: "date-fns", version: "4.4.0", needs: [] },
-  { spec: "zod", version: "3.25.76", needs: [] },
+  // STU-LAND review of PR 4156: zod 4 from the alias `zod4`. GHSA-mrhx-c7xc-m3w5 affects zod 3, and a saved screen
+  // locks to the major of its library. The `zod` of the app (openai) stays zod 3.
+  { spec: "zod", pkg: "zod4", version: "4.6.7", needs: [] },
   { spec: "react-hook-form", version: "7.93.0", needs: [] },
   { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
   { spec: "papaparse", version: "5.7.1", needs: [] },
