@@ -2843,12 +2843,12 @@ No migration. The owner approved the seven decisions on 2026-12-09 (answer
 
 *Scope.*
 
-- A Route marker for a POST read of class A (name PROPOSED:
-  `sandbox_post_read=True`). `__post_init__` allows it only on a POST of
-  class A with no `sends`.
-- A new App `CONNECTIONS_DOOR` with one row, for
-  `POST /connections/api/{name}/read`, and the read scope
-  `connections_door:read` (PROPOSED).
+- A Route marker for a POST read of class A: `sandbox_post_read=True`.
+  `__post_init__` allows it only on a POST of class A with no `sends`.
+- A new App `CONNECTIONS_DOOR`, with the app id `connections`, and one row
+  for `POST /connections/api/{name}/read`. Its read scope is
+  `connections:read`, because `APP_ID_PATTERN` refuses an underscore.
+  Decision 2 changed in name only.
 - Step 5 of `_sandbox_gate` admits a non-GET with no ticket only for the pair
   set of that marker. Every other non-GET still gets 403.
 - A new flag `SANDBOX_DOOR_API_ORGS`, default empty. The route answers 404

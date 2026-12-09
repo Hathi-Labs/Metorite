@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -409,3 +410,99 @@ def test_t7_a_refusal_line_holds_no_secret(monkeypatch, armed_tripwire):
     assert (line["status"], line["code"], line["method"]) == (403, "sandbox_scope", "POST")
     _no_secret(answer.text, json.dumps(logs, default=str))
     assert kit.RAW not in json.dumps(logs, default=str)
+
+
+# ── T3, review finding F6: chunks and a lying Content-Length ────────────────
+
+
+def _raw_post(door: Any, chunks: list[bytes], content_length: int | None = None) -> Any:
+    """One POST of *chunks* through the real ``SandboxDoorLimits`` as raw ASGI,
+    one ``http.request`` message for each chunk. With *content_length* None
+    the request has no Content-Length header."""
+    import asyncio
+
+    headers = [(b"host", b"gateway.test"), (b"content-type", b"application/json"),
+               (b"x-sandbox-capability", kit.RAW.encode())]
+    if content_length is not None:
+        headers.append((b"content-length", str(content_length).encode()))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": READ, "raw_path": READ.encode(),
+             "root_path": "", "query_string": b"", "headers": headers,
+             "server": ("gateway.test", 80), "client": ("127.0.0.1", 1)}
+    messages = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1}
+                for i, c in enumerate(chunks)]
+    sent: list[Any] = []
+
+    async def receive() -> Any:
+        if messages:
+            return messages.pop(0)
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    asyncio.run(door.app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return SimpleNamespace(status=start["status"], body=body)
+
+
+def _spy_body_bytes(monkeypatch: Any) -> list[bytes]:
+    from starlette.requests import Request
+
+    seen: list[bytes] = []
+    real = Request.body
+
+    async def body(self: Any) -> bytes:
+        out = await real(self)
+        seen.append(out)
+        return out
+
+    monkeypatch.setattr(Request, "body", body)
+    return seen
+
+
+def _split(body: bytes, parts: int) -> list[bytes]:
+    size = -(-len(body) // parts)
+    return [body[i:i + size] for i in range(0, len(body), size)]
+
+
+def test_f6_three_chunks_of_30_kib_with_no_length_is_422(monkeypatch, armed_tripwire):
+    door = _world(monkeypatch, armed_tripwire)
+    seen = _spy_body_bytes(monkeypatch)
+    answer = _raw_post(door, _split(_big_body(3 * 30 * 1024), 3))
+    assert (answer.status, json.loads(answer.body)) == (
+        422, {"detail": "sandbox_body_too_large"})
+    assert seen == [] and door.rows.reads == [] and door.wire.sent == []
+
+
+def test_f6_three_chunks_of_20_kib_reach_the_route_with_the_same_bytes(
+        monkeypatch, armed_tripwire):
+    door = _world(monkeypatch, armed_tripwire)
+    seen = _spy_body_bytes(monkeypatch)
+    body = _big_body(3 * 20 * 1024)
+    answer = _raw_post(door, _split(body, 3))
+    assert answer.body != json.dumps({"detail": "sandbox_body_too_large"}).encode()
+    assert seen == [body], "the route read the same bytes, once"
+    assert door.rows.reads == [(kit.ORG_A, "api:zoho_books")]
+
+
+def test_f6_a_short_content_length_does_not_hide_a_big_body(monkeypatch, armed_tripwire):
+    door = _world(monkeypatch, armed_tripwire)
+    seen = _spy_body_bytes(monkeypatch)
+    answer = _raw_post(door, _split(_big_body(70 * 1024), 5), content_length=10)
+    assert (answer.status, json.loads(answer.body)) == (
+        422, {"detail": "sandbox_body_too_large"})
+    assert seen == [] and door.rows.reads == [] and door.wire.sent == []
+
+
+def test_f6_a_long_content_length_does_not_refuse_a_small_body(monkeypatch, armed_tripwire):
+    door = _world(monkeypatch, armed_tripwire)
+    seen = _spy_body_bytes(monkeypatch)
+    body = json.dumps(f.read()).encode()
+    body += b" " * (100 - len(body))
+    assert len(body) == 100
+    answer = _raw_post(door, [body], content_length=1_000_000)
+    assert answer.status == 200, answer.body
+    assert seen == [body]
+    assert len(door.wire.sent) == 1

@@ -2299,7 +2299,11 @@ def _card(need: str, scopes: tuple[str, ...], marked: bool) -> tuple[str, str, s
 
 
 def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # SBX-2d: the build offers only SANDBOX_BUILD_READ_SCOPES, so no tool asks
+    # for `connections:read` while the box client sends GET only (decision 6).
+    # The client slice removes this filter. Fence: test_user_tool_build.py
+    # (test_sbx2d_clean_scopes_refuses_the_post_read_scope).
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
     if not isinstance(read_scopes, list | tuple) or not read_scopes:
         return None
@@ -2314,7 +2318,8 @@ def _scopes_why(read_scopes: Any) -> str:
     """Why :func:`_clean_scopes` refused *read_scopes*, and what to send
     (task 5539). It names the fault and the scopes of the door, and never
     echoes a value of the call."""
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # SBX-2d: the same build set as `_clean_scopes`, until the client slice.
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
     if not isinstance(read_scopes, list | tuple) or not read_scopes:
         fault = "read_scopes is missing or empty"
@@ -3641,12 +3646,16 @@ def _session_instructions(*, image_only: bool = False) -> str:
 def _session_task(need: str, brief: str, scopes: tuple[str, ...]) -> str:
     """The first message of the session: the need of the gap row, the
     approved scopes, the routes of the door, and the brief of the model."""
-    from acb_common.app_manifests import SANDBOX_APPS
+    from acb_common.app_manifests import SANDBOX_APPS, SANDBOX_BUILD_READ_SCOPES
     from acb_common.tool_refusals import data
 
+    scopes = tuple(s for s in scopes if s in SANDBOX_BUILD_READ_SCOPES)
+    # SBX-2d: name no build-off scope and skip each POST read, because the box client sends GET only
+    # (decision 6). The client slice removes this filter. Fence:
+    # test_user_tool_build.py (test_sbx2d_scopes_why_and_session_task_name_no_post_read).
     routes = sorted(f"{row.method} {row.path} ({app.read_scope})"
                     for app in SANDBOX_APPS if app.read_scope in scopes
-                    for row in app.routes if row.sandbox)
+                    for row in app.routes if row.sandbox and not row.sandbox_post_read)
     return "\n".join([
         f"The need of the member: {data(need)}",
         f"The approved read scopes: {', '.join(scopes)}",

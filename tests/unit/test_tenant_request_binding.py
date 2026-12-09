@@ -1542,8 +1542,10 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # 3.13 ``cf0dcb19…ea70ba561d1c9bd5bb606d1bcff6984c98a``. CPython 3.12.16
     # gave the 3.12 pin with this test's own function. CPython 3.13.18 gave
     # the 3.13 pin from the same texts, with a copy of the function that
-    # gives main's two pins exactly on main's texts. This pin needs the
-    # diff-reviewer review and the independent verification.
+    # gives main's two pins exactly on main's texts. Reviewed: the Opus
+    # diff-review APPROVE of 2026-12-09 recomputed both pins and checked
+    # that the change of `_sandbox_gate` is the minimum. Verified: the Opus
+    # independent verification, PASS-WITH-FINDINGS, 2026-12-09.
     (3, 12): "8bb3faf2b2cc0f1626cf6a6a7a37903d5a88b3b1f1f4faa5fce67c73c74b8122",
     (3, 13): "65de1677fdc22b96526090a6d7c85f70553a3c42141c1816bc1aac7799b85588",
 }

@@ -1984,11 +1984,13 @@ class FlagRegistry(BaseSettings):
     # SBX-2d (agent_sandbox.md 12.2, the slice SBX-2d, task 3993): the orgs
     # whose capabilities may read an API connection through the sandbox door,
     # `POST /connections/api/{name}/read`. A `*_orgs` list ("" off, "*" all,
-    # else org ids), so SIGHUP reloads it (docs/flag_reload.md). The door
-    # answers 404 for that pair unless this list AND `sandbox_door_orgs` hold
-    # the org of the capability row. `api_connections_orgs` alone cannot keep
-    # the read dark, because production holds `*`. Its one reader is
-    # `acb_common.api_connections_flag.sandbox_door_api_allowed`. A flip is
+    # else org ids), so SIGHUP reloads it (docs/flag_reload.md). When
+    # `sandbox_door_orgs` does not hold the org of the capability row, the
+    # door answers 401, as for every pair. When this list does not hold it,
+    # the door answers 404 for that pair. `api_connections_orgs` alone cannot
+    # keep the read dark, because production holds `*`. Its two readers are in
+    # `acb_common.api_connections_flag`: `sandbox_door_api_allowed(org)` (the
+    # door gate) and `sandbox_door_api_on()` (the body cap). A flip is
     # `enforcement-flip`. Fence: tests/unit/test_sandbox_door_api.py.
     sandbox_door_api_orgs: str = ""
 

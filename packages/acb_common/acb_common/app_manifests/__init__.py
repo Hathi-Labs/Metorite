@@ -151,6 +151,15 @@ SANDBOX_POST_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
 #: The read scope of each app of :data:`SANDBOX_APPS`.
 SANDBOX_READ_SCOPES: frozenset[str] = frozenset(one.read_scope for one in SANDBOX_APPS)
 
+#: SBX-2d (review finding F1): the read scopes that the build of a user tool
+#: may offer. Only an app with a sandbox row that is not ``sandbox_post_read``
+#: counts, because the box client sends GET only (decision 6). The client
+#: slice removes this filter. Fence:
+#: ``tests/unit/test_user_tool_build.py::test_sbx2d_clean_scopes_refuses_the_post_read_scope``.
+SANDBOX_BUILD_READ_SCOPES: frozenset[str] = frozenset(
+    one.read_scope for one in SANDBOX_APPS
+    if any(row.sandbox and not row.sandbox_post_read for row in one.routes))
+
 #: Each class X pair of :data:`SANDBOX_APPS`. The door answers 403 for it.
 _SANDBOX_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
     (row.method, row.path) for one in SANDBOX_APPS for row in one.routes if row.cls == "X"
@@ -223,6 +232,7 @@ __all__ = [
     "PROJECTS",
     "SANDBOX_APPS",
     "SANDBOX_BATCH_PAIR",
+    "SANDBOX_BUILD_READ_SCOPES",
     "SANDBOX_POST_READ_PAIRS",
     "SANDBOX_READ_SCOPES",
     "SANDBOX_ROUTES",

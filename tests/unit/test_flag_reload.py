@@ -354,6 +354,20 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert not reader("globex")
 
 
+def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) -> None:
+    """SBX-2d. ``SANDBOX_DOOR_API_ORGS`` has two readers. ``_READERS`` holds the
+    check of the door gate. The body cap reads ``sandbox_door_api_on``, which
+    takes no org, so it has its own test here."""
+    from acb_common.api_connections_flag import sandbox_door_api_on
+
+    monkeypatch.setenv("SANDBOX_DOOR_API_ORGS", "")
+    get_settings.cache_clear()
+    assert not sandbox_door_api_on()
+    env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
+    assert sandbox_door_api_on()
+
+
 def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
 
