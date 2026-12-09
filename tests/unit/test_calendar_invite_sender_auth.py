@@ -111,7 +111,31 @@ def test_text_of_the_sender_in_a_comment_or_a_quote_counts_for_nothing() -> None
     both = "x; dmarc=pass header.from=host.test; dmarc=fail header.from=host.test"
     assert verdict(both, "boss@host.test") == FAIL
     unclosed = "x; spf=none (dmarc=pass header.from=host.test"
-    assert verdict(unclosed, "boss@host.test") == NONE
+    assert verdict(unclosed, "boss@host.test") == FAIL
+
+
+def test_a_google_calendar_invite_of_a_small_workspace_passes() -> None:
+    """Review round 2: a Workspace with no DKIM key of its own signs with
+    Google's default domain. Only that Workspace's domain matches it."""
+    real = ("mx.google.com; dkim=pass header.i=@host-test.20230601.gappssmtp.com "
+            "header.s=20230601; spf=pass (google.com: domain of "
+            "3abc@calendar-server.bounces.google.com designates 209.85.220.73 as "
+            "permitted sender) smtp.mailfrom=3abc@calendar-server.bounces.google.com")
+    assert verdict(real, "colleague@host.test") == PASS
+    assert verdict(real, "boss@other.test") == FAIL
+    assert verdict(real.replace("host-test.", "evil-test."), "boss@host.test") == FAIL
+    assert verdict(real.replace("host-test.20230601", "host-test.x"), "a@host.test") == FAIL
+
+
+def test_a_quote_or_a_comment_with_no_end_fails_closed() -> None:
+    """Review round 2 P2: an escape must not hide a later DMARC fail."""
+    escaped = ('mx.google.com; spf=none (google.com: "a\\\\)"@evil.test does not '
+               'designate permitted sender hosts) smtp.mailfrom="a\\\\)"@evil.test; '
+               'dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=host.test')
+    assert verdict(escaped, "boss@host.test") == FAIL
+    assert verdict('x; spf=none smtp.mailfrom="a@evil.test; dmarc=pass', "a@host.test") == FAIL
+    assert verdict("x; spf=none (no end", "a@host.test") == FAIL
+    assert verdict("x; spf=none no start) dmarc=pass", "a@host.test") == FAIL
 
 
 def test_only_the_first_header_counts() -> None:

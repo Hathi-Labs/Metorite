@@ -43,19 +43,31 @@ _RESULT = re.compile(r"^\s*(dmarc|dkim|spf|compauth)\s*=\s*([a-z]+)", re.IGNOREC
 _PROP = re.compile(r"\b(header\.from|header\.d|header\.i|smtp\.mailfrom)\s*=\s*([^\s;()]+)",
                    re.IGNORECASE)
 _COMMENT = re.compile(r"\([^()]*\)")
-_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"?')
+#: A quoted string with its quoted pairs (RFC 5322), closed.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
+#: A quoted pair outside a quoted string, inside a comment.
+_PAIR = re.compile(r"\\.")
+#: Google signs the mail of a Workspace with no key of its own with this
+#: domain: the From domain with "-" for ".", a date, then ``gappssmtp.com``.
+#: Only Google signs with it, and only for mail of that verified domain.
+_GAPPS = re.compile(r"^([a-z0-9-]+)\.\d+\.gappssmtp\.com$")
 
 
-def _clean(results: str) -> str:
-    """The header with no quoted string and no comment, nested or not."""
-    text = _QUOTED.sub('""', results[:HEADER_MAX].replace("\\(", "").replace("\\)", ""))
+def _clean(results: str) -> str | None:
+    """The header with no quoted string and no comment, nested or not. None
+    when a quote or a comment has no end: the parse then fails closed."""
+    text = _QUOTED.sub('""', results[:HEADER_MAX])
+    if '"' in text:
+        return None
+    text = _PAIR.sub("", text)
     for _ in range(50):
         cut = _COMMENT.sub(" ", text)
         if cut == text:
             break
         text = cut
-    # An open comment with no end hides the rest of the header.
-    return text.split("(", 1)[0] if "(" in text else text
+    if "(" in text or ")" in text:
+        return None
+    return text
 
 
 def _domain(value: str | None) -> str | None:
@@ -72,6 +84,12 @@ def _aligned(domain: str | None, sender: str) -> bool:
     return domain == sender or domain.endswith("." + sender) or sender.endswith("." + domain)
 
 
+def _gapps(domain: str | None, sender: str) -> bool:
+    """True for the DKIM domain that Google uses for a Workspace of *sender*."""
+    found = _GAPPS.match(domain or "")
+    return found is not None and found.group(1) == sender.replace(".", "-")
+
+
 def verdict(results: str | None, from_email: str | None) -> str:
     """The word for the first ``Authentication-Results`` header *results* and
     the stored From address *from_email*."""
@@ -79,6 +97,8 @@ def verdict(results: str | None, from_email: str | None) -> str:
     if not results or not sender:
         return NONE
     text = _clean(results)
+    if text is None:
+        return FAIL
     # The first part is the id of the service that checked the mail. Microsoft
     # 365 writes no id, so its first part is a result. Each part that is not a
     # result is skipped.
@@ -102,8 +122,8 @@ def verdict(results: str | None, from_email: str | None) -> str:
     for method, result, props in found:
         if result != "pass":
             continue
-        if method == "dkim" and _aligned(
-                _domain(props.get("header.d") or props.get("header.i")), sender):
+        signer = _domain(props.get("header.d") or props.get("header.i"))
+        if method == "dkim" and (_aligned(signer, sender) or _gapps(signer, sender)):
             return PASS
         if method == "spf" and _aligned(_domain(props.get("smtp.mailfrom")), sender):
             return PASS

@@ -2002,12 +2002,13 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - `pass`: DMARC passed for the From domain. With no DMARC result, DKIM or SPF passed for a domain that aligns with it.
 - `fail`: no aligned pass, and a check says fail, softfail or permerror, or a check passed for another domain. Microsoft `compauth=fail` counts too. The invite is then a stranger's: it goes to "New invites", and the match with a synced copy does not trust it. It never changes or cancels a row of a checked mail, and a forged cancel writes nothing. A checked mail of the same sender takes the row of a forged mail over, whatever the numbers of the forged mail say.
 - `none`: no header, or only results that are neither a pass nor a fail. Mail inside one organization often has no check, so the other rules apply.
-- The parse drops quoted strings and comments first, because a receiver can echo text of the sender in them. A DMARC fail wins over a DMARC pass. A forged mail never takes the choice that I made on another date of the same invite.
+- The parse drops quoted strings and comments first, because a receiver can echo text of the sender in them. A quote or a comment with no end gives `fail`. A DMARC fail wins over a DMARC pass.
+- A Google Workspace with no DKIM key of its own signs with `<domain with dashes>.<date>.gappssmtp.com`. Only Google signs with it, and only for that verified domain. So it aligns with the From domain, and a Google Calendar invite of a colleague in such an org gets `pass`. A forged mail never takes the choice that I made on another date of the same invite.
 - **Speed.** The parse of the raw Outlook mail runs in a worker thread. So do the decode of the Gmail part and the parse of the invite. The bounds stay the same.
 - **Order.** CE-16h builds it: fresh mail goes before the marks of an import.
 - **The chat.** The events read of the chat frames the title and the place of an added invite, and it gives no link. The "New invites" block gives the host of a call link only (CE-16e).
 - **The known-address read** joins the mail by `folder IN ('sent', 'SENT', 'Sent')`. The equality of text is leakproof, so the index serves it under FORCE row level security.
-- **Still open.** A check of one real Graph invite. The 50 rows of "New invites". The replay of an old cancel with no time. A forged mail gets `none` only when no check of the receiver passed or failed. Then its known sender still puts it on the grid. Alignment takes any parent domain, not the domain from the public suffix list.
+- **Still open.** A check of one real Graph invite. The 50 rows of "New invites". The replay of an old cancel with no time. A forged mail gets `none` only when no check of the receiver passed or failed. Then its known sender still puts it on the grid. Alignment takes any parent domain, not the domain from the public suffix list. A neutral SPF result for the domain of an attacker, with no DKIM and no DMARC, gives `none` at Gmail (owner question on task 5782).
 
 **What CE-16d builds (2026-12-04).** The screen of rules 4 and 8.
 
