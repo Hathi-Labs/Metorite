@@ -78,7 +78,7 @@ company in TallyPrime. Tick the years that you want.
 
 `[CAPTURE 4: the companies card. Not taken: needs Windows with TallyPrime.]`
 
-### 4. The code
+### 4. Give this code to your administrator
 
 1. The card says "Give this code to your administrator". It shows a large
    code, such as `WDJB-MJHT`. The pairing starts only when this card opens.

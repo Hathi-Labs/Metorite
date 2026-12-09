@@ -502,7 +502,8 @@ def test_6_the_route_gives_a_publisher_the_rows_of_their_org_only(world) -> None
     assert pat["counts"]["by_outcome"] == {"compose": 1, "no_match": 1}
     assert pat["counts"]["by_category"] == {"documents": 1, "people": 1}
     assert [g["need"] for g in pat["gaps"]] == [NEED, NEED]
-    assert all(set(g) == {"need", "category", "outcome", "created_at"} for g in pat["gaps"])
+    assert all(set(g) == {"need", "category", "outcome", "created_at", "built_count",
+                         "core_candidate"} for g in pat["gaps"])
     assert "org b secret need" not in json.dumps(pat)
     assert [g["need"] for g in zed["gaps"]] == ["org b secret need"]
     assert ben == 403

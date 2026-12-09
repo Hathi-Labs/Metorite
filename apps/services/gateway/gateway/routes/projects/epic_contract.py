@@ -98,6 +98,7 @@ from gateway.routes.projects.core import (
     row_to_dict,
     task_is_epic,
 )
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Strict
 from sqlalchemy import text
 
@@ -500,6 +501,8 @@ async def put_epic_contract(
         vis = await resolve_visibility(db, user)
         # 404 first, so a caller who cannot see the task learns nothing more.
         visible = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, visible.id)
         # ARC-2b: a contract save writes the task, so an archived project refuses it.
         await assert_task_project_open(db, visible)
         # The lock holds the version check and the save together.

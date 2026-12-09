@@ -32,6 +32,10 @@ result on the row (``mcp.record_test``), and the list returns it as
 ``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
 read. Only with it does the console say "Not tested yet" or "Test failed".
 
+**The connect guide (LCJ-1, task 5677).** ``connect_guide`` says whether
+``CONNECT_GUIDE_ORGS`` holds the org. Only then does the Add menu show
+"Connect Tally" and "Connect Business Central (on-premises)".
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -239,6 +243,10 @@ class ConnectionsOut(BaseModel):
     #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
     #: button only when this is true.
     link_download: bool = False
+    #: LCJ-1 (task 5677): ``CONNECT_GUIDE_ORGS`` holds the org of the session.
+    #: The console shows "Connect Tally" and "Connect Business Central
+    #: (on-premises)" only when this is true.
+    connect_guide: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -724,7 +732,22 @@ async def list_connections(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
+        connect_guide=connect_guide_allowed(user.organization_id),
     )
+
+
+def connect_guide_allowed(organization_id: object) -> bool:
+    """``CONNECT_GUIDE_ORGS`` holds the org, or ``*`` (LCJ-1, task 5677).
+
+    The ONE reader of the flag. Default off. The org comes from the session,
+    never from the request (R5). It reads the value on each call, so a SIGHUP
+    reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "connect_guide_orgs", "") or "")
+    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return "*" in listed or org in listed
 
 
 def mcp_test_state_allowed(organization_id: object) -> bool:

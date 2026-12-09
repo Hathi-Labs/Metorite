@@ -22,7 +22,8 @@ import { describe, expect, it } from "vitest";
 
 import * as blocks from "@cc/ui/blocks";
 import * as AppIcon from "@/components/Icon";
-import * as AppTabs from "@/components/Tabs";
+import { Tabs as KitTabs } from "./kit/tabs";
+import { KIT_PART_NAMES } from "./kit/partNames";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
 import * as AppDetail from "@/components/studio/StudioDetail";
 import * as AppForm from "@/components/studio/StudioForm";
@@ -32,7 +33,7 @@ import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
 import * as AppCheckbox from "@/components/ui/Checkbox";
 import * as AppInput from "@/components/ui/Input";
-import * as AppToast from "@/components/ui/Toast";
+import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
@@ -119,7 +120,12 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     const own = new Set([ENTRY, FIXTURE].map((f) => f.replace(/\.tsx?$/, "")));
     const app = sourceFiles().filter((f) => !own.has(f.replace(/\.tsx?$/, "")) && !f.includes(`${path.sep}lib${path.sep}studio${path.sep}frame`));
     const imported = new Set(app.flatMap((f) => specifiers(f).map((s) => target(s, f)).filter((t): t is string => t !== null)));
-    const reexported = specifiers(ENTRY).map((s) => target(s, ENTRY));
+    // STU-CF-R1 (task 5547): the folder `lib/studio/kit/` holds the shadcn-named parts of the kit.
+    // They are built on parts of the app and only the entry imports them. `kit/kit.test.tsx` holds
+    // that each of them imports parts of the app and nothing else.
+    const reexported = specifiers(ENTRY)
+      .map((s) => target(s, ENTRY))
+      .filter((t) => t === null || !t.split(path.sep).join("/").includes("/lib/studio/kit/"));
     expect(reexported.length).toBeGreaterThan(0);
     for (const t of reexported) {
       expect(t, "a kit export must come from a file of the app").not.toBeNull();
@@ -134,17 +140,21 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.StudioForm).toBe(AppForm.default);
     expect(blocks.StudioTable).toBe(AppTable.default);
     expect(blocks.StudioBoard).toBe(AppBoard.default);
-    expect(blocks.Tabs).toBe(AppTabs.default);
+    expect(blocks.Tabs).toBe(KitTabs);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
     expect(blocks.Input).toBe(AppInput.Input);
     expect(blocks.Textarea).toBe(AppInput.Textarea);
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
-    expect(blocks.useToast).toBe(AppToast.useToast);
-    expect(Object.keys(blocks).sort()).toEqual([
+    // The kit hook wraps the app hook and adds `toast()` (STU-CF-R3, task 5554).
+    expect(blocks.useToast).toBe(KitToast.useToast);
+    // The first 13 names are the app parts. The rest are the shadcn-named parts of
+    // `lib/studio/kit/` (STU-CF-R1), listed in `kit/kit.test.tsx`.
+    const own = [
       "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioBoard", "StudioDetail", "StudioForm",
       "StudioStat", "StudioTable", "Tabs", "Textarea", "useToast",
-    ]);
+    ];
+    expect(Object.keys(blocks).sort().filter((k) => !KIT_PART_NAMES.includes(k))).toEqual(own);
   });
 });
 
@@ -263,8 +273,8 @@ describe("the frame stylesheet (L4 pin 3)", () => {
     // From the closure: StudioStat writes `bg-card` and `rounded-xl`.
     expect(css).toMatch(/\.bg-card\s*\{/);
     expect(css).toMatch(/\.rounded-xl\s*\{/);
-    // Not from the closure: the month grid of Calendar.
-    expect(css).not.toMatch(/\.grid-cols-7\s*\{/);
+    // Not from the closure: a class that no part of the kit writes.
+    expect(css).not.toMatch(/\.grid-cols-11\s*\{/);
     // app-tokens.ts is the only writer of --cc-*.
     expect(css).not.toMatch(/(^|[\s;{])--cc-[a-z0-9-]+\s*:/);
     // Each colour token of the app that the CSS reads is an alias of a --cc-* value.
@@ -424,7 +434,7 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     vm.runInNewContext(js, box);
     const rt = box.__ccScreen as { react: string; modules: Record<string, unknown>; mount: unknown };
     expect(rt.react).toBe(PKG.dependencies.react);
-    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom/client", "react/jsx-runtime"]);
+    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom", "react-dom/client", "react/jsx-runtime"]);
     expect(typeof rt.mount).toBe("function");
   }, 120_000);
 
@@ -508,5 +518,69 @@ describe("the fixture screen uses the kit only", () => {
     expect(js.length).toBeGreaterThan(0);
     expect(inputs).toContain("src/lib/studio/kitScreenFixture.tsx");
     expect(inputs.some((p) => p.includes("lucide-react"))).toBe(true);
+  });
+});
+
+// STU-CF-R3 (task 5554). The frame writes the refusal of an unknown action with console.error. No page of this PR
+// reads that log: the render check of the draft comes in a later PR. Any other refusal stays quiet.
+// Mutation: drop `logUnknownAction` from `frameDoor` -> "logs a read ... with console.error" turns red.
+describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
+  it("logs a refused read and a refused write that start with Unknown action, and nothing else", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const refuse = (reason: string) => Object.assign(new Error("The door refused the call."), { code: "door_refused", reason });
+    let fail: Error = refuse('Unknown action "ticket_list". Read rows with door.read({action: "object:ticket.list"}).');
+    // STU-LAND (task 5554): the SDK of a code-first org holds `cc.me`, so this is the arm on the fact.
+    g.window = { cc: { me: { email: "", name: "" }, door: { read: async () => { throw fail; }, run: async () => { throw fail; } } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      await expect(door.read({ action: "ticket_list" })).rejects.toBe(fail);
+      // A reason that names the action is a note for the author, so the member gets the words of the error (STU-CF-R3).
+      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.message });
+      expect(logged).toEqual([[(fail as unknown as { reason: string }).reason], [(fail as unknown as { reason: string }).reason]]);
+      logged.length = 0;
+      fail = refuse("The member declined this change.");
+      await expect(door.read({ action: "object:visit.list" })).rejects.toBe(fail);
+      await door.run("object:visit.delete", { id: "a" });
+      expect(logged).toEqual([]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
+  });
+
+  it("off the code-first fact keeps main's contract: no log, main's words, the rows as given and no door.me (STU-LAND)", async () => {
+    // Mutation: read the fact from anything but `cc.me`, or log, wrap the rows or set `door.me` with it off -> red.
+    const { frameDoor } = await import("./screenRuntime");
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const fail = Object.assign(new Error("The door refused the call."), {
+      code: "door_refused", reason: 'Unknown action "ticket_list". Read rows with door.read({action: "object:ticket.list"}).',
+    });
+    const rows = [{ id: "a" }];
+    let read: () => Promise<unknown> = async () => { throw fail; };
+    g.window = { cc: { door: { read: () => read(), run: async () => { throw fail; } } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      expect("me" in door).toBe(false);
+      await expect(door.read({ action: "ticket_list" })).rejects.toBe(fail);
+      // Main's refusedWords: the reason of the door first.
+      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.reason });
+      expect(logged).toEqual([]);
+      read = async () => rows;
+      const got = await door.read({ action: "object:visit.list" });
+      expect(got).toBe(rows);
+      expect(Object.keys(got)).toEqual(["0"]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
   });
 });

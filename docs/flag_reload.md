@@ -160,6 +160,14 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_FENCE_ORGS` turns on the write fence of SW-16b for each org
+(`agent_coordination.md` SW-16b). `*` lists every org, and the default is
+empty. On, a signed MCP agent session that holds a task changes only that
+task and its subtasks. It comments only on their direct parents. Other task
+writes get 403 `outside_write_fence`. Its one reader is
+`gateway.routes.projects.write_fence.fence_on`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
 counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
 one row for each distinct task of its body, and its preview costs no row. It is
@@ -679,6 +687,18 @@ fences it.
 
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
+
+`CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
+(`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
+connections read sends `connect_guide: true`. The Add menu of Connections then
+shows "Connect Tally" and "Connect Business Central (on-premises)". `*` lists
+every org, and the default is empty. Empty sends `false`, and the Add menu does
+not change. The entries also need `LINK_CONNECTOR_ORGS`.
+
+The one reader of `CONNECT_GUIDE_ORGS` is
+`gateway.routes.integrations_connections.connect_guide_allowed`, and only the
+gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
 
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
