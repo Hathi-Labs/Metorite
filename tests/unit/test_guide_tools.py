@@ -574,3 +574,44 @@ def test_find_guide_stays_on_whatsapp_and_show_guide_does_not() -> None:
 
     assert "show_guide" in whatsapp_ui.WITHHELD_TOOLS
     assert "find_guide" not in whatsapp_ui.WITHHELD_TOOLS
+
+
+# ── LCJ-1d: the Connect Tally guide ships dark behind CONNECT_GUIDE_ORGS ─────
+
+TALLY = "integrations.connect-tally"
+
+
+@pytest.fixture
+def admin_run(run: _Queue, monkeypatch: pytest.MonkeyPatch) -> _Queue:
+    async def _admin() -> bool:
+        return True
+
+    monkeypatch.setattr(gt, "member_is_admin", _admin)
+    return run
+
+
+def _tally_ids() -> list[str]:
+    return [g["id"] for g in _find("how do I connect Tally")["guides"]]
+
+
+@pytest.mark.parametrize("value", ["", "other-org"])
+def test_the_tally_guide_is_hidden_when_the_flag_lacks_the_org(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", value, raising=False)
+    assert TALLY not in _tally_ids()
+    assert _show(TALLY) == {"error": "the member may not run that guide"}
+    assert admin_run.events == []
+
+
+@pytest.mark.parametrize("value", [ORG, "*"])
+def test_the_tally_guide_shows_when_the_flag_holds_the_org(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", value, raising=False)
+    assert TALLY in _tally_ids()
+    assert _show(TALLY)["started"] == TALLY

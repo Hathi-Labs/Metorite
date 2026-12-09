@@ -36,7 +36,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests.guide_manifest import Guide, load_guides
-from acb_common.guide_flags import guide_allowed
+from acb_common.guide_flags import connect_guide_allowed, guide_allowed
 
 from orchestrator import in_app_path as _iap
 
@@ -192,8 +192,28 @@ async def member_is_admin() -> bool:
         return False
 
 
+#: A guide that ships dark behind its own org-list flag (LCJ-1d). The key is
+#: the guide id, the value reads the flag for an org. The org is the run's,
+#: never the request's (R5), and it is read on each call so a reload applies.
+GUIDE_FLAGS = {"integrations.connect-tally": connect_guide_allowed}
+
+
+def flag_open(guide: Guide) -> bool:
+    """True when the guide has no flag, or its flag holds the run's org."""
+    check = GUIDE_FLAGS.get(guide.id)
+    if check is None:
+        return True
+    try:
+        return bool(check(run_org()))
+    except Exception:
+        return False
+
+
 def may_run(guide: Guide, features: frozenset[str] | None, admin: bool) -> bool:
-    """The rule in the module doc. *features* None means nobody is known."""
+    """The rule in the module doc. *features* None means nobody is known.
+    A guide with its own flag (:data:`GUIDE_FLAGS`) also needs the flag open."""
+    if not flag_open(guide):
+        return False
     if guide.feature is not None and (features is None or guide.feature not in features):
         return False
     if guide.admin_only and not admin:

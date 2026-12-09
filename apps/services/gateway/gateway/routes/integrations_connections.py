@@ -739,15 +739,11 @@ async def list_connections(
 def connect_guide_allowed(organization_id: object) -> bool:
     """``CONNECT_GUIDE_ORGS`` holds the org, or ``*`` (LCJ-1, task 5677).
 
-    The ONE reader of the flag. Default off. The org comes from the session,
-    never from the request (R5). It reads the value on each call, so a SIGHUP
-    reload applies a change."""
-    org = str(organization_id or "").strip().lower()
-    if not org:
-        return False
-    raw = str(getattr(get_settings(), "connect_guide_orgs", "") or "")
-    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return "*" in listed or org in listed
+    The parsing lives in ``acb_common.guide_flags``, so the orchestrator
+    reads the same rule (LCJ-1d)."""
+    from acb_common.guide_flags import connect_guide_allowed as _allowed
+
+    return _allowed(organization_id)
 
 
 def mcp_test_state_allowed(organization_id: object) -> bool:
