@@ -4659,6 +4659,6 @@ The fence fails when a route with `/goal` or `/team` in its path comes, so that 
 
 **The fence of MCP-G24.** `tests/unit/test_projects_door_coverage.py` walks the real Projects router. It fails on a route with no row, and on a row with no route. It fails on an op on a pair of `MCP_ROUTES`, on a route of §19.11, or on a delete of a record. It fails on a plain key that a member can write, and when the table joins `APPS`.
 
-**The fence of MCP-G24c.** The same file fails on a second Projects route list. `test_the_chat_manifest_is_the_door_table` holds that the chat manifest is the same tuple. It also holds that no module of `skill_projects` builds a `Route`.
+**The fence of MCP-G24c.** `test_the_chat_manifest_is_the_door_table`, in the same file, holds that the chat manifest is the same tuple. It also holds that no module of `skill_projects` calls `Route(`. It does not find a list of another shape, such as plain pairs.
 
 **The fence (MCP-G25).** A Projects route that is in the chat manifest, and has no MCP tool and no stated off-door reason, fails `tests/unit/test_mcp_projects_parity.py` (new). §9.5 and its fence still hold the typed tools.

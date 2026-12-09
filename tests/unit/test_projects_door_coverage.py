@@ -16,7 +16,8 @@ What it holds:
 2. **One table (AD-1, D136.1).** The chat manifest IS ``PROJECTS_DOOR.routes``,
    and its ``Route`` is ``base.Route``. No module of ``skill_projects``
    builds a ``Route`` of its own. The exception of D208.2 ended with
-   MCP-G24c, and this fence keeps a second route list from coming back.
+   MCP-G24c. This fence fails on a copy of the tuple and on a ``Route(`` call
+   in ``skill_projects``. It does not find a list of another shape.
 3. **AD-2.** Each A, B or C row names a door ``op`` or an ``off_door``
    reason. A class X row has a reason and neither.
 4. **AD-3.** A row whose route is in ``MCP_ROUTES`` names no op, and it says
@@ -43,7 +44,7 @@ Mutations this file catches (R7):
 
 * a new Projects route with no row -> ``test_every_served_route_has_a_row``;
 * a row for a route that is gone -> ``test_no_row_names_a_route_the_router_does_not_serve``;
-* a second Projects route list, in ``skill_projects`` or in the registry ->
+* a copy of the table, or a ``Route(`` call in ``skill_projects`` ->
   ``test_the_chat_manifest_is_the_door_table``;
 * an op on a pair of ``MCP_ROUTES`` -> ``test_ad3_a_typed_pair_names_no_op``;
 * an op on ``POST /projects/nodes/{project_id}/grants`` ->
@@ -171,7 +172,7 @@ _ROUTE_CALL = re.compile(r"(?<![A-Za-z0-9_])Route\(")
 def test_the_chat_manifest_is_the_door_table():
     """MCP-G24c: one Projects route list. The chat manifest is the SAME tuple
     object as the door table, and its row type is the shared one. A copy of
-    the tuple, a second list or a second ``Route`` type fails here."""
+    the tuple, a ``Route(`` call or a second ``Route`` type fails here."""
     assert chat.MANIFEST is DOOR.routes, (
         "skill_projects.manifest.MANIFEST must be PROJECTS_DOOR.routes itself. "
         "Add a Projects route row in packages/acb_common/acb_common/"

@@ -177,12 +177,12 @@ EXPORT = (
     "reads the tasks."
 )
 
-#: DOC-6: the Excel export of a task query. The platform tool, not a tool of
-#: this skill, calls it as the member.
+#: The two Excel exports. The menu of the app calls the first.
 _SPREADSHEET = (
-    "The Excel file of a task query is for the Export menu of Projects. A chat "
-    "or an agent reads the tasks and needs no file of them."
+    "The Excel download of the Export menu of Projects. The chat makes its task "
+    "files with export_tasks (CSV) and make_document (spreadsheet)."
 )
+#: DOC-6: the platform tool, not a tool of skill_projects, calls it.
 _WORKBOOK = (
     "The platform tool make_document (format spreadsheet, chat_parity.md DOC-6) "
     "calls this route as the member. No Projects chat tool and no door op calls it."
@@ -214,7 +214,7 @@ _SCREEN = (
 )
 _POSITIONS = (
     "The order of the cards of a view, which a person drags in the app. All who "
-    "see the view share it. No chat tool and no door op moves a card."
+    "see the view share it. No chat tool and no door op sets this order."
 )
 _MY_PROJECT = (
     "Projects makes the personal project of a member at the first capture "
