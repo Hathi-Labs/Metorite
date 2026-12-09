@@ -260,7 +260,7 @@ async def test_r8_fresh_mail_is_read_before_the_marks_of_an_import(gmail, monkey
         reads.append(pid)
         raise RuntimeError("down")  # each read fails, so each try counts
 
-    monkeypatch.setattr(w.gmail, "get_calendar_text", failing_read)
+    monkeypatch.setattr(w.gmail, "get_calendar_invite", failing_read)
     await g._cycle(w)
     assert reads == ["fresh", "imp0", "imp1"]
     reads.clear()
