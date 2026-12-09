@@ -497,6 +497,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_flags import code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -1301,7 +1302,15 @@ async def get_screen_files(
         if await store.screen_paused(db):
             raise _screen_refused(SCREEN_PAUSED)
         if app.review_status != "approved":
-            raise _screen_refused(SCREEN_NOT_APPROVED)
+            # STU-CF-R2 (task 5548), PRIVATE-OWNER RULE, dark by STU-LAND (task 5554): for an org on
+            # STUDIO_CODE_FIRST_ORGS the owner of a PRIVATE package reads its own screens with no
+            # approval. Each other viewer, and each other org, waits on the approval.
+            if not code_first_on(user.organization_id):
+                raise _screen_refused(SCREEN_NOT_APPROVED)
+            mine = await store.private_owner_screen_files(db, user.email, app.id, app.version)
+            if mine is None:
+                raise _screen_refused(SCREEN_NOT_APPROVED)
+            return {"files": mine.files, "files_sha256": mine.files_sha256}
         found = await store.approved_screen_files(db, app.id, app.version)
     if found is None:
         raise _not_found()

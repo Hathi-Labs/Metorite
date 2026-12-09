@@ -1296,3 +1296,78 @@ def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> 
     with pytest.raises(store.ApprovalConflict) as err:
         store._check_code_approve(found, "pending", True, "a" * 64, False)
     assert str(err.value) == store.SCREEN_REVIEW_WAITS
+
+
+# STU-LAND (task 5554). The private-owner read of STU-CF-R2 uses the one
+# screen rule of L1b-2 D9, ``is_screen_source``, as the viewer read does.
+# Mutation: call a name that the module does not hold (the old
+# ``is_screen_path``) -> NameError. Mutation: keep ``AGENTS.md`` or a module
+# file -> the map differs. The R8 twin is in ``test_studio_code_screen_r8.py``.
+
+
+def test_the_private_owner_read_keeps_each_screen_source_and_drops_the_rest() -> None:
+    files = {"screens/App.tsx": "export default () => null", "lib/helpers.ts": "export const a = 1",
+             "screens/kiosk/index.tsx": "x", "AGENTS.md": "# Rules", "modules/count/main.py": "print(1)",
+             "screens/.hidden.tsx": "x", "screens/Bad.tsx": 7}
+    db = _FakeDb((json.dumps(files), "f" * 64))
+    got = _run(store.private_owner_screen_files(db, " Ana@Example.COM ", str(uuid.uuid4()), 1))
+    assert got is not None
+    assert got.files == {"screens/App.tsx": "export default () => null", "lib/helpers.ts": "export const a = 1",
+                         "screens/kiosk/index.tsx": "x"}
+    assert got.files_sha256 == "f" * 64
+    assert db.calls[0][1]["owner"] == "ana@example.com"
+    only_rules = _FakeDb((json.dumps({"AGENTS.md": "x"}), None))
+    assert _run(store.private_owner_screen_files(only_rules, "ana@example.com", str(uuid.uuid4()), 1)) is None
+
+
+# STU-LAND (task 5554). The private-owner rule loosens a read gate, so it ships dark behind
+# STUDIO_CODE_FIRST_ORGS. Off, the owner of a version that waits gets main's 403
+# not_approved, and the route never reads the private-owner files. Mutation: drop the
+# ``code_first_on`` check of ``get_screen_files`` -> the off arm reads the files -> red.
+# The R8 arms are ``test_r8_the_owner_of_a_private_app_reads_its_screens_with_no_approval``.
+
+
+@pytest.mark.parametrize("code_first", [True, False])
+def test_the_private_owner_screen_read_waits_for_the_code_first_flag(monkeypatch, code_first: bool) -> None:
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages as route
+
+    org = str(uuid.uuid4())
+    pid = str(uuid.uuid4())
+    read: list[str] = []
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if code_first else "")
+    monkeypatch.setattr(route.flags, "studio_allowed", lambda _org: True)
+    monkeypatch.setattr(route.flags, "code_screens_allowed", lambda _org: True)
+    monkeypatch.setattr(route, "package_host_allowed", lambda _org: True)
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield object()
+
+    async def installed(db, *, viewer, app_id):
+        return SimpleNamespace(id=app_id, version=1, review_status="pending")
+
+    async def paused(db):
+        return False
+
+    async def mine(db, email, app_id, version):
+        read.append(email)
+        return store.ScreenFiles(files={"screens/App.tsx": "x"}, files_sha256="a" * 64)
+
+    monkeypatch.setattr(route, "_tenant_session", session)
+    monkeypatch.setattr(route.viewer, "installed_app", installed)
+    monkeypatch.setattr(route.store, "screen_paused", paused)
+    monkeypatch.setattr(route.store, "private_owner_screen_files", mine)
+    user = SimpleNamespace(email="ana@example.com", organization_id=org)
+    if code_first:
+        got = _run(route.get_screen_files(pid, user=user))
+        assert got == {"files": {"screens/App.tsx": "x"}, "files_sha256": "a" * 64}
+        assert read == ["ana@example.com"]
+    else:
+        with pytest.raises(HTTPException) as err:
+            _run(route.get_screen_files(pid, user=user))
+        assert err.value.status_code == 403 and err.value.detail["code"] == route.SCREEN_NOT_APPROVED
+        assert read == []

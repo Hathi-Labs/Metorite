@@ -280,6 +280,37 @@ def test_r8_a_paused_org_gives_403_code_paused_and_names_no_writer_code(
 
 def test_r8_an_auto_or_pending_installed_version_gives_403_not_approved(
         world, flags_on) -> None:  # noqa: F811
+    """A viewer who is NOT the owner of the package waits on the approval. The
+    owner of a private package is the other case (the next test)."""
+    ana = _user("ana", world.a, publish_right=True)
+    cy = _user("cy", world.a)
+
+    async def go() -> Any:
+        pid = await _screen_package(ana, SCREEN)
+        auto = await _screen(cy, pid)
+        asked = await _ask(ana, pid)
+        assert not isinstance(asked, HTTPException), asked.detail
+        pending = await _screen(cy, pid)
+        return pid, auto, pending
+
+    pid, auto, pending = _run(world, go)
+    assert _versions(world, pid)[0][3] == "pending"
+    for got in (auto, pending):
+        assert _is_http(got, 403, "not_approved") or _is_not_found(got), got
+        assert "files" not in str(got.detail)
+
+
+# STU-CF-R2 (task 5548), PRIVATE-OWNER RULE. Mutation: drop ``a.visibility = 'private'`` or
+# ``lower(a.owner_email) = :owner`` from ``_PRIVATE_OWNER_SCREEN_SQL`` -> the next two cases fail.
+
+
+@pytest.mark.parametrize("code_first", [True, False])
+def test_r8_the_owner_of_a_private_app_reads_its_screens_with_no_approval(
+        world, flags_on, monkeypatch, code_first: bool) -> None:  # noqa: F811
+    """STU-LAND (task 5554): the rule is dark behind STUDIO_CODE_FIRST_ORGS. On it, the owner
+    reads the screens of a version that waits. Off it, the owner gets 403 not_approved, as
+    on origin/main. Mutation: read the screens with the flag off -> the off arm is red."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a if code_first else "")
     ana = _user("ana", world.a, publish_right=True)
 
     async def go() -> Any:
@@ -293,10 +324,31 @@ def test_r8_an_auto_or_pending_installed_version_gives_403_not_approved(
     pid, auto, pending = _run(world, go)
     assert _versions(world, pid)[0][3] == "pending"
     for got in (auto, pending):
-        assert _is_http(got, 403, "not_approved"), got
-        assert got.detail == {"code": "not_approved",
-                              "message": packages.ERROR_CODES["not_approved"]}
-        assert "files" not in str(got.detail)
+        if code_first:
+            assert not isinstance(got, HTTPException), got
+            assert got["files"] == SCREEN
+        else:
+            assert _is_http(got, 403, "not_approved"), got
+            assert "files" not in str(got.detail)
+
+
+def test_r8_the_private_owner_rule_never_reaches_a_shared_app_or_another_member(
+        world, flags_on) -> None:  # noqa: F811
+    from acb_common.db import tenant_session
+
+    ana = _user("ana", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _screen_package(ana, SCREEN)
+        async with tenant_session(world.a) as db:
+            mine = await store.private_owner_screen_files(db, ana.email.upper(), pid, 1)
+            other = await store.private_owner_screen_files(db, _user("cy", world.a).email, pid, 1)
+            await db.execute(text("UPDATE apps SET visibility = 'org' WHERE id = CAST(:i AS uuid)"), {"i": pid})
+            shared = await store.private_owner_screen_files(db, ana.email, pid, 1)
+        return mine, other, shared
+
+    mine, other, shared = _run(world, go)
+    assert mine is not None and other is None and shared is None
 
 
 def test_r8_the_store_read_refuses_a_version_that_is_not_approved(world, flags_on) -> None:  # noqa: F811
