@@ -605,6 +605,19 @@ it. Its one reader is `orchestrator.send_once.send_once_on`. The run route
 asks it at each send, so a reload applies to the next send. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`CHAT_STEP_NARRATION_ORGS` turns on the step lines of a long chat turn
+(`projects_ai_chat.md` §24.13, task 5843). For each listed org, a web chat
+run of the orchestrator reads one more rule. The rule asks for one short line
+between the steps of a request of three or more steps. The run also sends the
+CUSTOM event `step_narration`. The chat shows each line while the run works,
+and folds the lines into the step trail after the answer.
+
+`*` lists every org, and the default is empty. Empty gives the prompt and the
+stream of before, byte for byte. Its one reader is
+`acb_skills.step_narration.step_narration_on`. The executor asks it once,
+right after `RUN_STARTED`, so a reload applies to the next run. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `CHAT_TOPICS_ORGS` turns on the topics of the chat list
 (`chat_organization.md` §6, CO-2a). For each listed org, `/chat/topics`
 lists the company topics and the member's own topics. A member makes a
