@@ -15,8 +15,14 @@ reads it. This module holds no list of its own.
 
 **One wording.** :func:`refusal` is a port of ``resolveScreenImport``, and its
 text is the text of the browser. The JSON file holds the text that the browser
-gives for six specs (``refusals``), and ``tests/unit/test_studio_screen_imports.py``
+gives for each case of ``refusals``, and ``tests/unit/test_studio_screen_imports.py``
 holds this port equal to each one.
+
+**The contract of the org.** The curated libraries are for an org on
+``STUDIO_CODE_FIRST_ORGS`` (PR 4172 review P1-2). The browser compile of any
+other org refuses them with main's words (``resolveScreenImport`` with
+``vendors`` false). So :func:`screen_import_problems` takes ``code_first``,
+and the two check routes pass ``code_first_on`` of the org of the session.
 
 **The compile map.** A folder screen ``screens/<name>/index.tsx`` compiles its
 own folder. Each other file compiles in the map of each file outside
@@ -99,10 +105,13 @@ def _join(importer: str, spec: str) -> str | None:
     return "/".join(parts)
 
 
-def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPolicy | None = None) -> str | None:
+def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPolicy | None = None,
+            *, vendors: bool = True) -> str | None:
     """The text of the refusal of the import *spec* in the file *importer* of
     the compile map *files*, or None when the import resolves. The words are
-    the words of ``resolveScreenImport`` of ``screenCompile.ts``."""
+    the words of ``resolveScreenImport`` of ``screenCompile.ts``. With
+    *vendors* false (an org off ``STUDIO_CODE_FIRST_ORGS``), a curated library
+    is refused too, with main's words."""
     policy = policy or load_policy()
     if spec.startswith(("./", "../")):
         base = _join(importer, spec)
@@ -113,10 +122,13 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
                 return (f'A screen may not import "{spec}". A file under modules/ runs on the server, '
                         "and a screen runs in the browser.")
         return f'The file "{spec}" is not a file of this screen.'
-    if spec in policy.runtime or spec in policy.vendors:
+    if spec in policy.runtime or (vendors and spec in policy.vendors):
         return None
     hint = " Draw icons with Icon from @cc/ui/blocks." if spec == "lucide-react" or spec.startswith(
         "lucide-react/") else ""
+    if not vendors:
+        *head, last = policy.runtime
+        return f'A screen may not import "{spec}". A screen imports a file of its own, {", ".join(head)} or {last}.{hint}'
     return (f'A screen may not import "{spec}". A screen imports a file of its own, '
             f"{', '.join(policy.runtime)}, or one of these libraries: {', '.join(policy.vendors)}.{hint}")
 
@@ -517,10 +529,13 @@ class _CompileMaps:
         return self.flat, stored
 
 
-def screen_import_problems(files: Mapping[str, str], policy: ImportPolicy | None = None) -> list[dict[str, Any]]:
+def screen_import_problems(files: Mapping[str, str], *, code_first: bool,
+                           policy: ImportPolicy | None = None) -> list[dict[str, Any]]:
     """A problem ``{file, line, path, message}`` for each import of a file
     under ``screens/`` of the stored file map *files* that the Studio compile
     refuses. ``file`` is the folder path, such as ``pages/visits/index.tsx``.
+    *code_first* is ``code_first_on`` of the org: without it, the compile
+    refuses each curated library too. It has no default, so each caller picks.
 
     A file map over the cap of a draft gives no problem, and the check reads
     none of it (:func:`within_cap`). The join of a folder refuses such a map
@@ -536,7 +551,8 @@ def screen_import_problems(files: Mapping[str, str], policy: ImportPolicy | None
             continue
         cmap, importer = maps.of(stored)
         for site in import_sites(text):
-            why = policy.computed_text if site.spec is None else refusal(site.spec, importer, cmap, policy)
+            why = (policy.computed_text if site.spec is None
+                   else refusal(site.spec, importer, cmap, policy, vendors=code_first))
             if why is not None:
                 out.append({"file": folder_path(stored), "line": site.line, "path": None, "message": why})
     return out

@@ -52,6 +52,8 @@ Studio stores a screen at `screens/<name>/index.tsx`, and its IDE and its assist
 
 <!-- studio-kit:libraries -->
 
+`kit.json` holds the contract of your organization. When `codeFirst` is `false`, Studio does not take these libraries yet: `npm run check` and `studio_check` refuse each library import, with the words of Studio. Then a screen imports only React, the UI kit and its own files.
+
 ## The UI kit
 
 Import each part from `@cc/ui/blocks`. Never write your own button, input, table, dialog or tab control.
@@ -91,7 +93,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`: `door.read({action: "object:visit.list"})`.
 4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
-6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
+6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only.
 
 ## The guardrails
 
@@ -107,7 +109,7 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 
 ## The examples
 
-`examples/` holds full apps, each one a folder of this shape. Each one passes `studio_check`. To start from one, copy its files to the root of this folder, and change the `id` and the `name` in `app.json`. A later kit replaces these examples with the reference apps of Studio.
+`examples/` holds full apps, each one a folder of this shape. Each one passes `studio_check` when `codeFirst` is `true`. The field visits example imports `date-fns`, so the check refuses it when `codeFirst` is `false`. To start from one, copy its files to the root of this folder, and change the `id` and the `name` in `app.json`. A later kit replaces these examples with the reference apps of Studio.
 
 ## Check your work
 

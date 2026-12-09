@@ -317,7 +317,10 @@ function typePackages(pkg, vendors) {
   return out;
 }
 
-/** Each case of a refusal that the gateway check must word as the Studio compile does. */
+/**
+ * Each case of a refusal that the gateway check must word as the Studio compile does. `code_first: false` is
+ * an org off `STUDIO_CODE_FIRST_ORGS`: the compile refuses each library there, with main's words (PR 4172 P1-2).
+ */
 const REFUSAL_CASES = [
   { spec: "left-pad", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "lucide-react", importer: "index.tsx", files: ["index.tsx"] },
@@ -325,6 +328,9 @@ const REFUSAL_CASES = [
   { spec: "./missing", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "../outside", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "../modules/tax/main", importer: "screens/Visits.tsx", files: ["screens/Visits.tsx"] },
+  { spec: "date-fns", importer: "index.tsx", files: ["index.tsx"], code_first: false },
+  { spec: "lucide-react", importer: "index.tsx", files: ["index.tsx"], code_first: false },
+  { spec: "left-pad", importer: "index.tsx", files: ["index.tsx"], code_first: false },
 ];
 
 /** `screen_imports.json`: the imports of a screen, and the devDependencies of the kit. */
@@ -339,7 +345,7 @@ export function screenImports(policy = screenPolicy()) {
   };
   const refusals = REFUSAL_CASES.map((c) => {
     const files = Object.fromEntries(c.files.map((f) => [f, ""]));
-    const to = policy.resolveScreenImport(c.spec, c.importer, files);
+    const to = policy.resolveScreenImport(c.spec, c.importer, files, c.code_first ?? true);
     if (to.kind !== "refused") throw new Error(`${c.spec} is no refusal.`);
     return { ...c, text: to.why };
   });

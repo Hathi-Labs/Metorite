@@ -28,6 +28,13 @@ PR 4172 review P1-1, the time of the lexer:
 * M9. ``_check_out`` runs the check after a join that refused the folder, or
   on the loop: ``test_the_check_answer_holds_the_import_problems`` and
   ``test_both_check_routes_and_no_save_run_the_import_check``.
+
+PR 4172 review P1-2, the contract of the org:
+
+* M10. ``refusal`` allows a library off the code-first fact:
+  ``test_off_the_code_first_fact_a_library_is_refused_with_mains_words``.
+* M11. A check route passes ``code_first=True``, or the org of the request:
+  ``test_both_check_routes_and_no_save_run_the_import_check``.
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ import textwrap
 import time
 
 import pytest
+from acb_common.studio_flags import code_first_on
 from acb_common.studio_paths import MAX_FILES_BYTES
 from acb_playbook.kit_zip import STUDIO_EXAMPLES_DIR, screen_imports
 from gateway.studio import screen_imports as check
@@ -56,8 +64,8 @@ OK_IMPORTS = (
 )
 
 
-def _problems(files: dict[str, str]) -> list[tuple[str, int, str]]:
-    return [(p["file"], p["line"], p["message"]) for p in screen_import_problems(files)]
+def _problems(files: dict[str, str], *, code_first: bool = True) -> list[tuple[str, int, str]]:
+    return [(p["file"], p["line"], p["message"]) for p in screen_import_problems(files, code_first=code_first)]
 
 
 def _why(spec: str) -> str:
@@ -79,20 +87,37 @@ def test_the_policy_is_the_json_of_the_kit():
 
 
 def test_the_port_words_each_refusal_as_the_browser_does():
-    """``refusals`` holds the text of ``resolveScreenImport`` for six specs. The
+    """``refusals`` holds the text of ``resolveScreenImport`` for each case. The
     build script asks the TypeScript function itself, so a change of either
-    wording turns this test red."""
+    wording turns this test red. A case with ``code_first`` false is an org off
+    ``STUDIO_CODE_FIRST_ORGS`` (PR 4172 review P1-2)."""
     cases = screen_imports()["refusals"]
-    assert len(cases) >= 6
+    assert len(cases) >= 9
+    assert {c["spec"] for c in cases if c.get("code_first") is False} >= {"date-fns", "lucide-react"}
     for case in cases:
         files = dict.fromkeys(case["files"], "")
-        assert refusal(case["spec"], case["importer"], files) == case["text"], case["spec"]
+        got = refusal(case["spec"], case["importer"], files, vendors=case.get("code_first", True))
+        assert got == case["text"], case["spec"]
 
 
 def test_an_allowed_import_resolves():
     assert _problems({"screens/visits/index.tsx": OK_IMPORTS}) == []
     for spec in (*load_policy().runtime, *load_policy().vendors):
         assert refusal(spec, "index.tsx", {}) is None, spec
+
+
+def test_off_the_code_first_fact_a_library_is_refused_with_mains_words():
+    """P1-2: the browser compile of an org off ``STUDIO_CODE_FIRST_ORGS``
+    refuses each curated library, with the words of main."""
+    off = [(f, line, m) for f, line, m in _problems({"screens/visits/index.tsx": OK_IMPORTS}, code_first=False)]
+    assert [(f, line) for f, line, _ in off] == [("pages/visits/index.tsx", n) for n in (5, 6, 7)]
+    assert off[0][2] == ('A screen may not import "date-fns". A screen imports a file of its own, react, '
+                         "react/jsx-runtime, react-dom/client or @cc/ui/blocks.")
+    for spec in load_policy().runtime:
+        assert refusal(spec, "index.tsx", {}, vendors=False) is None, spec
+    assert refusal("./part", "index.tsx", {"part.ts": ""}, vendors=False) is None
+    lucide = refusal("lucide-react", "index.tsx", {}, vendors=False)
+    assert lucide is not None and lucide.endswith("@cc/ui/blocks. Draw icons with Icon from @cc/ui/blocks.")
 
 
 # ── the problems, with the file and the line ──────────────────────────────
@@ -264,9 +289,9 @@ def test_a_file_map_over_the_cap_is_not_read():
     bad = 'import pad from "left-pad";\n'
     files = {"screens/v/index.tsx": bad + "// " + "x" * MAX_FILES_BYTES + "\n"}
     assert not check.within_cap(files)
-    assert screen_import_problems(files) == []
+    assert screen_import_problems(files, code_first=True) == []
     assert check.within_cap({"screens/v/index.tsx": bad})
-    assert len(screen_import_problems({"screens/v/index.tsx": bad})) == 1
+    assert len(screen_import_problems({"screens/v/index.tsx": bad}, code_first=True)) == 1
 
 
 def test_only_code_files_under_screens_are_read():
@@ -285,15 +310,20 @@ def test_the_check_answer_holds_the_import_problems():
     files = {"screens/visits/index.tsx": 'import pad from "left-pad";\nexport default () => pad;\n'}
     folder = {"pages/visits/index.tsx": files["screens/visits/index.tsx"]}
     record = {"added": [], "skipped": []}
-    out = asyncio.run(packages._check_out(folder, [], record, files, joined=True))
+    out = asyncio.run(packages._check_out(folder, [], record, files, joined=True, code_first=True))
     assert out["ok"] is False
     assert out["problems"] == [{"file": "pages/visits/index.tsx", "line": 1, "path": None,
                                 "message": _why("left-pad")}]
-    good = asyncio.run(packages._check_out({}, [], record, {}, joined=True))
+    good = asyncio.run(packages._check_out({}, [], record, {}, joined=True, code_first=True))
     assert good["ok"] is True and good["problems"] == []
+    # P1-2: the arm of the org decides a library.
+    lib = {"screens/v/index.tsx": 'import { format } from "date-fns";\nexport default () => format;\n'}
+    assert asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=True))["ok"] is True
+    off = asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=False))
+    assert [p["message"] for p in off["problems"]] == [refusal("date-fns", "index.tsx", {}, vendors=False)]
     # A join that refused the folder: its problems stand alone, and the check reads no file.
     refused = [{"file": "app.json", "line": 1, "path": "$", "message": "The join refused it."}]
-    out = asyncio.run(packages._check_out(folder, refused, record, files, joined=False))
+    out = asyncio.run(packages._check_out(folder, refused, record, files, joined=False, code_first=True))
     assert out["problems"] == refused
 
 
@@ -317,10 +347,15 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         (joined,) = [k.value for k in call.keywords if k.arg == "joined"]
         assert ast.unparse(joined) == "_manifest is not None", name
         assert any(isinstance(a, ast.Await) and a.value is call for a in ast.walk(tops[name])), name
+        # P1-2: the arm is the one reader of the flag, for the org of the session (R5).
+        (code_first,) = [k.value for k in call.keywords if k.arg == "code_first"]
+        assert ast.unparse(code_first) == "code_first_on(user.organization_id)", name
     for name in ("save_draft_tree", "create_package_from_folder"):
         assert not calls(tops[name], "_check_out"), name
     source = inspect.getsource(packages._check_out)
     assert "screen_import_problems" in source
     # P1-1: the lexer runs in a thread, never on the loop.
     assert "asyncio.to_thread(screen_import_check.screen_import_problems" in source
+    assert "code_first=code_first" in source
+    assert packages.code_first_on is code_first_on
     assert check.SCREENS_DIR == "screens"

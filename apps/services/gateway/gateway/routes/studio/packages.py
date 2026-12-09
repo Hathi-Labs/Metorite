@@ -498,6 +498,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_flags import code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -1562,7 +1563,7 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
-                     joined: bool) -> dict[str, Any]:
+                     joined: bool, code_first: bool) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
     the record actions that a save would add.
 
@@ -1574,9 +1575,13 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     PR 4172 review P1-1: the check runs only when the join took the folder
     (*joined*), so the store held the files to their cap first. It reads text
     of the member, so it runs in a thread, and the loop serves the other
-    requests meanwhile. The caller calls it after its session closes."""
+    requests meanwhile. The caller calls it after its session closes.
+
+    P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
+    Off, a curated library is refused, as the compile of the browser refuses it."""
     if joined:
-        found = await asyncio.to_thread(screen_import_check.screen_import_problems, files)
+        found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
+                                        code_first=code_first)
         problems = [*problems, *found]
     return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
                        "other_paths": other_paths(folder), "record_actions": dict(record)})
@@ -1675,7 +1680,8 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None)
+    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+                            code_first=code_first_on(user.organization_id))
 
 
 @router.post("/folder/check")
@@ -1705,7 +1711,8 @@ async def check_folder(
             refused = await store.tree_code_refusal(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None)
+    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+                            code_first=code_first_on(user.organization_id))
 
 
 @router.post("/packages/tree", status_code=201, dependencies=[Depends(capture_actor_via)])
