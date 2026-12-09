@@ -9,6 +9,7 @@
  * Mutation 3: mount the bar with no flag test. "draws the bar only with the flag" turns red.
  */
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -88,9 +89,9 @@ describe("InstallWords", () => {
       viewers: { roles: ["agent"], restricted: [], open: ["ticket_reply"] },
       runtime: { kind: "none", packages: {} },
       sensitive_fields: [{ object: "ticket", field: "customer_email" }],
-      shapes: { app: { name: '"Desk"' }, action_sets: { a: "{}" }, view_sources: { t: "{}" } },
       run_as: null,
     };
+    // The rules and layout stay raw in their fold, as on the panel of before, so this case leaves them out.
     const html = draw(view({ answer: a }));
     const text = html.replace(/<[^>]+>/g, " ");
     expect(text).not.toMatch(/[a-z]+_[a-z]+/);
@@ -98,12 +99,24 @@ describe("InstallWords", () => {
     expect(text).toContain("Ticket replies");
   });
 
-  it("gives the rules and layout one line and no count", () => {
+  it("keeps the rules and layout whole: a count for each part, and the full text in the fold", () => {
     const a = answer();
     a.consent = { ...a.consent, shapes: { action_sets: { a: "{}", b: "{}" }, fields: { "x.y": "{}" } } };
     const row = draw(view({ answer: a })).split('data-consent-row="shapes"')[1];
-    expect(row).toContain("The exact rules, fields and layout are part of what you approve.");
-    expect(row).not.toMatch(/Action sets|Fields: \d/);
+    expect(row).toContain("Action sets: 2");
+    expect(row).toContain("Fields: 1");
+    expect(row).toContain("Fields x.y: {}");
+  });
+
+  it("draws each term that the app gets, with the flag words on (the one case of the Python fence)", () => {
+    const cases = JSON.parse(readFileSync(
+      fileURLToPath(new URL("../../../../../tests/fixtures/install_words_cases.json", import.meta.url)), "utf8",
+    )) as { support_desk: Record<string, unknown>; shows_web: Record<string, string> };
+    const a = answer();
+    a.consent = cases.support_desk;
+    const html = draw(view({ answer: a }));
+    for (const [what, token] of Object.entries(cases.shows_web)) expect(html, what).toContain(token);
+    for (const key of Object.keys(cases.support_desk)) expect(html, key).toContain(`data-consent-row="${key}"`);
   });
 
   it("offers Install for a first install", () => {

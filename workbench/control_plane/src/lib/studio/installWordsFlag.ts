@@ -9,7 +9,7 @@
  *
  * This file imports nothing, so each caller can read it at no cost. Turning the flag on in
  * production is the `enforcement-flip` act, after the owner approves the captures.
- * Fence: `installWordsFlag.test.ts` and `publicFlags.test.ts`.
+ * Fence: the literal check in `InstallWords.test.tsx` and `publicFlags.test.ts`.
  */
 
 /** True when the app page draws the plain-words install dialog. */
