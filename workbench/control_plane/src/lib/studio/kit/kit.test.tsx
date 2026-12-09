@@ -121,7 +121,10 @@ describe("DataTable rules", () => {
     expect((html.match(/<tr/g) ?? []).length).toBe(11);
     expect(html).toContain("Page 1 of 3");
     expect(html).toContain("1 to 10 of 25");
-    expect(html).toContain('aria-label="Filter rows"');
+    // task 5761: the table's own filter box is opt-in, so a FilterBar search is the only search of a view.
+    expect(html).not.toContain('aria-label="Filter rows"');
+    expect(renderToStaticMarkup(<DataTable filterable columns={[{ key: "id" }]} data={many} />)).toContain('aria-label="Filter rows"');
+    expect(renderToStaticMarkup(<DataTable searchable columns={[{ key: "id" }]} data={many} />)).toContain('aria-label="Filter rows"');
     expect(html).toContain("Row 9");
     expect(html).not.toContain("Row 10<");
     expect(renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[]} emptyText="Nothing yet" />)).toContain("Nothing yet");
@@ -524,6 +527,15 @@ describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 
     expect(html).toContain("min-w-[12rem]");
     expect(html).toContain("max-w-full");
     expect(html).toContain("Due 6 Nov 2026");
+  });
+});
+
+describe("DataTable scrolls inside its own box (task 5761)", () => {
+  it("lets the table shrink to its box, and keeps the scroller inside a clipped frame", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ key: "a" }, { key: "b" }]} data={[{ a: 1, b: 2 }]} />);
+    expect(html).toContain("min-w-0 max-w-full");
+    expect(html).toContain("data-table-box");
+    expect(html).toContain("overflow-x-auto");
   });
 });
 
