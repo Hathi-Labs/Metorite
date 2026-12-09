@@ -3422,7 +3422,9 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
                          result: RoundResult, *, inline: bool) -> str:
     """The answer of :func:`run_tool` after a failed run: the failed answer
     of version N, or the result of version N+1 after one repair
-    (:func:`_repair`). A busy sandbox adds :data:`REPAIR_BUSY`."""
+    (:func:`_repair`). When the sandbox is busy, an inline answer is
+    :data:`NOT_STARTED_INLINE`, which names no sandbox and no version
+    (§12.11 decision 5). Any other answer adds :data:`REPAIR_BUSY`."""
     told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
         version=version, package=pid, why=result.error_class or RUN_FAULT,
         reason=plain_reason(result.error_class or RUN_FAULT, run=True))
@@ -3432,7 +3434,7 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
         return (RAN_INLINE.format(result=value) if inline
                 else RAN.format(version=repaired.version, package=pid, result=value))
     if repaired.busy:
-        return f"{told} {REPAIR_BUSY.format(version=version)}"
+        return NOT_STARTED_INLINE if inline else f"{told} {REPAIR_BUSY.format(version=version)}"
     return told
 
 
@@ -3591,7 +3593,7 @@ async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
 
 
 async def _repair_gates(org: str, member: str, package_id: str, version: int,
-                        base_sha256: str) -> str | None:
+                        base_sha256: str, *, run_id: str | None = None) -> str | None:
     """The gates of a repair (decision 6, steps 2, 3 and 9), or None when
     each one is open. A code names the first gate that refuses.
 
@@ -3601,9 +3603,15 @@ async def _repair_gates(org: str, member: str, package_id: str, version: int,
     the package again with ``packages_store.runnable_tool_files``: the
     member must be the owner, and the package must not be paused or
     archived. Its live version must still be *version*, with the files hash
-    *base_sha256*. Each fault refuses."""
+    *base_sha256*. Each fault refuses.
+
+    With *run_id* (before the claim only), the same session also reads
+    ``user_tool_runs.repair_claimed``. A tool whose repair in this agent run
+    is claimed already gets no second card and no build (``claimed``). The
+    claim UPDATE stays the cap. After the claim, the caller passes no
+    *run_id*, because the claim of this repair is in the table then."""
     from acb_common.db import tenant_session
-    from gateway.studio import packages_store
+    from gateway.studio import packages_store, user_tool_runs
 
     from acb_skills import egress
 
@@ -3618,12 +3626,18 @@ async def _repair_gates(org: str, member: str, package_id: str, version: int,
             return "marked"
     except Exception:  # fail closed
         return "marked"
+    claimed = False
     try:
         async with tenant_session(org) as db:
             live = await packages_store.runnable_tool_files(db, member, package_id)
+            if run_id is not None:
+                claimed = await user_tool_runs.repair_claimed(db, run_id=run_id,
+                                                              app_id=package_id)
     except Exception as exc:
         _log.warning("user_tool_build.repair_store_unreadable", error=type(exc).__name__)
         return PKG_UNREADABLE
+    if claimed:
+        return "claimed"
     if live is None:
         return PKG_NOT_FOUND
     if live.via != packages_store.VIA_OWNER or live.refusal is not None:
@@ -3830,7 +3844,8 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
     if signal is None:
         _log_repair(org, run, package_id, version, None, "no_signal", started)
         return _Repaired()
-    why = await _repair_gates(org, member, package_id, version, copy.sha256)
+    why = await _repair_gates(org, member, package_id, version, copy.sha256,
+                              run_id=failed.run_id)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
@@ -3842,11 +3857,15 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
         _log_repair(org, run, package_id, version, signal, "declined", started)
         return _Repaired()
     # Step 3: a gate can change while the card waits.
-    why = await _repair_gates(org, member, package_id, version, copy.sha256)
+    why = await _repair_gates(org, member, package_id, version, copy.sha256,
+                              run_id=failed.run_id)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
-    async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+    # SBX-21a (§12.11 decisions 3 and 4): a repair runs only inline, so its
+    # build is one quiet step, as the inline build of build_tool is.
+    async with progress_notice.quiet_step(), \
+            progress_notice.hold_alive(_beat_ceiling(build=True)):
         try:
             async with start_build(copy.package.read_scopes,
                                    repair_of=str(failed.row_id)) as build:

@@ -122,6 +122,15 @@ _CLAIM_SQL = (
     "RETURNING CAST(r.id AS text)"
 )
 
+#: Has a row of the tool *app* in the agent run *run* a signal (SBX-12a)?
+#: A read only. The repair reads it before its card, so a second failure in
+#: the run shows no card. ``_CLAIM_SQL`` stays the cap.
+_CLAIMED_SQL = (
+    "SELECT 1 FROM user_tool_runs "
+    f"WHERE organization_id = {_BOUND_ORG} AND run_id = :run "
+    "AND app_id = CAST(:app AS uuid) AND signal IS NOT NULL LIMIT 1"
+)
+
 
 #: The newest rows of ONE package in the bound org, for the approver of a
 #: version (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11). It names no
@@ -296,6 +305,22 @@ async def claim_repair(db: Any, *, member: str, run_id: str, failed_id: str, app
     return row is not None
 
 
+async def repair_claimed(db: Any, *, run_id: str, app_id: str) -> bool:
+    """True when a row of the tool *app_id* in the agent run *run_id* holds
+    a signal in the bound org, so that run used its one repair (SBX-12a,
+    §12.12 decision 2). It only reads. :func:`claim_repair` stays the cap.
+
+    *db* is a session that the caller opened with ``tenant_session(org)``.
+    The run comes from the run binding, never from a tool argument (R5). A
+    bad value raises :class:`ToolRunError` before any statement."""
+    run = _short(run_id, ID_MAX, "run_id")
+    app = _uuid(app_id, "app_id") if isinstance(app_id, str) and app_id else None
+    if app is None:
+        raise ToolRunError("app_id")
+    row = (await db.execute(text(_CLAIMED_SQL), {"run": run, "app": app})).first()
+    return row is not None
+
+
 @dataclass(frozen=True)
 class ToolRun:
     """One row of :func:`last_runs`. It holds no member, no run id and no
@@ -352,4 +377,5 @@ __all__ = [
     "has_build_row",
     "last_runs",
     "record_run",
+    "repair_claimed",
 ]

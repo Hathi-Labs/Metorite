@@ -405,6 +405,11 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             raise ConnectionError("redis is down")
         return int(stores.answers.get(token_sha256, 0))
 
+    async def repair_claimed(db: Any, *, run_id: str, app_id: str) -> bool:
+        # SBX-12a: the read of _CLAIMED_SQL on the fake rows.
+        return any(r.get("run_id") == run_id and r.get("app_id") == app_id and r.get("signal")
+                   for r in stores.rows)
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
@@ -423,6 +428,7 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
     monkeypatch.setattr(sandbox_capabilities, "door_counts", door_counts)
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
+    monkeypatch.setattr(user_tool_runs, "repair_claimed", repair_claimed)
     monkeypatch.setattr(common_db, "tenant_session", tenant_session)
     thread = str(uuid.uuid4())
     # Task 5539: the resolve of the lock asks a stub of PyPI, never the network.

@@ -2,8 +2,8 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. SBX-12a built dark on branch
-  `sbx12a-mt-91bc411a`, not merged (2026-12-09, task 3427, §12.12).
+- **Status:** ACTIVE, 2026-10-27. SBX-12a built dark (task 3427, PR
+  pending, 2026-12-09, §12.12).
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
@@ -6736,8 +6736,8 @@ name the flag.
 
 ### 12.12 SBX-12 — repair a tool that failed
 
-**Status (2026-12-09):** SBX-12a built dark on branch
-`sbx12a-mt-91bc411a`, not merged (2026-12-09). "The build notes (SBX-12a)"
+**Status (2026-12-09):** SBX-12a built dark (task 3427, PR pending). "The
+build notes (SBX-12a)"
 below name each place where the build differs from this text. SBX-12b and
 SBX-12c are not built.
 
@@ -6853,7 +6853,7 @@ section again there.
    step 3), because a gate can change while the card waits.
 
    A note, not a blocker: two `run_tool` calls that fail in one turn each
-   show a card. The second approval gets `REPAIR_BUSY` while the first
+   show a card. The second approval gets the busy answer while the first
    repair holds the sandbox.
 
    **Why option (ii).** The code cannot prove the condition of
@@ -7223,10 +7223,9 @@ section again there.
    starts.
 
    **A busy sandbox.** When `start_build` raises `SandboxBusy`, no claim
-   exists. `run_tool` gives the failed answer of version N and the fixed
-   line `REPAIR_BUSY`: "The sandbox is busy, so no repair started. Version
-   N stays live." The failed run keeps no signal. So the next failed run of
-   the tool can start a repair.
+   exists. The failed run keeps no signal. So the next failed run of the
+   tool can start a repair.
+   An inline answer is `NOT_STARTED_INLINE` (§12.11 decision 5), and only another answer adds `REPAIR_BUSY`.
 7. **The store.** `packages_store.py` gets a new function,
    `persist_repair`. It takes `db`, the member, the package, the base
    version, the base files hash, the files, the catalog and `gates`.
@@ -7313,13 +7312,16 @@ section again there.
    no build. That count is the door count, the 5xx count or `door_answers`.
    Test:
    `test_user_tool_repair.py::test_no_repair_after_an_answer_or_a_kill`.
-2b. A run of a read-only tool with a dry count above 0, or with dry
-   counts that cannot be read, gets no claim and no build, also when it
-   exits 1. `_judge` keeps its verdict. Test:
+2b. A run of a read-only tool can have a dry count above 0, or dry
+   counts that cannot be read. That run gets no claim and no build, also
+   when it exits 1. `_judge` keeps its verdict. Test:
    `test_user_tool_repair.py::test_no_repair_after_a_dry_count`.
 3. The door counts each 403, 404 and 429 of a live capability under
-   `sandbox_door_answers`. A lost count sets the mark. Test:
-   `test_user_tool_repair.py::test_the_door_counts_its_answers`.
+   `sandbox_door_answers`. A lost count sets the mark. A refusal that the
+   door counted gets no answer count. So a door call gives one count and
+   at most one mark. Tests:
+   `test_user_tool_repair.py::test_the_door_counts_its_answers` and
+   `test_user_tool_repair.py::test_one_count_and_one_mark_for_each_door_call`.
 4. A failed stored run whose door answered 5xx gets the signal
    `door_5xx`. By decision 3, `_run_step` and `_judge`
    keep their behaviour. That holds for a stored run and for a first run.
@@ -7339,7 +7341,7 @@ section again there.
    `test_user_tool_repair_r8.py::test_one_claim_for_each_failed_run`.
 7b. With `user_tool_max_per_org=1` and the sandbox busy, `start_build`
    raises `SandboxBusy` before the claim. The failed run keeps no signal,
-   and the answer holds `REPAIR_BUSY`. Test:
+   and the inline answer is `NOT_STARTED_INLINE`. Test:
    `test_user_tool_repair.py::test_a_busy_sandbox_uses_no_claim`.
 8. The failed run row holds its `signal`. Each row of the repair build
    holds `repair_of` = the id of the failed run. Test (R8):
@@ -7414,7 +7416,7 @@ section again there.
 | File | What changes |
 |---|---|
 | `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. By decision 3, `_run_step` and `_judge` do not change. `_build_session` takes `task` |
-| `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair` and `_CLAIM_SQL` |
+| `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair`, `_CLAIM_SQL`, and the read `repair_claimed` with `_CLAIMED_SQL` |
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
@@ -7492,9 +7494,12 @@ code, and a test of `test_user_tool_repair.py` holds it.
   no Studio tools. Its rows hold `repair_of`, and their `app_id` is empty.
 - A start fault after the acquire writes a `build` row with `repair_of` and
   no claim. Done-when 7 binds a lost claim only.
-- `REPAIR_BUSY` names the sandbox and the version in an inline answer. §12.11
-  decision 5 says that an inline answer names neither. This build follows
-  decision 6. The owner decides it before the flag flip.
+- Before the card, `_repair_gates` also reads `repair_claimed`. After one
+  claimed repair in an agent run, a second failure of the tool shows no
+  card and takes no sandbox. The claim UPDATE stays the cap, and only the
+  claim writes `signal` (done-when 16).
+- The repair build is one quiet step (`progress_notice.quiet_step`), as
+  the inline build of `build_tool` is.
 - Two claims of two failed runs of one tool in one agent run do not race.
   The lock of (org, thread) in `start_build` raises `SandboxBusy` for the
   second build before its claim.

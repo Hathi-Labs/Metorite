@@ -271,6 +271,40 @@ def test_one_claim_for_each_failed_run(world: Any, monkeypatch: pytest.MonkeyPat
     assert [r for r in rows.values() if r[4] == "build"] == [], "a lost claim writes no row"
 
 
+@_DB_GATE
+def test_repair_claimed_reads_the_cap(world: Any) -> None:
+    """Decision 2, the read before the card (review P2), as the NOBYPASSRLS
+    role. ``repair_claimed`` is False before the claim and True after it, for
+    the run and the tool of the claim only. A session of org B reads False
+    for the same run and tool. The read writes nothing.
+
+    Mutations: drop ``signal IS NOT NULL`` or the ``app_id`` filter from
+    ``_CLAIMED_SQL`` -> red."""
+    w = world
+    app = str(uuid.uuid4())
+    run = f"{RUN}-cap"
+
+    async def claimed(org: str, run_id: str, app_id: str) -> bool:
+        async with tenant_session(org) as db:
+            return await runs_store.repair_claimed(db, run_id=run_id, app_id=app_id)
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        failed = await _failed_run(w.a, ANA, w.chat_a, app, run_id=run)
+        out["before"] = await claimed(w.a, run, app)
+        assert await _claim(w.a, ANA, failed, app, run_id=run)
+        out["after"] = await claimed(w.a, run, app)
+        out["other_app"] = await claimed(w.a, run, str(uuid.uuid4()))
+        out["other_run"] = await claimed(w.a, f"{run}-x", app)
+        out["other_org"] = await claimed(w.b, run, app)
+        return out
+
+    out = _go(w, go)
+    assert (out["before"], out["after"]) == (False, True), out
+    assert out["other_app"] is False and out["other_run"] is False
+    assert out["other_org"] is False, "RLS and the org filter hide the row of org A"
+
+
 # ── done-when 8: the rows ──────────────────────────────────────────────────
 
 

@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 from acb_skills import ask_tools as _ask_tools
 
+from tests.unit.test_sandbox_capability import armed_tripwire  # noqa: F401
 from tests.unit.test_user_tool_build import (  # noqa: F401
     CHAT_RUN,
     ENGINE_MEMBER,
@@ -472,6 +473,41 @@ async def test_the_door_counts_its_answers(monkeypatch: pytest.MonkeyPatch) -> N
         sandbox_door_faults.FAULTS_NAMESPACE, sandbox_capabilities.REFUSALS_NAMESPACE)
 
 
+@pytest.mark.parametrize("redis_up", [True, False])
+def test_one_count_and_one_mark_for_each_door_call(
+        monkeypatch: pytest.MonkeyPatch, armed_tripwire: Any, redis_up: bool) -> None:  # noqa: F811
+    """Done-when 3, the limit of the answer count. A door refusal (a 403 of a
+    write) that ``count_refusal`` took gets no answer count. With Redis up,
+    the call writes one key: the refusal count. With Redis down, it writes
+    one mark, not two.
+
+    Mutation: drop ``holder.refusal_counted`` from ``_count_answer`` -> red."""
+    from acb_auth import sandbox_door_faults
+    from fastapi.testclient import TestClient
+
+    from tests.unit import _sandbox_door_kit as kit
+    from tests.unit.test_sandbox_capability import _marking_door, _MarkSession
+
+    sessions: list[Any] = []
+
+    async def run(work: Any) -> Any:
+        session = _MarkSession(None)
+        sessions.append(session)
+        return await work(session)
+
+    door, state = _marking_door(monkeypatch, armed_tripwire, run)
+    state.redis.down = not redis_up
+    with TestClient(door.app) as client:
+        answer = client.post("/crm/leads", headers=kit.headers())
+    assert answer.status_code == 403
+    if redis_up:
+        assert sum(state.redis.counts.values()) == 1, state.redis.counts
+        assert not any(sandbox_door_faults.ANSWERS_NAMESPACE in k for k in state.redis.counts)
+        assert sessions == [], "a counted refusal writes no mark"
+    else:
+        assert len(sessions) == 1, "one mark for each door call"
+
+
 @pytest.mark.parametrize("repairs", [1, 0])
 async def test_a_failed_run_reads_its_door_5xx(
         repair: Any, monkeypatch: pytest.MonkeyPatch, repairs: int) -> None:
@@ -564,8 +600,10 @@ async def test_a_failed_repair_stops(repair: Any, case: str) -> None:
 async def test_a_busy_sandbox_uses_no_claim(repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Done-when 7b (decisions 2 and 6). With ``user_tool_max_per_org=1``
     and the sandbox busy, ``start_build`` raises ``SandboxBusy`` before the
-    claim. The failed run keeps no signal, and the answer holds
-    ``REPAIR_BUSY``. The next failed run of the tool can still get a repair.
+    claim. The failed run keeps no signal. A repair runs only inline, so
+    the answer is ``NOT_STARTED_INLINE``, which names no sandbox and no
+    version (§12.11 decision 5). The next failed run of the tool can still
+    get a repair.
 
     Mutation: claim before ``start_build`` -> red."""
     from orchestrator import sandbox_broker as sb
@@ -584,7 +622,8 @@ async def test_a_busy_sandbox_uses_no_claim(repair: Any, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(w.broker, "acquire_tool", acquire)
     told = await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
-    assert told == f"{ute.RUN_FAILED_INLINE} {ute.REPAIR_BUSY.format(version=1)}", told
+    assert told == ute.NOT_STARTED_INLINE, told
+    assert told in ute.INLINE_TEXTS and "sandbox" not in told.lower()
     assert w.claims == [] and _failed_row(w)["signal"] is None
     assert len(w.cards) == 1 and w.repairs == []
     assert _rows(w, "build") == []
@@ -1111,12 +1150,37 @@ async def test_only_the_member_answers_the_repair_card(repair: Any,
 # ── the whole flow, kept small ─────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("path", ["repaired", "declined"])
+async def test_the_repair_build_is_one_quiet_step(repair: Any, path: str) -> None:
+    """§12.11 decisions 3 and 4, for the repair (review note). The inline run
+    is one quiet step. The repair build after it is one more, as the inline
+    build of ``build_tool`` is. A declined card starts no build, so it adds
+    no quiet step. No ``progress`` line holds a word of the repair.
+
+    Mutation: drop ``progress_notice.quiet_step()`` from ``_repair`` -> red."""
+    from acb_skills import progress_notice as pn
+
+    from tests.unit.test_user_tool_progress_line import _bound, _RunQueue
+
+    w = repair
+    if path == "declined":
+        w.answers = [False]
+    with _bound(_RunQueue()) as queue:
+        told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+        await asyncio.sleep(0)
+    pairs = 2 if path == "repaired" else 1
+    assert queue.quiet() == [{"on": True}, {"on": False}] * pairs, queue.seen
+    assert all(not (e.get("value") or {}).get("text") for e in queue.lines()), queue.lines()
+    want = _ran(INPUT_MARK) if path == "repaired" else w.ute.RUN_FAILED_INLINE
+    assert told == want, told
+    assert pn.QUIET_EVENT == "quiet_step"
+
+
 async def test_the_rows_of_a_repair_on_the_fake_store(repair: Any) -> None:
     """The fake half of done-when 8 (the R8 half is
     ``test_user_tool_repair_r8.py::test_the_rows_of_a_repair``). The failed
     run row holds its signal, and each row of the repair build names the
-    failed run in ``repair_of``. A second failed run of the same tool in the
-    same agent run gets no claim.
+    failed run in ``repair_of``.
 
     Mutation: drop ``repair_of`` from ``_write_row`` -> red."""
     w = repair
@@ -1127,16 +1191,41 @@ async def test_the_rows_of_a_repair_on_the_fake_store(repair: Any) -> None:
     assert sorted(r["phase"] for r in built) == ["build", "run", "smoke"]
     assert all(r["repair_of"] == failed["id"] for r in built), built
     assert all(r["member"] == ENGINE_MEMBER and r["org"] == ENGINE_ORG for r in built)
-    # Version 2 breaks again in the same agent run: no second claim.
+
+
+async def test_a_second_failure_in_the_run_shows_no_card(repair: Any) -> None:
+    """Decision 2, read before the card (review P2). After one claimed
+    repair in an agent run, version 2 of the same tool fails too. The gates
+    read ``repair_claimed`` before the card, so no second card shows, no
+    claim runs and no sandbox starts. The answer is the failed answer.
+
+    Mutation: drop the ``repair_claimed`` read from ``_repair_gates`` -> red."""
     from gateway.studio import packages_store
 
+    w = repair
+    assert await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R) == _ran(INPUT_MARK)
+    assert len(w.cards) == 1 and len(w.claims) == 1 and _acquired(w) == 2
     files = v1_files()
     w.stored = dataclasses.replace(w.stored, files=files,
                                    files_sha256=packages_store.check_files(files)[1])
     w.answers = [True]
     told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
     assert told == w.ute.RUN_FAILED_INLINE, told
-    assert len(w.claims) == 2 and w.claims[-1]["version"] == 2
-    assert len(_rows(w, "build")) == 1, "a lost claim writes no build row"
-    assert len(w.repairs) == 1
+    assert len(w.cards) == 1, "no second card"
+    assert len(w.claims) == 1 and _acquired(w) == 3, "only the run took a sandbox"
+    assert len(_rows(w, "build")) == 1 and len(w.repairs) == 1
+
+
+async def test_a_lost_claim_writes_no_build_row(repair: Any) -> None:
+    """Done-when 7, the fake half. A claim that gets no row ends the repair
+    inside the build block. The build writes no ``build`` row, no session
+    starts, and nothing persists.
+
+    Mutation: write the build row of an unclaimed build -> red."""
+    w = repair
+    w.claim_answer = False
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert len(w.claims) == 1 and w.sessions == [] and w.repairs == []
+    assert _rows(w, "build") == [] and _rows(w, "smoke") == []
 
