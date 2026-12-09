@@ -144,14 +144,16 @@ So a later publish that hides the field hides the file too. With a version compa
 - `SET LOCAL lock_timeout = '5s'`, as 595 does.
 - `ADD COLUMN IF NOT EXISTS` for `source TEXT`, `object_key TEXT`, `sha256 TEXT` and `released_at TIMESTAMPTZ`. Each is nullable with no default.
 - `ALTER COLUMN content DROP NOT NULL` and `ALTER COLUMN record_id DROP NOT NULL`. Each one widens what the table takes. Old code writes no NULL there, and each old read binds `record_id = :rid`, so it never meets a staged row.
-- Seven CHECKs, each added only while `pg_constraint` lacks its name:
+- Eight CHECKs, each added only while `pg_constraint` lacks its name:
   - `source IS NULL OR source IN ('render', 'upload')`.
   - `(content IS NULL) <> (object_key IS NULL)`: one home for the bytes. Each old row has `content`, so it passes.
   - `object_key IS NULL OR object_key ~ '^[0-9a-f-]{36}/studio-files/[0-9a-f]{32}$'`.
   - `object_key IS NULL OR split_part(object_key, '/', 1) = organization_id::text`: a row names a key of its own org only.
-  - `record_id IS NOT NULL OR source = 'upload'`: only an upload waits for a record.
-  - `released_at IS NULL OR source = 'upload'`: only an upload row is released.
+  - `record_id IS NOT NULL OR source IS NOT DISTINCT FROM 'upload'`: only an upload waits for a record.
+  - `released_at IS NULL OR source IS NOT DISTINCT FROM 'upload'`: only an upload row is released.
+  - `(source IS NOT DISTINCT FROM 'upload') = (object_key IS NOT NULL)` (`studio_record_files_upload_key`): an upload holds a key, and no other row holds one. So an upload never keeps its bytes in Postgres.
   - `sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'`.
+- **Why `IS NOT DISTINCT FROM`.** A CHECK passes when its test gives NULL. A NULL `source` makes `source = 'upload'` NULL, so a staged or released render from before migration 660 would pass. `IS NOT DISTINCT FROM` gives false for NULL, so such a row fails. The R8 case `test_r8_the_checks_refuse_each_bad_row` showed the gap of the `=` text, and it now holds the fix (slice 1, migration 660).
 - `CREATE UNIQUE INDEX IF NOT EXISTS studio_upload_key_idx ON studio_record_files (object_key) WHERE object_key IS NOT NULL`.
 - `CREATE INDEX IF NOT EXISTS studio_upload_staged_idx ON studio_record_files (organization_id, created_by, created_at) WHERE record_id IS NULL`.
 - `CREATE INDEX IF NOT EXISTS studio_upload_released_idx ON studio_record_files (organization_id, released_at) WHERE released_at IS NOT NULL`.
@@ -281,7 +283,7 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
 
 - `files_store.read_file` splits into a metadata read and the bytes. It reads `content` only for a row that has no `object_key`. A released row is never served: the serve needs a visible field that names the id.
 - A `content` row answers as today.
-- For an `object_key` row, the route takes a **stream slot** of the org before the session. The bound is 3 for each org and 6 in all, in the shape of `invoke._slot`. It holds that slot until the last chunk, and the `finally` of the stream gives it back. A viewer also keeps the reader slot until the stream ends.
+- For an `object_key` row, the route takes a **stream slot** of the org after the session closes and before it opens the object. The route knows the kind of a row only after the read, so a render row takes no stream slot. The bound is 3 for each org and 6 in all, in the shape of `invoke._slot`. The route holds the slot until the last chunk. The stream gives the slot back once: at the end, at a store fault, when the client stops reading, or when nobody reads the answer. A viewer also keeps the reader slot until the stream ends (slice 4).
 - The route reads the row, closes the session, and then awaits `object_store.iter_chunks(key, organization_id=<the session org>)`. It returns a `StreamingResponse` with `Content-Length` set to `size_bytes`.
 - `ObjectNotFound` gives 404, with the one body. `ObjectStoreDisabled` gives 503 `files_off`. That comes only after each check of the door passed, so it tells no one about a file that they cannot read.
 - No database session stays open while the bytes stream.
@@ -456,6 +458,7 @@ Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT
   - `test_studio_file_upload_r8.py`: the caps under the org lock, where two uploads past the total give one refusal. The rate from `app_audit`. Also `test_r8_an_upload_and_a_package_delete_never_deadlock`.
   - `test_flag_reload.py`, and `test_studio_capture_image.py` unchanged.
 - **A note from slice 1: the rate SQL.** Write `'upload'` as a SQL literal, never as a bind. Then a generic plan can still use the partial index `studio_upload_rate_idx`. Slice 1 holds the text in `files_store.UPLOAD_RATE_SQL`, and the R8 EXPLAIN reads the plan of that exact text. Use it, and do not copy it.
+- **A note from slice 1: the member of the rate.** The upload route writes the audit `user_email` lower-cased and trimmed. `files_store.upload_rate` binds the member the same way, and `UPLOAD_RATE_SQL` compares `user_email = :me` as plain text. Do not compare `lower(user_email)`. `lower()` is not leakproof, so the app role gets no index condition from it under FORCE RLS. An index with the key `lower(user_email)` does not change that: `test_r8_lower_of_the_column_gives_the_app_role_no_index_condition` measured it. So 661 keeps the key `(app_id, user_email, at)`. Slice 2 adds a fence that the audit row of an upload holds `user_email` lower-cased and trimmed.
 
 ### Slice 3: the claim and the release (HIGH), task 5771
 

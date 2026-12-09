@@ -889,6 +889,28 @@ def test_the_key_of_the_seam_fits_the_check_of_the_table() -> None:
     assert object_store.check_key(key, organization_id=ORG) == key
 
 
+def test_the_rate_binds_the_member_lower_cased_and_compares_plain_text() -> None:
+    """STU-FILE Q5. The upload route writes ``user_email`` lower-cased and
+    trimmed, and the rate binds the member the same way. The statement
+    compares the column as plain text: ``lower(user_email)`` is not leakproof,
+    so the app role would get no index condition on the member. Mutation:
+    bind the member as given, or compare ``lower(user_email)``, and this goes
+    red."""
+    sql = files_store.UPLOAD_RATE_SQL
+    assert "user_email = :me" in sql and "lower(" not in sql
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params)
+            return SimpleNamespace(one=lambda: (1, 2))
+
+    got = asyncio.run(files_store.upload_rate(_Db(), "  Ana@Example.TEST ", package_id=PID))
+    assert got == (1, 2) and seen == {"pid": PID, "me": "ana@example.test"}
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(files_store.upload_rate(_NoDb(), " ", package_id=PID))
+
+
 def test_the_store_writes_each_source() -> None:
     assert "'render')" in files_store._INSERT_SQL and "object_key" not in files_store._INSERT_SQL
     assert "NULL, 'upload', :object_key, :sha256)" in files_store._STAGE_SQL
