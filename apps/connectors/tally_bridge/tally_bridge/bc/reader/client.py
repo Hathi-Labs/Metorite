@@ -42,7 +42,7 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 import httpx
 
 from tally_bridge.bc.reader import query as q
-from tally_bridge.bc.reader.auth import BasicSignIn, NegotiateSignIn, SignIn
+from tally_bridge.bc.reader.auth import BasicSignIn, FixedSignIn, NegotiateSignIn, SignIn
 from tally_bridge.bc.reader.errors import (
     BcAuth,
     BcBusy,
@@ -279,6 +279,7 @@ class BcClient:
             self.mode = self._settings.bc_mode or None
             self.version = None
             self._health = None
+            self._health_task = None  # the old probe asked the old place
 
     # -- the deadline -----------------------------------------------------
 
@@ -469,11 +470,14 @@ class BcClient:
     def _client(self) -> httpx.AsyncClient:
         s = self._settings
         host = urlsplit(s.bc_url).hostname or ""
+        # One read of the credential for this client: a read that began before
+        # a move never signs in with the credential of the new place.
+        fixed = getattr(self._sign_in, "fixed", None)
+        sign_in = fixed() if callable(fixed) else FixedSignIn(
+            self._sign_in.user, self._sign_in.secret
+        )
         auth: httpx.Auth
-        if s.bc_auth == "windows":
-            auth = NegotiateSignIn(self._sign_in, host)
-        else:
-            auth = BasicSignIn(self._sign_in)
+        auth = NegotiateSignIn(sign_in, host) if s.bc_auth == "windows" else BasicSignIn(sign_in)
         https = s.bc_url.lower().startswith("https://")
         return httpx.AsyncClient(
             auth=auth,

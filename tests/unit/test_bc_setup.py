@@ -750,3 +750,89 @@ def test_each_save_that_changes_the_allow_list_drops_the_local_copy(tmp_path, fa
         assert api("POST", "/setup/api/kind", {"kind": "tally"}).status_code == 200
     assert copy.kept[-1] == () and len(copy.kept) == 3
     assert live.current.allowed_companies == ()
+
+
+class _BrokenCopy:
+    def keep_only(self, companies) -> None:
+        raise OSError("disk full")
+
+
+def test_a_local_copy_that_fails_after_the_save_still_answers_200(tmp_path, fake):
+    """BC-OP-4c: the settings are saved, so an OSError of keep_only is logged
+    and the route answers 200, on the BC routes and the kind route."""
+    c, api, live, *_ = make(
+        tmp_path, {"BC_ENABLED": "true", "ALLOWED_COMPANIES": "Tally Co"}, copy=_BrokenCopy()
+    )
+    with c:
+        assert api("POST", "/setup/api/bc/server", server_body(fake)).status_code == 200
+        assert api("POST", "/setup/api/bc/companies", {"companies": [FIRST]}).status_code == 200
+        assert live.current.allowed_companies == (FIRST,)
+        assert api("POST", "/setup/api/kind", {"kind": "tally"}).status_code == 200
+
+
+def test_the_tally_companies_route_answers_200_when_the_local_copy_fails(tmp_path):
+    from tally_bridge.reader.parse import parse_answer
+
+    class OpenTally(TallyReader):
+        async def post(self, envelope: bytes):
+            return parse_answer(
+                b"<ENVELOPE><COLLECTION><COMPANY><NAME>Alpha Co</NAME></COMPANY>"
+                b"</COLLECTION></ENVELOPE>"
+            )
+
+    c, api, live, *_ = make(
+        tmp_path, {"KIND": "tally"}, reader=OpenTally(), copy=_BrokenCopy()
+    )
+    with c:
+        r = api("POST", "/setup/api/companies", {"companies": ["Alpha Co"]})
+    assert r.status_code == 200 and r.json() == {"allowed": ["Alpha Co"]}
+    assert live.current.allowed_companies == ("Alpha Co",)
+
+
+def test_a_probe_of_the_old_server_is_not_the_answer_after_a_move(fake):
+    """BC-OP-4c: a caller after a move starts a new probe."""
+    fake.delay_s = 0.4
+    live = LiveSettings(_bc_settings(fake))
+    source = factories.source(live, MemoryBcStore(BcCredential(USER, KEY)))
+
+    async def go():
+        asyncio.ensure_future(source.is_up()).add_done_callback(lambda t: t.exception())
+        await asyncio.sleep(0.1)  # the probe of the old server is in flight
+        live.replace(_bc_settings(fake, bc_url="http://127.0.0.1:1"))
+        return await source.is_up()
+
+    assert asyncio.run(go()) is False
+
+
+def test_one_client_signs_in_with_the_credential_it_read_at_its_start(fake):
+    """BC-OP-4c: a save during a read does not change the sign-in of that read."""
+    import base64
+
+    import httpx
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["authorization"])
+        return httpx.Response(200, json={"value": []})
+
+    store = MemoryBcStore(BcCredential(USER, "OLD"))
+    source = BcClient(
+        _bc_settings(fake),
+        factories_stored(store),
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def go():
+        async with source._client() as client:
+            store.save(BcCredential(USER, "NEW"))
+            await client.get(fake.url + "/x")
+
+    asyncio.run(go())
+    assert seen == ["Basic " + base64.b64encode(f"{USER}:OLD".encode()).decode()]
+
+
+def factories_stored(store):
+    from tally_bridge.bc.credentials import StoredSignIn
+
+    return StoredSignIn(store)

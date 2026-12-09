@@ -47,6 +47,7 @@ import asyncio
 import dataclasses
 import html
 import inspect
+import logging
 from collections.abc import Callable
 from importlib import resources
 from typing import Any
@@ -77,6 +78,8 @@ from tally_bridge.setup.bc_routes import (
     offered_kinds,
 )
 from tally_bridge.setup.guard import KEY_HEADER, SECURITY_HEADERS, SetupGuard, refused
+
+log = logging.getLogger("tally_bridge.setup")
 
 MAX_COMPANIES = 50
 MAX_NAME = 200
@@ -322,7 +325,10 @@ class _SetupApi:
             return _json({"error": str(exc)}, 500)
         self._live.replace(new)
         if self._on_saved is not None:
-            self._on_saved(new)
+            try:
+                self._on_saved(new)
+            except OSError:  # the settings are saved, so the page still says so
+                log.warning("setup: the local copy could not drop the old companies")
         return _json({"allowed": list(new.allowed_companies)})
 
     async def token(self, request: Request) -> Response:
@@ -424,7 +430,10 @@ class _SetupApi:
             self._live.replace(new)
             if self._on_saved is not None and s.allowed_companies:
                 # TLY-4: the companies that left the list lose their local copy.
-                self._on_saved(new)
+                try:
+                    self._on_saved(new)
+                except OSError:  # the settings are saved already
+                    log.warning("setup: the local copy could not drop the old companies")
         return _json({"kind": self._kind_block()})
 
     # --- The machine switches (TLY-2d) -----------------------------------------------

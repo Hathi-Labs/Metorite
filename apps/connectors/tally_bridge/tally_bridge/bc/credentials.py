@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from tally_bridge.bc.reader.auth import FixedSignIn
 from tally_bridge.transport.link.store import Blob
 
 
@@ -147,6 +148,11 @@ class StoredSignIn:
             return self.store.load()
         except Exception:  # an unreadable store signs in with nothing
             return None
+
+    def fixed(self) -> FixedSignIn:
+        """The sign-in of one read of the store, for one HTTP client."""
+        cred = self._load()
+        return FixedSignIn(cred.user if cred else "", cred.secret if cred else "")
 
     @property
     def user(self) -> str:
