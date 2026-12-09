@@ -275,3 +275,20 @@ describe("STU-CF-R3: the preview doors take the server body shape and vet action
     for (const ok of ["object:job.list", "object:job.aggregate", "close_job", "integration:x.y", "workflow:w"]) expect(door.vet!(ok), ok).toBeNull();
   });
 });
+
+// STU-FILE Q8 (task 5776). No sample row of the frame holds a file value: a fake id names no file, and a screen
+// would show it as a file. Mutation (2026-12-09): give `one()` its fake UUID back -> this test turns red.
+describe("a sample row holds no file (STU-FILE Q8)", () => {
+  it("gives a file field null, and a many file field an empty list", () => {
+    const rows = sampleRowsFor([
+      { key: "title", type: "text", label: "Title", required: true },
+      { key: "receipt", type: "file", label: "Receipt", required: true },
+      { key: "photos", type: "file", label: "Photos", many: true },
+    ], 5);
+    expect(rows).toHaveLength(5);
+    for (const row of rows) {
+      expect(row.receipt).toBeNull();
+      expect(row.photos).toEqual([]);
+    }
+  });
+});

@@ -457,11 +457,42 @@ export interface FileDropProps {
     className?: string;
 }
 
+export declare function FileField(raw: FileFieldProps): ReactElement;
+
+export interface FileFieldProps {
+    door: StudioDataDoor;
+    object: string;
+    field: string;
+    value?: {
+        id: string;
+    } | null;
+    onChange?: (value: {
+        id: string;
+    } | null) => void;
+    accept?: string;
+    label?: string;
+    disabled?: boolean;
+    className?: string;
+}
+
 export interface FileRef {
     object: string;
     record: string;
     field: string;
     id: string;
+}
+
+export declare function FileView(raw: FileViewProps): ReactElement;
+
+export interface FileViewProps {
+    door: StudioDataDoor;
+    object: string;
+    record: string;
+    field: string;
+    value?: {
+        id: string;
+    } | null;
+    className?: string;
 }
 
 export declare function FilterBar(raw: FilterBarProps): ReactElement;

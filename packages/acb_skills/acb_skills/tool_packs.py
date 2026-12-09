@@ -1550,7 +1550,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger,
   TooltipContent, TooltipProvider, AppShell, PageHeader, StatTile, EmptyState,
-  FileDrop, KanbanBoard, RecordPanel, ViewSwitcher, FilterBar, CalendarMonth,
+  FileDrop, FileField, FileView, KanbanBoard, RecordPanel, ViewSwitcher, FilterBar, CalendarMonth,
   BarChartCard, LineChartCard, AreaChartCard, DonutChartCard, chartTheme,
   Timeline, Stepper.
 - KIT SIGNATURES. Use these exact prop names; an unknown prop fails the check.
@@ -1564,7 +1564,11 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}).
   CalendarMonth({events:[{id, title, date, end?, tone?}], date?, onEventClick, onDayClick}).
   BarChartCard({title, data, xKey, series:[{key, label}], stacked?}). OverflowTip({children}).
+  FileField({door,object,field,value,onChange,accept,label}). FileView({door,object,record,field,value}).
   An unknown item key in a list prop also fails the check.
+- FILES. A file field holds {id}. Use FileField: the member picks the file, and it gives {id}.
+  Save that {id} with door.run create or update. Show a file with FileView. Never put a File
+  in door.run args. FileDrop only picks files that the screen reads.
 - FIELD VALUES. A link is {id}: compare with sameLink(a, b), linkId(v) or linkIds(v),
   never link === text. Money is {minor, currency}: moneyValue(v) gives rupees,
   moneyMinor(v) gives paise, sumMoney(values) gives a money total. Show money with

@@ -328,10 +328,14 @@ describe("AppFrame in its draft mode", () => {
     expect(calls.some((c) => c.url.includes("/api/crm"))).toBe(true);
   });
 
-  it("shows a plain sample name in a file field, and not a sample id", async () => {
+  // STU-FILE Q8 (task 5776): no sample row holds a file. The old `sample-<key>-<n>.pdf` values are gone.
+  // Mutation (2026-12-09): give the refusing door its sample file names back -> this test turns red.
+  it("gives a file field no value, neither a sample name nor a sample id", async () => {
     const door = makeRefusingDoor("p:h", frameDoorFields(MANIFEST));
     const rows = await door.read({ action: "object:job.list" });
-    expect(rows[0].sheet).toEqual({ id: "sample-sheet-1.pdf" });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.sheet).toBeNull();
+    expect(door.upload).toBeUndefined();
   });
 
   it("gives each dialog and record the refusing door", async () => {

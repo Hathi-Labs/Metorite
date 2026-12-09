@@ -70,6 +70,10 @@ describe("the frame is the one sandboxed frame (S2)", () => {
     const metas = [...doc.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/g)].map((m) => m[1]);
     expect(metas).toEqual([FRAME_CSP]);
     expect(FRAME_CSP).toContain("connect-src 'none'");
+    // STU-FILE Q7 (task 5776): a thumbnail draws from a `blob:` URL of the frame. The frame still has no network.
+    // Mutation (2026-12-09): drop `blob:` from FRAME_CSP and this line turns red.
+    expect(FRAME_CSP).toContain("img-src data: blob:");
+    expect(FRAME_CSP).not.toMatch(/img-src[^;]*(?:https?:|\*|'self')/);
     expect(FRAME_CSP).toContain("default-src 'none'");
     expect(FRAME_CSP).toContain("form-action 'none'");
     expect(FRAME_CSP).not.toMatch(/https?:|\*|'self'/);

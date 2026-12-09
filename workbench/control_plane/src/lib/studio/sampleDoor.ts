@@ -113,11 +113,19 @@ export const SAMPLE_ASSET_FIELDS: FieldSpec[] = [
 /** Every ninth sample asset has no photo, so its card shows the placeholder. */
 export const NO_PHOTO_EVERY = 9;
 
+/**
+ * The id of the sample photo of asset `n`. Its last digit picks a picture of `SAMPLE_PICTURES`. STU-FILE Q8:
+ * the sample rows hold no file, so the Gallery sets its own ids here, and only this door has an address.
+ */
+export function sampleAssetPhotoId(n: number): string {
+  return `00000000-0000-4000-8000-00000000000${n % 10}`;
+}
+
 /** `count` sample assets, with the ids `s1`, `s2` and on. */
 export function sampleAssetRows(count: number): Row[] {
   return sampleRowsFor(SAMPLE_ASSET_FIELDS, count).map((full, i) => {
     // Each asset keeps its own number, so a gallery of 200 cards never repeats a name.
-    const row: Row = { ...full, name: `Asset ${i + 1}` };
+    const row: Row = { ...full, name: `Asset ${i + 1}`, photo: { id: sampleAssetPhotoId(i + 1) } };
     if ((i + 1) % NO_PHOTO_EVERY !== 0) return row;
     const { photo: _photo, ...rest } = row;
     void _photo;

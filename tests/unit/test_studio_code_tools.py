@@ -1635,3 +1635,16 @@ def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:
                    "relative to today", "board columns", "ONE TITLE", "placed in the AppShell actions",
                    "FIGURES", "formatMoney", "purchase_request", "plural label", "workspace is full"):
         assert needle in rules, needle
+
+
+def test_the_code_first_rules_teach_the_file_parts() -> None:
+    """STU-FILE Q10 (slice 8, task 5776). A file field holds ``{id}``. Mira uses FileField to pick and FileView to
+    show, and never puts a File in ``door.run``. The rule lives in ``_STUDIO_CODE_FIRST_RULES`` only, and the old
+    ``_STUDIO_CODE_RULES`` of main stays as it was. Mutation (2026-12-09): drop the FILES line -> red."""
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
+    assert "FILES. A file field holds {id}. Use FileField: the member picks the file, and it gives {id}." in rules
+    assert "Save that {id} with door.run create or update. Show a file with FileView." in rules
+    assert "Never put a File in door.run args. FileDrop only picks files that the screen reads." in rules
+    assert "FileField({door,object,field,value,onChange,accept,label})" in rules
+    assert "FileView({door,object,record,field,value})" in rules
+    assert "FileField" not in tp._STUDIO_CODE_RULES and "FILES." not in tp._STUDIO_CODE_RULES

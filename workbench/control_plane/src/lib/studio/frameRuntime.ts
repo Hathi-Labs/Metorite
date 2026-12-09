@@ -89,6 +89,8 @@ export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "Pencil", "ArrowRightLeft", "Play", "Info", "CornerDownRight",
   // The app patterns of the kit (STU-CF-R1 KIT2): the view tabs, the sort menu, the steps and the feed.
   "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
+  // STU-FILE Q10 (task 5776): the file parts of the kit, `FileField` and `FileView`.
+  "Paperclip", "FileText", "Image", "Download",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
