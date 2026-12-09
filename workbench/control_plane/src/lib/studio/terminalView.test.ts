@@ -181,6 +181,13 @@ describe("the exit chip on the black block", () => {
     expect(cls).not.toMatch(/\b(?:text|border)-(?:destructive|success|warning|info|primary|muted-foreground)\b/);
   });
 
+  it("each state takes the terminal ink of its hue in FLOW_STATES", () => {
+    const inkOfHue = new Map([["gray", "muted"], ["red", "error"], ["amber", "command"], ["green", "success"], ["blue", "running"]]);
+    for (const state of states) {
+      expect(termChipOf(state), state).toContain(`text-term-${inkOfHue.get(FLOW_STATES[state].hue)}`);
+    }
+  });
+
   it("red and green stay apart, so a failed run never reads as a passed one", () => {
     expect(termChipOf("failed")).toContain("text-term-error");
     expect(termChipOf("ok")).toContain("text-term-success");

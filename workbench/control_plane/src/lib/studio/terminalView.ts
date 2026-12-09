@@ -18,7 +18,7 @@
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { parseRunResult, withoutRefMarker } from "@/lib/computeRun";
 import { withoutFrame } from "@/lib/readout";
-import { FLOW_STATES, type AccentHue, type FlowState } from "@/lib/statusAccent";
+import type { FlowState } from "@/lib/statusAccent";
 import { plural, resultObject, resultText, resultWord } from "@/lib/studio/studioSteps";
 import { bareToolName, commandOf, describeToolStep, isRunStep, scriptOf, type ToolStep } from "@/lib/toolSteps";
 
@@ -282,25 +282,28 @@ export function tailOf(lines: readonly TermLine[], n = TAIL_LINES): { head: Term
 }
 
 /**
- * The hue of a flow state (`statusAccent.FLOW_STATES`, the one vocabulary) as ink of the black block.
+ * A flow state (`statusAccent.FLOW_STATES`, the one vocabulary of a run) as ink of the black block.
  * The block is black in both modes, so a mode token such as `text-destructive` goes dark on it in
- * light mode. Each hue maps to a `--term-*` ink that `contrast.test.ts` measures on `--term-bg`.
+ * light mode. Each state takes the `--term-*` ink of its hue, and `contrast.test.ts` measures each
+ * ink on `--term-bg`. `terminalView.test.ts` holds each state to the hue of `FLOW_STATES`.
  *
  * ⚠️ It lives here and not in `statusAccent.ts`: the Studio kit reads that file, and the frame
- * stylesheet of a screen may hold no `--term-*` utility (`frameRuntime.test.ts`).
+ * stylesheet of a screen may hold no `--term-*` utility (`frameRuntime.test.ts`). It is keyed by the
+ * state and never by a colour name, so it is no second palette (`sharedTaskUi.test.ts`).
  */
-const TERM_INK: Record<AccentHue, string> = {
-  gray: "border-term-muted/40 text-term-muted",
-  red: "border-term-error/50 text-term-error",
-  amber: "border-term-command/50 text-term-command",
-  green: "border-term-success/50 text-term-success",
-  blue: "border-term-running/50 text-term-running",
-  violet: "border-term-keyword/50 text-term-keyword",
+const TERM_INK: Record<FlowState, string> = {
+  idle: "border-term-muted/40 text-term-muted",
+  queued: "border-term-muted/40 text-term-muted",
+  running: "border-term-running/50 text-term-running",
+  ok: "border-term-success/50 text-term-success",
+  failed: "border-term-error/50 text-term-error",
+  skipped: "border-term-muted/40 text-term-muted",
+  waiting: "border-term-command/50 text-term-command",
 };
 
 /** The exit chip of a terminal block: its border and its ink, for a flow state. */
 export function termChipOf(state: FlowState): string {
-  return TERM_INK[FLOW_STATES[state].hue];
+  return TERM_INK[state];
 }
 
 /** The text that Copy puts on the clipboard: the command, then each line of output. */
