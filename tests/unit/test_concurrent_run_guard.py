@@ -124,9 +124,14 @@ async def test_reset_wipes_the_event_log(fake_redis) -> None:
     """The behaviour the guard exists to protect: reset=True DELETES the
     previous run's transcript. Asserting it here so the destructiveness stays
     visible if anyone re-reads this in isolation."""
-    fake_redis.store[stream_relay._stream_key("t1")] = "previous events"
+    # Slice 2b-2b (task 4923): the stream of the run's org.
+    key = f"cc:{_KEY_ORG}:stream:t1"
+    fake_redis.store[key] = "previous events"
+    fake_redis.store["cc:other-org:stream:t1"] = "another org's events"
     await stream_relay.mark_active("t1", reset=True, actor="sanjay@fracktal.in", organization_id=_KEY_ORG)
-    assert stream_relay._stream_key("t1") not in fake_redis.store
+    assert key not in fake_redis.store
+    assert fake_redis.store["cc:other-org:stream:t1"] == "another org's events", (
+        "a reset of one org wiped the stream of another org")
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +226,7 @@ async def test_a_check_failure_fails_open(monkeypatch, fake_redis) -> None:
     await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
 
     async def _boom(_tid, *, organization_id):
+        assert organization_id == _KEY_ORG, organization_id  # B9 (slice 2b-2b)
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "is_active", _boom)
