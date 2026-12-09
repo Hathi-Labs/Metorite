@@ -3464,6 +3464,10 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121f (task 5042). The ``content`` key of a question that names a second
+#: person beside ``for`` (Q24g choice (d)). ``filters.ALSO_FOR_KEY`` holds the
+#: same, and a pin test compares the two.
+ALSO_FOR_KEY = "also_for"
 #: SW-121g (task 5459). The kinds of question that only the addressee answers,
 #: and the ``content`` key that holds the mark. ``agent_runs.GIVER_ONLY_KINDS``
 #: and ``GIVER_ONLY_KEY`` hold the same, and a pin test compares them.
@@ -3505,6 +3509,8 @@ _QUESTION_SCHEMA = _object({
     # SW-123. The member that the question waits on (AP-16), or null for the
     # run's own member. An address, never free text.
     "for": _SHAPED_OR_NULL,
+    # SW-121f. The second named person, or null. An address, never free text.
+    "also_for": _SHAPED_OR_NULL,
     # SW-121g. The kind of a question that only the addressee answers, or null.
     "giver_only": _GIVER_ONLY_SCHEMA,
 })
@@ -3622,6 +3628,8 @@ _RUN_ACTIVITY_SCHEMA = _object({
     "in_reply_to": _NULLABLE_STRING,
     # SW-123. The member that a question waits on (AP-16), or null.
     "for": _SHAPED_OR_NULL,
+    # SW-121f. The second named person of a question, or null.
+    "also_for": _SHAPED_OR_NULL,
     "giver_only": _GIVER_ONLY_SCHEMA,
     "created_at": _NULLABLE_STRING,
     # MCP-G4. True only for the prompt that a member's Resume wrote.
@@ -3689,6 +3697,7 @@ def _question(row: Any) -> dict[str, Any] | None:
         "allow_multiple": _bool(meta.get("allow_multiple")),
         "created_at": _str_or_none(row.get("created_at")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "also_for": _member_of(content.get(ALSO_FOR_KEY)),
         "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
 
@@ -3906,6 +3915,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "parameters": _parameters(content.get("parameters")),
         "in_reply_to": _id(row.get("in_reply_to")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "also_for": _member_of(content.get(ALSO_FOR_KEY)),
         "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
         "created_at": _str_or_none(row.get("created_at")),
         "resume": kind == "prompt" and content.get("resume") is True,
@@ -12692,6 +12702,19 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 ASK_FOR_INPUT = "for"
 #: SW-121g (task 5459). The input that marks a question for the addressee only.
 ASK_GIVER_ONLY_INPUT = "giver_only"
+#: SW-121f (task 5042). The input that names a second person beside ``for``.
+ASK_ALSO_FOR_INPUT = "also_for"
+#: SW-121f. The text of the edge refusal of ``also_for`` with no ``for``.
+TEXT_ALSO_FOR_NEEDS_FOR = (
+    "also_for needs for. Name the first person in for, or send no also_for."
+    " The tool asked nothing.")
+#: SW-121f, the orchestrator reading of Q24c. The text of the edge refusal of
+#: ``also_for`` with ``giver_only``. ``agent_runs.ALSO_FOR_GIVER_ONLY_REFUSAL``
+#: is the 422 of the gateway for the same call.
+TEXT_ALSO_FOR_GIVER_ONLY = (
+    "A question with giver_only names no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for. The tool asked"
+    " nothing.")
 #: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
 TEXT_GIVER_ONLY_NEEDS_FOR = (
     "giver_only needs for. Name the person in for, or send no giver_only."
@@ -12739,11 +12762,18 @@ TEXT_ASK_FOR_REFUSED = (
     " Name a member who can open the task and who is the creator, an assignee,"
     " a watcher or the lead of the task, or an owner, admin or manager. Or send"
     " no for.")
+#: SW-121f. The fixed text of the 422 ``agent_oauth.RUN_ALSO_FOR_REFUSED``.
+#: The gateway wrote no question, so the call released a run that it started.
+TEXT_ALSO_FOR_REFUSED = (
+    "also_for names nobody that this question may also be for, so nothing was"
+    " asked. Name a person who passes each test of for, and who is not the"
+    " member of the run or the person in for. Or send no also_for.")
 #: The fixed text of each coded 422 of the activity route: the wait, the
-#: images of CIV-14b, and ``for`` of AP-16.
+#: images of CIV-14b, ``for`` of AP-16 and ``also_for`` of SW-121f.
 ACTIVITY_TEXTS: Mapping[str, str] = {
     **WAITING_TEXTS,
     agent_oauth.RUN_ASK_FOR_REFUSED: TEXT_ASK_FOR_REFUSED,
+    agent_oauth.RUN_ALSO_FOR_REFUSED: TEXT_ALSO_FOR_REFUSED,
     agent_oauth.IMAGE_UPLOAD_OFF: TEXT_IMAGES_OFF,
     ATTACHMENT_NOT_ON_TASK_CODE: TEXT_ATTACHMENT_NOT_ON_TASK,
     ATTACHMENT_NOT_IMAGE_CODE: TEXT_ATTACHMENT_NOT_IMAGE,
@@ -12891,6 +12921,15 @@ _ASK_INPUT: dict[str, Any] = {
                 " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
+        ASK_ALSO_FOR_INPUT: {
+            "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
+            "description": (
+                "A second person who may decide, beside the person in for. It"
+                " needs for, and it passes each test of for. It must not be the"
+                " member of the run or the person in for. Where the organization"
+                " keeps an addressed question for the people it names, both of"
+                " them may answer. A question with giver_only takes no also_for."),
+        },
         ASK_GIVER_ONLY_INPUT: {
             "type": "string", "enum": list(GIVER_ONLY_KINDS),
             "description": (
@@ -12932,6 +12971,19 @@ def _check_giver_only(args: dict[str, Any]) -> None:
         raise ToolError(TEXT_GIVER_ONLY_NEEDS_FOR)
 
 
+def _check_also_for(args: dict[str, Any]) -> None:
+    """SW-121f. ``also_for`` needs ``for``. The edge refuses the call BEFORE
+    the run starts, so no empty run stays open (the gateway says 422 too).
+    The gateway alone runs the tests of the person (``also_for_of``).
+    A question with ``giver_only`` names no second person (Q24c)."""
+    if args.get(ASK_ALSO_FOR_INPUT) is None:
+        return
+    if not args.get(ASK_FOR_INPUT):
+        raise ToolError(TEXT_ALSO_FOR_NEEDS_FOR)
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None:
+        raise ToolError(TEXT_ALSO_FOR_GIVER_ONLY)
+
+
 def _refused(error: ToolError) -> bool:
     """True when the gateway refused a write and a release can follow: a
     write that never left the edge, and every tool error but the busy text
@@ -12960,6 +13012,7 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     is, and so does each run after a busy or a cap answer (:func:`_refused`)."""
     _check_options(args.get("options"))
     _check_giver_only(args)
+    _check_also_for(args)
     key = str(args["idempotency_key"])
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
@@ -12976,7 +13029,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                                "idempotency_key": key}
     # AP-16: `for` names the person that the question is for. With no `for`,
     # the body is as it was.
-    for name in ("options", "allow_multiple", ASK_FOR_INPUT, ASK_GIVER_ONLY_INPUT):
+    for name in ("options", "allow_multiple", ASK_FOR_INPUT, ASK_GIVER_ONLY_INPUT,
+                 ASK_ALSO_FOR_INPUT):
         if name in args:
             payload[name] = args[name]
     _add_images(payload, args)
@@ -13031,7 +13085,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for", ASK_GIVER_ONLY_INPUT: "giver_only", "agent_label": "agent_label", "host": "host",
+            ASK_FOR_INPUT: "for", ASK_GIVER_ONLY_INPUT: "giver_only",
+            ASK_ALSO_FOR_INPUT: "also_for", "agent_label": "agent_label", "host": "host",
             "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
@@ -16564,6 +16619,7 @@ __all__ = [
     "AGENT_MAP_SESSION_KEYS",
     "AGENT_MOVE_REFUSED",
     "AGENT_SPACE_PINNED",
+    "ALSO_FOR_KEY",
     "ANCESTOR_DESCRIPTION_CHARS",
     "ANCESTOR_KEYS",
     "APP_READ",
@@ -16571,6 +16627,7 @@ __all__ = [
     "APP_WRITE_ANNOTATIONS",
     "APP_WRITE_TIMEOUT_S",
     "ARCHIVE_REQUEST_ROUTE",
+    "ASK_ALSO_FOR_INPUT",
     "ASK_FOR_KEY",
     "ASK_GIVER_ONLY_INPUT",
     "ASK_ON_TASK",

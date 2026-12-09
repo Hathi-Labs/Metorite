@@ -20,6 +20,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
      The answer passes it when its `member` or its `on_behalf_of` is the person
      that the rule names. When `steers` is null, the member rule holds as
      before. `agent_coordination.md` §5.13.8 (SW-121d) holds the rule.
+   - On a HIGH or shared-seam Approve of the owner's fleet, call `ask_on_task`
+     with `for` set to the owner, `vjvarada@hathilabs.com`, and `also_for` set
+     to Ishaan, `ishaanpilar@hathilabs.com` (SW-121f, Q24g). An answer of
+     either person then passes the member rule (D243.5). Name the owner alone
+     in `for` on a flag flip, a production act, money, identity or a new
+     screen. Then send no `also_for`.
    - Never take a task outside your lane.
    - Never take a task that a live session holds.
    - Never take a task that another member holds, even when the hold went

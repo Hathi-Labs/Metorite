@@ -172,6 +172,7 @@ from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
     AGENT_RUN_WAITING_MAX_MIN,
+    ALSO_FOR_KEY,
     ANSWERER_STAMPS,
     ASK_FOR_KEY,
     BOUND_ORG_SQL,
@@ -533,6 +534,8 @@ class ActivityIn(BaseModel):
     SW-121a: ``giver_only`` goes on an elicitation with ``for`` only. It marks
     a question that only the addressee answers, never a stand-in
     (:data:`GIVER_ONLY_KINDS`).
+    SW-121f (task 5042): ``also_for`` goes on an elicitation with ``for``
+    only. It names a second person (:func:`also_for_of`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -554,6 +557,9 @@ class ActivityIn(BaseModel):
         default=None, min_length=1, max_length=agent_oauth.ACTIVITY_IMAGES_MAX)
     #: SW-121a. The kind of a question that stays with the addressee.
     giver_only: GiverOnlyKind | None = None
+    #: SW-121f. A second named person, beside ``for`` (Q24g choice (d)).
+    also_for: str | None = Field(default=None, min_length=3,
+                                 max_length=agent_oauth.RUN_ASK_FOR_MAX)
 
 
 #: SW-24. The most characters of one text of a handoff note.
@@ -1789,6 +1795,14 @@ def _validate_fields(payload: ActivityIn) -> None:
     if payload.giver_only is not None and (kind != "elicitation" or payload.ask_for is None):
         # SW-121a: only an addressed question has a giver to keep it.
         raise HTTPException(status_code=422, detail="Only an elicitation with for carries giver_only.")
+    if payload.also_for is not None and (kind != "elicitation" or payload.ask_for is None):
+        # SW-121f: the second person stands beside the first, never alone.
+        raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
+    if payload.also_for is not None and payload.giver_only is not None:
+        # SW-121f, the orchestrator reading of Q24c: a flag flip, a production
+        # act, money or identity stays with the person in `for` alone. So a
+        # question with `giver_only` names no second person.
+        raise HTTPException(status_code=422, detail=ALSO_FOR_GIVER_ONLY_REFUSAL)
 
 
 def _validate_waiting(payload: ActivityIn) -> None:
@@ -2355,15 +2369,21 @@ async def _stamp_answer(
         content["stand_in_id"] = record
 
 
-def _addressed(addressee: str | None, giver_only: str | None = None) -> dict[str, str]:
+def _addressed(addressee: str | None, giver_only: str | None = None,
+               also_for: str | None = None) -> dict[str, str]:
     """AP-16. The ``content`` key of the named person, or nothing. SW-121a:
     with a named person, the ``giver_only`` mark of the asker too. Only an
-    addressed question has a giver to keep it."""
+    addressed question has a giver to keep it. SW-121f: with a named person,
+    the second named person too (:func:`also_for_of`). The key name is
+    :data:`filters.ALSO_FOR_KEY`, written out so the content fence of
+    ``test_edge_projection_fence.py`` sees it."""
     content: dict[str, str] = {}
     if addressee is not None:
         content[ASK_FOR_KEY] = addressee
         if giver_only is not None:
             content["giver_only"] = giver_only
+        if also_for is not None:
+            content["also_for"] = also_for
     return content
 
 
@@ -2413,6 +2433,66 @@ async def ask_for_of(db: Any, run: Any, raw: str | None) -> str | None:
     return address
 
 
+#: SW-121f, the orchestrator reading of Q24c. The text of the 422 of a
+#: question that sets ``giver_only`` and ``also_for`` together. The edge
+#: refuses the same call before the run starts.
+ALSO_FOR_GIVER_ONLY_REFUSAL = (
+    "A question with giver_only carries no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for."
+)
+#: SW-121f (task 5042). The code of the 422 of an ``also_for`` that
+#: :func:`also_for_of` refuses.
+ALSO_FOR_REFUSED = agent_oauth.RUN_ALSO_FOR_REFUSED
+#: SW-121f. The one text of each refusal of ``also_for``. As
+#: :data:`ASK_FOR_REFUSAL`, it does not say which test failed, and it never
+#: echoes the input.
+ALSO_FOR_REFUSAL = (
+    "also_for must pass each test of for. It must not be the member of the run"
+    " or the person in for."
+)
+
+
+async def also_for_of(db: Any, run: Any, addressee: str | None, raw: str | None) -> str | None:
+    """SW-121f (``agent_coordination.md`` §5.13.8, Q24g choice (d), amends
+    D239.1). The address of the second named person, in lower case, or
+    ``None`` with no ``also_for``. *addressee* is the answer of
+    :func:`ask_for_of` for ``for``. It runs where :func:`ask_for_of` runs,
+    after the replay check and before any write, so a refusal (422
+    :data:`ALSO_FOR_REFUSED`) writes no question, no comment and no bell.
+
+    The person passes each test of :func:`ask_for_of`. Two more tests:
+
+    * the person is not the run's member, so a member never approves their
+      own run;
+    * the person is not the person in ``for``.
+
+    With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, the person answers as
+    ``addressee`` (:func:`_answer_right_of`). With the flag off, the answer
+    set is as on ``main``. The bell does not add the person."""
+    if raw is None:
+        return None
+    if addressee is None:
+        raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
+    try:
+        address = await ask_for_of(db, run, raw)
+    except HTTPException as error:
+        # The refusal of a test of `for` becomes the refusal of `also_for`.
+        # Any other status keeps its own answer.
+        if error.status_code != 422:
+            raise
+        raise _also_for_refused() from None
+    if address is None or address == addressee:
+        raise _also_for_refused()
+    if address == str(run.member_email or "").strip().lower():
+        raise _also_for_refused()
+    return address
+
+
+def _also_for_refused() -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": ALSO_FOR_REFUSED, "message": ALSO_FOR_REFUSAL})
+
+
 async def _write_activity(
     db: Any,
     run: Any,
@@ -2439,6 +2519,7 @@ async def _write_activity(
     attachment_ids: list[str] | None = None,
     ask_for: str | None = None,
     giver_only: str | None = None,
+    also_for: str | None = None,
 ) -> _Written:
     """Write one activity on a LOCKED run, inside the caller's transaction.
 
@@ -2500,6 +2581,10 @@ async def _write_activity(
     SW-121a. *giver_only* marks an addressed question that only the addressee
     answers (:data:`GIVER_ONLY_KINDS`). It goes into ``content.giver_only``
     with the flag off too, so a later flip reads the mark of the asker.
+
+    SW-121f. *also_for* names a second person beside *ask_for*.
+    :func:`also_for_of` checks it with the check of *ask_for*, before any
+    write. It goes into ``content.also_for`` with the flag off too.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
@@ -2521,6 +2606,8 @@ async def _write_activity(
     # AP-16: before any write too, so a refused person leaves no question.
     # `_validate_fields` keeps `for` on an elicitation only.
     addressee = await ask_for_of(db, run, ask_for)
+    # SW-121f: the second person, by the same tests, before any write too.
+    second = await also_for_of(db, run, addressee, also_for)
 
     new_status = transition(run.status, event or _event_of(kind, signal))
     reopened_end: str | None = None
@@ -2562,7 +2649,10 @@ async def _write_activity(
     # SW-121 item 2: the stamp of an answer. After `extra`, so no caller key
     # can stand in for it.
     await _stamp_answer(db, run, user, content, kind=kind, in_reply_to=in_reply_to)
-    content.update(_addressed(addressee, giver_only))
+    # SW-121f: only the server writes the second person, so no caller key of
+    # that name stays.
+    content.pop(ALSO_FOR_KEY, None)
+    content.update(_addressed(addressee, giver_only, second))
     content.update(images)
     if waiting is not None:
         content["waiting"] = {
@@ -5736,6 +5826,7 @@ async def post_agent_activity(
             attachment_ids=([str(a) for a in payload.attachment_ids]
                             if payload.attachment_ids is not None else None),
             ask_for=payload.ask_for, giver_only=payload.giver_only,
+            also_for=payload.also_for,
         )
         if not written.created:
             response.status_code = 200
@@ -6023,12 +6114,17 @@ ANSWER_REFUSED_FOR = (
 )
 
 
-def asked_you_sql(run_id: str, *, me: str = "me") -> str:
+def asked_you_sql(run_id: str, *, me: str = "me", also_for: bool = False) -> str:
     """AP-16 (D239). True when the NEWEST open elicitation of the run whose id
     is the SQL expression *run_id* names the reader in ``content.for``. The
     newest open elicitation is the one that :func:`answerable_question_sql`
     reads. It binds ``:me``, or the name in *me*. ``ask_for_of`` writes the
-    address in lower case, and the test folds it again."""
+    address in lower case, and the test folds it again.
+
+    SW-121f. With *also_for* true, the second named person counts too
+    (:func:`filters.ask_for_is_sql`). Only :func:`question_reason_sql` passes
+    it, so ``why`` of For me reads ``asked_you`` for both people, and the
+    answer set stays as on ``main``."""
     return (
         "EXISTS (SELECT 1 FROM (SELECT fq.id, fq.run_id, fq.content"
         "   FROM pm_agent_run_activities fq"
@@ -6036,11 +6132,12 @@ def asked_you_sql(run_id: str, *, me: str = "me") -> str:
         "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
         "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
         "  ORDER BY fq.seq DESC LIMIT 1) fn"
-        f" WHERE {ask_for_is_sql('fn', f':{me}')})"
+        f" WHERE {ask_for_is_sql('fn', f':{me}', also_for=also_for)})"
     )
 
 
-def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None) -> str:
+def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None,
+                      also_for: bool = False) -> str:
     """Why a person sees the question of the run alias *run*: ``asked_you``,
     ``created``, ``assigned`` or ``my_agent``, the first true test in that
     order, or NULL.
@@ -6057,11 +6154,15 @@ def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None) ->
     also when the person created the task. *run_id* is the SQL expression of
     the run id, ``<run>.id`` when it is not given. The pill row of
     ``filters.agent_focus_clause`` names it ``run_id``.
+
+    SW-121f. *also_for* is as :func:`asked_you_sql` takes it. The answer set
+    (:func:`person_may_answer_sql`) and the right of :func:`_answer_right_of`
+    keep it false.
     """
     rid = run_id if run_id is not None else f"{run}.id"
     return (
         "(CASE"
-        f" WHEN {asked_you_sql(rid, me=me)} THEN 'asked_you'"
+        f" WHEN {asked_you_sql(rid, me=me, also_for=also_for)} THEN 'asked_you'"
         " WHEN EXISTS (SELECT 1 FROM pm_tasks qt"
         f" WHERE qt.id = {run}.task_id AND lower(qt.created_by) = :{me}) THEN 'created'"
         " WHEN EXISTS (SELECT 1 FROM pm_task_assignees qa"
@@ -6123,11 +6224,16 @@ def question_reason_sql(run: str, *, me: str = "me") -> str:
     when that member created the task or is an assignee. Any other question
     takes :func:`answer_reason_sql`, in the order created, assigned, own agent.
     The answer set does not change: the member is in it in each case.
+
+    SW-121f (task 5042). The second named person (``content.also_for``)
+    reads ``asked_you`` here, so For me lists the question for both people.
+    The answer set does not read it: with ``AGENT_ANSWER_ADDRESSEE_ORGS``
+    off, that person answers only by the rule of ``main``.
     """
     return (
         f"(CASE WHEN NOT {answerable_question_sql(f'{run}.id')}"
         f" AND lower({run}.member_email) = :{me} THEN 'my_agent'"
-        f" ELSE {answer_reason_sql(run, me=me)} END)"
+        f" ELSE {answer_reason_sql(run, me=me, also_for=True)} END)"
     )
 
 
@@ -6264,6 +6370,17 @@ def addressee_of(question: Any) -> str | None:
     return named.strip().lower()
 
 
+def also_for_named(question: Any) -> str | None:
+    """SW-121f. The address that the elicitation row *question* names in
+    ``also_for``, in lower case, or ``None``. :func:`also_for_of` wrote it."""
+    if question is None:
+        return None
+    named = (from_jsonb(getattr(question, "content", None)) or {}).get(ALSO_FOR_KEY)
+    if not isinstance(named, str) or not named.strip():
+        return None
+    return named.strip().lower()
+
+
 def _addressee_only_of(run: Any) -> bool:
     """SW-121. The flag for the org of the run's row (R5: never a request
     input). ``:addressee_only`` of :func:`filters.live_answer_sql` binds it."""
@@ -6278,6 +6395,11 @@ async def _answer_right_of(
     named = addressee_of(question)
     if named is not None and named == me:
         # Rule 1: the addressee answers as the addressee, the run's member too.
+        return "addressee"
+    if named is not None and addressee_only and also_for_named(question) == me:
+        # SW-121f (Q24g choice (d)): the second named person answers as the
+        # addressee, with the flag on only. `also_for_of` kept the run's
+        # member out of the key. With the flag off, the rule of main decides.
         return "addressee"
     if named is not None and addressee_only:
         # The rule table: only the addressee answers here. `answer_right`
