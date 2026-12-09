@@ -22,6 +22,18 @@ second run marks nothing. It sends no request. The marks wait in the same queue
 as new mail, and the writer makes no row for a meeting that is over. A mailbox
 made after the flip needs no read, because its first import marks its mail.
 
+**The Outlook read (CE-16h2).** Graph keeps the calendar data of a meeting
+mail out of the attachments, so the read above finds no Outlook mail. A
+provider with ``list_invite_ids`` (Outlook) gets a second one-time read, with
+its own record, ``email_accounts.invite_graph_backfill_at``. The first
+transaction only asks whether the read is due. Then one Graph list runs with
+no session open, and it gives the ids of the meeting mail. A second
+transaction marks the stored rows with those ids, under the same rules as the
+read above, and writes the record. A rate limit, or a failure that can pass,
+writes no record, so the next cycle lists again. A 400, 403 or 404 writes the
+record, because a second list gets the same answer. Gmail has no list, so its
+mail is never read twice.
+
 **Order (CE-16i item 3).** A fresh mail that was not tried is read first, the
 newest first. Then the others, by tries and the newest first. So a fresh invite
 never waits behind the marks of an import. The writer orders the versions of
@@ -42,7 +54,7 @@ Fence: ``tests/unit/test_calendar_mail_invites_gmail.py``.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common.db import tenant_session
@@ -107,6 +119,36 @@ _BACKFILL_DONE = text(
     "WHERE id = CAST(:account AS uuid) AND organization_id = CAST(:org AS uuid) "
     "AND invite_backfill_at IS NULL")
 
+#: The mailbox rules of the one-time reads. ``{stamp}`` names the record.
+_BOX = ("SELECT a.id FROM email_accounts a "
+        "WHERE a.id = CAST(:account AS uuid) AND a.organization_id = CAST(:org AS uuid) "
+        "AND a.{stamp} IS NULL AND a.shared_since IS NULL AND a.created_at < :before")
+
+#: True when the Outlook read of one mailbox is due (CE-16h2).
+_GRAPH_DUE = text(_BOX.format(stamp="invite_graph_backfill_at"))
+
+#: The Outlook read marks the rows that Graph listed (CE-16h2). The mail rules
+#: are the rules of ``_BACKFILL``. The ``.ics`` row is the only difference.
+_GRAPH_MARK = text(
+    f"WITH box AS ({_BOX.format(stamp='invite_graph_backfill_at')} FOR UPDATE), "
+    "marked AS (UPDATE email_messages m SET invite_tries = 0 FROM box "
+    "WHERE m.organization_id = CAST(:org AS uuid) AND m.account_id = box.id "
+    "AND m.provider_message_id = ANY(CAST(:ids AS text[])) "
+    "AND m.invite_tries IS NULL AND m.received_at < :before "
+    "AND m.received_at >= now() - make_interval(days => :days) "
+    f"AND {_WAIT_FOLDERS} AND upper(m.folder) NOT IN ('SENT', 'SENT ITEMS', 'SENTITEMS') "
+    "RETURNING 1) "
+    "SELECT (SELECT count(*) FROM box) AS due, (SELECT count(*) FROM marked) AS marked")
+
+_GRAPH_DONE = text(
+    "UPDATE email_accounts SET invite_graph_backfill_at = now() "
+    "WHERE id = CAST(:account AS uuid) AND organization_id = CAST(:org AS uuid) "
+    "AND invite_graph_backfill_at IS NULL")
+
+#: A list that fails with one of these gets the same answer again, so the
+#: record is written and the mailbox is not listed again.
+_GRAPH_FINAL = frozenset({400, 403, 404})
+
 #: The stored facts, read again in the transaction that writes.
 _FACTS = text(
     "SELECT m.folder, m.from_address->>'email' AS from_email FROM email_messages m "
@@ -157,6 +199,43 @@ async def _backfill(db: Any, org: str, account_id: str) -> None:
                     org, account_id, row.marked)
 
 
+def _status(exc: BaseException) -> int | None:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+async def _graph_backfill(org: str, account_id: str, listed: Any) -> None:
+    """The Outlook read of one mailbox, one time (CE-16h2). No session is open
+    across the list."""
+    try:
+        ids = await listed(since=datetime.now(UTC) - timedelta(days=BACKFILL_DAYS),
+                           until=BACKFILL_BEFORE)
+    except ProviderRateLimited:
+        return  # the next cycle lists again
+    except Exception as exc:
+        status = _status(exc)
+        logger.warning("sync.invite_backfill_failed account=%s status=%s error=%s",
+                       account_id, status, type(exc).__name__)
+        if status not in _GRAPH_FINAL:
+            return
+        ids = []
+    async with tenant_session(org) as db:
+        row = (await db.execute(_GRAPH_MARK, {
+            "org": org, "account": account_id, "before": BACKFILL_BEFORE,
+            "days": BACKFILL_DAYS, "ids": list(dict.fromkeys(ids))})).one()
+        await db.execute(_GRAPH_DONE, {"org": org, "account": account_id})
+    if row.due:
+        logger.info("sync.invite_backfill org=%s account=%s source=graph listed=%d "
+                    "marked=%d", org, account_id, len(ids), row.marked)
+
+
+async def _pending(db: Any, org: str, account_id: str) -> list[Any]:
+    return list((await db.execute(_PENDING, {
+        "org": org, "account": account_id, "cap": TRIES_MAX,
+        "batch": BATCH, "fresh": FRESH_HOURS})).fetchall())
+
+
 async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
     """Read the waiting invites of one mailbox, fresh new mail first. No session
     is open across a provider read."""
@@ -164,11 +243,17 @@ async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
     if read is None or not wanted(org):
         return
     apply = hooks.apply_mail_invite
+    listed = getattr(provider, "list_invite_ids", None)
     async with tenant_session(org) as db:
         await _backfill(db, org, account_id)
-        rows = (await db.execute(_PENDING, {
-            "org": org, "account": account_id, "cap": TRIES_MAX,
-            "batch": BATCH, "fresh": FRESH_HOURS})).fetchall()
+        due = listed is not None and (await db.execute(_GRAPH_DUE, {
+            "org": org, "account": account_id,
+            "before": BACKFILL_BEFORE})).first() is not None
+        rows = [] if due else await _pending(db, org, account_id)
+    if due:
+        await _graph_backfill(org, account_id, listed)
+        async with tenant_session(org) as db:
+            rows = await _pending(db, org, account_id)
     for row in rows:
         try:
             data = await read(row.provider_message_id)
