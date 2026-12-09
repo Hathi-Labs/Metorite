@@ -318,10 +318,10 @@ function MessageBubble({
   const stepsLive = turnIsLive(message);
   const steps = useMemo(
     () => splitStepLines(
-      { segments: message.segments, toolEvents: message.toolEvents, customEvents: message.customEvents },
+      { segments: message.segments, customEvents: message.customEvents },
       stepsLive,
     ),
-    [message.segments, message.toolEvents, message.customEvents, stepsLive],
+    [message.segments, message.customEvents, stepsLive],
   );
   const stepTrail = !stepsLive && steps.trail.length > 0 ? steps.trail : undefined;
   const trailToolEvents = useMemo(

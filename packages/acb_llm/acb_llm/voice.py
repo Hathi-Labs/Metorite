@@ -159,15 +159,19 @@ def role_for(agent_name: str | None) -> str | None:
 #: context (``executor._step_narration_block``). It is not part of the core
 #: or of an overlay, so the agent block and its hash stay the same.
 #: ``agent_writing_voice.md`` §12 copies it, and ``test_step_narration.py``
-#: fails when the two differ.
+#: fails when the two differ. Fix round 2 (2026-12-10): a step line carries
+#: the mark ``acb_skills.step_narration.STEP_LINE_PREFIX``, and text with no
+#: mark is always the answer.
 STEP_NARRATION_RULE = (
-    "In a request that needs three or more steps, write one short line between "
-    "steps: what the last step found (a number or a name) and what you do next. "
-    "Example: 'Found 4 purchase orders from Lutz for S14446. Now opening the "
-    "newest one for the price.' No tool names, no line before the first step, "
-    "no repeat, and never quote mail or file text beyond a name, a number or a "
-    "date. A one-step question gets no such line. The final answer still comes "
-    "first in its own message, short."
+    "In a request that needs three or more steps, write one step line after "
+    "each step, in the same response as your next tool call. A step line is one "
+    "short line that starts with [step] and says what the step found (a number "
+    "or a name) and what you do next. Example: '[step] Found 4 purchase orders "
+    "from Lutz for S14446. Now opening the newest one for the price.' Never put "
+    "the answer, a list or a table in a step line. No tool names, no step line "
+    "before the first step, no repeat, and never quote mail or file text beyond "
+    "a name, a number or a date. A one-step question gets no step line. The "
+    "answer is your normal text at the end, with no mark."
 )
 
 

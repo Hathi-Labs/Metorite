@@ -1,26 +1,26 @@
 // Task 5843, `projects_ai_chat.md` §24.13: the step lines of a long chat turn.
 //
-// The events of a recorded flag-on run go through the real reducers of the
-// chat (`applyStreamEvent`, `applySubAgentEvent`, `withCustomEvent`), and
-// `splitStepLines` then says what the screen draws. The same rule runs on a
-// saved row, so a reload draws what the live turn drew.
+// Fix round 2 (2026-12-10): the model MARKS each step line with `[step]`, and
+// text with no mark is ALWAYS answer text. The events of a recorded flag-on
+// run go through the real reducers of the chat (`applyStreamEvent`,
+// `applySubAgentEvent`, `withCustomEvent`), and `splitStepLines` then says
+// what the screen draws. The same rule runs on a saved row.
 //
 // R7 fences named here:
 //   * `step-lines-flag-off`: with no `step_narration` event, the split
-//     returns the segments as they are and no step line (the flag-off bytes).
-//   * `step-lines-live`: while the turn works, each short text that a read or
-//     a hand-off followed is a step line, and the newest text is not.
-//   * `step-lines-folded`: after the answer, the step lines are in the trail
-//     by index and blank in the body, and the answer is the one body text.
-//   * `step-lines-answer-stays` (fix round 1, P1 and P3): a text before a
-//     write, a card, a receipt or a tool the map does not name stays answer
-//     text, and so does a long or structured text before a hand-off.
-//   * `step-lines-end-on-a-step`: a turn that ended on a step keeps its last
-//     text as the answer.
-//   * `step-lines-one-step` (P5): a finished turn of fewer than 2 steps has
-//     no step line, preamble or not.
-//   * `step-lines-phase` (P2): the mark sends no run event, so the run row
-//     still reads the phase "Asking the model".
+//     returns the segments as they are, even when the text holds a mark.
+//   * `step-lines-answer-stays`: the verifier's probes A, B, C, D, D2, H1,
+//     H2b and H2c. Each keeps every unmarked text in the answer, live and
+//     after the turn.
+//   * `step-lines-marked`: marked lines show live, fold into the trail by
+//     segment index, and the same split comes back from a saved row.
+//   * `step-lines-half-mark`: the start of a mark that still streams never
+//     shows raw.
+//   * `step-lines-keep-an-answer`: a finished turn with only marked lines
+//     keeps its last line as the answer.
+//   * `step-lines-strip`: the flat content of a marked turn holds the answer.
+//   * `step-lines-phase`: the mark sends no run event, so the run row still
+//     reads the phase "Asking the model".
 //   * `step-lines-label`: the mark is kept on the message, it is a label for
 //     the checkpoint, and the generic panel hides it.
 
@@ -35,12 +35,12 @@ import type { ChatMessage } from "@/lib/chatStore";
 import { IDLE_RUN, reduceRun, runView, type RunEvent } from "@/lib/runStatus";
 import { RUN_PHASE_WORDS } from "@/lib/runStep";
 import {
-  narratedStep,
+  isStepLine,
   splitStepLines,
-  STEP_LINE_MAX,
+  STEP_LINE_PREFIX,
   STEP_NARRATION_EVENT,
-  stepLineShape,
   stepNarrationOn,
+  stripStepLines,
   turnIsLive,
   withStepCutoffs,
 } from "@/lib/stepNarration";
@@ -53,8 +53,8 @@ const ANSWER = "The price on PO-1182 is 4,250 for each unit.";
 
 type Ev = Record<string, unknown>;
 
-const tool = (id: string, name: string): Ev[] => [
-  { type: "tool_start", id, name, args: {} },
+const tool = (id: string, name: string, args: Ev = {}): Ev[] => [
+  { type: "tool_start", id, name, args },
   { type: "tool_end", id, name, success: true, result: "ok" },
 ];
 const text = (id: string, words: string): Ev[] => [
@@ -63,15 +63,26 @@ const text = (id: string, words: string): Ev[] => [
   { type: "message_end", messageId: id },
 ];
 const MARK: Ev = { type: "custom", name: STEP_NARRATION_EVENT, value: { on: true } };
+const step = (words: string) => `${STEP_LINE_PREFIX}${words}`;
 
-/** Step, line, step, line, step: the run before its answer. */
+/** A hand-off to the Projects agent, with one step of its sub-run. */
+function handOff(id: string): Ev[] {
+  return [
+    { type: "tool_start", id, name: "projects_assistant", args: { task: "List the open tasks of Lutz" } },
+    { type: "sub_agent_tool_start", agentName: "projects-assistant", id: `${id}-s`, name: "list_tasks" },
+    { type: "sub_agent_tool_end", id: `${id}-s`, success: true, result: "ok" },
+    { type: "tool_end", id, name: "projects_assistant", success: true, result: "ok" },
+  ];
+}
+
+/** Step, marked line, step, marked line, step: the run before its answer. */
 function head(mark = true): Ev[] {
   return [
     ...(mark ? [MARK] : []),
     ...tool("t-1", "find_tasks"),
-    ...text("m-1", LINE_1),
+    ...text("m-1", step(LINE_1)),
     ...tool("t-2", "read_email"),
-    ...text("m-2", LINE_2),
+    ...text("m-2", step(LINE_2)),
     { type: "tool_start", id: "t-3", name: "task_detail", args: {} },
   ];
 }
@@ -81,7 +92,7 @@ const tail: Ev[] = [
   { type: "done" },
 ];
 
-/** The two loops of the hook: the reducer, and the custom events it keeps. */
+/** The two loops of the hook: the reducers, and the custom events they keep. */
 function play(events: Ev[], start?: ChatMessage): ChatMessage {
   const fold: StreamFold = { foldedAnswerIdx: -1 };
   let m: ChatMessage = start ?? {
@@ -99,221 +110,185 @@ function play(events: Ev[], start?: ChatMessage): ChatMessage {
 }
 
 describe("step-lines-flag-off", () => {
-  it("returns the segments as they are, with no step line", () => {
-    const m = play([...head(false), ...tail]);
-    expect(stepNarrationOn(m.customEvents)).toBe(false);
-    for (const live of [true, false]) {
-      const split = splitStepLines(m, live);
-      expect(split.body).toBe(m.segments);
-      expect(split.lines).toEqual([]);
-      expect(split.trail).toEqual([]);
+  it("returns the segments as they are, even when the text holds a mark", () => {
+    for (const run of [[...head(false), ...tail], [...text("m-1", step(LINE_1)), { type: "done" }]]) {
+      const m = play(run);
+      expect(stepNarrationOn(m.customEvents)).toBe(false);
+      for (const live of [true, false]) {
+        const split = splitStepLines(m, live);
+        expect(split.body).toBe(m.segments);
+        expect(split.lines).toEqual([]);
+        expect(split.trail).toEqual([]);
+      }
     }
   });
 });
 
-describe("step-lines-live", () => {
-  it("draws each text that a step followed as a step line", () => {
-    const m = play(head());
-    expect(turnIsLive(m)).toBe(true);
-    expect(stepNarrationOn(m.customEvents)).toBe(true);
-    const split = splitStepLines(m, true);
-    expect(split.lines).toEqual([LINE_1, LINE_2]);
-    expect(split.body?.map((s) => s.text)).toEqual(["", ""]);
+describe("step-lines-answer-stays", () => {
+  const H1 = "Lutz quoted 4,250 for each unit on PO-1182. That is 6% under the list price of 4,520. "
+    + "The quote holds until 20 Dec, and delivery takes 3 weeks from the day we send the order. "
+    + "Neha Kulkarni owns the order, and she can confirm it with Lutz today if you approve the price and the date.";
+  const H2B = "**PO-1182**: 4,250\n**PO-1170**: 4,300\n**PO-1166**: 4,410";
+  const H2C = "• PO-1182: 4,250 from 2 Dec\n• PO-1170: 4,300 from 28 Nov";
+  const LONG_LIST = "Here is what I found:\n\n- PO-1182 from 2 Dec\n- PO-1170 from 28 Nov";
+
+  /** Every text of the run stays in the body, live and after the turn. */
+  function keepsEveryText(name: string, events: Ev[], live: Ev[] = events) {
+    const done = play(events);
+    const split = splitStepLines(done, false);
+    expect(split.lines, name).toEqual([]);
+    expect(split.body, name).toBe(done.segments);
+    const working = play(live.filter((e) => e.type !== "done"));
+    const now = splitStepLines(working, true);
+    expect(now.lines, `${name}, live`).toEqual([]);
+    expect(now.body, `${name}, live`).toBe(working.segments);
+  }
+
+  it("probe A: an answer, then a write, then a coda", () => {
+    for (const write of ["profile_remember", "save_memory", "create_task"]) {
+      keepsEveryText(`A ${write}`, [
+        MARK, ...tool("t-1", "find_tasks"), ...text("m-1", ANSWER),
+        ...tool("t-2", write), ...text("m-2", "I saved this."), { type: "done" },
+      ]);
+    }
   });
 
-  it("keeps the newest text as body until a step follows it", () => {
-    const m = play([...head(), ...tail.slice(0, 1), ...text("m-3", "The price on PO-1182")]);
-    const split = splitStepLines(m, true);
-    expect(split.lines).toEqual([LINE_1, LINE_2]);
-    expect(split.body?.map((s) => s.text)).toEqual(["", "", "The price on PO-1182"]);
+  it("probe B: a one-step turn with a preamble", () => {
+    keepsEveryText("B", [
+      MARK, ...text("m-1", "Let me check your tasks."), ...tool("t-1", "list_tasks"),
+      ...text("m-2", "You have 3 open tasks."), { type: "done" },
+    ]);
   });
 
-  it("joins a step line that wraps into one line", () => {
-    const m = play([MARK, ...tool("t-1", "find_tasks"), ...text("m-1", "Found 4.\nNow  opening one."),
-      { type: "tool_start", id: "t-2", name: "task_detail", args: {} }]);
-    expect(splitStepLines(m, true).lines).toEqual(["Found 4. Now opening one."]);
+  it("probe C: the text before a card that waits on the member", () => {
+    const draft = "Here is the draft to Lutz. Approve it to send.";
+    keepsEveryText("C", [
+      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", draft),
+      { type: "tool_start", id: "t-2", name: "request_confirmation", args: {} },
+    ]);
+    keepsEveryText("C create_task", [
+      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", "I will make the task for Lutz now."),
+      { type: "tool_start", id: "t-2", name: "create_task", args: { title: "Call Lutz" } },
+      { type: "custom", name: "confirmation_requested", value: { request_id: "r1" } },
+    ]);
+  });
+
+  it("probe D: the text before an answer card", () => {
+    keepsEveryText("D", [
+      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", "Here are the 4 orders as a table."),
+      ...tool("t-2", "emit_generative_ui"), { type: "done" },
+    ]);
+  });
+
+  it("probe D2: the text before a tool that the map does not name", () => {
+    keepsEveryText("D2", [
+      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", LINE_1),
+      ...tool("t-2", "search_company", { query: "Lutz" }), ...text("m-2", ANSWER), { type: "done" },
+    ]);
+  });
+
+  it("probe H1: an answer of four sentences and about 280 characters before a read", () => {
+    expect(H1.length).toBeGreaterThanOrEqual(280);
+    keepsEveryText("H1", [
+      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", H1),
+      ...tool("t-2", "task_detail"), ...text("m-2", "Done."), { type: "done" },
+    ]);
+  });
+
+  it("probes H2b and H2c: a list with single newlines or bullets before a hand-off", () => {
+    for (const [name, list] of [["H2b", H2B], ["H2c", H2C], ["list", LONG_LIST]] as const) {
+      keepsEveryText(name, [
+        MARK, ...tool("t-1", "find_tasks"), ...text("m-1", list),
+        ...handOff("t-2"), ...text("m-2", "Done. The draft is in your outbox."), { type: "done" },
+      ]);
+    }
   });
 });
 
-describe("step-lines-folded", () => {
-  it("moves the step lines into the trail, and the answer is the one body text", () => {
+describe("step-lines-marked", () => {
+  it("draws each marked line live, and the newest unmarked text stays answer", () => {
+    const m = play(head());
+    expect(turnIsLive(m)).toBe(true);
+    const split = splitStepLines(m, true);
+    expect(split.lines).toEqual([LINE_1, LINE_2]);
+    expect(split.body?.map((s) => s.text)).toEqual(["", ""]);
+    const answering = play([...head(), ...tail.slice(0, 1), ...text("m-3", "The price on PO-1182")]);
+    expect(splitStepLines(answering, true).body?.map((s) => s.text)).toEqual(["", "", "The price on PO-1182"]);
+  });
+
+  it("folds the marked lines into the trail by index after the turn", () => {
     const m = play([...head(), ...tail]);
     expect(turnIsLive(m)).toBe(false);
     const split = splitStepLines(m, false);
     expect(split.body?.map((s) => s.text)).toEqual(["", "", ANSWER]);
     expect(split.trail).toEqual([LINE_1, LINE_2, ""]);
-    expect(split.lines).toEqual([LINE_1, LINE_2]);
-    // The ids and the count stay, so every cutoff still points at its place.
     expect(split.body?.map((s) => s.id)).toEqual(m.segments?.map((s) => s.id));
+    expect(withStepCutoffs(m.toolEvents ?? []).map((t) => t.segmentCutoff)).toEqual([0, 1, 2]);
   });
 
-  it("gives the trail the order of the run: step, line, step, line, step", () => {
-    const m = play([...head(), ...tail]);
-    const tools = withStepCutoffs(m.toolEvents ?? []);
-    expect(tools.map((t) => t.segmentCutoff)).toEqual([0, 1, 2]);
-    // A tool that has its cutoff is the same object.
-    expect(tools[1]).toBe(m.toolEvents?.[1]);
+  it("takes a marked line out of a segment that also holds answer text", () => {
+    const m = play([MARK, ...tool("t-1", "find_tasks"),
+      ...text("m-1", `${step(LINE_1)}\nThe price is 4,250.`), ...handOff("t-2"), { type: "done" }]);
+    const split = splitStepLines(m, false);
+    expect(split.lines).toEqual([LINE_1]);
+    expect(split.body?.map((s) => s.text)).toEqual(["The price is 4,250."]);
+  });
+
+  it("reads the mark in any case and after spaces, and nothing else as a mark", () => {
+    for (const line of ["[step] a", "[Step] a", "  [STEP] a", "[step]a"]) expect(isStepLine(line), line).toBe(true);
+    for (const line of ["Step: a", "a [step] b", "[steps] a", "- [step] a"]) expect(isStepLine(line), line).toBe(false);
   });
 
   it("reads a saved row the same way (no streaming flag, the mark in customEvents)", () => {
     const live = play([...head(), ...tail]);
     const row: ChatMessage = {
-      id: "r1", role: "assistant", timestamp: 0,
-      content: live.segments!.map((s) => s.text).join("\n\n"),
+      id: "r1", role: "assistant", timestamp: 0, content: stripStepLines(live.segments!.map((s) => s.text).join("\n\n")),
       segments: live.segments, toolEvents: live.toolEvents, customEvents: live.customEvents,
     };
     expect(splitStepLines(row, turnIsLive(row))).toEqual(splitStepLines(live, false));
   });
-});
 
-/** A hand-off to the Projects agent, as the orchestrator names it, with one
- *  step of its sub-run (that is how the chat knows the tool is a hand-off). */
-function handOff(id: string): Ev[] {
-  return [
-    { type: "tool_start", id, name: "projects_assistant", args: { task: "List the open tasks of Lutz" } },
-    { type: "sub_agent_tool_start", agentName: "projects-assistant", id: `${id}-s`, name: "list_tasks" },
-    { type: "sub_agent_tool_end", id: `${id}-s`, success: true, result: "ok" },
-    { type: "tool_end", id, name: "projects_assistant", success: true, result: "ok" },
-  ];
-}
-
-describe("step-lines-answer-stays", () => {
-  const ANSWER_LONG = "Lutz quoted 4,250 for each unit on PO-1182, 6% under the list price. "
-    + "The quote is valid until 20 Dec, and delivery takes 3 weeks.";
-
-  it("probe A: an answer, then a write, then a coda: the answer stays in the body", () => {
-    for (const write of ["profile_remember", "save_memory", "create_task"]) {
-      const m = play([
-        MARK, ...tool("t-1", "find_tasks"), ...text("m-1", ANSWER_LONG),
-        ...tool("t-2", write), ...text("m-2", "I saved this."), { type: "done" },
-      ]);
-      const split = splitStepLines(m, false);
-      expect(split.lines, write).toEqual([]);
-      expect(split.body, write).toBe(m.segments);
-      expect(splitStepLines(m, true).lines, `${write}, live`).toEqual([]);
-    }
-  });
-
-  it("P3: the text before a write that raises its own approval card stays, live and after", () => {
-    const ask = "I will make the task for Lutz now. Approve it below.";
-    const m = play([
-      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", ask),
-      { type: "tool_start", id: "t-2", name: "create_task", args: { title: "Call Lutz" } },
-      { type: "custom", name: "confirmation_requested", value: { request_id: "r1", title: "Create a task" } },
-    ]);
-    const split = splitStepLines(m, true);
-    expect(split.lines).toEqual([]);
-    expect(split.body?.map((s) => s.text)).toEqual([ask]);
-  });
-
-  it("keeps the text before an ask card or an answer card", () => {
-    const draft = "Here is the draft to Lutz. Approve it to send.";
-    for (const card of ["request_confirmation", "ask_questions", "emit_generative_ui"]) {
-      const m = play([
-        MARK, ...tool("t-1", "find_tasks"), ...text("m-1", LINE_1),
-        ...tool("t-2", "read_email"), ...text("m-2", draft),
-        { type: "tool_start", id: "t-3", name: card, args: {} },
-      ]);
-      const split = splitStepLines(m, true);
-      expect(split.lines, card).toEqual([LINE_1]);
-      expect(split.body?.map((s) => s.text), card).toEqual(["", draft]);
-    }
-  });
-
-  it("keeps the text before a tool that the map does not name", () => {
-    const m = play([
-      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", LINE_1),
-      ...tool("t-2", "search_company"), ...text("m-2", ANSWER), { type: "done" },
-    ]);
-    expect(narratedStep({ name: "search_company" })).toBe(false);
-    expect(splitStepLines(m, false).lines).toEqual([]);
-  });
-
-  it("draws a short text before a hand-off as a step line", () => {
-    const m = play([
-      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", LINE_1),
-      ...handOff("t-2"), ...text("m-2", ANSWER), { type: "done" },
-    ]);
-    expect(narratedStep(m.toolEvents![1])).toBe(true);
-    expect(narratedStep({ name: "call_agent" })).toBe(true);
-    const split = splitStepLines(m, false);
-    expect(split.lines).toEqual([LINE_1]);
-    expect(split.body?.map((s) => s.text)).toEqual(["", ANSWER]);
-  });
-
-  it("draws a text before a hand-off whose sub-run sent no step, by the trail's own rule", () => {
-    // A saved row of a real run: the second hand-off had no sub-run step, so
-    // it has no `subAgentName`. The trail still draws it "Asked Projects
-    // assistant" from its one `task` argument.
-    const m = play([
-      MARK, ...handOff("t-1"), ...text("m-1", LINE_1),
-      ...tool("t-2", "projects_assistant").map((e) => ({ ...e, args: { task: "Check the calendar of tomorrow" } })),
-      ...text("m-2", ANSWER), { type: "done" },
-    ]);
-    expect(m.toolEvents![1].subAgentName).toBeUndefined();
-    expect(narratedStep(m.toolEvents![1])).toBe(true);
-    expect(splitStepLines(m, false).lines).toEqual([LINE_1]);
-    // A tool with other arguments is no hand-off by that rule.
-    expect(narratedStep({ name: "search_company", args: { query: "Lutz orders" } })).toBe(false);
-  });
-
-  it("keeps a long or structured text before a hand-off as answer text", () => {
-    const list = "Here is what I found:\n\n- PO-1182 from 2 Dec\n- PO-1170 from 28 Nov";
-    const table = "| PO | Date |\n|---|---|\n| PO-1182 | 2 Dec |";
-    const heading = "## Orders\nPO-1182 is the newest.";
-    const long = `${"Lutz sent four orders this quarter. ".repeat(9)}Now asking Projects.`;
-    expect(long.length).toBeGreaterThan(STEP_LINE_MAX);
-    for (const words of [list, table, heading, long, ANSWER_LONG + "\n\nNow asking Projects."]) {
-      expect(stepLineShape(words), words).toBe(false);
-      const m = play([
-        MARK, ...tool("t-1", "find_tasks"), ...text("m-1", words),
-        ...handOff("t-2"), ...text("m-2", "Done."), { type: "done" },
-      ]);
-      expect(splitStepLines(m, false).lines, words).toEqual([]);
-      expect(splitStepLines(m, true).lines, `${words}, live`).toEqual([]);
-    }
-    expect(stepLineShape(LINE_1)).toBe(true);
-  });
-});
-
-describe("step-lines-end-on-a-step", () => {
-  it("keeps the last text as the answer when every text would be a step line", () => {
-    const m = play([
-      MARK, ...tool("t-1", "find_tasks"), ...text("m-1", LINE_1),
-      ...tool("t-2", "read_email"), ...text("m-2", ANSWER),
-      ...tool("t-3", "task_detail"), { type: "done" },
-    ]);
-    const split = splitStepLines(m, false);
-    expect(split.lines).toEqual([LINE_1]);
-    expect(split.body?.map((s) => s.text)).toEqual(["", ANSWER]);
-  });
-});
-
-describe("step-lines-one-step", () => {
-  it("draws no step line for a one-step turn", () => {
+  it("a one-step turn that writes no mark has no step line", () => {
     const m = play([MARK, ...tool("t-1", "list_tasks"), ...text("m-1", "You have 3 open tasks."), { type: "done" }]);
-    for (const live of [true, false]) {
-      const split = splitStepLines(m, live);
-      expect(split.lines).toEqual([]);
-      expect(split.body).toBe(m.segments);
-    }
-  });
-
-  it("probe B: a one-step turn with a preamble ends with the preamble in the answer", () => {
-    const pre = "Let me check your tasks.";
-    const working = play([MARK, ...text("m-1", pre), { type: "tool_start", id: "t-1", name: "list_tasks", args: {} }]);
-    // Live, the line may show for a moment.
-    expect(splitStepLines(working, true).lines).toEqual([pre]);
-    const m = play([MARK, ...text("m-1", pre), ...tool("t-1", "list_tasks"),
-      ...text("m-2", "You have 3 open tasks."), { type: "done" }]);
-    const split = splitStepLines(m, false);
-    expect(split.lines).toEqual([]);
-    expect(split.body).toBe(m.segments);
-  });
-
-  it("draws no step line for a turn with no step", () => {
-    const m = play([MARK, ...text("m-1", "Hello."), { type: "done" }]);
     expect(splitStepLines(m, false).lines).toEqual([]);
+  });
+});
+
+describe("step-lines-half-mark", () => {
+  it("never shows the start of a mark while it streams, and shows plain text that only looks alike", () => {
+    for (const half of ["[", "[s", "[ste", "[step"]) {
+      const m = play([MARK, ...tool("t-1", "find_tasks"), { type: "message_start", messageId: "m-1" },
+        { type: "delta", content: half, messageId: "m-1" }]);
+      expect(splitStepLines(m, true).body?.map((s) => s.text), half).toEqual([""]);
+    }
+    const plain = play([MARK, ...tool("t-1", "find_tasks"), { type: "message_start", messageId: "m-1" },
+      { type: "delta", content: "[see the table]", messageId: "m-1" }]);
+    expect(splitStepLines(plain, true).body).toBe(plain.segments);
+  });
+});
+
+describe("step-lines-keep-an-answer", () => {
+  it("keeps the last marked line as the answer when the turn wrote no other text", () => {
+    const m = play([MARK, ...tool("t-1", "find_tasks"), ...text("m-1", step(LINE_1)),
+      ...tool("t-2", "task_detail"), ...text("m-2", step(ANSWER)), { type: "done" }]);
+    const split = splitStepLines(m, false);
+    expect(split.lines).toEqual([LINE_1]);
+    expect(split.body?.map((s) => s.text)).toEqual(["", ANSWER]);
+  });
+});
+
+describe("step-lines-strip", () => {
+  it("takes the marked lines out of the flat content, and keeps an answer", () => {
+    expect(stripStepLines(`${step(LINE_1)}\n\n${step(LINE_2)}\n\n${ANSWER}`)).toBe(ANSWER);
+    expect(stripStepLines("No mark here.\n")).toBe("No mark here.\n");
+    expect(stripStepLines(step(ANSWER))).toBe(ANSWER);
+  });
+
+  it("matches the server twin by the same cases", () => {
+    const py = readFileSync(path.join(here, "../../../../packages/acb_skills/acb_skills/step_narration.py"), "utf8");
+    expect(py).toContain(`STEP_LINE_PREFIX = "${STEP_LINE_PREFIX}"`);
+    const voice = readFileSync(path.join(here, "../../../../packages/acb_llm/acb_llm/voice.py"), "utf8");
+    expect(voice).toContain(STEP_LINE_PREFIX.trim());
   });
 });
 

@@ -322,7 +322,7 @@ def test_step_lines_keep_every_segment_and_the_label():
         _ev("TOOL_CALL_RESULT", 1200, toolCallId="t1", content="4 orders", success=True),
         _ev("TEXT_MESSAGE_START", 1250, messageId="m-1"),
         _ev("TEXT_MESSAGE_CONTENT", 1300, messageId="m-1",
-            delta="Found 4 purchase orders. Now opening the newest one."),
+            delta="[step] Found 4 purchase orders. Now opening the newest one."),
         _ev("TEXT_MESSAGE_END", 1310, messageId="m-1"),
         _ev("TOOL_CALL_START", 1400, toolCallId="t2", toolCallName="read_email"),
         _ev("TOOL_CALL_RESULT", 1500, toolCallId="t2", content="PO-1182", success=True),
@@ -334,11 +334,14 @@ def test_step_lines_keep_every_segment_and_the_label():
     folded = fold_run_events(events)
     assert folded is not None
     assert folded["agent_state"]["segments"] == [
-        {"id": "m-1", "text": "Found 4 purchase orders. Now opening the newest one."},
+        {"id": "m-1", "text": "[step] Found 4 purchase orders. Now opening the newest one."},
         {"id": "m-2", "text": "The price is 4,250."},
     ]
     assert [e["name"] for e in folded["custom_events"]] == ["step_narration"]
     assert [t.get("segmentCutoff") for t in folded["tool_events"]] == [None, 1]
+    # Fix round 2: the marked step line stays in the segments only. The flat
+    # content holds the answer.
+    assert folded["content"] == "The price is 4,250."
     assert fold_run_events([
         _ev("RUN_STARTED", 1000, runId="r-5843b"),
         _ev("CUSTOM", 1010, name="step_narration", value={"on": True}),

@@ -685,7 +685,8 @@ turns it off for a vendor that refuses an unknown key.
 ## 12. The step lines of a long chat turn (task 5843, 2026-12-09)
 
 **Status.** Built dark behind `CHAT_STEP_NARRATION_ORGS`, task 5843, branch
-`chat-narration-5843`. With the flag off, no prompt changes.
+`chat-narration-5843`. With the flag off, no prompt changes. Amended by fix
+round 2 (2026-12-10): a step line carries the mark `[step]`.
 
 **The owner's ask.** In a big request of many steps, the member sees a blank
 trail until the answer comes. The owner asked for short lines between the
@@ -705,8 +706,14 @@ language rule (`executor._step_narration_block`). The text of record is
 copies it:
 
 ```text
-In a request that needs three or more steps, write one short line between steps: what the last step found (a number or a name) and what you do next. Example: 'Found 4 purchase orders from Lutz for S14446. Now opening the newest one for the price.' No tool names, no line before the first step, no repeat, and never quote mail or file text beyond a name, a number or a date. A one-step question gets no such line. The final answer still comes first in its own message, short.
+In a request that needs three or more steps, write one step line after each step, in the same response as your next tool call. A step line is one short line that starts with [step] and says what the step found (a number or a name) and what you do next. Example: '[step] Found 4 purchase orders from Lutz for S14446. Now opening the newest one for the price.' Never put the answer, a list or a table in a step line. No tool names, no step line before the first step, no repeat, and never quote mail or file text beyond a name, a number or a date. A one-step question gets no step line. The answer is your normal text at the end, with no mark.
 ```
+
+**The mark.** The model starts each step line with `[step]`. Text with no
+mark is always the answer. The chat reads only the marked lines as step
+lines, so a missed mark costs a step line, and never hides an answer. Two
+reviews found answers that a rule over the text shape took for step lines.
+That is why the mark replaced the shape rule.
 
 **What the member sees.** `projects_ai_chat.md` §24.13 holds the screen
 rules. A step line shows in the flow while the run works. After the answer,

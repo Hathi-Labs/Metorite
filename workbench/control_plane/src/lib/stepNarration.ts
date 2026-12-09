@@ -7,86 +7,66 @@
  * `step_narration` (`acb_skills.step_narration`). Both savers keep that event
  * on the row, so the live turn and a reload read the same mark.
  *
- * The rule of a step line (fix round 1). A text segment is a step line only
- * when all four are true:
+ * The rule of a step line (fix round 2, 2026-12-10). The model MARKS each
+ * step line: a line of its text that starts with `[step]`. Model text with no
+ * mark is ALWAYS answer text. The chat never guesses a step line from the
+ * shape of a text or from the step after it, because two reviews found
+ * answers that such a guess hid in the trail. So the worst case is a missing
+ * step line, never a hidden answer.
  *
- * 1. Each step that started right after it is a READ of the one map
- *    (`placementOf` gives `evidence`) or a HAND-OFF. A hand-off is a step
- *    that the trail draws as "Asked <agent>" (`describeToolStep` gives
- *    `delegate`), or one of `isHandoffTool` and `isSpecialistTool` of
- *    `lib/chatStream.ts`. A text before a write, a card, a receipt or a tool
- *    that the map does not name stays answer text. A tool's `segmentCutoff`
- *    is the count of segments when it started.
- * 2. It has the shape of a step line (`stepLineShape`): one short paragraph,
- *    with no list, table, heading or code.
- * 3. A finished turn has two steps or more. With fewer, every text is answer.
- * 4. A finished turn keeps an answer: when every text would be a step line,
- *    the last one is the answer.
+ * 1. Only a turn with the `step_narration` label reads the marks. Any other
+ *    turn draws as before, byte for byte.
+ * 2. Each marked line leaves the body. The rest of its segment stays.
+ * 3. While the turn works, a last line that is still the start of the mark
+ *    ("[", "[st") does not show, so a half mark never draws raw.
+ * 4. A finished turn keeps an answer: when the turn has no text but marked
+ *    lines, its last marked line is the answer, with no mark.
  *
- * The split blanks a step line in the body and never removes it, because a
- * card's and a tool's cutoff count the segments. With no mark, the message is
- * returned as it is, so a turn of a flag-off org draws as before.
+ * The split keeps each segment, and its index, because a card's and a tool's
+ * cutoff count the segments.
  *
  * Fence: `src/lib/stepNarration.test.ts`.
  */
 
-import { placementOf } from "@/lib/chatPlacement";
-import { isHandoffTool, isSpecialistTool } from "@/lib/chatStream";
-import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
-import { describeToolStep } from "@/lib/toolSteps";
+import type { ChatMessage } from "@/lib/chatStore";
 
 /** The CUSTOM event of a run with step lines (`acb_skills.step_narration.EVENT`). */
 export const STEP_NARRATION_EVENT = "step_narration";
 
-/** The longest text that can be a step line, in characters. */
-export const STEP_LINE_MAX = 300;
+/** The mark that starts a step line (`acb_skills.step_narration.STEP_LINE_PREFIX`). */
+export const STEP_LINE_PREFIX = "[step] ";
+
+/** A marked line: the mark at the start, after spaces, in any case. */
+const MARKED = /^[ \t]*\[step\][ \t]?/i;
+/** The mark with no space, for the start of a mark that still streams. */
+const MARK_WORD = "[step]";
 
 type Segment = { id: string; text: string };
-
-/**
- * True when the text before *step* may be a step line: the step is a read of
- * the one map (`lib/chatPlacement.ts`) or a hand-off to another agent, by the
- * rule that names the trail row "Asked <agent>" (`lib/toolSteps.ts`). A
- * write, a card, a receipt and a tool that the map does not name are not.
- */
-export function narratedStep(
-  step: Pick<ToolEvent, "name" | "subAgentName"> & Partial<Pick<ToolEvent, "args" | "status" | "result" | "mcp">>,
-): boolean {
-  // A tool that the one map names is a read, or not a step of a line at all.
-  const kind = placementOf(step.name);
-  if (kind) return kind === "evidence";
-  if (isHandoffTool(step.name) || isSpecialistTool(step.name, step.subAgentName)) return true;
-  return describeToolStep({ status: "done", ...step }).kind === "delegate";
-}
-
-/**
- * True when *text* has the shape of a step line: one paragraph of at most
- * `STEP_LINE_MAX` characters, with no list, table, heading or code. A longer
- * or structured text is always answer text.
- */
-export function stepLineShape(text: string): boolean {
-  const t = text.trim();
-  if (!t || t.length > STEP_LINE_MAX) return false;
-  if (/\n\s*\n/.test(t)) return false;
-  if (/^\s*([-*+]|\d+[.)])\s/m.test(t)) return false;
-  if (/^\s*#{1,6}\s/m.test(t)) return false;
-  if (/^\s*\|.*\|\s*$/m.test(t)) return false;
-  return !t.includes("```");
-}
 
 /** True when the turn carries the step-line mark. */
 export function stepNarrationOn(customEvents: ChatMessage["customEvents"]): boolean {
   return (customEvents ?? []).some((e) => e.name === STEP_NARRATION_EVENT);
 }
 
+/** True when *line* starts with the mark. */
+export function isStepLine(line: string): boolean {
+  return MARKED.test(line);
+}
+
+/** True when *line* is only the start of the mark, so far ("[", "[st"). */
+function isHalfMark(line: string): boolean {
+  const t = line.trimStart().toLowerCase();
+  return t.length > 0 && t.length < MARK_WORD.length && MARK_WORD.startsWith(t);
+}
+
 export interface StepSplit {
-  /** The segments of the answer body. A step line's text is blank, so each
-   *  index stays. The same array as the message's when nothing is a step line. */
+  /** The segments of the answer body, with the marked lines taken out. Each
+   *  index stays. The same array as the message's when nothing changes. */
   body: Segment[] | undefined;
   /** The step lines, in order, each on one line. Empty when there are none. */
   lines: string[];
-  /** The trail's narration: a step line's text at its index and "" at every
-   *  other index. Empty when there are no step lines. */
+  /** The trail's narration: the step lines of each segment at its index, and
+   *  "" at every other index. Empty when there are no step lines. */
   trail: string[];
 }
 
@@ -97,43 +77,65 @@ export function turnIsLive(m: Pick<ChatMessage, "streaming" | "isThinkingActive"
 
 /**
  * Split the text segments of one assistant turn into the answer body and its
- * step lines. `live` is true while the run works: the answer can still come,
- * so no segment is kept back as the answer.
+ * marked step lines. `live` is true while the run works.
  */
 export function splitStepLines(
-  m: Pick<ChatMessage, "segments" | "toolEvents" | "customEvents">,
+  m: Pick<ChatMessage, "segments" | "customEvents">,
   live: boolean,
 ): StepSplit {
   const segments = m.segments;
   const none: StepSplit = { body: segments, lines: [], trail: [] };
   if (!segments?.length || !stepNarrationOn(m.customEvents)) return none;
-  const tools = m.toolEvents ?? [];
-  // Rule 3: a finished turn of fewer than 2 steps has no step line.
-  if (!live && new Set(tools.map((t) => t.id)).size < 2) return none;
-  const cuts = tools
-    .map((t) => t.segmentCutoff)
-    .filter((c): c is number => typeof c === "number" && Number.isInteger(c) && c > 0);
-  if (cuts.length === 0) return none;
-  const lastCut = Math.min(Math.max(...cuts), segments.length);
-  const steps: number[] = [];
-  for (let i = 0; i < lastCut; i++) {
-    // Rule 2: the shape of a step line.
-    if (!stepLineShape(segments[i].text)) continue;
-    // Rule 1: each step that started right after this text is a read or a hand-off.
-    const next = Math.min(...cuts.filter((c) => c > i));
-    const after = tools.filter((t) => t.segmentCutoff === next);
-    if (after.length > 0 && after.every(narratedStep)) steps.push(i);
+  let changed = false;
+  const lines: string[] = [];
+  const perSegment: string[][] = [];
+  const body = segments.map((s, i) => {
+    const own: string[] = [];
+    const rows = s.text.split("\n");
+    const kept = rows.filter((row, j) => {
+      if (isStepLine(row)) {
+        const words = row.replace(MARKED, "").replace(/\s+/g, " ").trim();
+        if (words) own.push(words);
+        return false;
+      }
+      // Rule 3: the start of a mark that still streams never shows.
+      return !(live && i === segments.length - 1 && j === rows.length - 1 && isHalfMark(row));
+    });
+    perSegment.push(own);
+    lines.push(...own);
+    if (kept.length === rows.length) return s;
+    changed = true;
+    const text = kept.join("\n");
+    return { ...s, text: text.trim() ? text : "" };
+  });
+  if (!changed) return none;
+  // Rule 4: a finished turn keeps an answer.
+  if (!live && lines.length > 0 && body.every((s) => !s.text.trim())) {
+    let at = perSegment.length - 1;
+    while (at > 0 && perSegment[at].length === 0) at--;
+    const answer = perSegment[at].pop() ?? "";
+    lines.pop();
+    body[at] = { ...body[at], text: answer };
   }
-  // Rule 4: a finished turn keeps an answer. When every text is a step line,
-  // the last one is the answer.
-  if (!live && segments.every((s, i) => steps.includes(i) || !s.text.trim())) steps.pop();
-  if (steps.length === 0) return none;
-  const isStep = new Set(steps);
   return {
-    body: segments.map((s, i) => (isStep.has(i) ? { ...s, text: "" } : s)),
-    lines: steps.map((i) => segments[i].text.replace(/\s+/g, " ").trim()),
-    trail: segments.map((s, i) => (isStep.has(i) ? s.text.trim() : "")),
+    body,
+    lines,
+    trail: lines.length > 0 ? perSegment.map((own) => own.join("\n\n")) : [],
   };
+}
+
+/**
+ * *text* with each marked line taken out: the flat `content` of a turn with
+ * the label (`route.ts`). The twin of `strip_step_lines` in
+ * `acb_skills/step_narration.py`. With no marked line, *text* comes back as
+ * it is. When every line is marked, the last one, with no mark, is the answer.
+ */
+export function stripStepLines(text: string): string {
+  const rows = text.split("\n");
+  const marked = rows.filter(isStepLine);
+  if (marked.length === 0) return text;
+  const answer = rows.filter((r) => !isStepLine(r)).join("\n").trim();
+  return answer || marked[marked.length - 1].replace(MARKED, "").trim();
 }
 
 /**

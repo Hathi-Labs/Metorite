@@ -4,11 +4,13 @@ Spec: ``project-docs/specs/projects_ai_chat.md`` §24.13, and the voice
 exception in ``project-docs/specs/agent_writing_voice.md`` §12.
 
 In a request of three or more steps, the orchestrator writes one short line
-between the steps: what the last step found, and what it does next. The web
-chat shows each line while the run works, and folds the lines into the step
-trail when the answer comes. This module holds the server half: the flag, and
-the one event that tells the client to treat the text before a step as a
-step line.
+between the steps: what the last step found, and what it does next. It marks
+each such line with :data:`STEP_LINE_PREFIX` (fix round 2, 2026-12-10). The
+web chat shows each marked line while the run works, and folds the lines into
+the step trail when the answer comes. Text with no mark is ALWAYS answer text,
+so the worst case is a missing step line, never a hidden answer. This module
+holds the server half: the flag, the one event that tells the client to read
+the marks, the mark, and the one strip of the marks from the saved text.
 
 Rules that bind:
 
@@ -37,15 +39,29 @@ Rules that bind:
    byte and no prompt text that it did not send before. The org is the bound
    tenant of the run, never request input (R5).
 
+6. **The mark.** A step line is one line of model text that starts with
+   :data:`STEP_LINE_PREFIX`, upper or lower case. :func:`strip_step_lines`
+   takes the marked lines out of the flat ``content`` of a saved row, so Copy,
+   the chat list and the memory text hold the answer only. The client twin is
+   ``splitStepLines`` and ``stripStepLines`` in ``lib/stepNarration.ts``.
+
 Fence: ``tests/unit/test_step_narration.py``.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: The name of the CUSTOM event on the run's stream. The client twin is
 #: ``STEP_NARRATION_EVENT`` in ``lib/stepNarration.ts``.
 EVENT = "step_narration"
+
+#: The mark that starts a step line. ``acb_llm.voice.STEP_NARRATION_RULE``
+#: names it, and ``STEP_LINE_PREFIX`` in ``lib/stepNarration.ts`` is its twin.
+STEP_LINE_PREFIX = "[step] "
+
+#: A marked line: the mark at the start, after spaces, in any case.
+_MARKED = re.compile(r"^[ \t]*\[step\][ \t]?", re.IGNORECASE)
 
 
 def step_narration_on(org: object = None) -> bool:
@@ -80,3 +96,22 @@ def step_narration_on(org: object = None) -> bool:
 def narration_event() -> dict[str, Any]:
     """The CUSTOM event that marks a run with step lines. THE builder."""
     return {"type": "CUSTOM", "name": EVENT, "value": {"on": True}}
+
+
+def strip_step_lines(text: str) -> str:
+    """*text* with each marked line taken out. THE strip of the saved text.
+
+    A text with no marked line comes back unchanged, byte for byte. When every
+    line of *text* is a marked line, the last line, with no mark, is the
+    answer, so a saved row never holds an empty answer. The twin is
+    ``stripStepLines`` in ``lib/stepNarration.ts``.
+    """
+    lines = text.split("\n")
+    marked = [i for i, line in enumerate(lines) if _MARKED.match(line)]
+    if not marked:
+        return text
+    kept = [line for i, line in enumerate(lines) if i not in set(marked)]
+    answer = "\n".join(kept).strip()
+    if answer:
+        return answer
+    return _MARKED.sub("", lines[marked[-1]]).strip()

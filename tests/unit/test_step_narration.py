@@ -263,11 +263,15 @@ def test_the_core_and_the_agent_block_do_not_change() -> None:
 
 def test_the_rule_is_the_owners_rule() -> None:
     from acb_llm.voice import STEP_NARRATION_RULE, voice_lint
+    from acb_skills.step_narration import STEP_LINE_PREFIX
 
-    for words in ("three or more steps", "one short line between steps",
-                  "No tool names", "no line before the first step", "no repeat",
-                  "never quote mail or file text", "A one-step question gets no such line",
-                  "The final answer still comes first"):
+    # Fix round 2: the rule names the mark, and keeps the answer unmarked.
+    for words in ("three or more steps", f"starts with {STEP_LINE_PREFIX}",
+                  "in the same response as your next tool call",
+                  "Never put the answer, a list or a table in a step line",
+                  "No tool names", "no step line before the first step", "no repeat",
+                  "never quote mail or file text", "A one-step question gets no step line",
+                  "The answer is your normal text at the end, with no mark"):
         assert words in STEP_NARRATION_RULE, words
     assert "—" not in STEP_NARRATION_RULE
     assert voice_lint(STEP_NARRATION_RULE) == []
@@ -350,9 +354,9 @@ def _multi_step_run() -> list[dict[str, Any]]:
     return [
         {"type": "RUN_STARTED"}, sn.narration_event(),
         *tool("t-1", "search_company"),
-        *text("m-1", "Found 4 purchase orders from Lutz. Now opening the newest one."),
+        *text("m-1", "[step] Found 4 purchase orders from Lutz. Now opening the newest one."),
         *tool("t-2", "read_email"),
-        *text("m-2", "The newest is PO-1182. Now checking the price list."),
+        *text("m-2", "[step] The newest is PO-1182. Now checking the price list."),
         *tool("t-3", "search_company"),
         *text("m-3", "The price on PO-1182 is 4,250 for each unit."),
         {"type": "RUN_FINISHED"},
@@ -365,16 +369,17 @@ def test_the_fold_keeps_the_label_and_every_segment() -> None:
     row = fold_run_events(_multi_step_run()) or {}
     texts = [s["text"] for s in row["agent_state"]["segments"]]
     assert texts == [
-        "Found 4 purchase orders from Lutz. Now opening the newest one.",
-        "The newest is PO-1182. Now checking the price list.",
+        "[step] Found 4 purchase orders from Lutz. Now opening the newest one.",
+        "[step] The newest is PO-1182. Now checking the price list.",
         "The price on PO-1182 is 4,250 for each unit.",
     ]
     assert [e["name"] for e in row["custom_events"]] == ["step_narration"]
     assert row["custom_events"][0]["value"] == {"on": True}
     # The tools carry the count of segments at their start: the client's rule.
     assert [t.get("segmentCutoff") for t in row["tool_events"]] == [None, 1, 2]
-    # The flat mirror is the same as a flag-off row: every segment, joined.
-    assert row["content"] == "\n\n".join(texts)
+    # Fix round 2: the flat mirror (Copy, the chat list, the memory text)
+    # holds the answer. The marked step lines stay in the segments only.
+    assert row["content"] == "The price on PO-1182 is 4,250 for each unit."
 
 
 def test_the_fold_of_a_flag_off_run_is_unchanged() -> None:
@@ -385,9 +390,12 @@ def test_the_fold_of_a_flag_off_run_is_unchanged() -> None:
     assert plain["custom_events"] == []
 
     def rest(row: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in row.items() if k != "custom_events"}
+        return {k: v for k, v in row.items() if k not in ("custom_events", "content")}
 
     assert rest(with_label) == rest(plain)
+    # With no label, the marks stay in the flat text, byte for byte as before.
+    assert plain["content"].startswith("[step] Found 4 purchase orders")
+    assert with_label["content"] == "The price on PO-1182 is 4,250 for each unit."
 
 
 def test_a_row_of_labels_alone_is_no_answer() -> None:
@@ -406,3 +414,16 @@ def test_the_browser_twin_names_the_label() -> None:
     assert "STEP_NARRATION_EVENT" in ts.split("export const LABEL_EVENTS", 1)[1].split("\n", 1)[0]
     lib = (ROOT / "workbench/control_plane/src/lib/stepNarration.ts").read_text(encoding="utf-8")
     assert f'STEP_NARRATION_EVENT = {json.dumps(sn.EVENT)}' in lib
+
+
+def test_the_strip_of_the_saved_text() -> None:
+    """The twin of ``stripStepLines`` (``lib/stepNarration.ts``): the same cases."""
+    from acb_skills.step_narration import STEP_LINE_PREFIX, strip_step_lines
+
+    assert STEP_LINE_PREFIX == "[step] "
+    assert strip_step_lines("[step] Found 4.\n\n[Step] Now 2.\n\nThe price is 4,250.") == "The price is 4,250."
+    assert strip_step_lines("No mark here.\n") == "No mark here.\n"
+    assert strip_step_lines("[step] The price is 4,250.") == "The price is 4,250."
+    assert strip_step_lines("a [step] b") == "a [step] b"
+    ts = (ROOT / "workbench/control_plane/src/lib/stepNarration.ts").read_text(encoding="utf-8")
+    assert f'STEP_LINE_PREFIX = "{STEP_LINE_PREFIX}"' in ts

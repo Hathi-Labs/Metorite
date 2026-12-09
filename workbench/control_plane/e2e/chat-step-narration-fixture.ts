@@ -28,13 +28,16 @@ const text = (id: string, words: string): Ev[] => [
 ];
 const MARK: Ev = { type: "custom", name: "step_narration", value: { on: true } };
 
-/** The events before the pause: two steps, two lines, and a third step running. */
+/** The events before the pause: two steps, two lines, and a third step running.
+ *  With the flag on, the model marks each step line with `[step] ` (fix round
+ *  2). With it off, the model gets no rule and writes no mark. */
 export function multiStep(flag: boolean): { head: Ev[]; tail: Ev[] } {
+  const mark = (words: string) => (flag ? `[step] ${words}` : words);
   const [s1, e1] = tool("t-1", "find_tasks", { query: "Lutz purchase orders S14446" }, "4 purchase orders");
   const [s2, e2] = tool("t-2", "read_email", { id: "po-1182" }, "PO-1182, 2 Dec");
   const [s3, e3] = tool("t-3", "task_detail", { task: "price list PO-1182" }, "list price 4,520");
   return {
-    head: [...(flag ? [MARK] : []), s1, e1, ...text("m-1", LINE_1), s2, e2, ...text("m-2", LINE_2), s3],
+    head: [...(flag ? [MARK] : []), s1, e1, ...text("m-1", mark(LINE_1)), s2, e2, ...text("m-2", mark(LINE_2)), s3],
     tail: [e3, ...text("m-3", ANSWER), { type: "done" }],
   };
 }
