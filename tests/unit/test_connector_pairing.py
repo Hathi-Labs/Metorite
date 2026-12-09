@@ -596,11 +596,46 @@ async def test_the_gate_reads_the_count_and_the_end_of_a_pause_in_one_statement(
     class _Gate:
         async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
             sql.append(str(statement))
-            return _Result([_Row(all_misses=203, org_misses=0, org_retry=None, pause_retry=600)])
+            return _Result([_Row(all_misses=203, org_misses=0, org_retry=None, pause_retry=600,
+                                 org_pause_misses=1, org_pause_retry=3000)])
 
     gate = await cp.gate(_Gate(), ORG)
     assert gate == cp.Gate(cp.PAUSED, 600)
     assert len(sql) == 1 and "pause_retry" in sql[0] and "all_misses" in sql[0]
+    assert "org_pause_misses" in sql[0] and "org_pause_retry" in sql[0]
+
+
+class _OneRow:
+    """A session that answers the one gate statement with *row*, and counts
+    the statements."""
+
+    def __init__(self, **row: Any) -> None:
+        self.row = row
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append(str(statement))
+        return _Result([_Row(**self.row)])
+
+
+async def test_the_pause_passes_an_org_with_no_miss_in_the_window() -> None:
+    """LCJ-10: 203 misses of other orgs do not pause an org with none."""
+    db = _OneRow(all_misses=203, org_misses=0, org_retry=None, pause_retry=600,
+                 org_pause_misses=0, org_pause_retry=None)
+    assert await cp.gate(db, ORG) is None
+    assert len(db.sql) == 1
+
+
+async def test_the_pause_takes_an_org_with_one_miss_until_the_earlier_end() -> None:
+    """LCJ-10: one miss in the window pauses the org. The pause ends at the
+    earlier of the two times: the rolling count, or the org's newest miss."""
+    db = _OneRow(all_misses=203, org_misses=1, org_retry=800, pause_retry=2400,
+                 org_pause_misses=1, org_pause_retry=600)
+    assert await cp.gate(db, ORG) == cp.Gate(cp.PAUSED, 600)
+    assert len(db.sql) == 1
+    db = _OneRow(all_misses=200, org_misses=1, org_retry=800, pause_retry=None,
+                 org_pause_misses=1, org_pause_retry=600)
+    assert await cp.gate(db, ORG) is None
 
 
 # ── The Business Central kind (BC-OP-4a, §3.8.15) ───────────────────────────
