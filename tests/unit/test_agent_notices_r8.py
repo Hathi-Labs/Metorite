@@ -46,7 +46,9 @@ not a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
+import time
 import uuid
 from typing import Any
 
@@ -1456,15 +1458,38 @@ class TestTheEditWords:
         assert shown[0]["sender_name"] is None
         assert shown[0]["body"] == {"untrusted_text": agent_notices.task_changed_words(["title"])}
 
-    def test_each_write_path_calls_the_one_writer(self) -> None:
-        """The seam. Four paths write the three fields, and each calls the one
-        function. None writes the table itself."""
-        from gateway.routes.projects import activities, bulk, epic_contract, tasks
+    def test_each_write_path_calls_the_one_writer_after_its_commit(self) -> None:
+        """The seam. Five paths write the three fields, and each calls the one
+        function. None writes the table itself. The call stands after the
+        ``async with`` block of the session, so it runs after the commit."""
+        from gateway.routes.projects import activities, bulk, epic_contract, merge, tasks
 
         for module, name in ((tasks, "patch_task"), (bulk, "bulk_edit"),
-                             (epic_contract, "save_contract"), (activities, "revert_change")):
-            assert "notify_task_changed(" in inspect.getsource(getattr(module, name)), name
+                             (epic_contract, "put_epic_contract"),
+                             (activities, "revert_change"), (merge, "merge_tasks")):
+            source = inspect.getsource(getattr(module, name))
+            assert "notify_task_changed(" in source, name
+            lines = source.splitlines()
+            call = next(k for k, line in enumerate(lines) if "notify_task_changed(" in line)
+            # The statement of the function body (indent 4) that holds the call.
+            top = next(k for k in range(call, -1, -1)
+                       if lines[k].strip() and len(lines[k]) - len(lines[k].lstrip()) == 4
+                       and k > 0 and not lines[k].lstrip().startswith(("\"\"\"", "#")))
+            assert not lines[top].lstrip().startswith("async with"), name
             assert "pm_agent_run_notices" not in inspect.getsource(module), module.__name__
+        # The save of a contract, which a create shares, never writes a notice.
+        assert "notify_task_changed" not in inspect.getsource(epic_contract.save_contract)
+
+    def test_only_the_exact_contract_names_count(self) -> None:
+        names = agent_notices.task_changed_names
+        assert names(["epic_outcome"]) == ["epic_contract"]
+        assert names(["epic_spec_link", "epic_risk_tier"]) == ["epic_contract"]
+        assert names(["epic_anything_else", "epic_", "epic"]) == []
+
+    def test_the_cap_counts_only_the_kinds_of_a_person(self) -> None:
+        for sql in (agent_notices._RECENT_SQL, agent_notices._RECENT_MANY_SQL):
+            assert "kind IN ('steer', 'pause')" in sql
+            assert "sender_email IS NOT NULL" in sql
 
     def test_the_kind_is_never_counted_as_a_steer(self) -> None:
         assert "task_changed" not in agent_notices.STEER_UNREAD_KINDS
@@ -1489,6 +1514,34 @@ def _edits(n: Any, run: str | None = None) -> list[Any]:
 
 def _words(*names: str) -> str:
     return f"The task changed: {', '.join(names)}. Read it again with get_task_context."
+
+
+def _last_field_change(n: Any) -> str:
+    with n.p.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT id FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+            " AND type = 'field_change' ORDER BY created_at DESC LIMIT 1"),
+            {"t": n.task}).scalar())
+
+
+@contextlib.contextmanager
+def _run_locked(n: Any, run: str):
+    """A second connection holds the run FOR UPDATE, as an agent write does
+    while it works. The lock stays until the block ends."""
+    conn = n.p.admin_engine.connect()
+    tx = conn.begin()
+    try:
+        conn.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                          " FOR UPDATE"), {"r": run})
+        yield
+    finally:
+        tx.rollback()
+        conn.close()
+
+
+#: The longest answer of an edit while a run is locked: the wait of the notice
+#: (:data:`agent_notices.TASK_CHANGED_LOCK_MS`) and a wide margin.
+_PROMPT_S = 8.0
 
 
 @_DB_GATE
@@ -1569,22 +1622,65 @@ class TestEditNotice:
             await _edit(call, n.member, n.task, description=value)
         assert len(_edits(n, run)) == 1
 
-    async def test_a_second_edit_of_the_same_field_before_the_read_adds_none(self, n) -> None:
-        """An unread notice already names the field, so the cap of the run
-        stays free for steers. A new field, or a read, gives a new notice."""
+    async def test_a_second_edit_before_the_first_notice_is_delivered_adds_none(
+            self, n) -> None:
+        """A notice that no answer carried yet already names the field, so the
+        steer cap stays free. A new field adds a notice."""
         async with _session(n.p) as call:
             run = await _open(n, call)
             await _edit(call, n.member, n.task, description=f"One {uuid.uuid4()}")
             await _edit(call, n.member, n.task, description=f"Two {uuid.uuid4()}")
             assert [x.body for x in _edits(n, run)] == [_words("description")]
             await _edit(call, n.member, n.task, title=f"New title {uuid.uuid4()}")
-            assert [x.body for x in _edits(n, run)] == [
-                _words("description"), _words("title")]
-            got = await _thought(call, n.agent, run)
-            read = [x["id"] for x in got["notices"]]
-            await _thought(call, n.agent, run, "Read " + " and ".join(read) + ".")
-            await _edit(call, n.member, n.task, description=f"Three {uuid.uuid4()}")
-        assert len(_edits(n, run)) == 3
+        assert [x.body for x in _edits(n, run)] == [_words("description"), _words("title")]
+
+    async def test_an_edit_after_a_delivery_writes_a_new_notice_before_any_read(
+            self, n) -> None:
+        """P1 of the fix round. N1 rides a post (delivered, not read). A second
+        edit of the description then writes N2. A dedupe on `read_at` would
+        hide the second change from an agent that already took N1 into its
+        context."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _edit(call, n.member, n.task, description=f"First {uuid.uuid4()}")
+            first = await _thought(call, n.agent, run)
+            assert len(first["notices"]) == 1
+            [only] = _edits(n, run)
+            assert only.delivered_at is not None and only.read_at is None
+            await _edit(call, n.member, n.task, description=f"Second {uuid.uuid4()}")
+            second = await _thought(call, n.agent, run)
+        assert len(_edits(n, run)) == 2
+        assert [x["body"] for x in second["notices"]] == [_words("description")] * 2
+
+    async def test_edit_notices_never_use_up_the_steer_cap(self, n) -> None:
+        """P2. Ten delivered edit notices in the hour, then a steer still
+        gets 201. The cap counts the steers and pauses of a person only."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            with n.p.admin_engine.begin() as c:
+                for _ in range(agent_notices.NOTICE_CAP):
+                    c.execute(text(
+                        "INSERT INTO pm_agent_run_notices (organization_id, run_id, kind,"
+                        " body, sender_email, idempotency_key, delivered_at) VALUES"
+                        " (CAST(:o AS uuid), CAST(:r AS uuid), 'task_changed', :b, NULL, :k,"
+                        " now())"),
+                        {"o": n.org, "r": run, "b": _words("title"), "k": _key()})
+            steer = await _steer(call, n.member, run)
+            fan = await _fan(call, n.member, "run", run)
+        assert steer.status_code == 201, steer.text
+        assert fan.status_code == 201, fan.text
+        assert fan.json()["skipped"]["capped"] == 0
+
+    async def test_a_failing_notice_never_fails_the_edit(self, n, monkeypatch) -> None:
+        async def boom(*args: Any, **kwargs: Any) -> int:
+            raise RuntimeError("the notice failed")
+
+        monkeypatch.setattr(agent_notices, "_write_task_changed", boom)
+        async with _session(n.p) as call:
+            await _open(n, call)
+            got = await _edit(call, n.member, n.task, description=f"Boom {uuid.uuid4()}")
+        assert got.status_code == 200
+        assert _edits(n) == []
 
     async def test_a_refused_edit_writes_no_notice(self, n) -> None:
         """A stale ``If-Match`` gives 412 and writes nothing, the notice too."""
@@ -1638,16 +1734,69 @@ class TestEditNotice:
         assert [x.body for x in _edits(n, run)][-1] == _words("description")
         assert len(_edits(n, run)) == 2
 
-    async def test_a_second_org_gets_no_notice_from_an_edit(self, n) -> None:
-        """The notice goes only to a run of the org of the edit: the run of
-        org A holds it, and org B holds none."""
+    async def test_an_edit_in_one_org_never_reaches_a_run_of_another(self, n) -> None:
+        """Each org holds a task with an open run. An edit in org A writes one
+        notice for the run of A and none for the run of B, and the edit in
+        org B writes one for its own run."""
+        email_b = "eos4-b-member@askfor.test"
+        b.member(n.p, n.org_b, email_b)
+        project_b = b.project(n.p, n.org_b, email_b, grant="org")
+        task_b = b.task(n.p, n.org_b, email_b, project_b, title="Org B work")
+        conn_b = _seed_connection(n.p, n.org_b, email_b)
+        agent_b = _principal(email_b, n.org_b, agent_connection=conn_b)
+        person_b = _person(email_b, n.org_b)
+        async with _session(n.p) as call:
+            run_a = await _open(n, call)
+            run_b = (await _start(n, call, user=agent_b, task=task_b))["id"]
+            moved = await _act(call, agent_b, run_b, type="thought", body="Start.")
+            assert moved.status_code == 201, moved.text
+            await _edit(call, n.member, n.task, description=f"Tenant A {uuid.uuid4()}")
+            assert [str(x.organization_id) for x in _edits(n, run_a)] == [str(n.org)]
+            assert _edits(n, run_b) == []
+            await _edit(call, person_b, task_b, description=f"Tenant B {uuid.uuid4()}")
+        assert [str(x.organization_id) for x in _edits(n, run_b)] == [str(n.org_b)]
+        assert len(_edits(n, run_a)) == 1
+
+    async def test_a_merge_that_rewrites_the_description_tells_the_run(self, n) -> None:
+        source = b.task(n.p, n.org, MEMBER, n.proj, title="Merge source")
+        with n.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET description = :d WHERE id = CAST(:i AS uuid)"),
+                      {"d": f"Source text {uuid.uuid4()}", "i": source})
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            got = await call(n.member, "POST", f"/projects/tasks/{n.task}/merge",
+                             {"sources": [source]})
+            assert got.status_code == 200, got.text
+            read = await _thought(call, n.agent, run)
+        assert [x["body"] for x in read["notices"]] == [_words("description")]
+        assert "Source text" not in read["notices"][0]["body"]
+
+    async def test_a_merge_that_changes_no_description_writes_nothing(self, n) -> None:
+        source = b.task(n.p, n.org, MEMBER, n.proj, title="Merge bare source")
         async with _session(n.p) as call:
             await _open(n, call)
-            await _edit(call, n.member, n.task, description=f"Tenant {uuid.uuid4()}")
-        with n.p.admin_engine.connect() as c:
-            orgs = {str(r[0]) for r in c.execute(text(
-                "SELECT organization_id FROM pm_agent_run_notices WHERE kind = 'task_changed'"))}
-        assert orgs == {str(n.org)}
+            got = await call(n.member, "POST", f"/projects/tasks/{n.task}/merge",
+                             {"sources": [source]})
+            assert got.status_code == 200, got.text
+        assert _edits(n) == []
+
+    async def test_a_revert_that_restores_an_equal_value_writes_nothing(self, n) -> None:
+        """None and the empty text are one value, so a revert between them is
+        no edit."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            with n.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_tasks SET description = NULL"
+                               " WHERE id = CAST(:t AS uuid)"), {"t": n.task})
+            await _edit(call, n.member, n.task, description=f"Filled {uuid.uuid4()}")
+            with n.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_tasks SET description = ''"
+                               " WHERE id = CAST(:t AS uuid)"), {"t": n.task})
+                c.execute(text("DELETE FROM pm_agent_run_notices"))
+            activity = _last_field_change(n)
+            back = await call(n.member, "POST", f"/projects/activities/{activity}/revert")
+            assert back.status_code == 200, back.text
+        assert _edits(n, run) == []
 
     async def test_an_epic_contract_save_names_epic_contract(self, n, monkeypatch) -> None:
         monkeypatch.setattr(get_settings(), "epic_contract_orgs", "*", raising=False)
@@ -1683,3 +1832,84 @@ class TestEditNotice:
                           {"i": epic})
         assert [x["body"] for x in got["notices"]] == [_words("epic_contract")]
         assert "Secret outcome" not in got["notices"][0]["body"]
+
+    # ── The edit never waits on a run (D140.2) ──────────────────────────────
+
+    async def test_an_edit_answers_200_promptly_while_the_run_is_locked(self, n) -> None:
+        """The deadlock of the verifier: an agent write holds the run and then
+        the task, and an insert inside the edit held the task and then asked
+        for the run. The notice now runs after the commit and waits at most
+        :data:`agent_notices.TASK_CHANGED_LOCK_MS`. The notice is lost, the
+        edit stands, and the next edit writes the notice again."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            value = f"Locked {uuid.uuid4()}"
+            with _run_locked(n, run):
+                started = time.monotonic()
+                got = await _edit(call, n.member, n.task, description=value)
+                took = time.monotonic() - started
+            assert took < _PROMPT_S, took
+            assert got.json()["description"] == value
+            assert _edits(n, run) == []
+            await _edit(call, n.member, n.task, description=f"Free {uuid.uuid4()}")
+        assert len(_edits(n, run)) == 1
+
+    async def test_an_agent_write_and_a_member_edit_at_once_never_deadlock(self, n) -> None:
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            answers = await asyncio.gather(
+                *[_thought(call, n.agent, run, f"Step {i}.") for i in range(6)],
+                *[call(n.member, "PATCH", f"/projects/tasks/{n.task}",
+                       {"description": f"Race {i} {uuid.uuid4()}"}) for i in range(6)],
+                return_exceptions=True)
+        failed = [a for a in answers if isinstance(a, BaseException)
+                  or (hasattr(a, "status_code") and a.status_code >= 400)]
+        assert failed == []
+
+    async def test_a_revert_answers_200_promptly_while_the_run_is_locked(self, n) -> None:
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _edit(call, n.member, n.task, description=f"First {uuid.uuid4()}")
+            await _edit(call, n.member, n.task, description=f"Second {uuid.uuid4()}")
+            activity = _last_field_change(n)
+            # The agent takes the first notice, so the revert has one to write.
+            await _thought(call, n.agent, run)
+            with _run_locked(n, run):
+                started = time.monotonic()
+                back = await call(n.member, "POST", f"/projects/activities/{activity}/revert")
+                took = time.monotonic() - started
+        assert back.status_code == 200, back.text
+        assert took < _PROMPT_S, took
+
+    async def test_an_epic_contract_save_answers_200_promptly_while_the_run_is_locked(
+            self, n, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "epic_contract_orgs", "*", raising=False)
+        epic = str(uuid.uuid4())
+        with n.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_task_types (id, project_id, name, organization_id, is_epic)"
+                " VALUES (CAST(:i AS uuid), CAST(:p AS uuid), 'EOS4 lock epic',"
+                " CAST(:o AS uuid), true)"), {"i": epic, "p": n.proj["id"], "o": n.org})
+            c.execute(text("UPDATE pm_tasks SET type_id = CAST(:i AS uuid)"
+                           " WHERE id = CAST(:t AS uuid)"), {"i": epic, "t": n.task})
+        contract = {"epic_contract": {
+            "outcome": f"Locked outcome {uuid.uuid4()}",
+            "acceptance": [{"text": "One"}, {"text": "Two"}, {"text": "Three"}]}}
+        try:
+            async with _session(n.p) as call:
+                run = await _open(n, call)
+                with _run_locked(n, run):
+                    started = time.monotonic()
+                    put = await call(n.member, "PUT",
+                                     f"/projects/tasks/{n.task}/epic-contract", contract)
+                    took = time.monotonic() - started
+        finally:
+            with n.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_tasks SET type_id = NULL"
+                               " WHERE id = CAST(:t AS uuid)"), {"t": n.task})
+                c.execute(text("DELETE FROM pm_epic_contracts WHERE task_id = CAST(:t AS uuid)"),
+                          {"t": n.task})
+                c.execute(text("DELETE FROM pm_task_types WHERE id = CAST(:i AS uuid)"),
+                          {"i": epic})
+        assert put.status_code == 200, put.text
+        assert took < _PROMPT_S, took

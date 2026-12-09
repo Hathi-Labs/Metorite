@@ -52,6 +52,7 @@ import re
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.projects.agent_runs import (
@@ -77,6 +78,7 @@ from gateway.routes.projects.core import (
     task_visibility_clause,
     wire,
 )
+from gateway.routes.projects.epic_contract import CONTRACT_PARTS
 from gateway.routes.projects.filters import agent_notices_allowed
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -93,8 +95,9 @@ PAUSE_WORDS = "Post waiting on member, then stop."
 #: The most characters that a person sends with a pause: the words of the
 #: server and one space must still fit.
 PAUSE_TEXT_MAX = NOTICE_BODY_MAX - len(PAUSE_WORDS) - 1
-#: The cap: at most 10 notices for each run in a rolling 60 minutes, from all
-#: senders and of all kinds, counted under the lock of the run.
+#: The cap: at most 10 notices for each run in a rolling 60 minutes, counted
+#: under the lock of the run. Only the steers and the pauses of a person count
+#: (:data:`_CAP_KINDS_SQL`). An edit notice (EOS-4) never counts.
 NOTICE_CAP = 10
 NOTICE_WINDOW_S = 3600
 #: The most notices on one answer, oldest first.
@@ -210,13 +213,20 @@ def notice_body(payload: NoticeIn) -> str:
     return f"{said} {PAUSE_WORDS}" if said else PAUSE_WORDS
 
 
+#: The notices that count in the cap: the kinds that a person sends, with a
+#: person sender. An edit notice (EOS-4) and the kinds of a run sender never
+#: count, so an edit cannot use up the steers of a run.
+_CAP_KINDS_SQL = (
+    " AND kind IN (" + ", ".join(f"'{k}'" for k in POST_KINDS) + ")"
+    " AND sender_email IS NOT NULL"
+)
 _REPLAY_SQL = (
     "SELECT * FROM pm_agent_run_notices"
     " WHERE run_id = CAST(:rid AS uuid) AND idempotency_key = :key"
 )
 _RECENT_SQL = (
     "SELECT count(*) FROM pm_agent_run_notices"
-    " WHERE run_id = CAST(:rid AS uuid)"
+    " WHERE run_id = CAST(:rid AS uuid)" + _CAP_KINDS_SQL +
     "   AND created_at > CAST(:now AS timestamptz) - make_interval(secs => :window)"
 )
 _INSERT_SQL = (
@@ -372,7 +382,7 @@ _REPLAY_MANY_SQL = (
 )
 _RECENT_MANY_SQL = (
     "SELECT run_id, count(*) AS n FROM pm_agent_run_notices"
-    " WHERE run_id = ANY(CAST(:ids AS uuid[]))"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[]))" + _CAP_KINDS_SQL +
     "   AND created_at > CAST(:now AS timestamptz) - make_interval(secs => :window)"
     " GROUP BY run_id"
 )
@@ -482,16 +492,37 @@ async def post_agent_notices(
 # ── The edit notice (EOS-4, task 5464) ──────────────────────────────────────
 #
 # A person edits the title, the description or the epic contract of a held
-# task. Each write path of those three calls :func:`notify_task_changed` in
-# its own transaction, so the notice and the edit commit or roll back
-# together. This is the ONE writer of the kind ``task_changed``.
+# task. Each write path of those three calls :func:`notify_task_changed` AFTER
+# the commit of its edit, and this function writes the notice in a session of
+# its own. This is the ONE writer of the kind ``task_changed``.
+#
+# Why after the commit: the insert takes a key-share lock on the run row for
+# its foreign key. An agent write locks the run first and the task second
+# (``agent_runs._lock_run``, then ``touch_task``). An insert inside the
+# transaction of the edit holds the task and then asks for the run, which is
+# the other order, so the two can deadlock and the edit dies (40P01). A person
+# is never locked out (D140.2), so the edit must never wait on a run or fail
+# because of one. After the commit the session holds no task lock, so no cycle
+# exists, and ``lock_timeout`` bounds the wait for the run lock. The price: a
+# notice can be lost when the run lock stays busy, or when the process stops
+# between the commit and the notice. The edit always stands, and the holder
+# still learns of it from a refused ``expected_version`` write.
+
+_log = get_logger("gateway.projects.agent_notices")
 
 #: The names that the words use, in their fixed order. A name never holds the
-#: new text. Any ``epic_<part>`` change of a contract is the one name
+#: new text. A change of any part of the contract is the one name
 #: ``epic_contract``.
 TASK_CHANGED_NAMES: tuple[str, ...] = ("title", "description", "epic_contract")
+#: The exact ``field_change`` names of the contract parts
+#: (``epic_contract.changed_parts``). No other ``epic_`` name counts.
+_CONTRACT_FIELDS: frozenset[str] = frozenset(
+    {"epic_contract", *(f"epic_{part}" for part in CONTRACT_PARTS)})
 _TASK_CHANGED_LEAD = "The task changed: "
 _TASK_CHANGED_TAIL = ". Read it again with get_task_context."
+#: The longest wait of the notice for the lock of a run, in milliseconds. The
+#: edit has committed, so a wait here only delays the answer.
+TASK_CHANGED_LOCK_MS = 1500
 
 
 def task_changed_names(changed: Any) -> list[str]:
@@ -503,7 +534,7 @@ def task_changed_names(changed: Any) -> list[str]:
         name = str(field)
         if name in ("title", "description"):
             seen.add(name)
-        elif name == "epic_contract" or name.startswith("epic_"):
+        elif name in _CONTRACT_FIELDS:
             seen.add("epic_contract")
     return [n for n in TASK_CHANGED_NAMES if n in seen]
 
@@ -523,20 +554,21 @@ def task_changed_names_of(body: str) -> list[str]:
     return [n for n in inner.split(", ") if n in TASK_CHANGED_NAMES]
 
 
-#: The open runs of a task, with the columns that :func:`own_agent` reads. No
-#: lock: an edit never waits on a run, and never fails on one.
+#: The open runs of a task, with the columns that :func:`own_agent` reads. A
+#: plain read: it takes no row lock.
 _TASK_RUNS_SQL = (
     "SELECT r.id, r.member_email, r.client_via, r.connection_id, r.session_key"
     "  FROM pm_agent_runs r"
     " WHERE r.task_id = CAST(:tid AS uuid) AND r.status = ANY(:open)"
     " ORDER BY r.id"
 )
-#: The unread edit notices of those runs. They tell which names an unread
-#: notice already holds.
-_UNREAD_CHANGED_SQL = (
+#: The edit notices that no answer has carried yet. They tell which names a
+#: waiting notice already holds. A notice that an answer carried is read by
+#: the agent, so a later edit must write a new one.
+_UNDELIVERED_CHANGED_SQL = (
     "SELECT run_id, body FROM pm_agent_run_notices"
     " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND kind = 'task_changed'"
-    "   AND read_at IS NULL"
+    "   AND delivered_at IS NULL"
 )
 #: One row for each run. The sender is NULL: an edit notice has no person
 #: sender, so SW-64b never counts it and never sends its bell. The key is new
@@ -549,34 +581,13 @@ _INSERT_CHANGED_SQL = (
     "        CAST(:now AS timestamptz)"
     "   FROM unnest(CAST(:ids AS uuid[])) AS x"
 )
+_LOCK_WAIT_SQL = "SELECT set_config('lock_timeout', :ms, true)"
 
 
-async def notify_task_changed(db: Any, user: UserContext, task_id: str,
-                              changed: Any) -> int:
-    """Write the edit notice for one edit of a held task (EOS-4). Returns the
-    number of rows written. Call it in the transaction of the edit, after the
-    edit has changed a value.
-
-    *changed* holds the field names that moved, as the ``field_change``
-    activity names them. Only ``title``, ``description`` and ``epic_<part>``
-    count. It writes nothing for any of these:
-
-    * ``AGENT_NOTICES_ORGS`` does not hold the org of the session. This is
-      the first check, so a flag-off call reads no row.
-    * No field of *changed* is one of the three.
-    * The task has no open run (:data:`NOTICE_STATUSES`).
-    * *user* is the OWN agent of the run (:func:`own_agent`): the holder
-      never hears of its own edit.
-    * The run already holds an unread edit notice that names each field. This
-      keeps a person who edits a description ten times from filling the cap of
-      :data:`NOTICE_CAP`, which also holds the steers. An edit notice may take
-      the cap and never refuses an edit (D140.2).
-
-    The words are fixed (:func:`task_changed_words`). The sender is NULL.
-    """
-    names = task_changed_names(changed)
-    if not names or not agent_notices_allowed(getattr(user, "organization_id", None)):
-        return 0
+async def _write_task_changed(db: Any, user: UserContext, task_id: str,
+                              names: list[str]) -> int:
+    """The write of one edit notice, in the session *db*. Returns the number
+    of rows written. See :func:`notify_task_changed` for the rules."""
     runs = (await db.execute(
         text(_TASK_RUNS_SQL), {"tid": str(task_id), "open": sorted(NOTICE_STATUSES)},
     )).fetchall()
@@ -584,7 +595,7 @@ async def notify_task_changed(db: Any, user: UserContext, task_id: str,
     if not ids:
         return 0
     held: dict[str, set[str]] = {}
-    for row in (await db.execute(text(_UNREAD_CHANGED_SQL), {"ids": ids})).fetchall():
+    for row in (await db.execute(text(_UNDELIVERED_CHANGED_SQL), {"ids": ids})).fetchall():
         held.setdefault(str(row.run_id), set()).update(task_changed_names_of(row.body))
     fresh = [i for i in ids if not set(names) <= held.get(i, set())]
     if not fresh:
@@ -592,6 +603,51 @@ async def notify_task_changed(db: Any, user: UserContext, task_id: str,
     await db.execute(text(_INSERT_CHANGED_SQL), {
         "ids": fresh, "body": task_changed_words(names), "now": await _clock(db)})
     return len(fresh)
+
+
+async def notify_task_changed(user: UserContext, edits: Any) -> int:
+    """Write the edit notices of committed edits of held tasks (EOS-4).
+    Returns the number of rows written. Call it AFTER the commit of the edit,
+    never inside its transaction (see the note above).
+
+    *edits* is a list of ``(task_id, changed)``. *changed* holds the field
+    names that moved, as the ``field_change`` activity names them. Only
+    ``title``, ``description`` and the parts of the contract count. A task
+    gets no notice for any of these:
+
+    * ``AGENT_NOTICES_ORGS`` does not hold the org of the session. This is
+      checked first, so a flag-off call opens no session and reads no row.
+    * No field of *changed* is one of the three.
+    * The task has no open run (:data:`NOTICE_STATUSES`).
+    * *user* is the OWN agent of the run (:func:`own_agent`): the holder
+      never hears of its own edit.
+    * The run holds an edit notice that no answer carried yet, and it names
+      each field. A person who edits a description ten times then adds one
+      notice, not ten.
+
+    An edit notice never counts in the steer cap (:data:`NOTICE_CAP`). Any
+    error is logged and swallowed: the edit has committed, and a notice that
+    fails is lost, never the edit. The words are fixed
+    (:func:`task_changed_words`). The sender is NULL.
+    """
+    todo = [(str(t), task_changed_names(c)) for t, c in edits]
+    todo = [(t, names) for t, names in todo if names]
+    if not todo or not agent_notices_allowed(getattr(user, "organization_id", None)):
+        return 0
+    written = 0
+    try:
+        async with _tenant_session() as db:
+            await db.execute(text(_LOCK_WAIT_SQL), {"ms": f"{TASK_CHANGED_LOCK_MS}ms"})
+            for task_id, names in todo:
+                try:
+                    async with db.begin_nested():
+                        written += await _write_task_changed(db, user, task_id, names)
+                except Exception as exc:  # one task never costs the others
+                    _log.warning("agent_notices.task_changed_lost", task_id=task_id,
+                                 error=type(exc).__name__)
+    except Exception as exc:  # the edit has committed: log, never raise
+        _log.warning("agent_notices.task_changed_failed", error=type(exc).__name__)
+    return written
 
 
 # ── Delivery (SW-64, §3.11.1 "Delivery") ────────────────────────────────────

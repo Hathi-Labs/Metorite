@@ -830,7 +830,8 @@ async def revert_change(
         # WS-MCP EOS-4. The fields whose text moves back, read before the write.
         moved_back = [
             f for f in ("title", "description")
-            if f in restore and getattr(task, f, None) != restore[f]
+            if f in restore
+            and (getattr(task, f, None) or "") != (restore[f] or "")
         ]
         await update_row(db, "pm_tasks", str(task.id), restore)
         # The ONE field_change door (WS-27w). `extra_meta` marks this as a
@@ -848,11 +849,6 @@ async def revert_change(
             ],
             extra_meta={"reverted_activity_id": activity_id},
         )
-        # WS-MCP EOS-4. A revert of the title or the description is an edit of
-        # it, so the open run hears of it. Imported here, as `tasks` does.
-        from gateway.routes.projects import agent_notices
-
-        await agent_notices.notify_task_changed(db, user, str(task.id), moved_back)
         task_id = str(task.id)
         reverted = sorted(
             [k for k in restore if k != "custom_fields"]
@@ -862,5 +858,11 @@ async def revert_change(
             ]
         )
 
+    # WS-MCP EOS-4. A revert of the title or the description is an edit of it,
+    # so the open run hears of it, AFTER the commit. Imported here, as `tasks`
+    # does.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, moved_back)])
     await emit("pm.task.updated", {"task_id": task_id})
     return {"task_id": task_id, "reverted": reverted, "skipped": skipped}

@@ -1809,15 +1809,6 @@ async def patch_task(
         # Inside this transaction, and the row is read again for its version.
         after = await settle_review(db, user, task_id, before, review, moved, after)
 
-        # WS-MCP EOS-4. A change of the title or the description tells the
-        # open run of the task, in this transaction. After the status move, so
-        # a run that this PATCH ended gets nothing. It writes nothing for the
-        # holder's own session, and nothing while `AGENT_NOTICES_ORGS` is off.
-        # Imported here because `agent_runs` imports this module.
-        from gateway.routes.projects import agent_notices
-
-        await agent_notices.notify_task_changed(db, user, task_id, changed_fields)
-
         if values or moved is not None:
             # WS-27v — editing a task subscribes the editor (idempotent). Only
             # when something actually changed: a no-op PATCH is not a touch.
@@ -1870,6 +1861,15 @@ async def patch_task(
             result["subtask_changes"] = cascade.changes if cascade else []
 
     await _bump_closed_runs(user, list((moved or {}).get("runs_cleared") or ()))
+    # WS-MCP EOS-4. A change of the title or the description tells the open
+    # run of the task. AFTER the commit, so the edit never waits on a run and
+    # a run that this PATCH ended gets nothing (`agent_notices`, the note on
+    # the edit notice). It writes nothing for the holder's own session, and
+    # nothing while `AGENT_NOTICES_ORGS` is off. Imported here because
+    # `agent_runs` imports this module.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, changed_fields)])
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:
         await emit("pm.task.status_changed", {
