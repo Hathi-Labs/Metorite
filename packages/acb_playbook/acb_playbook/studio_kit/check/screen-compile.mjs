@@ -31,6 +31,7 @@ var MODULES_DIR = "modules";
 var MODULE_FILES = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"];
 var MODULE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 var AGENTS_FILE = "AGENTS.md";
+var LISTING_FILE = "listing.json";
 var MODULE_PATH_TEXT = "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json.";
 var WINDOWS_RESERVED = /* @__PURE__ */ new Set([
   "CON",
@@ -72,14 +73,14 @@ function onePathRefusal(path2) {
   }
   const name = segments[segments.length - 1];
   const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-  if ((!ext || name.length === ext.length) && !isModulePath(path2) && path2 !== AGENTS_FILE) {
+  if ((!ext || name.length === ext.length) && !isModulePath(path2) && path2 !== AGENTS_FILE && path2 !== LISTING_FILE) {
     return "Each file is a .ts or a .tsx file with a name.";
   }
   return null;
 }
 function isSourceFile(path2) {
   if (typeof path2 !== "string" || onePathRefusal(path2) !== null) return false;
-  return path2.split("/")[0].toLowerCase() !== MODULES_DIR && path2 !== AGENTS_FILE;
+  return path2.split("/")[0].toLowerCase() !== MODULES_DIR && path2 !== AGENTS_FILE && path2 !== LISTING_FILE;
 }
 
 // src/lib/studio/screenErrors.ts
