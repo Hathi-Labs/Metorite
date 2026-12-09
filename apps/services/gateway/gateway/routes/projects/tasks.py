@@ -204,6 +204,12 @@ from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import (
+    check_link,
+    check_link_removal,
+    check_parent,
+    check_task,
+)
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy import text
 
@@ -1554,6 +1560,10 @@ async def create_task_in(
         await load_visible_task(db, vis, str(parent_id)) if parent_id else None
     )
     _refuse_agent_parent(user, parent, str(project_id))
+    # SW-16b. A fenced agent session makes a subtask only under a task inside
+    # its fence. A task with no parent is always allowed.
+    if parent is not None:
+        await check_parent(db, user, parent.id)
     await _refuse_agent_type(db, user, values.get("type_id"), str(root))
     await assert_epic_has_no_parent(db, values.get("type_id"), parent_id)
     # WM-5. Only an epic carries a Goal, and the writer sees the Goal.
@@ -1718,6 +1728,9 @@ async def patch_task(
         await _store_due(db, user, values)
         vis = await resolve_visibility(db, user)
         before = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence of an agent session, after the visibility
+        # load and before any other refusal.
+        await check_task(db, user, before.id)
         # ARC-2b: a field edit into an archived project is refused (409).
         await assert_task_project_open(db, before)
 
@@ -2211,6 +2224,11 @@ async def move_task(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the task and its new parent are inside the write fence. A
+        # null parent counts as outside. A hidden parent stays a 404.
+        await check_task(db, user, task.id)
+        if "parent_task_id" in payload.model_fields_set:
+            await check_parent(db, user, payload.parent_task_id, vis=vis)
         # After the visibility load, before any write: a caller who cannot
         # see the task gets 404 and never learns from a 412 that it exists.
         _check_version(task, if_match)
@@ -2602,7 +2620,10 @@ async def agent_delete_task(
         if not await delete_enabled(db, getattr(user, "email", None) or ""):
             raise HTTPException(status_code=403, detail=AGENT_DELETE_OFF)
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        visible = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, visible.id)
+        await assert_task_project_open(db, visible)
         # The lock holds the row until the delete commits, so a member's edit
         # cannot land between the two checks and the delete.
         doomed = await lock_task(db, task_id)
@@ -3017,6 +3038,8 @@ async def set_assignees(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task.id)
         await assert_task_project_open(db, task)
         # MCP-G2. After the visibility load, so a hidden task stays a 404.
         if not agent_call:
@@ -3586,6 +3609,8 @@ async def create_link(
         # Both ends must be visible: a link is readable from either side, so
         # accepting an unreadable target would disclose that it exists.
         target = await load_visible_task(db, vis, str(payload.target_task_id))
+        # SW-16b: the owned end of the link is inside the write fence.
+        await check_link(db, user, source.id, target.id, payload.link_type)
         # ARC-2b: a link writes on both ends, so both projects must be open.
         await assert_task_project_open(db, source)
         await assert_task_project_open(db, target)
@@ -3618,7 +3643,11 @@ async def delete_link(
 ) -> dict:
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        near = await load_visible_task(db, vis, task_id)
+        # SW-16b: the owned end of the link is inside the write fence. The
+        # read takes the far-end rule of the removal, so a hidden end is 404.
+        await check_link_removal(db, user, vis, str(near.id), link_id)
+        await assert_task_project_open(db, near)
         # SW-16a: a signed agent must see BOTH ends, as `create_link` requires.
         # A link that leaves its pin reads as a link that does not exist. A
         # person keeps the rule of this route: the end they see is enough.
