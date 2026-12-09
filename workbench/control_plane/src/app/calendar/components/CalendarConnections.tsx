@@ -59,6 +59,8 @@ import {
   calendarResultCard,
   returnNotice,
   rowState,
+  adminConsentNote,
+  showsAdminConsent,
   showsPrompt,
   visibleOffers,
   syncNow,
@@ -70,6 +72,8 @@ import {
   type ReturnNotice,
 } from "../lib/calendarConnections";
 import { ConnectResultCardView } from "../../integrations/components/ApiConnect";
+import { getMailAppInfo } from "../../email/lib/api";
+import { adminConsentUrl } from "../../email/lib/connect";
 import {
   ADMIN_NOTE,
   ALSO_SYNC_STEPS,
@@ -216,6 +220,66 @@ function Banner({ tone, children, onDismiss }: { tone: "success" | "error"; chil
   );
 }
 
+/**
+ * CE-10f: the admin consent block under an `admin_consent` notice. Pure, so a render test can
+ * drive it. `link` is undefined while it loads, and null when the deployment has no Microsoft
+ * app or the read failed. The client id comes from the gateway (`GET /email/oauth/microsoft/app`),
+ * never from a constant here.
+ */
+export function AdminConsentView({ link }: { link: string | null | undefined }) {
+  const [copied, setCopied] = useState(false);
+  const note = adminConsentNote(link ?? null, ADMIN_NOTE);
+  return (
+    <div aria-label="Admin approval" className="mb-2 rounded-md border border-border bg-background/60 p-2 text-[11px] leading-snug">
+      <p className="font-medium text-foreground">For your IT admin</p>
+      {link === undefined ? (
+        <p className="mt-1 text-muted-foreground">Getting the approval link…</p>
+      ) : link ? (
+        <p className="mt-1 text-muted-foreground">
+          The admin opens the{" "}
+          <a href={link} target="_blank" rel="noreferrer" className="font-medium text-primary hover:opacity-80">
+            admin consent link
+          </a>{" "}
+          and presses Accept. The note holds the link.
+        </p>
+      ) : (
+        <p className="mt-1 text-muted-foreground">{productName()} could not load the approval link. The note names the steps in the admin center.</p>
+      )}
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        icon={copied ? "Check" : "Copy"}
+        className="mt-1.5"
+        disabled={link === undefined}
+        onClick={() => {
+          void navigator.clipboard?.writeText(note).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          );
+        }}
+      >
+        {copied ? "Copied" : "Copy note for my admin"}
+      </Button>
+    </div>
+  );
+}
+
+/** Reads the public client id of the Microsoft app once, then draws `AdminConsentView`. */
+function AdminConsent() {
+  const [link, setLink] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void getMailAppInfo("microsoft").then((app) => {
+      if (live) setLink(app ? adminConsentUrl(app) : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return <AdminConsentView link={link} />;
+}
+
 function Row({
   row,
   now,
@@ -327,6 +391,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
           {err.text}
         </Banner>
       )}
+      {showsAdminConsent(p.notice) && <AdminConsent />}
       {p.connectError && (
         <p role="alert" className="mb-2 text-[11px] text-destructive">
           {p.connectError}
