@@ -10,12 +10,11 @@ reader, slot pool and deadline as the chat text.
 """
 from __future__ import annotations
 
-from acb_skills.attachment_text import TEXT_PREVIEW_SUFFIXES, unsupported_sentence
+from acb_skills.attachment_text import LEGACY_OFFICE, TEXT_PREVIEW_SUFFIXES, unsupported_sentence
 from acb_skills.attachment_tools import parse_bounded, slides_bounded, table_bounded
 from fastapi.responses import JSONResponse
 
 #: The two sentences of ``attachment_tools._parse_text`` that mean "try again".
-LEGACY = frozenset({".doc", ".xls", ".ppt"})
 _RETRY = ("Another file is being read now", "Reading this file took too long")
 
 
@@ -42,7 +41,7 @@ async def text_response(data: bytes, suffix: str) -> JSONResponse:
     a sentence and a Download button, never hex.
     """
     kind = (suffix or "").lower()
-    if kind not in TEXT_PREVIEW_SUFFIXES or kind in LEGACY:
+    if kind not in TEXT_PREVIEW_SUFFIXES or kind in LEGACY_OFFICE:
         return JSONResponse(status_code=422, content={"detail": unsupported_sentence(kind)})
     got = await parse_bounded(data, kind, ocr=False)
     if isinstance(got, str):
