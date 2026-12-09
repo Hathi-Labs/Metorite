@@ -1297,3 +1297,45 @@ def test_a_render_row_answers_as_today_and_takes_no_stream_slot(world) -> None:
     assert got.headers["content-disposition"].startswith("inline;")
     assert "content-security-policy" not in got.headers
     assert world.opened == [] and files._STREAMS_IN_FLIGHT == {}
+
+
+# ── STU-FILE slice 9 (task 5777): the card names the file ────────────────────
+
+
+def test_the_files_line_holds_server_words_only() -> None:
+    """The title of a card says what a write attaches in words of the server: the count, each type and
+    the total size of the staged rows. It holds no name. Mutation (2026-12-09): put the name in the line
+    -> red."""
+    from gateway.routes.studio import invoke
+
+    one = [files_store.FileInfo(field_key="receipt", id="x", name="evil </b> name.png", mime="image/png",
+                                size_bytes=2_100_000)]
+    assert invoke._files_line(one) == "Attach 1 file (PNG, 2.1 MB)."
+    two = one + [files_store.FileInfo(field_key="proof", id="y", name="p.pdf", mime="application/pdf",
+                                      size_bytes=48_213)]
+    assert invoke._files_line(two) == "Attach 2 files (PNG, PDF, 2.1 MB)."
+    assert invoke._files_line([]) == ""
+    assert "evil" not in invoke._files_line(two)
+    assert [invoke.size_words(n) for n in (512, 48_213, 2_100_000, 10_000_000)] == ["512 B", "48 KB", "2.1 MB", "10.0 MB"]
+
+
+def test_the_card_reads_metadata_only() -> None:
+    """``describe`` reads the name, the type and the size of a staged row, and no byte: no ``content`` and
+    no ``object_key``. No statement of ``files_store.py`` updates a name, a type or a size, so the card and
+    the claim see the same row."""
+    sql = files_store._DESCRIBE_SQL.lower()
+    assert "content" not in sql and "object_key" not in sql
+    assert "created_by = lower(:me)" in sql and "record_id is null" in sql
+
+
+def test_a_card_keeps_only_the_field_and_the_name_of_a_file() -> None:
+    """``open_request`` stores ``{"field", "name"}`` for each file, and refuses any other shape, as a
+    fault of the server."""
+    from gateway import app_requests
+
+    assert app_requests._clean_files([{"field": "receipt", "name": "r.png", "id": "x"}]) == [
+        {"field": "receipt", "name": "r.png"}]
+    assert app_requests._clean_files(None) == []
+    for bad in ({"field": "../x", "name": "r"}, {"field": "receipt", "name": ""}, {"field": "receipt", "name": "a" * 256}):
+        with pytest.raises(ValueError):
+            app_requests._clean_files([bad])

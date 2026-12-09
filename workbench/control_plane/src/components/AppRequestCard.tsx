@@ -25,6 +25,10 @@
  *    text node, never inner HTML and never Markdown.
  * 3. **Text that other people wrote** is a value too, under the same mark.
  *
+ * STU-FILE Q3 (slice 9, task 5777): a Studio write that attaches a file. The title says "Attach 1 file (PNG,
+ * 2.1 MB)" in server words only. The name of each file is a value: one row under the mark, with the label of
+ * its field (`card.files`). The card never shows a file id.
+ *
  * A new card ignores a click for `ARM_MS`, as the approval card of the chat
  * does, so the second click of a double click never decides a card that the
  * member did not see.
@@ -105,7 +109,7 @@ export function AppRequestCardView({
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
-  const rows = payloadRows(request.call);
+  const rows = payloadRows(request.call, request.card.files);
   const hard = request.class === "C";
   const decide = (decision: AppRequestDecision) => {
     if (armed && !busy) onDecide(decision);

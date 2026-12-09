@@ -85,7 +85,8 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access, direct_proof
-from acb_common import get_settings
+from acb_auth import app_requests as request_store
+from acb_common import get_settings, object_store
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
@@ -1164,6 +1165,93 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
     assert got["state"] is not None and got["state"]["state"] == "approved"
     spends = [a for a in _audits(world) if a.get("request_id") and a["outcome"] == "ran"]
     assert [(a["files_claimed"], a["files_released"]) for a in spends] == [(1, 0)]
+
+
+# ── j3. The card names the file (slice 9, task 5777) ───────────────────────
+#
+# The title of the card holds server words only: the type and the size of the
+# staged rows. The names go in ``request.card.files``, as values. The digest
+# covers the call and the binding only.
+
+
+def _stored_request(world: Any, rid: str) -> dict[str, Any]:
+    """The stored request of one ask, with its digest and its binding."""
+    rows = _admin(world, "SELECT content_metadata->'request' AS r FROM pm_agent_run_activities "
+                         "WHERE id = CAST(:rid AS uuid)", rid=rid)
+    got = rows[0][0]
+    return got if isinstance(got, dict) else json.loads(got)
+
+
+async def _ask_only(world: Any, email: str, payload: Any) -> tuple[int, Any]:
+    invoke._IN_FLIGHT.clear()
+    return await _delegated(world, email, "change", payload)
+
+
+def test_r8_the_card_names_each_staged_file_and_the_spend_claims_those(world, cards, monkeypatch) -> None:
+    """STU-FILE Q3, slice 9. Owen stages a PDF and asks a card for a change that
+    names it. The title holds the server words "Attach 1 file (PDF, 5 KB).", and
+    ``card.files`` holds the field and the name. No part of the card holds the
+    file id. The ask reads no byte: each read of the store fails the test. The
+    digest equals the digest of the same call and binding, with no file text.
+    After Approve, the spend claims exactly the files that the card showed.
+    Mutation (2026-12-09): drop the ``files`` of ``_open_or_find`` -> red."""
+    def no_bytes(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the ask read the bytes of a file")
+    monkeypatch.setattr(object_store, "iter_chunks", no_bytes)
+    monkeypatch.setattr(object_store, "get_bytes", no_bytes)
+    payload: dict[str, Any] = {}
+
+    async def go() -> dict[str, Any]:
+        mine = await _stage(world.a, OWEN, world.pid, world.inv, "pdf", name="Receipt März.pdf")
+        payload.update({"id": world.r1, "data": {"title": "One", "pdf": {"id": mine}}})
+        status, asked = await _ask_only(world, OWEN, payload)
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+            await app_requests.decide(db, org=world.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        invoke._IN_FLIGHT.clear()
+        spent = await _delegated(world, OWEN, "change", None, rid)
+        return {"mine": mine, "rid": rid, "seen": seen, "spent": spent}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["title"] == f"Change a record of invoice. Attach 1 file (PDF, {invoke.size_words(len(PDF))})."
+    assert card["files"] == [{"field": "pdf", "name": "Receipt März.pdf"}]
+    assert got["mine"] not in json.dumps(card)
+    stored = _stored_request(world, got["rid"])
+    plain = request_store.call_digest(
+        invoke._door_call(world.pid, "change", "object:invoice.update", payload),
+        request_store.studio_binding(OWEN, invoke.REQUEST_APP, world.pid))
+    assert stored["digest"] == plain
+    status, answer = got["spent"]
+    assert status == 200, answer
+    claimed = _admin(world, "SELECT field_key, name FROM studio_record_files "
+                            "WHERE record_id = CAST(:r AS uuid) AND source = 'upload' ORDER BY created_at",
+                     r=world.r1)
+    assert [{"field": r[0], "name": r[1]} for r in claimed] == card["files"]
+
+
+def test_r8_a_file_of_another_member_or_field_adds_nothing_to_the_card(world, cards) -> None:
+    """STU-FILE Q3, slice 9. The card describes only a staged upload of the
+    member who asks, in the field that the write names. A file of Ben, and a
+    file of Owen that the write puts in another field, add no name and no
+    words to the title. Mutation (2026-12-09): drop the member bind of
+    ``_DESCRIBE_SQL`` -> red."""
+    async def go() -> dict[str, Any]:
+        bens = await _stage(world.a, BEN, world.pid, world.inv, "receipt", name="Ben.pdf")
+        other = await _stage(world.a, OWEN, world.pid, world.inv, "pdf", name="Other field.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r2, "data": {
+            "receipt": {"id": bens}, "photos": [{"id": other}]}})
+        assert status == 202, asked
+        async with tenant_session(world.a) as db:
+            return await app_requests.read_request(db, org=world.a, member=OWEN,
+                                                   request_id=str(asked["request_id"]))
+
+    card = _run(world, go)["card"]
+    assert card["title"] == "Change a record of invoice."
+    assert "files" not in card
 
 
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────

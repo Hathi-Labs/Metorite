@@ -64,7 +64,7 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -262,6 +262,26 @@ def _unshowable(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_unshowable(v) for v in value)
     return False
+
+
+#: STU-FILE Q3. The most files of one card: the file fields of one write.
+MAX_CARD_FILES = 100
+_CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
+
+
+def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, str]]:
+    """STU-FILE Q3. The files of a card as ``{"field", "name"}``, and nothing
+    else. The caller reads them from the staged rows, so a bad shape is a fault
+    of the server, never of the agent."""
+    out: list[dict[str, str]] = []
+    for f in files or ():
+        field, name = f.get("field"), f.get("name")
+        if not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)                 or not isinstance(name, str) or not 0 < len(name) <= 255:
+            raise ValueError("a file of a card is a field key and a name")
+        out.append({"field": field, "name": name})
+    if len(out) > MAX_CARD_FILES:
+        raise ValueError("a card names at most 100 files")
+    return out
 
 
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -782,6 +802,7 @@ async def open_request(
     app_name: str = "",
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
+    files: Sequence[Mapping[str, Any]] | None = None,
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -796,6 +817,12 @@ async def open_request(
     *held* links the request to one row of a held card. A caller that
     passes neither gets the request of before, with the expiry of
     :data:`REQUEST_TTL` and one unit of the cap.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the staged uploads that a
+    Studio write claims, as ``{"field", "name"}``. They go in
+    ``request.card.files``, only when there is one, so the card of each
+    other request stays the same. The card shows each name as a value under
+    the mark of the agent. The digest covers the call and the binding only.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -817,6 +844,7 @@ async def open_request(
     if str(bound or "") != org_id:
         raise ValueError("the org is not the org of the bound session")
 
+    card_files = _clean_files(files)
     stored = _clean_call(call)
     if _unshowable(stored):
         raise _refuse(422, BAD_ARGS,
@@ -877,6 +905,7 @@ async def open_request(
             "title": title or op,
             "class_line": CLASS_LINES[cls].format(app=name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
+            **({"files": card_files} if card_files else {}),
         },
         "expires_at": expires,
     }

@@ -2771,10 +2771,15 @@ def _ask_key(digest: str) -> str:
 
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
-                        out: _Outcome) -> app_requests.Opened:
+                        out: _Outcome,
+                        files: list[files_store.FileInfo] | None = None) -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
-    the closed requests of the change."""
+    the closed requests of the change.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the staged uploads that the
+    write would claim. The title gets the server words of :func:`_files_line`,
+    and ``card.files`` gets each field and name. Neither part is in the digest."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -2784,12 +2789,67 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         db, org=org, member=member, source="studio", app=REQUEST_APP,
         subject=package.id, op=out.action, cls=str(out.cls), call=call,
         idempotency_key=_ask_key(digest), connection_id=None,
-        via=REQUEST_VIA, title=_card_title(ref), app_name=package.name)
+        via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(files or [])))),
+        app_name=package.name,
+        files=[{"field": f.field_key, "name": f.name} for f in files or []])
 
 
 def _card_title(ref: UsesRef) -> str:
     """The title of the card, from the verb and the object name."""
     return CARD_TITLES[str(ref.op)].format(object=ref.object)
+
+
+#: STU-FILE Q3. The short name of each type that an upload stores.
+FILE_TYPE_WORDS: dict[str, str] = {"application/pdf": "PDF", "image/png": "PNG", "image/jpeg": "JPEG"}
+#: A file id of a value of a ``file`` field, as the store keeps it.
+_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+
+
+def size_words(size: int) -> str:
+    """The size as a member reads it: ``512 B``, ``48 KB``, ``2.1 MB``. A KB is
+    1,000 bytes, as the kit ``sizeText`` counts it."""
+    if size < 1000:
+        return f"{size} B"
+    if size < 1_000_000:
+        return f"{max(1, int(size / 1000 + 0.5))} KB"
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def _files_line(files: list[files_store.FileInfo]) -> str:
+    """STU-FILE Q3, the card. The server words of the files that a write
+    attaches: ``Attach 1 file (PNG, 2.1 MB).`` The type and the size come from
+    the staged rows, never from the screen. The line holds no name: a name is
+    a value, and the card shows it under the mark of the agent."""
+    if not files:
+        return ""
+    kinds = ", ".join(dict.fromkeys(FILE_TYPE_WORDS.get(f.mime, "file") for f in files))
+    noun = "file" if len(files) == 1 else "files"
+    return f"Attach {len(files)} {noun} ({kinds}, {size_words(sum(f.size_bytes for f in files))})."
+
+
+async def _ask_files(db: Any, member: str, package: packages_store.Package, obj: Any,
+                     body: Mapping[str, Any]) -> list[files_store.FileInfo]:
+    """STU-FILE Q3, the card. The staged uploads of *member* that the write of
+    *body* names in a ``file`` field of *obj*. It reads metadata only
+    (:func:`files_store.describe`), and no byte. A file of another member,
+    field, object or package adds nothing, and so does a file that the record
+    already holds."""
+    data = body.get("data")
+    if not isinstance(data, Mapping):
+        return []
+    wanted: list[tuple[str, str]] = []
+    for f in obj.fields:
+        if f.type != "file" or f.key not in data:
+            continue
+        items = data[f.key] if isinstance(data[f.key], list) else [data[f.key]]
+        for item in items:
+            fid = item.get("id") if isinstance(item, Mapping) else None
+            if isinstance(fid, str) and _FILE_ID.fullmatch(fid) and (f.key, fid) not in wanted:
+                wanted.append((f.key, fid))
+    if not wanted:
+        return []
+    return await files_store.describe(db, member, package_id=package.id, object_id=obj.id,
+                                      wanted=wanted)
 
 
 def _ask_refused(exc: HTTPException) -> _Fail:
@@ -2847,8 +2907,11 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
         call = _door_call(package.id, out.action, out.uses, body)
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
+            # STU-FILE Q3: the card names the staged files that the write claims.
+            files = await _ask_files(db, member, package, obj, body)
             out.asked = await _open_or_find(db, org=org, member=member, package=package,
-                                            ref=ref, call=call, binding=binding, out=out)
+                                            ref=ref, call=call, binding=binding, out=out,
+                                            files=files)
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)

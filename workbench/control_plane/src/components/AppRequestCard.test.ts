@@ -315,3 +315,49 @@ describe("who asks (STU-L1d D3)", () => {
     expect(out).not.toContain("lucide-hammer");
   });
 });
+
+// STU-FILE Q3 (slice 9, task 5777). The title holds server words only. The name of each file is a value under the
+// mark, and the card never shows a file id. Mutations, each run once (2026-12-09): put the names in the title row
+// -> "a name is a value and never part of the title" turns red. Drop the masking of the file fields -> "never
+// shows the id" turns red.
+describe("the card names the file (STU-FILE Q3)", () => {
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const NAME = "receipt <b>march</b>.png";
+  const filed = request({
+    source: "studio", app: "studio", client_via: "studio:door",
+    card: { app_name: "Expense claims", title: "Change a record of expense. Attach 1 file (PNG, 2.1 MB).", client: "Studio",
+      files: [{ field: "receipt", name: NAME }] },
+    call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { amount: 120, receipt: { id: FID } } } },
+  });
+
+  it("a name is a value and never part of the title", () => {
+    const out = html({ request: filed, asker: "app" });
+    const title = out.slice(0, out.indexOf("data-app-request-payload"));
+    expect(title).toContain("Change a record of expense. Attach 1 file (PNG, 2.1 MB).");
+    expect(title).not.toContain("receipt &lt;b&gt;march");
+    const payload = out.slice(out.indexOf("data-app-request-payload"));
+    expect(payload.indexOf(APP_TEXT_MARK)).toBeLessThan(payload.indexOf('data-app-request-field="file:0"'));
+    expect(payload).toContain("receipt &lt;b&gt;march&lt;/b&gt;.png");
+    expect(out).not.toContain("<b>march</b>");
+  });
+
+  it("never shows the id of a file, and keeps each other value of the write", () => {
+    const out = html({ request: filed });
+    expect(out).not.toContain(FID);
+    expect(out).toContain("amount");
+    const rows = payloadRows(filed.call, filed.card.files);
+    expect(rows.map((r) => r.key)).toEqual(["target", "body:id", "body:data", "file:0"]);
+    expect(rows.find((r) => r.key === "body:data")?.value).toBe(JSON.stringify({ amount: 120 }, null, 2));
+    // A write of the file alone keeps no empty data row.
+    const alone = payloadRows({ body: { id: RID, data: { receipt: { id: FID } } } }, [{ field: "receipt", name: "r.png" }]);
+    expect(alone.map((r) => r.key)).toEqual(["body:id", "file:0"]);
+  });
+
+  it("drops each bidi control from a name, and draws a card with no files as before", () => {
+    const rows = payloadRows({ body: { data: { receipt: { id: FID } } } }, [{ field: "receipt", name: "invoice\u202efdp.exe" }]);
+    expect(rows.at(-1)?.value).toBe("invoicefdp.exe");
+    expect(payloadRows(request().call)).toEqual(payloadRows(request().call, undefined));
+    expect(payloadRows(request().call, [{ bad: 1 } as never])).toEqual(payloadRows(request().call));
+  });
+});

@@ -36,12 +36,24 @@ export interface AppRequestCall {
   if_match?: string | null;
 }
 
+/**
+ * STU-FILE Q3 (slice 9, task 5777). One file that a Studio write attaches: the key of its field, and its name.
+ * The gateway reads both from the staged row (`files_store.describe`). The name is the name of the file that
+ * the member picked, so the card shows it as a value under the mark, never in the title.
+ */
+export interface AppRequestFile {
+  field: string;
+  name: string;
+}
+
 /** The server's words for the card. */
 export interface AppRequestCardWords {
   app_name?: string;
   title?: string;
   class_line?: string;
   client?: string;
+  /** STU-FILE Q3. The files that the write attaches. Absent on each other card. */
+  files?: AppRequestFile[];
 }
 
 /** One request, as `GET /agent-access/requests` gives it. */
@@ -128,6 +140,18 @@ function fieldLabel(rawKey: string): string {
   return FRAME_LABELS.has(label.trim().toLowerCase()) ? `Field "${key}"` : label;
 }
 
+/** STU-FILE Q3. The files of a card that have the right shape. Any other entry is dropped. */
+export function cardFiles(files: unknown): AppRequestFile[] {
+  if (!Array.isArray(files)) return [];
+  return files.filter((f): f is AppRequestFile =>
+    !!f && typeof f === "object" && typeof (f as AppRequestFile).field === "string" && typeof (f as AppRequestFile).name === "string");
+}
+
+/** `data` with each key of `drop` taken out. */
+function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !drop.has(k)));
+}
+
 /**
  * The rows of the call, in a fixed order: the target, each query pair, the
  * version, then each field of the body. Every value shows, whole.
@@ -135,8 +159,14 @@ function fieldLabel(rawKey: string): string {
  * Each row of the agent has a key of its own kind (`query:<key>`,
  * `body:<key>`), so no field can share the key of the `target` or `if_match`
  * row of the frame (review P3-3).
+ *
+ * STU-FILE Q3 (slice 9). With `files`, the card names each file by its name, in a row `file:<n>` with the
+ * label of its field. The value of each field that `files` names leaves the `data` row, so the card never
+ * shows a file id. A `data` row that holds nothing else goes.
  */
-export function payloadRows(call: AppRequestCall): PayloadRow[] {
+export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFile[] | null): PayloadRow[] {
+  const named = cardFiles(files);
+  const fileFields = new Set(named.map((f) => f.field));
   const rows: PayloadRow[] = [];
   if (call.path) {
     rows.push({ key: "target", label: "Target", value: valueText(`${call.method ?? ""} ${call.path}`.trim()) });
@@ -147,12 +177,20 @@ export function payloadRows(call: AppRequestCall): PayloadRow[] {
   if (call.if_match) rows.push({ key: "if_match", label: "Version", value: valueText(call.if_match) });
   const body = call.body;
   if (body && typeof body === "object" && !Array.isArray(body)) {
-    for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    for (const [key, raw] of Object.entries(body as Record<string, unknown>)) {
+      let value = raw;
+      if (key === "data" && fileFields.size && raw && typeof raw === "object" && !Array.isArray(raw)) {
+        value = without(raw as Record<string, unknown>, fileFields);
+        if (Object.keys(value as Record<string, unknown>).length === 0) continue;
+      }
       rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
     }
   } else if (body !== undefined && body !== null) {
     rows.push({ key: "body", label: "Body", value: valueText(body) });
   }
+  named.forEach((f, i) => {
+    rows.push({ key: `file:${i}`, label: fieldLabel(f.field), value: valueText(f.name) });
+  });
   return rows;
 }
 
