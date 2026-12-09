@@ -203,6 +203,45 @@ def _op_strings(node: ast.AST, docs: set[int]) -> list[ast.Constant]:
             and any(op in n.value for op in OPS)]
 
 
+def _holders(tree: ast.Module, docs: set[int]) -> dict[str, ast.AST]:
+    """Each module or class constant whose value holds an operator."""
+    out: dict[str, ast.AST] = {}
+    scopes = [tree.body] + [n.body for n in tree.body if isinstance(n, ast.ClassDef)]
+    for body in scopes:
+        for node in body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and _has_op(node.value, docs):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                out |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+    return out
+
+
+def _runs(unit: ast.AST, vector: set[str], docs: set[int]) -> list[ast.Call]:
+    """The calls of *unit* that send a statement with a distance operator."""
+    local: set[str] = set()
+    for _ in range(3):  # a local that holds the SQL, or a part of it
+        for node in ast.walk(unit):
+            if isinstance(node, ast.Assign) and (
+                    _has_op(node.value, docs) or _names(node.value) & (vector | local)):
+                local |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    return [n for n in ast.walk(unit) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and n.func.attr in RUN_ATTRS
+            and any(_has_op(a, docs) or _names(a) & (vector | local)
+                    for a in [*n.args, *[k.value for k in n.keywords]])]
+
+
+def _unhelped(unit: ast.AST, runs: list[ast.Call]) -> list[ast.Call]:
+    """Each run with no helper call before it, on its session, in its block."""
+    parents = _parents(unit)
+    helpers = [n for n in ast.walk(unit) if isinstance(n, ast.Call) and _is_helper(n)]
+    return [
+        run for run in runs if not any(
+            (h.lineno, h.col_offset) < (run.lineno, run.col_offset)
+            and h.args and ast.unparse(h.args[0]) == ast.unparse(run.func.value)
+            and _block(h, parents) == _block(run, parents)
+            for h in helpers)]
+
+
 def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
                 ) -> tuple[list[str], set[tuple[str, str]], set[tuple[str, str]]]:
     """``(violations, readers with the helper, exempt readers)`` of one file.
@@ -216,14 +255,7 @@ def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
     tree = ast.parse(source)
     docs = _docstrings(tree)
     units = _units(tree)
-    holders: dict[str, ast.AST] = {}  # a module or class constant that holds an operator
-    scopes = [tree.body] + [n.body for n in tree.body if isinstance(n, ast.ClassDef)]
-    for body in scopes:
-        for node in body:
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
-                    and _has_op(node.value, docs):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                holders |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+    holders = _holders(tree, docs)
     builders = {name.split(".")[-1] for name, unit in units if _has_op(unit, docs)}
     bad: list[str] = []
     helped: set[tuple[str, str]] = set()
@@ -232,32 +264,15 @@ def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
     referenced: set[str] = set()
     for name, unit in units:
         vector = (set(holders) | builders) - {name.split(".")[-1]}
-        local: set[str] = set()
-        for _ in range(3):  # a local that holds the SQL, or a part of it
-            for node in ast.walk(unit):
-                if isinstance(node, ast.Assign) and (
-                        _has_op(node.value, docs) or _names(node.value) & (vector | local)):
-                    local |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-        runs = [n for n in ast.walk(unit) if isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute) and n.func.attr in RUN_ATTRS
-                and any(_has_op(a, docs) or _names(a) & (vector | local)
-                        for a in [*n.args, *[k.value for k in n.keywords]])]
+        runs = _runs(unit, vector, docs)
         if not runs:
             continue
         readers.add(name)
         referenced |= _names(unit) & vector
-        key = (path, name)
-        if key in not_ann:
-            exempt.add(key)
+        if (path, name) in not_ann:
+            exempt.add((path, name))
             continue
-        parents = _parents(unit)
-        helpers = [n for n in ast.walk(unit) if isinstance(n, ast.Call) and _is_helper(n)]
-        unhelped = [
-            run for run in runs if not any(
-                (h.lineno, h.col_offset) < (run.lineno, run.col_offset)
-                and h.args and ast.unparse(h.args[0]) == ast.unparse(run.func.value)
-                and _block(h, parents) == _block(run, parents)
-                for h in helpers)]
+        unhelped = _unhelped(unit, runs)
         bad += [
             f"{path}:{run.lineno} {name} runs a pgvector distance statement with no "
             f"{HELPER}(<the same session>) before it in the same block. Call "
@@ -265,21 +280,18 @@ def scan_module(source: str, path: str, not_ann: dict[tuple[str, str], str]
             "with the reason that no vector index serves it."
             for run in unhelped]
         if not unhelped:
-            helped.add(key)
+            helped.add((path, name))
     # Each string with an operator: in a reader, or in a constant or a unit
     # that a reader names. Else the scan cannot see where it runs.
-    covered: set[int] = set()
-    for name, unit in units:
-        if name in readers or name.split(".")[-1] in referenced:
-            covered |= {id(c) for c in _op_strings(unit, docs)}
-    for const, node in holders.items():
-        if const in referenced:
-            covered |= {id(c) for c in _op_strings(node, docs)}
-    for c in _op_strings(tree, docs):
-        if id(c) not in covered:
-            bad.append(f"{path}:{c.lineno} holds a pgvector distance SQL that no reader of "
-                       f"this file runs (a reader calls one of {sorted(RUN_ATTRS)}). Run it "
-                       "in this file, after the helper, or name its reader here.")
+    covered = {id(c) for name, unit in units
+               if name in readers or name.split(".")[-1] in referenced
+               for c in _op_strings(unit, docs)}
+    covered |= {id(c) for const, node in holders.items() if const in referenced
+                for c in _op_strings(node, docs)}
+    bad += [f"{path}:{c.lineno} holds a pgvector distance SQL that no reader of this "
+            f"file runs (a reader calls one of {sorted(RUN_ATTRS)}). Run it in this "
+            "file, after the helper, or name its reader here."
+            for c in _op_strings(tree, docs) if id(c) not in covered]
     return bad, helped, exempt
 
 
