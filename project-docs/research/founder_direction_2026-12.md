@@ -96,8 +96,8 @@ The owner moved the focus from direction to execution. Mira prepares the work th
 
 | Source | What it does | What we take | Source type |
 |---|---|---|---|
-| Vendors of quote automation: NeenOpal, Cassidy, Digifabster, Wonderchat, Sia Partners | Read an enquiry, find the items, and draft a quote | A person reviews each price before the quote goes out. Every vendor keeps this step | Vendor pages. **Not verified:** their time savings are self-reported |
-| Superhuman "Auto Drafts" | Puts a ready reply in the thread. It never sends without a tap | The draft lives where the person already reads. One tap sends it. This is rung 1 | Product page, found by search |
-| LangChain "Agent Inbox" | One inbox for each act that an agent holds for a person | Not taken. Prepared work goes to My Day and the app of each object, and we add no second inbox | Project page, found by search |
+| Vendors of quote automation: NeenOpal, Cassidy, Digifabster, Wonderchat, Sia Partners | Read an enquiry, find the items, and draft a quote | A person reviews each price before the quote goes out. Every vendor keeps this step | **Not verified.** Search results. The time savings are self-reported |
+| Superhuman "Auto Drafts" | Puts a ready reply in the thread. It never sends without a tap | The draft lives where the person already reads. One tap sends it. This is rung 1 | **Not verified.** A search result, and the page was not read |
+| LangChain "Agent Inbox" | One inbox for each act that an agent holds for a person | Not taken. Prepared work goes to My Day and the app of each object, and we add no second inbox | **Not verified.** A search result, and the page was not read |
 
 **What prepared work takes, in one list.** A draft in the place where the person works. A person approves each outside send. One card for one thread, and at most 5 cards of one kind. `specs/proactive_agent.md` §13 holds the rule and the ladder.

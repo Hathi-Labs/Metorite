@@ -7206,7 +7206,7 @@ Owning section: **`specs/proactive_agent.md` §13**. Board: the epic "PW · Prep
 
 1. Mira prepares work across sales, finance, operations, service and internal follow-up: a reply draft, a document, a task. A person approves each act that leaves the company, moves money or writes the books. This restates D131 rule 4 and D124.2. It adds no new gate. An internal act that can be undone stays ungated (D131 "Act and report").
 2. Prepared work lives in the surfaces that exist. They are the email drafts (`email_ai_drafts`), the My Day groups "Needs you" and "Ready for you", and the held card. `pm_decisions` holds an ask to a named second approver. D262 adds no app and no approval stack.
-3. **Access, option (a) now.** A routine that reads the books reaches only the admin who connected them (`proactive_loop.md` §8.5). A narrow read of one member's own records is option (b). It is a later HIGH slice, with its own decision.
+3. **Access, option (a) now.** A routine that reads the books reaches only the admin who connected them (`proactive_loop.md` §8.5). Option (b) is a narrow read: a named role sees named figures from the books. It is a later HIGH slice, with its own decision.
 4. Direction stays optional. D262 adds no Compass app, and a company needs no setup to use Aroh.
 5. Rung 1 is the drafted follow-up on the `no_answer` card.
 
