@@ -274,7 +274,9 @@ _DROP_SQL = (
 #: ⚠️ ``'upload'`` is a SQL literal, never a bind: ``->>`` is not leakproof,
 #: so the planner can use the partial index only when it proves the predicate
 #: of the index from this text, and a generic plan has no value of a bind.
-#: The R8 test reads the plan of this exact statement as the app role.
+#: The R8 test reads the plan of this exact statement as the app role. The
+#: bound org filters it beside RLS, as each statement of this module does. The
+#: app role keeps the same index condition, and the org check is a filter.
 #: ⚠️ The member compares as plain text, never as ``lower(user_email)``. The
 #: upload route (slice 2) writes ``user_email`` lower-cased and trimmed, and
 #: :func:`upload_rate` binds *me* the same way. ``lower()`` on the column is
@@ -284,7 +286,8 @@ _DROP_SQL = (
 UPLOAD_RATE_SQL = (
     "SELECT count(*) FILTER (WHERE at > now() - interval '1 minute'), count(*) "
     "FROM app_audit "
-    "WHERE app_id = CAST(:pid AS uuid) AND user_email = :me "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:pid AS uuid) "
+    "AND user_email = :me "
     "AND at > now() - interval '1 day' "
     "AND detail->>'op' = 'upload' AND detail->>'outcome' = 'ok'"
 )

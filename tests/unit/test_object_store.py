@@ -26,6 +26,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from acb_common import get_settings
@@ -157,6 +158,69 @@ async def test_every_read_checks_the_tenant_before_any_call(cfg, org_a, monkeypa
     with pytest.raises(store.ObjectKeyRefused):
         await store.iter_chunks(theirs)  # refused at the call, before any status
     assert called == []
+
+
+class _Body:
+    """A stand-in for the open body of the store: it reads and counts closes."""
+
+    def __init__(self, data: bytes = b"abcdef", fail: bool = False) -> None:
+        self._data, self._fail, self.closes = io.BytesIO(data), fail, 0
+
+    def read(self, n: int) -> bytes:
+        if self._fail:
+            raise OSError("the store hung up")
+        return self._data.read(n)
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+@pytest.fixture
+def opened(cfg, org_a, monkeypatch) -> list[_Body]:
+    """Each body that ``iter_chunks`` opens, with no store."""
+    bodies: list[_Body] = []
+
+    def _open(key: str, byte_range: Any) -> _Body:
+        bodies.append(_Body(fail=getattr(_open, "fail", False)))
+        return bodies[-1]
+
+    monkeypatch.setattr(store, "_sync_open", _open)
+    return bodies
+
+
+async def test_the_chunks_close_the_body_when_closed_before_the_first_read(opened) -> None:
+    """STU-FILE slice 4 review. An async generator that never starts never runs
+    its ``finally``, so an answer dropped before its first chunk left the body
+    of the store open. ``Chunks.aclose`` closes it before any read, once.
+    Mutation: make ``iter_chunks`` return an async generator again, and this
+    goes red."""
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    assert isinstance(chunks, store.Chunks) and opened[0].closes == 0
+    await chunks.aclose()
+    await chunks.aclose()
+    assert opened[0].closes == 1 and chunks.closed
+    assert [c async for c in chunks] == []
+
+
+async def test_the_chunks_close_the_body_at_the_end_and_at_a_fault(opened) -> None:
+    chunks = await store.iter_chunks(store.new_key("studio-files"), chunk_size=4)
+    assert [c async for c in chunks] == [b"abcd", b"ef"]
+    assert opened[0].closes == 1
+    _open = store._sync_open
+    _open.fail = True  # type: ignore[attr-defined]
+    broken = await store.iter_chunks(store.new_key("studio-files"))
+    with pytest.raises(OSError):
+        await broken.__anext__()
+    assert opened[1].closes == 1 and broken.closed
+
+
+async def test_the_chunks_close_the_body_when_dropped_unread(opened) -> None:
+    import gc
+
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    del chunks
+    gc.collect()
+    assert opened[0].closes == 1
 
 
 # ── The flag and the sign-in rules ─────────────────────────────────────────

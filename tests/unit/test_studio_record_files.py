@@ -754,19 +754,20 @@ def test_each_sql_text_is_a_module_constant() -> None:
         assert call.args[0].id in names, call.args[0].id
 
 
-_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+studio_record_files\b")
+_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|app_audit)\b")
 
 
 def test_each_upload_statement_names_the_bound_org() -> None:
-    """R5. Each statement that reads, changes or deletes rows of the table
-    filters on the bound org, once for each place that names the table (a
-    subselect too). No INSERT names the org: the column DEFAULT reads the bound
-    tenant. Mutation: drop the org filter of the subselect of the stale sweep,
-    and this goes red."""
+    """R5. Each statement that reads, changes or deletes rows of the table, or
+    reads ``app_audit`` (the rate), filters on the bound org, once for each
+    place that names a table (a subselect too). No INSERT names the org: the
+    column DEFAULT reads the bound tenant. Mutation: drop the org filter of the
+    subselect of the stale sweep, or of ``UPLOAD_RATE_SQL``, and this goes red."""
     bound = f"organization_id = {files_store._BOUND_ORG}"
     seen = 0
+    assert "FROM app_audit" in files_store.UPLOAD_RATE_SQL
     for name, sql in _sql_constants().items():
-        if "studio_record_files" not in sql:
+        if "studio_record_files" not in sql and "app_audit" not in sql:
             continue
         seen += 1
         if sql.startswith("INSERT INTO studio_record_files"):
@@ -776,23 +777,33 @@ def test_each_upload_statement_names_the_bound_org() -> None:
             continue
         refs = len(_TABLE_REF.findall(sql))
         assert refs >= 1 and sql.count(bound) >= refs, name
-    assert seen >= 13
+    assert seen >= 14
 
 
 #: The columns that no statement may change once a row exists (STU-FILE Q3).
 _FROZEN = ("name", "mime", "size_bytes", "object_key", "sha256")
+#: The SET clause of an UPDATE, with or without an alias (``UPDATE t AS f
+#: SET``, ``UPDATE t f SET``, ``UPDATE ONLY t SET``), and of an upsert
+#: (``DO UPDATE SET``), up to the next clause.
 _SET_CLAUSE = re.compile(
-    r"\b(?:UPDATE\s+\w+|DO\s+UPDATE)\s+SET\s+(.*?)(?=\bWHERE\b|\bRETURNING\b|\bFROM\b|$)",
+    r"\b(?:UPDATE\s+(?:ONLY\s+)?[\w.]+(?:\s+(?:AS\s+)?(?!SET\b)\w+)?|DO\s+UPDATE)"
+    r"\s+SET\s+(.*?)(?=\bWHERE\b|\bRETURNING\b|\bFROM\b|$)",
     re.IGNORECASE | re.DOTALL)
+#: The column list of the row form ``SET (a, b) = (...)``.
+_SET_ROW = re.compile(r"\(([^()]*)\)\s*=", re.DOTALL)
 
 
 def _frozen_writes(sql: str) -> list[str]:
-    """The frozen columns that a SET of *sql* assigns: a plain UPDATE, and an
-    upsert with ``ON CONFLICT ... DO UPDATE SET``."""
+    """The frozen columns that a SET of *sql* assigns: a plain UPDATE (an
+    alias too), an upsert with ``ON CONFLICT ... DO UPDATE SET``, a column
+    with an alias prefix, and the row form ``SET (a, b) = (...)``."""
     hits: list[str] = []
     for clause in _SET_CLAUSE.findall(sql):
+        rows = [c.strip().rsplit(".", 1)[-1].lower() for group in _SET_ROW.findall(clause)
+                for c in group.split(",")]
         for column in _FROZEN:
-            if re.search(rf"(?:^|[\s,(]){column}\s*=", clause, re.IGNORECASE):
+            if column in rows or re.search(rf"(?:^|[\s,(.]){column}\s*=", clause,
+                                           re.IGNORECASE):
                 hits.append(column)
     return hits
 
@@ -807,13 +818,24 @@ def test_the_frozen_scan_sees_each_form() -> None:
                 "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
                 "INSERT INTO studio_record_files (id) VALUES (:i) ON CONFLICT (object_key) "
                 "DO UPDATE SET object_key = EXCLUDED.object_key, sha256 = EXCLUDED.sha256 "
-                "RETURNING id"):
+                "RETURNING id",
+                # An alias, with AS and without, and a column with the alias prefix.
+                "UPDATE studio_record_files AS f SET record_id = :r, name = :n WHERE f.id = :i",
+                "UPDATE studio_record_files f SET mime = :m WHERE f.id = :i",
+                "UPDATE ONLY studio_record_files SET size_bytes = 1",
+                "UPDATE studio_record_files AS f SET f.name = :n",
+                # The row form.
+                "UPDATE studio_record_files SET (record_id, name) = (:r, :n) WHERE id = :i",
+                "UPDATE studio_record_files AS f SET (record_id,\n sha256) = "
+                "(SELECT :r, :h) WHERE f.id = :i"):
         assert _frozen_writes(bad), bad
     for good in ("UPDATE studio_record_files SET record_id = :r WHERE name = :n "
                  "AND mime = :m RETURNING name, size_bytes",
                  "UPDATE studio_record_files SET released_at = now() WHERE sha256 = :s",
                  "INSERT INTO studio_record_files (name, mime) VALUES (:n, :m) "
-                 "ON CONFLICT DO NOTHING"):
+                 "ON CONFLICT DO NOTHING",
+                 "UPDATE studio_record_files AS f SET (record_id, released_at) = "
+                 "(:r, now()) WHERE f.name = :n"):
         assert _frozen_writes(good) == [], good
 
 
@@ -1135,6 +1157,50 @@ def test_the_stream_slot_goes_back_on_a_disconnect_of_asgi_2_3(world, store) -> 
     asyncio.run(go())
     assert sent == [UPLOAD_BYTES[0]]
     assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_an_answer_dropped_before_the_first_chunk_closes_the_body_of_the_store(
+        world, store, monkeypatch) -> None:
+    """STU-FILE slice 4 review. The client leaves before the first chunk: the
+    send of the status fails. The route closes the chunks of the seam, and
+    ``object_store.Chunks`` closes the body of the store, which an async
+    generator that never started could not do. The slot goes back too.
+    Mutation: let ``_HeldStream.aclose`` skip the close of the chunks, and this
+    goes red. ``test_object_store.py`` holds the seam half."""
+    from acb_common import object_store
+
+    bodies: list[Any] = []
+
+    class _Body:
+        closes = 0
+
+        def read(self, n: int) -> bytes:  # pragma: no cover - never read
+            raise AssertionError("no read")
+
+        def close(self) -> None:
+            self.closes += 1
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        bodies.append(_Body())
+        return object_store.Chunks(bodies[-1], 4)
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    world.reach = _owner()
+    _, resp = _call()
+
+    async def receive() -> Any:  # pragma: no cover - spec 2.4 never reads
+        return {"type": "http.request"}
+
+    async def send(message: dict[str, Any]) -> None:
+        raise OSError("the client left before the first chunk")
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET"}
+    from starlette.requests import ClientDisconnect
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(resp(scope, receive, send))
+    assert [b.closes for b in bodies] == [1]
+    assert files._STREAMS_IN_FLIGHT == {}
 
 
 def test_the_stream_slot_goes_back_when_the_answer_is_never_read(world, store) -> None:
