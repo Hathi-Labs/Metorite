@@ -32,7 +32,7 @@ import {
 import { emptyLineOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel } from "@/lib/studio/installWords";
 
 function Section({ section }: { section: ConsentSection }) {
-  const { key, label, lines } = section;
+  const { key, label, lines, detail } = section;
   return (
     <div className="grid grid-cols-1 gap-0.5 py-1.5 sm:grid-cols-[11rem_1fr] sm:gap-3" data-consent-row={key}>
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
@@ -51,6 +51,13 @@ function Section({ section }: { section: ConsentSection }) {
             ))}
           </ul>
         )}
+        {detail ? (
+          <div className="mt-1">
+            <CollapsibleSection label="Show the detail" defaultOpen={false} keepMounted>
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">{detail}</pre>
+            </CollapsibleSection>
+          </div>
+        ) : null}
       </dd>
     </div>
   );

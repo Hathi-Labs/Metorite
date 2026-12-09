@@ -5,12 +5,16 @@
  *
  * Mutation 1: map the keys through a fixed list in `sectionsOf`. "draws a key that it does not know" turns red.
  * Mutation 2: drop a row of `plainSummaryOf`. "says the Support desk in six plain rows" turns red.
- * Mutation 3: show the raw shapes. "gives the rules and layout one line" turns red.
+ * Mutation 3: draw one line for the shapes. "keeps the rules and layout whole in the fold" turns red.
+ * Mutation 4: drop a term from the detail. "shows each term that the app gets" turns red.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import { type ConsentAnswer, parseConsent } from "./installConsent";
-import { SHAPES_LINE, linesOf, pluralOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel } from "./installWords";
+import { labelOf, linesOf, pluralOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel } from "./installWords";
 
 const answer = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   scope_kind: "org", scope: "org", version: 2, installed_version: null,
@@ -50,30 +54,27 @@ describe("sectionsOf in words", () => {
     expect(linesOf({ runtime: { kind: "python", packages: { numpy: "1.2" } } })).toEqual(
       [{ lead: "Runtime", text: "Type: python, Libraries: (numpy: 1.2)" }]);
   });
-  it("gives the rules and layout one line, with no raw JSON and no count", () => {
+  it("keeps the rules and layout whole in the fold, as the panel of before does", () => {
     const [row] = sectionsOf({ shapes: { fields: { "a.b": "{}", "a.c": "{}" }, mode: "strict", gone: null } });
     expect(row.label).toBe("Rules and layout");
-    expect(row.lines).toEqual([{ lead: null, text: SHAPES_LINE }]);
+    expect(row.lines).toEqual([{ lead: null, text: "Fields: 2" }, { lead: null, text: "Mode: strict" }]);
+    expect(row.detail).toContain("Mode strict");
     expect(sectionsOf({ shapes: {} })[0].lines).toEqual([]);
   });
 });
 
-/** The consent of the Support desk of the owner: two objects, one of them `ticket_reply`. The Python twin holds the same case. */
-export const SUPPORT_DESK = {
-  reads: [{ object: "ticket", ops: ["get", "list"] }, { object: "ticket_reply", ops: ["list"] }],
-  writes: [{ object: "ticket", ops: ["create", "update"] }, { object: "ticket_reply", ops: ["create"] }],
-  links: [],
-  sends: { integrations: ["gmail"], mcp_tools: [], workflows: [], logic: [], door_ops: [], unknown: [], app_workflows: [] },
-  connections: { providers: ["gmail"], mcp_servers: [], needs: [{ name: "gmail", as: "member", scopes: null }], unknown: [] },
-  viewers: { roles: ["agent", "admin"], restricted: [], open: ["ticket", "ticket_reply"], access: {} },
-  knowledge: [],
-  hooks: { extends: null, contributes: [], slots: [], needs: [], overrides: [] },
-  runtime: { kind: "none", packages: {} },
-  sensitive_fields: [{ object: "ticket", field: "customer_email" }],
-  unclassified: {},
-  shapes: { app: { name: '"Support desk"' }, action_sets: { a: "{}" }, fields: { "ticket.subject": "{}" }, view_sources: { t: "{}" } },
-  run_as: null,
+/**
+ * The consent of the Support desk of the owner, from the file that the Python fence reads too
+ * (`test_studio_install_tool.py`), so the two twins hold one case and cannot drift.
+ */
+const CASES = JSON.parse(readFileSync(
+  fileURLToPath(new URL("../../../../../tests/fixtures/install_words_cases.json", import.meta.url)), "utf8",
+)) as {
+  support_desk: Record<string, unknown>;
+  support_desk_rows: Record<string, string[]>;
+  shows_web: Record<string, string>;
 };
+export const SUPPORT_DESK = CASES.support_desk;
 
 describe("plainSummaryOf (STU-UX-1)", () => {
   const rows = (c: Record<string, unknown>) => Object.fromEntries(plainSummaryOf(c).map((r) => [r.key, r.lines]));
@@ -81,18 +82,40 @@ describe("plainSummaryOf (STU-UX-1)", () => {
   it("says the Support desk in six plain rows (the twin of `_plain_rows`)", () => {
     expect(plainSummaryOf(SUPPORT_DESK).map((r) => r.label)).toEqual(
       ["What it does", "What it reads", "What it changes", "Who sees it", "What it sends", "Where it runs"]);
-    expect(rows(SUPPORT_DESK)).toEqual({
-      does: ["Keeps your tickets and replies."],
-      reads: ["Tickets and Ticket replies."],
-      changes: ["Adds and edits tickets.", "Adds replies."],
-      sees: ["Everyone who opens the app sees: Tickets and Ticket replies.", "Marked private: customer email in tickets."],
-      sends: ["Sends through: Gmail."],
-      runs: ["In each person's browser, with their own access."],
+    expect(rows(SUPPORT_DESK)).toEqual(CASES.support_desk_rows);
+  });
+
+  it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {
+    const shown = sectionsOf(SUPPORT_DESK).flatMap((s) => [
+      ...s.lines.map((l) => `${l.lead ?? ""} ${l.text}`), s.detail ?? ""]).join(" | ");
+    for (const [what, token] of Object.entries(CASES.shows_web)) {
+      expect(shown, what).toContain(token);
+    }
+  });
+
+  it("gives a section to each key of the answer, so a key with a label always shows", () => {
+    const sections = sectionsOf(SUPPORT_DESK);
+    for (const key of Object.keys(SUPPORT_DESK)) {
+      const found = sections.find((s) => s.key === key);
+      expect(found, key).toBeDefined();
+      expect(found?.label).toBe(labelOf(key));
+    }
+    expect(sectionsOf({ ...SUPPORT_DESK, brand_new_part: ["x"] }).at(-1)?.key).toBe("brand_new_part");
+  });
+
+  it("says a shared account is not the own access of each person", () => {
+    const shared = rows({
+      ...SUPPORT_DESK,
+      connections: { providers: ["xero"], mcp_servers: [], needs: [{ name: "xero", as: "org", scopes: null }], unknown: [] },
     });
+    expect(shared.runs).toEqual([
+      "In each person's browser.", "Uses one shared account, not the access of each person, for: Xero."]);
+    expect(shared.runs.join(" ")).not.toContain("with their own access");
   });
 
   it("holds no snake_case id and none of the banned terms, in the summary or the detail", () => {
-    const sectionText = sectionsOf(SUPPORT_DESK).flatMap((s) => [s.label, ...s.lines.flatMap((l) => [l.lead ?? "", l.text])]);
+    // The rules and layout stay raw, as on the panel of before, so this check leaves them out.
+    const sectionText = sectionsOf(SUPPORT_DESK).filter((s) => s.key !== "shapes").flatMap((s) => [s.label, ...s.lines.flatMap((l) => [l.lead ?? "", l.text])]);
     const text = [...plainSummaryOf(SUPPORT_DESK).flatMap((r) => [r.label, ...r.lines]), ...sectionText].join("\n");
     expect(text).not.toMatch(/[a-z]+_[a-z]+/);
     for (const banned of ["ops:", "Kind", "Action sets", "View sources", "ticket_reply"]) {
@@ -142,7 +165,7 @@ describe("plainSummaryOf (STU-UX-1)", () => {
       .map((r) => [r.key, r.lines]));
     expect(labelled.does).toEqual(["Keeps your cases and replies."]);
     expect(labelled.reads).toEqual(["Cases and Replies."]);
-    expect(labelled.changes).toEqual(["Adds and edits cases.", "Adds replies."]);
+    expect(labelled.changes).toEqual(["Adds and edits cases.", "Adds replies.", "Adds parts to the shell or to other apps."]);
   });
 
   it("makes plurals of the last word", () => {

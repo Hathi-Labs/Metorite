@@ -7,13 +7,15 @@
  * screen draws the rows of `installConsent.ts`, as before. This module walks the
  * same answer, and holds NO list of capabilities: a new key of the answer is a new
  * section of the detail. The Python twin of `plainSummaryOf` is `_plain_rows` in
- * `acb_skills/studio_tools.py`, and both read the same case in their fences.
+ * `acb_skills/studio_tools.py`. Both fences read the one case in `tests/fixtures/install_words_cases.json`.
  *
  * Pure of React. Fence: `installWords.test.ts` and `InstallWords.test.tsx`.
  */
 import { providerLabel } from "@/app/integrations/lib/providerLabel";
 
-import { type ConsentAnswer, type ConsentLine, type ConsentSection, actionOf, humanKey } from "./installConsent";
+import {
+  type ConsentAnswer, type ConsentLine, type ConsentSection, actionOf, humanKey, sectionsOf as rawSectionsOf,
+} from "./installConsent";
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -42,7 +44,7 @@ const EMPTY: Record<string, string> = {
 };
 const EMPTY_LINE = "None";
 
-/** The one line of the rules and layout. The hash of the terms binds the exact text, and the server checks it. */
+/** The one line of the rules and layout in the plain summary. The detail holds the whole text. */
 export const SHAPES_LINE = "The exact rules, fields and layout are part of what you approve.";
 
 /** The name of a thing of the app in words: "ticket_reply" gives "ticket reply". */
@@ -118,9 +120,12 @@ export function linesOf(v: unknown): ConsentLine[] {
 /** The sections of the detail: one for each key of the answer, in the order of the answer. */
 export function sectionsOf(consent: Record<string, unknown>): ConsentSection[] {
   return Object.entries(consent).map(([key, value]) => {
-    // The exact rules and layout are raw JSON. They bind through the hash, and one line says so.
+    // The rules and layout stay as on the panel of before: a count for each part, and the whole
+    // text in the fold. A timer rule ("runs with no member"), a lookup and a rollup stay visible.
+    // The member approves the hash of every term, so the dialog never shows less than the app gets.
     if (key === "shapes") {
-      return { key, label: labelOf(key), lines: isEmpty(value) ? [] : [{ lead: null, text: SHAPES_LINE }] };
+      const [raw] = rawSectionsOf({ [key]: value });
+      return { ...raw, label: labelOf(key) };
     }
     return { key, label: labelOf(key), lines: linesOf(value) };
   });
@@ -145,6 +150,9 @@ export const PLAIN_LABELS: Record<string, string> = {
   runs: "Where it runs",
 };
 export const RUNS_LINE = "In each person's browser, with their own access.";
+/** A connection with `as: org` uses one shared account, so a run does not use the access of each person. */
+export const sharedRunLine = (names: string[]): string =>
+  `Uses one shared account, not the access of each person, for: ${names.join(", ")}.`;
 export const NOTHING_LINE = "Nothing.";
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : []);
@@ -189,7 +197,7 @@ export const connectionName = (name: string): string => providerLabel(name);
 /**
  * The six rows of the install dialog, in plain words. It walks the same answer as `sectionsOf`, so a
  * part that this summary does not name still shows in the detail. The Python twin is `_plain_rows` in
- * `acb_skills/studio_tools.py`, and both read the same case in their fences. `purpose` is the line
+ * `acb_skills/studio_tools.py`. Both fences read the one case in `tests/fixtures/install_words_cases.json`. `purpose` is the line
  * that the app states for itself, and `labels` holds the label of each object. A page that has neither
  * gets a line from the names of the records.
  */
@@ -273,8 +281,9 @@ export function plainSummaryOf(
   const kind = typeof runtime.kind === "string" ? runtime.kind : "none";
   const runLines: string[] = [];
   const named = typeof consent.run_as === "string" && consent.run_as ? consent.run_as : null;
-  runLines.push(named ? "In each person's browser." : RUNS_LINE);
+  runLines.push(named || shared.length > 0 ? "In each person's browser." : RUNS_LINE);
   if (named) runLines.push(`A run uses the access of ${named}, not of the person who starts it.`);
+  if (shared.length > 0) runLines.push(sharedRunLine(shared));
   if (kind !== "none") runLines.push(`Part of it runs as ${humanName(kind)} code on a server.`);
 
   const row = (key: PlainKey, lines: string[], empty = NOTHING_LINE): PlainRow =>

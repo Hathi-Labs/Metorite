@@ -7462,6 +7462,7 @@ _PROVIDER_NAMES: dict[str, str] = {
     "mcp": "MCP",
 }
 _PLAIN_RUNS = "In each person's browser, with their own access."
+_INS_ALL_TERMS = "All the terms you agree to:"
 _PLAIN_SHAPES = "The exact rules, fields and layout are part of what you approve."
 _HEX64 = r"[0-9a-f]{64}"
 
@@ -7672,8 +7673,10 @@ def _pconn(name: str) -> str:
 
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     """The six plain rows of the install card: key, label, lines. It is the twin of
-    ``plainSummaryOf`` in ``installConsent.ts`` (with no purpose and no object labels, which
-    the card does not read), and the two fences hold one case, the Support desk."""
+    ``plainSummaryOf`` in ``installWords.ts`` (with no purpose and no object labels, which
+    the card does not read). The two fences hold one case, the Support desk, in
+    ``tests/fixtures/install_words_cases.json`` (``installWords.test.ts`` and
+    ``test_studio_install_tool.py``)."""
     def get(key: str) -> dict[str, Any]:
         found = consent.get(key)
         return found if isinstance(found, dict) else {}
@@ -7761,9 +7764,12 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     runtime = get("runtime")
     kind = runtime.get("kind") if isinstance(runtime.get("kind"), str) else "none"
     named = consent.get("run_as") if isinstance(consent.get("run_as"), str) and consent.get("run_as") else None
-    runs = ["In each person's browser." if named else _PLAIN_RUNS]
+    runs = ["In each person's browser." if named or shared else _PLAIN_RUNS]
     if named:
         runs.append(f"A run uses the access of {named}, not of the person who starts it.")
+    if shared:
+        # A connection with `as: org` runs with one shared account, so "their own access" is false.
+        runs.append(f"Uses one shared account, not the access of each person, for: {', '.join(shared)}.")
     if kind != "none":
         runs.append(f"Part of it runs as {_pname(kind)} code on a server.")
 
@@ -7776,9 +7782,11 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
 
 
 def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
-    """The terms of the install card in plain words: one row for each line of the six rows,
-    then the one line of the rules and layout. Each line is inside « » (:func:`_shown_count`),
-    because a name of the manifest is data. The hash still binds every part of the answer."""
+    """The terms of the install card with the words on: the six plain rows first, then the
+    line of the rules and layout, then ALL the raw terms of :func:`_consent_rows` under one
+    line. A card never shows less than the app gets. The hash binds every key of the answer,
+    so every key shows, and a key that the plain rows do not know falls through to its raw row.
+    Each line is inside « » (:func:`_shown_count`), because a name of the manifest is data."""
     rows: list[tuple[str, str]] = []
     dropped = 0
     for _key, label, lines in _plain_rows(consent):
@@ -7788,7 +7796,10 @@ def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
             rows.append(("terms", f"{label}: {shown}"))
     if not _consent_empty(consent.get("shapes")):
         rows.append(("terms", f"{INSTALL_LABELS['shapes']}: {_shown_count(_PLAIN_SHAPES)[0]}"))
-    return rows, dropped
+    raw, n_raw = _consent_rows(consent)
+    rows.append(("terms", _INS_ALL_TERMS))
+    rows.extend(raw)
+    return rows, dropped + n_raw
 
 
 def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
