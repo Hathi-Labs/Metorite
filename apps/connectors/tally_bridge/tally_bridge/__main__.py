@@ -704,10 +704,14 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
     except SettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    source = plugin.source(settings)
     live = LiveSettings(settings)
     from tally_bridge import linkcli
 
+    # BC-OP-4b: the store of the BC credential. The setup page saves to it on
+    # each kind, and the source signs in with it. The source reads the live
+    # settings, so a save on the setup page holds from the next read.
+    credentials = linkcli.bc_store(args)
+    source = plugin.source(live, credentials)
     controller = linkcli.link_controller(args, live, source.is_up, copy)
     from tally_bridge.windows.system import KeepAwake
 
@@ -722,6 +726,7 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
         on_machine_saved=_machine_applier(getattr(args, "windows", False), awake),
         machine_check=_machine_check(getattr(args, "windows", False)),
         build_mcp=plugin.build_mcp,
+        credentials=credentials,
     )
     if getattr(args, "windows", False):
         _signin_guard_at_start(settings)

@@ -73,6 +73,11 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 #: §3.8.15.4 "The first connect".
 COMPANY_SELECT = "id,name,displayName,systemVersion"
+#: §3.8.15.6 "The health": one read of ``companies`` with ``$top=1``, with the
+#: 5 s limit of the link poll, and the result kept for 30 s. The budget is
+#: under ``DEADLINE_MARGIN_S``, so the check never tries again.
+HEALTH_BUDGET_S = 5.0
+HEALTH_TTL_S = 30.0
 
 MODES = ("api", "odata")
 
@@ -168,6 +173,13 @@ class BcClient:
         #: ``api``, ``odata`` or None before the first connect.
         self.mode: str | None = settings.bc_mode or None
         self.version: str | None = None
+        #: The last health check: the clock time and the result (BC-OP-4b).
+        self._health: tuple[float, bool] | None = None
+        #: The one health probe in flight. Each caller waits on it with its
+        #: own limit, so a short caller never cancels it (BC-OP-4b).
+        self._health_task: asyncio.Task[bool] | None = None
+        #: The server and the instance that ``mode`` and the health belong to.
+        self._place = (settings.bc_url, settings.bc_instance)
 
     def __repr__(self) -> str:
         return f"BcClient(url={self._settings.bc_url!r}, mode={self.mode!r})"
@@ -223,11 +235,57 @@ class BcClient:
 
         return await self._within_deadline(work)
 
+    async def is_up(self) -> bool:
+        """The state of BC for the link poll, ``/health`` and the tray (§3.8.15.6).
+
+        One read of ``companies`` with ``$top=1`` and a 5 s budget. The
+        result is kept for 30 s, so each poll does not load the BC server. A
+        wrong key, a refused certificate and any other error read as down.
+        The log keeps the code, and the setup Test says why."""
+        self._follow_place()
+        held = self._health
+        if held is not None and self._clock() - held[0] < HEALTH_TTL_S:
+            return held[1]
+        task = self._health_task
+        loop = asyncio.get_running_loop()
+        if task is None or task.done() or task.get_loop() is not loop:
+            task = loop.create_task(self._health_check(self._place))
+            self._health_task = task
+        # A caller with a shorter limit, such as the tray, may stop waiting.
+        # The probe goes on, and its end writes the cache for the next call.
+        return await asyncio.shield(task)
+
+    async def _health_check(self, place: tuple[str, str]) -> bool:
+        try:
+            await self._within_deadline(self._probe, HEALTH_BUDGET_S)
+            up = True
+        except BcError as exc:
+            log.info("bc health: down, %s", exc.code)
+            up = False
+        except Exception as exc:  # a health check never raises
+            log.warning("bc health: down, %s", type(exc).__name__)
+            up = False
+        if place == self._place:  # a result for an old server is not kept
+            self._health = (self._clock(), up)
+        return up
+
+    def _follow_place(self) -> None:
+        """Forget the mode, the version and the health when the server or the
+        instance of the settings changed. The settings are live, so a save on
+        the setup page reaches this client with no restart."""
+        place = (self._settings.bc_url, self._settings.bc_instance)
+        if place != self._place:
+            self._place = place
+            self.mode = self._settings.bc_mode or None
+            self.version = None
+            self._health = None
+
     # -- the deadline -----------------------------------------------------
 
     async def _within_deadline(
         self, work: Callable[[float], Awaitable[Any]], budget_s: float | None = None
     ) -> Any:
+        self._follow_place()
         self._check_place()
         budget = float(self._settings.call_deadline_s)
         if budget_s is not None:
@@ -289,6 +347,31 @@ class BcClient:
             )
             return Detected("odata", None, [_odata_company(r) for r in page.rows], page.more)
         return await self._detect(deadline)
+
+    async def _probe(self, deadline: float) -> None:
+        """One page of one company, in the mode that the reader knows. With
+        no mode yet, a 404 or a 405 of API v2.0 tries OData V4, as the detect
+        does."""
+        instance = self._settings.bc_instance
+        mode = self.mode or self._settings.bc_mode or None
+        paths = [q.api_companies_path(instance), q.odata_companies_path(instance)]
+        if mode == "odata":
+            paths = paths[1:]
+        elif mode == "api":
+            paths = paths[:1]
+        base = self._settings.bc_url.rstrip("/")
+        async with self._client() as client:
+            for i, path in enumerate(paths):
+                try:
+                    answer = await self._get(
+                        client, base + path + "?" + q.query_string(top=1), deadline, None
+                    )
+                except (BcNotFound, BcServiceOff):
+                    if i == len(paths) - 1:
+                        raise
+                    continue
+                _page(answer, path)
+                return
 
     # -- paging -----------------------------------------------------------
 

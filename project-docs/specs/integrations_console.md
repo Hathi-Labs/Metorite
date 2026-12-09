@@ -1616,7 +1616,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 
 #### 3.8.15 Business Central on-premises (BC-OP, task 5603)
 
-> **Status: 🔨 BUILDING, dark (2026-12-08).** Ishaan's fleet builds it under D243. The epic is task 5603. BC-OP-1, this spec (task 5604), merged as 5ff367dd25. BC-OP-4a (task 5607), the Metorite side, is BUILT and dark behind `BC_CONNECTOR_ORGS`, with migration 654. The PR of each later slice records that slice here.
+> **Status: 🔨 BUILDING, dark (2026-12-08).** Ishaan's fleet builds it under D243. The epic is task 5603. BC-OP-1, this spec (task 5604), merged as 5ff367dd25. BC-OP-4a (task 5607), the Metorite side, is BUILT and dark behind `BC_CONNECTOR_ORGS`, with migration 654. BC-OP-4b (task 5609), the program side, is BUILT and dark behind `bc_enabled`. The PR of each later slice records that slice here.
 
 > **Verified against code** on 2026-12-08 at `origin/main` `07359b0a6`. Each code anchor below was read at that commit. Each Microsoft fact names its page on learn.microsoft.com, read on 2026-12-08. A fact that this section could not read says "to confirm", and §10 holds its question.
 
