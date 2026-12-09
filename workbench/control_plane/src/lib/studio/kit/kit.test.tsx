@@ -551,6 +551,14 @@ describe("AppShell draws the page label once (task 5761)", () => {
     expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
   });
 
+  it("marks each nav item with the page name, for the view walk, and marks the open page", () => {
+    const html = renderToStaticMarkup(<AppShell title="Support desk" nav={nav}>x</AppShell>);
+    expect(html).toContain('data-cc-view="Priority queue"');
+    expect(html).toContain('data-cc-view="Board"');
+    expect(html).toMatch(/data-cc-selected="true"[^>]*>|data-cc-view="Priority queue"[^>]*data-cc-selected="true"|data-cc-selected="true"[^>]*data-cc-view="Priority queue"/);
+    expect((html.match(/data-cc-view=/g) ?? []).length).toBe(2);
+  });
+
   it("keeps an app name that differs from the page label", () => {
     const html = renderToStaticMarkup(<AppShell title="Support desk" nav={nav}>x</AppShell>);
     expect(html).toContain("Support desk</div>");

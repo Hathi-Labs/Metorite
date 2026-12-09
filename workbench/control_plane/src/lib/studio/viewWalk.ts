@@ -4,7 +4,7 @@
  * The render check used to look at the first view only. A ViewSwitcher or a Tabs row hides the other views, so a
  * crash, a blank view or a layout fault in them reached the member. In the author check the frame now clicks each tab
  * in turn. For each view it waits for a paint, collects the console errors, tests for a blank view and runs the layout
- * lint. It writes each fault with `console.error` as `View "<name>": <text>`, so the check fails and names the view.
+ * lint. A page of an AppShell counts as a view too (`data-cc-view`). It writes each fault with `console.error` as `View "<name>": <text>`, so the check fails and names the view.
  *
  * `walkViews` holds the loop and talks to a `WalkDriver`, so a test needs no browser. `domDriver` is the driver of the
  * real frame. Only the frame of the author check walks (`cc.walk`). The frame of a member never does, because a walk
@@ -124,19 +124,30 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
   return {
     tabs() {
       const out: WalkTab[] = [];
+      const pages: WalkTab[] = [];
+      // The pages of an AppShell. Each nav item carries `data-cc-view`, and a click only switches the page.
+      let page = "";
+      doc.querySelectorAll<HTMLElement>("[data-cc-view]").forEach((el) => {
+        const name = (el.getAttribute("data-cc-view") ?? "").trim().slice(0, 40) || "(no name)";
+        const selected = el.getAttribute("data-cc-selected") === "true";
+        if (selected) page = name;
+        pages.push({ key: `page:${name}`, name, selected, disabled: el.hasAttribute("disabled"), open: () => el.click() });
+      });
       doc.querySelectorAll('[role="tablist"]').forEach((list, li) => {
         list.querySelectorAll<HTMLElement>('[role="tab"]').forEach((el, ti) => {
           const name = tabName(el);
           out.push({
-            key: `${li}:${ti}:${name}`,
-            name,
+            // The place of the list and the open page, so the same words on two pages are two views.
+            key: `${page}|${li}:${ti}:${name}`,
+            name: page ? `${page} / ${name}` : name,
             selected: el.getAttribute("aria-selected") === "true",
             disabled: el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true",
             open: () => el.click(),
           });
         });
       });
-      return out;
+      // The tabs of the open page go first, so the walk leaves a page only after its own views.
+      return [...out, ...pages];
     },
     async settle() {
       await frame();

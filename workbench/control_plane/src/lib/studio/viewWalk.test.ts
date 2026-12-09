@@ -1,4 +1,7 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
@@ -105,5 +108,14 @@ describe("the view walk of the end-of-build check (task 5761)", () => {
   it("skippedLine lists 8 names and counts the rest", () => {
     const line = skippedLine(Array.from({ length: 11 }, (_, i) => `V${i}`), 10_000);
     expect(line).toContain("V7, and 3 more");
+  });
+
+  it("the walk reads the same mark that the AppShell draws on each nav item", () => {
+    const shell = readFileSync(path.join(__dirname, "kit/app.tsx"), "utf8");
+    const walk = readFileSync(path.join(__dirname, "viewWalk.ts"), "utf8");
+    expect(shell).toContain("data-cc-view");
+    expect(walk).toContain("data-cc-view");
+    // A nav click only switches the page: the item is wired to setCurrent and nothing else.
+    expect(shell).toContain("onSelect={() => setCurrent(n.id)}");
   });
 });
