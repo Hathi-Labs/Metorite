@@ -11,9 +11,13 @@
  *     each SOFn marker, `C0` to `CF`, except `C4` (DHT), `C8` (JPG) and `CC` (DAC). A walk that finds no
  *     size gives no thumbnail.
  *  3. Above {@link MAX_SOURCE_PIXELS} (`signature_image.MAX_SOURCE_PIXELS`) the parent decodes nothing.
- *  4. Else a Worker decodes with `createImageBitmap(file, {resizeWidth})`, so a large decode never holds the
- *     page, and writes a JPEG of at most {@link THUMB_SIDE} px with `OffscreenCanvas.convertToBlob`. A canvas
- *     writes no EXIF and no GPS.
+ *  4. The EXIF orientation of a JPEG (tag 0x0112 of IFD0) turns the image, and the decode applies it. So for
+ *     the orientations 5 to 8 the sides swap BEFORE the size of the decode is set (verifier P2-1: a JPEG of
+ *     4000 x 4 with Orientation 6 decoded to 512 x 512000 when only `resizeWidth` was set).
+ *  5. Else a Worker decodes with `createImageBitmap(file, {resizeWidth, resizeHeight})`. Both sides are set, so
+ *     the bitmap is at most {@link THUMB_SIDE} x {@link THUMB_SIDE} px whatever the orientation, and a large
+ *     decode never holds the page. It writes a JPEG with `OffscreenCanvas.convertToBlob`. A canvas writes no
+ *     EXIF and no GPS.
  *
  * Fence: `fileThumb.test.ts`, and `e2e/studio-pick-file.spec.ts` for the Worker in a real Chromium.
  */
@@ -95,18 +99,75 @@ export function jpegSize(head: Uint8Array): { width: number; height: number } | 
   return null;
 }
 
-/** The kind and the size of an image from its head, or null for each doubt. */
+/**
+ * The EXIF orientation of a JPEG, 1 to 8, from tag 0x0112 of IFD0 of its APP1 "Exif" segment. 1 when the head
+ * holds none, and 1 for a value out of range. The walk is the walk of {@link jpegSize}, by segment length.
+ */
+export function jpegOrientation(head: Uint8Array): number {
+  if (head.length < 4 || head[0] !== 0xff || head[1] !== 0xd8) return 1;
+  let at = 2;
+  while (at + 3 < head.length) {
+    if (head[at] !== 0xff) return 1;
+    while (at + 1 < head.length && head[at + 1] === 0xff) at += 1;
+    const m = head[at + 1];
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+      at += 2;
+      continue;
+    }
+    if (m === 0xd8 || m === 0xd9 || m === 0xda || m === 0x00 || at + 3 >= head.length) return 1;
+    const len = u16(head, at + 2);
+    if (len < 2) return 1;
+    const body = at + 4;
+    const exif = m === 0xe1 && body + 6 <= head.length && head[body] === 0x45 && head[body + 1] === 0x78
+      && head[body + 2] === 0x69 && head[body + 3] === 0x66 && head[body + 4] === 0 && head[body + 5] === 0;
+    if (exif) {
+      const tiff = body + 6;
+      const end = Math.min(head.length, at + 2 + len);
+      if (tiff + 8 > end) return 1;
+      const le = head[tiff] === 0x49 && head[tiff + 1] === 0x49;
+      if (!le && !(head[tiff] === 0x4d && head[tiff + 1] === 0x4d)) return 1;
+      const r16 = (o: number) => (le ? head[o] | (head[o + 1] << 8) : u16(head, o));
+      const r32 = (o: number) => (le ? (head[o] | (head[o + 1] << 8) | (head[o + 2] << 16)) + head[o + 3] * 0x1000000 : u32(head, o));
+      const ifd = tiff + r32(tiff + 4);
+      if (ifd + 2 > end) return 1;
+      const count = r16(ifd);
+      for (let i = 0; i < count; i += 1) {
+        const e = ifd + 2 + i * 12;
+        if (e + 12 > end) return 1;
+        if (r16(e) === 0x0112) {
+          const v = r16(e + 8);
+          return v >= 1 && v <= 8 ? v : 1;
+        }
+      }
+      return 1;
+    }
+    at += 2 + len;
+  }
+  return 1;
+}
+
+/**
+ * The kind and the size of an image from its head, as the decode draws it, or null for each doubt. For a JPEG
+ * with the EXIF orientation 5 to 8 the width and the height swap, because the decode turns the image.
+ */
 export function imageSize(head: Uint8Array): ImageSize | null {
   const kind = imageKind(head);
   if (kind === null) return null;
   const size = kind === "png" ? pngSize(head) : jpegSize(head);
-  return size ? { kind, ...size } : null;
+  if (!size) return null;
+  const turned = kind === "jpeg" && jpegOrientation(head) >= 5;
+  return turned ? { kind, width: size.height, height: size.width } : { kind, ...size };
 }
 
-/** The `resizeWidth` of the decode: the longer side ends at most at {@link THUMB_SIDE}. */
-export function thumbWidth(width: number, height: number): number {
+/** The size of the decode: the longer side ends at most at {@link THUMB_SIDE}, and each side is at least 1. */
+export function thumbSize(width: number, height: number): { width: number; height: number } {
   const scale = Math.min(1, THUMB_SIDE / Math.max(width, height));
-  return Math.max(1, Math.round(width * scale));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/** The `resizeWidth` of the decode. */
+export function thumbWidth(width: number, height: number): number {
+  return thumbSize(width, height).width;
 }
 
 /** Whether the parent may decode an image of this size: a known size of at most 40 million pixels. */
@@ -123,7 +184,7 @@ export const THUMB_WORKER_SOURCE = `
 self.onmessage = async function (e) {
   var d = e.data || {};
   try {
-    var bmp = await createImageBitmap(d.file, { resizeWidth: d.width, resizeQuality: "medium" });
+    var bmp = await createImageBitmap(d.file, { resizeWidth: d.width, resizeHeight: d.height, resizeQuality: "medium" });
     var scale = Math.min(1, d.side / Math.max(bmp.width, bmp.height));
     var w = Math.max(1, Math.round(bmp.width * scale));
     var h = Math.max(1, Math.round(bmp.height * scale));
@@ -142,11 +203,11 @@ self.onmessage = async function (e) {
 };
 `;
 
-/** The decode step: the file and the width, to the bytes of a JPEG or null. A test passes its own. */
-export type ThumbDecode = (file: Blob, width: number) => Promise<ArrayBuffer | null>;
+/** The decode step: the file and the size of the bitmap, to the bytes of a JPEG or null. A test passes its own. */
+export type ThumbDecode = (file: Blob, width: number, height: number) => Promise<ArrayBuffer | null>;
 
 /** The decode in a Worker of the parent. Null when the browser has no Worker, no canvas, or the wait ends. */
-export const workerDecode: ThumbDecode = (file, width) => {
+export const workerDecode: ThumbDecode = (file, width, height) => {
   if (typeof Worker === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
     return Promise.resolve(null);
   }
@@ -169,7 +230,7 @@ export const workerDecode: ThumbDecode = (file, width) => {
         done(d && d.ok === true && d.buf instanceof ArrayBuffer ? d.buf : null);
       };
       worker.onerror = () => done(null);
-      worker.postMessage({ file, width, side: THUMB_SIDE });
+      worker.postMessage({ file, width, height, side: THUMB_SIDE });
     } catch {
       done(null);
     }
@@ -189,8 +250,9 @@ export async function makeThumbnail(file: Blob, decode: ThumbDecode = workerDeco
   }
   const size = imageSize(head);
   if (!mayDecode(size)) return null;
+  const fit = thumbSize(size.width, size.height);
   try {
-    return await decode(file, thumbWidth(size.width, size.height));
+    return await decode(file, fit.width, fit.height);
   } catch {
     return null;
   }

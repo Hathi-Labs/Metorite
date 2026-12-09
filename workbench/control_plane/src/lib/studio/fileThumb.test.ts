@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { MAX_SOURCE_PIXELS, THUMB_SIDE, imageKind, imageSize, isSofMarker, jpegSize, makeThumbnail, thumbWidth } from "./fileThumb";
+import { MAX_SOURCE_PIXELS, THUMB_SIDE, imageKind, imageSize, isSofMarker, jpegOrientation, jpegSize, makeThumbnail, thumbWidth } from "./fileThumb";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -80,7 +80,7 @@ describe("the thumbnail fails closed (STU-FILE Q6)", () => {
   it("decodes a known size with a width that keeps the long side at 512 px", async () => {
     const widths: number[] = [];
     const out = new ArrayBuffer(4);
-    const decode = async (_f: Blob, w: number) => { widths.push(w); return out; };
+    const decode = async (_f: Blob, w: number, _h: number) => { widths.push(w); return out; };
     expect(await makeThumbnail(new Blob([bytesOf(png(4000, 3000))]), decode)).toBe(out);
     expect(await makeThumbnail(new Blob([bytesOf(jpeg(exif, sof(0xc2, 1000, 4000)))]), decode)).toBe(out);
     expect(await makeThumbnail(new Blob([bytesOf(png(100, 50))]), decode)).toBe(out);
@@ -90,5 +90,38 @@ describe("the thumbnail fails closed (STU-FILE Q6)", () => {
 
   it("a decode that throws gives no thumbnail", async () => {
     expect(await makeThumbnail(new Blob([bytesOf(png(10, 10))]), async () => { throw new Error("bad"); })).toBeNull();
+  });
+});
+
+// Verifier P2-1 (task 5775). The decode applies the EXIF orientation, so the sides of a turned JPEG swap before the
+// size of the decode is set, and both sides are bounded. Mutation (2026-12-09): drop the swap in `imageSize` -> red.
+describe("the thumbnail and the EXIF orientation (STU-FILE Q6)", () => {
+  /** An APP1 Exif segment, little-endian, whose IFD0 holds one tag: the orientation. */
+  const orient = (o: number) => seg(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0,
+    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, o, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00]);
+  /** The same tag in a big-endian TIFF. */
+  const orientBig = (o: number) => seg(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0,
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08,
+    0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, o, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00]);
+
+  it("reads the orientation in both byte orders, and 1 when there is none", () => {
+    expect(jpegOrientation(jpeg(orient(6), sof(0xc0, 10, 10)))).toBe(6);
+    expect(jpegOrientation(jpeg(orientBig(8), sof(0xc0, 10, 10)))).toBe(8);
+    expect(jpegOrientation(jpeg(exif, sof(0xc0, 10, 10)))).toBe(1);
+    expect(jpegOrientation(jpeg(orient(9), sof(0xc0, 10, 10)))).toBe(1);
+  });
+
+  it("a JPEG of 4000 x 4 with Orientation 6 decodes to at most 512 x 512, never 512 x 512000", async () => {
+    const asked: [number, number][] = [];
+    const decode = async (_f: Blob, w: number, h: number) => { asked.push([w, h]); return new ArrayBuffer(1); };
+    expect(imageSize(jpeg(orient(6), sof(0xc0, 4000, 4)))).toEqual({ kind: "jpeg", width: 4, height: 4000 });
+    await makeThumbnail(new Blob([bytesOf(jpeg(orient(6), sof(0xc0, 4000, 4)))]), decode);
+    await makeThumbnail(new Blob([bytesOf(jpeg(sof(0xc0, 4000, 4)))]), decode);
+    await makeThumbnail(new Blob([bytesOf(jpeg(orient(6), sof(0xc0, 4000, 3000)))]), decode);
+    expect(asked).toEqual([[1, 512], [512, 1], [384, 512]]);
+    for (const [w, h] of asked) expect(Math.max(w, h)).toBeLessThanOrEqual(THUMB_SIDE);
   });
 });
