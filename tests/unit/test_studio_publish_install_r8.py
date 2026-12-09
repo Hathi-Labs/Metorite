@@ -316,6 +316,29 @@ def test_r8_off_the_code_first_flag_the_nav_claim_is_mains(world, monkeypatch) -
     assert _claims(world, row["id"]) == [("nav", f"/apps/{pid}", payload, 0)]
 
 
+def test_r8_off_code_first_a_save_may_not_add_samples(world, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 7 of the verifier, on the real store: off STUDIO_CODE_FIRST_ORGS a create that
+    adds ``samples`` gets main's refusal of an unknown key and writes nothing. On the flag it passes."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    plain = _manifest(_mid())
+    samples = {**plain, "id": _mid(),
+               "objects": [{**plain["objects"][0], "samples": [{"site": "North gate"}]}]}
+
+    async def off() -> Any:
+        return await _call("create_package", world.a, ANA, payload=samples)
+
+    a = _run(world, off)
+    assert a[0] == 422 and a[1]["errors"] == [
+        {"path": "$.objects[0].samples", "message": "`samples` is not a v1 manifest key. Remove it."}], a
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
+
+    async def on() -> Any:
+        return await _call("create_package", world.a, ANA, payload={**samples, "id": _mid()})
+
+    status, got = _run(world, on)
+    assert status == 200, got
+
+
 # ── 2. A later publish moves the same install ──────────────────────────────
 
 

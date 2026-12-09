@@ -294,6 +294,11 @@ export const RAW_TERMS: { term: string; re: RegExp }[] = [
   { term: "slug", re: /\bslugs?\b/i },
   { term: "manifest", re: /\bmanifests?\b/i },
   { term: "« »", re: /[«»]/ },
+  // LCJ-2 (task 5679): the words of the connector dialog and setup page.
+  // MCP and port are right on the MCP pages and the mail form, so the dialog test fences them.
+  { term: "local connector", re: /\blocal connectors?\b/i },
+  { term: "registry name", re: /\bregistry names?\b/i },
+  { term: "pair", re: /\bpair(?:s|ed|ing)?\b(?!\s+of\b)/i },
 ];
 
 export function findRawTerm(text: string): string | null {

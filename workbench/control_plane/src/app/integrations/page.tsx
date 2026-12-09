@@ -53,6 +53,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 
 import AddMcpModal from "./components/AddMcpModal";
 import ConnectorPairModal from "./components/ConnectorPairModal";
+import ConnectGuideModal from "./components/ConnectGuideModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
@@ -61,6 +62,7 @@ import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections } from "./compo
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
+import { guideEntries, type GuideKind } from "./lib/connectGuide";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -109,6 +111,9 @@ function IntegrationsPageInner() {
   const linkOn = mcpOpen && linkFlag.data === true;
   // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
   const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
+  // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
+  const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
+  const [guide, setGuide] = useState<GuideKind | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -176,7 +181,7 @@ function IntegrationsPageInner() {
 
   const actions =
     canManage && !isMobile ? (
-      <div ref={addRef}>
+      <div ref={addRef} data-guide="integrations.add">
         <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
           Add
         </Button>
@@ -248,8 +253,9 @@ function IntegrationsPageInner() {
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
             ...(linkOn
-              ? [{ kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) }]
+              ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
               : []),
+            ...guides.map((g) => ({ kind: "item" as const, label: g.label, onSelect: () => setGuide(g.kind) })),
             {
               kind: "item" as const,
               label: "API key",
@@ -271,6 +277,19 @@ function IntegrationsPageInner() {
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
           onClose={() => setPairing(false)}
+          onPaired={() => {
+            invalidateConnections();
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+          }}
+        />
+      )}
+
+      {guide && (
+        <ConnectGuideModal
+          kind={guide}
+          rows={list.data ?? null}
+          download={linkOn && downloadFlag.data === true}
+          onClose={() => setGuide(null)}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));

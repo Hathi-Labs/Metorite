@@ -176,6 +176,9 @@ export function errorCopy(
   const page = provider ? ACCOUNT_PAGE[provider] : "your Google or Microsoft account page";
   const c = (code ?? "").toLowerCase();
   const text = (t: string) => ({ text: t });
+  if (c === "admin_consent") {
+    return text(`Your company must approve ${productName()} once. Send the note below to your IT admin. When the admin approves, press Connect Outlook again.`);
+  }
   if (c === "consent_declined" || c === "access_denied" || c === "needs_admin") {
     const admin =
       provider === "google"
@@ -259,6 +262,39 @@ export function syncResultLine(r: SyncResult): string {
     default:
       return "The sync did not work. Try again in a minute.";
   }
+}
+
+// ── Microsoft 365 admin consent (CE-10f) ────────────────────────────────────
+
+/**
+ * Whether the settings panel shows the admin consent block for a return notice.
+ * `admin_consent` always does. An Outlook `consent_declined` does too: on Microsoft's
+ * "Need admin approval" screen, "Return to the application" sends a bare `access_denied`
+ * with no AADSTS code (the same rule as `adminApprovalHelp` of the mail leg).
+ */
+export function showsAdminConsent(notice: ReturnNotice | null | undefined): boolean {
+  if (notice?.kind !== "error") return false;
+  return notice.code === "admin_consent" || (notice.code === "consent_declined" && notice.provider === "outlook");
+}
+
+/**
+ * The note a member copies to the IT admin of a Microsoft 365 company. `link` is the admin
+ * consent link, built from the client id that the gateway sends. With no link, the note says
+ * where to approve in the admin center instead.
+ */
+export function adminConsentNote(link: string | null, adminNote: string): string {
+  const how = link
+    ? ["Open this link and sign in as a Global Administrator. Then press Accept:", link]
+    : [`In the Entra admin center, open Enterprise applications, then ${productName()}, then Permissions. Press Grant admin consent.`];
+  return [
+    "Hello,",
+    "",
+    adminNote,
+    "",
+    ...how,
+    "",
+    `One approval covers the whole company. Then I press Connect Outlook in ${productName()} again.`,
+  ].join("\n");
 }
 
 // ── The page the browser returns to ─────────────────────────────────────────

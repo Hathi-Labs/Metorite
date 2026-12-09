@@ -346,6 +346,8 @@ const WRITE: readonly string[] = [
   "answer_decision",
   // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
   "change_agent_answer",
+  // SW-18c: a person approves agent work, or sends it back. Class C.
+  "approve_agent_work",
   // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
   "ask_person",
   "withdraw_ask",

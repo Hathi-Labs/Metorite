@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * "Pair a local connector" in the Add menu of Connections (LNK-4, spec
+ * "Connect a computer" (LCJ-2: it read "Pair a local connector") in the Add menu of Connections (LNK-4, spec
  * §3.8.4 and §3.8.8). No view is added.
  *
  * Three steps in one dialog. The admin types the code that the program on the
@@ -13,6 +13,10 @@
  * The rules are in `lib/connectorPairing.ts`, the words of the notice in
  * `lib/connectorNotice.ts`, and the requests in `lib/connectorApi.ts`. The
  * access picker is the one of `WhoCanUse.tsx`.
+ *
+ * LCJ-1 (task 5677): `ConnectGuideModal.tsx` reuses this dialog. It sets the
+ * title, puts its guide above and below the code field, and gives the line
+ * of the done step. With no such prop, every screen stays as LNK-4 drew it.
  */
 
 import { useEffect, useState } from "react";
@@ -22,7 +26,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import Input from "@/components/ui/Input";
-import Modal from "@/components/ui/Modal";
+import Modal, { type ModalSize } from "@/components/ui/Modal";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { relativeTime } from "@/lib/taskCard";
 
@@ -37,6 +41,7 @@ import {
   accessChoices,
   approveBlock,
   approveBody,
+  connectTitle,
   countdown,
   defaultForm,
   downloadUrl,
@@ -105,6 +110,8 @@ export function CodeStep({
   disabled = false,
   blocked = null,
   downloadHref = null,
+  intro = null,
+  outro = null,
   onRetry,
   onCode,
   onLookup,
@@ -118,6 +125,10 @@ export function CodeStep({
   blocked?: string | null;
   /** LNK-5: where the installer downloads. Null draws no button (the signal is off). */
   downloadHref?: string | null;
+  /** LCJ-1: the guide above the code field. Null draws nothing. */
+  intro?: React.ReactNode;
+  /** LCJ-1: the guide below the code field. Null draws nothing. */
+  outro?: React.ReactNode;
   onRetry?: () => void;
   onCode: (next: string) => void;
   onLookup: () => void;
@@ -134,35 +145,37 @@ export function CodeStep({
       <StepShell
         body={
           <>
-      <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
-        <Input
-          value={code}
-          onChange={(e) => onCode(formatCode(e.target.value))}
-          placeholder="XXXX-XXXX"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
-          disabled={disabled || Boolean(blocked)}
-        />
-      </Field>
-      {downloadHref ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
-          <p className="min-w-0 text-xs text-muted-foreground">
-            The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
-          </p>
-          <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
-            Download the program
-          </Button>
-        </div>
-      ) : null}
-      {blocked ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <span className="min-w-0 break-words">{blocked}</span>
-          <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
+            {intro}
+            <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
+              <Input
+                value={code}
+                onChange={(e) => onCode(formatCode(e.target.value))}
+                placeholder="XXXX-XXXX"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                disabled={disabled || Boolean(blocked)}
+              />
+            </Field>
+            {downloadHref ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+                <p className="min-w-0 text-xs text-muted-foreground">
+                  The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
+                </p>
+                <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
+                  Download the program
+                </Button>
+              </div>
+            ) : null}
+            {blocked ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <span className="min-w-0 break-words">{blocked}</span>
+                <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+            {outro}
           </>
         }
         footer={
@@ -307,7 +320,7 @@ export function ApproveStep({
       ) : null}
 
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Name" hint={nameError ?? "The registry name. You cannot change it later."}>
+        <Field label="Name" hint={nameError ?? "Filled in for you. It shows in Connections, and you cannot change it later."}>
           <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder={namePlaceholders(lookup.kind).name} />
         </Field>
         <Field label="Label (optional)">
@@ -418,12 +431,21 @@ export function ApproveStep({
 
 // ── Step 3: done ──────────────────────────────────────────────────────────
 
-export function DoneStep({ machine, onClose }: { machine: string; onClose: () => void }) {
+export function DoneStep({
+  machine,
+  line = null,
+  onClose,
+}: {
+  machine: string;
+  /** LCJ-1: a line in place of the default one. Null keeps the LNK-4 line. */
+  line?: React.ReactNode;
+  onClose: () => void;
+}) {
   return (
     <StepShell
       body={
         <p role="status" className="text-sm text-foreground">
-          {successLine(machine)}
+          {line ?? successLine(machine)}
         </p>
       }
       footer={
@@ -442,6 +464,12 @@ export function DoneStep({ machine, onClose }: { machine: string; onClose: () =>
 export default function ConnectorPairModal({
   rows,
   download = false,
+  title = "Connect a computer",
+  description = "Approve the program that runs on the computer.",
+  size = "md",
+  intro = null,
+  outro = null,
+  doneLine,
   onClose,
   onPaired,
 }: {
@@ -449,6 +477,14 @@ export default function ConnectorPairModal({
   rows: readonly Connection[] | null;
   /** LNK-5: `LINK_DOWNLOAD_ON` is on, as the page read it. */
   download?: boolean;
+  /** LCJ-1: the words and the guide of a connect dialog. The defaults are LNK-4's. */
+  title?: string;
+  description?: string;
+  size?: ModalSize;
+  intro?: React.ReactNode;
+  outro?: React.ReactNode;
+  /** LCJ-1: the line after the approval, from the approved name and machine. */
+  doneLine?: (done: { machine: string; name: string; approvedAtMs: number }) => React.ReactNode;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -474,6 +510,8 @@ export default function ConnectorPairModal({
   const [noticeStale, setNoticeStale] = useState(false);
   const [ended, setEnded] = useState(false);
   const [doneMachine, setDoneMachine] = useState<string | null>(null);
+  const [doneName, setDoneName] = useState("");
+  const [approvedAtMs, setApprovedAtMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // The live countdown of the code. It runs only on the approval step.
@@ -519,7 +557,9 @@ export default function ConnectorPairModal({
     setBusy(true);
     setError(null);
     try {
-      await approvePairing(approveBody(code, form));
+      const approved = await approvePairing(approveBody(code, form));
+      setDoneName(approved.name);
+      setApprovedAtMs(Date.now());
       setDoneMachine(lookup.machine);
       onPaired();
     } catch (err) {
@@ -567,13 +607,17 @@ export default function ConnectorPairModal({
     <Modal
       open
       onClose={onClose}
-      title="Pair a local connector"
-      description="Approve a program that runs on the customer's machine."
-      size="md"
+      title={lookup && !doneMachine ? connectTitle(lookup.kind, lookup.machine) : title}
+      description={description}
+      size={size}
       closeLabel="Close"
     >
       {doneMachine ? (
-        <DoneStep machine={doneMachine} onClose={onClose} />
+        <DoneStep
+          machine={doneMachine}
+          line={doneLine ? doneLine({ machine: doneMachine, name: doneName, approvedAtMs }) : null}
+          onClose={onClose}
+        />
       ) : lookup && form && access ? (
         <ApproveStep
           lookup={lookup}
@@ -606,6 +650,8 @@ export default function ConnectorPairModal({
           disabled={off || rules.loading}
           blocked={blocked}
           downloadHref={downloadHref}
+          intro={intro}
+          outro={outro}
           onRetry={rules.refresh}
           onCode={setCode}
           onLookup={runLookup}

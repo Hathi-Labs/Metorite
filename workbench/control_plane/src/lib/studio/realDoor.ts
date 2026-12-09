@@ -49,6 +49,8 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
+import { unknownActionMessage } from "./doorVet";
+import { writeBody } from "./outsideKit/writeBody";
 
 /** The one shape of a source that a read may name. */
 const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
@@ -368,6 +370,11 @@ export interface RealDoorOptions {
   actions: readonly DeclaredAction[] | undefined;
   /** For a test. Default: the global `fetch`. */
   fetchImpl?: typeof fetch;
+  /**
+   * STU-LAND (task 5554, review P0a of PR 4156): the code-first fact of the org. On, a write sends the body
+   * shape of `writeBody` ({data}, {id, data} or {id}). Off, it sends the arguments as they came, as on main.
+   */
+  codeFirst?: boolean;
 }
 
 /** The URL of one declared action of a package, through the BFF. */
@@ -419,6 +426,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
 
   return {
     scope: `${opts.packageId}:live`,
+
+    // STU-CF-R3: an action that is no object verb, no other source kind and no declared id is a fault of the screen.
+    vet: (action: string) => unknownActionMessage(action, { actions: declared }),
 
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).
@@ -484,7 +494,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       else if (declared.has(action)) id = action;
       if (!id) return { ok: false, message: WRITE_ACTION.test(action) ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
       try {
-        const out = await post(id, args ?? {}, runOpts?.view);
+        // STU-CF-R3, dark by STU-LAND: a screen passes a bare row or {id, ...fields}. The server takes {data},
+        // {id, data} and {id}. Off the code-first fact the body is main's: the arguments as they came.
+        const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };
@@ -498,7 +510,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       const id = verbs[action];
       if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
       try {
-        const out = await post(id, args ?? {}, undefined, "ask=1");
+        const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, "ask=1");
         if (out.status === 202) {
           const b = isObject(out.body) ? out.body : {};
           if (typeof b.request_id !== "string" || !REQUEST_ID.test(b.request_id)) {
@@ -583,6 +595,10 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
   return {
     scope: `${base.scope}:live`,
     sample: true,
+    vet: base.vet,
+    // Round 4 (task 5554): the preview's viewer is the sample viewer of its base door, never the signed-in
+    // member. Without it every "My …" view of a preview read the session's address and showed nothing.
+    me: base.me,
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
@@ -642,13 +658,13 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
  */
 export function createDoorKeeper(
   make: (opts: RealDoorOptions) => StudioDataDoor = createRealDoor,
-): (packageId: string, actions: readonly DeclaredAction[] | undefined) => StudioDataDoor {
+): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean) => StudioDataDoor {
   let key = "";
   let door: StudioDataDoor | null = null;
-  return (packageId, actions) => {
-    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}`;
+  return (packageId, actions, codeFirst = false) => {
+    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}`;
     if (door === null || next !== key) {
-      door = make({ packageId, actions });
+      door = make({ packageId, actions, codeFirst });
       key = next;
     }
     return door;
@@ -724,11 +740,23 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /** STU-UX-1. The line that the manifest states for the app (`purpose`). Absent when it has none. */
+  purpose?: string;
   /**
    * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
    * answer names the hash of the installed version, which is no draft, so it stays out.
    */
   draftHash?: string;
+  /**
+   * STU-CF-R3. The draft manifest as the gateway sent it, for the owner only. The draft check reads the objects, their
+   * `samples` and the action ids from it, so it draws a screen on the same rows as the app pane. A viewer's answer has none.
+   */
+  manifest?: unknown;
+  /**
+   * STU-CF-R3. True for an owner's app that was never published (`status` is `draft`). It has no object rows, so the app
+   * page reads it on the preview door with its own samples. Absent for a live app and for a viewer.
+   */
+  draft?: boolean;
 }
 
 /** A `manifest_hash`: 64 hexadecimal digits. */
@@ -835,7 +863,9 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
   const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
     ? pkg.manifest_hash : null;
-  return hash ? { ...detail, draftHash: hash } : detail;
+  const withHash = hash ? { ...detail, draftHash: hash } : detail;
+  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withHash, draft: true } : withHash;
+  return access === "owner" && pkg.manifest !== undefined ? { ...withDraft, manifest: pkg.manifest } : withDraft;
 }
 
 /**
@@ -869,7 +899,8 @@ export function manifestDetail(
     const notes = notesOf.get(row.name);
     return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
+  const purpose = typeof manifest.purpose === "string" && manifest.purpose.trim() ? manifest.purpose.trim() : undefined;
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames, ...(purpose ? { purpose } : {}) };
 }
 
 /**

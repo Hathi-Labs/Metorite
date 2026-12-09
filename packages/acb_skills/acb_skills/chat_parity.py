@@ -1870,5 +1870,6 @@ UNREAD_CEILING: dict[str, int] = {
     # static files from `/studio/screen/` (the runtime, the CSS, the compiler
     # worker and the wasm). They are assets of the app, not actions of a
     # member, so no chat tool can stand for them.
-    "lib/studio/screenCompile.ts": 3,
+    # STU-CF-R1 (task 5547): the vendor files of the curated libraries are read from the app origin.
+    "lib/studio/screenCompile.ts": 5,
 }

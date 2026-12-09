@@ -34,11 +34,16 @@ import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import {
-  CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
+  CHECK_FRAME_BOX, CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
+  MAX_RUNTIME_LINES, NO_PAINT_LINE, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRender, withRuntimeErrors,
+  PROBE_START, probeBody, probeConsole, reportCheck, type ProbeSeen,
+  draftPageState, FLAT_NO_SCREEN_LINE,
 } from "./draftScreens";
+import { rootPainted } from "./rootPainted";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
+import { screenSource as cellSource } from "./screenFiles";
 
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const OK = "export default function S() { return null; }\n";
@@ -58,10 +63,170 @@ const outcome = (over: Partial<ScreenCompileOutcome> = {}): ScreenCompileOutcome
 });
 
 describe("the screens of a draft", () => {
-  it("are the files screens/<Name>.tsx, sorted, and nothing deeper or of another kind", () => {
+  it("are the files screens/<Name>.tsx, sorted, and nothing deeper or of another kind (the folder screen is below)", () => {
     expect(draftScreenPaths(DRAFT)).toEqual(["screens/Board.tsx", "screens/Visits.tsx"]);
     expect(draftScreenPaths({ "index.tsx": OK, "lib/a.tsx": OK })).toEqual([]);
     expect(screenName("screens/Visits.tsx")).toBe("Visits");
+  });
+});
+
+describe("the folder screen of a code view (STU-CF-R2)", () => {
+  const FOLDER = { ...DRAFT, "screens/calc/index.tsx": OK, "screens/calc/util.ts": "export const k = 1;", "screens/calc/deep/x.tsx": OK };
+
+  it("is screens/<name>/index.tsx beside the flat screen, and nothing else deeper", () => {
+    expect(draftScreenPaths(FOLDER)).toEqual(["screens/Board.tsx", "screens/Visits.tsx", "screens/calc/index.tsx"]);
+    expect(screenName("screens/calc/index.tsx")).toBe("calc");
+    expect(screenName("screens/my-screen/index.tsx")).toBe("my-screen");
+  });
+
+  it("compiles its own folder with the entry index.tsx, as the cell of the app does", () => {
+    const src = screenSource(FOLDER, "screens/calc/index.tsx");
+    expect(src.entry).toBe("index.tsx");
+    expect(Object.keys(src.files).sort()).toEqual(["deep/x.tsx", "index.tsx", "util.ts"]);
+    const flat = screenSource(FOLDER, "screens/Visits.tsx");
+    expect(flat.entry).toBe("screens/Visits.tsx");
+    expect(Object.keys(flat.files).some(isUnderModules)).toBe(false);
+  });
+
+  // STU-LAND (task 5554): the cell of the app compiles the whole map (L1b-2 D9). A folder screen that the
+  // check compiles also compiles in the cell, and the check is the stricter one. Mutation: compile the
+  // cell with no helper of the folder -> the first compile of the cell fails -> red.
+  it("a folder screen that the check compiles also compiles in the cell of the app", async () => {
+    const draft = {
+      "screens/calc/index.tsx": 'import { k } from "./util";\nexport default function S() { return k; }\n',
+      "screens/calc/util.ts": "export const k = null;\n",
+      "lib/rate.ts": "export const r = 2;\n",
+    };
+    const check = screenSource(draft, "screens/calc/index.tsx");
+    const cell = cellSource(draft, "calc");
+    expect(cell?.entry).toBe("screens/calc/index.tsx");
+    expect((await compileWithEsbuild(node, check.files, check.entry)).ok).toBe(true);
+    expect((await compileWithEsbuild(node, cell!.files, cell!.entry)).ok).toBe(true);
+    const wide = { ...draft, "screens/calc/index.tsx": 'import { r } from "../../lib/rate";\nexport default function S() { return r; }\n' };
+    const strict = screenSource(wide, "screens/calc/index.tsx");
+    expect((await compileWithEsbuild(node, strict.files, strict.entry)).ok).toBe(false);
+    const drawn = cellSource(wide, "calc");
+    expect((await compileWithEsbuild(node, drawn!.files, drawn!.entry)).ok).toBe(true);
+  });
+
+  it("gives a check body for the path of the draft", () => {
+    const body = checkBody("screens/calc/index.tsx", "a".repeat(64), outcome({ entry: "screens/calc/index.tsx" }));
+    expect(body?.entry).toBe("screens/calc/index.tsx");
+    expect(checkBody("screens/calc/other.tsx", "a".repeat(64), outcome())).toBeNull();
+  });
+});
+
+describe("the runtime errors of the frame (STU-CF-R2)", () => {
+  const HASH = "b".repeat(64);
+  const okBody = (): CheckBody => checkBody("screens/calc/index.tsx", HASH, outcome({ entry: "screens/calc/index.tsx" })) as CheckBody;
+
+  it("make a screen that compiles not ok, with the six keys of the body", () => {
+    const body = withRuntimeErrors(okBody(), ["TypeError: x is undefined", "Unhandled rejection: boom"]);
+    expect(body.ok).toBe(false);
+    expect(Object.keys(body).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "rendered", "runtime"]);
+    expect(body.errors).toEqual([
+      "screens/calc/index.tsx:1:1 runtime error: TypeError: x is undefined",
+      "screens/calc/index.tsx:1:1 runtime error: Unhandled rejection: boom",
+    ]);
+  });
+
+  it("leave a quiet frame as it is, and cap the lines and clean the text", () => {
+    const quiet = okBody();
+    expect(withRuntimeErrors(quiet, [])).toBe(quiet);
+    const many = withRuntimeErrors(quiet, Array.from({ length: 12 }, (_, i) => `e${i}`));
+    expect(many.errors).toHaveLength(MAX_RUNTIME_LINES);
+    const hidden = withRuntimeErrors(quiet, ["bad" + String.fromCharCode(0x202e) + "text" + String.fromCharCode(10) + "second line"]);
+    expect(hidden.errors[0]).toBe("screens/calc/index.tsx:1:1 runtime error: badtext second line");
+    expect(hidden.errors[0].length).toBeLessThanOrEqual(CHECK_ERROR_CHARS);
+  });
+
+  it("keep a compile error and add the lines of the frame after it", () => {
+    const failed = checkBody("screens/calc/index.tsx", HASH, outcome({ entry: "screens/calc/index.tsx", error: codeError("compile_failed", [{ file: "index.tsx", line: 2, column: 3, text: "No." }]) })) as CheckBody;
+    expect(withRuntimeErrors(failed, ["late"]).errors).toHaveLength(2);
+  });
+
+  it("replace a sent ok in the ledger, so the later error is the one that goes again", () => {
+    const ok = okBody();
+    const sent = offerCheck(NO_SENDS, ok).ledger;
+    const bad = withRuntimeErrors(ok, ["late"]);
+    expect(offerCheck(sent, bad).send).toBe(false);
+    const next = replaceCheck(sent, bad);
+    expect(next.get(sentKey(bad))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+
+  it("waits a short quiet window after the frame loads", () => {
+    expect(RUNTIME_SETTLE_MS).toBeGreaterThanOrEqual(1_000);
+    expect(RUNTIME_SETTLE_MS).toBeLessThanOrEqual(5_000);
+  });
+
+  it("lets the poll take its own period", () => {
+    const periods: number[] = [];
+    const stop = startDraftPoll({
+      read: () => undefined, busy: () => false, doc: { visibilityState: "visible" }, ms: 3_000,
+      setIntervalFn: (_fn, ms) => { periods.push(ms); return 0 as unknown as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => undefined,
+    });
+    stop();
+    expect(periods).toEqual([3_000]);
+  });
+});
+
+// STU-LAND (task 5554). The check frame of DraftScreenChecker: a console error of the frame fails the stored check.
+// Mutations, each turns a case red:
+//   - drop `resend: seen.sent` from probeConsole -> "an error after the ok goes out again and replaces it".
+//   - send an `again` body through offerCheck in reportCheck -> the same case (offerCheck refuses a held key).
+//   - drop `seen.runtime` from probeBody -> "an error before the paint settles fails the first body".
+//   - wire onConsoleEvent to anything but probeConsole and emit -> "the checker wires the frame console".
+describe("the check frame: a console error fails the stored check (STU-LAND)", () => {
+  const HASH = "c".repeat(64);
+  const ENTRY = "screens/calc/index.tsx";
+  const painted = (): ProbeSeen => ({ ...PROBE_START, outcome: outcome({ entry: "index.tsx" }), render: { painted: true, note: "" } });
+
+  it("an error after the ok goes out again and replaces it", () => {
+    const first = probeBody(painted(), ENTRY, HASH, []) as CheckBody;
+    expect(first).toMatchObject({ entry: ENTRY, based_on: HASH, ok: true, rendered: true, errors: [] });
+    const sent = reportCheck(NO_SENDS, first, false);
+    expect(sent.send).toBe(true);
+    const err = probeConsole({ ...painted(), sent: true }, { level: "error", message: "TypeError: rows.map is not a function" });
+    expect(err.resend).toBe(true);
+    const second = probeBody(err.seen, ENTRY, HASH, []) as CheckBody;
+    expect(second.ok).toBe(false);
+    expect(second.errors).toEqual([`${ENTRY}:1:1 runtime error: TypeError: rows.map is not a function`]);
+    const again = reportCheck(sent.ledger, second, true);
+    expect(again.send).toBe(true);
+    // One key, and the stored body is now the failing one.
+    expect([...again.ledger.keys()]).toEqual([sentKey(first)]);
+    expect(again.ledger.get(sentKey(first))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+
+  it("an error before the paint settles fails the first body, and waits for the timer", () => {
+    const err = probeConsole(painted(), { level: "error", message: "Unhandled rejection: boom" });
+    expect(err.resend).toBe(false);
+    const body = probeBody(err.seen, ENTRY, HASH, []) as CheckBody;
+    expect(body.ok).toBe(false);
+    expect(body.errors).toEqual([`${ENTRY}:1:1 runtime error: Unhandled rejection: boom`]);
+  });
+
+  it("a warning or a log changes nothing, and the errors stop at the cap", () => {
+    const quiet = painted();
+    for (const level of ["warn", "log", "info"]) expect(probeConsole(quiet, { level, message: "x" })).toEqual({ seen: quiet, resend: false });
+    let seen: ProbeSeen = { ...quiet, sent: true };
+    for (let i = 0; i < MAX_RUNTIME_LINES; i++) seen = probeConsole(seen, { level: "error", message: `e${i}` }).seen;
+    expect(probeConsole(seen, { level: "error", message: "one more" })).toEqual({ seen, resend: false });
+  });
+
+  it("a frame that never painted is not ok, and no compile answer sends nothing", () => {
+    expect(probeBody(PROBE_START, ENTRY, HASH, [])).toBeNull();
+    const blank = probeBody({ ...PROBE_START, outcome: outcome({ entry: "index.tsx" }) }, ENTRY, HASH, []) as CheckBody;
+    expect(blank).toMatchObject({ ok: false, rendered: false });
+  });
+
+  it("the checker wires the frame console and the ledger through these parts", () => {
+    const src = readFileSync(path.resolve(__dirname, "../../components/studio/DraftScreenChecker.tsx"), "utf8").replace(/\r\n/g, "\n");
+    expect(src).toMatch(/onConsoleEvent=\{\(e\) => \{[\s\S]*?const next = probeConsole\(seen\.current, e\);\s*seen\.current = next\.seen;\s*if \(next\.resend\) emit\(\);/);
+    expect(src).toContain("const body = probeBody(seen.current, entry, basedOn, notes);");
+    expect(src).toContain("const move = reportCheck(sends.current, body, again);");
+    expect(src).toContain("codeFirst: true,");
   });
 });
 
@@ -159,10 +324,10 @@ const CASES = JSON.parse(
 const failed = (text: string) => outcome({ error: codeError("compile_failed", [{ file: "screens/Visits.tsx", line: 3, column: 9, text }]) });
 
 describe("the body of the check PUT (G16c-2)", () => {
-  it("has the six keys of the gateway, and nothing else", () => {
+  it("has the seven keys of the gateway, and nothing else", () => {
     const b = checkBody("screens/Visits.tsx", SHA, outcome());
-    expect(b).toEqual({ based_on: SHA, entry: "screens/Visits.tsx", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, errors: [] });
-    expect(Object.keys(b ?? {}).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(b).toEqual({ based_on: SHA, entry: "screens/Visits.tsx", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, rendered: false, errors: [] });
+    expect(Object.keys(b ?? {}).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "rendered", "runtime"]);
     expect(checkBody("screens/Visits.tsx", SHA, failed("No."))).toMatchObject({ ok: false, errors: ["screens/Visits.tsx:3:9 No."] });
     expect(sentKey(b!)).toBe(`${SHA}\nscreens/Visits.tsx`);
   });
@@ -294,6 +459,27 @@ describe("the read each 10 s (G16c-2 decision B)", () => {
   });
 });
 
+describe("a manifest-only change replaces the stored check (PR 4171 review P1)", () => {
+  const mk = (ok: boolean): CheckBody => ({ based_on: "a".repeat(64), entry: "screens/A.tsx", compiler: "c1", runtime: null, ok, errors: ok ? [] : ["bad sample row"] });
+  it("turns a stored fail into ok and sends it", () => {
+    const stored = answerCheck(reportCheck(NO_SENDS, mk(false), false).ledger, sentKey(mk(false)), "stored", 1);
+    const move = reportCheck(stored, mk(true), false);
+    expect(move.send).toBe(true);
+    expect(move.ledger.get(sentKey(mk(true)))).toMatchObject({ state: "pending", body: { ok: true } });
+  });
+  it("turns a stored ok into fail and sends it", () => {
+    const stored = answerCheck(reportCheck(NO_SENDS, mk(true), false).ledger, sentKey(mk(true)), "stored", 1);
+    const move = reportCheck(stored, mk(false), false);
+    expect(move.send).toBe(true);
+    expect(move.ledger.get(sentKey(mk(false)))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+  it("does not resend the same body for the same key", () => {
+    const first = reportCheck(NO_SENDS, mk(true), false);
+    expect(first.send).toBe(true);
+    expect(reportCheck(first.ledger, mk(true), false).send).toBe(false);
+  });
+});
+
 describe("the send ledger (G16c-2 review P1)", () => {
   const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, errors: [] });
   const key = (b: CheckBody) => sentKey(b);
@@ -375,5 +561,62 @@ describe("the send ledger (G16c-2 review P1)", () => {
     state.visible = "hidden";
     fn();
     expect(ticks).toBe(1);
+  });
+});
+
+describe("the render verdict (STU-CF-R3)", () => {
+  const base: CheckBody = {
+    based_on: "a".repeat(64), entry: "screens/Pay.tsx", compiler: "esbuild-wasm@0.28.1", runtime: "r1",
+    ok: true, rendered: false, errors: [],
+  };
+  it("keeps ok only for a screen that painted", () => {
+    expect(withRender(base, true)).toMatchObject({ ok: true, rendered: true, errors: [] });
+  });
+  it("turns a blank screen into a not ok result with one line", () => {
+    const b = withRender(base, false, "The screen threw while it drew.");
+    expect(b.ok).toBe(false);
+    expect(b.rendered).toBe(false);
+    expect(b.errors).toEqual(["screens/Pay.tsx:1:1 render error: The screen threw while it drew."]);
+    expect(withRender(base, false).errors[0]).toContain(NO_PAINT_LINE);
+  });
+  it("leaves a body that did not compile as it is", () => {
+    const bad = { ...base, ok: false, errors: ["x"] };
+    expect(withRender(bad, true)).toBe(bad);
+  });
+  it("lets a runtime error undo a render", () => {
+    const b = withRuntimeErrors(withRender(base, true), ["boom"]);
+    expect(b.ok).toBe(false);
+    expect(b.rendered).toBe(false);
+  });
+  it("calls a root with text painted, and an empty root blank", () => {
+    expect(rootPainted({ childElementCount: 1, textContent: " Hello " })).toBe(true);
+    expect(rootPainted({ childElementCount: 0, textContent: "" })).toBe(false);
+    expect(rootPainted({ childElementCount: 2, textContent: "  " })).toBe(false);
+  });
+});
+
+describe("CHECK_FRAME_BOX (task 5554, round 2)", () => {
+  // Chrome does not draw an off-screen cross-origin frame, so its paint report never came and every
+  // screen read as blank. The box must stay inside the window and must not hide the frame from layout.
+  const tokens = CHECK_FRAME_BOX.split(/\s+/);
+  it("keeps the check frame inside the window", () => {
+    expect(tokens.filter((t) => /^-(left|top|right|bottom|inset)-/.test(t))).toEqual([]);
+    expect(tokens).toEqual(expect.arrayContaining(["fixed", "opacity-0", "pointer-events-none"]));
+  });
+  it("never removes the frame from layout", () => {
+    expect(tokens.filter((t) => t === "hidden" || t === "invisible" || t === "w-0" || t === "h-0")).toEqual([]);
+  });
+});
+
+describe("the draft screens off STUDIO_CODE_FIRST_ORGS keep main's one shape (STU-LAND)", () => {
+  it("lists only screens/<Name>.tsx and says main's line", () => {
+    // Mutation: list a folder screen, or say the folder shape, with the fact off -> red.
+    const files = { "screens/Visits.tsx": "x", "screens/stock/index.tsx": "y" };
+    expect(draftScreenPaths(files, false)).toEqual(["screens/Visits.tsx"]);
+    expect(draftScreenPaths(files, true)).toEqual(["screens/Visits.tsx", "screens/stock/index.tsx"]);
+    expect(FLAT_NO_SCREEN_LINE).toBe("This draft has no screen. A screen is a file screens/<Name>.tsx of the draft files.");
+    const owner = { access: "owner", failed: false } as const;
+    const only = { kind: "ok", loaded: { files: { "screens/stock/index.tsx": "y" }, sha: "a".repeat(64), writable: true, refusal: null } };
+    expect(draftPageState(owner, only as never, false)).toEqual({ kind: "no_screens", message: FLAT_NO_SCREEN_LINE });
   });
 });

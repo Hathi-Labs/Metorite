@@ -32,6 +32,10 @@ result on the row (``mcp.record_test``), and the list returns it as
 ``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
 read. Only with it does the console say "Not tested yet" or "Test failed".
 
+**The connect guide (LCJ-1, task 5677).** ``connect_guide`` says whether
+``CONNECT_GUIDE_ORGS`` holds the org. Only then does the Add menu show
+"Connect Tally" and "Connect Business Central (on-premises)".
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -192,6 +196,12 @@ class Row(BaseModel):
     owner: str | None = None
     status: str
     last_sync_at: str | None = None
+    #: LCJ-1b (task 5826): the program polled, and the next run read saves the
+    #: row as ``connected``. An ISO time on a ``link`` row that stays
+    #: ``needs_reconnect`` in the store, for an org on ``LINK_CONNECTOR_ORGS``,
+    #: after the first poll with its source up. ``None`` on each other row.
+    #: Only the connect guide reads it. The Test and the run filters do not.
+    link_first_poll_at: str | None = None
     last_error: str | None = None
     setup_href: str | None = None
     can_disconnect: bool = False
@@ -239,6 +249,10 @@ class ConnectionsOut(BaseModel):
     #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
     #: button only when this is true.
     link_download: bool = False
+    #: LCJ-1 (task 5677): ``CONNECT_GUIDE_ORGS`` holds the org of the session.
+    #: The console shows "Connect Tally" and "Connect Business Central
+    #: (on-premises)" only when this is true.
+    connect_guide: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -567,6 +581,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
                       if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
                       else None)
         last_sync_at: str | None = None
+        link_first_poll_at: str | None = None
         if (srv.transport == mcp_registry.LINK_TRANSPORT
                 and status == "connected" and srv.connection_id):
             # LNK-4c (§3.8.6): the live state of a local connector, from its
@@ -580,6 +595,15 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
                     last_sync_at = _iso(view.polled_at)
                 if view.copy_at:
                     detail["copy_at"] = view.copy_at
+        elif (srv.transport == mcp_registry.LINK_TRANSPORT
+                and status == store.STATUS_NEEDS_RECONNECT and srv.connection_id):
+            # LCJ-1b (task 5826): a row that waits for its first poll keeps
+            # its stored status and error, as the Test and the run filters
+            # read them. The poll time of a first poll with the source up
+            # rides in its own field. The list writes no row.
+            shown = await mcp_registry.link_display_state(org, srv)
+            if shown is not None and shown.code is None and shown.polled_at is not None:
+                link_first_poll_at = _iso(shown.polled_at)
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -590,6 +614,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             owner=None,
             status=status,
             last_sync_at=last_sync_at,
+            link_first_poll_at=link_first_poll_at,
             # IN-8b: the safe code of a row that needs an admin, never a token.
             last_error=last_error,
             setup_href=_SETUP_HREF["integrations"],
@@ -724,7 +749,18 @@ async def list_connections(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
+        connect_guide=connect_guide_allowed(user.organization_id),
     )
+
+
+def connect_guide_allowed(organization_id: object) -> bool:
+    """``CONNECT_GUIDE_ORGS`` holds the org, or ``*`` (LCJ-1, task 5677).
+
+    The parsing lives in ``acb_common.guide_flags``, so the orchestrator
+    reads the same rule (LCJ-1d)."""
+    from acb_common.guide_flags import connect_guide_allowed as _allowed
+
+    return _allowed(organization_id)
 
 
 def mcp_test_state_allowed(organization_id: object) -> bool:

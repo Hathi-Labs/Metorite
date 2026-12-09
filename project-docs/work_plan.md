@@ -7017,6 +7017,10 @@ the chat surface."
 - **D186.10 (SW-75).** A policy never answers an addressed question.
 - **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. The owner answered Q24g of the spec with a second named person, `also_for` (answer `8e5baab5`). SW-121f builds it, and it amends D239.1. The flag does not flip before SW-121f lands.
 
+**The D239.1 amendment, built (SW-121f, task 5042, 2026-12-09).** A question may name a second person in `content.also_for`, beside `for`, which stays one string (R6). The second person passes each test of `for`. That person is not the run's member, so a member never approves their own run. That person is not the person in `for` either. A refusal is 422 `also_for_refused`.
+
+With `AGENT_ANSWER_ADDRESSEE_ORGS` on, both named people answer as `addressee`. With the flag off, `also_for` gives no right. For me lists the question for both people with `why` `asked_you`. The bell and a stand-in follow `for` only. Fence: `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py`.
+
 **Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
 This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).

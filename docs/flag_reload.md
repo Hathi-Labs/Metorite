@@ -160,6 +160,14 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_FENCE_ORGS` turns on the write fence of SW-16b for each org
+(`agent_coordination.md` SW-16b). `*` lists every org, and the default is
+empty. On, a signed MCP agent session that holds a task changes only that
+task and its subtasks. It comments only on their direct parents. Other task
+writes get 403 `outside_write_fence`. Its one reader is
+`gateway.routes.projects.write_fence.fence_on`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
 counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
 one row for each distinct task of its body, and its preview costs no row. It is
@@ -680,6 +688,18 @@ fences it.
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
 
+`CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
+(`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
+connections read sends `connect_guide: true`. The Add menu of Connections then
+shows "Connect Tally" and "Connect Business Central (on-premises)". `*` lists
+every org, and the default is empty. Empty sends `false`, and the Add menu does
+not change. The entries also need `LINK_CONNECTOR_ORGS`.
+
+The one reader of `CONNECT_GUIDE_ORGS` is
+`gateway.routes.integrations_connections.connect_guide_allowed`, and only the
+gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
@@ -1031,6 +1051,18 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 `MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
+chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
+mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
+then the rest. A read stops when the page is full or after about 12 s. The
+answer then carries `total_exact` and `searched_back_to`, and the total of a
+partial read means "at least". `*` lists every org, and the default is empty.
+Empty keeps the old read.
+
+Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
+the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
@@ -1530,6 +1562,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 `flag_flip.py` refuses a `STUDIO_FOLDER_ORGS` flip that opens the flag while the
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
+
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

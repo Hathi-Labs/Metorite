@@ -45,6 +45,10 @@ Run::
   ``test_an_awaiting_run_with_no_open_question_never_waits``.
 * M10. ``E`` ``_list_agent_runs``: say "Task not found." on the 404 of
   ``waiting_on``. ``TestTheEdge::test_the_404_of_waiting_on_names_the_flag``.
+* M11 (SW-121e, task 5041). ``R`` ``_waiting_on_clause``: read
+  ``waits_on_sql`` with the rule of ``main``, or take the role of the named
+  person from the session of the caller.
+  ``test_with_the_rule_on_waiting_on_follows_answer_right``.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     CREATOR,
     LEAD,
     MEMBER,
+    NAMED_ADMIN,
     WATCHER,
     _ask_for,
     world,
@@ -96,7 +101,8 @@ class TestTheOneText:
         assert agent_runs.waits_on_sql("r") in agent_questions.questions_sql(
             "TRUE", SimpleNamespace(unrestricted=False, agent=None))
         source = inspect.getsource(agent_runs.list_my_agent_runs)
-        assert "waits_on_sql(" in source
+        assert "_waiting_on_clause(" in source
+        assert "waits_on_sql(" in inspect.getsource(agent_runs._waiting_on_clause)
 
     def test_the_helper_holds_the_rule_of_for_me(self) -> None:
         sql = agent_runs.waits_on_sql("r", me="won")
@@ -229,6 +235,40 @@ async def test_for_me_of_p_equals_waiting_on_p(w) -> None:
     expected = {runs[k] for k in ("asked_p", "p_own", "p_created", "p_assigned")}
     assert mine == expected, (mine, runs)
     assert listed == mine, (listed, mine, runs)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("on", [False, True], ids=["flag_off", "flag_on"])
+async def test_with_the_rule_on_waiting_on_follows_answer_right(w, monkeypatch, on) -> None:
+    """SW-121e (Q24d). The question names :data:`LEAD`. :data:`NAMED_ADMIN`,
+    who holds the role admin in the database, is a stand-in of the lead. The
+    caller is the stand-in, so the session role is not the role of the named
+    person. With both flags on, ``waiting_on`` of the stand-in lists the run,
+    and ``waiting_on`` of the run's member does not. With the flags off, it is
+    as on ``main``. For me agrees in both states."""
+    from sqlalchemy import text
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "*" if on else "")
+    monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*" if on else "")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+            " VALUES (CAST(:o AS uuid), :g, :s)"), {"o": w.org, "g": LEAD, "s": NAMED_ADMIN})
+    try:
+        async with _session(w.p) as call:
+            run = await _asked(call, w.agent, w, w.t.other, LEAD)
+            of_stand_in = {r["id"] for r in await _waiting_on(call, w.named_admin, NAMED_ADMIN)}
+            of_member = {r["id"] for r in await _waiting_on(call, w.named_admin, MEMBER)}
+            of_lead = {r["id"] for r in await _waiting_on(call, w.named_admin, LEAD)}
+            mine = {r["run_id"] for r in await _for_me(call, w.named_admin)}
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    assert of_lead == {run}
+    assert (run in of_stand_in) is on and (run in of_member) is not on
+    assert mine == of_stand_in
 
 
 @_DB_GATE

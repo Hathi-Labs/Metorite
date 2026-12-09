@@ -328,10 +328,15 @@ describe("/studio/build", () => {
         const code = readFileSync(new URL(f, src), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
         return /\bsendScreenCheck\b/.test(code);
       });
-    expect(users).toEqual(["app/studio/screen-preview/page.tsx"]);
+    // STU-CF-R2: the IDE has the second caller, `DraftScreenChecker`, which sends only a body that `checkBody` made.
+    expect(users.sort()).toEqual(["app/studio/screen-preview/page.tsx", "components/studio/DraftScreenChecker.tsx"]);
     const preview = readFileSync(new URL("../screen-preview/page.tsx", here), "utf8");
     expect(preview.match(/sendScreenCheck\(/g)).toHaveLength(1);
-    expect(preview).toMatch(/const body = checkBody\(outcome\.entry, basedOn, outcome\);/);
+    // STU-LAND (task 5554): `checkBody` makes the body. On the code-first fact `withRender` adds the paint verdict
+    // (a flag and at most one cleaned line), and off it `compileOnly` drops that flag. Neither adds a path or file text.
+    expect(preview).toMatch(/const made = checkBody\(outcome\.entry, basedOn, outcome\);/);
+    expect(preview).toMatch(/const body = paint \? withRender\(made, paint\.painted, paint\.note\) : compileOnly\(made\);/);
+    expect(preview).toMatch(/const offer = offerCheck\(sends\.current, body\);/);
     for (const f of ["useDraftFiles.ts", "draftFilesState.ts", "filePaths.ts"]) expect(lib(f)).not.toMatch(/\bfetch\(|XMLHttpRequest|sendBeacon|localStorage|sessionStorage/);
     expect(lib("useDraftFiles.ts")).toContain("useLeaveGuard(dirty");
     // No token and no secret in the client state.
