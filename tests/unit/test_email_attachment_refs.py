@@ -69,3 +69,16 @@ class TestOneReader:
                 Db(), types.SimpleNamespace(email="a@x.io", organization_id="o"),
                 [f"id-{n}" for n in range(att.MAX_REFERENCED_FILES + 1)])
         assert e.value.status_code == 422
+
+
+def test_non_uuid_id_is_404_not_500():
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+
+    from gateway.routes.email.transport.attachments import owned_attachment_files
+
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(owned_attachment_files(object(), object(), ["abc"]))
+    assert e.value.status_code == 404

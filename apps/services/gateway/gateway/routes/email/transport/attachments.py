@@ -1188,6 +1188,12 @@ async def owned_attachment_files(
     out: list[dict[str, Any]] = []
     total = 0
     for aid in ids:
+        if _canonical_uuid(aid) is None:
+            # Not an id at all. Answer like a missing one, not with a 500.
+            raise HTTPException(
+                status_code=404,
+                detail="Attachment not found. Remove the pasted file and copy it again.",
+            )
         got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
         if not got.content:
             raise HTTPException(
