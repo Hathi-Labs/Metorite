@@ -28,7 +28,14 @@ import {
 } from "./agentPlace";
 import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
 import type { MachineLimit } from "./agentMachines";
-import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
+import {
+  type AgentWaitingOn,
+  type PausedLimit,
+  type SteerUnread,
+  WAITING_ON_LABELS,
+  pausedLimitOf,
+  steerUnreadOf,
+} from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 import { routeDispatchLines } from "./agentMapRoutes";
 
@@ -94,6 +101,11 @@ export interface MapSession {
    * limit of its machine. Absent while the flag is off. Display data only.
    */
   paused_limit?: PausedLimit | null;
+  /**
+   * SW-64b: the steers that the agent of the newest open run of the node did
+   * not read in 10 minutes. Absent while `AGENT_NOTICES_ORGS` is off.
+   */
+  steer_unread?: SteerUnread | null;
 }
 
 /**
@@ -698,6 +710,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...(text(row.team) ? { team: text(row.team) } : {}),
       ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
       ...("paused_limit" in row ? { paused_limit: pausedLimitOf(row.paused_limit) } : {}),
+      ...("steer_unread" in row ? { steer_unread: steerUnreadOf(row.steer_unread) } : {}),
     });
   }
 

@@ -123,9 +123,10 @@ reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through
-`POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
+`POST /projects/agent-runs/{run_id}/notices`. EOS-3 sends the same message to
+each run of a target through `POST /projects/agent-notices`. The run's own agent then gets
 the unread notices on five tool results. `*` lists every org, and the default
-is empty. Empty means the route answers 404, and no answer carries `notices`
+is empty. Empty means the two routes answer 404, and no answer carries `notices`
 or `unread_notices`.
 
 The one reader of `AGENT_NOTICES_ORGS` is

@@ -236,6 +236,11 @@ def test_the_tally_mcp_is_the_read_server():
 
 
 def test_the_factories_refuse_a_kind_with_no_plugin(monkeypatch):
+    # BC-OP-4b (task 5609) adds the BC factories, so only an unknown kind fails.
+    assert factories.for_kind("business-central").local_copy is False
+    with pytest.raises(factories.PluginError):
+        factories.for_kind("no-such-kind")
+    monkeypatch.delitem(factories._FACTORIES, "business-central")
     with pytest.raises(factories.PluginError):
         factories.for_kind("business-central")
     _on(monkeypatch, catalog.MACOS)
@@ -258,7 +263,7 @@ class _Fake:
 
         self.the_source = Source()
 
-    def source(self, settings):
+    def source(self, settings, credentials=None):
         self.calls.append(("source", settings.kind))
         return self.the_source
 

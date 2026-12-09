@@ -287,7 +287,8 @@ async def test_r8_one_block_makes_one_event_and_the_next_pass_makes_no_copy(worl
     up = [c for c in fake.calls if c[0] == "upsert"]
     assert len(up) == 1
     assert up[0][1:6] == ("cal-metorite", "Write the spec", T0, T0 + timedelta(hours=1), None)
-    assert up[0][6] and tid in up[0][6]  # a link back to the task, no attendees
+    # A link back to the task, no attendees. MCP-G13: it names the organization.
+    assert up[0][6] and up[0][6].endswith(f"/projects?task={tid}&org={world.org_a}")
     (link,) = _links(world, world.org_a)
     assert link.sync_state == "sent" and link.external_id == "ev1" and link.attempts == 0
 

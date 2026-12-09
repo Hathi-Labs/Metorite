@@ -201,6 +201,32 @@ describe("the note of the active rail row takes the accent ink (task 5639)", () 
   });
 });
 
+/**
+ * Task 5649: the names of a folded rail that peeks. The rule that paints them
+ * with the sidebar ink must skip the selected row, which a pane row and the
+ * Chat row mark only by the class `glass:bg-sidebar-accent`, with no
+ * `aria-current`. There the 85 % sidebar ink on the accent fill read 2.3 to
+ * 3.4 : 1. Skipped, the name keeps the row's own ink, the pair that the tests
+ * above hold at 4.5 : 1.
+ */
+describe("the selected name in a peeking rail keeps the row's ink (task 5649)", () => {
+  const HEAD = 'html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not(';
+  const lines = CSS.split("\n").filter((l) => l.startsWith(HEAD) && l.includes("[data-rail-label]"));
+
+  it("one rule paints the peek names, and it skips the row by aria-current AND by the active class", () => {
+    expect(lines).toHaveLength(1);
+    const skip = lines[0].slice(HEAD.length, lines[0].indexOf(")", HEAD.length));
+    expect(skip).toContain('[aria-current="page"]');
+    expect(skip).toContain(".glass\\:bg-sidebar-accent");
+  });
+
+  it("the active rows of the sidebar still carry that class", () => {
+    const sidebar = readFileSync(fileURLToPath(new URL("../components/Sidebar.tsx", import.meta.url)), "utf8");
+    const active = sidebar.match(/\? "bg-primary\/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"/g) ?? [];
+    expect(active.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
 describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (task 5171)", () => {
   const AT = CSS.indexOf("THEME-1g (task 5171)");
   const BLOCK = CSS.slice(CSS.indexOf("*/", AT) + 2, CSS.indexOf("/* The Ask bar is plain under the refresh", AT));
