@@ -73,8 +73,8 @@ builds. ``T`` is ``tests/unit/test_answerer_one_text.py``, and ``A`` is
   ``TestTheFlag.test_the_flag_needs_agent_questions``.
 * M21. Any of M7 to M18 with the flag off.
   ``test_with_the_addressee_flag_off_each_case_is_as_on_main``.
-* M22. ``agent_questions`` or ``_comment`` read the new flag.
-  ``test_for_me_and_the_bell_are_as_on_main_in_both_states``.
+* M22. ``agent_questions`` or ``_comment`` ignore the flag (SW-121e).
+  ``test_for_me_and_the_bell_follow_the_rule_in_both_states``.
 * M23. ``R`` ``_stamp_answer`` drops the refusal, so a door that writes a
   prompt with no rule of its own answers for the member.
   ``test_rule_the_member_start_on_an_addressed_question_gets_403``.
@@ -740,21 +740,23 @@ async def test_with_the_addressee_flag_off_each_case_is_as_on_main(loose) -> Non
 
 @_DB_GATE
 @pytest.mark.parametrize("flag_on", [False, True], ids=["flag_off", "flag_on"])
-async def test_for_me_and_the_bell_are_as_on_main_in_both_states(
+async def test_for_me_and_the_bell_follow_the_rule_in_both_states(
         on, monkeypatch, flag_on: bool) -> None:
-    """SW-121e owns the narrowed lists. Here For me and the bell read as on
-    ``main`` in both states: the member and the addressee each get the row
-    and the bell, and the unnamed admin gets neither."""
+    """SW-121e (Q24d). With the flag off, For me and the bell read as on
+    ``main``: the member and the addressee each get the row and the bell.
+    With the flag on, only the addressee gets them on an addressed question.
+    The unnamed admin gets neither in both states."""
     _flag(monkeypatch, flag_on)
     async with _session(on.p) as call:
         run, _q = await _asked(on, call, LEAD)
         for_member = [r["run_id"] for r in await _mine(call, on.member)]
         for_lead = [r["run_id"] for r in await _mine(call, on.lead)]
         for_admin = [r["run_id"] for r in await _mine(call, on.named_admin)]
-    assert run in for_member and run in for_lead and run not in for_admin
+    assert run in for_lead and run not in for_admin
+    assert (run in for_member) is not flag_on
     bells = _bells(on)
-    assert MEMBER in bells and LEAD in bells
-    assert on.named_admin.email not in bells
+    assert LEAD in bells and on.named_admin.email not in bells
+    assert (MEMBER in bells) is not flag_on
 
 
 # ═══════════════════════════════════════════════════════════════════════════
