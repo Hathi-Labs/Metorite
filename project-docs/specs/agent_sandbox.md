@@ -44,8 +44,8 @@
   `runnable_tool_files` and `user_tool_share_orgs`. SBX-6c (task 4801) is
   merged dark (PR 3502, `7767fe161a`). It holds the refusal
   `approval_required` and `tool_version_for_review`. SBX-6d (task 4802) is
-  built dark on a branch (2026-12-04): the approver screen of a tool
-  version, the fence SBX-F14 and `docs/agent_sandbox.md`. The SBX-1
+  merged dark (PR 3740, `50354da1b0`, 2026-12-05): the approver screen of a
+  tool version, the fence SBX-F14 and `docs/agent_sandbox.md`. The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
   chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
@@ -65,8 +65,8 @@
   Console migration 039 and the two doors of the sandbox meter. No key holds
   `sandbox_meter`, and nobody set a price. SBX-7b is merged dark (PR 3615,
   `97064485e1`). It puts `metered_step` at the three call sites. The setting
-  `sandbox_meter_mode` keeps it off. Task 5511 (2026-12-06, branch `sbx-7c`,
-  not merged) adds the mode `included`. The owner said that the sandbox is
+  `sandbox_meter_mode` keeps it off. SBX-7c (task 5511) adds the mode
+  `included`, merged dark (PR 3964, `d0e5149597`, 2026-12-07). The owner said that the sandbox is
   part of each subscription, so that mode runs each step with no Console call
   (§12.9 decision 9).
   Task 5399 is built dark and merged (2026-12-06, PR 3932, `231d284d48`). It
@@ -582,9 +582,9 @@ reading.
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
-| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is built dark on a branch (2026-12-04). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
+| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is merged dark (PR 3740, `50354da1b0`). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
-| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). Task 5511 adds the mode `included` (2026-12-06, branch `sbx-7c`, not merged). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
+| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). SBX-7c (task 5511), the mode `included`, merged dark (PR 3964, `d0e5149597`, 2026-12-07). The estimate on the build card and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
 | SBX-12 | Not built. §12.12 holds the spec, in SBX-12a (task 3427, needs SBX-5, merged, and merges after SBX-5c2), SBX-12b (task 4888, needs SBX-5c2) and SBX-12c (task 4889, needs SBX-6b) | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
@@ -5567,8 +5567,8 @@ SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). It adds the refusal
 also adds the approver's read `tool_version_for_review`, behind `GET /studio/approvals/{id}/versions/{n}`.
 It adds no migration and no flag.
 
-SBX-6d (task 4802) is built dark on a branch (2026-12-04, read at
-`14090d3c24`). `/studio/approvals` reads the code of the selected version
+SBX-6d (task 4802) is merged dark (PR 3740, `50354da1b0`, 2026-12-05).
+It was built on a branch on 2026-12-04, read at `14090d3c24`. `/studio/approvals` reads the code of the selected version
 through the SBX-6c route. It shows the files, the scopes, the packages and
 the last runs, and Approve waits for that read. The files of a (package,
 version) row never change, so the approver approves the files on screen. The
@@ -6091,9 +6091,10 @@ the bound tenant. The failure row takes `current_tenant()`.
 ### 12.9 SBX-7 — the metering of sandbox time
 
 **Status:** SBX-7a is built dark and merged (PR 3576, task 3806). SBX-7b is
-merged dark (PR 3615, `97064485e1`). Task 5511 adds the mode `included`
-(2026-12-06, built on branch `sbx-7c`, not merged): decision 9 as the owner
-amended it. SBX-7c and SBX-7d are not built.
+merged dark (PR 3615, `97064485e1`). SBX-7c (task 5511) adds the mode
+`included`: decision 9 as the owner amended it. It merged dark (PR 3964,
+`d0e5149597`, 2026-12-07). The estimate on the build card and SBX-7d are
+not built.
 
 The spec audit of 2026-12-01
 (Opus, task 3806) wrote this section. The owner confirmed decision 1 (the
@@ -6355,7 +6356,9 @@ of SBX-7a.
   sandbox tests run with the meter off. A test that proves the production
   refusal carries the marker `sandbox_meter_guard`.
 
-**SBX-7c** (the estimate on the build card) waits for O-a. **SBX-7d**
+**The estimate on the build card** waits for O-a. This section first
+named it SBX-7c. The board now gives that id to task 5511, the mode
+`included`. **SBX-7d**
 (vCPU-seconds) waits for a backend that measures CPU time.
 
 #### Files and verification
@@ -6702,9 +6705,10 @@ reuses it (decision 4).
 Task 5354 (built 2026-12-05, branch `sbx-capscrub`) closes the two limits
 of decision 4 and the revoke gap.
 
-Decisions 2 to 10 are **proposed, for Vijay's review in this PR**.
-Decision 1 and the narrowing of signal 3 in decision 3 **need Vijay's
-decision**. SBX-12a is not dispatchable until he answers both.
+**Decided (Vijay, answer `38c0017b` on task 3427, 2026-12-02).** Decision 1
+is option (ii): a repair always asks with the build card. Decision 3 is
+option (a): the narrowing of signal 3. Decisions 2 to 10 merged with PR 3436
+(`1d48faafb`). SBX-12a starts after SBX-5c2 (task 4567) merges.
 
 #### The split
 
@@ -6735,9 +6739,8 @@ pin (§12.7 decision 5).
 - No level (c) report (SBX-14).
 - No metering. SBX-7 owns the credits of a repair build. The tokens of the
   repair session meter through the Router, as for a build.
-- No new chat tool, no route, no screen, no flag and no migration. Option
-  (i) of decision 1 adds no card. Option (ii) adds the repair card through
-  the seam of the build card.
+- No new chat tool, no route, no screen, no flag and no migration. The
+  repair card of decision 1 uses the seam of the build card.
 
 **The overlap with SBX-5c2 (HIGH).** SBX-5c2 (task 4567) edits
 `_check_tool_json`, `check_package`, `start_build`, `_judge`,
@@ -6751,11 +6754,12 @@ it adds new functions. Its tests go in new files.
 starts from a `main` that holds SBX-5c2, and it reads the anchors of this
 section again there.
 
-#### The decisions (Vijay decides 1 and part of 3, and this PR proposes the rest)
+#### The decisions (Vijay decided 1 and 3 in answer `38c0017b`)
 
-1. **Entry. Needs Vijay's decision.** The repair starts inside `run_tool`,
-   in the same call as the failed run. No new chat tool exists. The open
-   question is the card.
+1. **Entry. Decided: option (ii), Vijay's answer `38c0017b`
+   (2026-12-02).** The repair starts inside `run_tool`, in the same call as
+   the failed run. No new chat tool exists. The repair always asks with the
+   build card.
 
    **Why the earlier proposal does not hold.** It cited the owner answer
    `8c7fc3a3` (task 3981) for a repair with no card. That answer covers the
@@ -6770,7 +6774,7 @@ section again there.
    `mark_untrusted_session` sets one, for `UNTRUSTED_INPUT_AGENTS`. So that
    text steers a repair that goes live with no card.
 
-   **Option (i). Automatic, no card.** The repair runs only when
+   **Option (i), not chosen. Automatic, no card.** The repair runs only when
    `inline_on(org)` is true, and only when the failed run read no outside
    content. The code cannot know the second condition. The door counts
    calls, and it does not record whether an answer held outside-sender
@@ -6781,7 +6785,7 @@ section again there.
    test proves nothing about the input, and it excludes each tool that reads
    through the door.
 
-   **Option (ii). The repair always asks with a card.** The repair raises
+   **Option (ii), chosen. The repair always asks with a card.** The repair raises
    the build card of §6.1 (the shape of SBX-F8) in the same `run_tool`
    call. It uses `request_confirmation`, as the card of `build_tool` does
    (`user_tool_build.py:1949`). The card names the tool, version N, the
@@ -6805,7 +6809,7 @@ section again there.
    show a card. The second approval gets `REPAIR_BUSY` while the first
    repair holds the sandbox.
 
-   **Recommendation: option (ii).** The code cannot prove the condition of
+   **Why option (ii).** The code cannot prove the condition of
    option (i), so option (i) breaks the owner condition on outside content.
    Option (ii) keeps that condition on each path. It costs one approval for
    each repair.
@@ -6813,8 +6817,7 @@ section again there.
    Three cases start no repair under each option. A marked session (§5.7)
    gets none. A version with a write scope gets none (12b). A caller who is
    not the owner gets none (12c). A repair is not a `build_tool` call, so it
-   needs no gap row. SBX-F17 fences the repair path. Under option (i), the
-   repair path changes the card rule of §6.1 and SBX-F8.
+   needs no gap row. SBX-F17 fences the repair path.
 2. **The cap: a claim on the row of the failed run.** The store
    `user_tool_runs.py` gets a new function, `claim_repair`. It takes the
    member, the run id, the failed run id, the package, the version and the
@@ -6868,11 +6871,9 @@ section again there.
    calls `_judge(copy.package, ran, counts)` (`user_tool_build.py:1194`),
    so `faults` stays 0. `_read_faults` runs only in the smoke round
    (`:947`) and in the persist (`:1757`).
-   - **A stored run keeps its result.** Under option (a) of the decision
-     below, `_run_step` and `_judge` do not change. A tool that retried a
+   - **A stored run keeps its result.** By the narrowing below,
+     `_run_step` and `_judge` do not change. A tool that retried a
      503 and returned a valid result still passes, also when repairs are on.
-     Option (b) changes `_judge`, so that a door 5xx fails a run that exited
-     0. Then `_run_step` reads the 5xx count of each stored run.
    - **The repair path reads the counts.** For a failed stored run only,
      the new function `_repair_signal` reads three counts of the run token
      after the `start_run` block ends. They are `door_counts`,
@@ -6895,22 +6896,18 @@ section again there.
      no mark for the run token. So a tool that gets a 404 and then exits 1
      starts no repair.
 
-   **The narrowing of signal 3. Needs Vijay's decision.** D187.3
+   **The narrowing of signal 3. Decided: option (a), Vijay's answer
+   `38c0017b` (2026-12-02).** D187.3
    (`work_plan.md` §3) and §6.7 item 3 list "a door call answers 5xx" as a
    signal of its own. SBX-12a narrows it. A door 5xx starts a repair only
    on a run that already failed, by its exit code or by the output schema.
    The reason: a tool that retried a 503 and returned a valid result must
    keep that result.
 
-   - **Option (a), recommended: the narrowing above.** For a run that
-     exited 0, a 5xx starts a repair only when the output fails the schema.
-     The table below holds this option.
-   - **Option (b): D187.3 as written.** Each door 5xx starts a repair, also
-     when the run exited 0 with a valid output. `_judge` must then fail that
-     run, so the member loses a valid result, and `_run_step` changes.
+   For a run that exited 0, a 5xx starts a repair only when the output
+   fails the schema. The table below holds this rule.
 
-   This section does not edit D187 and adds no D-number. Vijay answers on
-   task 3427.
+   This section does not edit D187 and adds no D-number.
 
    | Error class of the run | Counts of `_repair_signal` | Signal | Repair |
    |---|---|---|---|
@@ -7122,9 +7119,8 @@ section again there.
    `progress_notice.hold_alive` with the build ceiling (SBX-20a). In order:
    1. `_repair_signal` gives the signal (decision 3). With no signal, no
       repair starts.
-   2. `_repair_gates` runs. Under option (ii) of decision 1, the card asks
-      the member after it.
-   3. Under option (ii), `_repair_gates` runs again after the approval. The
+   2. `_repair_gates` runs. Then the card of decision 1 asks the member.
+   3. `_repair_gates` runs again after the approval. The
       card can wait up to `sandbox_approval_timeout_seconds`. In that time
       an admin can pause the package (J3a), or a SIGHUP reload can take the
       org out of `USER_TOOL_INLINE_ORGS`. `build_tool` checks again after
@@ -7266,19 +7262,11 @@ section again there.
    `sandbox_door_answers`. A lost count sets the mark. Test:
    `test_user_tool_repair.py::test_the_door_counts_its_answers`.
 4. A failed stored run whose door answered 5xx gets the signal
-   `door_5xx`. Under option (a) of decision 3, `_run_step` and `_judge`
+   `door_5xx`. By decision 3, `_run_step` and `_judge`
    keep their behaviour. That holds for a stored run and for a first run.
    A valid run that exits 0 after a door 5xx keeps its result. It starts no
-   repair. Option (b) changes this done-when, as done-when 4b says. Test:
+   repair. Test:
    `test_user_tool_repair.py::test_a_failed_run_reads_its_door_5xx`.
-4b. This done-when follows the answer of Vijay to decision 3, as done-when
-   17 follows decision 1. Under option (a), done-when 4 binds, and the
-   valid run after a door 5xx keeps its result. Under option (b), `_run_step`
-   reads the 5xx count of each stored run. Then `_judge` fails a stored run
-   that exited 0 after a door 5xx, with the signal `door_5xx`. That run
-   then starts one repair. The first run of a build
-   keeps its behaviour. Test:
-   `test_user_tool_repair.py::test_a_door_5xx_follows_decision_3`.
 5. A fixture tool at version 1 exits 1. It gets one repair, version 2 runs
    the input of the failed run and passes, and `live_version` moves to 2.
    The answer of `run_tool` holds the result of version 2. Test:
@@ -7346,19 +7334,17 @@ section again there.
 17. An org that `tools_enabled` refuses between the run and the repair gets
     no claim and no build. Test:
     `test_user_tool_repair.py::test_the_repair_checks_the_gate_again`.
-17b. The entry follows the answer of Vijay to decision 1. Under option
-    (ii), a decline or a timeout of the card starts no claim and no build.
-    Under option (i), the code needs a test of the condition on outside
-    content. The audit of the answer names that test. Test:
+17b. The entry follows decision 1 (option (ii)). A decline or a timeout
+    of the card starts no claim and no build. Test:
     `test_user_tool_repair.py::test_the_entry_follows_decision_1`.
-17c. Under option (ii), the test answers the card only after one change
+17c. The test answers the card only after one change
     to the gates. In case 1 an admin pauses the package. In case 2 a
     reload takes the org out of `USER_TOOL_INLINE_ORGS`. In each case the
     member then approves. No claim, no build and no run of version N+1
     follow, and no version N+1 persists. A pause during the build session
     stops the repair before `first_run`, with the same result. Test:
     `test_user_tool_repair.py::test_the_repair_checks_the_gates_after_the_card`.
-17d. Under option (ii), an answer to the card from another member of the
+17d. An answer to the card from another member of the
     session is a reject. No claim and no build follow. Test:
     `test_user_tool_repair.py::test_only_the_member_answers_the_repair_card`.
 18. The demo on the dev stack: a fixture tool fails, and the next answer
@@ -7368,14 +7354,14 @@ section again there.
 
 | File | What changes |
 |---|---|
-| `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. Under option (a) of decision 3, `_run_step` and `_judge` do not change. Option (b) changes `_run_step` to read the 5xx count of each stored run, and `_judge` to fail a run that exited 0 after a door 5xx (done-when 4b). `_build_session` takes `task` |
+| `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. By decision 3, `_run_step` and `_judge` do not change. `_build_session` takes `task` |
 | `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair` and `_CLAIM_SQL` |
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
 | `apps/services/orchestrator/orchestrator/sandbox_broker.py` | None. Task 4890 added `scrub_for_model` |
 | `packages/acb_common/acb_common/settings.py` | `user_tool_repairs_per_run: int = 1` |
-| `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 4b, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
+| `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
 | `tests/unit/test_user_tool_repair_r8.py` (new) | Done-when 7, 8, 15, 15b and 15c |
 | `tests/unit/test_studio_packages_store.py` | Done-when 14 |
 | `tests/fences.json` | The R8 file joins the `--must-run` lists |
