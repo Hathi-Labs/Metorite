@@ -93,7 +93,7 @@ outside agents.
 | Write path | `packages/acb_skills/acb_skills/write_artifact.py` `mirror_to_blob_store` | Disk write, blob mirror, history row, `artifact_created` event to the chat | No row that says what the file is or who may see it |
 | Upload path | `routes/workspace.py` `POST /agent/workspace/{sid}/upload` | 25 MB cap, extension allowlist, lands in `inputs/<thread slug>/` | Same gap |
 | Chat card | `MessageBubble.tsx`, `ArtifactCard.tsx` | Links by session id and path, shows a short sha | No star, share or "open in library" |
-| Viewer | `ArtifactViewerModal.tsx`, `lib/artifactKind.ts` | markdown, html, react, code, image, pdf, docx, text, binary. Edit and save for text kinds | CSV renders as code. No rename |
+| Viewer | `ArtifactViewerModal.tsx`, `lib/artifactKind.ts` | markdown, html, react, code, image, pdf, docx, sheet, text, binary. Edit and save for text kinds. A workbook, CSV or TSV opens as a grid (FV-1, §14a) | A CSV is no longer editable in the viewer. A slide deck and the OpenDocument kinds still show hex (FV-2, FV-4). No rename |
 | Artifacts app | `src/app/artifacts/page.tsx` (NS-6 slice 6c, live 2026-10-13) | Tab 1: the member's chats and the files of one chat. Tab 2: the agents' own dirs, client-side filter and name search | No cross-chat search, no star, no trash, no sharing, no provenance |
 | List routes | `GET /agent/workspace/{sid}`, `GET /agent/artifacts?agent=&category=` | Walk the disk, cap 4000 files | No paging, no text search, no filter but agent and folder |
 | Scoping | `gateway/rooms.py`, H-201, H-227 | A chat's files follow the chat room. The global routes serve only the member's own `u:<email>` dirs | No per-artifact grant. No org or project scope for a file |
@@ -820,6 +820,19 @@ others gate the slice they name.
   bytes. AM-9 decides it.
 
 ---
+
+## 14a. Office files in the viewer (epic WS-FV, task 5762)
+
+Owner, 2026-12-09: a workbook opened as hex. The viewer must read an Excel file, a deck, a Word file and a PDF as content. FV-1 (task 5763) does Excel and CSV. The other kinds follow in FV-2 to FV-6.
+
+**One rule: the server parses.** The browser gets a small answer and draws it. No browser spreadsheet library enters the app. The npm `xlsx` package (SheetJS) is not allowed.
+
+- **One parse.** `acb_skills.attachment_text` is the capped reader of the chat. It gives the grid (`extract_table`) from the same parse as the chat text, so the two never differ. The size cap, the magic check, the deadline and each refusal sentence are the same. `attachment_tools.table_bounded` runs it in the bounded parse pool of the chat.
+- **No new route.** Each route that serves the bytes to the viewer takes `format=table`: `GET /agent/workspace/{sid}/file`, `GET /agent/artifacts/file` and `GET /email/attachments/{id}/download`. The route runs its own auth, tenant and size checks first, then `gateway.table_preview.table_response`. So the preview has the download's access and no more.
+- **The answer.** `{sheets: [{name, hidden, rows, total_rows, total_cols, cut}], stopped}`. Each sheet is cut to 1,000 rows and 100 columns. A cell holds the value that the file stores (a cached value, never a formula result that the server computes). A date in a workbook is its serial number.
+- **A refusal** is a 422 with `{detail: <sentence>}`. The viewer shows that sentence and the Download button.
+- **The viewer.** `lib/artifactKind.ts` gives the kind `sheet` to `.xlsx`, `.xlsm`, `.csv` and `.tsv`. `ArtifactViewerModal` fetches the grid and draws `SheetView`. The side panel (`DocumentPane`) treats `sheet` as it treats `docx`: it has no preview there.
+- **Fences.** `tests/unit/test_attachment_table.py` (the grid, the unchanged chat text, the refusals), `tests/unit/test_table_preview_routes.py` (auth, the cut, the 422) and `src/lib/sheetTable.test.ts`.
 
 ## 15. Fences
 

@@ -12,7 +12,7 @@
     <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1.5 5.5h7M8.5 12h7M8.5 14.5h4.5"/></svg>
     <p id="brand"><strong>Metorite</strong> Tally Connector</p>
     <ol class="steps" aria-hidden="true">
-      <li data-step="welcome"></li><li data-step="domain"></li><li data-step="companies"></li><li data-step="code"></li><li data-step="confirm"></li>
+      <li data-step="welcome"></li><li data-step="kind"></li><li data-step="bc"></li><li data-step="domain"></li><li data-step="companies"></li><li data-step="code"></li><li data-step="confirm"></li>
     </ol>
   </header>
 
@@ -22,11 +22,79 @@
   <section id="view-welcome" class="view" hidden>
     <svg class="hero" viewBox="0 0 64 64" aria-hidden="true"><rect x="7" y="15" width="22" height="30" rx="4"/><rect x="35" y="19" width="22" height="30" rx="4"/><path d="M25 32h14m-4-4 4 4-4 4"/></svg>
     <h1 class="center">Welcome</h1>
-    <p class="lead">Connect TallyPrime to Metorite in a few minutes.</p>
+    <p class="lead">Connect <span id="welcome-source">TallyPrime</span> to Metorite in a few minutes.</p>
     <div class="actions">
       <button type="button" class="primary" id="welcome-start">Get started</button>
     </div>
     <p class="note"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 13.5 3.5v4c0 3.2-2.3 5.9-5.5 7-3.2-1.1-5.5-3.8-5.5-7v-4Zm-2.4 6.4 1.7 1.7 3.2-3.4"/></svg><span>Read only. Your books cannot be changed.</span></p>
+  </section>
+
+  <!-- 1b. The kind (BC-OP-4b): shown while Business Central is on, or while no kind is chosen -->
+  <section id="view-kind" class="view" hidden>
+    <h1>What does this computer connect?</h1>
+    <p class="hint">Choose one. A change needs a restart of the connector.</p>
+    <div id="kinds" class="choices" role="radiogroup" aria-label="Connector kind"></div>
+    <p id="kind-line" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="primary" id="kind-next" disabled>Continue</button>
+      <button type="button" class="quiet" data-back="welcome">Back</button>
+    </div>
+  </section>
+
+  <!-- 1c. Business Central: the server, the sign-in and Test connection (BC-OP-4b) -->
+  <section id="view-bc" class="view" hidden>
+    <h1>Your Business Central server</h1>
+    <label class="field left" for="bc-server">Server name</label>
+    <input id="bc-server" type="text" autocomplete="off" spellcheck="false" placeholder="bc01.office.lan">
+    <div class="row-fields">
+      <div><label class="field left" for="bc-port">Port</label>
+        <input id="bc-port" type="text" inputmode="numeric" autocomplete="off" value="7048"></div>
+      <div><label class="field left" for="bc-instance">Server instance</label>
+        <input id="bc-instance" type="text" autocomplete="off" spellcheck="false" placeholder="BC230"></div>
+    </div>
+    <label class="field left" for="bc-tls">Certificate</label>
+    <select id="bc-tls">
+      <option value="verify">Check it with this computer</option>
+      <option value="pin" hidden>Trust only the confirmed certificate</option>
+      <option value="plain">No encryption (office network only)</option>
+    </select>
+    <p id="bc-plain-note" class="hint" hidden>The key crosses the office network as plain text. Use this only on a private network.</p>
+
+    <h2 class="gap">Sign-in</h2>
+    <label class="field left" for="bc-auth">Sign-in mode</label>
+    <select id="bc-auth">
+      <option value="basic">BC user and web service key</option>
+      <option value="windows">Windows domain user</option>
+    </select>
+    <label class="field left" for="bc-user" id="bc-user-label">User name</label>
+    <input id="bc-user" type="text" autocomplete="off" spellcheck="false">
+    <label class="field left" for="bc-secret" id="bc-secret-label">Web service access key</label>
+    <input id="bc-secret" type="password" autocomplete="new-password" spellcheck="false">
+    <p id="bc-saved" class="hint" hidden></p>
+    <p id="bc-line" class="error" role="alert"></p>
+
+    <div id="bc-pin" class="help" hidden>
+      <p>This computer does not trust the certificate of the server. Its fingerprint (SHA-256) is:</p>
+      <p class="path"><code id="bc-fingerprint"></code></p>
+      <p>Compare it with the Business Central admin. Then trust only this certificate.</p>
+      <button type="button" class="link" id="bc-pin-yes">Trust this certificate</button>
+    </div>
+
+    <div id="bc-result" class="panel" hidden>
+      <h2>Connected to Business Central</h2>
+      <dl class="facts">
+        <div><dt>Mode</dt><dd id="bc-mode"></dd></div>
+        <div><dt>Version</dt><dd id="bc-version"></dd></div>
+        <div><dt>Companies</dt><dd id="bc-count"></dd></div>
+      </dl>
+      <div id="bc-pages" class="help" hidden></div>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="secondary" id="bc-test">Test connection</button>
+      <button type="button" class="primary" id="bc-next" disabled>Continue</button>
+      <button type="button" class="quiet" data-back="kind">Back</button>
+    </div>
   </section>
 
   <!-- 2. Your company: the domain, and TallyPrime on this computer -->
@@ -37,12 +105,14 @@
       <p class="hint">The domain of your work email.</p>
     </div>
     <h1 id="tally-title" hidden>Find TallyPrime</h1>
+    <div id="tally-find">
     <p id="tally-line" class="check" role="status">Looking for TallyPrime…</p>
     <div id="tally-help" class="help" hidden>
       <p>Open TallyPrime. Then turn on its server:</p>
       <p class="path">F1 Help › Settings › Connectivity › Client/Server Configuration</p>
       <p>Set it to <strong>Server</strong> or <strong>Both</strong>, on port <strong>9000</strong>.</p>
       <button type="button" class="link" id="recheck">Look again</button>
+    </div>
     </div>
     <div class="actions">
       <button type="button" class="primary" id="domain-next" disabled>Continue</button>
@@ -118,7 +188,7 @@
       <h1 class="center" id="done-title">All set</h1>
       <p class="lead" id="done-lead"></p>
       <dl class="facts">
-        <div><dt>TallyPrime</dt><dd id="fact-tally"></dd></div>
+        <div><dt id="fact-source">TallyPrime</dt><dd id="fact-tally"></dd></div>
         <div><dt>Companies</dt><dd id="fact-companies"></dd></div>
         <div><dt>Last question</dt><dd id="fact-last"></dd></div>
       </dl>

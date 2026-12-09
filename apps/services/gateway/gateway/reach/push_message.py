@@ -120,9 +120,13 @@ def ttl_of(kind: str) -> int:
     return _KINDS[kind][1]
 
 
-def task_url(task_id: str) -> str:
-    """The tap target of an interrupt: the task, as the bell opens it."""
-    return f"/projects?task={quote(str(task_id), safe='')}"
+def task_url(task_id: str, org_id: str | None) -> str:
+    """The tap target of an interrupt: the task, as the bell opens it. ``org=``
+    names its organization, because the tap can land while another account of
+    the browser is active (MT-1k, "Org-aware links"). With no *org_id*, the
+    link has no ``org``."""
+    url = f"/projects?task={quote(str(task_id), safe='')}"
+    return f"{url}&org={quote(str(org_id), safe='')}" if org_id else url
 
 
 def reminder_url(reminder_id: str) -> str:
@@ -210,7 +214,8 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
 
 
 def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
-                    task_title: str, org_name: str, hide_details: bool) -> PushMessage:
+                    task_title: str, org_name: str, hide_details: bool,
+                    org_id: str | None) -> PushMessage:
     """The push of one interrupt bell row (PUSH-ASK). The title is the task
     title, and the body is the phrase of *bell_kind* and the org name. The tag
     is the bell row, so two questions stay two notifications. With the details
@@ -225,6 +230,6 @@ def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
         if len(title) > TITLE_CLIP:
             title = title[: TITLE_CLIP - 1].rstrip() + "…"
         body = f"{INTERRUPT_WORDS[bell_kind]} · {org}"
-    return PushMessage(title=title, body=body, url=task_url(task_id),
+    return PushMessage(title=title, body=body, url=task_url(task_id, org_id),
                        tag=f"interrupt-{notification_id}", urgency="high",
                        ttl=INTERRUPT_TTL_S, renotify=True)

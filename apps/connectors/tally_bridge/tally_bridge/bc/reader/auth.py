@@ -34,6 +34,18 @@ class SignIn(Protocol):
     def secret(self) -> str: ...
 
 
+class FixedSignIn:
+    """A user and a secret that never change. One client holds one of these,
+    so a read that began before a move never signs in with a new credential."""
+
+    def __init__(self, user: str, secret: str) -> None:
+        self.user = user
+        self.secret = secret
+
+    def __repr__(self) -> str:
+        return "FixedSignIn(<hidden>)"
+
+
 class BasicSignIn(httpx.Auth):
     """HTTP Basic, built from the credential on each request."""
 

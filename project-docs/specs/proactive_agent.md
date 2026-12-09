@@ -1,10 +1,11 @@
 # Proactive agent — Mira acts for each person without being asked (WS-AUTO)
 
-> **Product:** Metorite · **Feature:** automations, standing watches and the chase, on a trust ladder · **Updated:** 2026-11-13 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** automations, standing watches and the chase, on a trust ladder · **Updated:** 2026-12-09 · **Owner:** vjvarada
 > **Status:** 📋 **SPEC, EIGHT SLICES BUILT.** The first slice of AUTO-2 is merged (PR 1442, migration 313, dark): the run ledger, the incidents and the stall guard. The brief is its only caller. AUTO-3 is decided (D131). AUTO-7a is merged (PR 1615). H-328 parts (a) and (b) are merged, and part (c) is open. **AUTO-7b is built, dark behind `AUTO_PARK_ORGS` (task 1411), and waits for review** (§4.2, §9). **AUTO-8a is on main (PR 1878), dark behind `HEADLESS_TURN_ORGS` (task 1392). It has no production caller, and its tests prove it** (§4.4, §9). **AUTO-8b-1 is merged (`b70734959`, PR 1945, 2026-11-08, task 2194).** The settle of a round has a time limit, and each round checks the bound of the goal cap (§4.4). **The owner decided AUTO-8b-2 on 2026-11-08 at 04:50 UTC, on task 2230: "Build all three, dark."** The three are the Console door for the spend of a run, the lower-only ceiling header and the attribution seam. §9 splits them into four slices, 8b-2a to 8b-2d (tasks 3080 to 3083). **AUTO-8b-2a is merged (`9a81e72ec`, PR 2201), dark.** A mark on the goal before each call keeps the cost of a lost round. The slice also repairs the six P2 notes of the AUTO-8b-1 review (§4.4). **AUTO-8b-2d is built, dark, and waits for review (task 3083).** The Console door `POST /registry/usage/run` gives the spend of one run, and the default meter of the turn reads it (§4.4). **AUTO-8b-2b is merged (PR 2206, task 3081, 2026-11-13):** the header `X-CC-Run-Ceiling` can only lower the ceiling of 500. It is inert until the owner turns on `CUSTOMER_CONSOLE_SPEND_GATE`. The board holds the state of 8b-2c. **The owner answered AUTO-Q1 on 2026-11-06** with the recommended option (D192, §12).
 > **Verified against code on 2026-11-02 at `ce29836ea`.** Each path in §10 was read on that commit. The AUTO-7b paths were read again on `0591d53b3` (2026-11-04). The AUTO-8a paths were read on `2d2e71978` (2026-11-05). The AUTO-8b-1 paths were read on `6c8d48d81` (2026-11-08), the base of the branch `auto-8b-mt-57b4e62c`. The AUTO-8b-2d paths were read on `ecd99b003` (2026-11-13). The line numbers of Open Instinct come from a read on 2026-11-02, and no code of it ran.
 > **Board:** WS-AUTO in `work_plan.md` §2.1. **Decision:** D161, and D192 for the answer of §12. D75, D100, D103, D124, D129, D131, D132, D140, D145 and workflows G5 bind it.
 > **Metorite:** project "Automations", epic 807, this spec task 1396. The slices are AUTO-1 (816), AUTO-4 (817), AUTO-5 to AUTO-10 (1389 to 1394). AUTO-8a is task 1392, AUTO-8b-1 is task 2194 and AUTO-8b-2 is task 2230. Its four slices are tasks 3080 to 3083. AUTO-2 is task 814, AUTO-3 is task 815 and AUTO-Q1 is task 1395.
+> **Prepared work (D262, 2026-12-09):** §13. Mira prepares the work that arrives, and a person approves each act that leaves the company. Epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709.
 > **Research first:** the comments "Research notes, 2026-11-02 (Open Instinct)" on epic 807, copied into §8, and the Hermes research of 2026-10-27.
 > **Gate summary:** every slice is AGENT-SAFE. A flag that spends credits stays the owner's flip. A slice that changes what a member sees follows the D145 loop.
 
@@ -466,3 +467,115 @@ For AUTO-8b-1: the AUTO-8a command, plus `tests/unit/test_job_effects_fence.py`,
 | 3. Who pays | A watch spends AI credits with no person present | **The member's allowance.** The confirm card shows "about X credits a month". Over the cap, the watch pauses and tells the member once |
 
 **What the answer does not change.** Each slice ships dark. Each slice that changes what a member sees needs a D145 preview and the owner's approval. Each flag that spends credits stays the owner's flip. An eval over USD 0.50 still needs the owner's OK.
+
+---
+
+## 13. Prepared work (D262)
+
+**Mira prepares the work that arrives. A person approves each act that leaves the company.** The owner set this rule in chat on 2026-12-09, and D262 records it. This section holds the one shared pattern. Each routine keeps its owning spec, and this section only points to it.
+
+The owner said: "It will have a human in the loop appropriately before executing the final sending or execution." Autonomy may come later, as its own decision.
+
+### 13.1 The rule, and the gates that exist
+
+The rule adds no gate. It restates D131 rule 4 and D124.2 for prepared work.
+
+| Act | Gate | Source |
+|---|---|---|
+| Read mail, books, stock or the CRM, inside the member's grants | None. A read is never held after outside content | Owner, 2026-12-07 |
+| Prepare a draft, a quote, a note or a suggested task | None. A draft changes nothing outside | D131 "Suggest", `email_ai_drafts` |
+| Make an internal task, a reminder or a label that a person can undo | None at "Act and report". A card at "Ask each run" | D131 |
+| Send mail, a WhatsApp message or a quote to an outside person | A person approves each send. The held card shows the recipient rows | D124.2, `routes/email/automation/held_card.py` |
+| Send to many outside people at once | Each send asks. PW-Q1 asks if one tap may send a reviewed batch | D124.2, D131 rule 4 |
+| Move money, or write the books | A person approves each act. Mira posts no voucher | D131 rule 4 |
+| Write a member or a role, delete, or change in bulk | Always asks | D131 rule 4 |
+| A second sign-off, such as a discount over a limit | A person raises a `pm_decisions` ask, and the named decider answers | ALN-2a, AP-8 |
+
+An unattended run sends nothing to an outside person (§1.2 non-goal 7). So prepared work waits for a person, and the person sends it.
+
+### 13.2 The pattern
+
+Every routine fills the same eight parts. A routine that cannot fill a part is not ready to build.
+
+| Part | What it is | Owner |
+|---|---|---|
+| 1. Trigger | The event that starts the work: a mail, a due date, a stock level, a stage move | The workflows engine (G5), the mail pipeline, the feed providers |
+| 2. Prepared work | The draft, the quote, the note or the suggested task | The app that owns the object |
+| 3. Addressee | One member: the owner of the thread, the deal or the task | The owner field of that object |
+| 4. Where it shows | My Day "Needs you" or "Ready for you", or the chat when the member asks | `my_day_feed.md` §4.3 |
+| 5. Gate | The row of §13.1 | D131 |
+| 6. Channel | Mail, WhatsApp, or a phone task | The owner of the channel |
+| 7. Follow-up | What happens when no reply comes | Reply Zero, `routes/email/automation/followups.py` |
+| 8. Record | The sent item, a task comment or a CRM activity | The app that owns the object |
+
+**The load rule.** My Day shows at most 5 prepared cards of one kind to one member. The rest fold into "Show more". Mira makes one card for one thread, and never a second card for the same thread.
+
+### 13.3 Access: option (a) now
+
+**A routine that reads the books reaches only the admin who connected the books.** `proactive_loop.md` §8.5 sets this rule. The books grant is the whole server or nothing, so a narrow read needs its own slice.
+
+What option (a) costs:
+
+- The card of a salesperson shows no stock figure, no price from the books and no dues. The card of the admin shows them.
+- The check from an enquiry to a quote runs only for the admin who connected the books.
+- The routines for debtors and creditors reach only that admin.
+
+Option (b) is a narrow read of named figures for named roles. It is a later HIGH slice, and it needs its own decision.
+
+### 13.4 The routines, by function
+
+Each row points to its owner. This section builds none of them.
+
+| Function | Routine | Owner | State on 2026-12-09 |
+|---|---|---|---|
+| Sales | A sent mail with no reply gets a drafted follow-up | Reply Zero, `followups.py`, PW-1 | Built. Drafts are off by default (migration 81) |
+| Sales | An enquiry becomes a draft quote, which a person sends | The CRM quote. The CRM catalog owns the price (D205.7) | Not built. The old enquiry classifier in `orchestrator/triage/email.py` has no live caller |
+| Sales | A quiet deal or a passed close date | `my_day_feed.md` kinds `deal_quiet` and `deal_close_passed`, LOOP-28 | Built, not listed on production |
+| Finance | Debtor reminders, from the books | `operations_apps.md` OPM-13, the CRM invoice CRX-3c | Not built. Needs PW-Q1 and a read outside a chat turn |
+| Finance | Creditor due dates | OPM-13 | Not built |
+| Operations | Stock at or under the reorder point | OPM-2b, kind `ops_reorder` | Spec |
+| Operations | Purchase requests and approvals | OPM-3 | Spec |
+| Operations | A late task, and who it delays | The chase, AUTO-9 (§9) | Spec |
+| Service | A ticket goes to the next free person | `ticket_queues.md` | Spec |
+| Phone | A call becomes a CRM activity | The CRM job "Log a call" | Built. Mira cannot start it yet |
+| WhatsApp | An enquiry on the company number | `front_office_apps.md` | In build. D115 freezes the personal send |
+
+### 13.5 The ladder
+
+Each rung ends in a demo that the owner uses on production (D211). A later rung gets its tasks when the rung before it passes its demo.
+
+1. **Rung 1.** A mail with no reply for 3 days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
+2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one.
+3. **Rung 3.** An enquiry by mail gives the admin a draft quote, with stock and price checked. The admin edits it and sends it.
+4. **Rung 4.** Option (b) gives a salesperson the stock and price figures on their own cards.
+
+### 13.6 The rung 1 slices
+
+| Id | Task | What | Done when | Tier |
+|---|---|---|---|---|
+| **PW-0** | 5709 | This section, D262, and the removal of the Compass plan | The lint passes. INDEX and `work_plan.md` agree | LOW, docs |
+| **LOOP-28** | 4196 | List the built risk kinds in `MY_DAY_PROVIDERS`, `no_answer` included | `test_shell_feed.py` passes. The kind shows on production | LOW. The box change needs `env-write` |
+| **PW-1** | 5787 | The `no_answer` card shows the draft through `DraftPreview` (MD-4), with "Review and send". A mailbox with drafts off sees the offer "Draft follow-ups for me" once. My Day shows at most 5 such cards | A fixture thread with a draft gives one card. No send happens without the tap. Undo clears the setting. `test_chat_parity.py` passes | STANDARD, UI, D145 preview |
+| **Demo** | 5788 | The owner sees a drafted follow-up in My Day on production, and sends it with one tap | The owner says so on the task | — |
+
+### 13.7 Open questions
+
+| Id | Question | Recommendation |
+|---|---|---|
+| **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
+| **PW-Q2** | The CRM catalog has no price for an item in the enquiry. What does the draft quote show? | Leave the price empty, and name the item. The person fills it. Show no price from the books under option (a) |
+| **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
+
+Two tests run by hand in chat, on the admin's own data, before rung 3. Test A asks for the numbers. Test B takes an enquiry to a draft quote, and it stops at the draft. They run only with the owner's OK.
+
+### 13.8 What D262 withdrew
+
+D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): `specs/company_direction.md`, its mockup and the slices DIR-1 to DIR-16. Founders do not open an app to set direction. **Direction stays optional.** Mira may say what might be possible when a member asks. Nothing waits on a direction that a person sets. The research stays in `project-docs/research/founder_direction_2026-12.md`.
+
+### 13.9 Fences (R7)
+
+- `tests/unit/test_decision_ids.py` fails when two D262 entries merge.
+- `tests/unit/test_index_completeness.py` fails when a spec file has no INDEX row.
+- `.claude/hooks/ste-lint.mjs` checks the words of this section.
+- PW-1 adds a test to `tests/unit/test_feed_mail_kinds.py`: a `no_answer` card with a draft carries the draft and no send act. Until PW-1 lands, this rule is advisory.
+- `tests/unit/test_chat_parity.py` fails when "Review and send" or the offer has no chat tool and no parity row.

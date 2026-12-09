@@ -359,6 +359,45 @@ def test_each_poll_carries_the_tally_state_and_the_version():
     assert link.polls[0] == {"tally": "down", "version": "0.1.0", "copy_at": None}
 
 
+def test_a_bc_program_pairs_with_its_kind_and_polls_with_the_bc_state(tmp_path, monkeypatch):
+    """BC-OP-4b (§3.8.15.9): a program with ``kind = business-central`` pairs
+    against the fake link and sends that kind. Its poll sends the state of
+    BC in ``tally`` (BC-D6), from the BC source of the plug-in registry."""
+    from tally_bridge.bc.credentials import BcCredential, MemoryBcStore
+    from tally_bridge.plugins import factories
+    from tally_bridge.settings import LiveSettings
+
+    from tests.unit.bc_fake_server import INSTANCE, KEY, USER, FakeBc
+
+    bc = FakeBc()
+    bc.start()
+    try:
+        live = LiveSettings(Settings(link_url="https://link.test", kind="business-central",
+                                     bc_enabled=True, bc_url=bc.url, bc_instance=INSTANCE,
+                                     bc_tls="plain"))
+        store = MemoryBcStore(BcCredential(USER, KEY))
+        source = factories.source(live, store)
+        args = argparse.Namespace(windows=False, dev_link_file=str(tmp_path / "link.json"))
+        link = FakeLink()
+        monkeypatch.setattr(linkcli, "LinkApi", lambda url, transport=None, kind=p.KIND: LinkApi(
+            url, transport=httpx.ASGITransport(app=link.app()), kind=kind))
+        ctl = linkcli.link_controller(args, live, source.is_up, None)
+        asyncio.run(pair(ctl._api_factory("https://link.test"), "example.com", "PC", "0.1.0",
+                         lambda c: None, Sleeps()))
+        assert [s["kind"] for s in link.starts] == ["business-central"]
+
+        _run(link, _confirmed(), up=ctl._tally_up, polls=1)
+        assert link.polls[0]["tally"] == "up" and link.polls[0]["copy_at"] is None
+
+        # A wrong key reads as down (§3.8.15.6 "The health").
+        store.save(BcCredential(USER, "wrong"))
+        down = FakeLink()
+        _run(down, _confirmed(), up=factories.source(live, store).is_up, polls=1)
+        assert down.polls[0]["tally"] == "down"
+    finally:
+        bc.stop()
+
+
 def test_a_request_goes_to_the_mcp_layer_and_its_reply_comes_back_by_id():
     link = FakeLink()
     link.queue = [{"id": "r-1", "method": "POST", "headers": {"Content-Type": "application/json"},

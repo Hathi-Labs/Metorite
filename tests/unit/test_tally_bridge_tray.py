@@ -177,6 +177,7 @@ def test_the_status_file_may_carry_the_kind_and_no_more(tmp_path):
     ("kind", "words"),
     [
         ("tally", "TallyPrime is closed"),
+        ("business-central", "Business Central does not answer"),  # BC-OP-4b
         (None, "TallyPrime is closed"),
         ("no-such-kind", "TallyPrime is closed"),
         ("", "No connector kind is chosen"),  # UNSET: not chosen yet
@@ -343,3 +344,209 @@ def test_a_slow_probe_counts_as_closed_and_the_file_stays_fresh(tmp_path, monkey
 def test_the_ten_second_line():
     assert st.FRESH_S + tray_app.POLL_S <= 10
     assert st.WRITE_EVERY_S + st.PROBE_S + tray_app.POLL_S <= 10
+
+
+# --- CONN-3c: the macOS menu-bar icon ------------------------------------------------
+
+
+class FakeIcon:
+    def __init__(self):
+        self.icon = None
+        self.title = None
+        self.notices = []
+
+    def notify(self, message, title=None):
+        self.notices.append(message)
+
+
+def _tray_on(tmp_path, status, opener=None):
+    path = tmp_path / st.STATUS_FILE
+    path.write_text(json.dumps(status), encoding="utf-8")
+    return tray_app.Tray(path, opener or (lambda: None), now=lambda: NOW)
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (snap(True, "linked"), st.CONNECTED),
+        (snap(False, "linked"), st.TALLY_CLOSED),
+        (snap(True, "not_linked"), st.NOT_CONNECTED),
+    ],
+)
+def test_each_of_the_three_states_shows_on_the_icon(tmp_path, status, state):
+    tray = _tray_on(tmp_path, status)
+    icon = FakeIcon()
+    assert tray_app.refresh_icon(tray, icon, lambda s: ("image", s)) is True
+    assert icon.icon == ("image", state)
+    assert icon.title == tray_app.title(state, tray.closed)
+    assert tray_app.refresh_icon(tray, icon, lambda s: None) is False  # no change
+
+
+def test_a_macos_click_runs_setup_link_with_no_elevation_and_opens_the_url(tmp_path):
+    calls = []
+
+    def runner(argv, wait):
+        calls.append((list(argv), wait))
+        Path(argv[-1]).write_text("http://127.0.0.1:8765/setup?k=abc\n", encoding="utf-8")
+        return 0
+
+    launch = tray_app.macos_launch("/Apps/c", True, runner)
+    opened = []
+    tray = _tray_on(
+        tmp_path,
+        snap(),
+        lambda: tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)),
+    )
+    assert tray_app.click_icon(tray, FakeIcon()) is None
+    [(argv, wait)] = calls
+    assert argv[:4] == ["/Apps/c", "setup-link", "--macos", "--url-file"]
+    assert wait == tray_app.SETUP_TIMEOUT_S
+    text = " ".join(argv).lower()
+    for word in ("runas", "sudo", "osascript", "administrator"):
+        assert word not in text
+    assert opened == ["http://127.0.0.1:8765/setup?k=abc"]
+
+
+def test_a_dev_macos_launch_starts_the_package_through_python():
+    seen = []
+    launch = tray_app.macos_launch("/py", False, lambda argv, wait: seen.append(argv) or 0)
+    launch(Path("/t/u.txt"))
+    assert seen == [
+        ["/py", "-m", "tally_bridge", "setup-link", "--macos", "--url-file", str(Path("/t/u.txt"))]
+    ]
+
+
+@pytest.mark.parametrize("fail", [3, TimeoutError("slow"), OSError("gone")])
+def test_a_failed_macos_launch_shows_a_sentence_and_opens_nothing(tmp_path, fail):
+    def runner(argv, wait):
+        if isinstance(fail, BaseException):
+            raise fail
+        return fail
+
+    launch = tray_app.macos_launch("/c", True, runner)
+    opened = []
+    tray = _tray_on(
+        tmp_path,
+        snap(),
+        lambda: tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)),
+    )
+    icon = FakeIcon()
+    note = tray_app.click_icon(tray, icon)
+    assert note in (tray_app.SETUP_FAILED, tray_app.SETUP_RETRY)
+    assert icon.notices == [note]
+    assert opened == []
+
+
+def test_the_macos_launch_passes_the_allowlist_env_only(monkeypatch):
+    import subprocess
+
+    seen = {}
+
+    def fake(argv, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setenv("SECRET_TOKEN", "x")
+    monkeypatch.setenv("HOME", "/Users/a")
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert tray_app.macos_launch("/c", True)(Path("/t/u.txt")) == 0
+    assert "SECRET_TOKEN" not in seen["env"] and seen["env"]["HOME"] == "/Users/a"
+    assert seen.get("shell") in (None, False)
+
+
+def test_the_background_click_returns_before_the_launch_ends(tmp_path):
+    import threading
+
+    gate, entered = threading.Event(), threading.Event()
+    runs = []
+
+    def opener():
+        runs.append(1)
+        entered.set()
+        gate.wait(5)
+        return None
+
+    tray = _tray_on(tmp_path, snap(), opener)
+    handler = tray_app.background_click(tray, FakeIcon())
+    assert handler() is True  # returns while the launch still waits
+    assert entered.wait(5)
+    assert handler() is False  # one click at a time
+    assert runs == [1]
+    gate.set()
+    for _ in range(200):
+        if handler():
+            break
+        threading.Event().wait(0.01)
+    else:
+        raise AssertionError("a new click did not start after the first ended")
+    gate.wait(5)
+
+
+def test_a_second_click_does_not_start_a_second_thread(tmp_path):
+    started = []
+
+    class Starter:
+        def __init__(self, target, daemon):
+            self.target, self.daemon = target, daemon
+
+        def start(self):
+            started.append(self)
+
+    handler = tray_app.background_click(_tray_on(tmp_path, snap()), FakeIcon(), Starter)
+    assert handler() is True and handler() is False
+    assert len(started) == 1 and started[0].daemon is True
+    started[0].target()  # the worker ends and frees the slot
+    assert handler() is True
+
+
+def test_an_error_in_the_worker_is_logged_and_frees_the_slot(tmp_path, caplog):
+    def boom():
+        raise RuntimeError("broken")
+
+    tray = _tray_on(tmp_path, snap(), boom)
+
+    class Now:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    handler = tray_app.background_click(tray, FakeIcon(), Now)
+    assert handler() is True
+    assert "the setup click failed" in caplog.text
+    assert handler() is True
+
+
+def test_a_failed_notify_logs_the_sentence(tmp_path, caplog):
+    class Mute(FakeIcon):
+        def notify(self, message, title=None):
+            raise RuntimeError("no notice")
+
+    tray = _tray_on(tmp_path, snap(), lambda: tray_app.SETUP_FAILED)
+    with caplog.at_level("WARNING", logger="tally_bridge.tray"):
+        assert tray_app.click_icon(tray, Mute()) == tray_app.SETUP_FAILED
+    assert tray_app.SETUP_FAILED in caplog.text
+
+
+def test_only_one_menu_bar_icon_holds_the_lock(tmp_path):
+    pytest.importorskip("fcntl")  # the Windows job has no fcntl
+    from tally_bridge.tray.app import hold_single_copy
+
+    first = hold_single_copy(tmp_path / "menubar.lock")
+    assert first is not None
+    assert hold_single_copy(tmp_path / "menubar.lock") is None
+    first.close()  # the first program ended
+    again = hold_single_copy(tmp_path / "menubar.lock")
+    assert again is not None
+    again.close()
+
+
+def test_a_second_menu_bar_icon_ends_with_code_zero(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    from tally_bridge.tray import app
+
+    # A second copy must not reach pystray: no icon, and launchd sees success.
+    monkeypatch.setitem(sys.modules, "pystray", None)
+    with app.hold_single_copy(tmp_path / app.MENUBAR_LOCK):
+        assert app.run_tray_macos(tmp_path / "status.json", lambda _f: 0) == 0

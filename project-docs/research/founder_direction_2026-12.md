@@ -1,6 +1,6 @@
 # Founder direction: how others help a company know itself and steer to a goal (2026-12-08)
 
-> **For:** `specs/company_direction.md` (WS-DIR, D262). **Board:** epic task 5708. The research comments of 2026-12-08 on task 5304 hold the same rounds.
+> **For:** `specs/proactive_agent.md` §13, prepared work (D262). D262 withdrew the Compass plan that this note first served (WS-DIR, epic task 5708). §8 records what Compass took. §9 records what prepared work takes. The research comments of 2026-12-08 on task 5304 hold the same rounds.
 
 > **Method.** Four rounds of web research on 2026-12-08, by research agents and by hand. Few source pages were read in full. Each row marks its source type. A row marked **Not verified** rests on a summary, or on a page that quotes the source.
 
@@ -89,3 +89,15 @@ The owner wants Aroh to understand a company the way a CFO, a revenue head and a
 4. The founder decides, and Mira argues the case against.
 5. One monthly ritual, phone first, and calm.
 6. What Aroh cannot see is part of the answer.
+
+## 9. Prepared work: what others do (2026-12-09)
+
+The owner moved the focus from direction to execution. Mira prepares the work that arrives, and a person approves each act that leaves the company. Three patterns came from search. Few pages were read in full, so each row marks its source type.
+
+| Source | What it does | What we take | Source type |
+|---|---|---|---|
+| Vendors of quote automation: NeenOpal, Cassidy, Digifabster, Wonderchat, Sia Partners | Read an enquiry, find the items, and draft a quote | A person reviews each price before the quote goes out. Every vendor keeps this step | Vendor pages. **Not verified:** their time savings are self-reported |
+| Superhuman "Auto Drafts" | Puts a ready reply in the thread. It never sends without a tap | The draft lives where the person already reads. One tap sends it. This is rung 1 | Product page, found by search |
+| LangChain "Agent Inbox" | One inbox for each act that an agent holds for a person | Not taken. Prepared work goes to My Day and the app of each object, and we add no second inbox | Project page, found by search |
+
+**What prepared work takes, in one list.** A draft in the place where the person works. A person approves each outside send. One card for one thread, and at most 5 cards of one kind. `specs/proactive_agent.md` §13 holds the rule and the ladder.

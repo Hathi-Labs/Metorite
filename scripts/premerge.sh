@@ -211,7 +211,9 @@ fi
 # $BASE. NEW: the test passes on $BASE, so this merge turns it red. OLD: it fails
 # on $BASE too. Lint tested the merge ref when the PR was pushed, so on a stale
 # branch a NEW line can come from its old base. Merge main in and wait for Lint first.
-# The policy stays advisory: this step never changes the exit code.
+# In premerge the step stays advisory: it never changes the exit code. Since
+# 2026-12-08 (D260, task 5640) the Lint job of pr-check BLOCKS a NEW line
+# (ci_advisory.sh --ratchet). An OLD line stays a warning there too.
 # `gh api .../logs` refuses a log with terminal escape sequences, so the log comes
 # from `gh run view --job` (a check-run id is the job id).
 # It prints a block that starts with "READ BEFORE gh pr merge", and the last line
@@ -238,52 +240,20 @@ else
     : > "$pf_log"
   fi
 fi
-# The ids of the failed tests, only from the files that tests/fences.json lists as process.
-pf_ids="$( { grep -oE 'FAILED tests/[^ :]+\.py::[^ ]+' "$pf_log" 2>/dev/null || true; } \
-  | sed 's/^FAILED //' | sort -u \
-  | python3 -c '
-import json, sys
-try:
-    with open("tests/fences.json", encoding="utf-8") as f:
-        proc = set(json.load(f)["python"]["process"])
-except Exception:
-    proc = None
-for line in sys.stdin:
-    t = line.strip()
-    if t and (proc is None or t.split("::")[0] in proc):
-        print(t)
-')"
-if [ -n "$pf_ids" ]; then
-  pf_old="?"
-  if [ -n "${PREMERGE_PF_BASE_CMD:-}" ]; then
-    pf_old="$(printf '%s\n' "$pf_ids" | bash -c "$PREMERGE_PF_BASE_CMD" 2>/dev/null)" || pf_old="?"
-  else
-    # Run only the failed files, on $BASE, in a throwaway worktree, with the Python of this checkout.
-    pf_wt="$(mktemp -d)"
-    pf_py="$( [ -x .venv/bin/python ] && .venv/bin/python -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
-    # A kill during the base run must not leave the worktree behind. The trap of step 2 replaces this one.
-    trap 'git worktree remove --force "$pf_wt/b" >/dev/null 2>&1; rm -rf "$pf_wt"; git worktree prune 2>/dev/null; true' EXIT
-    if git worktree add -q --detach "$pf_wt/b" "$BASE" >/dev/null 2>&1; then
-      pf_rc=0
-      # shellcheck disable=SC2046
-      pf_out="$(cd "$pf_wt/b" && timeout -k 10 "${PREMERGE_PF_BASE_TIMEOUT:-300}" env -u VIRTUAL_ENV ${pf_py:+UV_PYTHON=$pf_py} \
-        uv run pytest -q -p no:cacheprovider $(printf '%s\n' "$pf_ids" | cut -d: -f1 | sort -u) 2>&1)" || pf_rc=$?
-      if [ "$pf_rc" = 0 ] || [ "$pf_rc" = 1 ]; then
-        pf_old="$(printf '%s\n' "$pf_out" | { grep -oE '^FAILED tests/[^ ]+::[^ ]+' || true; } | sed 's/^FAILED //')"
-      fi
-      git worktree remove --force "$pf_wt/b" >/dev/null 2>&1 || true
-    fi
-    rm -rf "$pf_wt"
-    trap - EXIT
-  fi
+# scripts/process_fence_ratchet.py holds the parse, the filter and the base run.
+# The Lint job of pr-check uses the same helper (ci_advisory.sh --ratchet, D260).
+pf_lines="$(python3 "$(dirname "$LEDGER_CHECK")/process_fence_ratchet.py" classify --log "$pf_log" --base "$BASE" \
+  --timeout "${PREMERGE_PF_BASE_TIMEOUT:-300}" ${PREMERGE_PF_BASE_CMD:+--base-cmd "$PREMERGE_PF_BASE_CMD"} 2>/dev/null || true)"
+if [ -n "$pf_lines" ]; then
   pf_note "These process-fence tests FAIL in $pf_src:"
-  while IFS= read -r t; do
+  while IFS=$'\t' read -r v t; do
     [ -n "$t" ] || continue
-    if [ "$pf_old" = "?" ]; then pf_note "  ?    $t  (the run on $BASE gave no verdict)"
-    elif printf '%s\n' "$pf_old" | grep -qxF -- "$t"; then pf_note "  OLD  $t  (fails on $BASE too)"
-    else pf_note "  NEW  $t  (passes on $BASE: this merge turns it red)"
-    fi
-  done <<< "$pf_ids"
+    case "$v" in
+      OLD) pf_note "  OLD  $t  (fails on $BASE too)" ;;
+      NEW) pf_note "  NEW  $t  (passes on $BASE: this merge turns it red)" ;;
+      *)   pf_note "  ?    $t  (the run on $BASE gave no verdict)" ;;
+    esac
+  done <<< "$pf_lines"
   pf_note "A NEW line turns main red at the merge. Fix it on the branch first."
 fi
 [ -n "${PREMERGE_LINT_LOG+set}" ] || rm -f "$pf_log"

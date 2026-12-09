@@ -623,13 +623,16 @@ def _org_of(user: UserContext) -> str:
 
 async def write_record(
     user: UserContext, record: dict[str, Any], *, namespace: str = RECORD_NAMESPACE,
+    ttl_s: int | None = None,
 ) -> str:
     """Record one card, under a card id that this server mints. Returns it.
 
     ``SET NX`` with a TTL, in the session's own tenant. A fault records
     nothing, and the route answers 503, so no card shows. *namespace* keeps
     the cards of one route apart from the cards of another: the new-mail
-    card of §18.10 records under its own (``new_mail_card``)."""
+    card of §18.10 records under its own (``new_mail_card``). *ttl_s* is the
+    life of the record, ``RECORD_TTL_S`` by default. The new-mail card keeps
+    its record as long as its ask row (task 5642, ``card_sent``)."""
     from acb_common.tenant_redis import organization_scope
 
     card_id = uuid.uuid4().hex
@@ -637,7 +640,7 @@ async def write_record(
         with organization_scope(_org_of(user)):
             done = await _tenant_redis().set(
                 _record_key(card_id, namespace), json.dumps(record), nx=True,
-                ex=RECORD_TTL_S)
+                ex=ttl_s or RECORD_TTL_S)
     except HTTPException:
         raise
     except Exception as exc:  # the class only: a value never reaches a log

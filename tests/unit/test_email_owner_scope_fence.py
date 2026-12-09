@@ -148,6 +148,11 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "join holds ea.user_id = :uid, and _save_draft opens provider_session "
         "for the caller (EM-CR)."
     ),
+    "new_mail_card_act": (
+        "A thin wrapper (task 5642). act_new_mail, the one act of the card, "
+        "calls _assert_account_owner with level send before any send or save. "
+        "The late Send of a parked card calls the same act."
+    ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
         "draft row with _DRAFT_STATE_SQL, whose join holds mailbox_predicate("

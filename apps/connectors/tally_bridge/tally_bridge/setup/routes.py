@@ -16,6 +16,19 @@ Link mode (rung 2, TLY-2b) adds a step beside step 3, when LINK_URL is set:
 | Unlink | ``POST /setup/api/link/unlink`` | Revokes the credential at Metorite and deletes it here, or cancels a pairing |
 | Wait | ``GET /setup/api/link/state`` | Only the link block, which the page polls while it waits |
 
+BC-OP-4b adds the kind step and the Business Central steps (§3.8.15.6):
+
+| Step | Route | What the bridge does |
+|---|---|---|
+| The kind | ``POST /setup/api/kind`` | Saves TallyPrime or Business Central (on-premises). A change of kind unlinks first |
+| BC | ``/setup/api/bc/*`` | ``setup/bc_routes.py``: the server, Test connection, the pin and the companies |
+
+``state`` holds ``kind``: the saved kind, the running kind and the kinds that
+this computer offers (``bc_routes.offered_kinds``). With ``bc_enabled`` on, it
+also holds ``bc``, which names the BC user and never its key. A new kind
+needs a restart, so the pair route refuses until the running kind is the
+saved one (BC-D2: the pairing start sends the running kind).
+
 ``state`` holds ``link``: the mode, the user code while it waits, and the
 company name. It never holds the credential or the device code. The link
 controller (``transport.link.controller``) comes in as a plain object, so
@@ -34,6 +47,7 @@ import asyncio
 import dataclasses
 import html
 import inspect
+import logging
 from collections.abc import Callable
 from importlib import resources
 from typing import Any
@@ -44,6 +58,7 @@ from starlette.routing import Route
 
 from tally_bridge import __version__, calllog
 from tally_bridge.brand import product_name
+from tally_bridge.plugins import catalog
 from tally_bridge.reader import (
     TallyAnswerError,
     TallyDown,
@@ -55,12 +70,25 @@ from tally_bridge.reader import (
 )
 from tally_bridge.secret_store import ReadOnlySecretStore, SecretStore, new_token, token_sha256
 from tally_bridge.settings import LiveSettings, Settings, SettingsError, SettingsStore
+from tally_bridge.setup.bc_routes import (
+    PAIRED,
+    UNLINK_FIRST,
+    BcSetupApi,
+    kind_labels,
+    offered_kinds,
+)
 from tally_bridge.setup.guard import KEY_HEADER, SECURITY_HEADERS, SetupGuard, refused
+
+log = logging.getLogger("tally_bridge.setup")
 
 MAX_COMPANIES = 50
 MAX_NAME = 200
 #: TLY-2d: the page never sets the path of TallyPrime (see ``machine``).
 ADMIN_PATH = "Ask an administrator to set the path of TallyPrime (TALLY_EXE in the settings file)."
+#: The kind whose reader answers the Tally steps of this page.
+TALLY = "tally"
+RESTART = "Restart the connector to use the new kind. Then connect it."
+CHOOSE_KIND = "Choose what this computer connects first."
 
 
 #: The product word in ``setup.html``. :meth:`page` puts the brand in its place.
@@ -85,14 +113,23 @@ def build_setup_routes(
     link: Any = None,
     on_machine_saved: Callable[[Settings], str | None] | None = None,
     machine_check: Callable[[Settings], str | None] | None = None,
+    credentials: Any = None,
+    bc_client: Any = None,
 ) -> list[Route]:
     """``on_saved`` runs after a new allow-list is saved. Address mode passes
     the delete of the local copy of each company that left the list (TLY-4).
     ``link`` is the link controller of TLY-2b, or None. ``on_machine_saved``
     (TLY-2d) applies the two machine switches and returns an error text, or
     None. Only the entry point makes it, because ``setup`` must not import the
-    Windows side."""
+    Windows side.
+
+    BC-OP-4b: *credentials* is the store of the BC credential (``linkcli.bc_store``),
+    or None. *bc_client* builds the BC reader of the Test, for a test only."""
     api = _SetupApi(live, store, secrets, reader, on_saved, link, on_machine_saved, machine_check)
+    bc = BcSetupApi(
+        live, store, credentials, api._refused_api, api.link_mode, bc_client, on_saved=on_saved
+    )
+    api.bc = bc
     return [
         Route("/setup", api.page, methods=["GET"]),
         Route("/setup/app.js", api.asset("setup.js", "text/javascript; charset=utf-8")),
@@ -105,6 +142,9 @@ def build_setup_routes(
         Route("/setup/api/link/confirm", api.link_confirm, methods=["POST"]),
         Route("/setup/api/link/unlink", api.link_unlink, methods=["POST"]),
         Route("/setup/api/machine", api.machine, methods=["POST"]),
+        # BC-OP-4b (§3.8.15.6): the kind step, and the BC steps of bc_routes.py.
+        Route("/setup/api/kind", api.kind, methods=["POST"]),
+        *bc.routes(),
     ]
 
 
@@ -141,6 +181,9 @@ class _SetupApi:
         self._secrets = secrets
         self._reader = reader
         self._guard = SetupGuard(live.current.bind_port, secrets)
+        #: BC-OP-4b: the kind that this process serves. A new kind needs a restart.
+        self._running_kind = live.current.kind
+        self.bc: BcSetupApi | None = None
 
     def _refused_api(self, request: Request, *, post: bool) -> Response | None:
         key = request.headers.get(KEY_HEADER, "")
@@ -150,9 +193,40 @@ class _SetupApi:
             return refused(415)
         return None
 
-    async def _open_companies(self) -> list[str] | None:
-        """The companies open in TallyPrime now, or None when Tally does not answer."""
+    def link_mode(self) -> str:
+        return str(self._link.state().get("mode", "off")) if self._link is not None else "off"
+
+    def _kind_block(self) -> dict[str, Any]:
+        """The kind step (§3.8.15.6 step 1). The page shows it while
+        ``bc_enabled`` is on, or while the saved kind is one that this
+        computer does not offer, such as "not chosen yet" on a Mac."""
         s = self._live.current
+        kinds = offered_kinds(s)
+        return {
+            "saved": s.kind,
+            "running": self._running_kind,
+            "offered": kind_labels(kinds),
+            "show": s.bc_enabled or s.kind not in kinds,
+            "restart": s.kind != self._running_kind,
+        }
+
+    async def _source_up(self, opened: list[str] | None) -> bool:
+        """The state of the local source of the running kind. For Tally, it
+        is the read of the open companies. Another kind asks its source, with
+        the 5 s limit of the link poll."""
+        if self._running_kind == TALLY:
+            return opened is not None
+        try:
+            return bool(await asyncio.wait_for(self._reader.is_up(), 5.0))
+        except Exception:
+            return False
+
+    async def _open_companies(self) -> list[str] | None:
+        """The companies open in TallyPrime now, or None when Tally does not
+        answer, or when this process serves another kind."""
+        s = self._live.current
+        if self._running_kind != TALLY:
+            return None
         try:
             if not await asyncio.wait_for(self._reader.is_up(), s.tally_timeout_s):
                 return None
@@ -217,12 +291,16 @@ class _SetupApi:
             {
                 "bridge_version": __version__,
                 "tally": {"up": opened is not None, "companies": opened},
+                # BC-OP-4b: the state of the local source of the running kind.
+                "source_up": await self._source_up(opened),
                 "allowed": list(s.allowed_companies),
                 "address": f"https://{s.public_host}/mcp" if s.public_host else None,
                 "token_set": self._secrets.read_token_sha256() is not None,
                 "last_call": last.isoformat(timespec="seconds") if last else None,
                 "link": link,
                 **({"machine": machine} if machine is not None else {}),
+                "kind": self._kind_block(),
+                **({"bc": self.bc.block()} if self.bc is not None and s.bc_enabled else {}),
             }
         )
 
@@ -247,7 +325,10 @@ class _SetupApi:
             return _json({"error": str(exc)}, 500)
         self._live.replace(new)
         if self._on_saved is not None:
-            self._on_saved(new)
+            try:
+                self._on_saved(new)
+            except OSError:  # the settings are saved, so the page still says so
+                log.warning("setup: the local copy could not drop the old companies")
         return _json({"allowed": list(new.allowed_companies)})
 
     async def token(self, request: Request) -> Response:
@@ -290,6 +371,13 @@ class _SetupApi:
         domain = body.get("domain") if body else None
         if not isinstance(domain, str) or not 0 < len(domain) <= 253:
             return _json({"error": "Type the company domain, such as example.com."}, 400)
+        # BC-D2: the pairing start sends the running kind. So a saved kind that
+        # this process does not serve yet, or no kind, cannot pair.
+        kind = self._live.current.kind
+        if kind == catalog.UNSET:
+            return _json({"error": CHOOSE_KIND, "link": self._link.state()}, 409)
+        if kind != self._running_kind:
+            return _json({"error": RESTART, "link": self._link.state()}, 409)
         state, error = await self._link.pair(domain)
         return _json({"error": error, "link": state}, 409) if error else _json({"link": state})
 
@@ -311,6 +399,42 @@ class _SetupApi:
         # The local delete happened in any case; ``note`` says whether
         # Metorite took the revoke.
         return _json({"link": state, "note": error})
+
+    # --- The kind (BC-OP-4b, §3.8.15.6 step 1) -----------------------------------------
+
+    async def kind(self, request: Request) -> Response:
+        """Save the kind. Only a kind that this computer offers. A change of
+        kind unlinks first (BC-D4), and clears the allow-list, because the
+        names of one kind are not the companies of another. Business Central
+        also needs its server, so the page saves it through
+        ``/setup/api/bc/server`` when no server is saved yet."""
+        if (no := self._refused_api(request, post=True)) is not None:
+            return no
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        chosen = body.get("kind") if isinstance(body, dict) else None
+        s = self._live.current
+        if not isinstance(chosen, str) or chosen not in offered_kinds(s):
+            return _json({"error": "Choose a kind that this computer offers."}, 400)
+        if chosen != s.kind:
+            if self.link_mode() in PAIRED:
+                return _json({"error": UNLINK_FIRST}, 409)
+            new = dataclasses.replace(s, kind=chosen, allowed_companies=())
+            try:
+                new.validate()
+                self._store.save(new)
+            except SettingsError as exc:
+                return _json({"error": str(exc)}, 400)
+            self._live.replace(new)
+            if self._on_saved is not None and s.allowed_companies:
+                # TLY-4: the companies that left the list lose their local copy.
+                try:
+                    self._on_saved(new)
+                except OSError:  # the settings are saved already
+                    log.warning("setup: the local copy could not drop the old companies")
+        return _json({"kind": self._kind_block()})
 
     # --- The machine switches (TLY-2d) -----------------------------------------------
 

@@ -140,10 +140,25 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
     expect(CSS.indexOf(RULE)).toBeGreaterThan(link);
   });
 
-  it("the row paints --primary with --primary-foreground, which the link now inherits", () => {
+  it("the row paints the accent FILL with --primary-foreground, which the link now inherits", () => {
     const row = body("aside[data-design-refresh] .glass\\:bg-sidebar-accent {");
-    expect(row).toContain("background-color: var(--primary)");
+    expect(row).toContain("background-color: var(--primary-fill, var(--primary));");
     expect(row).toContain("color: var(--primary-foreground)");
+  });
+
+  it("the ink passes 4.5 : 1 on the default blue fill, in dark and in light glass (task 5645)", () => {
+    const dark = tokens('html[data-look="glass"]');
+    const light = tokens('html[data-look="glass"].light');
+    // Light glass sets `--primary-fill: var(--primary)`.
+    expect(light["--primary-fill"]).toBe("var(--primary)");
+    expect(contrast(dark["--primary-foreground"], dark["--primary-fill"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    expect(contrast(light["--primary-foreground"], light["--primary"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+  });
+
+  it("a count pill on the row turns the same pair around, so it keeps the row's contrast (task 5647)", () => {
+    const pill = body('aside[data-design-refresh] .glass\\:bg-sidebar-accent [class*="bg-primary"] {');
+    expect(pill).toContain("background-color: var(--primary-foreground);");
+    expect(pill).toContain("color: var(--primary-fill, var(--primary));");
   });
 
   it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
@@ -183,6 +198,32 @@ describe("the note of the active rail row takes the accent ink (task 5639)", () 
     const [a, b] = weight(NOTE.slice(0, -2));
     const [c, d] = weight(dim.slice(0, -2));
     expect(a > c || (a === c && b > d), `${a},${b} against ${c},${d}`).toBe(true);
+  });
+});
+
+/**
+ * Task 5649: the names of a folded rail that peeks. The rule that paints them
+ * with the sidebar ink must skip the selected row, which a pane row and the
+ * Chat row mark only by the class `glass:bg-sidebar-accent`, with no
+ * `aria-current`. There the 85 % sidebar ink on the accent fill read 2.3 to
+ * 3.4 : 1. Skipped, the name keeps the row's own ink, the pair that the tests
+ * above hold at 4.5 : 1.
+ */
+describe("the selected name in a peeking rail keeps the row's ink (task 5649)", () => {
+  const HEAD = 'html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not(';
+  const lines = CSS.split("\n").filter((l) => l.startsWith(HEAD) && l.includes("[data-rail-label]"));
+
+  it("one rule paints the peek names, and it skips the row by aria-current AND by the active class", () => {
+    expect(lines).toHaveLength(1);
+    const skip = lines[0].slice(HEAD.length, lines[0].indexOf(")", HEAD.length));
+    expect(skip).toContain('[aria-current="page"]');
+    expect(skip).toContain(".glass\\:bg-sidebar-accent");
+  });
+
+  it("the active rows of the sidebar still carry that class", () => {
+    const sidebar = readFileSync(fileURLToPath(new URL("../components/Sidebar.tsx", import.meta.url)), "utf8");
+    const active = sidebar.match(/\? "bg-primary\/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"/g) ?? [];
+    expect(active.length).toBeGreaterThanOrEqual(2);
   });
 });
 

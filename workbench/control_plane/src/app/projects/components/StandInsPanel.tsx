@@ -21,6 +21,8 @@ import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { LAYER_CLASS } from "@/lib/layers";
+import { useViewMode } from "@/components/ViewModeProvider";
+import { assistantCovers, assistantRoom, useAssistant, useViewportWidth } from "@/lib/shell/assistant";
 
 import {
   STAND_INS_COPY as C,
@@ -44,6 +46,8 @@ export interface StandInsPanelProps {
   via: StandInVia;
   /** True: a column beside the list. False: it stands over the page. */
   docked: boolean;
+  /** The count of asks to open. 0 means a link opened the panel, with no press. */
+  asks: number;
   onReload: () => void;
   onClose: () => void;
 }
@@ -90,7 +94,21 @@ function StandInRecord({
   );
 }
 
-export function StandInsPanel({ page, error, via, docked, onReload, onClose }: StandInsPanelProps) {
+export function StandInsPanel({
+  page,
+  error,
+  via,
+  docked,
+  asks,
+  onReload,
+  onClose,
+}: StandInsPanelProps) {
+  // Over the page, the panel stops where a dock beside the page starts.
+  const { isMobile } = useViewMode();
+  const assistant = useAssistant();
+  const room = assistantRoom(assistant, useViewportWidth(), isMobile);
+  // Hidden, not unmounted, so the member's pick stays for the way back.
+  const covered = !isMobile && assistantCovers(assistant);
   const toast = useToast();
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [day, setDay] = useState("");
@@ -99,15 +117,22 @@ export function StandInsPanel({ page, error, via, docked, onReload, onClose }: S
   const [addError, setAddError] = useState<string | null>(null);
   const [endError, setEndError] = useState<Record<string, string>>({});
 
-  // The panel takes the keyboard when it opens, and gives it back on close.
+  // The panel takes the keyboard at each ask to open it, and gives it back to
+  // the control that asked last.
   const rootRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    rootRef.current?.focus();
-    return () => {
-      if (opener?.isConnected) opener.focus();
-    };
-  }, []);
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && !rootRef.current?.contains(active)) openerRef.current = active;
+    // A link opens the panel with no press, so it draws no focus ring.
+    rootRef.current?.focus({ focusVisible: asks > 0 ? undefined : false } as FocusOptions);
+  }, [asks]);
+  useEffect(
+    () => () => {
+      if (openerRef.current?.isConnected) openerRef.current.focus();
+    },
+    [],
+  );
 
   // A write disables or removes the button that held the focus. The panel
   // takes it back, so Escape still closes it.
@@ -187,11 +212,12 @@ export function StandInsPanel({ page, error, via, docked, onReload, onClose }: S
         e.stopPropagation();
         if (!e.defaultPrevented) onClose();
       }}
-      className={`flex min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+      className={`${covered ? "hidden" : "flex"} min-h-0 flex-col border-l border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         docked
           ? "h-full w-full max-w-sm min-w-0 shrink-0 overflow-hidden"
           : `fixed inset-0 ${LAYER_CLASS.peekStrip} pb-[var(--phone-bar-h)] sm:left-auto sm:w-96 sm:pb-0 sm:shadow-lg`
       }`}
+      style={docked || !room ? undefined : { right: room, maxWidth: `calc(100vw - ${room}px)` }}
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>

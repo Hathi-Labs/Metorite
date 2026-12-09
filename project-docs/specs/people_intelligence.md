@@ -163,7 +163,7 @@ A measure has these fields:
 
 ### 4.2 A period and a parent
 
-**Each Goal has a period:** month, quarter or year. **Amended by D262 (2026-12-08):** a period `horizon` sits above the year, for the destination of `company_direction.md` §5.1. The destination may sit above the three levels of the tree. A period starts on the first day of the calendar period. An org setting can move the quarter start (for example, April for an Indian financial year).
+**Each Goal has a period:** month, quarter or year. A period starts on the first day of the calendar period. An org setting can move the quarter start (for example, April for an Indian financial year).
 
 **A week is the job of the Cycle.** `project_management_app.md` §13.3 gives a Cycle a time box and a cycle goal. So a weekly goal is the cycle goal of a weekly Cycle, and the Cycle names the Goal that it serves. Tier A adds no week period, because a second weekly record would be a parallel seam. D199.4 hides the Cycle unless a project picks a style that uses it, so PPL-Q2 asks the owner.
 
