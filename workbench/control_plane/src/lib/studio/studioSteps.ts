@@ -81,7 +81,7 @@ export function resultOk(result: string | undefined): boolean | null {
 }
 
 /** A word key of a result (`decision`, `check`), read from a cut text too. */
-function resultWord(result: string | undefined, key: string): string | null {
+export function resultWord(result: string | undefined, key: string): string | null {
   const obj = resultObject(result);
   if (obj && typeof obj[key] === "string") return obj[key] as string;
   const m = new RegExp(`["']${key}["']\\s*:\\s*["']([a-z_]+)["']`, "i").exec(result ?? "");
@@ -175,15 +175,85 @@ export function countsOf(files: readonly StudioFileChange[]): string {
   return known ? `+${added} −${removed}` : `+${added}`;
 }
 
+/** Past-tense first word to the plain verb: "Read a file" gives "read a file". */
+const BASE_VERB: Record<string, string> = {
+  Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
+  Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
+  Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
+  Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+};
+
+/** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
+const ACT_WORDS: Record<string, string> = {
+  studio_publish: "publish the app",
+  studio_delete_package: "delete the app",
+  studio_record_delete: "delete the record",
+  studio_workflow_publish: "publish the workflow",
+};
+
+/** What a done label did, without the verb and the detail: "Deleted an app · +1" gives "an app". */
+function actOf(label: string, bare: string): string | null {
+  if (ACT_WORDS[bare]) return ACT_WORDS[bare];
+  const head = label.split(/ [·:] /)[0].trim();
+  const [first, ...rest] = head.split(" ");
+  const verb = first === "Looked" && rest[0] === "up" ? "look up" : BASE_VERB[first];
+  if (!verb) return null;
+  const tail = first === "Looked" && rest[0] === "up" ? rest.slice(1) : rest;
+  return [verb, ...tail].join(" ");
+}
+
+/** "Could not delete an app": a step that the server refused or that failed. */
+export function couldNotLabel(doneLabel: string, bare: string): string {
+  const act = actOf(doneLabel, bare);
+  return act ? `Could not ${act}` : "Could not finish this step";
+}
+
+/** "Did not delete an app": a step that the member stopped, or that no card asked. */
+export function didNotLabel(doneLabel: string, bare: string): string {
+  const act = actOf(doneLabel, bare);
+  return act ? `Did not ${act}` : "Did not make this change";
+}
+
+/** Did the member stop the act, or did no card ask? A decision other than "approved" says so. */
+export function notApproved(result: string | undefined): boolean {
+  const decision = resultWord(result, "decision");
+  return !!decision && decision !== "approved";
+}
+
+/** Did the call fail? A wire error, a refusal text or an `ok: false` all say so. */
+export function callFailed(result: string | undefined, status: StepStatus): boolean {
+  return status === "failed" || resultOk(result) === false;
+}
+
+/** The reason of a refusal, in one short text: its `error`, `message`, `reason` or first line. */
+export function reasonOf(result: string | undefined): string | null {
+  for (const key of ["note", "error", "message", "reason", "detail"]) {
+    const t = resultText(result, key);
+    if (t && t.trim()) return t.trim().slice(0, 300);
+  }
+  const errors = resultObject(result)?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    const e = errors[0];
+    const t = isObject(e) ? (str(e.message) ?? str(e.error)) : str(e);
+    if (t) return t.slice(0, 300);
+  }
+  const text = (result ?? "").trim();
+  if (text && !text.startsWith("{")) return (text.split(/\r?\n/, 1)[0] ?? "").slice(0, 300) || null;
+  return null;
+}
+
 function saveStep(args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
   const running = status === "running";
   const files = fileChanges(args, running ? undefined : result);
   const decision = resultWord(result, "decision");
   if (!running && decision && decision !== "approved") {
-    return { kind: "edit", label: "Did not save the file changes", status: "done" };
+    return { kind: "other", label: "Did not save the file changes", status: "done" };
   }
-  if (!running && resultOk(result) === false) {
-    return { kind: "edit", label: "Could not save the file changes", status: "failed" };
+  if (!running && callFailed(result, status)) {
+    // The code is never drawn as written. The detail shows the refusal.
+    const asked = fileChanges(args);
+    const what = asked.length === 1 ? baseName(asked[0].path) : asked.length > 1 ? plural(asked.length, "file") : "the file changes";
+    return { kind: "other", label: `Could not save ${what}`, status: "failed" };
   }
   if (files.length === 0) {
     return { kind: "edit", label: running ? "Writing the files" : "Saved the files", status };
@@ -213,6 +283,15 @@ function checkStep(result: string | undefined, status: StepStatus): StudioStep {
     return { kind: "run", label: "Checking the screens", check: { lines: [], state: "unchecked" } };
   }
   const word = resultWord(result, "check");
+  if (word !== "ok" && word !== "errors" && callFailed(result, status) && !(word === "unchecked" && resultText(result, "note"))) {
+    // A refused check (a bad id, a 403) says why. It never says to open Studio.
+    return {
+      kind: "run",
+      label: "Could not check the screens",
+      status: "failed",
+      check: { lines: [reasonOf(result) ?? "The check was refused"], state: "unchecked" },
+    };
+  }
   if (word === "ok") {
     return {
       kind: "run",
@@ -275,17 +354,45 @@ function manifestOf(args: Record<string, unknown>, result: string | undefined): 
   return resultObject(result)?.manifest;
 }
 
-function appStep(args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
+function appStep(bare: string, args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
   const running = status === "running";
-  const lead = running ? "Updating the app" : "Updated the app";
-  const ok = running ? null : resultOk(result);
-  if (ok === false) return { kind: "edit", label: "The app did not save", status: "failed" };
+  // `studio_draft` and `studio_patch` run read-only and store nothing. Only `studio_save` changes the app.
+  const readOnly = bare !== "studio_save";
   const summary = appSummary(manifestOf(args, result));
+  if (readOnly) {
+    const lead = bare === "studio_draft" ? (running ? "Drafting the app" : "Drafted the app")
+      : running ? "Checking the changes" : "Checked the changes";
+    if (!running && callFailed(result, status)) {
+      return { kind: "think", label: bare === "studio_draft" ? "Could not draft the app" : "Could not check the changes", status: "failed" };
+    }
+    return { kind: "think", label: summary && bare === "studio_draft" ? `${lead}: ${summary}` : lead, status };
+  }
+  const lead = running ? "Updating the app" : "Updated the app";
+  if (!running && callFailed(result, status)) return { kind: "edit", label: "The app did not save", status: "failed" };
   return { kind: "edit", label: summary ? `${lead}: ${summary}` : lead, status };
 }
 
 /** The `studio_*` steps whose words come from the arguments or the result. */
 export function describeStudioStep(
+  bare: string,
+  args: Record<string, unknown>,
+  result: string | undefined,
+  status: StepStatus,
+): StudioStep | null {
+  const step = describeOne(bare, args, result, status);
+  if (!step || status === "running" || step.status === "failed") return step;
+  // The save and the check read their own result. For the rest, a refusal is no done act.
+  if (bare === "studio_file_save" || bare === "studio_check_screen") return step;
+  if (step.kind === "edit" && notApproved(result)) {
+    return { kind: "other", label: didNotLabel(step.label, bare), status: "done" };
+  }
+  if (callFailed(result, status)) {
+    return { kind: step.kind === "read" ? "read" : "other", label: couldNotLabel(step.label, bare), status: "failed" };
+  }
+  return step;
+}
+
+function describeOne(
   bare: string,
   args: Record<string, unknown>,
   result: string | undefined,
@@ -310,16 +417,23 @@ export function describeStudioStep(
     case "studio_save":
     case "studio_patch":
     case "studio_draft":
-      return appStep(args, result, status);
+      return appStep(bare, args, result, status);
     case "studio_interview":
       return { kind: "think", label: running ? "Planning the questions" : "Planned the questions" };
     case "studio_plan":
       return { kind: "think", label: running ? "Showing the plan" : "Showed the plan" };
     case "studio_logo":
-      if (!running && resultOk(result) === false) {
+      if (!running && callFailed(result, status)) {
         return { kind: "edit", label: "Could not make the app logo", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making the app logo" : "Made the app logo", status };
+    case "studio_view_manage": {
+      // `op: list` only reads. Any other op changes a view.
+      if (str(args.op)?.toLowerCase() === "list") {
+        return { kind: "read", label: running ? "Reading the views of the app" : "Read the views of the app" };
+      }
+      return { kind: "edit", label: running ? "Changing a view of the app" : "Changed a view of the app" };
+    }
     case "studio_describe":
     case "studio_list_actions":
       return { kind: "read", label: running ? "Looking up the Studio parts" : "Looked up the Studio parts" };
