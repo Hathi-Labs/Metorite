@@ -49,7 +49,7 @@ It runs no SQL. ``studio/files_store.read_file`` reads the bytes.
 
 **Two kinds of row (STU-FILE Q4 and Q7, slice 4, task 5772).** The rule of
 step 9 binds each row whose ``source`` is not ``'upload'``: a render, and a
-render from before migration 660 (NULL). An upload row has no version
+render from before migration 663 (NULL). An upload row has no version
 compare, because it holds no value of the record. Steps 4 to 7 still bind it,
 so a later publish that hides the field hides the file too. A staged row
 (no record) and a released row never answer: ``read_file`` binds the record
@@ -379,7 +379,7 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
             # no known version, may hold a value that the access of now
             # hides, so a viewer gets none. Compare the numbers, never times.
             # STU-FILE Q4: an upload holds no value of the record, so it has no
-            # version compare. A NULL source is a render from before 660.
+            # version compare. A NULL source is a render from before 663.
             if found is not None and live is not None \
                     and found.source != files_store.SOURCE_UPLOAD \
                     and found.app_version != live.version:

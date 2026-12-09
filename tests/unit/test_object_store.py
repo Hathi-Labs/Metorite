@@ -214,6 +214,31 @@ async def test_the_chunks_close_the_body_at_the_end_and_at_a_fault(opened) -> No
     assert opened[1].closes == 1 and broken.closed
 
 
+async def test_a_close_that_raises_is_logged_once_and_never_fails_the_stream(
+        opened, monkeypatch) -> None:
+    """A fault of the close at the end of a stream is logged and not raised, so
+    the iteration ends normally. The body closes once: no second close comes
+    from ``aclose`` or from the finalizer. Mutation: let the fault raise, or
+    close again on it, and this goes red."""
+    import gc
+
+    logged: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(store._log, "warning", lambda event, **kw: logged.append((event, kw)))
+    chunks = await store.iter_chunks(store.new_key("studio-files"), chunk_size=4)
+
+    def _fail_close() -> None:
+        opened[0].closes += 1
+        raise OSError("the socket is gone")
+
+    opened[0].close = _fail_close  # type: ignore[method-assign]
+    assert [c async for c in chunks] == [b"abcd", b"ef"]
+    await chunks.aclose()
+    del chunks
+    gc.collect()
+    assert opened[0].closes == 1
+    assert logged == [("object_store.close_failed", {"code": "OSError"})]
+
+
 async def test_the_chunks_close_the_body_when_dropped_unread(opened) -> None:
     import gc
 
@@ -492,7 +517,7 @@ class TestRoundTrip:
 
     async def test_a_studio_upload_round_trips_with_its_digest(self, org_a) -> None:
         """STU-FILE Q1 and Q7. An upload puts under the slug ``studio-files``,
-        with the key shape that the CHECK of migration 660 holds, and the serve
+        with the key shape that the CHECK of migration 663 holds, and the serve
         route streams it back in chunks, byte for byte."""
         data = os.urandom(300 * 1024)
         put = await store.put_bytes("studio-files", data, content_type="image/png")
