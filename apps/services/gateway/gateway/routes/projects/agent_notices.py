@@ -565,17 +565,31 @@ _TASK_RUNS_SQL = (
     " WHERE r.task_id = CAST(:tid AS uuid) AND r.status = ANY(:open)"
     " ORDER BY r.id"
 )
-#: The unread edit notices of the runs. At most one for each run holds, because
-#: each new one reads the older ones (:func:`_write_task_changed`), so an
-#: edit notice never pushes a steer or a pause out of the three that ride an
-#: answer. ``delivered_at`` tells a notice that a post already carried.
+#: The unread edit notices of ONE run, locked. At most one for each run holds,
+#: because each new one reads the older ones (:func:`_write_task_changed`), so
+#: an edit notice never pushes a steer or a pause out of the three that ride
+#: an answer. ``delivered_at`` tells a notice that a post already carried. The
+#: lock waits for a delivery that has not committed, so the read is current.
 _UNREAD_CHANGED_SQL = (
-    "SELECT id, run_id, body, delivered_at IS NOT NULL AS delivered"
+    "SELECT id, body, delivered_at IS NOT NULL AS delivered"
     "  FROM pm_agent_run_notices"
-    " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND kind = 'task_changed'"
+    " WHERE run_id = CAST(:rid AS uuid) AND kind = 'task_changed'"
     "   AND read_at IS NULL"
     " ORDER BY created_at, id"
+    " FOR UPDATE"
 )
+#: The run row, first. The insert of a notice takes this lock for its foreign
+#: key, and an agent write takes the run ``FOR UPDATE`` and then touches the
+#: notice rows (:func:`mark_read` and the delivery). So the notice session
+#: takes the run before any notice row, the same order, and no cycle forms.
+#: ``FOR KEY SHARE`` is the lock of the foreign key, and it never blocks
+#: another notice session.
+_RUN_FIRST_SQL = (
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:rid AS uuid) FOR KEY SHARE"
+)
+#: One writer of edit notices for each run at a time (the "one unread" rule).
+#: Taken after the run lock and before the notice rows.
+_RUN_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 #: The older edit notices that a new one takes over: the server marks them
 #: read, in the transaction of the new notice.
 _READ_CHANGED_SQL = (
@@ -596,6 +610,11 @@ _INSERT_CHANGED_SQL = (
 _LOCK_WAIT_SQL = "SELECT set_config('lock_timeout', :ms, true)"
 
 
+def task_changed_lock_key(run_id: Any) -> str:
+    """The key of the advisory lock of the edit notices of one run."""
+    return f"task_changed:{run_id}"
+
+
 async def _write_task_changed(db: Any, user: UserContext, task_id: str,
                               names: list[str]) -> int:
     """The write of one edit notice, in the session *db*. Returns the number
@@ -604,20 +623,25 @@ async def _write_task_changed(db: Any, user: UserContext, task_id: str,
     One run holds at most ONE unread edit notice. A new notice names the union
     of the unread ones and the new fields, in the fixed order, and it marks
     the older ones read. A run whose undelivered notice already names each
-    field gets nothing."""
+    field gets nothing. For each run the lock order is the run row, the
+    advisory lock of the run, then its notice rows (see :data:`_RUN_FIRST_SQL`).
+    Two notice sessions of one run never write at once, and a delivery that
+    has not committed is waited for, within the ``lock_timeout`` of the
+    session. A busy lock loses the notice and never the edit."""
     runs = (await db.execute(
         text(_TASK_RUNS_SQL), {"tid": str(task_id), "open": sorted(NOTICE_STATUSES)},
     )).fetchall()
     ids = [str(r.id) for r in runs if not own_agent(r, user)]
     if not ids:
         return 0
-    unread: dict[str, list[Any]] = {}
-    for row in (await db.execute(text(_UNREAD_CHANGED_SQL), {"ids": ids})).fetchall():
-        unread.setdefault(str(row.run_id), []).append(row)
-    now = await _clock(db)
     written = 0
     for run_id in ids:
-        older = unread.get(run_id, [])
+        # The order is the run, then the advisory lock, then the notice rows.
+        # A run that ended and was deleted in the meantime has no row.
+        if (await db.execute(text(_RUN_FIRST_SQL), {"rid": run_id})).first() is None:
+            continue
+        await db.execute(text(_RUN_LOCK_SQL), {"k": task_changed_lock_key(run_id)})
+        older = (await db.execute(text(_UNREAD_CHANGED_SQL), {"rid": run_id})).fetchall()
         waiting: set[str] = set()
         every: set[str] = set(names)
         for row in older:
@@ -630,7 +654,7 @@ async def _write_task_changed(db: Any, user: UserContext, task_id: str,
         if older:
             await db.execute(text(_READ_CHANGED_SQL), {"ids": [str(r.id) for r in older]})
         await db.execute(text(_INSERT_CHANGED_SQL), {
-            "rid": run_id, "now": now,
+            "rid": run_id, "now": await _clock(db),
             "body": task_changed_words([n for n in TASK_CHANGED_NAMES if n in every])})
         written += 1
     return written

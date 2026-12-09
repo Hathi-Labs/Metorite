@@ -1950,3 +1950,110 @@ class TestEditNotice:
                           {"i": epic})
         assert put.status_code == 200, put.text
         assert took < _PROMPT_S, took
+
+    # ── Fix round 3: the lock order, and the steer that an edit never reads ──
+
+    async def test_an_edit_never_reads_a_steer(self, n) -> None:
+        """One unread steer, then two edits of other fields. The second edit
+        replaces the first edit notice and marks it read. The steer stays
+        unread and rides the next post."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            steer = await _sent(call, n.member, run, "Use Postgres.")
+            await _edit(call, n.member, n.task, description=f"A {uuid.uuid4()}")
+            await _edit(call, n.member, n.task, title=f"B {uuid.uuid4()}")
+            with n.p.admin_engine.connect() as c:
+                row = c.execute(text(
+                    "SELECT read_at FROM pm_agent_run_notices WHERE id = CAST(:i AS uuid)"),
+                    {"i": steer}).one()
+            got = await _thought(call, n.agent, run)
+        assert row.read_at is None
+        assert [x["kind"] for x in got["notices"]] == ["steer", "task_changed"]
+        assert got["notices"][0]["id"] == steer
+        assert got["notices"][1]["body"] == _words("title", "description")
+
+    async def test_the_notice_session_takes_the_run_before_the_notice_row(self, n) -> None:
+        """A second connection plays an agent write: it holds the run FOR UPDATE
+        and then delivers the unread notice. The notice session of an edit takes
+        the run first, so it holds no notice row while it waits, and the
+        delivery cannot deadlock with it. The delivery commits, and the edit
+        then writes a new notice that names the union."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _edit(call, n.member, n.task, description=f"A {uuid.uuid4()}")
+            [first] = _edits(n, run)
+            conn = n.p.admin_engine.connect()
+            tx = conn.begin()
+            failure: list[BaseException] = []
+
+            def deliver() -> None:
+                try:
+                    conn.execute(text(
+                        "UPDATE pm_agent_run_notices SET delivered_at = clock_timestamp()"
+                        " WHERE id = CAST(:i AS uuid)"), {"i": str(first.id)})
+                    tx.commit()
+                except BaseException as exc:  # a deadlock lands here
+                    failure.append(exc)
+                    tx.rollback()
+
+            try:
+                conn.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                                  " FOR UPDATE"), {"r": run})
+                edit = asyncio.ensure_future(_bounded(
+                    _edit(call, n.member, n.task, title=f"B {uuid.uuid4()}")))
+                await asyncio.sleep(0.4)
+                await asyncio.to_thread(deliver)
+                got = await edit
+            finally:
+                if conn.in_transaction():
+                    tx.rollback()
+                conn.close()
+        assert failure == [], failure
+        assert got.status_code == 200
+        assert [x.body for x in _unread_edits(n, run)] == [_words("title", "description")]
+        assert len(_edits(n, run)) == 2
+
+    async def test_a_held_notice_row_never_fails_the_edit_or_the_post(self, n) -> None:
+        """A second connection holds the unread notice row. The edit answers
+        200 within the lock wait and loses its notice. The agent post waits on
+        the row, and it answers 201 after the release."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _edit(call, n.member, n.task, description=f"A {uuid.uuid4()}")
+            [first] = _edits(n, run)
+            conn = n.p.admin_engine.connect()
+            tx = conn.begin()
+            try:
+                conn.execute(text("SELECT id FROM pm_agent_run_notices"
+                                  " WHERE id = CAST(:i AS uuid) FOR UPDATE"),
+                             {"i": str(first.id)})
+                started = time.monotonic()
+                edit = await _bounded(_edit(call, n.member, n.task, title=f"B {uuid.uuid4()}"))
+                took = time.monotonic() - started
+                post = asyncio.ensure_future(_bounded(_thought(call, n.agent, run)))
+                await asyncio.sleep(0.3)
+                tx.rollback()
+                got = await post
+            finally:
+                if conn.in_transaction():
+                    tx.rollback()
+                conn.close()
+        assert edit.status_code == 200 and took < _PROMPT_S, took
+        assert [x["kind"] for x in got["notices"]] == ["task_changed"]
+
+    async def test_edits_and_deliveries_at_once_never_fail(self, n) -> None:
+        """A stress run of the two lock orders: member edits that replace each
+        other, and agent posts that deliver. Nothing answers 4xx or 5xx."""
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            calls = []
+            for i in range(8):
+                field = "title" if i % 2 else "description"
+                calls.append(call(n.member, "PATCH", f"/projects/tasks/{n.task}",
+                                  {field: f"Stress {i} {uuid.uuid4()}"}))
+                calls.append(_act(call, n.agent, run, type="response", body=f"Step {i}."))
+                calls.append(_act(call, n.agent, run, type="thought", body=f"Think {i}."))
+            answers = await _bounded(asyncio.gather(*calls, return_exceptions=True))
+        failed = [a for a in answers if isinstance(a, BaseException) or a.status_code >= 400]
+        assert failed == []
+        assert len(_unread_edits(n, run)) <= 1
