@@ -1,0 +1,126 @@
+/**
+ * The coding trail of a Studio build thread (STU-CHAT, task 5842, owner 2026-12-09).
+ *
+ * The owner asked for the build chat of AI Studio to read like a coding agent (GitHub Copilot):
+ * each step open and live, a terminal block for each command, the libraries added, the diffs with
+ * "Open in editor". Decisions D1 to D7 of task 5842 are the spec.
+ *
+ * ## The gate, in ONE place
+ *
+ * The trail is a coding trail only when BOTH hold:
+ *   1. the code-first fact of the server (`shellPrefs.useStudioCodeFirstOn`), and
+ *   2. the chat is a build thread of an app (`sessions.buildThreadPkg`).
+ * Each is live, so a gate that arrives late (the shell read answers after the first render) turns
+ * the trail into the coding trail. Off, the chat draws main's trail byte for byte
+ * (`trailOffArm.test.tsx`).
+ *
+ * D1 amends the rule of 2026-11-03 (a trail starts closed) for the build thread ONLY. Every other
+ * chat keeps a closed trail (`trailLayout.test.ts`).
+ *
+ * Fence: `codingTrail.test.ts`.
+ */
+
+import { createContext, useMemo, useSyncExternalStore } from "react";
+
+import type { ToolEvent } from "@/components/MarkdownMessage";
+import { elapsedSeconds } from "@/lib/computeRun";
+import { FIRST_STEP } from "@/lib/runStatus";
+import { WRITING_STEP } from "@/lib/runStep";
+import { buildThreadPkg, subscribeBuildThreads } from "@/lib/sessions";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { terminalOf } from "@/lib/studio/terminalView";
+import { describeToolStep, startsOpen, type ToolStep } from "@/lib/toolSteps";
+
+/** The build thread that the trail draws in. */
+export interface CodingTrailValue {
+  /** The package id of the app that the thread builds. "Open in editor" opens its files. */
+  pkg: string;
+}
+
+/** Null: a chat that is no build thread, or the fact is off. Main's trail draws. */
+export const CodingTrailContext = createContext<CodingTrailValue | null>(null);
+
+/** The gate: the code-first fact AND a build thread. The ONE rule. */
+export function codingTrailOf(codeFirst: boolean, pkg: string | null): CodingTrailValue | null {
+  return codeFirst && pkg ? { pkg } : null;
+}
+
+/** Live: the coding trail of a chat, or null. */
+export function useCodingTrail(sessionId: string | null | undefined): CodingTrailValue | null {
+  const codeFirst = useStudioCodeFirstOn();
+  const pkg = useSyncExternalStore(
+    subscribeBuildThreads,
+    () => buildThreadPkg(sessionId),
+    () => null,
+  );
+  return useMemo(() => codingTrailOf(codeFirst, pkg), [codeFirst, pkg]);
+}
+
+// ── Which rows open (D1, D3, D6) ──────────────────────────────────────────
+
+/** A step with a body worth reading at once: a diff, a check, a command. */
+export function hasCodingDetail(event: ToolEvent, step: ToolStep = describeToolStep(event)): boolean {
+  if (step.files && step.files.length > 0 && step.plain) return true;
+  return terminalOf(event, step) !== null;
+}
+
+/**
+ * Does a row of the coding trail start open? A diff, a check and a command start open, while they
+ * run and after they end (D1, D3). Any other step keeps main's rule: open while it runs.
+ */
+export function codingStepOpens(event: ToolEvent, step: ToolStep = describeToolStep(event)): boolean {
+  if (hasCodingDetail(event, step)) return true;
+  return startsOpen(event);
+}
+
+// ── The model's words between the steps (D2) ─────────────────────────────
+
+/**
+ * Split the text of a turn for the coding trail. Each segment that came before a step goes into the
+ * trail, in its place between the steps, as in Copilot. The segments after the last step are the
+ * answer. Main's chat puts every segment in the answer (Phase 3c), because its trail is closed.
+ */
+export function codingSegments<S extends { text: string }>(
+  segments: readonly S[],
+  toolEvents: ReadonlyArray<Pick<ToolEvent, "segmentCutoff">>,
+): { narration: string[]; answer: S[] } {
+  let cut = 0;
+  for (const e of toolEvents) {
+    if (typeof e.segmentCutoff === "number" && e.segmentCutoff > cut) cut = e.segmentCutoff;
+  }
+  cut = Math.min(cut, segments.length);
+  return { narration: segments.slice(0, cut).map((s) => s.text), answer: segments.slice(cut) };
+}
+
+// ── The Now line (D5) ──────────────────────────────────────────────────────
+
+export interface NowLine {
+  /** "Checking the screens". */
+  label: string;
+  /** The seconds on this step, or null when the start is not known. */
+  seconds: number | null;
+}
+
+/**
+ * The one live line at the foot of a working trail: the current step and the time on it. With no
+ * step running, the words of the phase, timed from the end of the last step.
+ */
+export function nowLineOf(
+  events: ReadonlyArray<ToolEvent>,
+  opts: { answerStarted?: boolean; phaseWord?: string; firstLine?: boolean },
+  now: number,
+): NowLine {
+  const running = [...events].reverse().find((e) => e.status === "running");
+  if (running) {
+    return { label: describeToolStep(running).label, seconds: running.startedAt ? elapsedSeconds(running.startedAt, now) : null };
+  }
+  const lastEnd = events.reduce((n, e) => Math.max(n, e.endedAt ?? 0), 0);
+  const seconds = lastEnd > 0 ? elapsedSeconds(lastEnd, now) : null;
+  if (opts.answerStarted) return { label: WRITING_STEP, seconds };
+  return { label: opts.phaseWord ?? (opts.firstLine && events.length === 0 ? FIRST_STEP : "Thinking"), seconds };
+}
+
+/** "Checking the screens · 4 s". */
+export function nowText(line: NowLine): string {
+  return line.seconds === null ? line.label : `${line.label} · ${line.seconds} s`;
+}

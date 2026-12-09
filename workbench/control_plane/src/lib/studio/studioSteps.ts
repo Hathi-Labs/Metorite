@@ -89,7 +89,7 @@ export function resultWord(result: string | undefined, key: string): string | nu
 }
 
 /** A string key of a cut result: the text up to the cut, with its escapes read. */
-function resultText(result: string | undefined, key: string): string | null {
+export function resultText(result: string | undefined, key: string): string | null {
   const obj = resultObject(result);
   if (obj && typeof obj[key] === "string") return obj[key] as string;
   const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(result ?? "");

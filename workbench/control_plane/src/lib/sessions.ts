@@ -168,6 +168,8 @@ const LEGACY_PREFIXES = ["cc-chat-sessions", "cc-msgs-", "cc-queue-", "cc-app-bu
 export const NO_EMAIL = "anonymous";
 
 let boundScope: string | null = null;
+/** STU-CHAT: the listeners of the build threads (`subscribeBuildThreads`). */
+const buildThreadListeners = new Set<() => void>();
 /** The last org id seen for an email, so a failed org lookup keeps the scope. */
 let lastIdentity: { email: string; orgId: string } | null = null;
 /**
@@ -254,6 +256,8 @@ export function scopeFromAccess(a: {
 export function bindChatScope(scope: string | null): boolean {
   if (scope === boundScope) return false;
   boundScope = scope;
+  // The build threads live in the namespace, so a new scope is a new map (STU-CHAT).
+  buildThreadListeners.forEach((l) => l());
   return true;
 }
 
@@ -316,6 +320,26 @@ export function buildThreadIds(): Set<string> {
   return new Set(Object.values(readBuildMap()).flat());
 }
 
+/**
+ * STU-CHAT (task 5842): the app that a chat builds, or null when the chat is no build thread. The
+ * chat draws its coding trail only for a build thread (`lib/studio/codingTrail.ts`).
+ */
+export function buildThreadPkg(sessionId: string | null | undefined): string | null {
+  if (!sessionId) return null;
+  for (const [pkg, ids] of Object.entries(readBuildMap())) {
+    if (ids.includes(sessionId)) return pkg;
+  }
+  return null;
+}
+
+/** Hear each change of the build threads: a new thread, or a new namespace. Returns the stop. */
+export function subscribeBuildThreads(listener: () => void): () => void {
+  buildThreadListeners.add(listener);
+  return () => {
+    buildThreadListeners.delete(listener);
+  };
+}
+
 /** Record a chat as a build thread of an app. It goes first, and one id is kept once. */
 export function addBuildThread(pkg: string, id: string): void {
   const key = chatKey("studioBuild");
@@ -324,6 +348,7 @@ export function addBuildThread(pkg: string, id: string): void {
     const map = readBuildMap();
     map[pkg] = [id, ...(map[pkg] ?? []).filter((x) => x !== id)];
     localStorage.setItem(key, JSON.stringify(map));
+    buildThreadListeners.forEach((l) => l());
   } catch {
     /* storage off: the thread works for this page, and the next open starts a new one */
   }
