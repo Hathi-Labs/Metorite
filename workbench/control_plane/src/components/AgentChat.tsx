@@ -186,6 +186,7 @@ import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missing
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
+import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrail";
 import type { AskOutcome } from "@/lib/shell/assistant";
 import {
   composerControls,
@@ -3067,8 +3068,11 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // STU-CHAT (task 5842): a build thread of a Studio app draws the coding trail (`codingTrail.ts`).
+  const codingTrail = useCodingTrail(sessionId);
 
   return (
+    <CodingTrailContext.Provider value={codingTrail}>
     <div className="flex h-full bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
     <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
       {/* Agent header — VS Code-style minimal bar (hidden in compact embeds,
@@ -3884,5 +3888,6 @@ export default function AgentChat({
       </>
     )}
     </div>
+    </CodingTrailContext.Provider>
   );
 }

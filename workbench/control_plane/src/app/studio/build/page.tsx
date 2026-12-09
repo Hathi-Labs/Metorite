@@ -53,6 +53,7 @@ import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useIdeFileOpener } from "@/lib/studio/ideFileOpener";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -195,6 +196,13 @@ function Ide({ pkg }: { pkg: string }) {
   const [phone, setPhone] = useState(() => phoneStart(assistantState()));
   const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;
   if (nextPhone !== phone) setPhone(nextPhone);
+  // STU-CHAT D6 (task 5842): "Open in editor" on a diff of the build chat opens the file here, as a pick of the Files tree does.
+  useIdeFileOpener(rawWatch.draft && !rawWatch.off ? pkg : null, (path) => {
+    files.select(path);
+    if (ONE_IDE) setIdeTabs((s) => openFile(s, path));
+    else setTab("files");
+    if (isMobile) { setPhoneTab("editor"); if (ONE_IDE) setPhone(phonePick); }
+  });
   const [explorerOpen, setExplorerOpen] = useState(true);
   // ONE-1a: the fold of the member, read from the browser until the member presses the key or the rail.
   const [filesPick, setFilesPick] = useState<boolean | null>(null);

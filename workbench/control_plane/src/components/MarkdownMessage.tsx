@@ -16,7 +16,7 @@
  *  • Streaming caret at the end of the last line while the response is in-flight
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -77,6 +77,8 @@ import remarkEntityPills, {
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { CODE_THEME } from "@/lib/codeTheme";
 import ThinkingContainer from "@/components/ThinkingContainer";
+import CodingTrail from "@/components/studio/CodingTrail";
+import { CodingTrailContext, codingSegments } from "@/lib/studio/codingTrail";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -677,7 +679,14 @@ export default function MarkdownMessage({
   // Absent segment ids (litellm/langgraph/legacy rows) → fall back to `content`
   // exactly as before (those runtimes never populated segments).
   const hasSegments = !!(segments && segments.length > 0);
-  const answerBody = hasSegments
+  // STU-CHAT (task 5842): in a Studio build thread the trail is open, and the model's words before
+  // each step sit in it, between the steps (D2). The words after the last step are the answer.
+  const coding = useContext(CodingTrailContext);
+  const split = coding && hasSegments ? codingSegments(segments!, toolEvents ?? []) : null;
+  const answerBody = split
+    ? (split.answer.map((s) => s.text).filter((t) => t.trim()).join("\n\n")
+        || (split.narration.length > 0 ? "" : content))
+    : hasSegments
     // Join every non-empty segment in order — the full assistant answer,
     // including any prose emitted between tool calls. Blank a stale trailing
     // empty segment (a tool just opened a new one, no text yet) so nothing
@@ -686,7 +695,8 @@ export default function MarkdownMessage({
         || content)
     : content;
   // Assistant text NEVER goes to the ThinkingContainer anymore — it's body.
-  const narrationSegments: string[] = [];
+  // The one exception is the coding trail of a build thread, which is open (above).
+  const narrationSegments: string[] = split ? split.narration : [];
 
   const hasTools =
     (toolEvents && toolEvents.length > 0) ||
@@ -704,6 +714,22 @@ export default function MarkdownMessage({
       {/* Thinking container — groups the whole working phase (reasoning + tool calls + status) */}
       {showThinking && (
         <div className="mb-3">
+          {coding ? (
+            <CodingTrail
+              build={coding}
+              toolEvents={toolEvents ?? []}
+              progressLines={progressLines ?? []}
+              reasoningBlocks={reasoningBlocks}
+              narrationSegments={narrationSegments}
+              isActive={!!isThinkingActive}
+              firstLine={firstLine}
+              phaseWord={phaseWord}
+              quietStep={quietStep}
+              answerStarted={!!answerBody.trim()}
+              evidenceFor={evidenceFor}
+              notice={progressNotice}
+            />
+          ) : (
           <ThinkingContainer
             toolEvents={toolEvents ?? []}
             progressLines={progressLines ?? []}
@@ -717,6 +743,7 @@ export default function MarkdownMessage({
             evidenceFor={evidenceFor}
             notice={progressNotice}
           />
+          )}
         </div>
       )}
 
