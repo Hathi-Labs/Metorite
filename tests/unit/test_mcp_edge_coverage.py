@@ -415,6 +415,13 @@ NEVER_ON_THE_EDGE = (
     # work. The setting is a key of `POST /agent-policies`, which refuses a
     # signed agent (SW-94).
     ("POST", "/projects/tasks/{task_id}/agent-review"),
+    # WS-MCP SW-121c (agent_coordination.md §5.13.8, Q24f): who may answer for a
+    # member is an identity write of that member. Only a person writes it, in
+    # the panel or on one chat card. The routes refuse an agent caller too.
+    ("GET", "/projects/answer-stand-ins"),
+    ("GET", "/projects/answer-stand-ins/candidates"),
+    ("POST", "/projects/answer-stand-ins"),
+    ("DELETE", "/projects/answer-stand-ins/{record_id}"),
     # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool publishes,
     # installs, shares, keeps or restores a Studio app, and no tool writes the
     # code files of a draft past the folder join.

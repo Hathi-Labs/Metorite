@@ -326,6 +326,7 @@
     ],
     "disarmed": [
       "CUSTOMER_CONSOLE_DATABASE_URL unset",
+      "LINK_R8_REDIS_URL unset",
       "TENANT_LADDER_DATABASE_URL unset"
     ],
     "never_skip": [

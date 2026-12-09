@@ -344,11 +344,13 @@ _FOCUS_LOG = (
     "the tools, and the door adds nothing before then."
 )
 #: SW-121a: the stand-in record. SW-121c (task 5039) gives the chat its three
-#: tools (one read, two class B writes with one card each).
-_STAND_IN = (
-    "SW-121a (task 5037): who may answer for a member is an identity write of "
-    "that member. SW-121c (task 5039) adds the chat tools. Until then the "
-    "panel of SW-121b is the door, and the routes refuse an agent caller."
+#: tools (one read, and two class C writes with one card each: a stand-in is a
+#: grant, so D169 keeps each write off a held chat). Q24f keeps each route off
+#: the MCP door.
+_STAND_IN_OFF_DOOR = (
+    "Q24f (agent_coordination.md §5.13.8): who may answer for a member is an "
+    "identity write of that member. Only a person writes it, in the panel of "
+    "SW-121b or on one chat card of SW-121c. The routes refuse an agent caller."
 )
 #: SW-116. A job of a run is a child run with a job kind. A lane hook reports it.
 _JOB_REPORT = (
@@ -933,11 +935,18 @@ PROJECTS_DOOR = App(
         # AP-16 (task 5284): the take is a person act on the Everyone tab.
         Route("POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take", "", "X",
               reason=_TAKE_QUESTION),
-        # SW-121a (task 5037): the stand-in record. SW-121c maps the chat tools.
-        Route("GET", "/projects/answer-stand-ins", "", "X", reason=_STAND_IN),
-        Route("GET", "/projects/answer-stand-ins/candidates", "", "X", reason=_STAND_IN),
-        Route("POST", "/projects/answer-stand-ins", "", "X", reason=_STAND_IN),
-        Route("DELETE", "/projects/answer-stand-ins/{record_id}", "", "X", reason=_STAND_IN),
+        # SW-121a (task 5037): the stand-in record. SW-121c (task 5039): the three
+        # chat tools. The read lists the records, and with `candidates` the
+        # picker. Each write is class C, one card: a stand-in is a grant, and
+        # D169 keeps a change of access off a held chat. Not on the MCP door (Q24f).
+        Route("GET", "/projects/answer-stand-ins", "answer_stand_ins", "A",
+              off_door=_STAND_IN_OFF_DOOR),
+        Route("GET", "/projects/answer-stand-ins/candidates", "answer_stand_ins", "A",
+              off_door=_STAND_IN_OFF_DOOR),
+        Route("POST", "/projects/answer-stand-ins", "add_answer_stand_in", "C",
+              off_door=_STAND_IN_OFF_DOOR),
+        Route("DELETE", "/projects/answer-stand-ins/{record_id}", "remove_answer_stand_in", "C",
+              off_door=_STAND_IN_OFF_DOOR),
         # SW-39: the child runs of a run. Not a chat act (see the reason). SW-114:
         # the POST is a pair of MCP_WRITE_ROUTES, the route of `report_subagent`,
         # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
