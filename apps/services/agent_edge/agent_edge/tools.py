@@ -88,8 +88,10 @@ import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from functools import partial
+from types import MappingProxyType
 from typing import Any
 
 from acb_auth import agent_oauth, agent_signing
@@ -125,7 +127,6 @@ from agent_edge.gateway_client import (
     GatewayUnreachable,
     RouteRefused,
     actor_via,
-    new_batch_key,
     send_call,
 )
 from agent_edge.gateway_client import get as gateway_get
@@ -1183,10 +1184,10 @@ class Context:
     tool signs it in as ``X-Agent-Session``.
 
     MCP-G28a (D209): *batch* is the batch key of one bulk call, or ``None``.
-    Only ``update_tasks`` sets it, with a fresh key for each call
-    (``gateway_client.new_batch_key``). Each write of the call signs it in as
-    ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
-    No tool input sets it.
+    Each write of the call signs it in as ``X-Agent-Batch``, so branch 0
+    counts the call once and each row once. No tool input sets it.
+    MCP-G28b: ``update_tasks`` sends one write to the batch route, which
+    branch 0 counts from its body, so no tool sets a key now.
 
     EA-3c-5 (spec §12.5a): on a 2026-07-28 request, *session* is the key of
     the header ``Metorite-Session`` or of a verified ``open_session`` handle.
@@ -8516,41 +8517,62 @@ UPDATE_TASK = Tool(
 )
 
 
-# ── update_tasks (MCP-G20, §9.2) ────────────────────────────────────────────
+# ── update_tasks (MCP-G20, MCP-G28b, §9.2) ──────────────────────────────────
 
 #: MCP-G20. The most items of one ``update_tasks`` call. MCP-G28a: it is the
 #: most rows of one write call, ``agent_oauth.WRITE_ROWS_PER_CALL``, so branch
 #: 0 counts one call for each full call of this tool.
 MAX_BULK_UPDATES = agent_oauth.WRITE_ROWS_PER_CALL
-#: ``update_tasks`` starts no new item after this many seconds of its call.
-#: The items after it come back with ``tried`` false and
-#: :data:`TEXT_BULK_TIME`, so a long call never ends as busy after its
-#: writes landed.
-BULK_START_BUDGET_S = 60.0
-#: The limit of one ``update_tasks`` call: the start budget, one more item
-#: at :data:`TOOL_TIMEOUT_S`, the grace of a landed write and a margin. Each
-#: item has its own limit of :data:`TOOL_TIMEOUT_S` (:func:`_one_update`).
-BULK_TOOL_TIMEOUT_S = BULK_START_BUDGET_S + TOOL_TIMEOUT_S + POST_WRITE_GRACE_S + 7.0
+#: MCP-G28b. The one batch path of the gateway (``routes/projects/batch.py``).
+#: ``update_tasks`` sends its whole call there as ONE signed write.
+BATCH_ROUTE = "/projects/tasks/batch"
+#: MCP-G28b (decision 6). The fields that an item of ``update_tasks`` may
+#: change, the copy of ``batch.BATCH_FIELDS`` (``automation.PATCHABLE_FIELDS``).
+#: ``test_mcp_batch_path_r8.py`` pins the two equal.
+BATCH_FIELDS: tuple[str, ...] = (
+    "title", "description", "importance", "leveraged", "due_at", "start_date",
+    "estimate_mins",
+)
+#: The limit of one ``update_tasks`` call: one write, and then the reads of
+#: the tasks that changed their text, each in the grace of a landed write.
+BULK_TOOL_TIMEOUT_S = TOOL_TIMEOUT_S + 2 * POST_WRITE_GRACE_S
 
 TEXT_BULK_DUPLICATE = (
     "Each task_id may be in updates only once. Put all the fields of a task in"
-    " one item, and send a move in a call of its own. Nothing changed.")
-TEXT_BULK_TIME = (
-    branded("Metorite stopped before this item because the call took too long. Nothing"
-    " changed for this task. Send it again in a new call."))
-TEXT_BULK_STOPPED = (
-    branded("Metorite refused this connection, so it did not try this item. Nothing"
-    " changed for this task."))
-#: The texts after which no later item can land, so the call sends no more.
+    " one item. Nothing changed.")
+TEXT_BULK_FIELD = (
+    "update_tasks changes only title, description, importance, leveraged,"
+    " due_at, start_date and estimate_mins. Send this change with update_task."
+    " Nothing changed for this task.")
+TEXT_BULK_EMPTY = (
+    "Send one or more fields to change: title, description, importance,"
+    " leveraged, due_at, start_date or estimate_mins.")
+#: The texts after which nothing of the call landed and Metorite tried no
+#: item: the two counters of the cap and the writes switch.
 _BULK_STOP_TEXTS: frozenset[str] = _CAP_TEXTS | {TEXT_WRITES_OFF}
+#: MCP-G28b. The code of a failed item of the batch route, and the fixed text
+#: of each. A copy of the codes of ``batch.py``, because the edge may not
+#: import the gateway. ``test_mcp_batch_path_r8.py`` pins the copies equal.
+#: A code that is not here is the busy text.
+BATCH_ITEM_TEXTS: Mapping[str, str] = MappingProxyType({
+    "not_found": TEXT_TASK_NOT_FOUND,
+    "stale": TEXT_STALE,
+    "archived": TEXT_PROJECT_ARCHIVED,
+    "field_not_in_batch": TEXT_BULK_FIELD,
+    "empty": TEXT_BULK_EMPTY,
+    "invalid": TEXT_BAD_REQUEST,
+    "busy": TEXT_BUSY,
+})
 
 _BULK_UPDATE_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "updates": {
             "type": "array", "minItems": 1, "maxItems": MAX_BULK_UPDATES,
-            "description": "The changes, one item for each task. Each item takes the"
-                           " inputs of update_task.",
+            "description": "The changes, one item for each task. Each item takes"
+                           " task_id, expected_version and the fields to change:"
+                           " title, description, importance, leveraged, due_at,"
+                           " start_date or estimate_mins.",
             "items": _UPDATE_INPUT,
         },
     },
@@ -8579,25 +8601,6 @@ _BULK_UPDATE_OUTPUT: dict[str, Any] = _object({
 })
 
 
-async def _one_update(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """One item of ``update_tasks``: :func:`_update_task`, under a limit of
-    its own (MCP-G20).
-
-    The item gets its own :data:`_TOOL_TIMER`, so :func:`_landed` and the
-    reads after a landed write work for this item as they do for one
-    ``update_task`` call. A limit that fires is the busy text of this item.
-    """
-    try:
-        async with asyncio.timeout(TOOL_TIMEOUT_S) as timer:
-            token = _TOOL_TIMER.set(timer)
-            try:
-                return await _update_task(ctx, args)
-            finally:
-                _TOOL_TIMER.reset(token)
-    except TimeoutError:
-        raise ToolError(TEXT_BUSY) from None
-
-
 def _bulk_failure(task_id: str, text: str, *, tried: bool,
                   retry_after: int | None = None) -> dict[str, Any]:
     """One failed item of ``update_tasks`` (MCP-G20). *text* is a fixed
@@ -8608,62 +8611,108 @@ def _bulk_failure(task_id: str, text: str, *, tried: bool,
     return row
 
 
+def _batch_item(args: dict[str, Any]) -> dict[str, Any]:
+    """One item of the batch body, from an item that matched the input of
+    ``update_task`` (MCP-G28b), or raise the fixed text of this item.
+
+    Decision 6: only the fields of :data:`BATCH_FIELDS`. Any other field
+    (a tag, a custom field, a type, a parent, a Check or an epic contract)
+    is refused here, before any request, with a text that names
+    ``update_task``. The body holds the named fields only (edge rule 18).
+    """
+    _refuse_nul(args, BATCH_FIELDS)
+    _refuse_bad_start_date(args)
+    sent = [name for name in args if name not in ("task_id", "expected_version")]
+    if any(name not in BATCH_FIELDS for name in sent):
+        raise ToolError(TEXT_BULK_FIELD)
+    if not sent:
+        raise ToolError(TEXT_BULK_EMPTY)
+    return {"task_id": str(args["task_id"]), "if_match": str(args["expected_version"]),
+            "fields": {name: args[name] for name in BATCH_FIELDS if name in args}}
+
+
+async def _send_batch(ctx: Context, ids: list[str], sent: list[tuple[int, dict[str, Any]]],
+                      results: list[dict[str, Any] | None]) -> list[tuple[int, dict[str, Any]]]:
+    """POST the items of *sent* to :data:`BATCH_ROUTE` as ONE signed write
+    (MCP-G28b). Fills *results* for each failed item, and returns ``(index,
+    row)`` of each item that landed.
+
+    A refusal of the whole call (a counter of the cap, the writes switch, a
+    busy gateway) fails each item with its text. After the cap or the switch,
+    Metorite tried no item, so each one has ``tried`` false. A 401 raises,
+    because no item landed, so it is the MCP 401.
+    """
+    try:
+        _, answer = await _write(ctx, "POST", BATCH_ROUTE, TEXT_TASK_NOT_FOUND,
+                                 json_body={"items": [item for _, item in sent]})
+    except ToolError as exc:
+        tried = not (exc.text in _BULK_STOP_TEXTS or isinstance(exc, _NotSent))
+        for index, _ in sent:
+            results[index] = _bulk_failure(ids[index], exc.text, tried=tried,
+                                           retry_after=exc.retry_after)
+        return []
+    rows = answer.get("results") if isinstance(answer, dict) else None
+    by_id = {str(r.get("task_id")).lower(): r for r in rows or () if isinstance(r, dict)}
+    landed: list[tuple[int, dict[str, Any]]] = []
+    for index, _ in sent:
+        row = by_id.get(ids[index])
+        task = row.get("task") if isinstance(row, dict) else None
+        if isinstance(row, dict) and row.get("ok") is True and isinstance(task, dict):
+            landed.append((index, task))
+            continue
+        code = row.get("error") if isinstance(row, dict) else None
+        text = BATCH_ITEM_TEXTS.get(code, TEXT_BUSY) if isinstance(code, str) else TEXT_BUSY
+        results[index] = _bulk_failure(ids[index], text, tried=True)
+    return landed
+
+
 async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """``update_tasks``: each item through :func:`_update_task`, one at a
-    time (MCP-G20, §9.2).
+    """``update_tasks``: the whole call as ONE signed write to the batch
+    path of the gateway (MCP-G28b, §9.2).
 
-    There is no second write path. Each item is the PATCH or the move of
-    ``update_task``, a request of its own through ``gateway_client.write``,
-    with its own nonce and its own ``If-Match``. So branch 0 checks the scope
-    and counts the cap for EACH item, and the route checks who may see and
-    change EACH task in its own transaction. A failed item never stops the
-    others. After the cap or the writes switch refuses an item, no later item
-    can land, so the call sends no more and marks them ``tried`` false.
-
-    MCP-G28a (D209): the call mints ONE batch key, and each item signs it in.
-    So branch 0 counts the whole call as 1 call and each item as 1 row. The
-    key is new for each call and never comes from a tool input.
-
-    Each item is checked again against the input of ``update_task``, so a
-    null means the same here. A ``task_id`` twice is refused before any
+    Each item is checked against the input of ``update_task`` and then
+    against :func:`_batch_item`, so a failed item fails alone, before any
+    request. The items that pass go out in one POST of
+    :data:`BATCH_ROUTE`. The gateway checks who may see and change each task
+    in one transaction, and a failed item never stops the others. Branch 0
+    counts the call as N rows and ceil(N/50) calls (``rows_of_write``), so
+    the call carries no batch key. A ``task_id`` twice is refused before any
     request.
+
+    After the write, a task whose title or description changed is read
+    again, because the links of the new text may touch it
+    (:func:`_reread`). Each read is bounded, and the answer of the write
+    stands in for it.
     """
     raw = list(args["updates"])
     ids = [str(item.get("task_id")).lower() for item in raw]
     if len(set(ids)) != len(ids):
         raise ToolError(TEXT_BULK_DUPLICATE)
-    ctx = replace(ctx, batch=new_batch_key())
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    results: list[dict[str, Any]] = []
-    stop: tuple[str, int | None] | None = None
-    for task_id, item in zip(ids, raw, strict=True):
-        if stop is not None:
-            results.append(_bulk_failure(task_id, stop[0], tried=False, retry_after=stop[1]))
-            continue
-        if loop.time() - started > BULK_START_BUDGET_S:
-            stop = (TEXT_BULK_TIME, None)
-            results.append(_bulk_failure(task_id, TEXT_BULK_TIME, tried=False))
-            continue
+    results: list[dict[str, Any] | None] = [None] * len(raw)
+    sent: list[tuple[int, dict[str, Any]]] = []
+    for index, item in enumerate(raw):
         try:
-            done = await _one_update(ctx, check_input(_UPDATE_INPUT, item))
+            sent.append((index, _batch_item(check_input(_UPDATE_INPUT, item))))
         except ToolError as exc:
-            results.append(_bulk_failure(task_id, exc.text, tried=True,
-                                         retry_after=exc.retry_after))
-            if exc.text in _BULK_STOP_TEXTS:
-                stop = (exc.text, exc.retry_after)
-            continue
-        except GatewayUnauthorized:
-            # A 401 with nothing landed is the MCP 401, as for update_task.
-            # After a landed item the call reports what landed.
-            if not any(r["ok"] for r in results):
-                raise
-            results.append(_bulk_failure(task_id, TEXT_BULK_STOPPED, tried=True))
-            stop = (TEXT_BULK_STOPPED, None)
-            continue
-        results.append({"task_id": task_id, "ok": True, "tried": True, "task": done["task"]})
-    changed = sum(1 for r in results if r["ok"])
-    return {"results": results, "changed": changed, "failed": len(results) - changed}
+            results[index] = _bulk_failure(ids[index], exc.text, tried=True)
+    landed = await _send_batch(ctx, ids, sent, results) if sent else []
+    fields = {index: set(item["fields"]) for index, item in sent}
+    names: dict[str, dict[str, str]] = {}
+    no_names: dict[str, str] = {}
+    for index, written in landed:
+        current = written
+        if fields[index] & {"title", "description"}:
+            current = await _after_write(partial(_reread, ctx, written), written)
+        project = str(current.get("project_id"))
+        if project not in names:
+            names[project] = await _after_write(
+                partial(_names_after_write, ctx, project), no_names)
+        task = _task(current, names[project], ctx.caller.lookup.organization_id)
+        results[index] = {"task_id": ids[index], "ok": True, "tried": True,
+                          "task": {k: task[k] for k in UPDATED_TASK_KEYS}}
+    done = [r for r in results if r is not None]
+    changed = sum(1 for r in done if r["ok"])
+    return {"results": done, "changed": changed, "failed": len(done) - changed}
 
 
 UPDATE_TASKS = Tool(
@@ -8671,32 +8720,29 @@ UPDATE_TASKS = Tool(
     title="Update many tasks",
     description=(
         branded("Change up to 50 tasks in one call, for a clean-up of a board. Each item"
-        " of updates takes the inputs of update_task: task_id, expected_version"
-        " and the fields to change, type_id, parent_task_id and epic_contract too."
-        " The rules of"
-        " update_task hold for each item. Each item is a change of its own, with"
-        " its own version. A failed item never stops the others. The result"
-        " lists each item: ok true with the task and its new version, or ok"
-        " false with the error. tried false means that Metorite stopped before"
-        " the item, so nothing changed for that task. A task_id may be in one call"
-        " only once. Send parent_task_id in an item with no other field. One"
-        " call counts as 1 write call in the limit, and each item counts as 1"
-        " changed row. After a limit, the items that were not tried hold"
-        " retry_after.") + _UNTRUSTED_NOTE
+        " of updates takes task_id, expected_version and the fields to change:"
+        " title, description, importance, leveraged, due_at, start_date or"
+        " estimate_mins. Send tags, custom fields, a type, a parent, a Check or an"
+        " epic contract with update_task. Metorite checks each item in one"
+        " transaction, and each item has its own version. A failed item never"
+        " stops the others. The result lists each item: ok true with the task and"
+        " its new version, or ok false with the error. tried false means that"
+        " Metorite stopped before the item, so nothing changed for that task. A"
+        " task_id may be in one call only once. One call counts as 1 write call"
+        " for each 50 items in the limit, and each item counts as 1 changed row."
+        " After a limit, the items hold retry_after.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_BULK_UPDATE_INPUT,
     output_schema=_BULK_UPDATE_OUTPUT,
-    route=TASK_ROUTE,
+    route=BATCH_ROUTE,
     params={},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_update_tasks,
-    routes=(TASK_ROUTE, STATUSES_ROUTE, TYPES_ROUTE),
-    method="PATCH",
+    # The reads after the write: the task again, and the status names.
+    routes=(TASK_ROUTE, STATUSES_ROUTE),
+    method="POST",
     edge_inputs=frozenset({"updates"}),
-    # Each item is a call of update_task, so the writes in place of the
-    # PATCH are the same: the move, and the PUT of an epic contract (SP-8a).
-    alt_writes=UPDATE_TASK.alt_writes,
     annotations=dict(WRITE_ANNOTATIONS),
     timeout_s=BULK_TOOL_TIMEOUT_S,
 )
@@ -16594,9 +16640,11 @@ __all__ = [
     "AUTHOR_AGENT",
     "AUTHOR_PERSON",
     "AUTHOR_SYSTEM",
+    "BATCH_FIELDS",
+    "BATCH_ITEM_TEXTS",
+    "BATCH_ROUTE",
     "BOARD_STATS",
     "BOX_HEALTH_BODY_KEYS",
-    "BULK_START_BUDGET_S",
     "BULK_TOOL_TIMEOUT_S",
     "CHECKS_OFF_DETAIL",
     "CHECK_BODY_KEY",
@@ -16865,8 +16913,8 @@ __all__ = [
     "TEXT_BOX_ONLY",
     "TEXT_BOX_RUNNER_ONLY",
     "TEXT_BULK_DUPLICATE",
-    "TEXT_BULK_STOPPED",
-    "TEXT_BULK_TIME",
+    "TEXT_BULK_EMPTY",
+    "TEXT_BULK_FIELD",
     "TEXT_BUSY",
     "TEXT_CALL_CAP",
     "TEXT_CANCEL_STEP",

@@ -1918,6 +1918,9 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("PATCH", "/projects/nodes/{project_id}"),
     ("POST", "/projects/tasks/move/preview"),
     ("POST", "/projects/tasks/move"),
+    # MCP-G28b (task 2541): `update_tasks` sends its whole call here as ONE
+    # signed write. It costs N rows and ceil(N/50) calls (`rows_of_write`).
+    ("POST", "/projects/tasks/batch"),
     ("PATCH", "/projects/tasks/{task_id}"),
     ("PUT", "/projects/tasks/{task_id}/assignees"),
     ("POST", "/projects/tasks/{task_id}/move"),
@@ -2329,6 +2332,10 @@ def write_row_cap() -> int:
 #: body (:func:`rows_of_write`).
 MOVE_TASKS_PAIR = ("POST", "/projects/tasks/move")
 MOVE_PREVIEW_PAIR = ("POST", "/projects/tasks/move/preview")
+#: MCP-G28b (task 2541, owner 2026-12-09). The one batch path of a set of
+#: tasks. Branch 0 always counts its rows from its body, with no flag
+#: (:func:`rows_of_write`).
+BATCH_TASKS_PAIR = ("POST", "/projects/tasks/batch")
 
 
 def move_rows_enabled() -> bool:
@@ -2338,11 +2345,36 @@ def move_rows_enabled() -> bool:
     return bool(get_settings().agent_write_move_rows)
 
 
-def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
-    """The rows that one signed write costs on the row counter (MCP-G28e).
+def _distinct_ids(body: bytes, key: str, item_key: str | None = None) -> int:
+    """The count of distinct, non-blank ids of the list *key* of the signed
+    JSON *body*, at least 1. With *item_key* each entry is an object, and its
+    id is that key. A body of another shape is 1."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 1
+    entries = parsed.get(key) if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        return 1
+    if item_key is not None:
+        entries = [e.get(item_key) if isinstance(e, dict) else None for e in entries]
+        distinct = {i.strip().lower() for i in entries if isinstance(i, str) and i.strip()}
+    else:
+        distinct = {i.strip() for i in entries if isinstance(i, str) and i.strip()}
+    return max(len(distinct), 1)
 
-    While :func:`move_rows_enabled` is off, every write is 1 row, as before.
-    While it is on:
+
+def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
+    """The rows that one signed write costs on the row counter (MCP-G28e,
+    MCP-G28b).
+
+    :data:`BATCH_TASKS_PAIR` is always 1 row for each distinct, non-blank
+    ``task_id`` of its ``items``, in lower case, as the route compares them
+    (MCP-G28b, no flag). So the call costs N rows and ceil(N/50) calls. A
+    body with no such id is 1 row, and the route refuses it later.
+
+    For each other pair, while :func:`move_rows_enabled` is off, every write
+    is 1 row, as before. While it is on:
 
     * :data:`MOVE_TASKS_PAIR` is 1 row for each distinct, non-blank id of
       ``task_ids`` in the body, the same ids that the route's ``dedupe_ids``
@@ -2357,21 +2389,15 @@ def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
     The body is the signed body that branch 0 read, so a caller cannot send
     one count and another body.
     """
+    if pair == BATCH_TASKS_PAIR:
+        return _distinct_ids(body, "items", "task_id")
     if not move_rows_enabled():
         return 1
     if pair == MOVE_PREVIEW_PAIR:
         return 0
     if pair != MOVE_TASKS_PAIR:
         return 1
-    try:
-        parsed = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
-        return 1
-    ids = parsed.get("task_ids") if isinstance(parsed, dict) else None
-    if not isinstance(ids, list):
-        return 1
-    distinct = {i.strip() for i in ids if isinstance(i, str) and i.strip()}
-    return max(len(distinct), 1)
+    return _distinct_ids(body, "task_ids")
 
 
 def write_window_s() -> int:
