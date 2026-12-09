@@ -44,6 +44,17 @@ const TEXT_EXTS = new Set([
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+/** The types that a mail client sends for a PDF. */
+const PDF_MIMES = new Set(["application/pdf", "application/x-pdf", "application/acrobat"]);
+
+/**
+ * A MIME type as a mail provider sends it: `Application/PDF; name="a.pdf"`.
+ * Drop the parameters and the case, so the type compares as a plain value.
+ */
+function normalizeMime(mimeType: string): string {
+  return (mimeType.split(";")[0] ?? "").trim().toLowerCase();
+}
+
 /**
  * The Markdown and HTML extensions. WS-27bm S8: together they are exactly the
  * gateway's `pdf_render.SOURCE_KINDS`, the files it converts to a PDF.
@@ -106,11 +117,12 @@ export function classifyArtifact(
   origin: FileOrigin = "other",
 ): ArtifactKind {
   const ext = extOf(name);
+  mimeType = normalizeMime(mimeType);
   if (origin === "workspace" && name.toLowerCase().endsWith(REPORT_SUFFIX) && isArtifactPath(path)) return "report";
   if (MARKDOWN_EXTS.includes(ext)) return "markdown";
   if (HTML_EXTS.includes(ext)) return "html";
   if ((ext === "jsx" || ext === "tsx") && isArtifactPath(path)) return "react";
-  if (ext === "pdf" || mimeType === "application/pdf") return "pdf";
+  if (ext === "pdf" || PDF_MIMES.has(mimeType)) return "pdf";
   if (ext === "docx" || mimeType === DOCX_MIME) return "docx";
   if (CODE_EXTS.has(ext)) return "code";
   if (IMAGE_EXTS.has(ext)) return "image";
