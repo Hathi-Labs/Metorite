@@ -368,7 +368,20 @@ _LAYOUT = re.compile(r"""["'`](?:[^"'`\n]*\.page\.json|skill/SKILL\.md|skill/ski
 _LAYOUT_KEYS = re.compile(r"""["'`](?:app\.json|data/[^"'`\n]*)["'`]""")
 #: TypeScript files that may name the layout, each with its reason. Empty on
 #: 2026-12-05: no file of workbench/ names it. A new entry needs a reason here.
-_TS_ALLOWED: dict[str, str] = {}
+_TS_ALLOWED: dict[str, str] = {
+    "workbench/control_plane/src/lib/studio/folderUpload.test.ts": (
+        "STORE-2 (task 5573). The test of the zip upload builds zips whose entries "
+        "are layout paths, and it stubs an answer of the server whose problem names "
+        "a page file. The reader that it tests, folderUpload.ts, sends the whole "
+        "folder to POST /studio/folder/check and joins nothing. This file reads no "
+        "folder."
+    ),
+    "workbench/control_plane/e2e/visual/appstore.visual.ts": (
+        "STORE-2 (task 5573). The capture of the upload panel builds one zip whose "
+        "entries are layout paths, and it stubs the check answer of the server with "
+        "two problem lines. It reads no folder and joins nothing."
+    ),
+}
 #: Python modules that may name the layout, each with its reason. A new entry
 #: needs a reason here.
 _PY_ALLOWED: dict[str, str] = {
@@ -401,7 +414,8 @@ def test_no_workbench_file_reads_the_folder_layout() -> None:
     """A TypeScript file outside ``studio_folder.py`` that names
     ``skill/SKILL.md`` (or ``skill.json``, or a ``.page.json`` path) and
     ``app.json`` or a ``data/`` path joins the folder itself."""
-    found = sorted(str(p.relative_to(_ROOT)) for p in _workbench_sources()
+    # The POSIX form, so an allow-list key names one file on Windows and on Linux.
+    found = sorted(p.relative_to(_ROOT).as_posix() for p in _workbench_sources()
                    if _ts_reads_the_layout(p.read_text(encoding="utf-8", errors="replace")))
     assert [f for f in found if f not in _TS_ALLOWED] == [], "the folder has ONE join"
     assert set(_TS_ALLOWED) <= set(found), "drop an allow-list entry that no file needs"
