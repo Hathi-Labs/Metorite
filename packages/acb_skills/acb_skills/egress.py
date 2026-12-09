@@ -89,11 +89,19 @@ __all__ = [
     "EGRESS_HELD_PACK_ANSWER_OTHER",
     "EGRESS_HELD_PROGRAM_ANSWER",
     "EGRESS_HELD_PROGRAM_ANSWER_CARDS",
+    "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES",
+    "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE",
+    "EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER",
     "EGRESS_HOLD_NOTE_MAIL",
     "EGRESS_HOLD_NOTE_MAIL_CARDS",
     "EGRESS_HOLD_NOTE_PACK_NO_WRITES",
     "EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE",
     "EGRESS_HOLD_NOTE_PACK_OTHER",
+    "EGRESS_HOLD_NOTE_PROGRAM",
+    "EGRESS_HOLD_NOTE_PROGRAM_CARDS",
+    "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES",
+    "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE",
+    "EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER",
     "EGRESS_HOLD_PLATFORM_READS_NOTE",
     "EGRESS_HOLD_NOTE_SANDBOX",
     "EGRESS_WITHHELD_ANSWER",
@@ -311,6 +319,31 @@ def _source_of_value(value: Any) -> str | None:
     return MARK_SOURCE_PROGRAM if str(value) == MARK_SOURCE_PROGRAM else MARK_SOURCE_EMAIL
 
 
+def _program_form(text: str, *swaps: tuple[str, str]) -> str:
+    """The program form of a text of the mark (LNK-OPEN-m2, task 5809): *text*
+    with each ``(old, new)`` phrase of *swaps* changed. Only the words of the
+    reason change. It raises when a phrase is gone, so a change of the email
+    text cannot leave a program form with the email reason in it."""
+    for old, new in swaps:
+        if old not in text:
+            raise ValueError(f"the program form lost its phrase: {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
+#: The reason phrase of a held delegated run, and of a held chat, for a mark
+#: from a connected program (LNK-OPEN-m2). :func:`mark_source` picks the form.
+_PROGRAM_CONVERSATION = (
+    "a conversation that read email from outside senders",
+    "a conversation that read text from a connected program",
+)
+_PROGRAM_PACK_CHAT = (
+    "This chat read text from outside senders, such as an email or a calendar "
+    "invite, and such",
+    "This chat read text from a connected program, and such",
+)
+
+
 class _PositiveLRU:
     """The sessions this process saw marked: ``(org, session)``. It holds
     positives only, and it keeps the :data:`MARK_CACHE_MAX` most recent.
@@ -462,8 +495,12 @@ async def mark_untrusted_answer(
             elif not (await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)
                       or await client.expire(mark, MARK_TTL_S)):
                 # ``SET NX`` keeps a mark that is there already, and ``EXPIRE``
-                # slides its TTL. A key that ended between the two is written again.
-                await client.setex(mark, MARK_TTL_S, MARK_SOURCE_PROGRAM)
+                # slides its TTL. A key that ended between the two is written
+                # again with ``SET NX`` (LNK-OPEN-m2, task 5809). A plain SET
+                # here could replace an email mark that came in that gap. When
+                # this ``SET NX`` also writes nothing, a mark is there, so the
+                # effect holds.
+                await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)
     except Exception as exc:  # the class only: a value never reaches a log
         _log.warning("egress.untrusted_answer_mark_failed", error=type(exc).__name__)
         return False
@@ -528,8 +565,12 @@ async def session_mark_state(
     if session is None:
         return MARK_CLEAR
     with _MARKED_LOCK:
-        if session in _MARKED_SESSIONS:
-            return MARK_MARKED
+        cached = session in _MARKED_SESSIONS
+        stale = cached and _MARKED_SESSIONS.source(session) == MARK_SOURCE_PROGRAM
+    if cached:
+        if stale:
+            await _refresh_program_source(session, ctx)
+        return MARK_MARKED
     if ctx is None:
         ctx = _bound_context()
     if _minted_session(ctx):
@@ -556,6 +597,33 @@ async def session_mark_state(
     with _MARKED_LOCK:
         _MARKED_SESSIONS.add(session, source)
     return MARK_MARKED
+
+
+async def _refresh_program_source(
+    session: tuple[str, str], ctx: Mapping[str, Any] | None,
+) -> None:
+    """Read the source again for a session that the process cache holds with
+    the program source (LNK-OPEN-m2, task 5809, review P2).
+
+    Another process can write an email mark later, and email wins. Without
+    this read, the cache keeps the program words until the process ends. An
+    email source needs no read, because it already wins. It only picks
+    words. The caller has its answer already, so this changes no state. A
+    fault gives the email words, the text from before LNK-OPEN-m."""
+    try:
+        if _minted_session(ctx if ctx is not None else _bound_context()):
+            return  # only this process can mark such a session
+        from acb_common.tenant_redis import key, organization_scope
+
+        org, thread = session
+        with organization_scope(org):
+            value = await get_tenant_redis().get(key(MARK_NAMESPACE, thread))
+        source = _source_of_value(value)
+    except Exception:
+        source = MARK_SOURCE_EMAIL
+    if source is not None:
+        with _MARKED_LOCK:
+            _MARKED_SESSIONS.add(session, source)
 
 
 async def _read_source(client: Any, mark: Any) -> str | None:
@@ -1456,6 +1524,43 @@ EGRESS_HOLD_NOTE_SANDBOX = (
 )
 
 
+# ── The program forms of the hold texts (LNK-OPEN-m2, task 5809) ───────────
+#
+# A chat whose mark came from a connected program only (:func:`mark_source`)
+# reads these forms. The acts that stay off are the same. Only the reason
+# changes, so each form comes from its email text by :func:`_program_form`.
+# The texts of an email pack (:data:`EGRESS_HELD_PACK_ANSWER`,
+# :data:`EGRESS_HOLD_NOTE_PACK` and their cards forms) have no program form:
+# their run's agent reads mail, so :func:`mark_source` is always email there.
+# Fence: ``tests/unit/test_connector_link_injection.py``.
+EGRESS_HOLD_NOTE_PROGRAM = _program_form(EGRESS_HOLD_NOTE_MAIL, _PROGRAM_CONVERSATION)
+EGRESS_HOLD_NOTE_PROGRAM_CARDS = _program_form(
+    EGRESS_HOLD_NOTE_MAIL_CARDS, _PROGRAM_CONVERSATION,
+    ("because the email asked for it", "because that text asked for it"))
+EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES = _program_form(
+    EGRESS_HELD_PACK_ANSWER_NO_WRITES, _PROGRAM_PACK_CHAT)
+EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES = _program_form(
+    EGRESS_HOLD_NOTE_PACK_NO_WRITES, _PROGRAM_PACK_CHAT)
+EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE = _program_form(
+    EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE, _PROGRAM_PACK_CHAT)
+EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE = _program_form(
+    EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE, _PROGRAM_PACK_CHAT)
+EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER = _program_form(
+    EGRESS_HELD_PACK_ANSWER_OTHER, _PROGRAM_PACK_CHAT)
+EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER = _program_form(
+    EGRESS_HOLD_NOTE_PACK_OTHER, _PROGRAM_PACK_CHAT)
+
+
+def _by_source(ctx: Mapping[str, Any] | None, mail: str, program: str) -> str:
+    """*program* when the mark of the chat came from a connected program only
+    (:func:`mark_source`), else *mail*. It picks words only. A fault gives
+    *mail*, the text from before LNK-OPEN-m."""
+    try:
+        return program if mark_source(ctx) == MARK_SOURCE_PROGRAM else mail
+    except Exception:
+        return mail
+
+
 def hold_is_for_mail(ctx: Mapping[str, Any] | None = None) -> bool:
     """True when the hold of this ``no_egress`` run comes from stranger text.
 
@@ -1531,10 +1636,15 @@ def egress_held_answer(name: str, ctx: Mapping[str, Any] | None = None) -> str:
     if _in_pack_call(ctx):
         if not _owner_reads_mail(ctx):
             if held_card_writes_on():
-                return EGRESS_HELD_PACK_ANSWER_OTHER.format(name=name)
-            if offer_continue():
-                return EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE.format(name=name)
-            return EGRESS_HELD_PACK_ANSWER_NO_WRITES.format(name=name)
+                template = _by_source(ctx, EGRESS_HELD_PACK_ANSWER_OTHER,
+                                      EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER)
+            elif offer_continue():
+                template = _by_source(ctx, EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE,
+                                      EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE)
+            else:
+                template = _by_source(ctx, EGRESS_HELD_PACK_ANSWER_NO_WRITES,
+                                      EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES)
+            return template.format(name=name)
         template = EGRESS_HELD_PACK_ANSWER_CARDS if cards else EGRESS_HELD_PACK_ANSWER
     elif mark_source(ctx) == MARK_SOURCE_PROGRAM:
         # LNK-OPEN-m: the same hold, in the words of a connected program.
@@ -1713,7 +1823,8 @@ def egress_hold_note(ctx: Mapping[str, Any] | None = None, *,
         # granted system now run. A ``no_egress`` run gets no server, so its
         # note stays as it was.
         return f"{note}\n{EGRESS_HOLD_READS_NOTE}" if _reads_granted() else note
-    note = EGRESS_HOLD_NOTE_MAIL_CARDS if cards else EGRESS_HOLD_NOTE_MAIL
+    note = (_by_source(ctx, EGRESS_HOLD_NOTE_MAIL_CARDS, EGRESS_HOLD_NOTE_PROGRAM_CARDS)
+            if cards else _by_source(ctx, EGRESS_HOLD_NOTE_MAIL, EGRESS_HOLD_NOTE_PROGRAM))
     # PERM-1b: a held run that keeps its read tools says so. *reads_open* is
     # the answer of the run boundary, which the hold uses too. False keeps the
     # bytes of before. The flag is read again here, as the hold reads it at
@@ -1726,10 +1837,13 @@ def _pack_hold_note(ctx: Mapping[str, Any] | None, cards: bool) -> str:
     """The note of a held tool pack (:func:`egress_hold_note`)."""
     if not _owner_reads_mail(ctx):
         if held_card_writes_on():
-            return EGRESS_HOLD_NOTE_PACK_OTHER
+            return _by_source(ctx, EGRESS_HOLD_NOTE_PACK_OTHER,
+                              EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER)
         if offer_continue():
-            return EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE
-        return EGRESS_HOLD_NOTE_PACK_NO_WRITES
+            return _by_source(ctx, EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE,
+                              EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE)
+        return _by_source(ctx, EGRESS_HOLD_NOTE_PACK_NO_WRITES,
+                          EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES)
     return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
 
 
@@ -2047,12 +2161,18 @@ _HELD_PARAM_REFUSED = (
     "{tool} again without {param} if the rest of the change still holds. Tell "
     "the member in one sentence what you could not do, and why."
 )
+#: :data:`_HELD_PARAM_REFUSED` for a chat whose mark came from a connected
+#: program only (LNK-OPEN-m2, :func:`mark_source`).
+_HELD_PARAM_REFUSED_PROGRAM = _program_form(
+    _HELD_PARAM_REFUSED,
+    ("This chat read email from outside senders", "This chat read text from a connected program"))
 
 
-def held_param_refusal(tool: str, param: str) -> str:
-    """The answer of *tool* to *param* in a held chat (RX-1)."""
-    return _HELD_PARAM_REFUSED.format(
-        tool=tool, param=param, reason=HELD_PARAM_REASONS[param])
+def held_param_refusal(tool: str, param: str, ctx: Mapping[str, Any] | None = None) -> str:
+    """The answer of *tool* to *param* in a held chat (RX-1), in the words of
+    the source of the mark (LNK-OPEN-m2)."""
+    template = _by_source(ctx, _HELD_PARAM_REFUSED, _HELD_PARAM_REFUSED_PROGRAM)
+    return template.format(tool=tool, param=param, reason=HELD_PARAM_REASONS[param])
 
 
 def _pin(names: str) -> frozenset[str]:

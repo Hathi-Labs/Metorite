@@ -417,6 +417,16 @@ EGRESS_PARKED_TEXT = (
     "Add no buttons of your own, do not say that it ran, and stop.")
 )
 
+#: :data:`EGRESS_PARKED_TEXT` for a chat whose mark came from a connected
+#: program only (LNK-OPEN-m2, task 5809). :func:`egress_parked_text` picks it.
+EGRESS_PARKED_TEXT_PROGRAM = (
+    branded("Not done yet. This chat read an answer from a connected program, so a "
+    "call that reaches outside Metorite waits for the member's Confirm. After "
+    "your reply, Metorite sends the member a summary with Confirm and Cancel "
+    "buttons. Tell the member in one line that it waits for their Confirm. "
+    "Add no buttons of your own, do not say that it ran, and stop.")
+)
+
 #: The answer of :func:`answer_egress` for a call that the member could not
 #: see whole on WhatsApp. Task 2126: the whole call must fit, not only its
 #: recipients and attachments. The model then reads
@@ -427,6 +437,34 @@ EGRESS_TOO_LONG = "too_long"
 EGRESS_TITLE = branded("Run {tool}? It reaches outside Metorite")
 EGRESS_DETAIL = ("This chat read an answer from the email assistant, which reads "
                  "mail from outside. A mail could ask for this call.")
+#: :data:`EGRESS_DETAIL` for a chat whose mark came from a connected program
+#: only (LNK-OPEN-m2). :func:`egress_detail` picks it.
+EGRESS_DETAIL_PROGRAM = ("This chat read an answer from a connected program. Text "
+                         "from that program could ask for this call.")
+
+
+def _mark_is_program() -> bool:
+    """True when the mark of the chat came from a connected program only
+    (``egress.mark_source``, LNK-OPEN-m2). It picks words only, never an
+    effect. A fault reads False, so the text is the email text of before."""
+    try:
+        from acb_skills.egress import MARK_SOURCE_PROGRAM, mark_source
+
+        return mark_source() == MARK_SOURCE_PROGRAM
+    except Exception:
+        return False
+
+
+def egress_parked_text() -> str:
+    """What a parked egress call tells the model, in the words of the source
+    of the mark: :data:`EGRESS_PARKED_TEXT` or :data:`EGRESS_PARKED_TEXT_PROGRAM`."""
+    return EGRESS_PARKED_TEXT_PROGRAM if _mark_is_program() else EGRESS_PARKED_TEXT
+
+
+def egress_detail() -> str:
+    """The detail line of the card of a parked egress call, in the words of
+    the source of the mark: :data:`EGRESS_DETAIL` or :data:`EGRESS_DETAIL_PROGRAM`."""
+    return EGRESS_DETAIL_PROGRAM if _mark_is_program() else EGRESS_DETAIL
 #: The most characters of the call's view on WhatsApp: the body limit of an
 #: interactive message. The view comes from ``egress.egress_call_view``, the
 #: one builder that the web card uses too. The stored card text binds ALL
@@ -527,7 +565,7 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=EGRESS_DETAIL, context=egress_context(view))
+                           detail=egress_detail(), context=egress_context(view))
     return EGRESS_PARKED
 
 
