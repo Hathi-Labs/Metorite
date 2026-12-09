@@ -440,3 +440,19 @@ def test_both_builds_take_the_link_default_of_the_dispatch():
     assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
     assert '-b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"' in text
     assert text.count("BRIDGE_LINK_URL: ${{ inputs.link_url }}") == 3
+
+
+def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
+    """BC-OP-BJ2 (task 5794): Bjain runs the connector on Windows Server 2022.
+    One job of the PR workflow runs on that image, checks the system, installs
+    the build, reads /health and runs the BC reader tests."""
+    yaml = pytest.importorskip("yaml")
+    flow = yaml.safe_load((REPO / WINDOWS_PR_WORKFLOW).read_text(encoding="utf-8"))
+    job = flow["jobs"]["server-2022"]
+    assert job["runs-on"] == "windows-2022"
+    run = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "-notmatch 'Server 2022'" in run  # a run on another system fails
+    assert "build.ps1 -Version 0.0.1 -Brand aroh" in run
+    assert "smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe" in run
+    assert "tests/unit/test_bc_*.py" in run
+    assert "test_real_dpapi_round_trip_of_bc_bin" in run
