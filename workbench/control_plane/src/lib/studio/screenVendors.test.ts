@@ -45,7 +45,10 @@ describe("the curated libraries", () => {
       "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "three",
       "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable",
     ]);
-    for (const v of SCREEN_VENDOR_IMPORTS) expect(PKG.devDependencies[v.spec], v.spec).toBe(v.version);
+    // An alias pins `npm:<spec>@<version>` under its own name (`zod4`).
+    for (const v of SCREEN_VENDOR_IMPORTS) {
+      expect(PKG.devDependencies[v.pkg ?? v.spec], v.spec).toBe(v.pkg ? `npm:${v.spec}@${v.version}` : v.version);
+    }
   });
 
   it("a listed library resolves", () => {
@@ -123,6 +126,28 @@ describe("the curated libraries", () => {
       vm.runInNewContext(r.js.replace(/globalThis\.__ccScreen\.mount\([^)]*\);?/, ""), box);
       expect(box.out).toEqual([["a", "b"], ["1", "2"]]);
     }
+  }, 120_000);
+
+  // STU-LAND review of PR 4156: GHSA-mrhx-c7xc-m3w5 affects zod 3. A saved screen locks to the major of its
+  // library, so the `zod` of a screen is zod 4, from the alias `zod4`. The server's openai keeps its own zod 3.
+  // Mutation: build the vendor from "zod", not from "zod4" -> red.
+  it("the zod of a screen is zod 4, and no file of zod 3 goes into it", async () => {
+    const zod = SCREEN_VENDOR_IMPORTS.find((v) => v.spec === "zod");
+    expect(zod?.version.split(".")[0]).toBe("4");
+    expect(PKG.devDependencies.zod).toBeUndefined();
+    const [built] = await buildScreenVendors(ROOT, ["zod"]);
+    const fromPackages = built.inputs.filter((p) => p.includes("node_modules/"));
+    expect(fromPackages.length).toBeGreaterThan(0);
+    expect(fromPackages.filter((p) => !p.startsWith("node_modules/zod4/"))).toEqual([]);
+    const modules: Record<string, unknown> = {};
+    const box: Record<string, unknown> = { process: undefined };
+    box.globalThis = box;
+    box.__ccScreen = { modules, register: (s: string, m: unknown) => { modules[s] = m; } };
+    vm.runInNewContext(built.js, box);
+    const z = modules.zod as { toJSONSchema?: unknown; z?: { string(): { safeParse(v: unknown): { success: boolean } } } };
+    // `toJSONSchema` is in the root export of zod 4 only.
+    expect(typeof z.toJSONSchema).toBe("function");
+    expect(z.z?.string().safeParse("a").success).toBe(true);
   }, 120_000);
 });
 
