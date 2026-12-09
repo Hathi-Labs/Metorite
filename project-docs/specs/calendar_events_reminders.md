@@ -1974,7 +1974,16 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The queue reads a fresh mail that was not tried first: 48 hours or newer, the newest first. Then it reads the other marks by failed reads, the newest first. So a fresh invite never waits behind the marks of an import.
 - A cancel with no time that finds no row writes nothing, and the writer answers `unmatched`. When an older mail of the mailbox still waits, the step counts one try and keeps the mark. The cancel then sorts after the older mail, which can hold its request.
 - The log gives the org, the mailbox and the count of marks. It gives no subject, address or title.
-- **Not found by the one-time read.** It finds an invite only by a stored file row. Gmail stores a file only when the part has a name, so a `text/calendar` part with no name (Exchange sends one) is not found. The Graph message list stores no files, so most Outlook invites are not found. Outlook puts a meeting request on the Outlook calendar, and a calendar connection syncs it. New mail is not affected: the sync marks it from the provider data.
+- **Not found by the one-time read.** It finds an invite only by a stored file row. Gmail stores a file only when the part has a name, so a `text/calendar` part with no name (Exchange sends one) is not found. The Graph message list stores no files, so most Outlook invites are not found. CE-16h2 closes the Outlook case. Outlook puts a meeting request on the Outlook calendar, and a calendar connection syncs it. New mail is not affected: the sync marks it from the provider data.
+
+**What CE-16h2 builds (2026-12-09, task 5807).** The one-time Outlook read. The read of CE-16h marks no Outlook mail, because Graph keeps the calendar data of a meeting mail out of the attachments.
+
+- A provider with `list_invite_ids` (Outlook) gets a second one-time read. Its record is `email_accounts.invite_graph_backfill_at` (migration 665). The record of CE-16h stays, so no Gmail mail is marked twice.
+- The first transaction only asks whether the read is due. One Graph list then runs with no session open: `/me/messages` in the 60 days before the flip, `$select=id`, at most 40 pages of 500. The `@odata.type` of each item decides, as in the sync.
+- A second transaction marks the stored rows with those ids, under the rules of CE-16h: no Sent, Drafts, Junk or Trash mail, no shared mailbox, no row that already waits. It writes the record in the same transaction.
+- A 429 or a failure that can pass writes no record, so the next cycle lists again. A 400, 403 or 404 writes the record.
+- The log line `sync.invite_backfill ... source=graph listed=N marked=M` gives counts only.
+- Fence: `tests/unit/test_calendar_invite_backfill_outlook.py`.
 
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
