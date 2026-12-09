@@ -189,12 +189,14 @@ export const PROSE_MD_COMPONENTS = {
 
 /** One prose entry (reasoning or narration) on the timeline axis. */
 export function ProseTimelineEntry({
-  text, live, icon: Icon, iconClass,
+  text, live, icon: Icon, iconClass, textClass = "text-[11.5px] text-muted-foreground",
 }: {
   text: string;
   live: boolean;
   icon: ThemedIcon;
   iconClass: string;
+  /** The size and ink of the words. The coding trail draws the model's words in the chat's ink (STU-CHAT D2). */
+  textClass?: string;
 }) {
   return (
     <div className="relative flex min-w-0">
@@ -202,7 +204,7 @@ export function ProseTimelineEntry({
       <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.3rem]`}>
         <Icon className={iconClass} size={14} strokeWidth={1.5} />
       </span>
-      <div className="flex-1 min-w-0 mr-3 text-[11.5px] text-muted-foreground leading-relaxed">
+      <div className={`flex-1 min-w-0 mr-3 ${textClass} leading-relaxed`}>
         {/* The caret goes inside the last line of words (`lib/streamCaret.ts`).
             A span after the Markdown started a line of its own: a lone "|". */}
         <ReactMarkdown

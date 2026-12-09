@@ -26,15 +26,12 @@
  */
 
 import { useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import {
   KIND_ICON,
   ProseTimelineEntry,
-  PROSE_MD_COMPONENTS,
   STATUS_INK,
   STATUS_WORD,
   TimelineIcon,
@@ -47,7 +44,6 @@ import {
   type ThinkingContainerProps,
 } from "@/components/ThinkingContainer";
 import Button from "@/components/ui/Button";
-import { markdownUrlTransform } from "@/lib/markdownMedia";
 import { FLOW_STATES, flowStateTermChip } from "@/lib/statusAccent";
 import { codingStepOpens, hasCodingDetail, nowLineOf, nowText, type CodingTrailValue } from "@/lib/studio/codingTrail";
 import { openInIde, useCanOpenInIde } from "@/lib/studio/ideFileOpener";
@@ -82,7 +78,7 @@ function Lines({ lines }: { lines: readonly TermLine[] }) {
   return (
     <>
       {lines.map((l, i) => (
-        <div key={i} data-term-line={l.tone} className={`whitespace-pre-wrap break-all ${TONE[l.tone]}`}>
+        <div key={i} data-term-line={l.tone} className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${TONE[l.tone]}`}>
           {l.text || " "}
         </div>
       ))}
@@ -97,7 +93,6 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
     <Button
       variant="text"
       size="none"
-      layout=""
       icon={done ? "Check" : "Copy"}
       aria-label={done ? "Copied" : `${label} the command and its output`}
       onClick={() => {
@@ -115,15 +110,13 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
 }
 
 /** One command, as a terminal: `$ command`, the output, and the foot with the exit chip. */
-export function TerminalBlock({ view, startedAt }: { view: TerminalView; startedAt?: number }) {
+export function TerminalBlock({ view }: { view: TerminalView }) {
   const [all, setAll] = useState(false);
   const running = view.state === "running";
-  const now = useNow(running);
   const chip = FLOW_STATES[view.state];
   const { head, hidden, tail } = all ? { head: [], hidden: 0, tail: view.lines } : tailOf(view.lines);
   const python = view.prompt === ">>>";
-  const seconds = running && startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : null;
-  const duration = running ? (seconds === null ? null : `${seconds} s`) : durationWord(view.durationMs);
+  const duration = running ? null : durationWord(view.durationMs);
   return (
     <div
       data-terminal={view.state}
@@ -133,16 +126,15 @@ export function TerminalBlock({ view, startedAt }: { view: TerminalView; started
         <span className="shrink-0 select-none font-medium text-term-prompt">{view.prompt}</span>
         <div
           data-terminal-command=""
-          className={`max-h-40 min-w-0 flex-1 overflow-y-auto text-term-fg ${python ? "whitespace-pre-wrap break-words" : "break-all"}`}
+          className={`max-h-40 min-w-0 flex-1 overflow-y-auto text-term-fg [overflow-wrap:anywhere] ${python ? "whitespace-pre-wrap" : ""}`}
         >
           {python ? highlightPython(view.command) : highlightCommand(view.command)}
         </div>
       </div>
       <div data-terminal-output="" className="px-2.5 pb-1.5 pt-1">
         {running && view.lines.length === 0 && (
-          <div className="text-term-running motion-safe:animate-pulse">
-            Running{seconds === null ? "…" : `… ${seconds} s`}
-          </div>
+          // The row's meta line and the Now line hold the time. The block says only that it runs.
+          <div className="text-term-running motion-safe:animate-pulse">Running…</div>
         )}
         {head.length > 0 && <Lines lines={head} />}
         {hidden > 0 && (
@@ -269,7 +261,6 @@ export function FileDiff({ file, pkg, ideOpen }: { file: StudioFileChange; pkg: 
           <Button
             variant="text"
             size="none"
-            layout=""
             icon="SquareArrowOutUpRight"
             onClick={() => openInIde(pkg, file.path)}
             className="ml-auto shrink-0 gap-1 font-sans text-[10px] text-term-muted! hover:text-term-fg!"
@@ -290,7 +281,7 @@ export function FileDiff({ file, pkg, ideOpen }: { file: StudioFileChange; pkg: 
               <span aria-hidden className="w-7 shrink-0 select-none text-right tabular-nums text-term-muted">{l.no ?? ""}</span>
               <span aria-hidden className={`w-2 shrink-0 select-none ${SIGN_INK[l.sign]}`}>{l.sign === " " ? "" : l.sign === "-" ? "−" : "+"}</span>
               <span className="sr-only">{l.sign === "+" ? "added" : l.sign === "-" ? "removed" : ""}</span>
-              <span className="min-w-0 whitespace-pre-wrap break-all text-term-fg">{l.text}</span>
+              <span className="min-w-0 whitespace-pre-wrap text-term-fg [overflow-wrap:anywhere]">{l.text}</span>
             </div>
           ))}
         </div>
@@ -393,7 +384,7 @@ export function CodingStepRow({
         <MetaLine event={event} step={step} running={running} />
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
-            {term && <TerminalBlock view={term} startedAt={event.startedAt} />}
+            {term && <TerminalBlock view={term} />}
             {files.map((f, i) => <FileDiff key={`${f.path}:${i}`} file={f} pkg={pkg} ideOpen={ideOpen} />)}
           </div>
         )}
@@ -411,15 +402,11 @@ export function LibrariesRow({ libs }: { libs: readonly AddedLibrary[] }) {
       </span>
       <div className="mr-3 min-w-0 flex-1">
         <div className="truncate text-xs text-foreground glass:text-footnote">{librariesLabel(libs)}</div>
-        <div data-step-meta="" className="mt-0.5 flex min-w-0 flex-wrap gap-x-1.5 text-[10px] text-muted-foreground">
-          <span>Libraries</span>
-          {libs.map((l) => (
-            <span key={l.spec} className="font-mono">
-              <span aria-hidden>· </span>
-              {l.spec} {l.version}
-              {libs.length > 1 && l.use ? ` (${l.use})` : ""}
-            </span>
-          ))}
+        <div data-step-meta="" className="mt-0.5 min-w-0 text-[10px] text-muted-foreground">
+          Libraries<span aria-hidden> · </span>
+          <span className="font-mono">
+            {libs.map((l) => `${l.spec} ${l.version}${libs.length > 1 && l.use ? ` (${l.use})` : ""}`).join(", ")}
+          </span>
         </div>
       </div>
     </div>
@@ -429,15 +416,14 @@ export function LibrariesRow({ libs }: { libs: readonly AddedLibrary[] }) {
 /** The model's own words between the steps (D2): the text of the chat, not the trail's grey. */
 function ModelText({ text }: { text: string }) {
   return (
-    <div className="relative flex min-w-0" data-trail-text="">
-      <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.45rem]`} aria-hidden>
-        <span className="block size-1.5 rounded-full bg-muted-foreground/50" />
-      </span>
-      <div className="mr-3 min-w-0 flex-1 text-xs leading-relaxed text-foreground">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={markdownUrlTransform} components={PROSE_MD_COMPONENTS}>
-          {text}
-        </ReactMarkdown>
-      </div>
+    <div data-trail-text="">
+      <ProseTimelineEntry
+        text={text}
+        live={false}
+        icon={themedIcon("Dot")}
+        iconClass="text-muted-foreground"
+        textClass="text-xs text-foreground"
+      />
     </div>
   );
 }
