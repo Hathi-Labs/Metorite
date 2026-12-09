@@ -597,6 +597,8 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 **Option (a) holds on the map.** A stretch from the books shows its figures only to the admin who connected the books. Another admin sees that stretch with no figures, and one line names who can see them. A stretch from the CRM shows each member the deals that they may open.
 
+**The mockup** is `specs/mockups/prepared_work.html`. Pages 11 to 16 show the map, and pages 5 to 9 show the prepared work. Its company and its figures are invented.
+
 **Two views.**
 
 - **Flow.** The stages are the market, enquiries, quotes, orders won, invoiced, cash in and kept. Line width is rupees a year. Each stage also shows the value that waits there now, and its days. Leaks drop out below: not answered, lost, discounts and not collected. A control splits the lines by segment, channel, product line or team.

@@ -1,0 +1,1446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aroh · Proactive intelligence · Product overview</title>
+<style>
+@page { size: A4 landscape; margin: 0; }
+:root {
+  --paper:#eef0e3; --card:#fbfbf6; --line:#d0e5d2; --line2:#c4d6c3;
+  --ink:#0a2116; --ink2:#1d3427; --ink3:#426848;
+  --leaf:#19b036; --green:#1f6e4b; --green-soft:#e2efe2;
+  --amber:#b7791f; --amber-soft:#f6ead2; --red:#b42318; --red-soft:#f8e1dd;
+  --gray:#97a399; --pin:#c0571c;
+  --seg1:#1267de; --seg2:#009aa0; --seg3:#853eef; --seg4:#cb1080;
+}
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; background: #c9d0bd; font: 12.5px/1.45 "Segoe UI", system-ui, Arial, sans-serif; color: var(--ink); }
+.page { width: 297mm; height: 210mm; margin: 16px auto; background: #fdfdf9; padding: 8.5mm 12mm 9mm; position: relative; overflow: hidden; box-shadow: 0 2px 12px rgba(10,33,22,.18); display: flex; flex-direction: column; }
+@media print { body { background: none; } .page { margin: 0; box-shadow: none; break-after: page; } }
+.kick { display: flex; justify-content: space-between; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); border-bottom: 1px solid var(--line); padding-bottom: 5px; flex: none; }
+.kick b { color: var(--green); letter-spacing: .16em; }
+h1 { font: 600 36px/1.08 Georgia, "Times New Roman", serif; color: var(--green); margin: 0 0 12px; }
+h2 { font: 600 21px/1.2 Georgia, "Times New Roman", serif; color: var(--green); margin: 8px 0 2px; flex: none; display: flex; align-items: center; gap: 10px; }
+h3 { font-size: 13px; margin: 0 0 5px; color: var(--ink); }
+.lead { font-size: 13px; color: var(--ink2); margin: 0 0 9px; max-width: 990px; flex: none; }
+.foot { position: absolute; bottom: 4mm; left: 12mm; right: 12mm; font-size: 8px; color: var(--ink3); display: flex; justify-content: space-between; }
+p { margin: 0 0 6px; }
+ul, ol { margin: 0 0 6px; padding-left: 17px; }
+li { margin-bottom: 3px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; font: 600 10px/1 "Segoe UI", Arial, sans-serif; padding: 4px 8px; border-radius: 10px; white-space: nowrap; letter-spacing: 0; }
+.chip.c1 { background: var(--green-soft); color: var(--green); }
+.chip.c2 { background: #e5ecf7; color: #1d4f99; }
+.chip.c3 { background: #efe6fb; color: #5b2aa8; }
+.chip.c4 { background: #f2ece0; color: #7a5413; }
+.chip.c5 { background: #ece9e3; color: #5b5346; }
+.chip.cl { background: #eceeea; color: #5c665e; }
+.row { display: flex; gap: 16px; min-height: 0; flex: 1; }
+.col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.box.tint { background: var(--green-soft); border-color: #c6dfc8; }
+.muted { color: var(--ink3); }
+.small { font-size: 11px; }
+.tiny { font-size: 9.5px; }
+table.t { width: 100%; border-collapse: collapse; font-size: 11px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+table.t th, table.t td { text-align: left; vertical-align: top; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+table.t th { background: #e9efe2; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink3); font-weight: 600; }
+table.t tr:last-child td { border-bottom: none; }
+table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#tblA td:first-child, #tblB td:first-child { white-space: nowrap; }
+#tblB table.t th, #tblB table.t td { padding: 5px 6px; }
+.ic { vertical-align: -2px; flex: none; }
+/* annotation pins and notes */
+.pin { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--pin); color: #fff; font: 700 9px/1 "Segoe UI", Arial, sans-serif; font-style: normal; margin: 0 2px; vertical-align: middle; flex: none; box-shadow: 0 0 0 2px #fff; }
+.notes { list-style: none; padding: 0; margin: 0; counter-reset: n; font-size: 11.3px; }
+.notes li { counter-increment: n; position: relative; padding-left: 23px; margin-bottom: 7px; }
+.notes li::before { content: counter(n); position: absolute; left: 0; top: 1px; width: 16px; height: 16px; border-radius: 50%; background: var(--pin); color: #fff; font: 700 9.5px/16px "Segoe UI", Arial, sans-serif; text-align: center; }
+.notes.cols { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px 14px; }
+.notes.cols li { margin-bottom: 0; }
+/* ---------- product mock ---------- */
+.app { border: 1px solid var(--line2); border-radius: 12px; background: var(--paper); display: grid; grid-template-columns: 116px 1fr; overflow: hidden; font-size: 10.5px; line-height: 1.35; box-shadow: 0 2px 8px rgba(10,33,22,.10); min-height: 0; }
+.app.railed { grid-template-columns: 38px 1fr; }
+.sb { background: #e3e9d6; padding: 9px 6px; display: flex; flex-direction: column; gap: 1px; }
+.sb .org { font-weight: 700; font-size: 10.5px; margin: 0 4px 8px; display: flex; gap: 6px; align-items: center; }
+.logo { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, #19b036, #1f6e4b); flex: none; }
+.sb .it { padding: 3px 6px; border-radius: 7px; color: var(--ink2); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.sb .it.on { background: var(--green); color: #fff; }
+.sb .sec { font-size: 8.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); margin: 7px 6px 2px; }
+.sb .new { font: 600 8px/1 "Segoe UI"; font-style: normal; background: var(--amber-soft); color: #7a5413; padding: 2px 4px; border-radius: 6px; margin-left: auto; }
+.it.on .new { background: rgba(255,255,255,.2); color: #fff; }
+.rail { background: #e3e9d6; padding: 9px 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.rail .it { width: 26px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: var(--ink2); }
+.rail .it.on { background: var(--green); color: #fff; }
+.mn { background: var(--card); margin: 6px 6px 6px 0; border-radius: 10px; border: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; min-height: 0; position: relative; }
+.tb { display: flex; align-items: baseline; gap: 8px; padding: 7px 12px 6px; border-bottom: 1px solid var(--line); flex: none; }
+.tb .t { font-weight: 700; font-size: 12.5px; }
+.tb .s { color: var(--ink3); }
+.tabs { display: flex; gap: 3px; padding: 4px 10px; border-bottom: 1px solid var(--line); flex: none; align-items: center; }
+.tab { padding: 3px 9px; border-radius: 7px; color: var(--ink2); display: inline-flex; gap: 5px; align-items: center; }
+.tab.on { background: #dcebdd; color: var(--green); font-weight: 600; }
+.tools { display: flex; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--line); align-items: center; flex: none; flex-wrap: wrap; }
+.sel { border: 1px solid var(--line2); border-radius: 7px; padding: 2px 8px; background: #fff; display: inline-flex; gap: 4px; align-items: center; }
+.sel b { font-weight: 600; }
+.sel::after { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--ink3); border-bottom: 1.5px solid var(--ink3); transform: rotate(45deg) translateY(-2px); margin-left: 3px; }
+.find { border: 1px solid var(--line2); border-radius: 7px; padding: 2px 8px; background: #fff; color: var(--ink3); margin-left: auto; min-width: 120px; display: inline-flex; gap: 5px; align-items: center; }
+.strip { padding: 4px 12px; border-bottom: 1px solid var(--line); color: var(--ink2); background: #f5f8f0; flex: none; display: flex; gap: 10px; align-items: center; }
+.strip b { color: var(--ink); }
+.body { padding: 8px 10px; overflow: hidden; flex: 1; min-height: 0; }
+.ask { margin: 5px auto 7px; width: 58%; border: 1px solid #b8d3bd; border-radius: 16px; padding: 4px 12px; color: var(--ink3); background: #fff; font-size: 10px; display: flex; gap: 6px; align-items: center; flex: none; box-shadow: 0 0 0 3px rgba(25,176,54,.06); }
+.grp { display: flex; align-items: baseline; gap: 6px; margin: 6px 2px 4px; }
+.grp h4 { margin: 0; font-size: 11px; }
+.grp .n { font-size: 9px; background: #e2ebdf; border-radius: 8px; padding: 0 5px; color: var(--ink3); }
+.grp .hint { font-size: 9.5px; color: var(--ink3); }
+.mc { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; margin-bottom: 5px; }
+.mc .top { display: flex; gap: 5px; align-items: center; font-size: 9.5px; color: var(--ink3); margin-bottom: 1px; }
+.mc .top b { color: var(--ink); font-weight: 600; }
+.mc h5 { margin: 0 0 1px; font-size: 11.3px; }
+.mc .why { color: var(--ink2); font-size: 10px; margin-bottom: 4px; }
+.prev { background: #f2f5ec; border-radius: 7px; padding: 4px 7px; font-size: 9.8px; color: var(--ink2); margin-bottom: 5px; }
+.acts { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.b { border: 1px solid #c8d9c8; border-radius: 7px; padding: 2px 8px; background: #fff; font-size: 9.8px; color: var(--ink); display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.b.p { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+.more { margin-left: auto; color: var(--ink3); letter-spacing: 1px; }
+.rollup { border: 1px dashed var(--line2); border-radius: 9px; padding: 4px 9px; color: var(--ink2); font-size: 10px; display: flex; gap: 6px; align-items: center; margin-bottom: 5px; }
+.rollup .b { margin-left: auto; }
+.badge { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.badge.red { background: var(--red-soft); color: var(--red); }
+.badge.amb { background: var(--amber-soft); color: #7a5413; }
+.badge.grn { background: var(--green-soft); color: var(--green); }
+.badge.gry { background: #eceeea; color: #4d574f; }
+.mira { border: 1px solid #b7d8be; background: #f1f8f0; border-radius: 10px; padding: 7px 9px; }
+.mira .h { font-weight: 700; font-size: 10.8px; color: var(--green); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+.fact { display: grid; grid-template-columns: 58px 1fr; gap: 6px; font-size: 10px; padding: 3px 0; border-top: 1px solid #d7e9d8; }
+.fact:first-of-type { border-top: none; }
+.fact .k { color: var(--ink3); }
+.fact .src { color: var(--ink3); font-size: 9px; }
+.fact.warn .v b { color: #8a5a12; }
+.msg { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; }
+.msg .from { font-weight: 700; } .msg .m2 { color: var(--ink3); font-size: 9.5px; }
+.file { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 7px; padding: 2px 7px; font-size: 9.5px; background: #fff; }
+.file .x { font: 700 8px/1 "Segoe UI"; color: #fff; background: var(--red); padding: 2px 3px; border-radius: 3px; }
+.file .x.g { background: #1d6f42; }
+.sheet { position: absolute; right: 12px; bottom: 44px; width: 232px; background: #fff; border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 10px 28px rgba(10,33,22,.22); padding: 9px 11px; }
+.sheet .h { font-weight: 700; font-size: 11.5px; margin-bottom: 5px; }
+.kv { display: grid; grid-template-columns: 52px 1fr; gap: 3px 6px; font-size: 10px; margin-bottom: 7px; }
+.kv .k { color: var(--ink3); }
+.bub { max-width: 86%; border-radius: 12px; padding: 6px 10px; font-size: 10.5px; }
+.bub.u { background: var(--green); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+.bub.m { align-self: flex-start; color: var(--ink); padding-left: 0; }
+.cardx { background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.cardx .hd { display: flex; gap: 6px; align-items: center; padding: 5px 9px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 10.5px; background: #f7faf3; }
+.cardx .hd .r { margin-left: auto; font-weight: 400; color: var(--ink3); font-size: 9.5px; }
+.cardx table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.cardx td { padding: 3px 9px; border-bottom: 1px solid #edf3ea; }
+.cardx td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.cardx .ft { padding: 4px 9px; color: var(--ink3); font-size: 9.5px; display: flex; gap: 8px; }
+.send { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 5px 9px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; margin-bottom: 4px; }
+.send .t { font-weight: 600; font-size: 10.3px; }
+.send .s { color: var(--ink3); font-size: 9.5px; }
+.send .acts { grid-row: span 2; }
+/* ---------- canvas (map) ---------- */
+.canvas { background-color: #f8faf4; background-image: radial-gradient(#d5e3d3 1px, transparent 1px); background-size: 14px 14px; position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.ctl { position: absolute; left: 10px; bottom: 9px; display: flex; gap: 2px; background: #fff; border: 1px solid var(--line2); border-radius: 9px; padding: 2px 4px; font-size: 9.5px; color: var(--ink2); }
+.ctl span { padding: 2px 6px; display: inline-flex; align-items: center; gap: 4px; }
+.legend { display: flex; gap: 10px; align-items: center; font-size: 9.5px; color: var(--ink2); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 3px; }
+.panel { width: 268px; flex: none; border-left: 1px solid var(--line); background: #fff; padding: 9px 11px; overflow: hidden; display: flex; flex-direction: column; gap: 7px; font-size: 10.3px; }
+.panel .ttl { font-weight: 700; font-size: 12px; }
+.panel h6 { margin: 2px 0 3px; font-size: 9.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink3); }
+.hbar { display: grid; grid-template-columns: 112px 1fr 50px; gap: 6px; align-items: center; font-size: 9.8px; margin-bottom: 3px; }
+.hbar .bar { height: 8px; border-radius: 0 4px 4px 0; background: #e7a59c; }
+.hbar .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink2); }
+/* graph cards */
+.gc { position: absolute; width: 128px; background: #fff; border: 1px solid var(--line2); border-radius: 9px; padding: 5px 8px; font-size: 9.6px; line-height: 1.3; box-shadow: 0 1px 2px rgba(10,33,22,.06); }
+.gc .k { display: flex; gap: 5px; align-items: center; color: var(--ink3); font-size: 8.6px; text-transform: uppercase; letter-spacing: .04em; }
+.gc .n { font-weight: 700; font-size: 10.3px; margin: 1px 0; }
+.gc.gsel { border: 1.5px solid var(--red); box-shadow: 0 0 0 3px rgba(180,35,24,.10); }
+.gc .who { display: inline-flex; align-items: center; gap: 4px; }
+.av { width: 14px; height: 14px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font: 700 7px/1 "Segoe UI"; color: #fff; background: #4f7a5a; }
+.pill { position: absolute; border: 1px dashed var(--line2); background: #fff; border-radius: 12px; padding: 3px 9px; font-size: 9.5px; color: var(--ink2); }
+/* phone */
+.phone { width: 236px; height: 500px; background: var(--paper); border: 8px solid #17241c; border-radius: 28px; overflow: hidden; display: flex; flex-direction: column; font-size: 10.3px; flex: none; }
+.phone .pb { background: var(--card); border-bottom: 1px solid var(--line); padding: 8px 10px 6px; display: flex; gap: 6px; align-items: center; }
+.phone .pb .t { font-weight: 700; font-size: 11.5px; flex: 1; }
+.phone .pc { padding: 7px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; flex: 1; }
+.phone .tabbar { display: flex; justify-content: space-around; background: var(--card); border-top: 1px solid var(--line); padding: 5px 0 7px; color: var(--ink3); font-size: 8.5px; }
+.phone .tabbar span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.phone .tabbar span.on { color: var(--green); font-weight: 600; }
+.stg { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 5px 8px; }
+.stg .l1 { display: flex; justify-content: space-between; font-weight: 600; font-size: 10.3px; }
+.stg .bw { height: 7px; border-radius: 0 4px 4px 0; background: var(--ink3); margin: 3px 0 2px; }
+.stg .l2 { color: var(--ink3); font-size: 9.3px; }
+.stg .lk { color: var(--red); font-size: 9.3px; display: flex; gap: 4px; align-items: center; }
+/* doc parts */
+.cover { background: radial-gradient(1200px 600px at 85% 20%, #e6efdc 0%, #fdfdf9 60%); }
+.eyebrow { font: 600 11px/1 "Segoe UI"; letter-spacing: .14em; text-transform: uppercase; color: var(--leaf); margin: 28px 0 10px; }
+.sub { font-size: 15px; color: var(--ink2); max-width: 600px; margin-bottom: 18px; }
+.pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 610px; }
+.pillar { border-top: 3px solid var(--green); background: var(--card); border-radius: 0 0 10px 10px; padding: 8px 10px; }
+.pillar b { display: block; font-size: 13px; margin-bottom: 2px; }
+.pillar span { font-size: 11px; color: var(--ink2); }
+.toc { columns: 2; column-gap: 26px; font-size: 11px; max-width: 610px; margin-top: 16px; padding: 0; list-style: none; }
+.toc li { display: flex; gap: 8px; border-bottom: 1px dotted var(--line2); padding: 2px 0; break-inside: avoid; }
+.toc li span:last-child { margin-left: auto; color: var(--ink3); }
+.loop { display: flex; flex-direction: column; gap: 5px; }
+.step { display: grid; grid-template-columns: 26px 1fr; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; align-items: start; }
+.step .no { width: 24px; height: 24px; border-radius: 50%; background: var(--green); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; }
+.step b { font-size: 12px; }
+.place { display: grid; grid-template-columns: 30px 1fr; gap: 9px; align-items: start; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.place .icn { width: 28px; height: 28px; border-radius: 8px; background: var(--green-soft); color: var(--green); display: flex; align-items: center; justify-content: center; }
+.rule { background: var(--green); color: #fff; border-radius: 10px; padding: 10px 14px; font-size: 13px; }
+.rule b { color: #c9f5d2; }
+.prin { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; flex: 1; }
+.pr { display: grid; grid-template-columns: 28px 1fr; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; }
+.pr .no { font: 600 20px/1 Georgia, serif; color: var(--leaf); }
+.pr b { font-size: 12.3px; display: block; margin-bottom: 1px; }
+.pr .ex { font-size: 10.8px; color: var(--ink3); margin-top: 2px; }
+.cast { display: grid; grid-template-columns: 34px 1fr; gap: 8px; align-items: start; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.cast .avb { width: 32px; height: 32px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; }
+.tile .v { font: 600 20px/1.1 Georgia, serif; color: var(--ink); }
+.tile .l { font-size: 10.5px; color: var(--ink3); }
+.tl { display: grid; grid-template-columns: 74px 1fr auto; gap: 4px 10px; font-size: 11.3px; align-items: baseline; }
+.tl .tm { font-weight: 700; color: var(--green); }
+.ladder { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; align-items: end; }
+.lad { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; font-size: 10.8px; }
+.lad b { display: block; font-size: 11.5px; margin-bottom: 2px; }
+.lad.off { background: #f1f2ee; color: #6a746c; border-style: dashed; }
+.seg3 { display: inline-flex; border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; font-size: 9.5px; }
+.seg3 span { padding: 2px 7px; color: var(--ink3); }
+.seg3 span.on { background: var(--green); color: #fff; font-weight: 600; }
+.setrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 10.5px; }
+.setrow:first-of-type { border-top: none; }
+.setrow .seg3 { margin-left: auto; }
+.flowbox { display: flex; flex-direction: column; gap: 6px; }
+.fbx { border: 1px solid var(--line2); background: var(--card); border-radius: 8px; padding: 5px 8px; font-size: 10.8px; text-align: center; }
+.fbx.q { background: #fff7e6; border-color: #ecd3a5; }
+.arrow { text-align: center; color: var(--ink3); font-size: 10px; line-height: 1; }
+.stages { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; flex: none; }
+.stage { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; position: relative; }
+.stage .num { font: 600 26px/1 Georgia, serif; color: var(--leaf); }
+.stage .nm { font-weight: 700; font-size: 12.5px; }
+.stage .demo { background: var(--green-soft); border-radius: 8px; padding: 6px 8px; font-size: 10.8px; }
+.stage .demo::before { content: "You will see: "; font-weight: 700; color: var(--green); }
+.stage.later { background: #f1f2ee; border-style: dashed; }
+.stage.later .num { color: var(--gray); }
+.dec { display: grid; grid-template-columns: 22px 1fr; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; margin-bottom: 6px; }
+.dec .no { width: 20px; height: 20px; border-radius: 50%; background: #7a5413; color: #fff; font-weight: 700; font-size: 10px; display: flex; align-items: center; justify-content: center; }
+.dec .rec { color: var(--green); font-weight: 600; }
+.nots li { margin-bottom: 5px; }
+svg text { font-family: "Segoe UI", Arial, sans-serif; }
+svg .rib { transition: fill-opacity .12s; }
+svg .rib:hover { fill-opacity: .78; }
+</style>
+</head>
+<body>
+
+<!-- ============ 1. COVER ============ -->
+<section class="page cover">
+  <div class="kick"><b>Aroh</b><span>Product overview · For discussion · December 2026</span></div>
+  <div class="row" style="gap:26px; margin-top:4px">
+    <div class="col" style="flex:0 0 620px">
+      <div class="eyebrow">Proactive intelligence</div>
+      <h1>Aroh understands the company, and prepares the next piece of work</h1>
+      <p class="sub">Aroh reads a company the way its owner, its head of sales and its CFO would. It shows where value flows and where it leaks. Mira, the Aroh assistant, then prepares the work that moves it. A person approves each act that leaves the company.</p>
+      <div class="pillars">
+        <div class="pillar"><b>Understand</b><span>One live picture of the company: how value flows from the market to the cash, and how things connect.</span></div>
+        <div class="pillar"><b>Prepare</b><span>Mira does the groundwork: reads the request, checks the facts and drafts the reply, the quote or the reminder.</span></div>
+        <div class="pillar"><b>You decide</b><span>The work waits where you already look. One tap opens it. You send it, change it or hand it on.</span></div>
+      </div>
+      <ol class="toc">
+        <li><span>1</span><span>The idea</span><span>2</span></li>
+        <li><span>2</span><span>Our philosophy</span><span>3</span></li>
+        <li><span>3</span><span>The sample company</span><span>4</span></li>
+        <li><span>4</span><span>Daily work: My Day, the thread, chat</span><span>5</span></li>
+        <li><span>5</span><span>Who gets the work, and the load rules</span><span>8</span></li>
+        <li><span>6</span><span>Approval gates and trust</span><span>9</span></li>
+        <li><span>7</span><span>Routines across the company</span><span>10</span></li>
+        <li><span>8</span><span>The Company map: flow and connections</span><span>11</span></li>
+        <li><span>9</span><span>On the phone</span><span>16</span></li>
+        <li><span>10</span><span>Who sees what</span><span>17</span></li>
+        <li><span>11</span><span>How it arrives, in stages</span><span>18</span></li>
+        <li><span>12</span><span>Limits, decisions and the numbers</span><span>19</span></li>
+      </ol>
+    </div>
+    <div class="col" style="flex:1; justify-content:center; position:relative">
+      <div class="box" style="padding:10px 10px 4px; background:#fff">
+        <div class="small muted" style="margin-bottom:4px"><b style="color:var(--ink)">Company map</b> · from enquiry to cash · ₹ a year</div>
+        <div id="figCover"></div>
+      </div>
+      <div class="mc" style="position:relative; margin:-46px -8px 0 auto; width:280px; box-shadow:0 12px 30px rgba(10,33,22,.22); font-size:10.5px">
+        <div class="top"><i data-i="mail"></i><b>Follow-up</b> · prepared by Mira</div>
+        <h5>Sunrise Engineering has not replied in 3 days</h5>
+        <div class="why">Your mail of 5 Dec, "Quote QT-0139", got no reply. A follow-up draft is ready.</div>
+        <div class="acts"><span class="b p">Review and send</span><span class="b">Change with Mira</span><span class="more">···</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>All figures in this document are invented, for a sample manufacturer. Aroh brings these capabilities in stages. Ask us which are live today.</span><span>1</span></div>
+</section>
+
+<!-- ============ 2. THE IDEA ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>1 · The idea</span></div>
+  <h2>The idea: notice, prepare, decide</h2>
+  <p class="lead">Work arrives in a company all day, by mail, WhatsApp and phone. Most of it is routine, and most of the delay is in the groundwork. Aroh does the groundwork, and leaves the decision to a person.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 300px">
+      <div class="box" style="flex:1">
+        <h3>What goes wrong today</h3>
+        <ul class="small">
+          <li>An enquiry waits a day for a quote. Someone must check stock, find the price and write the mail.</li>
+          <li>A quote gets no reply, and nobody follows up.</li>
+          <li>Money owed grows, because reminders are awkward and take time.</li>
+          <li>A late supplier holds up customer orders, and sales hear about it last.</li>
+          <li>Each tool sees one slice. Nothing joins the market, the sales effort, the work and the cash.</li>
+          <li>The owner sees the result in the monthly accounts, weeks after the cause.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>The loop Mira runs</h3>
+      <div class="loop">
+        <div class="step"><div class="no">1</div><div><b>Notice.</b> <span class="small">Mira watches the mail, WhatsApp, the calls you log, the CRM, the accounts and the tasks.</span></div></div>
+        <div class="step"><div class="no">2</div><div><b>Prepare.</b> <span class="small">She does the groundwork: reads the request, checks stock, price and money owed, and drafts the reply or the document.</span></div></div>
+        <div class="step"><div class="no">3</div><div><b>You decide.</b> <span class="small">The work waits in My Day. One tap opens it. You send it, change it by talking to Mira, or hand it on.</span></div></div>
+        <div class="step"><div class="no">4</div><div><b>Follow through.</b> <span class="small">Mira watches for the answer. When it does not come, she drafts the next nudge.</span></div></div>
+        <div class="step"><div class="no">5</div><div><b>Learn.</b> <span class="small">Each edit and each "not useful" tap makes the next draft better.</span></div></div>
+      </div>
+    </div>
+    <div class="col" style="flex:0 0 320px">
+      <h3>Three places. Two of them people already use.</h3>
+      <div class="place"><div class="icn"><i data-i="home" data-s="15"></i></div><div><b>My Day</b><div class="small">Where prepared work arrives, ranked by what is at stake. People already open it each morning.</div></div></div>
+      <div class="place"><div class="icn"><i data-i="sparkles" data-s="15"></i></div><div><b>Chat with Mira</b><div class="small">Where you ask a question, change a piece of work in plain words, and hand it on.</div></div></div>
+      <div class="place"><div class="icn"><i data-i="map" data-s="15"></i></div><div><b>Company map</b> <span class="badge amb">new</span><div class="small">Where you see why: how value flows through the company, where it waits and where it leaks.</div></div></div>
+      <div class="small muted">No setup project. Aroh starts from the records the company already keeps.</div>
+    </div>
+  </div>
+  <div class="rule" style="margin-top:10px; flex:none"><b>The rule under everything:</b> Mira prepares, and a person decides. Nothing leaves the company, moves money or changes the books without a person's approval.</div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>2</span></div>
+</section>
+
+<!-- ============ 3. PHILOSOPHY ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>2 · Our philosophy</span></div>
+  <h2>Ten principles behind every screen</h2>
+  <p class="lead">These principles decide what Aroh shows, what it prepares and what it leaves alone. Each one names what you see in the product.</p>
+  <div class="prin">
+    <div class="pr"><div class="no">1</div><div><b>Work arrives where people already look.</b>Prepared work goes to My Day and to the thread where the request came in.<div class="ex">In the product: no second inbox, and no new app for daily work.</div></div></div>
+    <div class="pr"><div class="no">2</div><div><b>Mira prepares. A person decides.</b>Each act that leaves the company, moves money or changes the books waits for a person.<div class="ex">In the product: "Review and send" opens the draft. The person presses Send.</div></div></div>
+    <div class="pr"><div class="no">3</div><div><b>Money and dates are the language.</b>Each card says the rupees at stake and the date that moves.<div class="ex">In the product: "Sunrise Engineering owes ₹38.2 lakh, 94 days."</div></div></div>
+    <div class="pr"><div class="no">4</div><div><b>Few nudges, ranked by value.</b>Attention is the scarce resource. Mira speaks when money or a key date is at stake.<div class="ex">In the product: at most five cards of one kind, and one card for each conversation.</div></div></div>
+    <div class="pr"><div class="no">5</div><div><b>Every number opens its source.</b>Software computes each figure from the records. Mira explains it and never makes one up.<div class="ex">In the product: "Stock: 5 of 6 · from the accounts, today 9:31". Estimates are dashed.</div></div></div>
+    <div class="pr"><div class="no">6</div><div><b>Each person sees what their role needs.</b>A salesperson sees their own customers. Margins and costs stay with the management.<div class="ex">In the product: the same card shows different facts to different roles.</div></div></div>
+    <div class="pr"><div class="no">7</div><div><b>Never a score of a person.</b>A card is about a record or a goal, never a verdict on a person.<div class="ex">In the product: team views count work and rupees. They never rank people.</div></div></div>
+    <div class="pr"><div class="no">8</div><div><b>No setup to start.</b>Aroh draws from the records you already keep: mail, CRM, accounts and tasks.<div class="ex">In the product: the first follow-up draft needs one switch, offered in context.</div></div></div>
+    <div class="pr"><div class="no">9</div><div><b>The map explains. The day acts.</b>Understanding and doing are two places, linked both ways.<div class="ex">In the product: each leak on the map opens the work that plugs it.</div></div></div>
+    <div class="pr"><div class="no">10</div><div><b>Trust grows by choice.</b>Mira offers first, then prepares ahead. She acts alone only where the owner says so.<div class="ex">In the product: each routine has a setting: Off, Offer or Prepare.</div></div></div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>3</span></div>
+</section>
+
+<!-- ============ 4. SAMPLE COMPANY ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>3 · The sample company</span></div>
+  <h2>The sample company in this document</h2>
+  <p class="lead">Sutra Machines is invented. It makes CNC machines and sells spares and service. It earns ₹20 crore a year, has 46 people, and keeps its accounts in Tally. Every screen that follows uses the same people and the same figures.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 330px">
+      <h3>The people</h3>
+      <div class="cast"><div class="avb" style="background:#1f6e4b">A</div><div><b>Arjun · founder</b><div class="small">Connected the accounts. Sees the whole map. Approves discounts above the limit.</div></div></div>
+      <div class="cast"><div class="avb" style="background:#1d4f99">M</div><div><b>Meera · head of sales</b><div class="small">Owns the price list and the sales team. Sees the sales stretch of the map.</div></div></div>
+      <div class="cast"><div class="avb" style="background:#5b2aa8">R</div><div><b>Ravi · sales</b><div class="small">Owns 60 customers. Gets follow-ups and enquiries in My Day.</div></div></div>
+      <div class="cast"><div class="avb" style="background:#8a5a12">A</div><div><b>Anita · finance</b><div class="small">Chases money owed and pays suppliers.</div></div></div>
+      <div class="cast"><div class="avb" style="background:#4d574f">S</div><div><b>Suresh · stores and purchase</b><div class="small">Keeps stock and chases suppliers.</div></div></div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>The company in numbers · last 12 months</h3>
+      <div class="tiles">
+        <div class="tile"><div class="v">₹46 Cr</div><div class="l">of enquiries arrived</div></div>
+        <div class="tile"><div class="v">₹20 Cr</div><div class="l">of orders won · half of the value quoted</div></div>
+        <div class="tile"><div class="v">₹2.0 Cr</div><div class="l">kept · 10% of revenue</div></div>
+        <div class="tile"><div class="v">₹3.3 Cr</div><div class="l">owed by customers now · 60 days of sales</div></div>
+        <div class="tile"><div class="v">₹2.2 Cr</div><div class="l">in the order book · 82% ship on time</div></div>
+        <div class="tile"><div class="v">₹60 Cr</div><div class="l">a year that it could win · an estimate</div></div>
+      </div>
+      <h3 style="margin-top:8px">A day with Aroh</h3>
+      <div class="box">
+        <div class="tl">
+          <span class="tm">Tue 09:10</span><span>Ravi finds seven follow-ups ready in My Day. He sends five and changes one.</span><span class="chip c1">Stage 1</span>
+          <span class="tm">Tue 09:40</span><span>An enquiry from Acme Pumps is already a draft quote, with stock and money owed checked.</span><span class="chip c3">Stage 3</span>
+          <span class="tm">Tue 11:00</span><span>Arjun asks Mira who owes more than 60 days, and sends three reminders, one by one.</span><span class="chip c2">Stage 2</span>
+          <span class="tm">Tue 15:00</span><span>Arjun sees that one late purchase order holds up three customer orders worth ₹22 lakh. The chase to the supplier is drafted.</span><span class="chip c5">Stage 5</span>
+          <span class="tm">Mon 07:30</span><span>Arjun reads the weekly brief, and opens the Company map where value waits.</span><span class="chip c4">Stage 4</span>
+        </div>
+      </div>
+      <p class="tiny muted">The stage chips show when each part arrives. Section 11 explains the stages.</p>
+      <h3 style="margin-top:4px">Where the facts come from</h3>
+      <div class="tiles" style="grid-template-columns:repeat(4,1fr)">
+        <div class="tile small"><b><i data-i="mail"></i> Mail and WhatsApp</b><div class="muted">enquiries, replies, follow-ups</div></div>
+        <div class="tile small"><b><i data-i="users"></i> CRM in Aroh</b><div class="muted">customers, deals, quotes, owners, the price list</div></div>
+        <div class="tile small"><b><i data-i="coin"></i> The accounts</b><div class="muted">Tally today. Invoices, money owed, stock, bills</div></div>
+        <div class="tile small"><b><i data-i="folder"></i> Tasks and calendar</b><div class="muted">who holds what, and by when</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Sutra Machines and all people, customers and figures are invented.</span><span>4</span></div>
+</section>
+
+<!-- ============ 5. MY DAY ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>4 · Daily work · My Day</span></div>
+  <h2>My Day: prepared work arrives where people already look <span class="chip c1">Stage 1</span></h2>
+  <p class="lead">Ravi opens My Day, as he does every morning. Mira has drafted follow-ups for the quotes that got no reply. He reads each one and sends it himself.</p>
+  <div class="row">
+    <div class="app" style="flex:0 0 650px">
+      <div class="sb" data-sb="My Day"></div>
+      <div class="mn">
+        <div class="tb"><span class="t">My Day</span><span class="s">Tue 9 Dec · Good morning, Ravi</span></div>
+        <div class="strip"><i data-i="clock"></i><span><b>7</b> of your mails to customers wait on a reply.</span></div>
+        <div class="body">
+          <div class="grp"><h4>Needs you</h4><span class="n">2</span></div>
+          <div class="mc">
+            <div class="top"><i data-i="mail"></i><b>Email</b> · 9:12 <i class="pin">4</i></div>
+            <h5>Acme Pumps asked for a quote</h5>
+            <div class="why">6 items, wanted by 20 Dec. You own Acme Pumps in the CRM.</div>
+            <div class="acts"><span class="b">Reply</span><span class="b">Assign</span><span class="more">···</span></div>
+          </div>
+          <div class="mc">
+            <div class="top"><i data-i="user"></i><b>Question</b> · from Meera <i class="pin">5</i></div>
+            <h5>Can you call Sunrise Engineering before Friday? <span class="muted" style="font-weight:400; font-size:10px">· two open quotes, no reply</span></h5>
+            <div class="acts"><span class="b">Answer</span><span class="b">Not me</span><span class="more">···</span></div>
+          </div>
+          <div class="grp"><h4>Ready for you</h4><span class="n">7</span><span class="hint">Prepared by Mira · 5 of 7 shown <i class="pin">3</i></span></div>
+          <div class="mc">
+            <div class="top"><i data-i="mail"></i><b>Follow-up</b> · mail sent 5 Dec <i class="pin">2</i></div>
+            <h5>Sunrise Engineering has not replied in 3 days</h5>
+            <div class="why">Your mail "Quote QT-0139" got no reply. A follow-up draft is ready.</div>
+            <div class="prev">"Dear Mr Rao, I am writing to check whether you had a chance to look at our quote QT-0139 for the two tool holders…"</div>
+            <div class="acts"><span class="b p">Review and send</span><i class="pin">1</i><span class="b">Change with Mira</span><span class="more">···</span></div>
+          </div>
+          <div class="mc" style="padding:2px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Nova Labs</b> has not replied in 4 days · draft ready</span><span class="b p">Review and send</span></div>
+          <div class="mc" style="padding:2px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Vega Motors</b> has not replied in 4 days · draft ready</span><span class="b p">Review and send</span></div>
+          <div class="mc" style="padding:2px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Orbit Tools</b> has not replied in 5 days · draft ready</span><span class="b p">Review and send</span></div>
+          <div class="mc" style="padding:2px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Patel Engineering</b> has not replied in 6 days · draft ready</span><span class="b p">Review and send</span></div>
+          <div class="rollup"><i data-i="mail"></i>Show more · 2 follow-ups</div>
+          <div class="grp"><h4>Waiting on others</h4><span class="n">1</span><i class="pin">6</i></div>
+          <div class="mc" style="padding:5px 9px">
+            <div class="top"><i data-i="clock"></i><b>Kiran Tools</b> · quote sent 2 days ago</div>
+            <div class="why" style="margin:0">With no reply by Thursday, Mira drafts a follow-up for you.</div>
+          </div>
+        </div>
+        <div class="ask"><i data-i="sparkles"></i>Ask Mira or search…</div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <ol class="notes">
+        <li><b>One card is one piece of finished work, with one main act.</b> "Review and send" opens the draft. Ravi presses Send himself.</li>
+        <li><b>The card says what waits:</b> the mail, the customer and how long it has waited. Later stages add the rupees from the CRM quote.</li>
+        <li><b>At most five cards of one kind show.</b> The rest fold into "Show more". Mira makes one card for one conversation, never two.</li>
+        <li><b>An enquiry stays a "needs a reply" card</b> for Ravi. He can reply, or Assign it to a colleague.</li>
+        <li><b>A colleague's question arrives as a question.</b> Ravi answers it in one line.</li>
+        <li><b>"Waiting on others"</b> shows what Mira watches for Ravi, so he keeps no list of his own.</li>
+      </ol>
+      <div class="box tint small"><b>Why no stock or money owed on Ravi's cards?</b> At first, figures from the accounts show only to the person who connected the accounts. The owner can open named figures to sales later (stage 4).</div>
+      <div class="box small"><b>How it starts.</b> A mailbox with drafts off sees one offer, on a card: "Draft follow-ups for me". It sets how many days to wait, and it states the credit cost. One tap turns it on, and Undo turns it off.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>5</span></div>
+</section>
+
+<!-- ============ 6. THE THREAD ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>4 · Daily work · The thread</span></div>
+  <h2>In the thread: the quote is ready, with each figure's source <span class="chip c3">Stage 3</span></h2>
+  <p class="lead">An enquiry from Acme Pumps arrives by mail. Before Arjun opens it, Mira reads the item list, checks stock and money owed in the accounts, prices each item from the price list, and drafts the reply.</p>
+  <div class="row">
+    <div class="app" style="flex:0 0 660px">
+      <div class="sb" data-sb="My Email"></div>
+      <div class="mn">
+        <div class="tb"><span class="t">My Email</span><span class="s">Inbox</span></div>
+        <div style="display:grid; grid-template-columns:150px 1fr; flex:1; min-height:0">
+          <div style="border-right:1px solid var(--line); padding:6px; display:flex; flex-direction:column; gap:4px; font-size:9.8px">
+            <div style="background:#dcebdd; border-radius:7px; padding:5px 7px"><b>Rahul · Acme Pumps</b><div class="muted">Quote request</div><span class="badge grn">Quote ready</span></div>
+            <div style="padding:5px 7px"><b>Deccan Auto Parts</b><div class="muted">Delivery date for SO-1203</div></div>
+            <div style="padding:5px 7px"><b>Polyform Castings</b><div class="muted">Re: PO-0815</div></div>
+            <div style="padding:5px 7px"><b>Nova Labs</b><div class="muted">Training dates</div></div>
+          </div>
+          <div style="padding:8px 10px; display:flex; flex-direction:column; gap:6px; min-height:0; overflow:hidden">
+            <div class="msg">
+              <div><span class="from">Rahul, Acme Pumps</span> <span class="m2">· to Arjun · 9:12</span></div>
+              <div style="margin:3px 0">Please quote for 6 items as per the attached list. Delivery to Pune by 20 Dec.</div>
+              <span class="file"><span class="x g">XLS</span>Acme_RFQ_Dec.xlsx</span>
+            </div>
+            <div class="mira">
+              <div class="h"><i data-i="sparkles"></i>Prepared by Mira · Quote QT-0142</div>
+              <div class="fact"><span class="k">Total</span><span class="v"><b>₹4,82,600</b> incl. GST · 6 items · valid 15 days</span></div>
+              <div class="fact"><span class="k">Stock</span><span class="v">5 of 6 in the Pune store <span class="src">· Tally, today 9:31</span> <i class="pin">1</i></span></div>
+              <div class="fact"><span class="k">Prices</span><span class="v">Price list, Nov 2026. Item 4 at Acme's last price <span class="src">· invoice INV-2207</span></span></div>
+              <div class="fact warn"><span class="k">Missing</span><span class="v"><b>No price for "Way cover set, custom size".</b> <span class="b" style="padding:1px 6px">Ask Meera</span> <i class="pin">2</i></span></div>
+              <div class="fact warn"><span class="k">Owed</span><span class="v"><b>Acme owes ₹4.2 lakh, 47 days.</b> Ask for 50% advance? <span class="b" style="padding:1px 6px">Add to terms</span> <i class="pin">3</i></span></div>
+              <div class="prev" style="margin:6px 0 5px">Dear Rahul, thank you for your enquiry. Please find our quotation QT-0142 attached. Five items ship from stock within a week, and the sixth in three weeks…</div>
+              <div class="acts"><span class="file"><span class="x">PDF</span>QT-0142.pdf</span><span class="b p">Review and send</span><span class="b">Change with Mira</span><i class="pin">4</i><span class="b">Assign</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="sheet">
+          <div class="h">Send quote QT-0142 <i class="pin">5</i></div>
+          <div class="kv"><span class="k">To</span><span>rahul@acmepumps.example <span class="badge grn">this thread</span></span><span class="k">From</span><span>Arjun's mailbox</span><span class="k">Attached</span><span>QT-0142.pdf · ₹4,82,600</span><span class="k">Terms</span><span>50% advance with order</span></div>
+          <div class="acts"><span class="b p"><i data-i="send"></i>Send</span><span class="b">Not now</span></div>
+          <div class="tiny muted" style="margin-top:5px">Nothing leaves until you press Send.</div>
+        </div>
+        <div class="ask"><i data-i="sparkles"></i>Ask Mira about this quote…</div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <ol class="notes">
+        <li><b>The facts strip shows where each figure came from,</b> and when Mira read it.</li>
+        <li><b>A missing figure becomes a question.</b> Arjun taps "Ask Meera". Her answer goes into the draft.</li>
+        <li><b>The CFO's check sits inside the work:</b> money already owed, and a suggested advance. Nobody opens a report.</li>
+        <li><b>"Change with Mira" opens a chat on this quote:</b> "give 3% off item 2", or "add freight to Pune". The total and the PDF update.</li>
+        <li><b>The send check names each recipient and file.</b> The person presses Send. A send to many people asks for each one.</li>
+      </ol>
+      <div class="box tint small"><b>Who gets this card.</b> At first, the person who connected the accounts, because the card shows stock and money owed. When the owner allows those figures for sales, the salesperson who owns the customer gets it instead.</div>
+      <div class="box small"><b>Where prices come from.</b> From the company's price list in Aroh. Where an item has no price, the draft leaves it empty and asks. The pilot's own price list decides the first version (decision 1, page 19).</div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>6</span></div>
+</section>
+
+<!-- ============ 7. CHAT ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>4 · Daily work · Chat with Mira</span></div>
+  <h2>Chat with Mira: ask, shape the work, and hand it on <span class="chip c2">Stage 2</span></h2>
+  <p class="lead">Arjun asks a question in plain words. Mira answers from the accounts, drafts what he asks for, and sends one question to Ravi. Each reminder is its own send.</p>
+  <div class="row">
+    <div class="app" style="flex:0 0 660px">
+      <div class="sb" data-sb="Chat"></div>
+      <div class="mn">
+        <div class="tb"><span class="t">Chat</span><span class="s">Money owed · today</span></div>
+        <div class="body" style="display:flex; flex-direction:column; gap:6px">
+          <div class="bub u">Who owes us more than 60 days?</div>
+          <div class="cardx">
+            <div class="hd"><i data-i="coin"></i>Owed over 60 days · ₹1.46 crore · 7 customers <i class="pin">1</i><span class="r">Tally, today 9:31</span></div>
+            <table>
+              <tr><td>Sunrise Engineering</td><td class="num">₹38.2 L</td><td class="num">94 days</td></tr>
+              <tr><td>Deccan Auto Parts</td><td class="num">₹31.0 L</td><td class="num">71 days</td></tr>
+              <tr><td>Nova Labs</td><td class="num">₹22.4 L</td><td class="num">66 days</td></tr>
+              <tr><td>Kiran Tools</td><td class="num">₹18.9 L</td><td class="num">63 days</td></tr>
+              <tr><td>Vega Motors</td><td class="num">₹12.5 L</td><td class="num">61 days</td></tr>
+            </table>
+            <div class="ft"><span>2 more · ₹23.0 L</span><span style="margin-left:auto; display:inline-flex; gap:4px; align-items:center"><i data-i="map"></i>Open in Company map <i class="pin">5</i></span></div>
+          </div>
+          <div class="bub u">Draft reminders for the top three. Ask Ravi to call Sunrise first.</div>
+          <div class="bub m">Done. The accounts hold no mail address for these customers, so I matched each one to its contact in the CRM. Please check the addresses. <i class="pin">3</i></div>
+          <div class="send"><span class="t">Reminder · Sunrise Engineering · ₹38.2 lakh · 4 invoices</span><span class="acts"><span class="badge amb">Waits for Ravi's call</span><span class="b">Edit</span></span><span class="s">To accounts@sunrise.example · <span class="badge gry">matched in CRM</span></span></div>
+          <div class="send"><span class="t">Reminder · Deccan Auto Parts · ₹31.0 lakh · 3 invoices <i class="pin">2</i></span><span class="acts"><span class="b p">Send</span><span class="b">Edit</span></span><span class="s">To finance@deccanauto.example · <span class="badge gry">matched in CRM</span></span></div>
+          <div class="send"><span class="t">Reminder · Nova Labs · ₹22.4 lakh · 2 invoices</span><span class="acts"><span class="b p">Send</span><span class="b">Edit</span></span><span class="s">To ap@novalabs.example · <span class="badge gry">matched in CRM</span></span></div>
+          <div class="send" style="background:#f6f9f2"><span class="t"><i data-i="user"></i> Question sent to Ravi <i class="pin">4</i></span><span class="acts"><span class="badge grn">In Ravi's My Day</span></span><span class="s">"Please call Sunrise Engineering about ₹38.2 lakh before the reminder goes." Due today 16:00.</span></div>
+        </div>
+        <div class="ask"><i data-i="sparkles"></i>Ask Mira…</div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <ol class="notes">
+        <li><b>Mira answers from the accounts,</b> and names the source and the time she read it.</li>
+        <li><b>Each reminder is its own send.</b> A person looks at every customer before it goes. Nothing goes in a batch.</li>
+        <li><b>A matched address is marked.</b> The accounts hold customer names, not mail addresses. Mira matches each name to a CRM contact, and the person checks it.</li>
+        <li><b>"Ask Ravi" sends one question</b> into Ravi's My Day. When he answers, the Sunrise reminder is ready to send.</li>
+        <li><b>Anything in the chat can open the Company map</b> at the right stage: here, the stretch from invoice to cash.</li>
+      </ol>
+      <div class="box small"><b>The same chat changes any prepared work.</b> "Make the Nova reminder softer", "add the statement as a PDF" or "send it from Anita's mailbox" each change the draft. The send still waits for a person.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>7</span></div>
+</section>
+
+<!-- ============ 8. DELEGATION, LOAD, BRIEF ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>5 · Who gets the work</span></div>
+  <h2>Who gets the work, and how Aroh keeps it light <span class="chip c2">Stage 2</span> <span class="chip c3">Stage 3</span></h2>
+  <p class="lead">Prepared work goes to the person who owns the customer or the conversation. Nobody gets a flood. Mira caps each kind of card and folds the rest.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 300px">
+      <h3>Who gets the work</h3>
+      <div class="flowbox">
+        <div class="fbx">Work arrives: a mail, a WhatsApp message, a logged call, an overdue invoice, a late purchase order</div>
+        <div class="arrow">▼</div>
+        <div class="fbx q">Does a person own the customer or the conversation?</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px">
+          <div><div class="arrow">Yes ▼</div><div class="fbx">That person's My Day</div></div>
+          <div><div class="arrow">No ▼</div><div class="fbx">The team's queue: sales, finance or stores. The first free person takes it.</div></div>
+        </div>
+        <div class="box small" style="margin-top:4px">
+          <div><b>Assign</b> hands the whole card to a colleague.</div>
+          <div><b>Ask</b> sends one question inside the work, such as a missing price.</div>
+          <div><b>Waiting</b> tracks what is out, and when Mira drafts the next nudge.</div>
+        </div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>The load rules</h3>
+      <div class="box">
+        <ul class="small" style="padding-left:16px">
+          <li><b>At most five cards of one kind</b> show to one person. The rest fold into "Show more".</li>
+          <li><b>One card for each conversation.</b> A new message updates the card. It never adds a second one.</li>
+          <li><b>Ranked by the rupees at stake</b> and the date that moves, once the work carries a value. <span class="badge gry">proposed</span></li>
+          <li><b>"Not useful" teaches Mira.</b> That kind of card ranks lower for that person. <span class="badge gry">proposed</span></li>
+          <li><b>Quiet hours and days off</b> hold the cards back until the person returns. <span class="badge gry">proposed</span></li>
+          <li><b>A person turns a routine off</b> in one tap, on the card itself.</li>
+          <li><b>Team views count work and rupees.</b> They never rank people.</li>
+        </ul>
+        <div class="small muted">Each prepared draft costs a few credits. The switch that turns on a routine states the cost before it starts. "Proposed" marks a rule that is not yet in the product plan.</div>
+      </div>
+    </div>
+    <div class="col" style="flex:0 0 330px">
+      <h3>The owner's weekly brief</h3>
+      <div class="mc" style="padding:10px 12px; font-size:10.8px">
+        <div class="top"><i data-i="sparkles"></i><b>Monday brief</b> · 07:30</div>
+        <h5 style="font-size:13px; margin-bottom:6px">Good morning, Arjun</h5>
+        <div style="display:flex; flex-direction:column; gap:5px">
+          <div>Enquiries last week: <b>14</b>. Quoted within 2 hours: <b>9</b>. Waiting over a day: <b>2</b> (₹11 lakh).</div>
+          <div>Mira prepared <b>11 quotes, 6 follow-ups and 3 reminders</b>. 15 went out with no edit.</div>
+          <div><span class="badge red"><i data-i="alert"></i>At risk</span> One late purchase order holds <b>₹22 lakh</b> of customer orders. The chase to the supplier is drafted.</div>
+          <div><span class="badge amb">Needs you</span> One discount above the limit: Acme Pumps, 8%.</div>
+          <div class="acts"><span class="b"><i data-i="map"></i>Open the Company map</span></div>
+          <div style="border-top:1px solid var(--line); padding-top:6px; margin-top:2px">
+            <div class="tiny muted" style="text-transform:uppercase; letter-spacing:.05em">What looks possible · once a quarter</div>
+            <div>At this year's growth and margin, an SME listing looks possible by FY 2029.</div>
+            <div class="acts" style="margin-top:4px"><span class="b">Tell me more</span><span class="b">Not now</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="box tint small"><b>Direction stays optional.</b> The brief may show one line on what looks possible. Nothing in Aroh needs the owner to set goals first.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>8</span></div>
+</section>
+
+<!-- ============ 9. APPROVALS AND TRUST ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>6 · Approval gates and trust</span></div>
+  <h2>Approval gates: Mira prepares, and a person approves <span class="chip c2">Stage 2</span></h2>
+  <p class="lead">Each act that leaves the company, moves money or changes the books waits for a person. Trust grows one routine at a time, and only when the person or the owner says so.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 560px">
+      <table class="t">
+        <tr><th style="width:30%">The act</th><th style="width:36%">What Mira does</th><th>Who approves</th></tr>
+        <tr><td><b>A mail or WhatsApp message</b> to a customer or a supplier</td><td>Drafts it, with the facts and the attachments</td><td>The person opens it and presses Send. A send to many asks for each one.</td></tr>
+        <tr><td><b>A quote, a discount or credit terms</b></td><td>Drafts it inside the limits the company set</td><td>The owner of the customer. Above the limit, the person who may approve it.</td></tr>
+        <tr><td><b>A payment or a refund</b></td><td>Prepares the list, with the bills and the due dates</td><td>Finance approves and pays in the bank. Aroh never moves money.</td></tr>
+        <tr><td><b>An entry in the accounts</b></td><td>Prepares the entry, with its papers</td><td>The accountant posts it. The accounting system stays the record.</td></tr>
+        <tr><td><b>A change to a task, a deal or a contact</b></td><td>Makes it in the person's own turn, and shows it</td><td>The person sees it and can undo it.</td></tr>
+        <tr><td><b>A read, a summary or a search</b></td><td>Answers at once, with sources</td><td>No approval. The person sees only what they may see.</td></tr>
+      </table>
+      <h3 style="margin-top:10px">The trust ladder, one routine at a time</h3>
+      <div class="ladder">
+        <div class="lad"><b>1 · Offers</b>"Draft a follow-up for Sunrise?" One tap runs it.</div>
+        <div class="lad" style="padding-top:12px"><b>2 · Prepares when work arrives</b>The draft waits, ready, in My Day.</div>
+        <div class="lad" style="padding-top:18px"><b>3 · Follows through</b>Mira watches for the reply, and drafts the next nudge.</div>
+        <div class="lad off" style="padding-top:24px"><b>4 · Acts and reports · later</b>Only for routines the owner names, such as a thank-you after a payment.</div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="app" style="grid-template-columns:1fr">
+        <div class="mn" style="margin:6px">
+          <div class="tb"><span class="t">My Profile</span><span class="s">What Mira prepares for you</span></div>
+          <div class="body" style="padding:8px 12px">
+            <div class="setrow"><i data-i="mail"></i><span>Follow-ups on my quotes with no reply<br><span class="tiny muted">After 3 days · a few credits each</span></span><span class="seg3"><span>Off</span><span>Offer</span><span class="on">Prepare</span></span></div>
+            <div class="setrow"><i data-i="mail"></i><span>Replies to enquiries I own<br><span class="tiny muted">With the price list</span></span><span class="seg3"><span>Off</span><span class="on">Offer</span><span>Prepare</span></span></div>
+            <div class="setrow"><i data-i="users"></i><span>Reorder reminders for my customers</span><span class="seg3"><span>Off</span><span class="on">Offer</span><span>Prepare</span></span></div>
+            <div class="setrow"><i data-i="clock"></i><span>Updates to customers when an order slips</span><span class="seg3"><span class="on">Off</span><span>Offer</span><span>Prepare</span></span></div>
+            <div class="setrow" style="color:var(--ink3)"><i data-i="lock"></i><span>Act and report<br><span class="tiny">The owner can open this later, for named routines only.</span></span></div>
+          </div>
+        </div>
+      </div>
+      <ol class="notes" style="margin-top:4px">
+        <li><b>Each routine has one setting:</b> Off, Offer or Prepare. The person chooses, and can change it on any card.</li>
+        <li><b>Mira climbs only when asked.</b> After five sends with no edit, she may offer once to prepare that kind of work ahead. <span class="badge gry">proposed</span></li>
+        <li><b>The owner sets the limits</b> that a draft must respect: discount bands, credit terms and who approves above them.</li>
+      </ol>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>9</span></div>
+</section>
+
+<!-- ============ 10. ROUTINES ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>7 · Routines across the company</span></div>
+  <h2>The same pattern, across the company</h2>
+  <p class="lead">Each routine has the same eight parts: what starts it, what Mira prepares, who gets it, where it shows, who approves, the channel, the follow-up and the record. These are the first routines, by function.</p>
+  <table class="t" style="flex:none">
+    <tr><th style="width:9%">Function</th><th style="width:20%">When this happens</th><th style="width:31%">Mira prepares</th><th style="width:17%">Who decides</th><th style="width:15%">Channel</th><th>Stage</th></tr>
+    <tr><td><b>Sales</b></td><td>A quote gets no reply for 3 days</td><td>A follow-up in the same thread, with the quote attached again</td><td>Whoever sent the quote</td><td>Mail</td><td><span class="chip c1">1</span></td></tr>
+    <tr><td><b>Sales</b></td><td>An enquiry arrives</td><td>A draft quote from the price list, with stock and money owed checked</td><td>The owner of the customer</td><td>Mail, then WhatsApp and calls</td><td><span class="chip c3">3</span></td></tr>
+    <tr><td><b>Sales</b></td><td>A customer is due to reorder</td><td>A reminder to the account owner, with the last order and price</td><td>The account owner</td><td>My Day</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Finance</b></td><td>An invoice is overdue</td><td>A reminder with the invoice list, matched to a contact</td><td>Whoever connected the accounts, then finance</td><td>Mail</td><td><span class="chip c2">2</span></td></tr>
+    <tr><td><b>Finance</b></td><td>Supplier bills fall due</td><td>A payment list for the week, with the cash it uses</td><td>Finance approves, and pays in the bank</td><td>My Day</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Finance</b></td><td>The cash low point comes near</td><td>A short note to the owner, with the three biggest causes</td><td>The owner</td><td>My Day, the brief</td><td><span class="chip c4">4</span></td></tr>
+    <tr><td><b>Operations</b></td><td>A purchase order is late</td><td>A chase to the supplier, and a note to each account owner whose order waits</td><td>Stores and purchase</td><td>Mail, WhatsApp</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Operations</b></td><td>Stock falls below its reorder level</td><td>A draft purchase order to the usual supplier, at the last price</td><td>Stores and purchase</td><td>My Day</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Operations</b></td><td>A customer order will slip</td><td>A draft update to the customer, with the new date and the reason</td><td>The owner of the customer</td><td>Mail</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Service</b></td><td>A complaint or a service request arrives</td><td>An acknowledgement and a service ticket, with the warranty status</td><td>The service team</td><td>Mail, WhatsApp, calls</td><td><span class="chip c5">5</span></td></tr>
+    <tr><td><b>Internal</b></td><td>A task that holds money is late</td><td>A note to the task's owner, with the rupees it holds</td><td>The task's owner</td><td>My Day</td><td><span class="chip c4">4</span></td></tr>
+  </table>
+  <div class="row" style="margin-top:9px; flex:none; gap:10px">
+    <div class="box small" style="flex:1"><b><i data-i="mail"></i> Mail</b> · the first channel. Each person's own mailbox, so a reply comes from the right person.</div>
+    <div class="box small" style="flex:1"><b><i data-i="msg"></i> WhatsApp</b> · the company's business number. Aroh never sends from a personal number.</div>
+    <div class="box small" style="flex:1"><b><i data-i="phone"></i> Phone</b> · after a call, type or say one line: "Acme wants 6 spindles by Friday". Mira turns it into an enquiry or a ticket.</div>
+    <div class="box small" style="flex:1"><b><i data-i="globe"></i> Web forms and portals</b> · later. They arrive as enquiries, like mail.</div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>10</span></div>
+</section>
+
+<!-- ============ 11. MAP: WHY AND WHAT ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>8 · The Company map</span></div>
+  <h2>The Company map: see how value flows, and how things connect</h2>
+  <p class="lead">My Day answers "what do I do now?". The Company map answers "why, and where?". Aroh draws it from the records the company already keeps, so it needs no setup. It is a place to look, not a place to work.</p>
+  <div class="row" style="flex:none; gap:12px">
+    <div class="box" style="flex:0 0 330px">
+      <h3><i data-i="flow"></i> Flow</h3>
+      <div class="small">How value moves: from the market to enquiries, quotes, orders, invoices and cash, and what the company keeps. Line width is rupees a year. Each stage shows the value that waits there now, and for how long. Leaks drop out below.</div>
+      <div id="figThumbB" style="margin-top:4px; height:96px"></div>
+    </div>
+    <div class="box" style="flex:0 0 250px">
+      <h3><i data-i="map"></i> Connections</h3>
+      <div class="small">How things link: a customer, its orders, the parts they need, the supplier who is late, and the people who own them. It opens at one record and shows a few steps each way, like the Agents map.</div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>The rules of the map</h3>
+      <ol class="notes" style="font-size:11px">
+        <li><b>One measure for every line:</b> rupees a year. Values that wait now are labels, not lines.</li>
+        <li><b>Facts are solid. Estimates are dashed,</b> with their source and the person who confirmed them.</li>
+        <li><b>Read-only.</b> No button on the canvas sends anything. A side panel opens the prepared work.</li>
+        <li><b>It opens at a stage or a record,</b> not at the whole company. A web of every link is unreadable.</li>
+        <li><b>Each role sees its own stretch.</b> The owner sees all of it. Every leak opens the work that plugs it.</li>
+      </ol>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px; gap:14px">
+    <div class="col" style="flex:0 0 560px">
+      <h3>What the map is made of</h3>
+      <div class="box" style="padding:6px 8px; background:#fff"><div id="figModel"></div></div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>Where each part comes from</h3>
+      <table class="t">
+        <tr><th>Part of the map</th><th>From</th><th>Kind</th></tr>
+        <tr><td>The market and the segments</td><td>Trade data and Mira's research, confirmed by the owner</td><td><span class="badge gry">estimate</span></td></tr>
+        <tr><td>Enquiries and quotes</td><td>Mail, WhatsApp and the CRM in Aroh</td><td><span class="badge grn">fact</span></td></tr>
+        <tr><td>Orders and the order book</td><td>The CRM, or the accounts where orders live</td><td><span class="badge grn">fact</span></td></tr>
+        <tr><td>Invoices, money owed, cash, stock and bills</td><td>The accounts: Tally today</td><td><span class="badge grn">fact</span></td></tr>
+        <tr><td>Parts, purchase orders and suppliers</td><td>The accounts</td><td><span class="badge grn">fact</span></td></tr>
+        <tr><td>Who owns what</td><td>The CRM and the tasks in Aroh</td><td><span class="badge grn">fact</span></td></tr>
+        <tr><td>Lost reasons and competitors</td><td>The lost reason a salesperson picks on a deal</td><td><span class="badge grn">fact</span></td></tr>
+      </table>
+      <div class="small muted" style="margin-top:6px">Aroh links these records. It keeps no copy of the accounts. A record a person may not see never shows on their map.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>11</span></div>
+</section>
+
+<!-- ============ 12. MAP: MARKET ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>8 · The Company map · Market</span></div>
+  <h2>The map, part one: where the company could grow <span class="chip c4">Stage 4</span></h2>
+  <p class="lead">The flow starts outside the company. Aroh estimates the market, narrows it to what the company could win, and splits that across segments. Then it shows how much of each segment the company already wins.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Sutra Machines · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab on"><i data-i="flow"></i>Flow</span><span class="tab"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start at <b>Market</b></span><span class="sel">Split by <b>Segment</b></span><span class="sel">Period <b>Last 12 months</b></span><span class="legend" id="legA" style="margin-left:8px"></span><span class="find"><i data-i="search"></i>Find</span></div>
+      <div class="strip"><span>We win <b>₹20 Cr</b> of the <b>₹60 Cr</b> a year we could win. The biggest gap is <b>medical device makers: 15%</b>.</span><span class="badge gry" style="margin-left:auto">Market figures: estimate · trade data and Mira's research · confirmed by Arjun, 2 Dec</span></div>
+      <div class="canvas"><div id="figA" style="position:absolute; inset:4px 10px 30px 10px"></div><div class="ctl"><span><i data-i="fit"></i>Fit</span><span>−</span><span>+</span><span><i data-i="info"></i>Legend</span></div></div>
+    </div>
+  </div>
+  <ol class="notes cols" style="margin-top:8px; flex:none">
+    <li>The market narrows from all of India to the segments and regions served, and to what the company could win in three years. The squares are to scale by area.</li>
+    <li>From the dashed zoom on, line width is to scale: rupees a year.</li>
+    <li>Each segment's line splits. What the company won is solid, from the accounts. What is still open is hatched.</li>
+    <li>Medical device makers: the company wins 15% of what it could. Click it, and a panel shows why and which customers to approach.</li>
+    <li>Market figures are estimates. Each shows its source and who confirmed it. Aroh spends research credits on them only with the owner's leave.</li>
+  </ol>
+  <div class="foot"><span>Invented figures. TAM, SAM and SOM are shown in plain words: all of India, the part we serve, and what we could win.</span><span>12</span></div>
+</section>
+
+<!-- ============ 13. MAP: FLOW ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>8 · The Company map · Flow</span></div>
+  <h2>The map, part two: from enquiry to cash <span class="chip c2">Stage 2</span> <span class="chip c3">Stage 3</span> <span class="chip c4">Stage 4</span></h2>
+  <p class="lead">The same lines continue into the company. Each stage shows the rupees that pass through it in a year, the value that waits there now and the days it waits. Leaks drop out below.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Sutra Machines · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab on"><i data-i="flow"></i>Flow</span><span class="tab"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start at <b>Enquiries</b></span><span class="sel">Split by <b>Segment</b></span><span class="sel">Period <b>Last 12 months</b></span><span class="legend" id="legB" style="margin-left:8px"></span><span class="find"><i data-i="search"></i>Find</span></div>
+      <div class="strip"><span><b>₹46 Cr</b> of enquiries became <b>₹2.0 Cr</b> kept. The biggest leak is quotes lost: <b>₹19.4 Cr</b> a year. One day of sales is worth about ₹5.5 lakh, so 10 fewer debtor days free about ₹55 lakh of cash.</span></div>
+      <div class="canvas"><div id="figB" style="position:absolute; inset:2px 8px 26px 8px"></div><div class="ctl"><span><i data-i="fit"></i>Fit</span><span>−</span><span>+</span><span><i data-i="info"></i>Legend</span></div></div>
+    </div>
+  </div>
+  <ol class="notes cols" style="margin-top:8px; flex:none">
+    <li>Width is rupees a year, on one scale from end to end.</li>
+    <li>Each stage also shows the value that waits there now, and for how long: "₹3.3 Cr owed · 60 days".</li>
+    <li>Leaks drop out below: not answered, lost, discounts and not collected. Costs leave in grey. They are normal, not leaks.</li>
+    <li>Split by segment, channel, product line or team. Each colour stands for one segment, and keeps it.</li>
+    <li>Click a stage to open it. The next page shows Quotes, opened.</li>
+  </ol>
+  <div class="foot"><span>Invented figures. The stretch from invoice to cash comes first (stage 2), then enquiry to order (stage 3), then the whole flow (stage 4).</span><span>13</span></div>
+</section>
+
+<!-- ============ 14. MAP: STAGE OPENED ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>8 · The Company map · A stage, opened</span></div>
+  <h2>Open a stage: why it leaks, and the work that plugs it <span class="chip c3">Stage 3</span></h2>
+  <p class="lead">Arjun clicks Quotes. The other stages fade, and a side panel explains this one: where it leaks, what moves it, and the work Mira has already prepared.</p>
+  <div class="row">
+    <div class="app railed" style="flex:0 0 735px">
+      <div class="rail" data-rail="Company"></div>
+      <div class="mn">
+        <div class="tb"><span class="t">Company map</span><span class="s">Flow · Quotes</span></div>
+        <div class="tools"><span class="sel">Split by <b>Segment</b></span><span class="sel">Period <b>Last 12 months</b></span><span class="find"><i data-i="search"></i>Find</span></div>
+        <div style="display:flex; flex:1; min-height:0">
+          <div class="canvas"><div id="figBfocus" style="position:absolute; inset:6px 4px 30px 4px"></div><div class="ctl"><span><i data-i="fit"></i>Fit</span><span>−</span><span>+</span></div></div>
+          <div class="panel">
+            <div><div class="ttl">Quotes · ₹40 Cr a year</div><div class="muted">₹4.4 Cr open now · 40 days on average</div></div>
+            <div><h6>Where it leaks · ₹20 Cr a year <i class="pin">2</i></h6>
+              <div class="hbar"><span>Lost on price</span><span class="bar" style="width:100%"></span><span class="v">₹8.9 Cr</span></div>
+              <div class="hbar"><span>No decision</span><span class="bar" style="width:67%"></span><span class="v">₹6.0 Cr</span></div>
+              <div class="hbar"><span>Lost to a competitor</span><span class="bar" style="width:33%"></span><span class="v">₹2.9 Cr</span></div>
+              <div class="hbar"><span>Other reasons</span><span class="bar" style="width:18%"></span><span class="v">₹1.6 Cr</span></div>
+              <div class="hbar"><span>Discounts given</span><span class="bar" style="width:7%; background:#e7c98f"></span><span class="v">₹0.6 Cr</span></div>
+            </div>
+            <div><h6>What moves it</h6>
+              <div>First reply to an enquiry: <b>1.6 days</b></div>
+              <div>Quotes followed up within 3 days: <b>54%</b></div>
+              <div>Won, by value: <b>50%</b> · medical device makers <b>43%</b></div>
+            </div>
+            <div class="mira"><div class="h"><i data-i="sparkles"></i>Mira can help <i class="pin">3</i></div>
+              <div style="font-size:10px; margin-bottom:5px">23 quotes have waited over 3 days with no reply (₹1.9 Cr). Mira drafted follow-ups for 9 of them, for their owners.</div>
+              <div class="acts"><span class="b p">Open in My Day</span><span class="b">Ask why we lose on price</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <ol class="notes">
+        <li><b>The canvas has no buttons.</b> The side panel holds the ways to act, and each one opens prepared work.</li>
+        <li><b>The leaks come from the records:</b> the lost reason on each deal, and the gap between list price and invoice price.</li>
+        <li><b>"Mira can help" links the map to the day.</b> Each follow-up goes to the quote's owner, not to Arjun.</li>
+        <li><b>The other stages fade, and keep their place.</b> A click never moves the whole map.</li>
+        <li><b>A head of sales sees this stage too.</b> A salesperson sees only the quotes they own (stage 4).</li>
+      </ol>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>14</span></div>
+</section>
+
+<!-- ============ 15. MAP: CONNECTIONS ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>8 · The Company map · Connections</span></div>
+  <h2>Connections: how one late purchase order reaches three customers <span class="chip c4">Stage 4</span> <span class="chip c5">Stage 5</span></h2>
+  <p class="lead">Arjun opens the late purchase order from his brief. Like the Agents map, the Connections view reads left to right, with one card per record. Here each line's width is the rupees at stake.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Connections · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab"><i data-i="flow"></i>Flow</span><span class="tab on"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start from <b>PO-0815</b></span><span class="sel">Steps <b>3</b></span><span class="sel">Lines <b>₹ at stake</b></span><span class="find"><i data-i="search"></i>Find a record</span></div>
+      <div class="strip"><span><b>1</b> late purchase order · <b>1</b> part · <b>3</b> customer orders · <b>₹22 lakh</b> · 2 account owners</span></div>
+      <div style="display:flex; flex:1; min-height:0">
+        <div class="canvas" id="figC"></div>
+        <div class="panel" style="width:236px">
+          <div><div class="ttl">PO-0815 · Polyform Castings</div><div class="muted">40 spindle housings · due 27 Nov</div><span class="badge red" style="margin-top:3px"><i data-i="alert"></i>12 days late</span></div>
+          <div><h6>What it holds up</h6><div>3 customer orders, <b>₹22 lakh</b>, due 15 to 22 Dec. If it slips two more weeks, ₹22 lakh of invoices move into the next quarter.</div></div>
+          <div class="mira"><div class="h"><i data-i="sparkles"></i>Mira prepared <i class="pin">5</i></div>
+            <div style="font-size:10px; margin-bottom:5px">A chase to Polyform, asking for a firm date and part shipment.</div>
+            <div class="acts"><span class="b p">Review in My Day</span></div>
+          </div>
+          <div><h6>Tell the account owners</h6><div style="margin-bottom:4px">Ravi (2 orders) and Meera (1 order) own these customers.</div><div class="acts"><span class="b"><i data-i="user"></i>Ask Ravi</span><span class="b"><i data-i="user"></i>Ask Meera</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ol class="notes cols" style="margin-top:8px; flex:none">
+    <li>It opens at one record and shows three steps out, so it stays readable.</li>
+    <li>Each card is a record: a supplier, a purchase order, a part, an order or a customer.</li>
+    <li>Line width is rupees at stake. Red marks the hold-up from the late order.</li>
+    <li>More opens in place: "+2 orders in January" unfolds where it is, and the map never jumps.</li>
+    <li>The panel holds the acts. The chase waits in My Day: for Arjun at first, and for Suresh once the owner opens purchase orders to stores.</li>
+  </ol>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>15</span></div>
+</section>
+
+<!-- ============ 16. PHONE ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>9 · On the phone</span></div>
+  <h2>On the phone: decide in a minute <span class="chip c1">Stage 1</span> <span class="chip c4">Stage 4</span></h2>
+  <p class="lead">Most approvals happen between meetings. On the phone, a card opens the draft, and Send is one deliberate tap. The map becomes a list of stages, because a flow diagram does not fit a small screen.</p>
+  <div class="row" style="justify-content:space-between; align-items:flex-start">
+    <div class="col" style="align-items:center; flex:none">
+      <div class="phone">
+        <div class="pb"><span class="t">My Day</span><span class="muted tiny">Tue 9 Dec</span></div>
+        <div class="pc">
+          <div class="grp"><h4>Ready for you</h4><span class="n">7</span></div>
+          <div class="mc"><div class="top"><i data-i="mail"></i><b>Follow-up</b> · mail sent 5 Dec</div><h5>Sunrise Engineering has not replied in 3 days</h5><div class="why">"Quote QT-0139" got no reply. A draft is ready.</div><div class="acts"><span class="b p">Review and send</span><span class="more">···</span></div></div>
+          <div class="mc"><div class="top"><i data-i="mail"></i><b>Follow-up</b> · mail sent 4 Dec</div><h5>Nova Labs has not replied in 4 days</h5><div class="why">A draft is ready.</div><div class="acts"><span class="b p">Review and send</span><span class="more">···</span></div></div>
+          <div class="mc"><div class="top"><i data-i="mail"></i><b>Follow-up</b> · mail sent 4 Dec</div><h5>Vega Motors has not replied in 4 days</h5><div class="why">A draft is ready.</div><div class="acts"><span class="b p">Review and send</span><span class="more">···</span></div></div>
+        </div>
+        <div class="tabbar"><span class="on"><i data-i="home"></i>My Day</span><span><i data-i="sparkles"></i>Chat</span><span><i data-i="mail"></i>Email</span><span><i data-i="grid"></i>Apps</span></div>
+      </div>
+      <div class="small" style="width:236px; margin-top:6px"><b>1 · The card.</b> The same card as on the desktop, one column wide.</div>
+    </div>
+    <div class="col" style="align-items:center; flex:none">
+      <div class="phone">
+        <div class="pb"><span class="t">Follow-up · QT-0139</span></div>
+        <div class="pc">
+          <div class="kv" style="grid-template-columns:44px 1fr"><span class="k">To</span><span>k.rao@sunrise.example</span><span class="k">From</span><span>Ravi's mailbox</span><span class="k">Attached</span><span>QT-0139.pdf</span></div>
+          <div class="msg" style="font-size:10px; line-height:1.45">Dear Mr Rao,<br><br>I am writing to check whether you had a chance to look at our quote QT-0139 for the two tool holders. The prices hold until 20 Dec, and both ship from stock.<br><br>Shall I send a proforma invoice?<br><br>Regards,<br>Ravi</div>
+          <div class="b" style="justify-content:center; padding:5px"><i data-i="sparkles"></i>Change with Mira</div>
+          <div class="b p" style="justify-content:center; padding:8px; font-size:11px"><i data-i="send"></i>Send</div>
+          <div class="tiny muted" style="text-align:center">Nothing leaves until you press Send.</div>
+        </div>
+      </div>
+      <div class="small" style="width:236px; margin-top:6px"><b>2 · Review and send.</b> The full draft, the recipient and the file. Send sits apart from every other control.</div>
+    </div>
+    <div class="col" style="align-items:center; flex:none">
+      <div class="phone">
+        <div class="pb"><span class="t">Company map</span><span class="muted tiny">Flow</span></div>
+        <div class="pc" id="phoneFlow"></div>
+        <div class="tabbar"><span><i data-i="home"></i>My Day</span><span><i data-i="sparkles"></i>Chat</span><span><i data-i="mail"></i>Email</span><span class="on"><i data-i="grid"></i>Apps</span></div>
+      </div>
+      <div class="small" style="width:236px; margin-top:6px"><b>3 · The map as a list.</b> Each stage shows its rupees a year, what waits now and what leaks. A tap opens the stage's panel.</div>
+    </div>
+    <div class="col" style="flex:0 0 190px">
+      <div class="box small"><b>Phone rules</b>
+        <ul style="margin-top:4px">
+          <li>The card never moves under the finger while it loads.</li>
+          <li>Send needs its own tap, apart from other controls.</li>
+          <li>A long draft scrolls in its own sheet. The card stays short.</li>
+          <li>A push notice names the work and the rupees, never the private facts.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>16</span></div>
+</section>
+
+<!-- ============ 17. ROLES ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>10 · Who sees what</span></div>
+  <h2>Each person sees what their role needs</h2>
+  <p class="lead">The map, the cards and the chat follow one rule. At first, figures from the accounts show only to the person who connected the accounts. The owner then opens named figures to named roles.</p>
+  <table class="t" style="flex:none">
+    <tr><th style="width:15%">Role</th><th style="width:26%">On the Company map</th><th style="width:28%">In My Day</th><th>Figures from the accounts</th></tr>
+    <tr><td><b>Owner</b><div class="tiny muted">connected the accounts</div></td><td>The whole flow, the market and every connection</td><td>Quotes, reminders, discount approvals and the brief</td><td>All of them, from the start</td></tr>
+    <tr><td><b>Head of sales</b></td><td>From the market to orders won, for the whole team</td><td>The team's enquiries and quotes, and discounts above a salesperson's limit</td><td>Stock, when the owner allows. The price list is in the CRM, and she owns it.</td></tr>
+    <tr><td><b>Salesperson</b></td><td>The stretch of their own customers</td><td>Follow-ups, enquiries and reorder reminders</td><td>Stock and money owed for their own customers, when the owner allows</td></tr>
+    <tr><td><b>Finance</b></td><td>From invoices to cash, and supplier bills</td><td>Reminders and payment lists</td><td>Money owed and bills, when the owner allows</td></tr>
+    <tr><td><b>Stores and purchase</b></td><td>From orders to parts to suppliers</td><td>Supplier chases and reorder drafts</td><td>Stock and purchase orders, when the owner allows</td></tr>
+  </table>
+  <div class="row" style="margin-top:12px; flex:none; gap:12px">
+    <div class="box" style="flex:1"><h3><i data-i="lock"></i> Margins and costs stay with the management</h3><div class="small">A salesperson sees their discount limit, never the margin behind it.</div></div>
+    <div class="box" style="flex:1"><h3><i data-i="users"></i> Never a ranking of people</h3><div class="small">The map counts records and rupees. A team view shows where work waits, never who is "slowest".</div></div>
+    <div class="box" style="flex:1"><h3><i data-i="shield"></i> No back door</h3><div class="small">A record a person may not see never shows in their map, their cards or their chat answers.</div></div>
+  </div>
+  <h3 style="margin-top:12px">One enquiry, three views</h3>
+  <div class="row" style="flex:none; gap:12px">
+    <div class="col" style="flex:1">
+      <div class="tiny muted" style="text-transform:uppercase; letter-spacing:.05em">Arjun · owner · from the start</div>
+      <div class="mc" style="margin:0">
+        <div class="top"><i data-i="sparkles"></i><b>Quote ready</b> · Acme Pumps</div>
+        <h5>Quote QT-0142 · ₹4,82,600</h5>
+        <div class="fact"><span class="k">Stock</span><span>5 of 6 in the Pune store</span></div>
+        <div class="fact warn"><span class="k">Owed</span><span class="v"><b>₹4.2 lakh, 47 days</b></span></div>
+        <div class="fact"><span class="k">Margin</span><span>31% · above the floor</span></div>
+        <div class="acts" style="margin-top:4px"><span class="b p">Review and send</span></div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="tiny muted" style="text-transform:uppercase; letter-spacing:.05em">Ravi · salesperson · at first</div>
+      <div class="mc" style="margin:0">
+        <div class="top"><i data-i="mail"></i><b>Email</b> · 9:12</div>
+        <h5>Acme Pumps asked for a quote</h5>
+        <div class="why">6 items, wanted by 20 Dec. A draft quote waits with Arjun.</div>
+        <div class="acts"><span class="b">Reply</span><span class="b">Assign</span></div>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="tiny muted" style="text-transform:uppercase; letter-spacing:.05em">Ravi · after the owner allows stock and money owed</div>
+      <div class="mc" style="margin:0">
+        <div class="top"><i data-i="sparkles"></i><b>Quote ready</b> · Acme Pumps</div>
+        <h5>Quote QT-0142 · ₹4,82,600</h5>
+        <div class="fact"><span class="k">Stock</span><span>5 of 6 in the Pune store</span></div>
+        <div class="fact warn"><span class="k">Owed</span><span class="v"><b>₹4.2 lakh, 47 days</b></span></div>
+        <div class="fact"><span class="k">Discount</span><span>Up to 5% is within your limit</span></div>
+        <div class="acts" style="margin-top:4px"><span class="b p">Review and send</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="box tint small" style="margin-top:10px; flex:none"><b>How the owner opens figures.</b> In the settings of the accounts connection, the owner ticks a figure, such as "stock" or "money owed by my customers", for a role, such as "Sales". The change shows in the log, and the owner can undo it.</div>
+  <div class="foot"><span>Aroh · Proactive intelligence · Product overview</span><span>17</span></div>
+</section>
+
+<!-- ============ 18. STAGES ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>11 · How it arrives</span></div>
+  <h2>How it arrives, in stages</h2>
+  <p class="lead">Each stage ends in something a person uses on the company's real data. Each one is useful on its own, so the value starts at stage 1.</p>
+  <div class="stages">
+    <div class="stage"><div class="num">1</div><div class="nm">Follow-ups that write themselves</div><div class="small">Mail. My Day cards. Review and send.</div><div class="demo">a mail with no reply for 3 days shows a drafted follow-up in My Day. One tap opens it, and the person sends it.</div><span class="chip c1" style="align-self:flex-start; margin-top:auto">Coming next</span></div>
+    <div class="stage"><div class="num">2</div><div class="nm">Money owed</div><div class="small">Chat with Mira. Reminders, one by one. The map from invoice to cash, for the owner.</div><div class="demo">the owner asks who owes more than 60 days, checks each matched contact, and sends each reminder.</div><span class="chip cl" style="align-self:flex-start; margin-top:auto">Planned</span></div>
+    <div class="stage"><div class="num">3</div><div class="nm">Enquiry to quote</div><div class="small">A draft quote from the price list, with stock and money owed. The map from enquiry to order, by segment and channel.</div><div class="demo">an enquiry by mail is a draft quote before anyone opens it.</div><span class="chip cl" style="align-self:flex-start; margin-top:auto">Planned · needs decision 1</span></div>
+    <div class="stage"><div class="num">4</div><div class="nm">The whole company</div><div class="small">The full flow with the market estimate, the Connections view, and each role's stretch. Sales get the figures the owner allows.</div><div class="demo">the owner opens one stage, sees why it leaks, and opens the work that plugs it.</div><span class="chip cl" style="align-self:flex-start; margin-top:auto">Planned · needs decisions 2, 3, 5</span></div>
+    <div class="stage"><div class="num">5</div><div class="nm">Ahead of you, on every channel</div><div class="small">Mira prepares before you look, from WhatsApp and logged calls too. Suppliers, stock and service.</div><div class="demo">a late purchase order shows the customer orders it holds, with the chase drafted.</div><span class="chip cl" style="align-self:flex-start; margin-top:auto">Planned</span></div>
+    <div class="stage later"><div class="num">·</div><div class="nm">Later, by your choice</div><div class="small">Mira acts and reports, only for routines the owner names.</div><div class="demo" style="background:#e9ebe5">a thank-you note goes out after a payment, and the owner sees it in the brief.</div><span class="chip cl" style="align-self:flex-start; margin-top:auto">Only if you decide</span></div>
+  </div>
+  <h3 style="margin-top:12px">What each stage adds to the Company map</h3>
+  <div class="row" style="flex:none; gap:12px">
+    <div class="box" style="flex:1"><div class="small"><span class="chip c2">Stage 2</span> From invoice to cash, for the owner</div><div id="thS2" style="height:92px; margin-top:4px"></div></div>
+    <div class="box" style="flex:1"><div class="small"><span class="chip c3">Stage 3</span> Adds enquiry to order, by segment and channel</div><div id="thS3" style="height:92px; margin-top:4px"></div></div>
+    <div class="box" style="flex:1"><div class="small"><span class="chip c4">Stage 4</span> The whole flow, the market and Connections</div><div id="thS4" style="height:92px; margin-top:4px"></div></div>
+  </div>
+  <div class="foot"><span>Aroh brings these capabilities in stages. Ask us which are live today.</span><span>18</span></div>
+</section>
+
+<!-- ============ 19. LIMITS AND DECISIONS ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>12 · Limits and decisions</span></div>
+  <h2>What Aroh will not do, and what we need you to decide</h2>
+  <p class="lead">The limits are part of the product. The decisions below gate the stages, and each has our recommendation.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 380px">
+      <div class="box">
+        <h3>Aroh will not</h3>
+        <ul class="nots small">
+          <li>Send, promise or agree anything to a customer or a supplier without a person's approval.</li>
+          <li>Move money. Payments stay in the bank, approved by finance.</li>
+          <li>Keep its own books. The accounting system stays the record.</li>
+          <li>Score or rank people. It counts records and rupees.</li>
+          <li>Make up a number. Each figure opens its source, and each estimate says so.</li>
+          <li>Send from a personal WhatsApp number.</li>
+          <li>Need a setup project before it helps.</li>
+          <li>Add a second inbox. Work arrives in My Day and in the thread.</li>
+          <li>Show a person a record they may not see, in any view.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>Decisions we need</h3>
+      <div class="dec"><div class="no">1</div><div><b>Where do your prices live?</b> A price list in Aroh, a file, or the last invoice price. <span class="muted">Gates stage 3.</span><div class="rec">We recommend: a price list in Aroh, filled once from your file. The last price fills a gap only as a suggestion.</div></div></div>
+      <div class="dec"><div class="no">2</div><div><b>Who may see figures from the accounts?</b> At first, only the person who connected them. <span class="muted">Gates stage 4.</span><div class="rec">We recommend: the owner opens stock and their own customers' money owed to sales, named figure by named figure.</div></div></div>
+      <div class="dec"><div class="no">3</div><div><b>May Aroh spend research credits on the market estimate?</b> <span class="muted">Gates the market part of stage 4.</span><div class="rec">We recommend: yes, with a cap for each quarter, and each figure marked as an estimate with its source.</div></div></div>
+      <div class="dec"><div class="no">4</div><div><b>May one approval send many reminders?</b> <span class="muted">Affects stage 2.</span><div class="rec">We recommend: no, not at first. Each reminder is its own send. Review this after three months.</div></div></div>
+      <div class="dec"><div class="no">5</div><div><b>Where does the Company map live, and who sees it first?</b> <span class="muted">Gates stage 4.</span><div class="rec">We recommend: an app under "Across teams", for the owner and admins first, then each role's stretch.</div></div></div>
+    </div>
+  </div>
+  <div class="foot"><span>Aroh brings these capabilities in stages. Ask us which are live today. Tally is a trademark of its owner. Aroh states no affiliation.</span><span>19</span></div>
+</section>
+
+<!-- ============ 20. THE NUMBERS ============ -->
+<section class="page">
+  <div class="kick"><b>Aroh</b><span>12 · The numbers behind the figures</span></div>
+  <h2>The numbers behind the figures</h2>
+  <p class="lead">Every line in the two flow figures comes from these tables. In each stage, what comes in equals what goes on plus what leaks. A page script checks that sum before it draws.</p>
+  <div class="row">
+    <div class="col" style="flex:0 0 400px">
+      <h3>The market · ₹ crore a year · estimates</h3>
+      <div id="tblA"></div>
+      <div class="small muted" style="margin-top:6px">All of India ₹1,200 Cr. The segments and regions we serve ₹400 Cr. What we could win in three years ₹60 Cr. Won by us comes from the accounts. The rest are estimates.</div>
+    </div>
+    <div class="col" style="flex:1">
+      <h3>From enquiry to cash · ₹ crore a year</h3>
+      <div id="tblB"></div>
+      <h3 style="margin-top:8px">What waits now · value and days</h3>
+      <div id="tblW"></div>
+      <div class="small muted" style="margin-top:6px">Days = value waiting now ÷ (rupees a year ÷ 365). One day of sales is ₹20 crore ÷ 365, about ₹5.5 lakh.</div>
+    </div>
+  </div>
+  <div class="foot"><span>All figures are invented, for a sample manufacturer.</span><span>20</span></div>
+</section>
+
+<script>
+/* ---------- icons ---------- */
+const I = {
+  mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  home:'<path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9.5 21v-6h5v6"/>',
+  sparkles:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  folder:'<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3.5 5.5"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  book:'<path d="M4 4.5h6a2 2 0 0 1 2 2V20a2 2 0 0 0-2-2H4zM20 4.5h-6a2 2 0 0 0-2 2V20a2 2 0 0 1 2-2h6z"/>',
+  map:'<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h3.5l5.6-6M11 12l5.6 6"/>',
+  flow:'<path d="M3 6h6c4 0 5 12 9 12h3"/><path d="M3 12h6c3 0 5-6 9-6h3"/>',
+  phone:'<path d="M5 3h3.5l2 5-2.5 1.5a11 11 0 0 0 6.5 6.5L16 13.5l5 2V19a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2"/>',
+  msg:'<path d="M20.5 12a8.5 8.5 0 0 1-12.3 7.6L3.5 21l1.4-4.6A8.5 8.5 0 1 1 20.5 12z"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert:'<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  send:'<path d="M21 3 3 10.5l7 2.5 2.5 7z"/><path d="m10 13 4-4"/>',
+  coin:'<circle cx="12" cy="12" r="9"/><path d="M8.5 8h7M8.5 11h7M12.5 8c2.5 0 2.5 3 0 3H9l5 5"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  grid:'<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
+  fit:'<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.3"/>',
+  box:'<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9"/>',
+  doc:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
+  cog:'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/><circle cx="12" cy="12" r="7"/>',
+  cart:'<path d="M3 4h2.5l2.2 11h11l2-8H7"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/>'
+};
+function svgI(n, s) { s = s || 12; return '<svg class="ic" viewBox="0 0 24 24" width="' + s + '" height="' + s + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (I[n] || '') + '</svg>'; }
+
+/* ---------- sidebar and rail ---------- */
+const NAV = [['org'],['it','home','My Day'],['it','sparkles','Chat'],['sec','Personal Center'],['it','calendar','Calendar'],['it','mail','My Email'],['sec','Across teams'],['it','folder','Projects'],['it','users','CRM'],['it','book','Knowledge'],['it','map','Company','new'],['sec','Admin'],['it','shield','Approvals'],['it','gear','Settings']];
+document.querySelectorAll('[data-sb]').forEach(function (el) {
+  const on = el.dataset.sb;
+  el.innerHTML = NAV.map(function (n) {
+    if (n[0] === 'org') return '<div class="org"><span class="logo"></span>Sutra Machines</div>';
+    if (n[0] === 'sec') return '<div class="sec">' + n[1] + '</div>';
+    return '<div class="it' + (n[2] === on ? ' on' : '') + '">' + svgI(n[1], 11) + '<span>' + n[2] + '</span>' + (n[3] ? '<em class="new">new</em>' : '') + '</div>';
+  }).join('');
+});
+document.querySelectorAll('[data-rail]').forEach(function (el) {
+  const on = el.dataset.rail;
+  el.innerHTML = '<span class="logo" style="margin-bottom:6px"></span>' + NAV.filter(function (n) { return n[0] === 'it'; }).map(function (n) {
+    return '<div class="it' + (n[2] === on ? ' on' : '') + '" title="' + n[2] + '">' + svgI(n[1], 12) + '</div>';
+  }).join('');
+});
+
+/* ---------- the one dataset (₹ crore a year, invented) ---------- */
+const SEG = [
+  { n: 'Auto parts makers',     s: 'Auto parts',  c: '#1267de' },
+  { n: 'Colleges and labs',     s: 'Colleges',    c: '#009aa0' },
+  { n: 'Medical device makers', s: 'Medical',     c: '#853eef' },
+  { n: 'Spares and service',    s: 'Spares',      c: '#cb1080' }
+];
+const M = { tam: 1200, sam: 400, som: [24, 14, 10, 12] };
+const D = { enq: [20, 12, 4, 10], notAns: [3, 2, 0.5, 0.5], lost: [8.6, 4.4, 2.0, 4.4], disc: [0.4, 0.1, 0, 0.1], notCol: [0.4, 0.2, 0.1, 0.1], costs: 17.2 };
+const WAIT = { enq: 0.38, quo: 4.4, ord: 2.2, inv: 3.3, cash: 1.1 };
+const sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+const r1 = function (x) { return Math.round(x * 100) / 100; };
+const quo = D.enq.map(function (v, i) { return r1(v - D.notAns[i]); });
+const won = quo.map(function (v, i) { return r1(v - D.lost[i] - D.disc[i]); });
+const inv = won.slice();
+const cash = inv.map(function (v, i) { return r1(v - D.notCol[i]); });
+const kept = r1(sum(cash) - D.costs);
+const open = M.som.map(function (v, i) { return r1(v - won[i]); });
+(function check() {
+  const errs = [];
+  function eq(a, b, what) { if (Math.abs(a - b) > 1e-6) errs.push(what + ': ' + a + ' is not ' + b); }
+  eq(sum(D.enq), 46, 'enquiries'); eq(sum(quo), 40, 'quoted'); eq(sum(won), 20, 'won');
+  eq(sum(cash), 19.2, 'cash in'); eq(kept, 2.0, 'kept'); eq(sum(D.lost), 19.4, 'lost');
+  eq(sum(M.som), 60, 'what we could win'); eq(sum(open), 40, 'still open');
+  quo.forEach(function (v, i) { eq(r1(D.enq[i]), r1(v + D.notAns[i]), 'enquiries in = out, ' + SEG[i].s); });
+  won.forEach(function (v, i) { if (v < 0) errs.push('negative won, ' + SEG[i].s); });
+  if (errs.length) document.body.insertAdjacentHTML('afterbegin', '<p style="background:#b42318;color:#fff;padding:8px;margin:0">Data check failed: ' + errs.join('; ') + '</p>');
+})();
+const fmt = function (v) { return '₹' + (Math.round(v * 10) / 10).toFixed(1).replace(/\.0$/, '') + ' Cr'; };
+
+/* ---------- svg helpers ---------- */
+function rib(x0, ya0, yb0, x1, ya1, yb1, fill, op, title, extra) {
+  const xm = (x0 + x1) / 2;
+  const d = 'M' + x0 + ',' + ya0 + ' C' + xm + ',' + ya0 + ' ' + xm + ',' + ya1 + ' ' + x1 + ',' + ya1 + ' L' + x1 + ',' + yb1 + ' C' + xm + ',' + yb1 + ' ' + xm + ',' + yb0 + ' ' + x0 + ',' + yb0 + ' Z';
+  return '<path class="rib" d="' + d + '" fill="' + fill + '" fill-opacity="' + op + '"' + (extra || '') + '>' + (title ? '<title>' + title + '</title>' : '') + '</path>';
+}
+function inset(ya, yb) { return (yb - ya) > 3 ? [ya + 1, yb - 1] : [ya, yb]; }
+const DEFS = '<defs>' +
+  '<pattern id="hatchG" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#eef0ea"/><line x1="0" y1="0" x2="0" y2="6" stroke="#a9b3ab" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchR" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6d6d1"/><line x1="0" y1="0" x2="0" y2="6" stroke="#d58a80" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchA" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6e7c8"/><line x1="0" y1="0" x2="0" y2="6" stroke="#d1a85c" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchE" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(135)"><line x1="0" y1="0" x2="0" y2="7" stroke="#ffffff" stroke-opacity=".55" stroke-width="2"/></pattern>' +
+  '</defs>';
+function tri(x, y, col) { return '<path d="M' + x + ',' + (y - 8) + ' l5,9 h-10 z" fill="' + col + '"/>'; }
+
+/* ---------- Figure B: enquiry to cash ---------- */
+function figB(opts) {
+  opts = opts || {};
+  const W = 1000, H = opts.h || 432, s = opts.s || 5.2, y0 = opts.y0 || 66, nw = 10;
+  const fs = opts.fs || 11.5, mini = !!opts.mini, focus = opts.focus || null, lit = opts.lit || null;
+  const X = { enq: 150, quo: 300, ord: 450, inv: 600, cash: 750, kept: 900 };
+  const T = { enq: sum(D.enq), quo: sum(quo), ord: sum(won), inv: sum(inv), cash: sum(cash), kept: kept };
+  const order = ['enq', 'quo', 'ord', 'inv', 'cash', 'kept'];
+  const touches = function (a, b) { return lit ? (lit.indexOf(a) >= 0 && lit.indexOf(b) >= 0) : (!focus || a === focus || b === focus); };
+  const off_ = function (k) { return lit ? lit.indexOf(k) < 0 : (focus && k !== focus); };
+  const o = [DEFS];
+  // segment ribbons between stages (same order, same offsets, so no crossings)
+  [['enq', 'quo', quo], ['quo', 'ord', won], ['ord', 'inv', inv], ['inv', 'cash', cash]].forEach(function (p) {
+    let off = 0;
+    p[2].forEach(function (v, i) {
+      const h = v * s, ab = inset(y0 + off, y0 + off + h);
+      o.push(rib(X[p[0]] + nw, ab[0], ab[1], X[p[1]], ab[0], ab[1], SEG[i].c, touches(p[0], p[1]) ? 0.42 : 0.1, SEG[i].n + ' · ' + fmt(v) + ' a year'));
+      off += h;
+    });
+  });
+  // kept ribbon (cash to kept)
+  o.push(rib(X.cash + nw, y0, y0 + kept * s, X.kept, y0, y0 + kept * s, '#1f6e4b', touches('cash', 'kept') ? 0.55 : 0.12, 'Kept · ' + fmt(kept) + ' a year'));
+  // leaks: [node, list of {v, fill, label}], each drops below the stage
+  const LK = [
+    { at: 'enq', items: [{ v: sum(D.notAns), f: 'url(#hatchA)', c: '#8a5a12', l: 'Not answered', k: 'w' }] },
+    { at: 'quo', items: [{ v: sum(D.lost), f: 'url(#hatchR)', c: '#b42318', l: 'Lost', k: 'c' }, { v: sum(D.disc), f: 'url(#hatchA)', c: '#8a5a12', l: 'Discounts', k: 'w' }] },
+    { at: 'inv', items: [{ v: sum(D.notCol), f: 'url(#hatchR)', c: '#b42318', l: 'Not collected', k: 'c' }] },
+    { at: 'cash', items: [{ v: D.costs, f: '#c9cfc8', c: '#4d574f', l: 'Costs paid', k: 'n' }] }
+  ];
+  const cont = { enq: T.quo, quo: T.ord, inv: T.cash, cash: kept };
+  LK.forEach(function (g) {
+    let y = y0 + cont[g.at] * s;
+    const tx = X[g.at] + (g.at === 'cash' ? 44 : 34);
+    let ty = y0 + T[g.at] * s + 22;
+    g.items.forEach(function (it) {
+      const h = it.v * s;
+      const dim = off_(g.at);
+      o.push(rib(X[g.at] + nw, y, y + h, tx, ty, ty + h, it.f, dim ? 0.25 : 1, it.l + ' · ' + fmt(it.v) + ' a year', ' stroke="' + it.c + '" stroke-opacity="' + (dim ? 0.1 : 0.35) + '" stroke-width="0.6"'));
+      o.push('<rect x="' + tx + '" y="' + ty + '" width="5" height="' + Math.max(h, 1.5) + '" fill="' + it.c + '" opacity="' + (dim ? 0.25 : 0.9) + '"/>');
+      if (!mini) {
+        // two short lines, so a label never reaches the next stage
+        const ly = ty + Math.max(h / 2, 0) - 2;
+        const col = dim ? '#a5aea7' : it.c;
+        const icon = it.k === 'n' ? '' : tri(tx + 15, ly + 1, col);
+        const lx = tx + (it.k === 'n' ? 11 : 24);
+        o.push(icon + '<text x="' + lx + '" y="' + ly + '" font-size="' + fs + '" fill="' + col + '" font-weight="700">' + it.l + '</text>');
+        o.push('<text x="' + lx + '" y="' + (ly + fs + 2) + '" font-size="' + (fs - 0.5) + '" fill="' + col + '">' + fmt(it.v) + ' a year' + (it.k === 'n' ? ' · normal' : '') + '</text>');
+      }
+      y += h; ty += h + (h < 6 ? 26 : 12);
+    });
+  });
+  // nodes
+  order.forEach(function (k) {
+    const dim = off_(k);
+    o.push('<rect x="' + X[k] + '" y="' + y0 + '" width="' + nw + '" height="' + (T[k] * s) + '" rx="2" fill="' + (k === 'kept' ? '#1f6e4b' : '#2f4d39') + '" opacity="' + (dim ? 0.3 : 1) + '"/>');
+    if (focus === k) o.push('<rect x="' + (X[k] - 4) + '" y="' + (y0 - 4) + '" width="' + (nw + 8) + '" height="' + (T[k] * s + 8) + '" rx="4" fill="none" stroke="#c0571c" stroke-width="2"/>');
+  });
+  if (!mini) {
+    const LBL = {
+      enq: ['Enquiries', fmt(T.enq) + ' a year', '₹38 L waiting · 3 days'],
+      quo: ['Quotes', fmt(T.quo) + ' a year', '₹4.4 Cr open · 40 days'],
+      ord: ['Orders won', fmt(T.ord) + ' a year', '₹2.2 Cr in book · 40 days'],
+      inv: ['Invoiced', fmt(T.inv) + ' a year', '₹3.3 Cr owed · 60 days'],
+      cash: ['Cash in', fmt(T.cash) + ' a year', '₹1.1 Cr in bank · 23 days'],
+      kept: ['Kept', fmt(T.kept) + ' a year', '10% of revenue']
+    };
+    order.forEach(function (k) {
+      const dim = off_(k);
+      const c1 = dim ? '#9aa59c' : '#0a2116', c2 = dim ? '#aab3ac' : '#426848';
+      const L = LBL[k], x = X[k];
+      o.push('<text x="' + x + '" y="' + (y0 - (opts.short ? 22 : 36)) + '" font-size="' + (fs + 1.5) + '" font-weight="700" fill="' + (k === 'kept' && !dim ? '#1f6e4b' : c1) + '">' + L[0] + '</text>');
+      o.push('<text x="' + x + '" y="' + (y0 - (opts.short ? 8 : 22)) + '" font-size="' + fs + '" fill="' + c1 + '">' + L[1] + '</text>');
+      if (!opts.short) o.push('<text x="' + x + '" y="' + (y0 - 8) + '" font-size="' + (fs - 1) + '" fill="' + c2 + '">' + L[2] + '</text>');
+    });
+    // direct segment labels at the left
+    if (!opts.noSegLabels) {
+      let off = 0;
+      D.enq.forEach(function (v, i) {
+        const h = v * s, ym = y0 + off + h / 2;
+        o.push('<rect x="' + (X.enq - 19) + '" y="' + (ym - 5) + '" width="9" height="9" rx="2" fill="' + SEG[i].c + '"/>');
+        o.push('<text x="' + (X.enq - 25) + '" y="' + (ym + 4) + '" font-size="' + (fs - 0.5) + '" text-anchor="end" fill="#1d3427">' + SEG[i].s + ' · ' + fmt(v) + '</text>');
+        off += h;
+      });
+    }
+  }
+  return '<svg viewBox="' + (opts.vb || ('0 0 ' + W + ' ' + H)) + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Value flow from enquiries to cash, in rupees a year">' + o.join('') + '</svg>';
+}
+
+/* ---------- Figure A: market to what we could win ---------- */
+function figA() {
+  const W = 1000, H = 380, o = [DEFS];
+  // nested squares, to scale by area
+  const side = function (v) { return Math.sqrt(v) * 5.2; };
+  const bx = 40, by = 300; // bottom-left corner of the nest
+  const sT = side(M.tam), sS = side(M.sam), sO = side(sum(M.som));
+  o.push('<rect x="' + bx + '" y="' + (by - sT) + '" width="' + sT + '" height="' + sT + '" fill="url(#hatchG)" stroke="#8c978e" stroke-dasharray="4 3"/>');
+  o.push('<rect x="' + (bx + sT - sS) + '" y="' + (by - sS) + '" width="' + sS + '" height="' + sS + '" fill="#dfe6da" stroke="#6f7c72" stroke-dasharray="4 3"/>');
+  o.push('<rect x="' + (bx + sT - sO) + '" y="' + (by - sO) + '" width="' + sO + '" height="' + sO + '" fill="#2f4d39" stroke="#2f4d39"/>');
+  o.push('<text x="' + bx + '" y="' + (by - sT - 26) + '" font-size="12.5" font-weight="700" fill="#0a2116">All of India</text><text x="' + bx + '" y="' + (by - sT - 11) + '" font-size="11.5" fill="#426848">₹1,200 Cr a year · estimate</text>');
+  o.push('<text x="' + (bx + 4) + '" y="' + (by - sS + 14) + '" font-size="11" font-weight="700" fill="#1d3427">The part we serve</text><text x="' + (bx + 4) + '" y="' + (by - sS + 28) + '" font-size="10.5" fill="#426848">₹400 Cr · segments</text><text x="' + (bx + 4) + '" y="' + (by - sS + 41) + '" font-size="10.5" fill="#426848">and regions</text>');
+  o.push('<text x="' + bx + '" y="' + (by + 18) + '" font-size="11" fill="#1d3427"><tspan font-weight="700">What we could win</tspan> · ₹60 Cr</text><text x="' + bx + '" y="' + (by + 32) + '" font-size="10.5" fill="#426848">in 3 years · the dark square</text>');
+  // zoom from the dark square to the to-scale node
+  const s = 4.0, nx = 300, nTop = 52, nH = sum(M.som) * s;
+  o.push('<path d="M' + (bx + sT) + ',' + (by - sO) + ' L' + nx + ',' + nTop + ' L' + nx + ',' + (nTop + nH) + ' L' + (bx + sT) + ',' + by + ' Z" fill="#2f4d39" fill-opacity=".06" stroke="#6f7c72" stroke-dasharray="3 3"/>');
+  o.push('<text x="' + (bx + sT + 10) + '" y="' + (nTop + nH + 22) + '" font-size="10" fill="#6b756d">zoom: to scale from here</text>');
+  // SOM node
+  o.push('<rect x="' + nx + '" y="' + nTop + '" width="10" height="' + nH + '" rx="2" fill="url(#hatchG)" stroke="#2f4d39" stroke-dasharray="3 2"/>');
+  o.push('<text x="' + nx + '" y="' + (nTop - 22) + '" font-size="13" font-weight="700" fill="#0a2116">What we could win</text><text x="' + nx + '" y="' + (nTop - 8) + '" font-size="11.5" fill="#426848">₹60 Cr a year · estimate</text>');
+  // segment nodes
+  const sx = 500, gap = 14;
+  const segTop = []; let yy = 74;
+  M.som.forEach(function (v, i) { segTop.push(yy); yy += v * s + gap; });
+  let off = 0;
+  M.som.forEach(function (v, i) {
+    const h = v * s, a = inset(nTop + off, nTop + off + h), b = inset(segTop[i], segTop[i] + h);
+    o.push(rib(nx + 10, a[0], a[1], sx, b[0], b[1], SEG[i].c, 0.3, SEG[i].n + ' · could win ' + fmt(v) + ' a year (estimate)'));
+    o.push(rib(nx + 10, a[0], a[1], sx, b[0], b[1], 'url(#hatchE)', 1, ''));
+    off += h;
+  });
+  // sales node
+  const ox = 840, oTop = 150; let oOff = 0; const late = [];
+  M.som.forEach(function (v, i) {
+    const top = segTop[i], hw = won[i] * s, ho = open[i] * s;
+    o.push('<rect x="' + sx + '" y="' + top + '" width="10" height="' + (v * s) + '" rx="2" fill="' + SEG[i].c + '"/>');
+    o.push('<text x="' + (sx - 10) + '" y="' + (top + 13) + '" font-size="11.5" font-weight="700" text-anchor="end" fill="#0a2116">' + SEG[i].n + '</text>');
+    o.push('<text x="' + (sx - 10) + '" y="' + (top + 27) + '" font-size="10.5" text-anchor="end" fill="#1d3427">could win ' + fmt(v) + '</text>');
+    // won: solid, converging to the sales node
+    const w = inset(top, top + hw), t2 = inset(oTop + oOff, oTop + oOff + hw);
+    o.push(rib(sx + 10, w[0], w[1], ox, t2[0], t2[1], SEG[i].c, 0.55, SEG[i].n + ' · won ' + fmt(won[i]) + ' a year (accounts)'));
+    // still open: hatched, ends beside the segment
+    const op = inset(top + hw, top + hw + ho);
+    late.push('<path d="M' + (sx + 10) + ',' + op[0] + ' H' + (sx + 118) + ' V' + op[1] + ' H' + (sx + 10) + ' Z" fill="url(#hatchG)"><title>' + SEG[i].n + ' · still open ' + fmt(open[i]) + ' a year</title></path>');
+    const ty = (op[0] + op[1]) / 2;
+    late.push('<rect x="' + (sx + 16) + '" y="' + (ty - 8) + '" width="96" height="15" rx="4" fill="#fbfbf6" fill-opacity=".92"/>');
+    late.push('<text x="' + (sx + 21) + '" y="' + (ty + 3.5) + '" font-size="10.5" fill="#4d574f">still open ' + fmt(open[i]) + '</text>');
+    oOff += hw;
+  });
+  o.push(late.join(''));
+  o.push('<rect x="' + ox + '" y="' + oTop + '" width="10" height="' + (sum(won) * s) + '" rx="2" fill="#2f4d39"/>');
+  o.push('<text x="' + ox + '" y="' + (oTop - 36) + '" font-size="13" font-weight="700" fill="#0a2116">Won by us</text><text x="' + ox + '" y="' + (oTop - 22) + '" font-size="11.5" fill="#426848">₹20 Cr a year</text><text x="' + ox + '" y="' + (oTop - 8) + '" font-size="10.5" fill="#426848">from the accounts</text>');
+  // share labels with leaders
+  let lOff = 0; const ly0 = oTop + 6;
+  M.som.forEach(function (v, i) {
+    const mid = oTop + lOff + won[i] * s / 2, ly = ly0 + i * 22;
+    const pct = Math.round(won[i] / v * 100);
+    const low = pct === Math.min.apply(null, M.som.map(function (vv, j) { return Math.round(won[j] / vv * 100); }));
+    o.push('<path d="M' + (ox + 12) + ',' + mid + ' L' + (ox + 22) + ',' + (ly - 4) + '" stroke="#9aa59c" fill="none"/>');
+    o.push('<rect x="' + (ox + 25) + '" y="' + (ly - 11) + '" width="9" height="9" rx="2" fill="' + SEG[i].c + '"/>');
+    o.push('<text x="' + (ox + 38) + '" y="' + (ly - 2) + '" font-size="11" fill="' + (low ? '#b42318' : '#1d3427') + '" font-weight="' + (low ? 700 : 400) + '">' + fmt(won[i]) + ' · ' + pct + '%' + (low ? ' · gap' : '') + '</text>');
+    lOff += won[i] * s;
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Market narrowed to what the company could win, split by segment">' + o.join('') + '</svg>';
+}
+
+/* ---------- the company model (types and links) ---------- */
+function figModel() {
+  // four rows: people, the revenue chain, work and products, supply. Every edge is straight and crosses nothing.
+  const w = 92, h = 26;
+  const N = {
+    per: [10, 12, 'Person, team'], cus: [196, 12, 'Customer'], seg: [382, 12, 'Market segment'],
+    enq: [10, 96, 'Enquiry'], quo: [128, 96, 'Quote'], ord: [246, 96, 'Order'], inv: [364, 96, 'Invoice'], pay: [482, 96, 'Payment'],
+    cnv: [10, 180, 'Mail, WhatsApp, call'], tsk: [128, 180, 'Task'], prd: [246, 180, 'Product'],
+    prt: [246, 258, 'Part'], po: [376, 258, 'Purchase order'], sup: [506, 258, 'Supplier']
+  };
+  const o = ['<defs><marker id="arG" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1f6e4b"/></marker></defs>'];
+  const L = function (x1, y1, x2, y2, rev, lab, lx, ly, anchor) {
+    o.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + (rev ? '#1f6e4b' : '#9aa59c') + '" stroke-width="' + (rev ? 2.4 : 1.3) + '"' + (rev ? ' marker-end="url(#arG)"' : '') + '/>');
+    if (lab) o.push('<text x="' + lx + '" y="' + ly + '" font-size="9" fill="#5b665d" text-anchor="' + (anchor || 'start') + '">' + lab + '</text>');
+  };
+  const R = function (k) { return N[k][0] + w; }, Lx = function (k) { return N[k][0]; }, CX = function (k) { return N[k][0] + w / 2; }, T = function (k) { return N[k][1]; }, B = function (k) { return N[k][1] + h; }, CY = function (k) { return N[k][1] + h / 2; };
+  L(R('per'), CY('per'), Lx('cus'), CY('cus'), 0, 'owns', (R('per') + Lx('cus')) / 2, CY('per') - 5, 'middle');
+  L(R('cus'), CY('cus'), Lx('seg'), CY('seg'), 0, 'belongs to', (R('cus') + Lx('seg')) / 2, CY('cus') - 5, 'middle');
+  L(CX('cus') - 20, B('cus'), CX('enq') + 20, T('enq'), 0, 'asks', (CX('cus') + CX('enq')) / 2 + 2, (B('cus') + T('enq')) / 2 - 4, 'start');
+  ['enq', 'quo', 'ord', 'inv'].forEach(function (k, i) { const nx = ['quo', 'ord', 'inv', 'pay'][i]; L(R(k), CY(k), Lx(nx) - 1, CY(nx), 1); });
+  L(CX('cnv'), T('cnv'), CX('enq'), B('enq'), 0, 'starts', CX('cnv') + 5, (T('cnv') + B('enq')) / 2 + 3);
+  L(CX('tsk') + 18, T('tsk'), CX('ord') - 18, B('ord'), 0, 'for', (CX('tsk') + CX('ord')) / 2 + 4, (T('tsk') + B('ord')) / 2 + 3);
+  L(CX('ord'), B('ord'), CX('prd'), T('prd'), 0, 'of', CX('ord') + 5, (B('ord') + T('prd')) / 2 + 3);
+  L(CX('prd'), B('prd'), CX('prt'), T('prt'), 0, 'made of', CX('prd') + 5, (B('prd') + T('prt')) / 2 + 3);
+  L(R('prt'), CY('prt'), Lx('po'), CY('po'), 0, 'bought on', (R('prt') + Lx('po')) / 2, T('prt') - 5, 'middle');
+  L(R('po'), CY('po'), Lx('sup'), CY('sup'), 0, 'from', (R('po') + Lx('sup')) / 2, T('po') - 5, 'middle');
+  Object.keys(N).forEach(function (k) {
+    const n = N[k], rev = ['enq', 'quo', 'ord', 'inv', 'pay'].indexOf(k) >= 0;
+    o.push('<rect x="' + n[0] + '" y="' + n[1] + '" width="' + w + '" height="' + h + '" rx="7" fill="' + (rev ? '#e2efe2' : '#ffffff') + '" stroke="' + (rev ? '#1f6e4b' : '#b8c8b8') + '"/>');
+    o.push('<text x="' + (n[0] + w / 2) + '" y="' + (n[1] + 16.5) + '" font-size="' + (n[2].length > 14 ? 9 : 10) + '" text-anchor="middle" fill="#0a2116" font-weight="600">' + n[2] + '</text>');
+  });
+  o.push('<text x="10" y="306" font-size="9.5" fill="#426848">Green: the revenue chain the Flow view draws. Grey: the links the Connections view follows.</text>');
+  return '<svg viewBox="0 0 606 314" width="100%" role="img" aria-label="Kinds of records in the company model and how they link">' + o.join('') + '</svg>';
+}
+
+/* ---------- Connections (agents-map style) ---------- */
+function figC(el) {
+  const cw = 106, ch = 74, X = [10, 164, 318, 472, 626], Y = [34, 164, 294];
+  const cards = [
+    { id: 'sup', x: X[0], y: Y[1], k: 'box',  kind: 'Supplier', n: 'Polyform Castings', d: '9 open purchase orders' },
+    { id: 'po',  x: X[1], y: Y[1], k: 'doc',  kind: 'Purchase order', n: 'PO-0815', d: '40 spindle housings', b: '<span class="badge red">' + svgI('alert', 9) + '12 days late</span>', sel: 1 },
+    { id: 'prt', x: X[2], y: Y[1], k: 'cog',  kind: 'Part', n: 'Spindle housing SH-40', d: 'In stock 0 · needed 9' },
+    { id: 'o1',  x: X[3], y: Y[0], k: 'cart', kind: 'Order · ₹9.5 L', n: 'SO-1187', d: 'Acme Pumps · 15 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'o2',  x: X[3], y: Y[1], k: 'cart', kind: 'Order · ₹7.8 L', n: 'SO-1191', d: 'Kiran Tools · 18 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'o3',  x: X[3], y: Y[2], k: 'cart', kind: 'Order · ₹4.7 L', n: 'SO-1203', d: 'Deccan Auto · 22 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'c1',  x: X[4], y: Y[0], k: 'users', kind: 'Customer', n: 'Acme Pumps', d: '<span class="who"><span class="av" style="background:#5b2aa8">R</span>Owner: Ravi</span>' },
+    { id: 'c2',  x: X[4], y: Y[1], k: 'users', kind: 'Customer', n: 'Kiran Tools', d: '<span class="who"><span class="av" style="background:#5b2aa8">R</span>Owner: Ravi</span>' },
+    { id: 'c3',  x: X[4], y: Y[2], k: 'users', kind: 'Customer', n: 'Deccan Auto Parts', d: '<span class="who"><span class="av" style="background:#1d4f99">M</span>Owner: Meera</span>' }
+  ];
+  const mid = function (c, side) { return [c.x + (side === 'r' ? cw : 0), c.y + ch / 2]; };
+  const by = {}; cards.forEach(function (c) { by[c.id] = c; });
+  const L = [['sup', 'po', 1.5, '#9aa59c', 0], ['po', 'prt', 22, '#b42318', 1], ['prt', 'o1', 9.5, '#b42318', 1], ['prt', 'o2', 7.8, '#b42318', 1], ['prt', 'o3', 4.7, '#b42318', 1], ['o1', 'c1', 9.5, '#9aa59c', 0], ['o2', 'c2', 7.8, '#9aa59c', 0], ['o3', 'c3', 4.7, '#9aa59c', 0]];
+  let svgL = '';
+  L.forEach(function (l) {
+    const a = mid(by[l[0]], 'r'), b = mid(by[l[1]], 'l'), xm = (a[0] + b[0]) / 2;
+    const wpx = Math.max(1.5, l[2] * 0.9);
+    svgL += '<path d="M' + a[0] + ',' + a[1] + ' C' + xm + ',' + a[1] + ' ' + xm + ',' + b[1] + ' ' + b[0] + ',' + b[1] + '" fill="none" stroke="' + l[3] + '" stroke-opacity="' + (l[4] ? 0.55 : 0.8) + '" stroke-width="' + wpx + '" stroke-linecap="butt"><title>₹' + l[2] + ' lakh at stake</title></path>';
+  });
+  const gx = (X[1] + cw + X[2]) / 2, gy = Y[1] + ch / 2;
+  svgL += '<text x="' + gx + '" y="' + (gy - 18) + '" font-size="10" fill="#b42318" font-weight="700" text-anchor="middle">₹22 L</text><text x="' + gx + '" y="' + (gy + 26) + '" font-size="9.5" fill="#b42318" text-anchor="middle">held up</text>';
+  let html = '<svg style="position:absolute; left:0; top:0" width="760" height="420" viewBox="0 0 760 420">' + svgL + '</svg>';
+  cards.forEach(function (c) {
+    html += '<div class="gc' + (c.sel ? ' gsel' : '') + '" style="left:' + c.x + 'px; top:' + c.y + 'px; width:' + cw + 'px; height:' + ch + 'px"><div class="k">' + svgI(c.k, 10) + c.kind + '</div><div class="n">' + c.n + '</div><div class="muted">' + c.d + '</div>' + (c.b ? '<div style="margin-top:2px">' + c.b + '</div>' : '') + '</div>';
+  });
+  html += '<div class="pill" style="left:' + X[3] + 'px; top:' + (Y[2] + ch + 16) + 'px">+2 orders in January · ₹6.1 L</div>';
+  const pin = function (n, x, y) { return '<div class="pin" style="position:absolute; left:' + x + 'px; top:' + y + 'px">' + n + '</div>'; };
+  html += pin(1, X[1] - 8, Y[1] - 9) + pin(2, X[2] - 8, Y[1] - 9) + pin(3, X[2] + cw + 16, Y[0] + 30) + pin(4, X[3] + 182, Y[2] + ch + 18);
+  el.innerHTML = '<div style="position:absolute; left:6px; top:6px; width:760px; height:420px">' + html + '</div><div class="ctl"><span>' + svgI('fit', 10) + 'Fit</span><span>−</span><span>+</span><span>' + svgI('info', 10) + 'Legend</span></div>';
+}
+
+/* ---------- phone flow list ---------- */
+function phoneFlow(el) {
+  const rows = [
+    ['Enquiries', sum(D.enq), '₹38 L waiting · 3 days', 'Not answered ' + fmt(sum(D.notAns))],
+    ['Quotes', sum(quo), '₹4.4 Cr open · 40 days', 'Lost ' + fmt(sum(D.lost)) + ' · discounts ' + fmt(sum(D.disc))],
+    ['Orders won', sum(won), '₹2.2 Cr in the order book', ''],
+    ['Invoiced', sum(inv), '₹3.3 Cr owed · 60 days', 'Not collected ' + fmt(sum(D.notCol))],
+    ['Cash in', sum(cash), '₹1.1 Cr in the bank', ''],
+    ['Kept', kept, '10% of revenue', '']
+  ];
+  el.innerHTML = '<div class="tiny muted">Last 12 months · ₹ a year</div>' + rows.map(function (r) {
+    return '<div class="stg"><div class="l1"><span>' + r[0] + '</span><span>' + fmt(r[1]) + '</span></div><div class="bw" style="width:' + (r[1] / 46 * 100) + '%' + (r[0] === 'Kept' ? ';background:#1f6e4b' : '') + '"></div><div class="l2">' + r[2] + '</div>' + (r[3] ? '<div class="lk">' + svgI('alert', 9) + r[3] + '</div>' : '') + '</div>';
+  }).join('');
+}
+
+/* ---------- tables (the table view of both figures) ---------- */
+function tables() {
+  let a = '<table class="t"><tr><th>Segment</th><th class="num">Could win</th><th class="num">Won by us</th><th class="num">Still open</th><th class="num">Share won</th></tr>';
+  M.som.forEach(function (v, i) { a += '<tr><td><span class="sw" style="background:' + SEG[i].c + '"></span>' + SEG[i].s + '</td><td class="num">' + v + '</td><td class="num">' + won[i] + '</td><td class="num">' + open[i] + '</td><td class="num">' + Math.round(won[i] / v * 100) + '%</td></tr>'; });
+  a += '<tr><td><b>Total</b></td><td class="num"><b>' + sum(M.som) + '</b></td><td class="num"><b>' + sum(won) + '</b></td><td class="num"><b>' + sum(open) + '</b></td><td class="num"><b>' + Math.round(sum(won) / sum(M.som) * 100) + '%</b></td></tr></table>';
+  document.getElementById('tblA').innerHTML = a;
+  const cols = [['Enquiries', D.enq], ['Not answered', D.notAns], ['Quoted', quo], ['Lost', D.lost], ['Discounts', D.disc], ['Won', won], ['Not collected', D.notCol], ['Cash in', cash]];
+  let b = '<table class="t"><tr><th>Segment</th>' + cols.map(function (c) { return '<th class="num">' + c[0] + '</th>'; }).join('') + '</tr>';
+  SEG.forEach(function (sg, i) { b += '<tr><td><span class="sw" style="background:' + sg.c + '"></span>' + sg.s + '</td>' + cols.map(function (c) { return '<td class="num">' + c[1][i] + '</td>'; }).join('') + '</tr>'; });
+  b += '<tr><td><b>Total</b></td>' + cols.map(function (c) { return '<td class="num"><b>' + r1(sum(c[1])) + '</b></td>'; }).join('') + '</tr></table>';
+  b += '<div class="small" style="margin-top:5px">Then: cash in ' + r1(sum(cash)) + ' − costs paid ' + D.costs + ' = kept ' + kept + '.</div>';
+  document.getElementById('tblB').innerHTML = b;
+  const W2 = [['Enquiries waiting for a quote', WAIT.enq, sum(D.enq)], ['Quotes open', WAIT.quo, sum(quo)], ['Order book', WAIT.ord, sum(won)], ['Money owed by customers', WAIT.inv, sum(inv)], ['Cash in the bank, against costs', WAIT.cash, D.costs]];
+  let w = '<table class="t"><tr><th>Stage</th><th class="num">Waiting now</th><th class="num">Flow a year</th><th class="num">Days</th></tr>';
+  W2.forEach(function (r) { w += '<tr><td>' + r[0] + '</td><td class="num">' + r[1] + '</td><td class="num">' + r1(r[2]) + '</td><td class="num">' + Math.round(r[1] / (r[2] / 365)) + '</td></tr>'; });
+  document.getElementById('tblW').innerHTML = w + '</table>';
+}
+
+/* ---------- legends ---------- */
+function legend(id, extra) {
+  const el = document.getElementById(id); if (!el) return;
+  el.innerHTML = SEG.map(function (sg) { return '<span><span class="sw" style="background:' + sg.c + '"></span>' + sg.s + '</span>'; }).join('') + (extra || '');
+}
+
+/* ---------- render ---------- */
+document.getElementById('figCover').innerHTML = figB({ mini: true, s: 5.2, y0: 12, h: 340 });
+document.getElementById('figThumbB').innerHTML = figB({ mini: true, s: 5.2, y0: 12, h: 340 });
+document.getElementById('figB').innerHTML = figB({});
+document.getElementById('figBfocus').innerHTML = figB({ focus: 'quo', fs: 12.5, y0: 66, vb: '20 0 600 520' });
+document.getElementById('figA').innerHTML = figA();
+document.getElementById('thS2').innerHTML = figB({ mini: true, s: 5.2, y0: 12, h: 340, lit: ['inv', 'cash', 'kept'] });
+document.getElementById('thS3').innerHTML = figB({ mini: true, s: 5.2, y0: 12, h: 340, lit: ['enq', 'quo', 'ord'] });
+document.getElementById('thS4').innerHTML = figB({ mini: true, s: 5.2, y0: 12, h: 340 });
+document.getElementById('figModel').innerHTML = figModel();
+figC(document.getElementById('figC'));
+phoneFlow(document.getElementById('phoneFlow'));
+tables();
+legend('legA', '<span><span class="sw" style="background:url(#)"></span></span>');
+legend('legB', '<span><span class="sw" style="background:#c9cfc8"></span>Costs</span><span style="color:#b42318">▲ Leak</span>');
+document.getElementById('legA').innerHTML = document.getElementById('legA').innerHTML.replace('<span><span class="sw" style="background:url(#)"></span></span>', '<span><span class="sw" style="background:repeating-linear-gradient(45deg,#eef0ea 0 2px,#a9b3ab 2px 4px)"></span>Still open</span>');
+document.querySelectorAll('i[data-i]').forEach(function (el) { el.outerHTML = svgI(el.dataset.i, el.dataset.s || 11); });
+</script>
+</body>
+</html>
