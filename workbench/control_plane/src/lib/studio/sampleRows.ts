@@ -11,7 +11,7 @@ import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
-import { writeBody } from "./outsideKit/writeBody";
+import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import { SAMPLE_ME } from "./screenMe";
 
 export const SAMPLE_COUNT = 5;
@@ -336,6 +336,8 @@ export function makeDraftDoor(
       const w = writtenObject(action);
       const fields = w ? objects[w.name] : undefined;
       if (!w || !fields) return { ok: false, message: SAMPLE_REFUSAL };
+      // STU-FILE Q6: a file never rides in a write, as on the real door.
+      if (holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3: the same body shape as the real door takes, whatever the screen passed.
       const args = writeBody(action, given);
       const store = storeOf(w.name);

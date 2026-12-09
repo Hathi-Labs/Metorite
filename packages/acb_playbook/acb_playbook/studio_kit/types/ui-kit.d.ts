@@ -438,6 +438,13 @@ export type FieldType = "text" | "longText" | "number" | "money" | "date" | "dat
 
 export type FileAddress = (fileId: string) => string | null;
 
+export interface FileBytes {
+    name: string;
+    mime: string;
+    size: number;
+    bytes: ArrayBuffer;
+}
+
 export declare function FileDrop(props: FileDropProps): ReactElement;
 
 export interface FileDropProps {
@@ -448,6 +455,13 @@ export interface FileDropProps {
     description?: string;
     disabled?: boolean;
     className?: string;
+}
+
+export interface FileRef {
+    object: string;
+    record: string;
+    field: string;
+    id: string;
 }
 
 export declare function FilterBar(raw: FilterBarProps): ReactElement;
@@ -685,6 +699,20 @@ export interface PageHeaderProps {
     className?: string;
 }
 
+export interface PickRequest {
+    object: string;
+    field: string;
+    accept?: string;
+}
+
+export interface PickedFile {
+    id: string | null;
+    name: string;
+    mime: string;
+    size: number;
+    preview: ArrayBuffer | null;
+}
+
 export type PointerDown = Parameters<NonNullable<HTMLAttributes<HTMLDivElement>["onPointerDown"]>>[0];
 
 export declare function Progress(props: KitProgressProps): ReactElement;
@@ -874,6 +902,13 @@ export interface StudioDataDoor {
     sample?: boolean;
     me?: ScreenMe;
     fileAddress?: FileAddress;
+    upload?(object: string, field: string, file: Blob & {
+        name?: string;
+    }): Promise<UploadedFile>;
+    file?(ref: FileRef): Promise<FileBytes>;
+    fileUrl?(ref: FileRef): string;
+    pickFile?(req: PickRequest): Promise<PickedFile | null>;
+    download?(ref: FileRef): Promise<boolean>;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;
@@ -1084,6 +1119,13 @@ export declare function TooltipTrigger(props: {
     asChild?: boolean;
     children?: ReactNode;
 }): ReactElement;
+
+export interface UploadedFile {
+    id: string;
+    name: string;
+    mime: string;
+    size: number;
+}
 
 export interface ViewDef {
     id: string;

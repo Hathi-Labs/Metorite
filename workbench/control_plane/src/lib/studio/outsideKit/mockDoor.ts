@@ -74,7 +74,13 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
     },
     async run(action: string, given?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
-      const args = writeBody(String(action), given);
+      let args: Record<string, unknown>;
+      try {
+        args = writeBody(String(action), given);
+      } catch (err) {
+        // STU-FILE Q6: a file never rides in a write. `writeBody` refuses it with the reason of the real door.
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
       const store = m ? stores.get(m[1]) : undefined;
       if (!m || !store || !["create", "update", "delete"].includes(m[2])) return { ok: false, message: MOCK_REFUSAL };
       if (m[2] === "delete") {

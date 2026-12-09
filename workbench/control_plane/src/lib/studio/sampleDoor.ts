@@ -13,7 +13,7 @@
  * The Gallery (STU-D19a) draws on sample assets. Its door gives the address of
  * a picture that ships in this repo (`fileAddress`). No real door has one.
  */
-import { writeBody } from "./outsideKit/writeBody";
+import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
@@ -184,6 +184,8 @@ export function makeSampleDoor(
     },
     async run(action, given): Promise<ActionResult> {
       await wait();
+      // STU-FILE Q6: a file never rides in a write, as on the real door.
+      if (holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3: the body shape of the real door, whatever the screen passed.
       const args = writeBody(action, given);
       // A patch: an update that carries an id and lacks a required field. A

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { writeBody, writeVerb } from "./writeBody";
+import { BYTES_REASON, BytesInWriteError, holdsBytes, writeBody, writeVerb } from "./writeBody";
 
 describe("writeBody: the server shape of a screen write (STU-CF-R3)", () => {
   it("a create takes a bare row as {data}", () => {
@@ -48,5 +48,28 @@ describe("writeBody: the server shape of a screen write (STU-CF-R3)", () => {
     expect(writeVerb("object:ticket.create")).toBe("create");
     expect(writeVerb("object:ticket.list")).toBeNull();
     expect(writeVerb(7)).toBeNull();
+  });
+});
+
+describe("writeBody refuses a file (STU-FILE Q6, task 5774)", () => {
+  // Mutation (2026-12-09): drop the `holdsBytes` line of `writeBody` and this test turns red.
+  it("throws for a Blob, a File, an ArrayBuffer and a view, at any depth, for every action", () => {
+    const blob = new Blob([new Uint8Array([1])]);
+    const cases: Record<string, unknown>[] = [
+      { photo: blob },
+      { data: { photo: new File([blob], "a.png") } },
+      { id: "r1", data: { files: [{ id: "x" }, new ArrayBuffer(2)] } },
+      { data: { deep: { a: { b: new Uint8Array(2) } } } },
+    ];
+    for (const args of cases) {
+      for (const action of ["object:ticket.create", "object:ticket.update", "close_ticket"]) {
+        expect(() => writeBody(action, args)).toThrow(BytesInWriteError);
+        expect(() => writeBody(action, args)).toThrow(BYTES_REASON);
+      }
+    }
+  });
+  it("takes a file id, which is plain JSON", () => {
+    expect(writeBody("object:expense.update", { id: "r1", receipt: { id: "f1" } })).toEqual({ id: "r1", data: { receipt: { id: "f1" } } });
+    expect(holdsBytes({ receipt: { id: "f1" }, tags: ["a"], n: 1, none: null })).toBe(false);
   });
 });
