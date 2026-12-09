@@ -93,6 +93,13 @@ describe("the mock door", () => {
     const onDoor = installMockDoor({ visit: VISITS }, target, kit);
     expect((await onDoor.run("object:visit.create", { title: "Flat" })).ok).toBe(true);
     expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
+    // The call that the kit documents: globalThis as the target, kit.json as the options.
+    const onGlobal = installMockDoor({ visit: VISITS }, globalThis, kit);
+    try {
+      expect((globalThis as { cc?: unknown }).cc).toEqual({ door: onGlobal });
+    } finally {
+      delete (globalThis as { cc?: unknown }).cc;
+    }
   });
 
   it("imports only ./writeBody, which the kit ships beside it", async () => {
