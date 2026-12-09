@@ -224,7 +224,7 @@ export type ScreenImport =
   | { kind: "vendor"; spec: string }
   | { kind: "refused"; why: string };
 
-export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles): ScreenImport {
+export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles, vendors = true): ScreenImport {
   if (spec.startsWith("./") || spec.startsWith("../")) {
     const base = joinPath(importer, spec);
     if (base !== null) {
@@ -240,8 +240,10 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }
   if (SCREEN_ALLOWED_IMPORTS.includes(spec)) return { kind: "runtime", spec };
-  if (SCREEN_VENDOR_SPECS.includes(spec)) return { kind: "vendor", spec };
+  if (vendors && SCREEN_VENDOR_SPECS.includes(spec)) return { kind: "vendor", spec };
   const hint = spec === "lucide-react" || spec.startsWith("lucide-react/") ? " Draw icons with Icon from @cc/ui/blocks." : "";
+  // STU-LAND (task 5554): off the code-first fact a screen imports what it imported on main, with main's words.
+  if (!vendors) return { kind: "refused", why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}` };
   return {
     kind: "refused",
     why:
@@ -279,7 +281,9 @@ function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
  * The plugin of the compile. Every path resolves here, so esbuild never reads a
  * disk or a network. The four runtime imports become a read of the frame global.
  */
-export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_ENTRY, vendors: Set<string> = new Set()): Plugin {
+export function screenImportPlugin(
+  files: ScreenFiles, entry: string = SCREEN_ENTRY, vendors: Set<string> = new Set(), allowVendors = true,
+): Plugin {
   return {
     name: "cc-screen-imports",
     setup(b: PluginBuild) {
@@ -287,7 +291,7 @@ export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_EN
         if (args.kind === "entry-point") return { path: "entry", namespace: ENTRY_NS };
         // The entry stub sits at the root of the map, so its import names the path from the root.
         const importer = args.namespace === FILE_NS ? args.importer : SCREEN_ENTRY;
-        const to = resolveScreenImport(args.path, importer, files);
+        const to = resolveScreenImport(args.path, importer, files, allowVendors);
         if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
         if (to.kind === "runtime") return { path: to.spec, namespace: RUNTIME_NS };
         if (to.kind === "vendor") {
@@ -402,6 +406,7 @@ export async function compileWithEsbuild(
   files: ScreenFiles,
   entry: string = SCREEN_ENTRY,
   tailwind?: { api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> },
+  allowVendors = true,
 ): Promise<CompileResult> {
   const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
@@ -423,7 +428,7 @@ export async function compileWithEsbuild(
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
-      plugins: [screenImportPlugin(files, entry, used)],
+      plugins: [screenImportPlugin(files, entry, used, allowVendors)],
     });
     let css = "";
     if (tailwind) {
@@ -505,6 +510,11 @@ export interface WorkerRequest {
   files: ScreenFiles;
   /** The file whose default export is the screen. */
   entry: string;
+  /**
+   * STU-LAND (task 5554). True for an org on STUDIO_CODE_FIRST_ORGS: the curated libraries and the CSS of the screen's
+   * own classes. Absent or false: main's compile, with main's import rule and no CSS asset read.
+   */
+  codeFirst?: boolean;
 }
 export type WorkerAnswer = { id: number } & CompileResult;
 /** The worker posts this once, when the compiler has loaded and started. */
@@ -522,8 +532,11 @@ export interface ScreenCompilerOptions {
 }
 
 export interface ScreenCompiler {
-  /** `entry` is the file whose default export is the screen. Default: {@link SCREEN_ENTRY}. */
-  compile(files: ScreenFiles, runtimeVersion: string, entry?: string): Promise<CompileResult>;
+  /**
+   * `entry` is the file whose default export is the screen. Default: {@link SCREEN_ENTRY}. `codeFirst` (STU-LAND):
+   * the curated libraries and the CSS of the screen's own classes. Default: false, main's compile.
+   */
+  compile(files: ScreenFiles, runtimeVersion: string, entry?: string, codeFirst?: boolean): Promise<CompileResult>;
   /** The jobs that went to a worker, and the hits of the cache. */
   stats(): { jobs: number; hits: number };
   /** Stop the worker. The next compile starts a new one. */
@@ -614,7 +627,7 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
     ready = false;
     return w;
   };
-  const run = (files: ScreenFiles, entry: string): Promise<CompileResult> =>
+  const run = (files: ScreenFiles, entry: string, codeFirst: boolean): Promise<CompileResult> =>
     new Promise((resolve) => {
       const id = ++seq;
       pending.set(id, { resolve, timer: null });
@@ -622,11 +635,11 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
       const w = ensureWorker();
       if (ready) armCompile(id);
       else armStart();
-      w.postMessage({ id, files, entry } satisfies WorkerRequest);
+      w.postMessage({ id, files, entry, codeFirst } satisfies WorkerRequest);
     });
 
   return {
-    async compile(files, runtimeVersion, entry = SCREEN_ENTRY) {
+    async compile(files, runtimeVersion, entry = SCREEN_ENTRY, codeFirst = false) {
       const refused = sourceRefusal(files, entry);
       if (refused) return { ok: false, error: refused };
       // The browser gives SHA-256 only on a secure origin: https, or localhost in development.
@@ -636,13 +649,14 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
           error: codeError("compile_failed", problemAtEntry("This page is not on a secure origin, so the screen cannot compile. Open the app over https.", entry)),
         };
       }
-      const key = await compileKey(files, runtimeVersion, entry);
+      // The two compiles of one source differ, so the fact is part of the key.
+      const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "");
       const known = cache.get(key);
       if (known) {
         hits += 1;
         return known;
       }
-      const job = run(files, entry);
+      const job = run(files, entry, codeFirst);
       cache.set(key, job);
       const r = await job;
       // Keep only a fact of the source. A failure of the time or the network is not kept.

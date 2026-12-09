@@ -101,8 +101,11 @@ scope.onmessage = (ev) => {
   const entry = typeof req.entry === "string" && req.entry ? req.entry : SCREEN_ENTRY;
   load().then(
     async (esbuild) => {
-      const tw = await loadTailwind();
-      return compileWithEsbuild(esbuild, req.files, entry, tw).then((r) => answer({ id: req.id, ...r }));
+      // STU-LAND (task 5554): the CSS assets and the curated libraries are for a code-first org. Off, the worker
+      // reads no CSS asset and keeps main's import rule.
+      const codeFirst = req.codeFirst === true;
+      const tw = codeFirst ? await loadTailwind() : undefined;
+      return compileWithEsbuild(esbuild, req.files, entry, tw, codeFirst).then((r) => answer({ id: req.id, ...r }));
     },
     (err: unknown) =>
       answer({

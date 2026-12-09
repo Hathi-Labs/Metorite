@@ -242,7 +242,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
   const [keeper] = useState(() => createDoorKeeper());
   const navigate = useCallback((href: string) => router.push(href), [router]);
-  const state = draftPageState(pkgRead, read.data);
+  const state = draftPageState(pkgRead, read.data, codeFirst);
   const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
 
   // The compile map of one read, held while its hash stays, so a revalidation does not compile again.

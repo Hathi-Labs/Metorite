@@ -43,6 +43,10 @@ export const SCREEN_PATH_SHAPE = "screens/<name>/index.tsx";
  * is the screen of G16b-2. A name is letters, digits, `_` or `-`.
  */
 const SCREEN_PATH = /^screens\/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*\/index\.tsx)$/;
+/** STU-LAND (task 5554): main's one shape, for an org off STUDIO_CODE_FIRST_ORGS. */
+const FLAT_SCREEN_PATH = /^screens\/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx$/;
+/** Main's words of the screen shape. */
+export const FLAT_SCREEN_PATH_SHAPE = "screens/<Name>.tsx";
 
 /** The most errors that one result holds. */
 export const MAX_CHECK_ERRORS = 20;
@@ -67,9 +71,10 @@ export function isScreenSource(path: unknown): boolean {
 }
 
 /** The screen files of a draft, sorted. */
-export function draftScreenPaths(files: Readonly<Record<string, string>>): string[] {
+export function draftScreenPaths(files: Readonly<Record<string, string>>, folder = true): string[] {
+  const shape = folder ? SCREEN_PATH : FLAT_SCREEN_PATH;
   return Object.keys(files)
-    .filter((p) => SCREEN_PATH.test(p))
+    .filter((p) => shape.test(p))
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -172,6 +177,8 @@ export function keepCheck(state: ScreenChecks, entry: string, check: ScreenCheck
 
 /** The sentence of a draft with no screen. It names the path shape (acceptance 7). */
 export const NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${SCREEN_PATH_SHAPE} of the draft files.`;
+/** Main's line, for an org off STUDIO_CODE_FIRST_ORGS (STU-LAND, task 5554). */
+export const FLAT_NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${FLAT_SCREEN_PATH_SHAPE} of the draft files.`;
 
 /** The sentence of a files read that answered 404 (acceptance 5). */
 export const DRAFT_NOT_FOUND_LINE = "The draft files of this app were not found.";
@@ -203,7 +210,7 @@ export type DraftPageState =
  * 404 compile nothing. `code_paused` compiles nothing (acceptance 9), and
  * `code_off` compiles: the author still checks a draft that no member may save.
  */
-export function draftPageState(pkg: DraftPackageRead, read: LoadResult | undefined): DraftPageState {
+export function draftPageState(pkg: DraftPackageRead, read: LoadResult | undefined, codeFirst = true): DraftPageState {
   if (pkg.failed) return { kind: "package_failed" };
   if (!pkg.access) return { kind: "loading" };
   if (pkg.access === "viewer") return { kind: "viewer" };
@@ -211,8 +218,9 @@ export function draftPageState(pkg: DraftPackageRead, read: LoadResult | undefin
   if (read.kind === "off") return { kind: "not_found", message: DRAFT_NOT_FOUND_LINE };
   if (read.kind === "failed") return { kind: "read_failed", message: read.message };
   if (read.loaded.refusal === "code_paused") return { kind: "paused", message: STUDIO_CODE_ERRORS.code_paused };
-  const screens = draftScreenPaths(read.loaded.files);
-  return screens.length ? { kind: "screens", screens } : { kind: "no_screens", message: NO_SCREEN_LINE };
+  const screens = draftScreenPaths(read.loaded.files, codeFirst);
+  if (screens.length) return { kind: "screens", screens };
+  return { kind: "no_screens", message: codeFirst ? NO_SCREEN_LINE : FLAT_NO_SCREEN_LINE };
 }
 
 // ─── the check channel (G16c-2) ────────────────────────────────────────────

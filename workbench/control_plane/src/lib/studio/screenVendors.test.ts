@@ -188,3 +188,26 @@ describe("the frame of a live screen off STUDIO_CODE_FIRST_ORGS", () => {
     expect(screenIconNames(screen(src), true)).toEqual(expect.arrayContaining([...STUDIO_KIT_ICON_NAMES]));
   }, 120_000);
 });
+
+describe("the compile off STUDIO_CODE_FIRST_ORGS keeps main's import rule (STU-LAND)", () => {
+  it("refuses a curated library with main's words, and reads no CSS asset in the worker", async () => {
+    // Mutation: resolve a vendor with the fact off, or read the Tailwind asset with it off -> red.
+    const on = resolveScreenImport("date-fns", "index.tsx", {}, true);
+    expect(on).toEqual({ kind: "vendor", spec: "date-fns" });
+    const off = resolveScreenImport("date-fns", "index.tsx", {}, false);
+    expect(off).toEqual({
+      kind: "refused",
+      why: 'A screen may not import "date-fns". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.',
+    });
+    const r = await compileWithEsbuild(node, screen('import { format } from "date-fns";\nexport default function S() { return format(new Date(0), "yyyy"); }\n'), "index.tsx", undefined, false);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error.code).toBe("compile_failed");
+    const worker = readFileSync(path.join(ROOT, "src/lib/studio/screenCompile.worker.ts"), "utf8").replace(/\r\n/g, "\n");
+    expect(worker).toContain("const tw = codeFirst ? await loadTailwind() : undefined;");
+    expect(worker).toContain("const codeFirst = req.codeFirst === true;");
+    const client = readFileSync(path.join(ROOT, "src/lib/studio/screenCompile.ts"), "utf8").replace(/\r\n/g, "\n");
+    expect(client).toContain("w.postMessage({ id, files, entry, codeFirst } satisfies WorkerRequest);");
+    expect(client).toContain('const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "");');
+  }, 120_000);
+});

@@ -350,7 +350,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setState({ phase: "failed", error });
         return;
       }
-      const result = await mod.screenCompiler().compile(files, runtime.version, entry);
+      const result = await mod.screenCompiler().compile(files, runtime.version, entry, job.codeFirst);
       tell(mod.COMPILER_VERSION, runtime.version, result.ok ? null : result.error);
       if (!result.ok) {
         setState({ phase: "failed", error: result.error });

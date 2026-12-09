@@ -38,6 +38,7 @@ import {
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
   MAX_RUNTIME_LINES, NO_PAINT_LINE, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRender, withRuntimeErrors,
+  draftPageState, FLAT_NO_SCREEN_LINE,
 } from "./draftScreens";
 import { rootPainted } from "./rootPainted";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
@@ -523,5 +524,18 @@ describe("CHECK_FRAME_BOX (task 5554, round 2)", () => {
   });
   it("never removes the frame from layout", () => {
     expect(tokens.filter((t) => t === "hidden" || t === "invisible" || t === "w-0" || t === "h-0")).toEqual([]);
+  });
+});
+
+describe("the draft screens off STUDIO_CODE_FIRST_ORGS keep main's one shape (STU-LAND)", () => {
+  it("lists only screens/<Name>.tsx and says main's line", () => {
+    // Mutation: list a folder screen, or say the folder shape, with the fact off -> red.
+    const files = { "screens/Visits.tsx": "x", "screens/stock/index.tsx": "y" };
+    expect(draftScreenPaths(files, false)).toEqual(["screens/Visits.tsx"]);
+    expect(draftScreenPaths(files, true)).toEqual(["screens/Visits.tsx", "screens/stock/index.tsx"]);
+    expect(FLAT_NO_SCREEN_LINE).toBe("This draft has no screen. A screen is a file screens/<Name>.tsx of the draft files.");
+    const owner = { access: "owner", failed: false } as const;
+    const only = { kind: "ok", loaded: { files: { "screens/stock/index.tsx": "y" }, sha: "a".repeat(64), writable: true, refusal: null } };
+    expect(draftPageState(owner, only as never, false)).toEqual({ kind: "no_screens", message: FLAT_NO_SCREEN_LINE });
   });
 });
