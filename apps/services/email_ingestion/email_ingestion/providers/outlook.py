@@ -41,6 +41,7 @@ from .base import (
     InlineRead,
     MailInvite,
     ProviderAttachmentFailed,
+    ProviderListRefused,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInUnchecked,
@@ -165,6 +166,12 @@ _INVITE_TYPES = frozenset({
 INVITE_MIME_MAX = 2 * 1024 * 1024
 #: The most MIME parts that the invite read looks at.
 _INVITE_PARTS_MAX = 100
+#: The page size of the one-time list of meeting mail (CE-16h2).
+INVITE_LIST_TOP = 500
+#: The most pages of that list: 20 000 mails of the window, newest first.
+INVITE_LIST_MAX_PAGES = 40
+#: The answers of Graph to the list that do not change on a second try.
+_LIST_REFUSED = frozenset({400, 403, 404})
 
 
 def _mail_invite(raw: bytes) -> MailInvite | None:
@@ -2753,6 +2760,54 @@ class OutlookProvider(BaseEmailProvider):
         """The text of the calendar part of one mail, or None (CE-16c)."""
         found = await self.get_calendar_invite(provider_message_id)
         return None if found is None else found.text
+
+    async def list_invite_ids(
+        self, since: datetime, until: datetime,
+    ) -> list[str]:
+        """The ids of the meeting mail received from *since* to *until*, newest
+        first (CE-16h2).
+
+        Graph keeps the calendar data of an ``eventMessage`` out of the
+        attachments, so a stored row of old Outlook mail has no ``.ics`` row.
+        This list is the only way to find that mail. It reads ``/me/messages``
+        (every folder) with ``$select=id``. Graph gives the ``@odata.type`` of a
+        derived message with every ``$select``, and the type decides, as in
+        :meth:`_parse_graph_message`. It needs only Mail.Read. The caller
+        applies the exact bounds and the folder rules to the stored rows.
+
+        The read stops after :data:`INVITE_LIST_MAX_PAGES` pages. A 429 raises
+        ``ProviderRateLimited``. A 400, 403 or 404 of Graph raises
+        ``ProviderListRefused``. Each other failure raises, a refused token
+        refresh too. A next link that
+        is not a Graph link raises before any request goes to it."""
+        client = await self._get_client()
+        params: dict[str, Any] | None = {
+            "$filter": _received_filter(since, until),
+            "$orderby": "receivedDateTime desc",
+            "$select": "id",
+            "$top": INVITE_LIST_TOP,
+        }
+        url = "/me/messages"
+        found: list[str] = []
+        for _ in range(INVITE_LIST_MAX_PAGES):
+            resp = await client.get(url, params=params)
+            if resp.status_code == 429:
+                raise ProviderRateLimited("Graph refused the list for a rate limit")
+            if resp.status_code in _LIST_REFUSED:
+                raise ProviderListRefused(f"Graph refused the list: {resp.status_code}")
+            resp.raise_for_status()
+            body = resp.json()
+            for item in body.get("value") or []:
+                mid = item.get("id") if isinstance(item, dict) else None
+                if isinstance(mid, str) and item.get("@odata.type") in _INVITE_TYPES:
+                    found.append(mid)
+            link = body.get("@odata.nextLink")
+            if not link:
+                return found
+            url, params = _graph_link(link, "next"), None
+        logger.warning("email.outlook_invite_list_capped pages=%d found=%d",
+                       INVITE_LIST_MAX_PAGES, len(found))
+        return found
 
     async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
         """The calendar part of one mail (CE-16c), with its sender check

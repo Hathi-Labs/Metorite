@@ -20,6 +20,8 @@ index still gives its order to a sort. WS-STU C2a measured it on
 **Measured (KG-3a, 2026-10-28).** On staging, as `acb_app`, the email search
 parsed each of 7243 bodies, and one COUNT took 2.5 to 5 seconds. On 20000
 ladder rows it took 0.46 ms as a superuser and 5.8 seconds as the app role.
+The superuser got the GIN index of migration 72. FS-4 dropped that index
+(see "Drop an index that no read can use" below).
 
 **The pattern: a stored column.** Store the value that the clause computes,
 and test the column. Migration 314 adds `email_messages.fts`, and a trigger
@@ -46,6 +48,42 @@ checked the role of the production gateway.
 **How to check a query.** Run `EXPLAIN (ANALYZE)` as the app role, with the
 tenant bound by `set_config`. A superuser skips the policy and sees an index
 that the app never gets.
+
+## Drop an index that no read can use (FS-4, task 5831)
+
+**Rule.** Do not add a GIN index on `email_messages`. Under FORCE RLS the app
+role gets no index condition from it, and each new mail pays to update it. A
+migration that adds one must carry the comment line
+`-- rls-index-ok: <the read and its role>`.
+
+**What FS-4 dropped.** The migration `<n>_email_messages_drop_fts_gin.sql`
+drops `idx_email_messages_fts` (migration 17) and
+`idx_email_messages_fts_body` (migration 72). On production on 2026-12-09
+they held 32 MB and 194 MB. The first had no scan, and the second had one.
+
+**Why no role can use them.** The search reads
+`COALESCE(em.fts, <the expression>)`. Postgres uses an expression index only
+when the query holds the same expression. `COALESCE(...)` is a different
+expression, so not even a superuser gets these two indexes.
+
+**How to drop an index with no outage.** Use one
+`DROP INDEX CONCURRENTLY IF EXISTS` for each index, and put no BEGIN in the
+file. `scripts/apply_migrations.sh` pipes the file to psql with no single
+transaction, and CONCURRENTLY cannot run inside one. Set `lock_timeout` to
+10 minutes first, as 433 and 635 do.
+
+- The statement takes a SHARE UPDATE EXCLUSIVE lock on the table. Reads and
+  writes of rows go on. VACUUM, ANALYZE and ALTER TABLE wait.
+- It then waits for each transaction that holds a lock on the table. That
+  wait obeys `lock_timeout`.
+- A failed drop can leave the index INVALID. The same statement drops it on
+  the next run.
+- The test ladder (`tests/unit/_tenant_ladder.py`) runs each file in a
+  transaction, so it removes CONCURRENTLY from the statement.
+
+**The fence.** `tests/unit/test_email_messages_no_expression_gin.py` refuses a
+GIN index on `email_messages` in a numbered migration with no note. It also
+pins the statements of the drop file.
 
 ## The form of a tenant policy (task 4420)
 

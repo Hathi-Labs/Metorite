@@ -339,6 +339,11 @@ class Stores:
         #: The 5xx count of each token hash (SBX-5b3), and a read fault.
         self.faults: dict[str, int] = {}
         self.faults_error = False
+        #: The dry write counts (SBX-5c2a): the rows by scope, the dry
+        #: refusals, and a read fault.
+        self.dry_scopes: dict[str, int] = {}
+        self.dry_refusals = 0
+        self.dry_error = False
 
 
 @pytest.fixture
@@ -386,14 +391,21 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             raise ConnectionError("redis is down")
         return int(stores.faults.get(token_sha256, 0))
 
+    async def dry_writes(org: str, token_sha256: str) -> Any:
+        if stores.dry_error:
+            raise ConnectionError("redis is down")
+        return sandbox_dry_writes.DryWrites(scopes=dict(stores.dry_scopes),
+                                            refusals=stores.dry_refusals)
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
 
-    from acb_auth import sandbox_door_faults
+    from acb_auth import sandbox_door_faults, sandbox_dry_writes
 
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(sandbox_dry_writes, "dry_writes", dry_writes)
 
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
@@ -577,6 +589,37 @@ async def test_each_smoke_condition_fails_alone(engine: Any, case: str) -> None:
     assert not result.passed
     assert (result.outcome, result.error_class) == expected
     assert engine.stores.live == set(), "the round revoked its capability on a failure"
+
+
+@pytest.mark.parametrize("case", ["write", "two_scopes", "refusal", "unreadable", "none"])
+async def test_a_dry_count_fails_the_smoke_round(engine: Any, case: str) -> None:
+    """SBX-5c2a (§12.6 B3 part (a), done-when 44). The smoke round reads the
+    dry counts of its token. A dry write and a dry refusal each fail the
+    round with ``smoke_scope_refusal``, and join the refusals of the result.
+    A count that cannot be read fails it with ``smoke_counts_unreadable``.
+    No dry count passes.
+
+    Mutation: drop the dry read, or the dry term of ``_judge`` -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    if case == "write":
+        engine.stores.dry_scopes = {"crm:write": 1}
+    if case == "two_scopes":
+        engine.stores.dry_scopes = {"crm:write": 2, "projects:write": 1}
+    if case == "refusal":
+        engine.stores.dry_refusals = 1
+    if case == "unreadable":
+        engine.stores.dry_error = True
+    result = await _round(engine)
+    if case == "none":
+        assert result.passed, result
+        return
+    assert not result.passed
+    if case == "unreadable":
+        assert result.error_class == ute.COUNTS_UNREADABLE
+        return
+    assert result.error_class == ute.SCOPE_REFUSAL
+    assert result.refusals == {"write": 1, "two_scopes": 3, "refusal": 1}[case]
 
 
 async def test_a_call_count_over_the_cap_fails_condition_3(engine: Any) -> None:
@@ -1280,9 +1323,15 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
 
     # Each smoke round reads its 5xx count (decision 20). The R8 world has no
     # Redis, so the count is faked as the door counts are.
-    from acb_auth import sandbox_door_faults
+    from acb_auth import sandbox_door_faults, sandbox_dry_writes
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", no_faults)
+
+    async def no_dry(org: str, token_sha256: str) -> Any:
+        return sandbox_dry_writes.DryWrites()
+
+    # SBX-5c2a: the dry counts are faked the same way.
+    monkeypatch.setattr(sandbox_dry_writes, "dry_writes", no_dry)
     world = runs_world
     # Task 5539: the resolve of the lock asks a stub of PyPI, never the network.
     stub_pypi(monkeypatch)
@@ -2858,9 +2907,9 @@ if mode == "post":
     seen = [answer.status_code, answer.text[:300]]
 else:
     try:
-        md.Door(timeout_s=30).batch([{"method": "POST", "path": "/crm/leads",
-                                      "body": {"lead_name": "x"}}])
-        seen = ["ran"]
+        out = md.Door(timeout_s=30).batch([{"method": "POST", "path": "/crm/leads",
+                                            "body": {"lead_name": "x"}}])
+        seen = [out[0].get("status"), out[0].get("code")]
     except md.DoorError as exc:
         seen = [exc.status, exc.code]
 print("SEEN " + json.dumps(seen))
@@ -2873,9 +2922,11 @@ with open("/workspace/outputs/result.json", "w", encoding="utf-8") as fh:
 async def test_a_write_in_the_smoke_test_fails_it(real_build: Any) -> None:
     """Done-when 14 and 14b. A plain POST, and a POST to the batch pair
     (``SANDBOX_BATCH_PAIR``), each get 403 ``sandbox_read_only``. Each counts
-    under condition 4, so the round fails. The batch pair refuses because the
-    capability is of the ``smoke`` phase (``sandbox_batch._check_batch``), as
-    the mint of the step engine sets it."""
+    under condition 4, so the round fails. SBX-5c2a (B3 part (a)): the
+    capability is of the ``smoke`` phase, as the mint of the step engine sets
+    it, so the batch is dry (``sandbox_batch._dry_batch``). It answers 200,
+    its row gets 403 ``sandbox_read_only``, and the dry count of
+    ``crm:write`` fails the round. No row runs."""
     real = real_build
 
     def package(n: int) -> dict[str, bytes]:
@@ -5075,6 +5126,73 @@ async def test_a_read_only_tool_mints_no_write_scope(
     assert result.passed, result
     first = w.engine.stores.mints[-1]
     assert first["phase"] == "run" and first["write_scopes"] == ()
+    assert seen.calls == []
+
+
+@pytest.mark.parametrize("case", ["stored", "first_run", "unreadable"])
+async def test_a_stored_read_only_run_that_posts_a_batch_fails(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """SBX-5c2a done-when 46 (§12.6 B3 part (a)). A read-only stored tool
+    mints ``write_scopes=()``, so a batch that it posts is dry. The gateway
+    counts the row, and the run fails with ``run_scope_refusal``. The first
+    run of a build fails the same way. A dry count that cannot be read fails
+    the run with ``run_counts_unreadable``.
+
+    Mutation: let the run step skip the dry read -> red."""
+    w = stored_tool
+    ute = w.ute
+    seen = _fake_watcher(monkeypatch, w)
+    if case == "first_run":
+        async with ute.start_build({"crm:read"}) as build:
+            passing(w.broker)
+            write_package(build.tool_data / "pkg", package_files())
+            assert (await build.run_smoke()).passed
+            w.engine.stores.dry_scopes = {"crm:write": 1}
+            result = await build.first_run(INPUTS)
+        assert not result.passed and result.error_class == "run_scope_refusal", result
+        assert result.refusals == 1
+        assert w.engine.stores.mints[-1]["write_scopes"] == ()
+        return
+    if case == "stored":
+        w.engine.stores.dry_scopes = {"crm:write": 1}
+    else:
+        w.engine.stores.dry_error = True
+    told = await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
+    code = {"stored": "run_scope_refusal", "unreadable": "run_counts_unreadable"}[case]
+    assert told.startswith("The run of version 1 of the package"), told
+    assert f"({code})" in told, told
+    (mint,) = w.engine.stores.mints
+    assert mint["write_scopes"] == () and seen.calls == []
+
+
+async def test_a_studio_build_first_run_mints_no_write_scope(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5c2a done-when 46b. The run step mints the write scopes of the
+    checked copy only for a stored version. A Studio build has an app id and
+    no version, so its first run mints no write scope and runs no watcher,
+    also when its checked copy holds a write scope.
+
+    Mutation: key the write mint on ``app_id`` again -> red (the mint
+    takes ``crm:write`` with no version)."""
+    import dataclasses as _dc
+
+    w = stored_tool
+    ute = w.ute
+    seen = _fake_watcher(monkeypatch, w)
+    async with ute.start_build({"crm:read"}, app_id=STORED_PKG) as build:
+        assert build.app_id == STORED_PKG and build.version is None
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files())
+        assert (await build.run_smoke()).passed
+        copy = build.checked
+        assert copy is not None
+        build.checked = _dc.replace(copy, package=_dc.replace(
+            copy.package, write_scopes=("crm:write",)))
+        result = await build.first_run(INPUTS)
+    assert result.passed, result
+    first = w.engine.stores.mints[-1]
+    assert first["phase"] == "run" and first["write_scopes"] == ()
+    assert first["app_id"] is None and first["version"] is None
     assert seen.calls == []
 
 
