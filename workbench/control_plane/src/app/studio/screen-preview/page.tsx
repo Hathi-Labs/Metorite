@@ -49,6 +49,7 @@ import {
   withRender,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import type { ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -169,6 +170,12 @@ interface Paint {
 
 const NO_PAINT: Paint = { painted: false, note: "" };
 
+/** Main's body of a check: the six keys of a compile verdict, with no `rendered` (STU-LAND, task 5554). */
+function compileOnly(body: CheckBody): CheckBody {
+  const { rendered: _rendered, ...six } = body;
+  return six;
+}
+
 interface DraftCellProps {
   entry: string;
   sha: string | null;
@@ -225,6 +232,8 @@ function DraftCell({ entry, sha, map, door, onNavigate, show, record }: DraftCel
  */
 function DraftPreview({ pkg }: { pkg: string }) {
   const router = useRouter();
+  // STU-LAND (task 5554): the fact of the server for this org. Off, each cell stores its compile as on main.
+  const codeFirst = useStudioCodeFirstOn();
   const detail = useCachedResource(`studio:screen-preview:pkg:${pkg}`, () => getPackage(pkg));
   const pkgRead: DraftPackageRead = { access: detail.data?.access, failed: !!detail.error };
   // A viewer reads no file (acceptance 4): the key stays null until the page knows the owner.
@@ -257,14 +266,15 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const show = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
     setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
   }, []);
-  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint) => {
+  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint | null) => {
     const now = latest.current;
     if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
     const made = checkBody(outcome.entry, basedOn, outcome);
     if (!made) return;
-    // STU-LAND (task 5554): the body holds the verdict of the first paint (STU-CF-R3). A compile error stays
-    // as it is. An ok compile that drew nothing is not ok.
-    const body = withRender(made, paint.painted, paint.note);
+    // STU-LAND (task 5554): on STUDIO_CODE_FIRST_ORGS the body holds the verdict of the first paint (STU-CF-R3). A
+    // compile error stays as it is, and an ok compile that drew nothing is not ok. Off (`paint` null), the body is
+    // main's: the six keys of a compile verdict.
+    const body = paint ? withRender(made, paint.painted, paint.note) : compileOnly(made);
     const offer = offerCheck(sends.current, body);
     sends.current = offer.ledger;
     if (offer.send) send(body);
@@ -353,7 +363,19 @@ function DraftPreview({ pkg }: { pkg: string }) {
             return (
               <div key={entry} className="contents" data-screen-entry={entry} data-check={check ? (check.ok ? "ok" : "failed") : "none"}>
                 <Cell title={screenName(entry)} note={entry}>
-                  <DraftCell entry={entry} sha={sha} map={map} door={door} onNavigate={navigate} show={show} record={record} />
+                  {codeFirst ? (
+                    <DraftCell entry={entry} sha={sha} map={map} door={door} onNavigate={navigate} show={show} record={record} />
+                  ) : (
+                    <CustomScreen
+                      screenId={`draft-${screenName(entry)}`}
+                      files={map}
+                      entry={entry}
+                      door={door}
+                      onNavigate={navigate}
+                      author
+                      onResult={(outcome) => { show(sha, outcome); record(sha, outcome, null); }}
+                    />
+                  )}
                 </Cell>
               </div>
             );

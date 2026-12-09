@@ -51,6 +51,7 @@ import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -168,6 +169,8 @@ function Off() {
 
 function Ide({ pkg }: { pkg: string }) {
   const router = useRouter();
+  // STU-LAND (task 5554): the fact of the server for this org. Off, the IDE stores no check of its own, as on main.
+  const codeFirst = useStudioCodeFirstOn();
   // The same delete as the app page. A deleted app returns to the library.
   const remove = usePackageDelete(pkg, () => router.replace("/studio"));
   const params = useSearchParams();
@@ -461,7 +464,8 @@ function Ide({ pkg }: { pkg: string }) {
 
   // STU-CF-R2: the author check of the draft screens. It draws nothing that the member sees. It compiles each
   // saved screen, runs it, and PUTs the result to `/files/check`, so Mira gets an answer with no click.
-  const checker = CODE_SCREENS_ON ? <DraftScreenChecker pkg={pkg} /> : null;
+  // STU-LAND (task 5554): only for an org on STUDIO_CODE_FIRST_ORGS. Off, no hidden check runs, as on main.
+  const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}

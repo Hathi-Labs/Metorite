@@ -59,6 +59,7 @@ import {
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
 import { DRAFT_PAGE_LINE, pageDoorFor } from "@/lib/studio/draftFrame";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
   READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
@@ -117,14 +118,16 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // page draws no edit, no delete and no IDE for it.
   const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions),
     [detail.data?.access, detail.data?.actions]);
-  // STU-CF-R3: a draft has no records, so its page reads the app's own samples. A live app keeps the real door.
+  // STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a draft has no records, so its page
+  // reads the app's own samples. A live app keeps the real door. Each other org reads the real door, as on main.
+  const codeFirst = useStudioCodeFirstOn();
   const d = detail.data;
   const door = useMemo(
-    () => (d ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions)) : null),
+    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions)) : keeper(pkg, controls.actions)) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+    [codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
   );
-  const draftLine = d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
+  const draftLine = codeFirst && d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);

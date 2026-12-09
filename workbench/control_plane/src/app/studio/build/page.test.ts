@@ -332,8 +332,9 @@ describe("/studio/build", () => {
     expect(users.sort()).toEqual(["app/studio/screen-preview/page.tsx", "components/studio/DraftScreenChecker.tsx"]);
     const preview = readFileSync(new URL("../screen-preview/page.tsx", here), "utf8");
     expect(preview.match(/sendScreenCheck\(/g)).toHaveLength(1);
-    // STU-LAND (task 5554): the body that `checkBody` made goes out with the verdict of its first paint.
-    expect(preview).toMatch(/const made = checkBody\(outcome\.entry, basedOn, outcome\);\s*if \(!made\) return;[\s\S]*?const body = withRender\(made, paint\.painted, paint\.note\);/);
+    // STU-LAND (task 5554): the body that `checkBody` made goes out with the verdict of its first paint on the
+    // code-first fact, and with main's six keys off it.
+    expect(preview).toMatch(/const made = checkBody\(outcome\.entry, basedOn, outcome\);\s*if \(!made\) return;[\s\S]*?const body = paint \? withRender\(made, paint\.painted, paint\.note\) : compileOnly\(made\);/);
     for (const f of ["useDraftFiles.ts", "draftFilesState.ts", "filePaths.ts"]) expect(lib(f)).not.toMatch(/\bfetch\(|XMLHttpRequest|sendBeacon|localStorage|sessionStorage/);
     expect(lib("useDraftFiles.ts")).toContain("useLeaveGuard(dirty");
     // No token and no secret in the client state.

@@ -244,3 +244,18 @@ describe("STU-D5-W2: the frame draws a calendar view", () => {
     expect(frame).toContain("openRecord(s, model.object, rid)");
   });
 });
+
+// STU-LAND (task 5554), items 9 and 3 of the verifier: the mixed state (custom screens on, the org off code first).
+describe("the app page and the IDE off the code-first fact", () => {
+  it("reads the real door for a draft, as on main, and shows no sample line", () => {
+    // Mutation: read the sample door or draw the draft line with the fact off -> red.
+    expect(page).toContain("const codeFirst = useStudioCodeFirstOn();");
+    expect(page).toContain("(codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions)) : keeper(pkg, controls.actions))");
+    expect(page).toContain("const draftLine = codeFirst && d?.draft ?");
+  });
+  it("mounts no hidden check in the IDE, so no check that main never wrote is stored", () => {
+    const ide = readFileSync(new URL("../build/page.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(ide).toContain("const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;");
+    expect(ide).toContain("const codeFirst = useStudioCodeFirstOn();");
+  });
+});
