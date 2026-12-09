@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { FLOW_STATES, type FlowState } from "@/lib/statusAccent";
+
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import {
   CHECK_ERRORS,
@@ -26,6 +28,7 @@ import {
   isInstallLine,
   parseShellResult,
   tailOf,
+  termChipOf,
   terminalOf,
 } from "@/lib/studio/terminalView";
 
@@ -164,5 +167,23 @@ describe("the duration", () => {
     expect(durationWord(820)).toBe("820 ms");
     expect(durationWord(6200)).toBe("6.2 s");
     expect(durationWord(null)).toBeNull();
+  });
+});
+
+describe("the exit chip on the black block", () => {
+  const states = Object.keys(FLOW_STATES) as FlowState[];
+
+  it.each(states)("%s takes a --term-* ink, never a mode token", (state) => {
+    const cls = termChipOf(state);
+    expect(cls).toMatch(/\btext-term-[a-z]+\b/);
+    expect(cls).toMatch(/\bborder-term-[a-z]+\/\d+\b/);
+    // A mode token flips with the mode, and the red went dark on black in light mode.
+    expect(cls).not.toMatch(/\b(?:text|border)-(?:destructive|success|warning|info|primary|muted-foreground)\b/);
+  });
+
+  it("red and green stay apart, so a failed run never reads as a passed one", () => {
+    expect(termChipOf("failed")).toContain("text-term-error");
+    expect(termChipOf("ok")).toContain("text-term-success");
+    expect(termChipOf("running")).toContain("text-term-running");
   });
 });

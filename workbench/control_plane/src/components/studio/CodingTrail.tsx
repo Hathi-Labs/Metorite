@@ -44,7 +44,7 @@ import {
   type ThinkingContainerProps,
 } from "@/components/ThinkingContainer";
 import Button from "@/components/ui/Button";
-import { FLOW_STATES, flowStateTermChip } from "@/lib/statusAccent";
+import { FLOW_STATES } from "@/lib/statusAccent";
 import { codingStepOpens, hasCodingDetail, nowLineOf, nowText, type CodingTrailValue } from "@/lib/studio/codingTrail";
 import { openInIde, useCanOpenInIde } from "@/lib/studio/ideFileOpener";
 import { countsOf, type StudioFileChange } from "@/lib/studio/studioSteps";
@@ -55,6 +55,7 @@ import {
   copyText,
   durationWord,
   tailOf,
+  termChipOf,
   terminalOf,
   type TermLine,
   type TerminalView,
@@ -160,7 +161,7 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-term-fg/10 px-2.5 py-1 text-[10px]">
         <span
           data-exit-chip={view.state}
-          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${flowStateTermChip(view.state)}`}
+          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${termChipOf(view.state)}`}
         >
           <AppIcon name={chip.icon} size={10} className={running ? "motion-safe:animate-spin" : ""} />
           {view.word}

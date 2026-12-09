@@ -18,7 +18,7 @@
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { parseRunResult, withoutRefMarker } from "@/lib/computeRun";
 import { withoutFrame } from "@/lib/readout";
-import type { FlowState } from "@/lib/statusAccent";
+import { FLOW_STATES, type AccentHue, type FlowState } from "@/lib/statusAccent";
 import { plural, resultObject, resultText, resultWord } from "@/lib/studio/studioSteps";
 import { bareToolName, commandOf, describeToolStep, isRunStep, scriptOf, type ToolStep } from "@/lib/toolSteps";
 
@@ -279,6 +279,28 @@ export function tailOf(lines: readonly TermLine[], n = TAIL_LINES): { head: Term
   const start = lines.length - n;
   const head = lines.slice(0, start).filter((l) => l.tone === "install").slice(0, INSTALL_LINES);
   return { head, hidden: start - head.length, tail: lines.slice(start) };
+}
+
+/**
+ * The hue of a flow state (`statusAccent.FLOW_STATES`, the one vocabulary) as ink of the black block.
+ * The block is black in both modes, so a mode token such as `text-destructive` goes dark on it in
+ * light mode. Each hue maps to a `--term-*` ink that `contrast.test.ts` measures on `--term-bg`.
+ *
+ * ⚠️ It lives here and not in `statusAccent.ts`: the Studio kit reads that file, and the frame
+ * stylesheet of a screen may hold no `--term-*` utility (`frameRuntime.test.ts`).
+ */
+const TERM_INK: Record<AccentHue, string> = {
+  gray: "border-term-muted/40 text-term-muted",
+  red: "border-term-error/50 text-term-error",
+  amber: "border-term-command/50 text-term-command",
+  green: "border-term-success/50 text-term-success",
+  blue: "border-term-running/50 text-term-running",
+  violet: "border-term-keyword/50 text-term-keyword",
+};
+
+/** The exit chip of a terminal block: its border and its ink, for a flow state. */
+export function termChipOf(state: FlowState): string {
+  return TERM_INK[FLOW_STATES[state].hue];
 }
 
 /** The text that Copy puts on the clipboard: the command, then each line of output. */
