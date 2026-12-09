@@ -8,6 +8,7 @@ import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
 import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
+import MAIN_SDK from "./__fixtures__/mainScreenSdk.json";
 import {
   APP_METHOD_NAMES,
   BridgeCallError,
@@ -296,7 +297,8 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 }
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
-function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }) {
+// STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -335,7 +337,7 @@ function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }) 
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce, me });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -1036,5 +1038,33 @@ describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
     expect(asked).toBe(0);
     await expect(run({ method: "door.run", args: ["object:quote.create", { title: "x" }] })).resolves.toEqual({ ok: true });
     expect(asked).toBe(1);
+  });
+});
+
+// ── STU-LAND (task 5554): off the code-first fact the SDK is main's, byte for byte ────────────────────
+describe("the screen SDK off STUDIO_CODE_FIRST_ORGS (STU-LAND)", () => {
+  it("is main's script, byte for byte, with or without a viewer", () => {
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce })).toBe(script);
+    expect(buildScreenSdk({ slug, nonce, codeFirst: false, me: { email: "a@b.in", name: "A" } })).toBe(script);
+    // Mutation: fill a code-first part with the flag off -> red.
+    expect(script).not.toMatch(/VIEWER|MEMBER_WORDS|DEV_REASON|rendered|err\.hint|e\.hint/);
+  });
+
+  it("on the fact, holds cc.me, cc.rendered and the member words, and no marker stays", () => {
+    const on = buildScreenSdk({ slug: "screen:Visits", nonce: "n", codeFirst: true, me: { email: "a@b.in", name: "A" } });
+    expect(on).toContain("me: VIEWER,");
+    expect(on).toContain("rendered: function (painted, note)");
+    expect(on).toContain("e.hint = String(message);");
+    for (const sdk of [on, buildScreenSdk({ slug: "s", nonce: "n" })]) expect(sdk).not.toMatch(/__CF_[A-Z]+__/);
+  });
+
+  it("off, cc holds the door only and an error keeps main's message", async () => {
+    const { win, reply, posted } = runScreenSdk("n-off", { email: "a@b.in", name: "A" }, false);
+    const cc = win.cc as Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>;
+    expect(Object.keys(cc)).toEqual(["door"]);
+    const q = cc.door.read({ action: "object:visit.list" });
+    reply({ __ccsdk: true, id: posted[posted.length - 1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
+    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
   });
 });

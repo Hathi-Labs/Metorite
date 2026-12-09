@@ -531,7 +531,8 @@ describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
     const before = g.window;
     const refuse = (reason: string) => Object.assign(new Error("The door refused the call."), { code: "door_refused", reason });
     let fail: Error = refuse('Unknown action "ticket_list". Read rows with door.read({action: "object:ticket.list"}).');
-    g.window = { cc: { door: { read: async () => { throw fail; }, run: async () => { throw fail; } } } };
+    // STU-LAND (task 5554): the SDK of a code-first org holds `cc.me`, so this is the arm on the fact.
+    g.window = { cc: { me: { email: "", name: "" }, door: { read: async () => { throw fail; }, run: async () => { throw fail; } } } };
     const logged: unknown[][] = [];
     const real = console.error;
     console.error = (...a: unknown[]) => { logged.push(a); };
@@ -546,6 +547,37 @@ describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
       await expect(door.read({ action: "object:visit.list" })).rejects.toBe(fail);
       await door.run("object:visit.delete", { id: "a" });
       expect(logged).toEqual([]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
+  });
+
+  it("off the code-first fact keeps main's contract: no log, main's words, the rows as given and no door.me (STU-LAND)", async () => {
+    // Mutation: read the fact from anything but `cc.me`, or log, wrap the rows or set `door.me` with it off -> red.
+    const { frameDoor } = await import("./screenRuntime");
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const fail = Object.assign(new Error("The door refused the call."), {
+      code: "door_refused", reason: 'Unknown action "ticket_list". Read rows with door.read({action: "object:ticket.list"}).',
+    });
+    const rows = [{ id: "a" }];
+    let read: () => Promise<unknown> = async () => { throw fail; };
+    g.window = { cc: { door: { read: () => read(), run: async () => { throw fail; } } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      expect("me" in door).toBe(false);
+      await expect(door.read({ action: "ticket_list" })).rejects.toBe(fail);
+      // Main's refusedWords: the reason of the door first.
+      expect(await door.run("quote_create", {})).toEqual({ ok: false, message: fail.reason });
+      expect(logged).toEqual([]);
+      read = async () => rows;
+      const got = await door.read({ action: "object:visit.list" });
+      expect(got).toBe(rows);
+      expect(Object.keys(got)).toEqual(["0"]);
     } finally {
       console.error = real;
       g.window = before;

@@ -100,8 +100,12 @@ describe("no credential enters the frame (S3, S4)", () => {
 describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("brokers each call with the screen dispatcher, never the App Runtime methods", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bdispatcher\b[^}]*\}\)/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate/);
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me })");
+    // STU-LAND (task 5554): the door of the bridge is the door, or the door with no vet off the code-first fact.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate/);
+    // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })");
+    expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
+    expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
   });
 
@@ -151,7 +155,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);

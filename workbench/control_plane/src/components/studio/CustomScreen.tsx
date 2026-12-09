@@ -65,6 +65,7 @@ import {
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
@@ -116,6 +117,11 @@ interface ScreenJob {
   nonce: string;
   /** STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member. */
   me: ScreenMe;
+  /**
+   * STU-LAND (task 5554). The `studio_code_first` fact of the org. Off, the frame is main's: main's SDK with no `cc.me`,
+   * no CSS of the screen's own classes, main's icon list and a door with no `vet`. A flip starts a new compile.
+   */
+  codeFirst: boolean;
   attempt: number;
 }
 
@@ -184,6 +190,15 @@ function createDispatcherSlot() {
   };
 }
 
+/**
+ * The door with no `vet` (STU-LAND, task 5554). Each other member stays, with its own `this`, so the door of an org off
+ * the code-first fact answers an unknown action as on main.
+ */
+export function withoutVet(door: StudioDataDoor): StudioDataDoor {
+  if (!door.vet) return door;
+  return new Proxy(door, { get: (t, k, r) => (k === "vet" ? undefined : Reflect.get(t, k, r)) });
+}
+
 export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
@@ -195,7 +210,12 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     () => (door.me ? { email: sessionEmail, name: sessionName } : meOf(sessionEmail)),
     [door.me, sessionEmail, sessionName],
   );
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, attempt }), [files, entry, screenId, nonce, me, attempt]);
+  const codeFirst = useStudioCodeFirstOn();
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, codeFirst, attempt }),
+    [files, entry, screenId, nonce, me, codeFirst, attempt]);
+  // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
+  // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
+  const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
   // The callback of the render that started a job. A layout effect sets it before the compile effect runs.
   const resultRef = useRef(onResult);
   useLayoutEffect(() => {
@@ -232,13 +252,13 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
-    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href), ask });
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
     };
-  }, [door, frameJob, slot, canAsk]);
+  }, [bridgeDoor, frameJob, slot, canAsk]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);
@@ -348,9 +368,12 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setState({ phase: "failed", error });
         return;
       }
-      const css = result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
-      setState({ phase: "ready", html, icons: screenIconNames(files) });
+      // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
+      // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
+      const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })
+        + frameMarkup([runtime.js, ...vendorJs, result.js], css);
+      setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst) });
     })();
     return () => {
       live = false;

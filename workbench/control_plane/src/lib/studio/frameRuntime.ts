@@ -99,15 +99,21 @@ const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
  * names that the kit blocks draw by themselves. A name computed at run time is
  * not seen. `files` maps each path of the screen to its source.
  */
-export function screenIconNames(files: Readonly<Record<string, string>>): string[] {
+export function screenIconNames(files: Readonly<Record<string, string>>, codeFirst = true): string[] {
   const out = new Set<string>();
   for (const src of Object.values(files)) {
     for (const n of iconsUsedIn(src)) out.add(n);
     for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
   }
-  for (const n of KIT_ICON_NAMES) out.add(n);
+  // STU-LAND (task 5554): off the code-first fact, the frame gets main's icon list, with no icon of the studio kit.
+  for (const n of KIT_ICON_NAMES) if (codeFirst || !STUDIO_KIT_ICON_NAMES.has(n)) out.add(n);
   return [...out];
 }
+
+/** The icons that the studio kit added to {@link KIT_ICON_NAMES} (STU-CF-R1 and KIT2). Off the code-first fact, none. */
+export const STUDIO_KIT_ICON_NAMES: ReadonlySet<string> = new Set([
+  "ChevronLeft", "ChevronRight", "Upload", "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
+]);
 
 /**
  * Text that a file of the kit closure may not hold. The frame has no network

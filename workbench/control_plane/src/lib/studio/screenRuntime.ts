@@ -47,6 +47,28 @@ interface ScreenSdk {
   rendered?: (painted: boolean, note?: string) => void;
 }
 
+/**
+ * STU-LAND (task 5554). True when the parent built the SDK for an org on STUDIO_CODE_FIRST_ORGS: only that SDK holds
+ * `cc.me`. Off, the runtime keeps main's contract: the rows as the door gave them, main's words of a refused change,
+ * no `door.me`, no paint report and no layout lint.
+ */
+function codeFirstFrame(): boolean {
+  try {
+    const cc = (window as unknown as { cc?: object }).cc;
+    return !!cc && Object.prototype.hasOwnProperty.call(cc, "me");
+  } catch {
+    return false;
+  }
+}
+
+/** Main's words of a refused change: the reason of the door, else the message of the SDK. */
+function mainRefusedWords(err: unknown): string {
+  const e = err as { reason?: unknown; message?: unknown } | null;
+  if (e && typeof e.reason === "string" && e.reason) return e.reason;
+  if (e && typeof e.message === "string" && e.message) return e.message;
+  return "The change did not run.";
+}
+
 /** Tell the page that the first paint held something (`painted`), or nothing or a crash. Never throws. */
 function reportRender(painted: boolean, note?: string): void {
   try {
@@ -126,28 +148,31 @@ function sdk(): ScreenSdk {
 
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
+  const on = codeFirstFrame();
   return {
     scope: "screen:frame",
     // STU-CF-R4: the viewer. A screen that reads `door.me` gets what `useMe()` gives, and never a name that is made up.
-    me: useMe(),
+    // Off the code-first fact the door has no `me`, as on main.
+    ...(on ? { me: useMe() } : {}),
     async read(source: StudioSource): Promise<Row[]> {
       let rows: unknown;
       try {
         rows = await sdk().door.read(source);
       } catch (err) {
-        logUnknownAction(err);
+        if (on) logUnknownAction(err);
         throw err;
       }
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
       // The rows also answer `ok`, `rows` and `records`, the shape a model often writes for a read (task 5554).
-      return readResult(rows as Row[]);
+      // Off the code-first fact the rows are the array that the door gave, as on main.
+      return on ? readResult(rows as Row[]) : (rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
-        logUnknownAction(err);
-        return { ok: false, message: refusedWords(err) };
+        if (on) logUnknownAction(err);
+        return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
       }
     },
   };
@@ -190,7 +215,10 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   }
   const screen = createElement(Screen, { door: frameDoor() });
   ReactDOMClient.createRoot(el).render(
-    createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen), createElement(RenderBeacon)),
+    // STU-LAND (task 5554): the paint report and the layout lint are for a code-first org. Off, the tree is main's.
+    codeFirstFrame()
+      ? createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen), createElement(RenderBeacon))
+      : createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
   );
 }
 

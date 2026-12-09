@@ -17,7 +17,10 @@ import * as esbuild from "esbuild";
 import { compile } from "tailwindcss";
 import { describe, expect, it } from "vitest";
 
+import MAIN_SDK from "@/app/build/apps/lib/__fixtures__/mainScreenSdk.json";
+import { buildScreenSdk } from "@/app/build/apps/lib/ccBridge";
 import { buildScreenVendors, screenTailwindInput } from "./frameBuild";
+import { STUDIO_KIT_ICON_NAMES, frameMarkup, screenIconNames } from "./frameRuntime";
 import {
   SCREEN_VENDOR_IMPORTS,
   SCREEN_VENDOR_SPECS,
@@ -151,4 +154,37 @@ describe("the CSS of a screen's own classes", () => {
     expect(r.css).not.toMatch(/oklch\(|#[0-9a-f]{3,8}\b|rgb\(/i);
     expect(r.css).toMatch(/\.bg-primary/);
   });
+});
+
+// ── STU-LAND (task 5554), item 4 of the verifier: off the code-first fact, a live screen's frame is main's ────
+describe("the frame of a live screen off STUDIO_CODE_FIRST_ORGS", () => {
+  const themeCss = screenTailwindInput(ROOT);
+  const tw = { api: { compile: (css: string, o?: Record<string, unknown>) => compile(css, o as never) } as never, themeCss };
+
+  it("loads no library and holds no CSS of its own classes, so the frame is main's assembly", async () => {
+    // A screen as a member wrote it before the kit: it imports no curated library, and it names a class that kit.css
+    // does not hold. The compile of today gives it CSS of its own classes, and on the fact that CSS joins the frame.
+    const src = 'import { useState } from "react";\nexport default function S() { const [n] = useState(1); return <div className="grid grid-cols-3 gap-4">{n}</div>; }\n';
+    const r = await compileWithEsbuild(node, screen(src), "index.tsx", tw);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (!r.ok) return;
+    // Lazy: a screen that imports no curated library gets no library file, so no library reaches its frame.
+    expect(r.vendors).toEqual([]);
+    expect(await loadScreenVendors(r.vendors)).toEqual([]);
+    expect(r.css).toMatch(/\.grid-cols-3/);
+    // The frame as CustomScreen builds it with the fact off: main's SDK, then the runtime and the screen code, and the
+    // kit CSS only. The runtime asset is the one file of every org, so it is held fixed here.
+    const RUNTIME = { js: "/* runtime */", css: "/* kit */" };
+    const codeFirst = false as boolean; // the expression of CustomScreen, with the fact off
+    const css = codeFirst && r.css ? `${RUNTIME.css}\n${r.css}` : RUNTIME.css;
+    const off = buildScreenSdk({ slug: MAIN_SDK.slug, nonce: MAIN_SDK.nonce, codeFirst: false })
+      + frameMarkup([RUNTIME.js, ...(await loadScreenVendors(r.vendors)), r.js], css);
+    const main = MAIN_SDK.script + frameMarkup([RUNTIME.js, r.js], RUNTIME.css);
+    expect(off).toBe(main);
+    expect(off).not.toContain("grid-cols-3 {");
+    // And main's icon list: no icon of the studio kit reaches the frame of a screen that names none.
+    const icons = screenIconNames(screen(src), false);
+    for (const n of STUDIO_KIT_ICON_NAMES) expect(icons).not.toContain(n);
+    expect(screenIconNames(screen(src), true)).toEqual(expect.arrayContaining([...STUDIO_KIT_ICON_NAMES]));
+  }, 120_000);
 });
