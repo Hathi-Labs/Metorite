@@ -617,6 +617,7 @@
       "tests/unit/test_studio_expr.py",
       "tests/unit/test_studio_field_claims_r8.py",
       "tests/unit/test_studio_file_field_check_r8.py",
+      "tests/unit/test_studio_file_upload_r8.py",
       "tests/unit/test_studio_folder_r8.py",
       "tests/unit/test_studio_formula_r8.py",
       "tests/unit/test_studio_hierarchy_r8.py",
