@@ -2304,10 +2304,9 @@ _WAIT_SHARE_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), measured AS (
            coalesce(w.wait_s, 0) AS person_s,
            """ + RUN_AGENT_SECONDS_SQL + """ AS agent_s
       FROM seen
-      JOIN pm_agent_runs r ON r.id = seen.id
+      JOIN pm_agent_runs r ON r.id = seen.id AND r.task_id IS NOT NULL
      """ + run_time_joins_sql() + """
      WHERE r.organization_id = CAST(:vis_org AS uuid)
-       AND r.task_id IS NOT NULL
        AND """ + RUN_MEASURED_SQL + """
        AND coalesce(r.ended_at, r.last_activity_at) >= """ + _TODAY_UTC + """
 ), finished AS (
