@@ -160,6 +160,122 @@ def elevated_launch(
     return launch
 
 
+def macos_launch(
+    executable: str | None = None,
+    frozen: bool | None = None,
+    runner: Callable[[list[str], float], int] | None = None,
+    wait_s: float = SETUP_TIMEOUT_S,
+) -> Launch:
+    """CONN-3c: a ``Launch`` for macOS. It runs ``setup-link --macos
+    --url-file`` as the same person, with no consent prompt, because that
+    person owns the data folder. The spawn goes through ``macos.launchagent``
+    (no shell, a limited environment). It raises ``TimeoutError`` or
+    ``OSError`` like :func:`elevated_launch`."""
+    import sys
+
+    from tally_bridge.macos import launchagent
+
+    exe = sys.executable if executable is None else executable
+    packed = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    run = runner or launchagent.run_timed
+    prefix = [exe] if packed else [exe, "-m", "tally_bridge"]
+
+    def launch(url_file: Path) -> int:
+        return run([*prefix, "setup-link", "--macos", "--url-file", str(url_file)], wait_s)
+
+    return launch
+
+
+def refresh_icon(tray: Tray, icon: Any, make_image: Callable[[str], Any]) -> bool:
+    """One poll: read the file, and show the new state on *icon* (image and
+    title). Returns True when the state changed."""
+    state = tray.tick()
+    if state is None:
+        return False
+    icon.icon = make_image(state)
+    icon.title = title(state, tray.closed)
+    return True
+
+
+def click_icon(tray: Tray, icon: Any) -> str | None:
+    """A click: open the setup page. A failure shows its plain sentence in
+    a notification. When ``icon.notify`` fails, the person sees nothing, and
+    the sentence goes to the log only. Returns the sentence, or None."""
+    note = tray.click()
+    if note:
+        try:
+            icon.notify(note, title(tray.state, tray.closed))
+        except Exception:
+            log.warning("%s", note)
+    return note
+
+
+def background_click(
+    tray: Tray, icon: Any, starter: Callable[..., Any] | None = None
+) -> Callable[[], bool]:
+    """The menu callback of "Open setup". The macOS back end runs a menu
+    callback on the main thread, and ``setup-link`` can take 60 seconds. So
+    the callback starts :func:`click_icon` on a daemon thread and returns at
+    once. One click runs at a time: a click while one runs does nothing.
+    The callback returns True when it started a click. A worker error goes
+    to the log, and the icon stays alive."""
+    import threading
+
+    make = starter or threading.Thread
+    busy = threading.Lock()
+
+    def work() -> None:
+        try:
+            click_icon(tray, icon)
+        except Exception:
+            log.exception("the setup click failed")
+        finally:
+            busy.release()
+
+    def handler() -> bool:
+        if not busy.acquire(blocking=False):
+            return False
+        try:
+            make(target=work, daemon=True).start()
+        except BaseException:
+            busy.release()
+            raise
+        return True
+
+    return handler
+
+
+def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cover - macOS only
+    """CONN-3c: the menu-bar icon. It uses the macOS back end of ``pystray``,
+    with no Windows mutex (``launchd`` starts one copy). It runs until Quit."""
+    import threading
+
+    import pystray
+
+    tray = Tray(status_path, lambda: open_setup_page(launch))
+    stop = threading.Event()
+    on_click = None
+    icon = pystray.Icon(
+        "tally_bridge",
+        _image(tray.state),
+        title(tray.state, tray.closed),
+        menu=pystray.Menu(
+            pystray.MenuItem("Open setup", lambda *_: on_click(), default=True),
+            pystray.MenuItem("Quit", lambda *_: (stop.set(), icon.stop())),
+        ),
+    )
+
+    on_click = background_click(tray, icon)
+
+    def poll() -> None:
+        while not stop.wait(POLL_S):
+            refresh_icon(tray, icon, _image)
+
+    threading.Thread(target=poll, daemon=True).start()
+    icon.run()
+    return 0
+
+
 def _is_local(url: str) -> bool:
     """Only ``http://127.0.0.1:<port>/...``, with no user name or password."""
     try:
@@ -259,4 +375,16 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
     return 0
 
 
-__all__ = ["Tray", "elevated_launch", "open_setup_page", "run_tray", "setup_link_params", "title"]
+__all__ = [
+    "Tray",
+    "background_click",
+    "click_icon",
+    "elevated_launch",
+    "macos_launch",
+    "open_setup_page",
+    "refresh_icon",
+    "run_tray",
+    "run_tray_macos",
+    "setup_link_params",
+    "title",
+]

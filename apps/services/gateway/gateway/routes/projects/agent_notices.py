@@ -34,6 +34,12 @@ The rules:
 * Delivery goes only to the run's OWN agent: the same member, the same client
   stamp, the same connection and the same MCP session (SW-7). A person never
   receives a notice.
+
+SW-64b (task 5620, §5.11) adds two reads of the table, and no write.
+:func:`steer_unread_of` gives a run read and a map node the key
+``steer_unread`` (the line "Steer not read"). :func:`unread_bell_sql` and
+:func:`unread_bell_still_sql` give step 6 of the sweep the notices that get
+ONE bell to their sender. :func:`steer_unread_sql` is the one rule of both.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ import re
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.projects.agent_runs import (
     _ENABLED,
@@ -602,11 +609,132 @@ async def mark_read(db: Any, run: Any, user: UserContext, kind: str, body: str |
         await db.execute(text(_MARK_SQL), {"rid": str(run.id), "ids": ids})
 
 
+# ── "Steer not read" and one bell to the sender (SW-64b, task 5620) ─────────
+#
+# A derived field and one bell. No table, no column and no loop: the line is a
+# read of this table, and the bell is step 6 of the SW-10a sweep tick
+# (``gateway/agent_run_sweep.py``). This module keeps the SQL of the table.
+
+#: SW-64b. The kinds that count: the ones that a person sends. ``watch``,
+#: ``request`` and ``task_changed`` never count, and a row with no
+#: ``sender_email`` (a run sender) never counts.
+STEER_UNREAD_KINDS: tuple[str, ...] = POST_KINDS
+#: SW-64b. The age in seconds of an unread steer before the line shows and the
+#: bell goes, by the clock of the database.
+STEER_UNREAD_AFTER_S = 600
+#: SW-64b. The key of a run read and of a map session node. Absent while
+#: ``AGENT_NOTICES_ORGS`` does not hold the bound org.
+STEER_UNREAD_KEY = "steer_unread"
+#: SW-64b. The meta key of the marker row of a bell on the task timeline.
+UNREAD_BELL_META_KEY = "agent_notice_unread"
+#: SW-64b. The most notices that one org bells in one tick, the oldest first.
+UNREAD_BELL_MAX = 200
+
+
+def steer_unread_sql(n: str, r: str) -> str:
+    """The ONE rule of a counted notice, in SQL over the notice alias *n* and
+    the run alias *r* (SW-64b): a steer or a pause from a person, not read,
+    at least :data:`STEER_UNREAD_AFTER_S` seconds old by the database clock,
+    on a task run of the same org whose status is in
+    :data:`NOTICE_STATUSES`. A run that stops, ends or is deleted ends it."""
+    kinds = ", ".join(f"'{k}'" for k in STEER_UNREAD_KINDS)
+    statuses = ", ".join(f"'{s}'" for s in sorted(NOTICE_STATUSES))
+    return (
+        f"{r}.id = {n}.run_id AND {r}.organization_id = {n}.organization_id"
+        f" AND {r}.task_id IS NOT NULL AND {r}.status IN ({statuses})"
+        f" AND {n}.kind IN ({kinds}) AND {n}.sender_email IS NOT NULL"
+        f" AND {n}.read_at IS NULL"
+        f" AND {n}.created_at <= now() - make_interval(secs => {STEER_UNREAD_AFTER_S})"
+    )
+
+
+#: SW-64b. The count and the oldest ``created_at`` of the counted notices of
+#: each run of a list. One query for the list.
+_STEER_UNREAD_SQL = (
+    "SELECT n.run_id, count(*) AS unread, min(n.created_at) AS oldest_at"
+    "  FROM pm_agent_run_notices n, pm_agent_runs r"
+    " WHERE n.run_id = ANY(CAST(:ids AS uuid[]))"
+    f"  AND {steer_unread_sql('n', 'r')}"
+    " GROUP BY n.run_id"
+)
+
+
+def steer_unread_on() -> bool:
+    """True when ``AGENT_NOTICES_ORGS`` holds the bound tenant of the session.
+    The org is the one of the session, never request input (R5)."""
+    return agent_notices_allowed(current_tenant())
+
+
+async def steer_unread_of(db: Any, run_ids: list[str]) -> dict[str, dict[str, Any]] | None:
+    """``{run_id: {"count", "oldest_at"}}`` for each run of *run_ids*, or
+    ``None`` while the flag is off for the bound org, so the caller adds no
+    key. The caller read each run through the visibility of the viewer, so
+    the line adds no visibility. It holds no body and no sender name."""
+    if not steer_unread_on():
+        return None
+    out: dict[str, dict[str, Any]] = {
+        str(i): {"count": 0, "oldest_at": None} for i in run_ids}
+    if not out:
+        return out
+    rows = (await db.execute(text(_STEER_UNREAD_SQL), {"ids": list(out)})).fetchall()
+    for row in rows:
+        out[str(row.run_id)] = {"count": int(row.unread), "oldest_at": wire(row.oldest_at)}
+    return out
+
+
+def _bell_marked_sql(actor: str) -> str:
+    """True in SQL when the notice ``n`` already has the marker of its bell:
+    ONE ``system`` row on the task timeline by *actor*, with the notice id in
+    its meta. A marker row is never a run activity, so it moves no clock of
+    the run."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_activities ma"
+        " WHERE ma.task_id = r.task_id AND ma.type = 'system'"
+        f"   AND ma.created_by = '{actor}'"
+        f"   AND ma.meta ->> '{UNREAD_BELL_META_KEY}' = 'true'"
+        "   AND ma.meta ->> 'agent_notice_id' = CAST(n.id AS text))"
+    )
+
+
+def unread_bell_sql(actor: str) -> str:
+    """Step 6 of the sweep (SW-64b). The counted notices of the bound org with
+    no marker yet, the oldest first. Binds ``:n``."""
+    return (
+        "SELECT n.id, n.run_id, n.sender_email, r.task_id, r.client_via,"
+        "       extract(epoch FROM now() - n.created_at) AS age_s"
+        "  FROM pm_agent_run_notices n, pm_agent_runs r"
+        f" WHERE {steer_unread_sql('n', 'r')}"
+        f"   AND NOT {_bell_marked_sql(actor)}"
+        " ORDER BY n.created_at, n.id"
+        " LIMIT :n"
+    )
+
+
+def unread_bell_still_sql(actor: str) -> str:
+    """Under the lock of the notice: it still counts, and no marker exists
+    yet. Binds ``:nid``."""
+    return (
+        "SELECT n.id FROM pm_agent_run_notices n, pm_agent_runs r"
+        " WHERE n.id = CAST(:nid AS uuid)"
+        f"  AND {steer_unread_sql('n', 'r')}"
+        f"  AND NOT {_bell_marked_sql(actor)}"
+    )
+
+
+def unread_bell_lock_key(notice_id: Any) -> str:
+    """The key of the advisory lock of the bell of one notice."""
+    return f"agent_notice_unread:{notice_id}"
+
+
 __all__ = [
     "NOTICES_KEY",
     "NOTICES_MAX",
     "NOTICE_KINDS",
     "PAUSE_WORDS",
+    "STEER_UNREAD_AFTER_S",
+    "STEER_UNREAD_KEY",
+    "STEER_UNREAD_KINDS",
+    "UNREAD_BELL_META_KEY",
     "UNREAD_KEY",
     "holds_steer_role",
     "mark_read",
@@ -618,4 +746,10 @@ __all__ = [
     "person_may_steer_sql",
     "post_agent_notice",
     "post_agent_notices",
+    "steer_unread_of",
+    "steer_unread_on",
+    "steer_unread_sql",
+    "unread_bell_lock_key",
+    "unread_bell_sql",
+    "unread_bell_still_sql",
 ]

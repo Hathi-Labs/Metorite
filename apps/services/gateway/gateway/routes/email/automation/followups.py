@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from email_ingestion.import_window import history_sql
 from fastapi import Depends
 from gateway.routes.email.automation import mark_done
 from gateway.routes.email.automation.assistant import (
@@ -144,6 +145,11 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
             # nudge about last week is useful; one about last autumn is noise,
             # and the only reason such threads are queued at all is that this
             # job has been broken long enough for them to pile up.
+            #
+            # HIST-2c (task 5400, D-EM-74): no automatic path acts on history.
+            # The latest message of the thread decides, through the one
+            # predicate ``import_window.history_sql``. A thread with no
+            # message row is no history, and the loop below only marks it.
             rows = (await db.execute(text(
                 """SELECT ts.thread_id, ts.status, ts.last_message_id,
                           em.provider_message_id, em.subject, em.from_address,
@@ -153,6 +159,7 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
                    WHERE ts.account_id = :aid
                      AND ts.follow_up_reminded_at IS NULL
                      AND ts.last_message_at > CAST(:floor AS timestamptz)
+                     AND NOT {history}
                      AND (
                        (ts.status = 'AWAITING'
                         AND ts.last_message_at < CAST(:caw AS timestamptz))
@@ -160,7 +167,7 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
                         AND ts.last_message_at < CAST(:cnd AS timestamptz))
                      )
                    ORDER BY ts.last_message_at DESC
-                   LIMIT 50"""
+                   LIMIT 50""".format(history=history_sql("em"))
             ), {"aid": account_id, "caw": cutoff_aw, "cnd": cutoff_nd,
                 "floor": datetime.now(timezone.utc)
                 - timedelta(days=_FOLLOW_UP_MAX_AGE_DAYS)})).fetchall()

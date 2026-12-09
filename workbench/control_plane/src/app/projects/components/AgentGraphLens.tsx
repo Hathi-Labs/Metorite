@@ -1254,22 +1254,61 @@ function FitMatches({ graph, find }: { graph: Graph; find: string }) {
   return null;
 }
 
+/**
+ * AMR-5e. True when the left edge of the map (the person column) is past the
+ * left edge of the box.
+ */
+export function leftClipped(nodes: ReadonlyArray<{ x: number }>, view: { x: number; zoom: number }): boolean {
+  if (nodes.length === 0) return false;
+  const left = Math.min(...nodes.map((n) => n.x));
+  return left * view.zoom + view.x < PAD / 2;
+}
+
+/** The first view that StartView set: for which key, and for which left edge of the graph. */
+export interface StartDone {
+  key: string;
+  left: number;
+}
+
+/**
+ * AMR-5e. Whether StartView sets the first view again. A new key always does.
+ * Under the same key, the graph can grow to the left after the first view (a
+ * refresh adds a wider person card or a new column). Then the view starts
+ * again only if the left column is now cut. A change that cuts nothing moves
+ * nothing (decision G4).
+ */
+export function startAgain(
+  done: StartDone | null,
+  key: string,
+  nodes: ReadonlyArray<{ x: number }>,
+  view: { x: number; zoom: number },
+): boolean {
+  if (nodes.length === 0) return false;
+  if (!done || done.key !== key) return true;
+  const left = Math.min(...nodes.map((n) => n.x));
+  if (left === done.left) return false;
+  return leftClipped(nodes, view);
+}
+
 /** Sets the first view when the box has a size, and again when the person or the scale changes. */
 function StartView({ box, graph, resetKey }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph; resetKey: string }) {
-  const { setViewport } = useReactFlow();
-  const done = useRef<string | null>(null);
+  const { getViewport, setViewport } = useReactFlow();
+  const done = useRef<StartDone | null>(null);
   useEffect(() => {
     const el = box.current;
-    if (!el || graph.nodes.length === 0 || done.current === resetKey) return;
+    if (!el || graph.nodes.length === 0) return;
+    const left = Math.min(...graph.nodes.map((n) => n.x));
+    if (done.current?.key === resetKey && done.current.left === left) return;
     const apply = () => {
       const size = el.getBoundingClientRect();
       if (size.width <= 0 || size.height <= 0) return;
-      done.current = resetKey;
-      void setViewport(startViewport(graph.nodes, size));
+      const again = startAgain(done.current, resetKey, graph.nodes, getViewport());
+      done.current = { key: resetKey, left };
+      if (again) void setViewport(startViewport(graph.nodes, size));
     };
     const timer = window.setTimeout(apply, 60);
     return () => window.clearTimeout(timer);
-  }, [box, graph, resetKey, setViewport]);
+  }, [box, graph, resetKey, getViewport, setViewport]);
   return null;
 }
 
