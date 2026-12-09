@@ -91,11 +91,13 @@ def _flag_on(monkeypatch):
 
 
 def _epic(live, label: str) -> str:
-    """An Epic-typed root task in the team project."""
+    """An Epic-typed root task in the team project. The type name takes a new
+    suffix on each call: CI reruns a failed test once in one database, and the
+    type name is unique in a project."""
     kind = live.seeder.one(
         "INSERT INTO pm_task_types (project_id, name, is_epic, organization_id)"
         " VALUES (CAST(:p AS uuid), :n, true, CAST(:o AS uuid)) RETURNING id",
-        p=live.team, n=f"Epic {label}", o=live.org)
+        p=live.team, n=f"Epic {label} {uuid4().hex[:6]}", o=live.org)
     epic = live.task(live.team, live.s.todo, f"{label} epic")
     live.seeder.one(
         "UPDATE pm_tasks SET type_id = CAST(:k AS uuid) WHERE id = CAST(:t AS uuid)"
@@ -399,15 +401,18 @@ class TestTheOrderOnARealDatabase:
         may sit elsewhere. A blocked slice is never ahead of a ready slice."""
         from sqlalchemy import text
 
-        epic = _epic(live, "sw68a agree")
-        x = _slice(live, epic, "sw68a agree x", 300)
-        pa = _plain(live, "sw68a agree plain a")
-        y = _slice(live, epic, "sw68a agree y", 30)
-        first, second = _epic(live, "sw68a agree first"), _epic(live, "sw68a agree second")
-        _slice(live, first, "sw68a agree p", 60, mine=False)
-        pb = _plain(live, "sw68a agree plain b")
-        z = _slice(live, second, "sw68a agree z", 60)
-        j = _slice(live, epic, "sw68a agree j", 60)
+        # A new label on each try. CI reruns a failed test once in one database,
+        # and the titles of the first try would stay in the chat text.
+        tag = f"sw68a agree {uuid4().hex[:6]}"
+        epic = _epic(live, tag)
+        x = _slice(live, epic, f"{tag} x", 300)
+        pa = _plain(live, f"{tag} plain a")
+        y = _slice(live, epic, f"{tag} y", 30)
+        first, second = _epic(live, f"{tag} first"), _epic(live, f"{tag} second")
+        _slice(live, first, f"{tag} p", 60, mine=False)
+        pb = _plain(live, f"{tag} plain b")
+        z = _slice(live, second, f"{tag} z", 60)
+        j = _slice(live, epic, f"{tag} j", 60)
         _block(live, x, j)
         _block(live, y, j)
         _block(live, first, second)
@@ -428,7 +433,7 @@ class TestTheOrderOnARealDatabase:
         assert chat_order == mcp_order, (chat_order, mcp_order)
         assert mcp_order.index(x) < mcp_order.index(y) and mcp_order[-1] == z
         _top_is_not_blocked(mcp)
-        assert "plan: blocked by #" in text_ and "sw68a agree first epic" in text_
+        assert "plan: blocked by #" in text_ and f"{tag} first epic" in text_
         assert "plan: ready · slack 0 mins" in text_
 
 
