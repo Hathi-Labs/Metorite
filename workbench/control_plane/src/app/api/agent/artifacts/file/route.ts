@@ -24,7 +24,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const upstream = new URL(`${GATEWAY_URL}/agent/artifacts/file`);
     upstream.searchParams.set("agent", agent);
     upstream.searchParams.set("path", filePath);
-    // FV-1: `format=table` gives a workbook as JSON sheets. The gateway owns
+    // FV-1: `format=table` gives a workbook as JSON sheets, `format=slides` a deck as JSON slides. The gateway owns
     // the check and answers any other value with 422.
     const format = req.nextUrl.searchParams.get("format");
     if (format) upstream.searchParams.set("format", format);

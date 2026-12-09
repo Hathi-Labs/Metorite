@@ -70,6 +70,12 @@ describe("classifyArtifact", () => {
     expect(classifyArtifact("m.xls", "inputs/m.xls")).toBe("binary");
   });
 
+  it("FV-2: a PowerPoint deck is a deck, never hex", () => {
+    expect(classifyArtifact("q.pptx", "inputs/q.pptx")).toBe("deck");
+    expect(classifyArtifact("Q.PPTX", "inputs/Q.PPTX")).toBe("deck");
+    expect(classifyArtifact("q.ppt", "inputs/q.ppt")).toBe("binary");
+  });
+
   it("a report file is a report, tested before the code list that holds json", () => {
     expect(classifyArtifact("q3.report.json", "outputs/q3.report.json", "", "workspace")).toBe("report");
     expect(classifyArtifact("Q3.REPORT.JSON", "outputs/Q3.REPORT.JSON", "", "workspace")).toBe("report");
@@ -156,7 +162,7 @@ describe("isRenderable", () => {
   it("is true for exactly the kinds with a rendered view", () => {
     expect(isRenderable("html")).toBe(true);
     expect(isRenderable("react")).toBe(true);
-    for (const k of ["markdown", "report", "code", "image", "pdf", "docx", "sheet", "text", "binary"] as const) {
+    for (const k of ["markdown", "report", "code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) {
       expect(isRenderable(k)).toBe(false);
     }
   });
@@ -168,7 +174,7 @@ describe("isRenderable", () => {
 describe("opensRendered", () => {
   it("is true for a document, an artifact and a report", () => {
     for (const k of ["markdown", "html", "react", "report"] as const) expect(opensRendered(k), k).toBe(true);
-    for (const k of ["code", "image", "pdf", "docx", "sheet", "text", "binary"] as const) expect(opensRendered(k), k).toBe(false);
+    for (const k of ["code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) expect(opensRendered(k), k).toBe(false);
   });
 });
 
@@ -179,7 +185,7 @@ describe("canDownloadPdf", () => {
   it("is true for Markdown and HTML only", () => {
     expect(canDownloadPdf("markdown")).toBe(true);
     expect(canDownloadPdf("html")).toBe(true);
-    for (const k of ["react", "report", "code", "image", "pdf", "docx", "sheet", "text", "binary"] as const) {
+    for (const k of ["react", "report", "code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) {
       expect(canDownloadPdf(k)).toBe(false);
     }
   });
