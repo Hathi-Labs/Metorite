@@ -293,6 +293,18 @@ class FlagRegistry(BaseSettings):
     # 🔴 A change on a box is gate `enforcement-flip`.
     agent_resources_orgs: str = ""
 
+    # ── The write fence of an agent session (WS-MCP SW-16b) ─────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a signed MCP agent session that holds a task changes
+    # only that task and its subtasks, and comments only on their direct
+    # parents. Other task writes get 403 `outside_write_fence`, and nothing is
+    # written. Off, each write rule stays as it was. The one reader is
+    # `gateway.routes.projects.write_fence.fence_on`. A SIGHUP reload applies
+    # a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md SW-16b. Fence: tests/unit/test_agent_write_fence_r8.py.
+    agent_write_fence_orgs: str = ""
+
     # ── Agents: the member view in Projects (WS-AGA AGA-6) ──────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

@@ -271,6 +271,9 @@ _READERS = {
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),
+    "AGENT_WRITE_FENCE_ORGS": (
+        "gateway.routes.projects.write_fence", "fence_on",
+    ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
     "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
