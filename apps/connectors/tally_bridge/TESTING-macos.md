@@ -57,7 +57,17 @@ A run artifact lives for 7 days. After that, start a new run.
 3. Enter the server details. Choose the sign-in mode `basic`. Enter the Business Central user name and the web service access key. Copy the key from a password manager.
 4. Press **Test connection**. Tick the companies that the tester may read.
 
-The setup page of `main` has the Business Central form. It asks for the **Server name**, the **Port** (7048 is the usual port), the **Server instance**, the **Certificate**, the **Sign-in mode**, the **User name** and the **Web service access key**. If the page does not offer Business Central, the setting `BC_ENABLED` is off. Report it. Report any other words that differ from this page.
+The setup page of `main` has the Business Central form. It asks for these fields:
+
+- **Server name**.
+- **Port**. The usual port is 7048.
+- **Server instance**.
+- **Certificate**.
+- **Sign-in mode**.
+- **User name**.
+- **Web service access key**.
+
+If the page does not offer Business Central, the setting `BC_ENABLED` is off. Report it, and ask the lead of task 5626 how to turn it on for the macOS build. Report any other words that differ from this page.
 
 ## 6. Pair
 
