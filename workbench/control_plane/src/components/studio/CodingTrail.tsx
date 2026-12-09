@@ -168,9 +168,10 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
         </span>
         {duration && <span className="shrink-0 tabular-nums text-term-muted">{duration}</span>}
         {view.installed.length > 0 && (
-          <span data-term-installed="" className="inline-flex min-w-0 items-center gap-1 text-term-keyword">
-            <AppIcon name="Package" size={10} className="shrink-0" />
-            <span className="min-w-0 truncate">Installed {view.installed.join(", ")}</span>
+          <span data-term-installed="" className="inline-flex min-w-0 items-start gap-1 text-term-keyword">
+            <AppIcon name="Package" size={10} className="mt-0.5 shrink-0" />
+            {/* Each package is a name the member reads whole: the line wraps, it is never cut (UX U5). */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">Installed {view.installed.join(", ")}</span>
           </span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-3">
