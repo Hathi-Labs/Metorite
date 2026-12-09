@@ -1423,6 +1423,7 @@ card there. The code right still decides who may save. `*` lists every org.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
+`ai_studio_rows/G16.md` lists each behaviour that the flag holds.
 
 Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
 each save ask it. A reload applies a change, and the flip stays OWNER-GATE
