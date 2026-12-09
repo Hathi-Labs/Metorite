@@ -118,6 +118,10 @@ export const TrailStartsOpen = createContext(false);
 /** Icon key used to look up the Lucide component from the icon map. */
 type IconKey = "brain" | "book" | "search" | "edit" | "terminal" | "branch" | "wrench";
 
+/** The glyph of a step line in the trail (task 5843): the one of the live
+ *  list in `MarkdownMessage`, so a step line never looks like a read step. */
+const STEP_LINE_ICON: ThemedIcon = themedIcon("CornerDownRight");
+
 /** Map icon keys to their Lucide line-art components. */
 const ICON_MAP: Record<IconKey, ThemedIcon> = {
   brain: themedIcon("Brain"),
@@ -1061,10 +1065,10 @@ export default function ThinkingContainer({
 
                 if (item.kind === "narration") {
                   if (!item.text.trim()) return null;
-                  // Narration segments are the model's real prose before the
-                  // answer — a distinct book icon separates them from the
-                  // chain-of-thought.  The last narration segment is live
-                  // only while streaming.
+                  // Narration segments are the step lines of a turn with the
+                  // step-line mark (task 5843, `lib/stepNarration.ts`). They
+                  // take the glyph of the live list, not the book of a read
+                  // step. The last narration segment is live only while streaming.
                   const isLastNarration =
                     item.blockIndex === (narrationSegments?.length ?? 0) - 1;
                   const live = isActive && isLastNarration;
@@ -1073,7 +1077,7 @@ export default function ThinkingContainer({
                       key={`n-${item.blockIndex}`}
                       text={item.text}
                       live={live}
-                      icon={themedIcon("BookOpen")}
+                      icon={STEP_LINE_ICON}
                       iconClass={live ? "text-info" : "text-muted-foreground/50"}
                     />
                   );

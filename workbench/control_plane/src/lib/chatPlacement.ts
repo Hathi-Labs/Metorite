@@ -670,7 +670,9 @@ export const CACHED_SEGMENTS_MAX_CHARS = 32_000;
  * The segments a cached copy of a turn keeps: only when a generative-UI card
  * of the turn carries a stamp, because only `genUiFlow` needs them, and only under
  * {@link CACHED_SEGMENTS_MAX_CHARS}. Else `undefined`, and the turn draws in
- * the old layout from its `content` (review round 1, P1-a).
+ * the old layout from its `content` (review round 1, P1-a). A turn with the
+ * step-line mark keeps them too (task 5843): its step lines are segments, and
+ * with no segments a cached copy would draw them inside the answer.
  */
 export function segmentsForCache<E extends { name?: string; segmentCutoff?: number }>(
   segments: readonly { id: string; text: string }[] | undefined,
@@ -680,7 +682,10 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
   // Every CUSTOM event carries a stamp since round 1, so the stamp alone is
   // no test. Only a generative-UI card places itself by it (round 2, P3).
   const placed = (customEvents ?? []).some(
-    (e) => e.name === "generative_ui" && typeof e.segmentCutoff === "number");
+    (e) => (e.name === "generative_ui" && typeof e.segmentCutoff === "number")
+      // The literal of `STEP_NARRATION_EVENT`: `lib/stepNarration.ts` reads
+      // this module, so it does not import that one (`stepNarration.test.ts`).
+      || e.name === "step_narration");
   if (!placed) return undefined;
   const chars = segments.reduce((n, s) => n + s.text.length, 0);
   return chars <= CACHED_SEGMENTS_MAX_CHARS ? [...segments] : undefined;

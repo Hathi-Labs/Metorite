@@ -605,6 +605,19 @@ it. Its one reader is `orchestrator.send_once.send_once_on`. The run route
 asks it at each send, so a reload applies to the next send. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`CHAT_STEP_NARRATION_ORGS` turns on the step lines of a long chat turn
+(`projects_ai_chat.md` §24.13, task 5843). For each listed org, a web chat
+run of the orchestrator reads one more rule. The rule asks for one short line
+between the steps of a request of three or more steps. The run also sends the
+CUSTOM event `step_narration`. The chat shows each line while the run works,
+and folds the lines into the step trail after the answer.
+
+`*` lists every org, and the default is empty. Empty gives the prompt and the
+stream of before, byte for byte. Its one reader is
+`acb_skills.step_narration.step_narration_on`. The executor asks it once,
+right after `RUN_STARTED`, so a reload applies to the next run. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `CHAT_TOPICS_ORGS` turns on the topics of the chat list
 (`chat_organization.md` §6, CO-2a). For each listed org, `/chat/topics`
 lists the company topics and the member's own topics. A member makes a
@@ -1464,6 +1477,10 @@ each save ask it. A reload applies a change, and the flip stays OWNER-GATE
 Flip it together with `STUDIO_REVISIONS_ORGS`, for the same orgs. The rules of
 the pack tell the member that each file save writes a draft revision that they
 can undo. Only `STUDIO_REVISIONS_ORGS` opens the save history and the revert.
+
+This flag alone also puts the `purpose` of an installed app into its nav entry.
+The store build flag can stay off. A flip back to off does not remove the
+purposes that earlier installs wrote.
 
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed

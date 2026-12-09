@@ -30,16 +30,26 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_common.db import tenant_session  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from acb_common.db import tenant_session
+from gateway.calendar_sync import outlook
+from gateway.calendar_sync.provider import OWNING_APP
+from gateway.crm_sources.base import SourceCredential
+from sqlalchemy import text
 
-from gateway.calendar_sync import outlook  # noqa: E402
-from gateway.calendar_sync.provider import OWNING_APP  # noqa: E402
-from gateway.crm_sources.base import SourceCredential  # noqa: E402
-from tests.unit._tenant_ladder import tenant_engine_scope  # noqa: E402
-from tests.unit.test_calendar_sync_read import (  # noqa: E402, F401
-    ANA, BOB, ZED, FakeHttp, _DB_GATE, _dsn, _meta, _rows, _scope, answer,
-    app_engine, promoted,
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_calendar_sync_read import (  # noqa: F401
+    _DB_GATE,
+    ANA,
+    BOB,
+    ZED,
+    FakeHttp,
+    _dsn,
+    _meta,
+    _rows,
+    _scope,
+    answer,
+    app_engine,
+    promoted,
 )
 
 FIX = Path(__file__).parent / "fixtures" / "outlook_calendar"
@@ -113,11 +123,10 @@ async def _connect(w: Any, member: str, org: str | None = None) -> str:
         access_token="EwB-fake", refresh_token="M.R3-fake",
         expires_at=datetime.now(UTC) + timedelta(hours=2),
         scopes=outlook.SCOPES, provider_meta={"account_email": member, "account_id": member})
-    async with tenant_engine_scope(_dsn(w.p)):
-        async with tenant_session(org) as db:
-            conn = await store.save_credential(
-                db, org, "outlook_calendar", OWNING_APP, cred, connected_by=member,
-                scope_kind=store.SCOPE_MEMBER, member_email=member, scopes=outlook.SCOPES)
+    async with tenant_engine_scope(_dsn(w.p)), tenant_session(org) as db:
+        conn = await store.save_credential(
+            db, org, "outlook_calendar", OWNING_APP, cred, connected_by=member,
+            scope_kind=store.SCOPE_MEMBER, member_email=member, scopes=outlook.SCOPES)
     return conn.id
 
 
@@ -142,7 +151,9 @@ async def test_r8_outlook_first_sync_writes_each_instance_once(world) -> None:
     assert rows["EV3"].start_date == date(2026, 11, 20) and rows["EV3"].end_date == date(2026, 11, 21)
     assert rows["EV4"].status == "cancelled" and rows["EV6"].title == "(No title)"
     meta = _meta(world, cid)
-    assert "deltatoken" in json.loads(meta.provider_meta["sync_cursor"])["AAA"]
+    # CE-10e: the map holds the opaque cursor of the primary calendar AAA.
+    cur = json.loads(json.loads(meta.provider_meta["sync_cursors"])["AAA"])
+    assert "deltatoken" in cur["AAA"]
     assert "EwB-fake" not in json.dumps(meta.provider_meta)
 
 
@@ -209,10 +220,9 @@ async def test_r8_outlook_org_b_sees_no_row_of_org_a(world) -> None:
     for member, org in ((ANA, world.org), (ZED, world.other)):
         rows = _rows(world, member)
         assert rows and all(r.org == org for r in rows.values())
-    async with _scope(world, world.org):
-        async with tenant_session(world.org) as db:
-            n = (await db.execute(text(
-                "SELECT count(*) FROM calendar_entries WHERE owner_email = :z"), {"z": ZED})).scalar()
+    async with _scope(world, world.org), tenant_session(world.org) as db:
+        n = (await db.execute(text(
+            "SELECT count(*) FROM calendar_entries WHERE owner_email = :z"), {"z": ZED})).scalar()
     assert n == 0
     # a sync of org A's connection under org B's tenant finds nothing
     out = await _sync(world, cid_a, org=world.org)
