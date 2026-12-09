@@ -248,7 +248,8 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
  *
  * The row is the one that the approval wrote, found by its name. While it
  * waits for the customer, the line says so. A `connected` row with no error
- * means that the program polled with its source up. Any other state takes the
+ * and a poll time means that the program polled with its source up. A row
+ * older than the approval (`approvedAtMs`) is a past pairing, so the line waits. Any other state takes the
  * line of the connection list (`linkStateLine`), so the two never disagree.
  */
 export function liveLine(
@@ -257,15 +258,21 @@ export function liveLine(
   name: string,
   rows: readonly Connection[] | null,
   nowMs = Date.now(),
+  approvedAtMs?: number,
 ): string {
   const waiting = `Waiting for ${machine || "the computer"} to confirm…`;
   const row = (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name);
   if (!row) return waiting;
+  // A re-pair keeps the name. A row older than this approval is the old pairing.
+  if (approvedAtMs !== undefined) {
+    const stamp = Date.parse(String(row.detail?.notice_accepted_at ?? ""));
+    if (Number.isNaN(stamp) || stamp < approvedAtMs) return waiting;
+  }
   if (row.status === "needs_reconnect") {
     const line = linkStateLine(row, nowMs);
     return line === "Pair this machine again." ? line : waiting;
   }
-  if (row.status === "connected") {
+  if (row.status === "connected" && row.last_sync_at) {
     return kind === BC_KIND ? "Connected. Business Central answers." : "Connected. TallyPrime is open.";
   }
   return linkStateLine(row, nowMs) ?? waiting;

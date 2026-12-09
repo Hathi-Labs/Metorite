@@ -136,7 +136,7 @@ export default function ConnectGuideModal({
       size="lg"
       intro={<GuideSteps kind={kind} downloadHref={downloadHref} onCopy={copy} />}
       outro={<GuideTrouble kind={kind} />}
-      doneLine={({ machine, name }) => liveLine(kind, machine, name, rows)}
+      doneLine={({ machine, name, approvedAtMs }) => liveLine(kind, machine, name, rows, Date.now(), approvedAtMs)}
       onClose={onClose}
       onPaired={onPaired}
     />

@@ -112,8 +112,7 @@ function IntegrationsPageInner() {
   // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
   const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
-  const guideFlag = useCachedResource(canRead && canManage ? "integrations:connect-guide-flag" : null, api.getConnectGuideFlag);
-  const guides = guideEntries(linkOn, guideFlag.data === true);
+  const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
   const [guide, setGuide] = useState<GuideKind | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 

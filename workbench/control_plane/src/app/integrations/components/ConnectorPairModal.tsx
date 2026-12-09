@@ -144,37 +144,37 @@ export function CodeStep({
       <StepShell
         body={
           <>
-      {intro}
-      <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
-        <Input
-          value={code}
-          onChange={(e) => onCode(formatCode(e.target.value))}
-          placeholder="XXXX-XXXX"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
-          disabled={disabled || Boolean(blocked)}
-        />
-      </Field>
-      {downloadHref ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
-          <p className="min-w-0 text-xs text-muted-foreground">
-            The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
-          </p>
-          <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
-            Download the program
-          </Button>
-        </div>
-      ) : null}
-      {blocked ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <span className="min-w-0 break-words">{blocked}</span>
-          <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
-      {outro}
+            {intro}
+            <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
+              <Input
+                value={code}
+                onChange={(e) => onCode(formatCode(e.target.value))}
+                placeholder="XXXX-XXXX"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                disabled={disabled || Boolean(blocked)}
+              />
+            </Field>
+            {downloadHref ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+                <p className="min-w-0 text-xs text-muted-foreground">
+                  The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
+                </p>
+                <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
+                  Download the program
+                </Button>
+              </div>
+            ) : null}
+            {blocked ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <span className="min-w-0 break-words">{blocked}</span>
+                <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+            {outro}
           </>
         }
         footer={
@@ -483,7 +483,7 @@ export default function ConnectorPairModal({
   intro?: React.ReactNode;
   outro?: React.ReactNode;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
-  doneLine?: (done: { machine: string; name: string }) => React.ReactNode;
+  doneLine?: (done: { machine: string; name: string; approvedAtMs: number }) => React.ReactNode;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -510,6 +510,7 @@ export default function ConnectorPairModal({
   const [ended, setEnded] = useState(false);
   const [doneMachine, setDoneMachine] = useState<string | null>(null);
   const [doneName, setDoneName] = useState("");
+  const [approvedAtMs, setApprovedAtMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // The live countdown of the code. It runs only on the approval step.
@@ -557,6 +558,7 @@ export default function ConnectorPairModal({
     try {
       const approved = await approvePairing(approveBody(code, form));
       setDoneName(approved.name);
+      setApprovedAtMs(Date.now());
       setDoneMachine(lookup.machine);
       onPaired();
     } catch (err) {
@@ -612,7 +614,7 @@ export default function ConnectorPairModal({
       {doneMachine ? (
         <DoneStep
           machine={doneMachine}
-          line={doneLine ? doneLine({ machine: doneMachine, name: doneName }) : null}
+          line={doneLine ? doneLine({ machine: doneMachine, name: doneName, approvedAtMs }) : null}
           onClose={onClose}
         />
       ) : lookup && form && access ? (

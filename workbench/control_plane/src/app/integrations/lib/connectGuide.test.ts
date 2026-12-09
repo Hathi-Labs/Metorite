@@ -165,8 +165,8 @@ describe("the Add-menu entries", () => {
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
-    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, guideFlag\.data === true\)/);
-    expect(PAGE_TSX).toMatch(/useCachedResource\([^)]*getConnectGuideFlag/);
+    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, api\.connectGuideOn\(list\.data\)\)/);
+    expect(PAGE_TSX).not.toMatch(/getConnectGuideFlag/);
   });
 });
 
@@ -190,11 +190,33 @@ describe("the live line after the approval", () => {
     );
   });
   it("says Connected when the row is connected", () => {
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected")], now)).toBe(
+    const polled = { last_sync_at: "2026-12-09T10:01:00Z" };
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected", polled)], now)).toBe(
       "Connected. TallyPrime is open.",
     );
-    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [row("connected")], now)).toBe(
+    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [row("connected", polled)], now)).toBe(
       "Connected. Business Central answers.",
+    );
+  });
+  it("does not say TallyPrime is open for a connected row that never polled", () => {
+    const line = liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected")], now);
+    expect(line).not.toBe("Connected. TallyPrime is open.");
+  });
+  it("waits on a row older than the approval, whatever its state", () => {
+    const approved = Date.parse("2026-12-09T10:05:00Z");
+    const later = Date.parse("2026-12-09T10:06:00Z");
+    const polled = { last_sync_at: "2026-12-09T10:01:00Z" };
+    const waiting = "Waiting for OFFICE-PC to confirm…";
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected", polled)], later, approved)).toBe(waiting);
+    expect(
+      liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("error", { last_error: "link_source_down" })], later, approved),
+    ).toBe(waiting);
+    const fresh = row("connected", {
+      ...polled,
+      detail: { name: "tally-office-pc", transport: "link", notice_accepted_at: "2026-12-09T10:05:30Z" },
+    } as Partial<Connection>);
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [fresh], later, approved)).toBe(
+      "Connected. TallyPrime is open.",
     );
   });
   it("takes the line of the list for a closed TallyPrime and an old wait", () => {
