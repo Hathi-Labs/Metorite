@@ -312,6 +312,10 @@ def _apply_windows(args: argparse.Namespace, runner: Any = None, check_folder: A
     refused = False
     from tally_bridge.windows.acl import UnsafeTallyFolder
 
+    # CONN-9b: an upgrade over a build with the old names leaves no second task
+    # and no second rule.
+    system.remove_legacy(run)
+
     if settings.start_tally_at_signin or _had_startup(run):
         try:
             failed += (
@@ -453,6 +457,7 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     # nothing here.
     run(system.startup_off())
     run(system.firewall_off())
+    system.remove_legacy(run)
     settings_store, secrets = _stores(args)
     if isinstance(secrets, stores.DpapiSecretStore):
         secrets.delete()

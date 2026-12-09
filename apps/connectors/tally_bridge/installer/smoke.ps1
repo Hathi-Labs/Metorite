@@ -18,7 +18,10 @@ param(
     [int]$Port = 8765,
     [int]$WaitSeconds = 120,
     [string]$ShotDir = "",
-    [string]$WindowTitle = "Aroh Connector"
+    [string]$WindowTitle = "Aroh Connector",
+    # CONN-9b: the shown name. The install folder, the Apps entry, the service
+    # display name and the firewall rule all take it.
+    [string]$Shown = "Aroh Connector"
 )
 $ErrorActionPreference = "Stop"
 
@@ -42,96 +45,27 @@ function Show-Evidence {
     if (Test-Path $bridgeLog) { Get-Content $bridgeLog -Tail 40 } else { Write-Host "(no $bridgeLog)" }
 }
 
-function Read-Health {
-    # One read. $null when the bridge does not answer 200. /health asks Tally,
-    # which is absent here, so one answer can take the Tally timeout (20 s).
-    try {
-        $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 40 -Uri $health
-        if ($r.StatusCode -eq 200) { return $r.Content }
-    } catch {
-        Write-Host "health: $($_.Exception.Message)"
-    }
-    return $null
+function Test-Names {
+    # CONN-9b: one name in Services, Apps, the firewall and Task Scheduler. The
+    # old "Tally Bridge" must be gone, and the internal service name stays.
+    $svc = Get-CimInstance Win32_Service -Filter "Name='TallyBridge'"
+    if (-not $svc -or $svc.DisplayName -ne $Shown) { throw "Service display name is '$($svc.DisplayName)', want '$Shown'." }
+    if (@(Get-CimInstance Win32_Service | Where-Object { $_.DisplayName -match "Tally Bridge" }).Count -ne 0) { throw "A service still says Tally Bridge." }
+    $rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*Connector*" -or $_.DisplayName -like "Tally Bridge*" })
+    if (@($rules | Where-Object { $_.DisplayName -eq "$Shown - block network access" }).Count -ne 1) { throw "Want one firewall rule '$Shown - block network access'." }
+    if (@($rules | Where-Object { $_.DisplayName -like "Tally Bridge*" }).Count -ne 0) { throw "The old firewall rule is still there." }
+    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like "Tally Bridge*" })
+    if ($tasks.Count -ne 0) { throw "The old scheduled task is still there." }
+    $apps = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like "*Connector*" -or $_.DisplayName -like "Tally Bridge*" })
+    if ($apps.Count -ne 1 -or $apps[0].DisplayName -ne $Shown) { throw "Apps must list only '$Shown': $($apps.DisplayName -join ', ')" }
+    if (Test-Path (Join-Path $env:ProgramFiles "Tally Bridge")) { throw "The old install folder is still there." }
+    if (-not (Test-Path (Join-Path $env:ProgramFiles $Shown))) { throw "No install folder '$Shown'." }
+    Write-Host "PASS: only '$Shown' shows in Services, Apps, the firewall and Task Scheduler."
 }
 
-function Save-Shots([IntPtr]$Handle) {
-    Add-Type -AssemblyName System.Drawing
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -Namespace Shot -Name Win -MemberDefinition @"
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern bool GetWindowRect(System.IntPtr hWnd, out RECT rect);
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern bool SetForegroundWindow(System.IntPtr hWnd);
-public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-"@
-    New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
-    [Shot.Win]::SetForegroundWindow($Handle) | Out-Null
-    Start-Sleep -Seconds 1
-    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $bmp = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-    $bmp.Save((Join-Path $ShotDir "screen.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-    $rect = New-Object Shot.Win+RECT
-    if ([Shot.Win]::GetWindowRect($Handle, [ref]$rect)) {
-        # Clamp to the screen: a part of the window off screen fails Clone.
-        $left = [Math]::Max($rect.Left, 0)
-        $top = [Math]::Max($rect.Top, 0)
-        $w = [Math]::Min($rect.Right, $screen.Width) - $left
-        $h = [Math]::Min($rect.Bottom, $screen.Height) - $top
-        if ($rect.Bottom -gt $screen.Height) { Write-Host "warning: the window is taller than the screen" }
-        $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $left, $top, $w, $h), $bmp.PixelFormat)
-        $crop.Save((Join-Path $ShotDir "window.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-        $crop.Dispose()
-        Write-Host "window: $($rect.Right - $rect.Left) x $($rect.Bottom - $rect.Top) at $($rect.Left),$($rect.Top)"
-    }
-    $g.Dispose()
-    $bmp.Dispose()
-}
-
-function Test-Window {
-    # The installer's last step, as the CI account: a new setup address, then
-    # the program with --open-url. Silent setups skip that step.
-    $app = Join-Path $env:ProgramFiles "Tally Bridge"
-    $urlFile = Join-Path $temp "setup-url.txt"
-    Remove-Item $urlFile -ErrorAction SilentlyContinue
-    & (Join-Path $app "tally_bridge.exe") setup-link --windows --url-file $urlFile
-    if ($LASTEXITCODE -ne 0) { throw "setup-link exited with $LASTEXITCODE." }
-    $url = (Get-Content $urlFile -Raw).Trim()
-    $tray = Start-Process -FilePath (Join-Path $app "tally_bridge_tray.exe") -PassThru `
-        -ArgumentList "--open-url", "`"$url`""
-    try {
-        $handle = [IntPtr]::Zero
-        $end = (Get-Date).AddSeconds(45)
-        while ((Get-Date) -lt $end) {
-            $proc = Get-Process -Id $tray.Id -ErrorAction SilentlyContinue
-            if (-not $proc) { throw "The window program ended at start (exit $($tray.ExitCode))." }
-            if ($proc.MainWindowTitle -eq $WindowTitle) { $handle = $proc.MainWindowHandle; break }
-            Start-Sleep -Seconds 1
-        }
-        if ($handle -eq [IntPtr]::Zero) {
-            $t = (Get-Process -Id $tray.Id -ErrorAction SilentlyContinue).MainWindowTitle
-            throw "No window titled '$WindowTitle' in 45 s (title '$t')."
-        }
-        # The page reads the state of the bridge, and asks Tally (absent here).
-        Start-Sleep -Seconds 12
-        if (-not (Get-Process -Id $tray.Id -ErrorAction SilentlyContinue)) {
-            throw "The window program ended after it opened."
-        }
-        Save-Shots $handle
-        Write-Host "PASS: the window '$WindowTitle' opened the setup page."
-    } finally {
-        Stop-Process -Id $tray.Id -Force -ErrorAction SilentlyContinue
-    }
-}
-
-$p = Start-Process -FilePath $Setup -PassThru -Wait `
-    -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$setupLog`""
-if ($p.ExitCode -ne 0) {
-    Show-Evidence
-    throw "The setup exited with code $($p.ExitCode)."
-}
-
+function Install-Setup {
+    Install-Setup
 try {
     $first = $null
     $end = (Get-Date).AddSeconds($WaitSeconds)
@@ -160,9 +94,11 @@ try {
         throw "The service wrote no $bridgeLog."
     }
     Write-Host "PASS: the installed service runs and answers /health."
+    Test-Names
+    Test-Upgrade
     if ($ShotDir) { Test-Window }
 } finally {
-    $unins = Join-Path $env:ProgramFiles "Tally Bridge\unins000.exe"
+    $unins = Join-Path $env:ProgramFiles "$Shown\unins000.exe"
     if (Test-Path $unins) {
         Start-Process -FilePath $unins -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
         Write-Host "Uninstalled."
