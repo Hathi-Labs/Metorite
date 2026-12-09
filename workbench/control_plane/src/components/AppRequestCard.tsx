@@ -111,7 +111,8 @@ export function AppRequestCardView({
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
-  const rows = payloadRows(request.call, request.card.files);
+  // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
+  const rows = payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
   const hard = request.class === "C";

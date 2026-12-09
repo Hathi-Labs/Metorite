@@ -215,7 +215,9 @@ function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Reco
  * member sees each change, and never a file id. The value of the field leaves the `data` row. A `data` row that
  * holds nothing else goes.
  */
-export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFile[] | null): PayloadRow[] {
+export function payloadRows(
+  call: AppRequestCall, files?: readonly AppRequestFile[] | null, opts: { version?: boolean } = {},
+): PayloadRow[] {
   const named = cardFiles(files);
   const fileFields = new Set(named.map((f) => f.field));
   const rows: PayloadRow[] = [];
@@ -225,7 +227,9 @@ export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFil
   for (const [key, value] of call.query ?? []) {
     rows.push({ key: `query:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
   }
-  if (call.if_match) rows.push({ key: "if_match", label: "Version", value: valueText(call.if_match) });
+  // STU-FILE (coordinator decision 2): a Studio card hides its `if_match`. It is the stamp of the record that the
+  // ask read, and the spend checks it. A member cannot act on it. The stored call keeps it.
+  if (call.if_match && opts.version !== false) rows.push({ key: "if_match", label: "Version", value: valueText(call.if_match) });
   const body = call.body;
   if (body && typeof body === "object" && !Array.isArray(body)) {
     for (const [key, raw] of Object.entries(body as Record<string, unknown>)) {

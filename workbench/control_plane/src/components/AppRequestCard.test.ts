@@ -423,3 +423,24 @@ describe("the card names the file (STU-FILE Q3)", () => {
     expect(payloadRows(request().call, [{ bad: 1 } as never])).toEqual(payloadRows(request().call));
   });
 });
+
+// Coordinator decision 2 (task 5777). A Studio card hides the `if_match` stamp of its record: the spend checks it, and a
+// member cannot act on it. The stored call keeps it, and an MCP card still shows its Version.
+// Mutation (2026-12-09): pass no `version` option from AppRequestCard -> red.
+describe("a Studio card hides the stamp of its record", () => {
+  const STAMP = "2026-12-09T08:01:02.123456+00:00";
+  it("draws no Version row for a Studio request, and keeps it for an MCP request", () => {
+    const studio = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "keep" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", if_match: STAMP,
+        body: { id: "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", data: { photos: [{ id: "x" }] } } },
+    });
+    const out = html({ request: studio, asker: "app" });
+    expect(out).not.toContain(STAMP);
+    expect(out).not.toContain('data-app-request-field="if_match"');
+    expect(studio.call.if_match).toBe(STAMP);
+    const mcp = html({ request: request() });
+    expect(mcp).toContain('data-app-request-field="if_match"');
+  });
+});
