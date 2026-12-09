@@ -163,11 +163,15 @@ const TAKEN = "Duplicate";
 const OVER_LIMIT = "Over limit";
 const CLOSED = "Closed";
 
-/** A fake door over `rows`. `delayMs` shows the pending state of a button. */
+/**
+ * A fake door over `rows`. `delayMs` shows the pending state of a button. With `codeFirst` (the fact of the org,
+ * STU-LAND review P0a of PR 4156) a write takes the body shape of the real door. Off, the arguments as they came.
+ */
 export function makeSampleDoor(
   fields: readonly FieldSpec[] = SAMPLE_FIELDS,
   rows: Row[] = SAMPLE_ROWS,
   delayMs = 350,
+  codeFirst = false,
 ): StudioDataDoor {
   const store: Row[] = rows.map((r) => ({ ...r }));
   const wait = () => new Promise<void>((r) => setTimeout(r, delayMs));
@@ -184,8 +188,8 @@ export function makeSampleDoor(
     },
     async run(action, given): Promise<ActionResult> {
       await wait();
-      // STU-CF-R3: the body shape of the real door, whatever the screen passed.
-      const args = writeBody(action, given);
+      // STU-CF-R3, dark by STU-LAND: the body shape of the real door, whatever the screen passed.
+      const args = codeFirst ? writeBody(action, given) : given;
       // A patch: an update that carries an id and lacks a required field. A
       // Board sends `{id, data: {status}}`. The patch joins the stored record
       // before the check, and a null clears the field. The Form sends whole

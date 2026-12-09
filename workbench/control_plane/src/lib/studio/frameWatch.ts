@@ -72,7 +72,13 @@ export interface FrameWatch {
   isDead(frame: object): boolean;
 }
 
-export function createFrameWatch(): FrameWatch {
+/**
+ * The watch of the frames of one page. With `codeFirst` (the fact of the org, STU-LAND review P0d of PR 4156) the
+ * first load gets {@link BEAT_FIRST_LOAD_LIMIT_MS} and a tab that shows again gets {@link BEAT_GRACE_MS}. Off, each
+ * frame keeps main's {@link BEAT_LIMIT_MS}, and `resume` changes nothing.
+ */
+export function createFrameWatch(opts: { codeFirst?: boolean } = {}): FrameWatch {
+  const firstLoad = opts.codeFirst ? BEAT_FIRST_LOAD_LIMIT_MS : BEAT_LIMIT_MS;
   const loads = new WeakMap<object, number>();
   const lastBeat = new WeakMap<object, number>();
   const dead = new WeakSet<object>();
@@ -101,13 +107,14 @@ export function createFrameWatch(): FrameWatch {
       if (!dead.has(frame) && lastBeat.has(frame)) later(frame, now);
     },
     resume(frame, now) {
+      if (!opts.codeFirst) return;
       if (!dead.has(frame) && lastBeat.has(frame)) lastBeat.set(frame, Math.max(now + BEAT_GRACE_MS, lastBeat.get(frame) ?? 0));
     },
     stale(frame, now) {
       if (dead.has(frame)) return false;
       const last = lastBeat.get(frame);
       // Before its first load the frame may be busy with the evaluation of its scripts.
-      const limit = loads.has(frame) ? BEAT_LIMIT_MS : BEAT_FIRST_LOAD_LIMIT_MS;
+      const limit = loads.has(frame) ? BEAT_LIMIT_MS : firstLoad;
       return last !== undefined && now - last > limit ? kill(frame) : false;
     },
     isDead: (frame) => dead.has(frame),

@@ -53,6 +53,7 @@ import {
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
+import { writeBody } from "./outsideKit/writeBody";
 import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
 import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
@@ -85,6 +86,36 @@ function fakeFetch(status = 200, body: unknown = { records: [], total: 0 }, head
   });
   return { impl: impl as unknown as typeof fetch, calls, spy: impl };
 }
+
+// STU-LAND review P0a of PR 4156: off the code-first fact a write posts main's body, as the screen passed it.
+// On the fact it posts the shape of `writeBody`. Mutation: call `writeBody` with the fact off -> red.
+describe("the write body follows the code-first fact", () => {
+  it("off, a create and an update post the arguments as they came", async () => {
+    const { impl, calls } = fakeFetch(200, { ok: true });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { title: "A" });
+    await door.run("object:visit.update", { id: "r1" });
+    await door.ask?.("object:visit.create", { title: "B" });
+    expect(calls.map((c) => c.body)).toEqual([{ title: "A" }, { id: "r1" }, { title: "B" }]);
+  });
+  it("on, the same writes post the shape of the server", async () => {
+    const { impl, calls } = fakeFetch(200, { ok: true });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
+    await door.run("object:visit.create", { title: "A" });
+    await door.run("object:visit.update", { id: "r1" });
+    expect(calls.map((c) => c.body)).toEqual([
+      writeBody("object:visit.create", { title: "A" }), writeBody("object:visit.update", { id: "r1" })]);
+    expect(calls[0].body).toEqual({ data: { title: "A" } });
+  });
+  it("the keeper makes a new door when the fact changes", () => {
+    const made: boolean[] = [];
+    const keeper = createDoorKeeper((o) => { made.push(Boolean(o.codeFirst)); return { scope: "x", read: async () => [], run: async () => ({ ok: true }) }; });
+    keeper(PKG, ACTIONS);
+    keeper(PKG, ACTIONS);
+    keeper(PKG, ACTIONS, true);
+    expect(made).toEqual([false, true]);
+  });
+});
 
 describe("the read guard", () => {
   const FORBIDDEN = [
@@ -1151,7 +1182,7 @@ describe("STU-CF-R3: the write body that the server takes", () => {
   const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   it("run sends a bare row as {data}, {id, ...fields} as {id, data} and a delete as {id}", async () => {
     const { impl, calls } = fakeFetch(200, { record: { id: "a" } });
-    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
     await door.run("object:visit.create", { site: "A" });
     await door.run("object:visit.update", { id: "a", site: "B" });
     await door.run("object:visit.delete", { id: "a", why: "x" });
@@ -1159,7 +1190,7 @@ describe("STU-CF-R3: the write body that the server takes", () => {
   });
   it("ask sends the same shapes with ask=1, and a body in the right shape is unchanged", async () => {
     const { impl, calls } = fakeFetch(202, { state: "awaiting", request_id: RID });
-    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
     await door.ask!("object:visit.create", { id: "x", site: "A" });
     await door.ask!("object:visit.update", { id: "a", data: { site: "B" } });
     await door.ask!("object:visit.update", { id: "a", site: "C" });
@@ -1167,7 +1198,7 @@ describe("STU-CF-R3: the write body that the server takes", () => {
   });
   it("a declared action keeps its args, and a read body is not changed", async () => {
     const { impl, calls } = fakeFetch(200, { records: [], total: 0 });
-    const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "ping", uses: "crm.list_deals" }], fetchImpl: impl });
+    const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "ping", uses: "crm.list_deals" }], fetchImpl: impl, codeFirst: true });
     await door.run("ping", { deal: "d1", note: "x" });
     await door.read({ action: "object:visit.list", args: { limit: 5 } });
     expect(calls.map((c) => c.body)).toEqual([{ deal: "d1", note: "x" }, { limit: 5 }]);

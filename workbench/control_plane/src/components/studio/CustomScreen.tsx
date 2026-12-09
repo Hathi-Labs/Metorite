@@ -115,8 +115,11 @@ interface ScreenJob {
   entry: string;
   screenId: string;
   nonce: string;
-  /** STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member. */
-  me: ScreenMe;
+  /**
+   * STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member.
+   * Only on the code-first fact (STU-LAND review P2 of PR 4156). Off, it is absent, and the SDK is main's.
+   */
+  me?: ScreenMe;
   /**
    * STU-LAND (task 5554). The `studio_code_first` fact of the org. Off, the frame is main's: main's SDK with no `cc.me`,
    * no CSS of the screen's own classes, main's icon list and a door with no `vet`. A flip starts a new compile.
@@ -213,8 +216,11 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     [door.me, sessionEmail, sessionName],
   );
   const codeFirst = useStudioCodeFirstOn();
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, codeFirst, attempt }),
-    [files, entry, screenId, nonce, me, codeFirst, attempt]);
+  // STU-LAND review P2 of PR 4156: the viewer is in the job only on the fact, so a frame off it does not
+  // reload when the access of the member resolves.
+  const frameMe = codeFirst ? me : undefined;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, attempt }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, attempt]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -227,7 +233,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const state: ScreenState = done && done.job === job ? done.state : { phase: "compiling" };
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   // One watch for the block. A dead frame stays dead, so the bridge never answers it again.
-  const [watch] = useState(createFrameWatch);
+  // STU-LAND review P0d of PR 4156: the longer first load and the grace of a shown tab only on the fact.
+  const watch = useMemo(() => createFrameWatch({ codeFirst }), [codeFirst]);
   const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
   const getFrame = useCallback(() => {
     const f = frameRef.current;
@@ -317,14 +324,15 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     }, BEAT_CHECK_MS);
     // STU-CF-R2: a tab that shows again gives the frame a grace window to beat, because the browser throttled
     // its timers while the tab was hidden.
+    // Off the code-first fact the page adds no listener, as on main.
     const onVisible = () => {
       const f = frameRef.current;
       if (f && typeof document !== "undefined" && !document.hidden) watch.resume(f, Date.now());
     };
-    document.addEventListener("visibilitychange", onVisible);
+    if (liveJob.codeFirst) document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      if (liveJob.codeFirst) document.removeEventListener("visibilitychange", onVisible);
     };
   }, [liveJob, watch, slot]);
 

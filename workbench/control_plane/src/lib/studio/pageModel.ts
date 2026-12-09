@@ -349,12 +349,14 @@ export function buildPage(
   manifest: PageManifest,
   pageId?: string | null,
   tab?: string | null,
+  codeFirst = false,
 ): BuiltPage {
   const views = manifest.views ?? [];
   const ids = new Set(views.map((v) => v.id));
-  // A calendar and a code screen take the full row. A code screen is a whole app screen: in half a row its
-  // frame is about 380 px wide, below the md breakpoint, so its sidebar stacks (task 5554, round 2).
-  const wide = new Set(views.filter((v) => v.block === "calendar" || v.block === "code").map((v) => v.id));
+  // A calendar takes the full row. On the code-first fact (dark by STU-LAND, review P0c of PR 4156) a code
+  // screen does too: it is a whole app screen, and in half a row its frame is about 380 px wide, below the md
+  // breakpoint, so its sidebar stacks (task 5554, round 2). Off the fact a code view keeps main's cell.
+  const wide = new Set(views.filter((v) => v.block === "calendar" || (codeFirst && v.block === "code")).map((v) => v.id));
   const pages = (Array.isArray(manifest.pages) ? manifest.pages : [])
     .slice(0, PAGE_CAPS.pages)
     .map((p) => readPage(p, ids, wide))
