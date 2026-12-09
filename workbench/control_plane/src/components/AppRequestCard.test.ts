@@ -36,6 +36,8 @@ import {
   expiryText,
   payloadRows,
   FILE_CHANGE_WORDS,
+  REFUSED_FILE_LINE,
+  REMOVES_WORD,
   type AppRequest,
 } from "@/lib/appRequest";
 
@@ -360,13 +362,58 @@ describe("the card names the file (STU-FILE Q3)", () => {
   it("shows each change of a field: an added name, a kept file, a removed file and a refused id, and no id", () => {
     const files = [
       { field: "photos", change: "keep" as const }, { field: "photos", change: "add" as const, name: "front.jpg" },
-      { field: "photos", change: "remove" as const }, { field: "photos", change: "unknown" as const },
+      { field: "photos", change: "remove" as const, name: "old back.jpg" }, { field: "photos", change: "remove" as const },
+      { field: "photos", change: "unknown" as const },
     ];
     const rows = payloadRows({ body: { id: RID, data: { photos: [{ id: HELD }, { id: FID }, { id: "x" }] } } }, files);
     const row = rows.find((r) => r.key === "file:photos");
-    expect(row?.value).toBe([FILE_CHANGE_WORDS.keep, "front.jpg", FILE_CHANGE_WORDS.remove, FILE_CHANGE_WORDS.unknown].join("\n"));
+    expect(row?.items).toEqual([
+      { words: FILE_CHANGE_WORDS.keep }, { name: "front.jpg" }, { words: REMOVES_WORD, name: "old back.jpg" },
+      { words: FILE_CHANGE_WORDS.remove }, { words: FILE_CHANGE_WORDS.unknown },
+    ]);
+    expect(row?.value).toBe([FILE_CHANGE_WORDS.keep, "front.jpg", "Removes old back.jpg", FILE_CHANGE_WORDS.remove,
+      FILE_CHANGE_WORDS.unknown].join("\n"));
     expect(JSON.stringify(rows)).not.toContain(HELD);
     expect(JSON.stringify(rows)).not.toContain(FID);
+  });
+
+  // Verifier P2-B. One bullet for each line. The server words are muted, and only a name has the style of a value.
+  // A card that names a refused file says so before the press, and Approve is not its main button.
+  // Mutations (2026-12-09): draw the words as a value -> "draws one bullet" turns red. Keep Approve primary with an
+  // unknown file -> "does not offer Approve as the main button" turns red.
+  it("draws one bullet for each file, the server words muted and the names as values", () => {
+    const req = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit. Remove 1 file.", client: "Studio", files: [
+        { field: "photos", change: "keep" }, { field: "photos", change: "remove", name: "old.jpg" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { photos: [{ id: HELD }] } } },
+    });
+    const out = html({ request: req, asker: "app" });
+    const list = out.slice(out.indexOf("data-app-request-files"));
+    expect((list.match(/<li /g) ?? []).length).toBe(2);
+    expect(list).toContain(`data-app-request-words="">${FILE_CHANGE_WORDS.keep}</span>`);
+    expect(list).toContain(`data-app-request-words="">${REMOVES_WORD}</span>`);
+    expect(list).toContain("old.jpg");
+    expect(list.slice(0, list.indexOf("old.jpg"))).toContain("text-muted-foreground");
+    expect(out).not.toContain(HELD);
+    expect(out).not.toContain("data-app-request-refused");
+  });
+
+  it("does not offer Approve as the main button when a file will be refused, and says so first", () => {
+    const req = request({
+      source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "unknown" }] },
+      call: { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: { photos: [{ id: FID }] } } },
+    });
+    const out = html({ request: req });
+    expect(out).toContain(REFUSED_FILE_LINE);
+    expect(out.indexOf(REFUSED_FILE_LINE)).toBeLessThan(out.indexOf("data-app-request-approve"));
+    const tree = AppRequestCardView({ request: req, onDecide: () => undefined, armed: true, now: NOW });
+    const approve = elements(tree).find((el) => (el.props as Record<string, unknown>)["data-app-request-approve"] !== undefined);
+    expect((approve?.props as { variant?: string }).variant).toBe("secondary");
+    const plain = AppRequestCardView({ request: filed, onDecide: () => undefined, armed: true, now: NOW });
+    const main = elements(plain).find((el) => (el.props as Record<string, unknown>)["data-app-request-approve"] !== undefined);
+    expect((main?.props as { variant?: string }).variant).toBeUndefined();
   });
 
   it("drops each bidi control from a name, and draws a card with no files as before", () => {

@@ -52,6 +52,8 @@ import {
   canDecide,
   expiryText,
   payloadRows,
+  REFUSED_FILE_LINE,
+  refusedFiles,
   stateWords,
   type AppRequest,
   type AppRequestDecision,
@@ -110,6 +112,8 @@ export function AppRequestCardView({
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
   const rows = payloadRows(request.call, request.card.files);
+  // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
+  const refused = refusedFiles(request);
   const hard = request.class === "C";
   const decide = (decision: AppRequestDecision) => {
     if (armed && !busy) onDecide(decision);
@@ -150,16 +154,38 @@ export function AppRequestCardView({
                 <div key={row.key} className="flex gap-3 text-xs" data-app-request-field={row.key}>
                   <dt className="w-24 shrink-0 pt-px text-muted-foreground">{row.label}</dt>
                   <dd className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
-                    <CardFieldValue value={row.value} fenced={false} />
+                    {row.items ? (
+                      <ul className="space-y-0.5" data-app-request-files="">
+                        {row.items.map((item, i) => (
+                          <li key={i} className="flex min-w-0 gap-1.5">
+                            <span aria-hidden="true" className="text-muted-foreground">•</span>
+                            <span className="min-w-0 break-words">
+                              {item.words ? <span className="text-muted-foreground" data-app-request-words="">{item.words}</span> : null}
+                              {item.words && item.name ? " " : null}
+                              {item.name ? <CardFieldValue value={item.name} fenced={false} /> : null}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <CardFieldValue value={row.value} fenced={false} />
+                    )}
                   </dd>
                 </div>
               ))}
             </dl>
           </div>
 
+          {open && refused ? (
+            <p role="status" className="flex items-start gap-1 break-words text-[11px] text-warning" data-app-request-refused="">
+              <Icon name="AlertTriangle" size={12} className="mt-px shrink-0" />
+              {REFUSED_FILE_LINE}
+            </p>
+          ) : null}
           {open ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                variant={refused ? "secondary" : undefined}
                 size="sm"
                 icon="Check"
                 loading={busy === "approve"}

@@ -49,12 +49,25 @@ export interface AppRequestFile {
   name?: string;
 }
 
-/** STU-FILE Q3 (D8 rule 1). The words of each change of a file that is not an added file. */
+/** STU-FILE Q3 (D8 rule 1). The server words of each change of a file that is not an added file. */
 export const FILE_CHANGE_WORDS: Readonly<Record<Exclude<AppRequestFile["change"], "add">, string>> = Object.freeze({
   keep: "A file that the record holds",
   remove: "Removes a file",
   unknown: "A file that you did not upload to this field. The change will be refused",
 });
+/** STU-FILE Q3 (verifier P2-B). The word before the name of a removed file. */
+export const REMOVES_WORD = "Removes";
+/** STU-FILE Q3 (verifier P2-B). The line of a card whose change the gateway will refuse, shown before Approve. */
+export const REFUSED_FILE_LINE = "This change will be refused: it names a file that you did not upload to this field.";
+
+/**
+ * STU-FILE Q3 (verifier P2-B). One bullet of a file row. `words` are server words, drawn muted. `name` is the name
+ * of a file, a value that the member picked, drawn as a value.
+ */
+export interface FileItem {
+  words?: string;
+  name?: string;
+}
 
 /** The server's words for the card. */
 export interface AppRequestCardWords {
@@ -118,6 +131,8 @@ export interface PayloadRow {
   key: string;
   label: string;
   value: string;
+  /** STU-FILE Q3. The bullets of a file row: one for each file. `value` holds the same lines as text. */
+  items?: FileItem[];
 }
 
 /**
@@ -162,9 +177,23 @@ export function cardFiles(files: unknown): AppRequestFile[] {
   });
 }
 
-/** STU-FILE Q3 (D8 rule 1). One line for each file of a field: the name of an added file, or the words of its change. */
-function fileLines(files: readonly AppRequestFile[]): string {
-  return files.map((f) => (f.change === "add" ? withoutBidi(f.name ?? "") : FILE_CHANGE_WORDS[f.change])).join("\n");
+/** STU-FILE Q3 (D8 rule 1, verifier P2-B). One bullet for each file of a field. */
+export function fileItems(files: readonly AppRequestFile[]): FileItem[] {
+  return files.map((f): FileItem => {
+    if (f.change === "add") return { name: withoutBidi(f.name ?? "") };
+    if (f.change === "remove" && typeof f.name === "string" && f.name) return { words: REMOVES_WORD, name: withoutBidi(f.name) };
+    return { words: FILE_CHANGE_WORDS[f.change] };
+  });
+}
+
+/** The bullets as text, one line each. */
+function itemsText(items: readonly FileItem[]): string {
+  return items.map((i) => [i.words, i.name].filter(Boolean).join(" ")).join("\n");
+}
+
+/** STU-FILE Q3 (verifier P2-B). True when the card names a file that the claim will refuse. */
+export function refusedFiles(request: Pick<AppRequest, "card">): boolean {
+  return cardFiles(request.card.files).some((f) => f.change === "unknown");
 }
 
 /** `data` with each key of `drop` taken out. */
@@ -212,7 +241,8 @@ export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFil
   }
   for (const field of fileFields) {
     const key = withoutBidi(field);
-    rows.push({ key: `file:${key}`, label: fieldLabel(field), value: fileLines(named.filter((f) => f.field === field)) });
+    const items = fileItems(named.filter((f) => f.field === field));
+    rows.push({ key: `file:${key}`, label: fieldLabel(field), value: itemsText(items), items });
   }
   return rows;
 }
