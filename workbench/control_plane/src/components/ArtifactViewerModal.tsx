@@ -329,7 +329,11 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
   const blobUrlRef = useRef<string | null>(null);
 
   // Determine if this file type supports inline editing.
-  const kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+  const baseKind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+  // A CSV or TSV shows as a grid, and "Edit as text" opens its source (FV-1).
+  const delimited = baseKind === "sheet" && ["csv", "tsv"].includes(extOf(entry.name).toLowerCase());
+  const [asText, setAsText] = useState(false);
+  const kind = baseKind === "sheet" && asText ? "text" : baseKind;
   const editable =
     !readOnly &&
     (kind === "markdown" || kind === "html" || kind === "react" ||
@@ -352,7 +356,8 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
     let cancelled = false;
     const fileUrl = externalDownloadUrl
       ?? `/api/agent/workspace/${sessionId}/file?path=${encodeURIComponent(entry.path)}`;
-    const kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+    let kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+    if (kind === "sheet" && asText) kind = "text";
 
     // Revoke any previous blob URL
     if (blobUrlRef.current) {
@@ -451,7 +456,7 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, entry.path]);
+  }, [sessionId, entry.path, asText]);
 
   // Clean up blob URLs on unmount
   useEffect(() => {
@@ -643,6 +648,15 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
                   >
                     Download PDF
                   </a>
+                )}
+                {delimited && !readOnly && (
+                  <button
+                    onClick={() => setAsText((v) => !v)}
+                    className="rounded px-2 py-1 text-xs glass:rounded-full glass:px-3 glass:text-caption text-muted-foreground bg-secondary hover:bg-secondary hover:text-foreground transition-colors"
+                    title={asText ? "Show the grid" : "Show the file as text, to edit it"}
+                  >
+                    {asText ? "Show grid" : "Edit as text"}
+                  </button>
                 )}
                 {editable && (
                   <button

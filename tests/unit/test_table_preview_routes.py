@@ -198,3 +198,15 @@ class TestTheEmailRoute:
 
     def test_the_route_still_runs_in_the_tenant_session(self) -> None:
         assert "_tenant_session(" in inspect.getsource(att.download_attachment)
+
+
+class TestARetryIsNotARefusal:
+    async def test_a_busy_reader_is_a_503(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from gateway import table_preview
+
+        async def _busy(*_a: object) -> str:
+            return "Another file is being read now. Try again in a moment."
+
+        monkeypatch.setattr(table_preview, "table_bounded", _busy)
+        res = await table_preview.table_response(b"x", ".csv")
+        assert res.status_code == 503

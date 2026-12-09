@@ -13,10 +13,17 @@ from acb_skills.attachment_tools import table_bounded
 from fastapi.responses import JSONResponse
 
 
+#: The two sentences of ``attachment_tools._parse_text`` that mean "try again".
+_RETRY = ("Another file is being read now", "Reading this file took too long")
+
+
 async def table_response(data: bytes, suffix: str) -> JSONResponse:
     """``{sheets, stopped}`` as JSON, or a 422 whose ``detail`` is the one
     sentence of the reader, for a refusal the member can read."""
     got = await table_bounded(data, (suffix or "").lower())
     if isinstance(got, str):
-        return JSONResponse(status_code=422, content={"detail": got})
+        # A busy reader or a slow parse is not a refusal of the file: the
+        # member can try again, so it is a 503 and not a 422 (review round 1).
+        retry = got.startswith(_RETRY)
+        return JSONResponse(status_code=503 if retry else 422, content={"detail": got})
     return JSONResponse(content={"sheets": got.sheets, "stopped": got.stopped})

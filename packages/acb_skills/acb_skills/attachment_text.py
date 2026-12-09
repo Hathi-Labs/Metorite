@@ -379,6 +379,9 @@ def extract_text(data: bytes, suffix: str, *, seconds: float | None = None) -> E
 #: What the viewer shows of one sheet, at most (FV-1).
 TABLE_MAX_ROWS = 1_000
 TABLE_MAX_COLS = 100
+#: The answer holds at most this many cells in all sheets, and a CSV line is cut here.
+TABLE_MAX_TOTAL_CELLS = 200_000
+_CSV_LINE_CHARS = 200_000
 TABLE_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv"})
 
 
@@ -420,8 +423,16 @@ def extract_table(
         stopped = book.stopped
     else:
         sheets, stopped = _delimited_table(data, kind, deadline, max_rows, max_cols)
+    budget = TABLE_MAX_TOTAL_CELLS
     for sheet in sheets:
+        deadline.check()
         sheet["name"] = sheet["name"].translate(_CONTROLS)
+        width = len(sheet["rows"][0]) if sheet["rows"] else 0
+        keep = max(budget // width, 0) if width else len(sheet["rows"])
+        if keep < len(sheet["rows"]):  # the answer holds at most the budget
+            sheet["rows"] = sheet["rows"][:keep]
+            sheet["cut"] = True
+        budget -= width * len(sheet["rows"])
         sheet["rows"] = [[v.translate(_CONTROLS) for v in row] for row in sheet["rows"]]
     return Table(sheets=sheets, stopped=stopped)
 
@@ -439,7 +450,10 @@ def _delimited_table(
     grid = _Grid("Sheet1", False, max_rows, max_cols)
     stopped = False
     cells = 0
-    reader = csv.reader(io.StringIO(text), delimiter="\t" if kind == ".tsv" else ",")
+    # A line is cut at _CSV_LINE_CHARS, so one row of millions of empty fields
+    # cannot become one huge list before the column cap runs (review of FV-1).
+    lines = (ln[:_CSV_LINE_CHARS] for ln in text.splitlines(keepends=True))
+    reader = csv.reader(lines, delimiter="\t" if kind == ".tsv" else ",")
     try:
         for number, fields in enumerate(reader, start=1):
             if number > MAX_XLSX_ROWS:
@@ -1414,16 +1428,22 @@ class _Grid:
             self.cells.setdefault(row, {})[col] = value
 
     def table(self) -> dict[str, Any]:
+        # Only the used part of the cut: a stray cell far away must not make
+        # the answer a block of empty strings (review of FV-1).
         rows_n = min(self.last_row, self.max_rows)
         cols_n = min(self.last_col, self.max_cols)
+        used_rows = [r for r in self.cells if r <= rows_n]
+        used_cols = [c for row in self.cells.values() for c in row if c <= cols_n]
+        shown_rows = max(used_rows, default=0)
+        shown_cols = max(used_cols, default=0)
         rows = [
-            [self.cells.get(r, {}).get(c, "") for c in range(1, cols_n + 1)]
-            for r in range(1, rows_n + 1)
+            [self.cells.get(r, {}).get(c, "") for c in range(1, shown_cols + 1)]
+            for r in range(1, shown_rows + 1)
         ]
         return {
             "name": self.name, "hidden": self.hidden, "rows": rows,
             "total_rows": self.last_row, "total_cols": self.last_col,
-            "cut": self.last_row > rows_n or self.last_col > cols_n,
+            "cut": self.last_row > shown_rows or self.last_col > shown_cols,
         }
 
 

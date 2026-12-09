@@ -58,7 +58,7 @@ class TestTheGrid:
         rows = "".join(row(n, num(f"A{n}", n) + num(f"E{n}", n)) for n in range(1, 8))
         data = xb.workbook([("S", xb.sheet(rows))])
         got = at.extract_table(data, ".xlsx", max_rows=3, max_cols=2).sheets[0]
-        assert got["rows"] == [["1", ""], ["2", ""], ["3", ""]]
+        assert got["rows"] == [["1"], ["2"], ["3"]]
         assert (got["total_rows"], got["total_cols"], got["cut"]) == (7, 5, True)
 
     def test_a_csv_is_one_sheet(self) -> None:
@@ -74,6 +74,29 @@ class TestTheGrid:
         monkeypatch.setattr(at, "MAX_XLSX_ROWS", 3)
         got = at.extract_table(b"1\n2\n3\n4\n5\n", ".csv")
         assert got.stopped is True and got.sheets[0]["total_rows"] == 3
+
+
+class TestTheAnswerStaysSmall:
+    """Review of FV-1: a hostile file must not blow up the answer."""
+
+    def test_two_far_cells_do_not_make_a_block_of_empty_strings(self) -> None:
+        sheet = xb.sheet(row(1000, inline("A1000", "x")) + row(1, inline("CV1", "y")))
+        t = at.extract_table(xb.workbook([("S", sheet)]), ".xlsx")
+        rows = t.sheets[0]["rows"]
+        assert len(rows) * len(rows[0]) <= 1000 * 100
+        assert rows[0][99] == "y" and rows[999][0] == "x"
+
+    def test_the_answer_holds_at_most_the_cell_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(at, "TABLE_MAX_TOTAL_CELLS", 50)
+        sheet = xb.sheet("".join(row(i, num(f"A{i}", i) + num(f"B{i}", i)) for i in range(1, 41)))
+        t = at.extract_table(xb.workbook([("S", sheet), ("T", sheet)]), ".xlsx")
+        assert sum(len(r) for s in t.sheets for r in s["rows"]) <= 50
+        assert t.sheets[0]["cut"] and t.sheets[1]["cut"]
+
+    def test_one_csv_row_of_many_empty_fields_is_cut_before_it_is_a_list(self) -> None:
+        t = at.extract_table(b"a,b" + b"," * 3_000_000 + b"\n1,2\n", ".csv")
+        assert t.sheets[0]["rows"][0][:2] == ["a", "b"]
+        assert t.sheets[0]["rows"][1][:2] == ["1", "2"]
 
 
 class TestTheChatTextIsTheSame:
