@@ -134,12 +134,14 @@ EXECUTE. 42883 means that 670 is not applied. 57014 means that a time limit
 stopped the call.
 
 **Measured on a scratch base.** The base was on the PC, with Postgres 16 and
-53k mails of one org, and a warm cache (2026-12-10). For a rare word, the old
-page took 23 milliseconds. The call took 8, and the page with the ids took 2.
+53k mails of one org, and a warm cache (2026-12-10). Each number is the best
+of 5 calls, and the range covers 3 runs. For a rare word, the old page took 22
+to 46 milliseconds. The call took 4 to 14, and the page with the ids took 2.
 
-**The cost of a cut list.** For a word in every mail, the call took 60
-milliseconds and gave 1000 ids. So the old page (30 milliseconds) ran after
-it, and the flag made that read slower. Measure production before a flip.
+**The cost of a cut list.** For a word in every mail, the call took 5 to 12
+milliseconds and gave 1000 ids. So the old page (27 to 52 milliseconds) ran
+after it. Before fix round 1, the call ranked and sorted each match, and it
+took 60 milliseconds. Measure production before a flip.
 
 **Where RLS binds the owner** (Cloud SQL). The rows stay correct, and the
 planner gets no index for `@@`. Do not move the function to `acb_definer`.

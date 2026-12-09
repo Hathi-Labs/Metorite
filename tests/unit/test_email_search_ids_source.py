@@ -527,9 +527,8 @@ class _Log:
     ("57014", "a time limit cancelled the call"),
 ])
 async def test_a_failed_call_logs_its_sqlstate(monkeypatch, code: str, meaning: str) -> None:
-    from sqlalchemy.exc import ProgrammingError
-
     from gateway.routes.email import core
+    from sqlalchemy.exc import ProgrammingError
 
     log = _Log()
     monkeypatch.setattr(core, "_log", log)
