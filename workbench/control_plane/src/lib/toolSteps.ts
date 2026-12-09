@@ -23,7 +23,7 @@
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
-import { describeStudioStep, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
+import { callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -421,7 +421,8 @@ export function startsOpen(event: Pick<ToolEvent, "name" | "args" | "status" | "
  */
 export function eventFailed(event: Pick<ToolEvent, "name" | "args" | "status" | "subAgentName" | "result" | "mcp">): boolean {
   if (event.status === "error") return true;
-  return event.status === "done" && isComputeRunTool(bareToolName(event.name))
+  const bare = bareToolName(event.name);
+  return event.status === "done" && (isComputeRunTool(bare) || bare.startsWith("studio_"))
     && describeToolStep(event).status === "failed";
 }
 
@@ -707,7 +708,9 @@ export function describeToolStep(
       ...(studio.target ? { target: studio.target } : {}),
       ...(studio.files ? { files: studio.files } : {}),
       ...(studio.check ? { check: studio.check } : {}),
-      plain: true,
+      // Plain words only when the step has its own detail. Any other step draws
+      // the arguments and the result, so the reason of a refusal shows.
+      ...(studio.files || studio.check ? { plain: true as const } : {}),
     };
   }
 
@@ -752,13 +755,22 @@ export function describeToolStep(
   if (named) {
     const q = str(args.query) ?? str(args.q) ?? str(args.search);
     const terminal = isTerminalCodeTool(bare) ? terminalOf(args, event.result) : null;
+    // A Studio write that the server refused, or that the member stopped, is no done act.
+    if (bare.startsWith("studio_") && status !== "running") {
+      const doneLabel = phrase(named.verb, "done", named.object);
+      if (named.kind === "edit" && notApproved(event.result)) {
+        return { kind: "other", status: "done", label: didNotLabel(doneLabel, bare) };
+      }
+      if (callFailed(event.result, status)) {
+        return { kind: named.kind === "read" ? "read" : "other", status: "failed", label: couldNotLabel(doneLabel, bare) };
+      }
+    }
     return {
       kind: named.kind,
       status,
       label: phrase(named.verb, status, named.object),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
-      ...(bare.startsWith("studio_") ? { plain: true as const } : {}),
     };
   }
 

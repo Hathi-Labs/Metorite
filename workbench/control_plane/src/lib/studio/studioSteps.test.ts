@@ -9,7 +9,7 @@ import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 
 import { StudioStepDetail, CODE_CAP } from "@/components/studio/StudioStepDetail";
-import { describeToolStep } from "@/lib/toolSteps";
+import { describeToolStep, eventFailed } from "@/lib/toolSteps";
 import { appSummary, countsOf, fileChanges, lineCount } from "@/lib/studio/studioSteps";
 
 const PKG = "3f2c1c9e-0a77-4a52-9d0e-6c1a6a7d9f10";
@@ -63,7 +63,7 @@ describe("studio_file_save", () => {
   it("marks a refused save failed, also from a result that the stream cut", () => {
     const s = done("studio_file_save", write, '{"ok": false, "errors": [{"path": "$", "mess');
     expect(s.status).toBe("failed");
-    expect(s.label).toBe("Could not save the file changes");
+    expect(s.label).toBe("Could not save index.tsx");
   });
   it("shows the write in the running tense", () => {
     const s = describeToolStep({ name: "studio_file_save", args: write, status: "running" });
@@ -107,12 +107,24 @@ describe("the app and the reads", () => {
     expect(appSummary(JSON.stringify(manifest))).toBe("Estimate (10 fields), 2 pages");
     expect(appSummary({ name: "x", objects: [{ name: "a", fields: [1] }], pages: [1] })).toBe("A (1 field), 1 page");
   });
-  it.each(["studio_save", "studio_patch", "studio_draft"])("%s says what the app holds", (name) => {
-    const s = done(name, { manifest }, { ok: true });
+  it("a save says what the app holds", () => {
+    const s = done("studio_save", { manifest }, { ok: true });
     expect(s.label).toBe("Updated the app: Estimate (10 fields), 2 pages");
+    expect(s.kind).toBe("edit");
   });
-  it("reads the app of a draft from its result", () => {
-    expect(done("studio_draft", { brief: "x" }, { ok: true, manifest }).label).toContain("Estimate (10 fields)");
+  it("a draft and a patch run read-only, so they are no change", () => {
+    const d = done("studio_draft", { brief: "x" }, { ok: true, manifest });
+    expect(d.label).toBe("Drafted the app: Estimate (10 fields), 2 pages");
+    expect(d.kind).toBe("think");
+    const p = done("studio_patch", { manifest }, { ok: true });
+    expect(p.label).toBe("Checked the changes");
+    expect(p.kind).toBe("think");
+    expect(done("studio_patch", {}, { ok: false, error: "bad" }).status).toBe("failed");
+  });
+  it("a view list reads, and another op changes", () => {
+    expect(done("studio_view_manage", { op: "list" }, { ok: true }).kind).toBe("read");
+    expect(done("studio_view_manage", { op: "list" }, { ok: true }).label).toBe("Read the views of the app");
+    expect(done("studio_view_manage", { op: "delete" }, { ok: true }).kind).toBe("edit");
   });
   it("words the other steps", () => {
     expect(done("studio_files", { package_id: PKG }, { count: 3 }).label).toBe("Read 3 files");
@@ -164,5 +176,97 @@ describe("StudioStepDetail", () => {
     const html = renderToStaticMarkup(createElement(StudioStepDetail, { step }));
     expect(html).toContain("check");
     expect(html).toContain("compiled, no errors");
+  });
+});
+
+// The rule: the trail never shows a refused or stopped write as done.
+describe("a refused or stopped write never reads as done", () => {
+  const WRITES: Array<[string, RegExp]> = [
+    ["studio_publish", /^Could not publish the app$/],
+    ["studio_delete_package", /^Could not delete the app$/],
+    ["studio_record_delete", /^Could not delete the record$/],
+    ["studio_workflow_publish", /^Could not publish the workflow$/],
+    ["studio_workflow_run", /^Could not run a workflow$/],
+    ["studio_workflow_save", /^Could not save a workflow$/],
+    ["studio_workflow_build", /^Could not build a workflow$/],
+    ["studio_workflow_module", /^Could not save a code module$/],
+    ["studio_workflow_live", /^Could not change if a workflow runs$/],
+    ["studio_skill_save", /^Could not save a skill$/],
+    ["studio_record_create", /^Could not add a record$/],
+    ["studio_install_package", /^Could not add the app to your workspace$/],
+    ["studio_view_manage", /^Could not change a view of the app$/],
+  ];
+  it.each(WRITES)("%s: a refusal by text reads failed", (name, words) => {
+    const s = done(name, { op: "delete" }, "Refused: you may not do this.");
+    expect(s.status).toBe("failed");
+    expect(s.label).toMatch(words);
+    expect(s.plain).toBeUndefined();
+  });
+  it.each(WRITES)("%s: ok false reads failed", (name, words) => {
+    const s = done(name, { op: "delete" }, { ok: false, error: "no" });
+    expect(s.status).toBe("failed");
+    expect(s.label).toMatch(words);
+  });
+  it.each(WRITES.filter(([n]) => n !== "studio_view_manage" || true))("%s: a stopped card says Did not", (name) => {
+    for (const decision of ["stopped", "no_card"]) {
+      const s = done(name, { op: "delete" }, { ok: false, decision });
+      expect(s.label).toMatch(/^Did not /);
+      expect(s.kind).toBe("other");
+    }
+  });
+  it("words the publish and the delete as the owner asked", () => {
+    expect(done("studio_publish", {}, { ok: false, decision: "stopped" }).label).toBe("Did not publish the app");
+    expect(done("studio_delete_package", {}, { decision: "stopped" }).label).toBe("Did not delete the app");
+  });
+  it("an approved act keeps its done words", () => {
+    expect(done("studio_publish", {}, { ok: true, decision: "approved" }).label).toBe("Updated the live version of the app");
+  });
+  it("a Studio step with no detail draws the arguments and result of main", () => {
+    expect(done("studio_publish", {}, { ok: true }).plain).toBeUndefined();
+    expect(done("studio_files", { package_id: PKG, path: "a.tsx" }).plain).toBeUndefined();
+    expect(done("studio_file_save", { changes: [{ path: "a.tsx", op: "write", text: "x" }] }, { ok: true }).plain).toBe(true);
+    expect(done("studio_check_screen", {}, { check: "ok" }).plain).toBe(true);
+  });
+  it("a failed save says Could not save <file>, and draws no code", () => {
+    const args = { changes: [{ path: "screens/a.tsx", op: "write", text: "x\ny" }] };
+    for (const result of ["Refused: stale base.", { ok: false, errors: [{ message: "stale" }] }]) {
+      const s = done("studio_file_save", args, result);
+      expect(s.label).toBe("Could not save a.tsx");
+      expect(s.status).toBe("failed");
+      expect(s.files).toBeUndefined();
+      expect(s.plain).toBeUndefined();
+    }
+    const wire = describeToolStep({ name: "studio_file_save", args, status: "error", result: "boom" });
+    expect(wire.label).toBe("Could not save a.tsx");
+    expect(wire.files).toBeUndefined();
+  });
+  it("a refused check shows the reason, not Open the app in Studio", () => {
+    const s = done("studio_check_screen", { package_id: "bad" }, { ok: false, error: "Forbidden: no access to this app" });
+    expect(s.label).toBe("Could not check the screens");
+    expect(s.status).toBe("failed");
+    expect(s.check?.lines).toEqual(["Forbidden: no access to this app"]);
+    const t = done("studio_check_screen", {}, "Refused: bad package id.");
+    expect(t.check?.lines[0]).toBe("Refused: bad package id.");
+    expect(JSON.stringify(t.check)).not.toContain("Open the app in Studio");
+  });
+  it("a failed Studio row makes the header fail too", () => {
+    const refused = { name: "studio_publish", status: "done" as const, result: "Refused: no." };
+    expect(eventFailed(refused)).toBe(true);
+    expect(eventFailed({ name: "studio_publish", status: "done", result: JSON.stringify({ ok: true }) })).toBe(false);
+  });
+  it("a patch has no line-number gutter, and a write has one", () => {
+    const patch = describeToolStep({ name: "studio_file_save", status: "done", args: { changes: [{ path: "a.tsx", op: "patch", find: "a", replace: "b" }] } });
+    expect(renderToStaticMarkup(createElement(StudioStepDetail, { step: patch }))).not.toContain("w-7");
+    const write = describeToolStep({ name: "studio_file_save", status: "done", args: { changes: [{ path: "a.tsx", op: "write", text: "a" }] } });
+    expect(renderToStaticMarkup(createElement(StudioStepDetail, { step: write }))).toContain("w-7");
+  });
+  it("a draft, two patches and one save make 1 change", () => {
+    const events = [
+      { name: "studio_draft", args: { brief: "x" }, result: JSON.stringify({ ok: true }) },
+      { name: "studio_patch", args: {}, result: JSON.stringify({ ok: true }) },
+      { name: "studio_patch", args: {}, result: JSON.stringify({ ok: true }) },
+      { name: "studio_save", args: {}, result: JSON.stringify({ ok: true }) },
+    ].map((e) => describeToolStep({ ...e, status: "done" }));
+    expect(events.filter((s) => s.kind === "edit")).toHaveLength(1);
   });
 });

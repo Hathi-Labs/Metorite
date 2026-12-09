@@ -61,7 +61,10 @@ function CodeBlock({ file }: { file: StudioFileChange }) {
               key={i}
               className={`flex gap-2 min-w-0 ${l.sign === "+" ? "bg-success/15" : l.sign === "-" ? "bg-destructive/15" : ""}`}
             >
-              <span aria-hidden className="w-7 shrink-0 select-none text-right tabular-nums text-term-muted">{i + 1}</span>
+              {/* A patch has no file line numbers, and a count from 1 would lie. */}
+              {file.op === "write" && (
+                <span aria-hidden className="w-7 shrink-0 select-none text-right tabular-nums text-term-muted">{i + 1}</span>
+              )}
               <span
                 data-line-sign={l.sign}
                 className="min-w-0 whitespace-pre-wrap break-all text-term-fg"
