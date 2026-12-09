@@ -669,7 +669,7 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | `skill/SKILL.md` | The skill, in the format of F8 |
 | `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
 | `listing.json` | The facts of a release (`app_store.md` §4). PUB-2a-2 added it to the draft store. It is not code |
-| `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, prebuilt first and the rules of this folder |
+| `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, code first (STU-STORE-3) and the rules of this folder |
 
 The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
 
@@ -739,6 +739,17 @@ The fence commands of ONE-5:
     timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py -q
 
 **The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm.
+
+**The code-first kit (STU-STORE-3, task 5574, 🔨 BUILT 2026-12-08 on `stu-local`).** The kit teaches the runtime of a code-first screen, as Mira's code rules do. A screen is `pages/<name>/index.tsx` in the folder, stored as `screens/<name>/index.tsx`, and a code view names it.
+
+- **One list of imports.** `build-studio-kit.mjs` writes `studio_kit/screen_imports.json` from the constants of `screenCompile.ts`. The kit renders the libraries of `AGENTS.md` and the kit `package.json` from it. The package pins each library at its version, with `@types/three`, `@types/papaparse`, React and node esbuild at the version of `COMPILER_VERSION`.
+- **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
+- **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check. The check runs only after the join takes the folder, in a thread, and its lexer takes linear time (PR 4172 review P1-1).
+- **The contract of the org (PR 4172 review P1-2).** The curated libraries and the bare-row write are for an org on `STUDIO_CODE_FIRST_ORGS` (`acb_common.studio_flags.code_first_on`, PR 4138). The two check routes pass `code_first_on` of the session org, so an org off the flag gets main's refusal of each library. The kit route stamps `kit.json` with `{"codeFirst": ...}`. `npm run check` reads it, and a missing stamp reads as off. A preview passes it to the mock door, which takes a bare row only when it is on.
+- **Examples.** `examples/` holds two apps, purchase requests and field visits. `split_folder` makes each one from a stored draft under `acb_playbook/studio_examples/`. Task 5554 replaces them with the reference apps of Mira.
+- **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
+
+Fences: `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_studio_screen_imports.py`, `tests/unit/test_studio_screen_imports_r8.py` (R8), `src/lib/studio/outsideKit/kitFiles.test.ts` and `screenCheck.test.ts`.
 
 **The chat cap.** The chat cap is 24,000 characters (`studio_tools.py` `MAX_MANIFEST_CHARS`), for a save from chat and for the facts of the IDE (§6.3). Above that cap, the IDE says that Mira in the dock cannot edit the whole draft. Mira then edits it file by file through the harness (G26). This is agent design.
 
