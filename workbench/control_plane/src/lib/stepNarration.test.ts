@@ -37,6 +37,7 @@ import { RUN_PHASE_WORDS } from "@/lib/runStep";
 import {
   isStepLine,
   splitStepLines,
+  stepAnswer,
   STEP_LINE_PREFIX,
   STEP_NARRATION_EVENT,
   stepNarrationOn,
@@ -235,8 +236,10 @@ describe("step-lines-marked", () => {
   });
 
   it("reads the mark in any case and after spaces, and nothing else as a mark", () => {
-    for (const line of ["[step] a", "[Step] a", "  [STEP] a", "[step]a"]) expect(isStepLine(line), line).toBe(true);
-    for (const line of ["Step: a", "a [step] b", "[steps] a", "- [step] a"]) expect(isStepLine(line), line).toBe(false);
+    for (const line of ["[step] a", "[Step] a", "  [STEP] a", "[step]\ta"]) expect(isStepLine(line), line).toBe(true);
+    for (const line of ["Step: a", "a [step] b", "[steps] a", "- [step] a", "> [step] a", "[step]a", "[Step](https://x.test)"]) {
+      expect(isStepLine(line), line).toBe(false);
+    }
   });
 
   it("reads a saved row the same way (no streaming flag, the mark in customEvents)", () => {
@@ -256,7 +259,7 @@ describe("step-lines-marked", () => {
 
 describe("step-lines-half-mark", () => {
   it("never shows the start of a mark while it streams, and shows plain text that only looks alike", () => {
-    for (const half of ["[", "[s", "[ste", "[step"]) {
+    for (const half of ["[", "[s", "[ste", "[step", "[step]"]) {
       const m = play([MARK, ...tool("t-1", "find_tasks"), { type: "message_start", messageId: "m-1" },
         { type: "delta", content: half, messageId: "m-1" }]);
       expect(splitStepLines(m, true).body?.map((s) => s.text), half).toEqual([""]);
@@ -282,6 +285,36 @@ describe("step-lines-strip", () => {
     expect(stripStepLines(`${step(LINE_1)}\n\n${step(LINE_2)}\n\n${ANSWER}`)).toBe(ANSWER);
     expect(stripStepLines("No mark here.\n")).toBe("No mark here.\n");
     expect(stripStepLines(step(ANSWER))).toBe(ANSWER);
+  });
+
+  it("runs each shared case of the server twin (E2, E7, E8, E4, E9 and the rest)", () => {
+    const file = path.join(here, "../../../../tests/fixtures/step_line_cases.json");
+    const { cases } = JSON.parse(readFileSync(file, "utf8")) as { cases: { name: string; text: string; strip: string }[] };
+    expect(cases.length).toBeGreaterThanOrEqual(15);
+    for (const c of cases) expect(stripStepLines(c.text), c.name).toBe(c.strip);
+  });
+
+  it("keeps a quoted line, a code block and a link of an answer in the body (E2, E7, E8)", () => {
+    for (const words of [
+      "Write each line like this:\n> [step] Found 4 orders.",
+      "```\n[step] Found 4 orders.\n```",
+      "[Step](https://example.com/step) one opens the form.",
+    ]) {
+      const m = play([MARK, ...tool("t-1", "find_tasks"), ...text("m-1", words),
+        ...tool("t-2", "task_detail"), ...text("m-2", ANSWER), { type: "done" }]);
+      expect(splitStepLines(m, false).body, words).toBe(m.segments);
+      expect(splitStepLines(m, true).body, `${words}, live`).toBe(m.segments);
+    }
+  });
+
+  it("the answer text of a live turn holds no raw mark and no half mark", () => {
+    expect(stepAnswer(step(LINE_1), true)).toBe("");
+    expect(stepAnswer("[st", true)).toBe("");
+    expect(stepAnswer(`${step(LINE_1)}\nThe price`, true)).toBe("The price");
+    expect(stepAnswer("No mark here.", true)).toBe("No mark here.");
+    // After the turn, a text of marked lines only keeps its last line (rule 5).
+    expect(stepAnswer(step(ANSWER), false)).toBe(ANSWER);
+    expect(stepAnswer("[st", false)).toBe("[st");
   });
 
   it("matches the server twin by the same cases", () => {

@@ -427,3 +427,36 @@ def test_the_strip_of_the_saved_text() -> None:
     assert strip_step_lines("a [step] b") == "a [step] b"
     ts = (ROOT / "workbench/control_plane/src/lib/stepNarration.ts").read_text(encoding="utf-8")
     assert f'STEP_LINE_PREFIX = "{STEP_LINE_PREFIX}"' in ts
+
+
+def test_the_shared_cases_of_the_mark() -> None:
+    """Fix round 3: the cases of ``tests/fixtures/step_line_cases.json``, which
+    ``stripStepLines`` in ``stepNarration.test.ts`` runs too. A mark counts
+    only at the very start of a line, then a space, outside a code block. So
+    a quoted line (E2), a line in a code block (E7) and a link (E8) stay."""
+    from acb_skills.step_narration import strip_step_lines
+
+    doc = json.loads((ROOT / "tests/fixtures/step_line_cases.json").read_text(encoding="utf-8"))
+    names = [c["name"] for c in doc["cases"]]
+    for tag in ("E2", "E4", "E7", "E8", "E9"):
+        assert any(n.startswith(tag) for n in names), tag
+    for case in doc["cases"]:
+        assert strip_step_lines(case["text"]) == case["strip"], case["name"]
+
+
+def test_the_fold_keeps_a_quoted_line_and_a_code_block_of_an_answer() -> None:
+    """E2 and E7 through the real fold of a labelled run: the flat content
+    keeps the answer whole."""
+    from gateway.chat_fold import fold_run_events
+
+    answer = "Write each line like this:\n> [step] Found 4 orders.\n```\n[step] Found 4.\n```"
+    row = fold_run_events([
+        {"type": "RUN_STARTED"}, sn.narration_event(),
+        {"type": "TOOL_CALL_START", "toolCallId": "t-1", "toolCallName": "find_tasks"},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "t-1", "content": "ok", "success": True},
+        {"type": "TEXT_MESSAGE_START", "messageId": "m-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-1", "delta": answer},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m-1"},
+        {"type": "RUN_FINISHED"},
+    ]) or {}
+    assert row["content"] == answer

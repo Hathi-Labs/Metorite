@@ -16,11 +16,18 @@
  *
  * 1. Only a turn with the `step_narration` label reads the marks. Any other
  *    turn draws as before, byte for byte.
- * 2. Each marked line leaves the body. The rest of its segment stays.
- * 3. While the turn works, a last line that is still the start of the mark
- *    ("[", "[st") does not show, so a half mark never draws raw.
- * 4. A finished turn keeps an answer: when the turn has no text but marked
+ * 2. A mark is `[step]` at the very start of a line (after spaces only),
+ *    then a space or a tab, in any case, outside a fenced code block. So a
+ *    quoted line (`> [step]`), a list item, a line in a code block and a
+ *    link (`[Step](…)`) are answer text (fix round 3).
+ * 3. Each marked line leaves the body. The rest of its segment stays.
+ * 4. While the turn works, a last line that is still the start of the mark
+ *    ("[", "[st", "[step") does not show, so a half mark never draws raw.
+ * 5. A finished turn keeps an answer: when the turn has no text but marked
  *    lines, its last marked line is the answer, with no mark.
+ *
+ * `stepAnswer` is the same rule for the flat `content` of a turn: the
+ * fallback text of the body and the text that Copy takes.
  *
  * The split keeps each segment, and its index, because a card's and a tool's
  * cutoff count the segments.
@@ -36,10 +43,11 @@ export const STEP_NARRATION_EVENT = "step_narration";
 /** The mark that starts a step line (`acb_skills.step_narration.STEP_LINE_PREFIX`). */
 export const STEP_LINE_PREFIX = "[step] ";
 
-/** A marked line: the mark at the start, after spaces, in any case. */
-const MARKED = /^[ \t]*\[step\][ \t]?/i;
-/** The mark with no space, for the start of a mark that still streams. */
-const MARK_WORD = "[step]";
+/** A marked line: the mark at the very start, after spaces only, then a
+ *  space or a tab, in any case (rule 2). `[step](` is a link, not a mark. */
+const MARKED = /^[ \t]*\[step\][ \t]+/i;
+/** The line that opens or closes a fenced code block. */
+const FENCE = /^[ \t]{0,3}(```|~~~)/;
 
 type Segment = { id: string; text: string };
 
@@ -48,15 +56,27 @@ export function stepNarrationOn(customEvents: ChatMessage["customEvents"]): bool
   return (customEvents ?? []).some((e) => e.name === STEP_NARRATION_EVENT);
 }
 
-/** True when *line* starts with the mark. */
+/** True when *line*, outside a code block, is a marked line. */
 export function isStepLine(line: string): boolean {
   return MARKED.test(line);
 }
 
-/** True when *line* is only the start of the mark, so far ("[", "[st"). */
+/** The marked rows of *rows*, outside a fenced code block, and whether a
+ *  code block is still open after the last row. */
+function markedRows(rows: readonly string[]): { marks: Set<number>; openFence: boolean } {
+  const marks = new Set<number>();
+  let inFence = false;
+  rows.forEach((row, j) => {
+    if (FENCE.test(row)) inFence = !inFence;
+    else if (!inFence && MARKED.test(row)) marks.add(j);
+  });
+  return { marks, openFence: inFence };
+}
+
+/** True when *line* is only the start of the mark, so far ("[", "[st", "[step"). */
 function isHalfMark(line: string): boolean {
   const t = line.trimStart().toLowerCase();
-  return t.length > 0 && t.length < MARK_WORD.length && MARK_WORD.startsWith(t);
+  return t.length > 0 && t.length < STEP_LINE_PREFIX.length && STEP_LINE_PREFIX.startsWith(t);
 }
 
 export interface StepSplit {
@@ -92,14 +112,15 @@ export function splitStepLines(
   const body = segments.map((s, i) => {
     const own: string[] = [];
     const rows = s.text.split("\n");
+    const { marks, openFence } = markedRows(rows);
     const kept = rows.filter((row, j) => {
-      if (isStepLine(row)) {
+      if (marks.has(j)) {
         const words = row.replace(MARKED, "").replace(/\s+/g, " ").trim();
         if (words) own.push(words);
         return false;
       }
-      // Rule 3: the start of a mark that still streams never shows.
-      return !(live && i === segments.length - 1 && j === rows.length - 1 && isHalfMark(row));
+      // Rule 4: the start of a mark that still streams never shows.
+      return !(live && !openFence && i === segments.length - 1 && j === rows.length - 1 && isHalfMark(row));
     });
     perSegment.push(own);
     lines.push(...own);
@@ -109,7 +130,7 @@ export function splitStepLines(
     return { ...s, text: text.trim() ? text : "" };
   });
   if (!changed) return none;
-  // Rule 4: a finished turn keeps an answer.
+  // Rule 5: a finished turn keeps an answer.
   if (!live && lines.length > 0 && body.every((s) => !s.text.trim())) {
     let at = perSegment.length - 1;
     while (at > 0 && perSegment[at].length === 0) at--;
@@ -125,17 +146,32 @@ export function splitStepLines(
 }
 
 /**
+ * The answer text of a flat *text* of a labelled turn: the marked lines go
+ * (rule 2). While the turn works (`live`), a last line that is the start of
+ * a mark goes too, and a text of marked lines only is "", so no raw or half
+ * mark ever draws. After the turn, when every line is marked, the last one,
+ * with no mark, is the answer (rule 5). With no mark, *text* comes back as it
+ * is. `MessageBubble` draws and copies this text (fix round 3).
+ */
+export function stepAnswer(text: string, live: boolean): string {
+  const rows = text.split("\n");
+  const { marks, openFence } = markedRows(rows);
+  const last = rows.length - 1;
+  const half = live && !openFence && !marks.has(last) && isHalfMark(rows[last]);
+  if (marks.size === 0 && !half) return text;
+  const answer = rows.filter((_, j) => !marks.has(j) && !(half && j === last)).join("\n").trim();
+  if (answer || live || marks.size === 0) return answer;
+  return rows[Math.max(...marks)].replace(MARKED, "").trim();
+}
+
+/**
  * *text* with each marked line taken out: the flat `content` of a turn with
- * the label (`route.ts`). The twin of `strip_step_lines` in
- * `acb_skills/step_narration.py`. With no marked line, *text* comes back as
- * it is. When every line is marked, the last one, with no mark, is the answer.
+ * the label (`route.ts`), after the turn. The twin of `strip_step_lines` in
+ * `acb_skills/step_narration.py`, over the cases of
+ * `tests/fixtures/step_line_cases.json`.
  */
 export function stripStepLines(text: string): string {
-  const rows = text.split("\n");
-  const marked = rows.filter(isStepLine);
-  if (marked.length === 0) return text;
-  const answer = rows.filter((r) => !isStepLine(r)).join("\n").trim();
-  return answer || marked[marked.length - 1].replace(MARKED, "").trim();
+  return stepAnswer(text, false);
 }
 
 /**

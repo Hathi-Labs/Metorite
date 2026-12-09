@@ -29,7 +29,7 @@ import type { ToolEvent } from "@/components/MarkdownMessage";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
 import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
-import { splitStepLines, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
+import { splitStepLines, stepAnswer, stepNarrationOn, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
@@ -324,6 +324,12 @@ function MessageBubble({
     [message.segments, message.customEvents, stepsLive],
   );
   const stepTrail = !stepsLive && steps.trail.length > 0 ? steps.trail : undefined;
+  // Fix round 3: the flat text of a labelled turn, with no marked line and no
+  // half mark. The body falls back to it, and Copy takes it, so no raw mark
+  // ever draws or leaves the bubble. Any other turn keeps `message.content`.
+  const answerContent = stepNarrationOn(message.customEvents)
+    ? stepAnswer(message.content, stepsLive)
+    : message.content;
   const trailToolEvents = useMemo(
     () => (stepTrail ? withStepCutoffs(dedupedToolEvents) : dedupedToolEvents),
     [stepTrail, dedupedToolEvents],
@@ -429,7 +435,7 @@ function MessageBubble({
   const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
   const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
-  const segs = hasRecords ? textSegments(steps.body, message.content) : (steps.body ?? []);
+  const segs = hasRecords ? textSegments(steps.body, answerContent) : (steps.body ?? []);
   const lines = receipts ?? [];
   const stamps = writes.flatMap((e) => {
     const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
@@ -890,7 +896,7 @@ function MessageBubble({
           ThinkingContainer, code blocks, and artifact cards have their own
           visual containers. Only the timestamp and action bar are added. */}
       <MarkdownMessage
-        content={flow ? head : message.content}
+        content={flow ? head : answerContent}
         // In flow order the caret sits on the LAST text block, wherever it is.
         streaming={flow ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
         toolEvents={trailToolEvents}
@@ -994,9 +1000,9 @@ function MessageBubble({
         <div className="flex items-center gap-2 mt-1.5 opacity-100 transition-opacity">
           {/* The hello is words that code wrote, not a model answer: no Copy
               and no feedback under it (BUD-1). */}
-          {message.content.trim() && !isHelloRow(message.id) && (
+          {answerContent.trim() && !isHelloRow(message.id) && (
             <MessageActionBar
-              content={message.content}
+              content={answerContent}
               messageId={message.id}
               role="assistant"
               sessionId={sessionId}

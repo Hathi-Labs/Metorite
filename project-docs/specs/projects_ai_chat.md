@@ -6962,8 +6962,15 @@ steps. The member opens the trail to read them again.
    answer. So the worst case is a missing step line, never a hidden answer.
    - Only a turn with the label reads the marks. Any other turn draws as
      before, byte for byte.
+   - A mark is `[step]` at the very start of a line, then a space, outside a
+     fenced code block (fix round 3). A quoted line, a list item, a line in
+     a code block and a link such as `[Step](…)` stay answer text.
    - Each marked line leaves the body, and the rest of its segment stays.
    - While the run works, the start of a mark ("[", "[st") does not show.
+   - The flat text of the turn follows the same rule (`stepAnswer`). The body
+     falls back to it, and Copy takes it, so no raw mark draws or leaves the
+     bubble. While the run works, a text of marked lines only draws no answer
+     text yet.
    - When a finished turn holds only marked lines, the last one is the
      answer.
 5. **A one-step turn has no step line.** The prompt asks for no step line in

@@ -40,7 +40,10 @@ Rules that bind:
    tenant of the run, never request input (R5).
 
 6. **The mark.** A step line is one line of model text that starts with
-   :data:`STEP_LINE_PREFIX`, upper or lower case. :func:`strip_step_lines`
+   :data:`STEP_LINE_PREFIX`, upper or lower case: ``[step]`` at the very
+   start of the line (after spaces only), then a space or a tab, outside a
+   fenced code block. A quoted line, a list item, a line in a code block and
+   a link (``[Step](…)``) are answer text (fix round 3). :func:`strip_step_lines`
    takes the marked lines out of the flat ``content`` of a saved row, so Copy,
    the chat list and the memory text hold the answer only. The client twin is
    ``splitStepLines`` and ``stripStepLines`` in ``lib/stepNarration.ts``.
@@ -60,8 +63,23 @@ EVENT = "step_narration"
 #: names it, and ``STEP_LINE_PREFIX`` in ``lib/stepNarration.ts`` is its twin.
 STEP_LINE_PREFIX = "[step] "
 
-#: A marked line: the mark at the start, after spaces, in any case.
-_MARKED = re.compile(r"^[ \t]*\[step\][ \t]?", re.IGNORECASE)
+#: A marked line: the mark at the very start, after spaces only, then a space
+#: or a tab, in any case. ``[step](`` is a link, not a mark.
+_MARKED = re.compile(r"^[ \t]*\[step\][ \t]+", re.IGNORECASE)
+#: The line that opens or closes a fenced code block.
+_FENCE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+
+def _marked_rows(lines: list[str]) -> list[int]:
+    """The indexes of the marked lines of *lines*, outside a fenced code block."""
+    marked: list[int] = []
+    in_fence = False
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        elif not in_fence and _MARKED.match(line):
+            marked.append(i)
+    return marked
 
 
 def step_narration_on(org: object = None) -> bool:
@@ -104,10 +122,11 @@ def strip_step_lines(text: str) -> str:
     A text with no marked line comes back unchanged, byte for byte. When every
     line of *text* is a marked line, the last line, with no mark, is the
     answer, so a saved row never holds an empty answer. The twin is
-    ``stripStepLines`` in ``lib/stepNarration.ts``.
+    ``stripStepLines`` in ``lib/stepNarration.ts``. Both run the cases of
+    ``tests/fixtures/step_line_cases.json``.
     """
     lines = text.split("\n")
-    marked = [i for i, line in enumerate(lines) if _MARKED.match(line)]
+    marked = _marked_rows(lines)
     if not marked:
         return text
     kept = [line for i, line in enumerate(lines) if i not in set(marked)]
