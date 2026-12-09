@@ -427,7 +427,13 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
               onClick={() => onItemClick?.(it)}
               className={cx("tech-transition", lifted && "opacity-40")}
             >
-              <TaskCardShell ariaLabel={`${(it as unknown as KanbanCardData).title ?? k}. Space lifts this card.`}>
+              {/* A screen's card has no notion of done (the rows are the screen's own), and the board draws no
+                  keyboard cursor ring: the focus ring of the card itself shows the place. So both literals are false. */}
+              <TaskCardShell
+                ariaLabel={`${(it as unknown as KanbanCardData).title ?? k}. Space lifts this card.`}
+                completed={false}
+                atCursor={false}
+              >
                 {renderCard ? renderCard(it) : <KanbanCardBody item={it as unknown as KanbanCardData} />}
               </TaskCardShell>
             </div>
@@ -477,7 +483,8 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
           className="pointer-events-none fixed z-50 rotate-1 rounded-lg bg-background shadow-lg"
           style={{ left: drag.x - drag.dx, top: drag.y - drag.dy, width: drag.width }}
         >
-          <TaskCardShell>
+          {/* The copy that follows the pointer: no done state and no cursor ring, as each card of the board. */}
+          <TaskCardShell completed={false} atCursor={false}>
             {renderCard ? renderCard(byKey.get(drag.id) as T) : <KanbanCardBody item={byKey.get(drag.id) as unknown as KanbanCardData} />}
           </TaskCardShell>
         </div>
