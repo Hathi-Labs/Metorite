@@ -4,6 +4,12 @@
 //   - return the stored rows, not copies -> "a change to a read row changes no sample".
 //   - accept any action in `read` -> "reads only the grammar of the real door".
 //   - share one store between two doors -> "each door keeps its own rows".
+//   - normalise a write with no codeFirst -> "off the code-first fact, refuses a flat write" (PR 4172 P1-2).
+//   - drop writeBody -> "on the code-first fact, takes a flat write".
+//   - drop datetimeRefusal -> "refuses a date and time with no seconds or offset" (PR 4172 re-review P2-B).
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
@@ -49,14 +55,51 @@ describe("the mock door", () => {
     expect(rows).toEqual([{ id: "v1", status: "Closed" }, { id: "s3", title: "New" }]);
   });
 
-  it("refuses a flat write, a gone record and an unknown action", async () => {
+  it("off the code-first fact, refuses a flat write as the door of main does, and a gone record and an unknown action", async () => {
+    for (const door of [createMockDoor({ visit: VISITS }), createMockDoor({ visit: VISITS }, { codeFirst: false })]) {
+      expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
+      expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(false);
+      expect((await door.read({ action: "object:visit.get", args: { id: "v1" } }))[0]).toMatchObject({ status: "Planned" });
+    }
     const door = createMockDoor({ visit: VISITS });
-    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
-    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(false);
     expect(await door.run("object:visit.update", { id: "nope", data: {} })).toEqual({ ok: false, message: "That record is gone." });
     expect(await door.run("object:visit.delete", { id: "nope" })).toEqual({ ok: false, message: "That record is gone." });
     expect(await door.run("object:customer.create", { data: {} })).toEqual({ ok: false, message: MOCK_REFUSAL });
     expect(await door.run("fetch", {})).toEqual({ ok: false, message: MOCK_REFUSAL });
+  });
+
+  it("on the code-first fact, takes a flat write as the real door does (STU-CF-R3)", async () => {
+    const door = createMockDoor({ visit: VISITS }, { codeFirst: true });
+    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(true);
+    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(true);
+    expect((await door.read({ action: "object:visit.get", args: { id: "v1" } }))[0]).toMatchObject({ status: "Closed" });
+    expect(await door.run("object:visit.update", { id: "nope", data: {} })).toEqual({ ok: false, message: "That record is gone." });
+    expect(await door.run("object:customer.create", { data: {} })).toEqual({ ok: false, message: MOCK_REFUSAL });
+  });
+
+  it("refuses a date and time with no seconds or offset, as the store does (PR 4172 P2-B)", async () => {
+    const door = createMockDoor({ visit: VISITS });
+    const local = "2026-12-10T14:30"; // the value of <input type="datetime-local">
+    const words = "Field `when` takes a date and time with an offset, as 1999-12-31T23:59:00+05:30.";
+    expect(await door.run("object:visit.create", { data: { title: "x", when: local } })).toEqual({ ok: false, message: words });
+    expect(await door.run("object:visit.update", { id: "v1", data: { when: `${local}:00` } })).toEqual({ ok: false, message: words });
+    expect((await door.run("object:visit.create", { data: { when: new Date(local).toISOString() } })).ok).toBe(true);
+    // A text that only starts with a date stays a text.
+    expect((await door.run("object:visit.create", { data: { title: "2026-12-10T14:30 kickoff" } })).ok).toBe(true);
+  });
+
+  it("never refuses a date and time that the store takes (studio_field_cases.json)", async () => {
+    const root = resolve(__dirname, "../../../../../..");
+    const golden = JSON.parse(readFileSync(join(root, "packages/acb_common/acb_common/studio_field_cases.json"), "utf-8")) as {
+      values: { id: string; field: { type: string }; value: unknown; ok: boolean }[];
+    };
+    const cases = golden.values.filter((c) => c.field.type === "datetime" && typeof c.value === "string");
+    expect(cases.length).toBeGreaterThan(10);
+    for (const c of cases) {
+      const res = await createMockDoor({ visit: [] }).run("object:visit.create", { data: { when: c.value } });
+      if (c.ok) expect(res.ok, c.id).toBe(true);
+      if (!res.ok) expect(c.ok, c.id).toBe(false);
+    }
   });
 
   it("speaks the words of the sample door of the preview", () => {
@@ -71,16 +114,29 @@ describe("the mock door", () => {
     expect(await two.read({ action: "object:visit.list" })).toHaveLength(2);
   });
 
-  it("installs itself on window.cc", async () => {
+  it("installs itself on window.cc, with the kit.json of the kit as the options", async () => {
     const target: { cc?: unknown } = {};
     const door = installMockDoor({ visit: VISITS }, target);
     expect(target.cc).toEqual({ door });
+    const kit = { $comment: "The contract of the organization.", codeFirst: true };
+    const onDoor = installMockDoor({ visit: VISITS }, target, kit);
+    expect((await onDoor.run("object:visit.create", { title: "Flat" })).ok).toBe(true);
+    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
+    // The call that the kit documents: globalThis as the target, kit.json as the options.
+    const onGlobal = installMockDoor({ visit: VISITS }, globalThis, kit);
+    try {
+      expect((globalThis as { cc?: unknown }).cc).toEqual({ door: onGlobal });
+    } finally {
+      delete (globalThis as { cc?: unknown }).cc;
+    }
   });
 
-  it("imports nothing, so the copy in the kit runs alone", async () => {
+  it("imports only ./writeBody, which the kit ships beside it", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(new URL("./mockDoor.ts", import.meta.url), "utf-8");
-    expect(src).not.toMatch(/^import /m);
+    expect(src.match(/^import .*$/gm)).toEqual(['import { writeBody } from "./writeBody";']);
+    const body = readFileSync(new URL("./writeBody.ts", import.meta.url), "utf-8");
+    expect(body).not.toMatch(/^import /m);
     expect(src).not.toMatch(/\bfetch\(/);
   });
 });
