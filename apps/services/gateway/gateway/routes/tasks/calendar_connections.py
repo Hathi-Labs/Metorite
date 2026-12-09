@@ -280,9 +280,31 @@ def is_calendar_state(state: str | None, provider_word: str, user: UserContext) 
             and payload["member"] == (user.email or "").strip().lower())
 
 
+#: The code of the return when a Microsoft 365 company must approve the app
+#: first (CE-10f). The Calendar settings panel shows the admin consent link.
+ADMIN_CONSENT = "admin_consent"
+
+
+def consent_error_code(
+    provider: str, error: str, error_description: str | None = None,
+) -> str:
+    """The ``calendar_error`` code of a provider refusal (CE-10f).
+
+    Outlook reads the Entra codes through the one map of the mail callback
+    (``is_admin_consent_error``), so the two legs never disagree. The
+    description is only searched. It never reaches the Location.
+    """
+    if provider == "outlook":
+        from gateway.routes.email.transport.oauth import is_admin_consent_error
+
+        if is_admin_consent_error(error, error_description):
+            return ADMIN_CONSENT
+    return error if error != "access_denied" else "consent_declined"
+
+
 async def finish_consent(
     user: UserContext, provider: str, code: str | None, state: str | None,
-    error: str | None, *, base: str = "",
+    error: str | None, *, base: str = "", error_description: str | None = None,
 ) -> RedirectResponse:
     """Finish the consent and save the token. The sync loop reads the rest.
 
@@ -296,7 +318,7 @@ async def finish_consent(
     if payload is None or payload["org"] != org or payload["member"] != me:
         raise HTTPException(status_code=400, detail="invalid_state")
     if error:
-        return _failed(error if error != "access_denied" else "consent_declined", base)
+        return _failed(consent_error_code(provider, error, error_description), base)
     if not code:
         return _failed("no_code", base)
     word, prov = _provider(provider)

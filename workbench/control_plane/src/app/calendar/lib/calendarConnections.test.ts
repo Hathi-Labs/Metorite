@@ -475,3 +475,33 @@ describe("CE-10e: the calendars of a connection", () => {
     expect(bad.kind).toBe("error");
   });
 });
+
+describe("CE-10f: admin consent", () => {
+  it("shows the block for admin_consent, and for an Outlook decline only", async () => {
+    const { showsAdminConsent } = await import("./calendarConnections");
+    expect(showsAdminConsent({ kind: "error", code: "admin_consent", provider: null })).toBe(true);
+    expect(showsAdminConsent({ kind: "error", code: "consent_declined", provider: "outlook" })).toBe(true);
+    expect(showsAdminConsent({ kind: "error", code: "consent_declined", provider: "google" })).toBe(false);
+    expect(showsAdminConsent({ kind: "connected", provider: "outlook" })).toBe(false);
+    expect(showsAdminConsent(null)).toBe(false);
+  });
+
+  it("the note holds the permissions and the link, or the admin center steps", async () => {
+    const { adminConsentNote } = await import("./calendarConnections");
+    const { ADMIN_NOTE } = await import("./connectGuide");
+    const withLink = adminConsentNote("https://login.microsoftonline.com/x", ADMIN_NOTE);
+    expect(withLink).toContain("Calendars.ReadWrite, User.Read, offline_access");
+    expect(withLink).toContain("https://login.microsoftonline.com/x");
+    const without = adminConsentNote(null, ADMIN_NOTE);
+    expect(without).toContain("Grant admin consent");
+    expect(without).not.toContain("https://");
+  });
+
+  it("the return code reads as the company approval sentence", async () => {
+    const { errorCopy, returnNotice } = await import("./calendarConnections");
+    expect(errorCopy("admin_consent", "outlook").text).toContain("must approve Metorite once");
+    expect(returnNotice(new URLSearchParams("calendar_error=admin_consent"))).toEqual({
+      kind: "error", code: "admin_consent", provider: null,
+    });
+  });
+});

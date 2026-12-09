@@ -83,6 +83,14 @@
       {
         "href": "/integrations"
       }
+    ],
+    "anchors": [
+      {
+        "id": "add",
+        "label": "Add button",
+        "route": "/integrations",
+        "does": "Opens the Add menu. The menu holds Connect Tally and Connect Business Central."
+      }
     ]
   }
 }
