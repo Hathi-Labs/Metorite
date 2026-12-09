@@ -101,12 +101,13 @@ export const DRAFT_PAGE_LINE = "Draft. This shows sample data. Publish the app t
  * STU-CF-R3. The door of the app page (`/studio/package-preview`). A draft has no object rows, so the real door refuses
  * each `object:<o>.list`. The page reads a draft on the preview door with the app's own `samples`, the same door as the
  * app pane of the IDE. A live app keeps the real door (`real`, the door keeper's). `real` runs only for a live app.
+ * Only a page on the code-first fact calls it (STU-LAND), so the preview door has the rows and the parts of that fact.
  */
 export function pageDoorFor(
   pkg: string, detail: Pick<PackageDetail, "draft" | "draftHash" | "manifest">, real: () => StudioDataDoor,
 ): StudioDataDoor {
   if (!detail.draft) return real();
   return makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
-    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest),
+    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest), codeFirst: true,
   });
 }

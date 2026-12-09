@@ -13,7 +13,7 @@ const FIELDS = { visit: [{ key: "site", type: "text" as const, required: false }
 
 describe("withoutVet", () => {
   it("hides the vet of the refusing sample door, and its read still answers rows", async () => {
-    const door = makeRefusingDoor("p:draft", FIELDS as never);
+    const door = makeRefusingDoor("p:draft", FIELDS as never, { codeFirst: true });
     expect(typeof door.vet).toBe("function");
     expect(door.vet?.("ticket_list")).toMatch(/^Unknown action/);
     const plain = withoutVet(door);
@@ -29,7 +29,7 @@ describe("withoutVet", () => {
     expect(typeof real.vet).toBe("function");
     expect(withoutVet(real).vet).toBeUndefined();
     expect(withoutVet(real).read).toBe(real.read);
-    const frozen = Object.freeze({ ...makeRefusingDoor("p:frozen", FIELDS as never) });
+    const frozen = Object.freeze({ ...makeRefusingDoor("p:frozen", FIELDS as never, { codeFirst: true }) });
     expect(() => withoutVet(frozen).vet).not.toThrow();
     expect(withoutVet(frozen).vet).toBeUndefined();
   });

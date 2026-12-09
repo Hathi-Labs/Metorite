@@ -243,6 +243,29 @@ describe("the refusing door of the app pane", () => {
   it("scopes its cache by the draft hash, so a save reads the rows again", () => {
     expect(makeRefusingDoor("p:h1", {}).scope).not.toBe(makeRefusingDoor("p:h2", {}).scope);
   });
+
+  // STU-LAND (task 5554): the app pane is in every Studio org, so the door of an org off the code-first fact is
+  // main's: main's rows, no sample viewer and no vet. Mutation: give the off door the realistic rows -> red.
+  it("off the code-first fact is main's door, with main's rows", async () => {
+    expect(door.me).toBeUndefined();
+    expect(door.vet).toBeUndefined();
+    const rows = await door.read({ action: "object:job.list" });
+    expect(rows.map((r) => r.title)).toEqual(["Title 1", "Title 2", "Title 3", "Title 4", "Title 5"]);
+  });
+
+  it("on the code-first fact gives realistic rows, the app's own rows first, the sample viewer and the vet", async () => {
+    const on = makeRefusingDoor("p:h", frameDoorFields(MANIFEST), {
+      codeFirst: true, samples: { job: [{ title: "Fix the shop door", status: "Open" }] },
+    });
+    const rows = await on.read({ action: "object:job.list" });
+    expect(rows).toHaveLength(SAMPLE_COUNT);
+    expect(rows[0]).toMatchObject({ id: "s1", title: "Fix the shop door", status: "Open" });
+    expect(rows[1].title).toBe("Review the monthly report");
+    expect(on.me?.email).toBeTruthy();
+    expect(on.vet?.("ticket_list")).toMatch(/^Unknown action "ticket_list"\./);
+    expect(on.vet?.("object:job.list")).toBeNull();
+    expect(await on.run("object:job.create", { data: { title: "New" } })).toEqual({ ok: false, message: SAMPLE_REFUSAL });
+  });
 });
 
 describe("the detail of a draft", () => {
