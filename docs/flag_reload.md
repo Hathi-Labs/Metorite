@@ -1509,6 +1509,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the

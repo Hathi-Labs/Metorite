@@ -2207,6 +2207,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
 
+    # STU-UX-1 (task 5592), dark by STU-LAND (task 5554):
+    # STUDIO_INSTALL_WORDS_ORGS lists the org ids where the install card of
+    # Mira says the terms of an app in six plain rows, as the install dialog
+    # of NEXT_PUBLIC_STUDIO_INSTALL_WORDS does. `*` opens every org. Empty
+    # opens none: the card lists the raw terms, as before. The approve card
+    # does not change. Reader: `acb_common.studio_flags.install_words_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 14 J6.
+    studio_install_words_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and
