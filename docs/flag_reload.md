@@ -160,6 +160,14 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_FENCE_ORGS` turns on the write fence of SW-16b for each org
+(`agent_coordination.md` SW-16b). `*` lists every org, and the default is
+empty. On, a signed MCP agent session that holds a task changes only that
+task and its subtasks. It comments only on their direct parents. Other task
+writes get 403 `outside_write_fence`. Its one reader is
+`gateway.routes.projects.write_fence.fence_on`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
 counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
 one row for each distinct task of its body, and its preview costs no row. It is

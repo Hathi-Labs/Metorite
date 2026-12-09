@@ -462,6 +462,15 @@ TASK_HELD_CODE = "task_held"
 #: ARC-2b. The 409 detail of a task write into an archived project. One source
 #: with the gateway and the chat: ``acb_common.tool_refusals``.
 TEXT_PROJECT_ARCHIVED = ARCHIVED_PROJECT_REFUSAL
+#: SW-16b. The code of the gateway's 403 for a write outside the write fence
+#: of the session (``write_fence.WRITE_FENCE``). A pin test holds them equal.
+WRITE_FENCE_CODE = "outside_write_fence"
+#: SW-16b. The fixed text of that 403, for every write tool. The gateway's
+#: message never reaches the agent.
+TEXT_WRITE_FENCE = (
+    "The write fence of this agent session refuses this change. Change only"
+    " the tasks that you hold and their subtasks. Comment only on their"
+    " direct parents. Make a new task with create_task for other work.")
 #: The fixed texts of ``delete_task`` (EA-6h, EA3-51).
 TEXT_DELETE_OFF = (
     branded("The member has not let agents delete tasks. The member can turn this on"
@@ -753,6 +762,11 @@ def _written(answer: Answer, not_found: str, *,
     if answer.status == 409 and detail == TEXT_PROJECT_ARCHIVED:
         # ARC-2b: before `details` and `texts`, so no per-tool 409 text hides it.
         raise ToolError(TEXT_PROJECT_ARCHIVED)
+    if (answer.status == 403 and isinstance(detail, dict)
+            and detail.get("error") == WRITE_FENCE_CODE):
+        # SW-16b: the write fence, in the same place, so no per-tool 403 text
+        # hides it. Every write tool names the fence with no map of its own.
+        raise ToolError(TEXT_WRITE_FENCE)
     if details and isinstance(detail, str) and (answer.status, detail) in details:
         raise ToolError(details[(answer.status, detail)])
     if prefixes and isinstance(detail, str):
@@ -8305,7 +8319,9 @@ CREATE_TASK = Tool(
         " one notification that names this agent. When one person is refused,"
         " no task is made. A person assigns anybody else in the app. Send"
         " an idempotency_key when you may retry: the same key gives back the"
-        " first task with created false, and makes no second task. With"
+        " first task with created false, and makes no second task. To split"
+        " the work of a task that you hold, send idempotency_key as its short_id,"
+        " a colon and the step, such as mt-ca6db440:2. With"
         " type_id of the Epic type, epic_contract sets the contract of the new"
         " epic: 3 to 7 acceptance checks and the other parts. A contract on"
         " another type is refused, and no task is made. Returns the"

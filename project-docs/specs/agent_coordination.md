@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 474 and 724.
 
-**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, task 1049. PR 2774 merged it, with migration 481. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, task 859. PR 2163 merged it, with migration 554. SW-16b (the write fence) is open, and its audit of 2026-12-09 is GO (task 2298).**
+**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, task 1049. PR 2774 merged it, with migration 481. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, task 859. PR 2163 merged it, with migration 554. SW-16b (the write fence, task 2298) is built and dark behind `AGENT_WRITE_FENCE_ORGS`, 2026-12-09. It is not merged yet.**
 
 **SW-64 (a steer reaches a running agent, task 5462) is merged and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08 (PR 4047, `0ac34706e3`). Migration 655 adds `pm_agent_run_notices`. EOS-3 (one message to many runs, task 5463) is built and dark behind the same flag, with no migration, 2026-12-08, not merged. SW-64b (task 5620) is merged in PR 4069 (`49a78acc67`), and dark behind the same flag. It adds the card line "Steer not read" and one bell to the sender.**
 
@@ -2590,7 +2590,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-16b · Agents split work inside a fence
 
-- **Status.** Open. Audited 2026-12-09 against `2706d4054c` (task 2298). SW-2 (#1192), SW-14 (#1295), SW-16a (#1955), SW-45 (#2555) and SW-18a (#2094) are on main.
+- **Status.** Built and dark behind `AGENT_WRITE_FENCE_ORGS`, 2026-12-09, branch `sw16b-mt-2f62637a`. It is not merged yet. Audited 2026-12-09 against `2706d4054c` (task 2298). SW-2 (#1192), SW-14 (#1295), SW-16a (#1955), SW-45 (#2555) and SW-18a (#2094) are on main.
 - **Scope.**
   1. **The flag.** `AGENT_WRITE_FENCE_ORGS` is a per-org list in `flag_registry.py`. It holds organization ids with a comma between them, or `*`. Empty means off, and that is the default. A SIGHUP reload applies a change. The one reader is `write_fence.fence_on(organization_id)`. It reads `get_settings()` on each call. The organization comes from the session, never from the request (R5).
   2. **Who the fence holds.** The fence applies only to a signed MCP agent that holds a task. `relations.session_hold_binds(user)` gives the binds of the caller. It gives `None` for a person, and for an agent with no `mcp:` stamp or no connection. The gateway never fences a caller with `None`.
@@ -2614,7 +2614,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 | `DELETE .../links/{link_id}` | `remove_task_link` | The same owned-end rule. The route first reads the link row through the far-end visibility clause, so a hidden far end still answers 404 |
 
   The gateway never fences these routes: the claim, `POST .../agent-runs`, each `/projects/agent-runs/{run_id}/...` route, `POST /projects/tasks/move/preview`, the `/projects/nodes` routes, sequences, reservations, the request ask, box health and Studio.
-- **Seams.** One new module, `gateway/routes/projects/write_fence.py`, holds `fence_on`, `check_task`, `check_parent`, `check_comment` and `check_link`. It imports the held-run rule from `relations.py`. The slice makes `_held_run_sql` and `_session_hold_binds` public there, and it keeps one copy of the rule.
+- **Seams.** One new module, `gateway/routes/projects/write_fence.py`, holds `fence_on`, `check_task`, `check_parent`, `check_comment`, `check_link` and `check_link_removal`. It imports the held-run rule from `relations.py`. The slice makes `_held_run_sql` and `_session_hold_binds` public there, as `held_run_sql` and `session_hold_binds`. `held_tasks_sql` lists the held tasks with the same rule text, so the rule keeps one copy. `relations.read_task_link` reads the link of a removal with the far-end rule of the delete.
 - **Not in scope.**
   - A project or node write.
   - A descendant that another session holds. The fence decides by the tree only, and SW-4 owns the lease rule.

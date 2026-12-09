@@ -217,6 +217,7 @@ from gateway.routes.projects.notifications import (
     task_audience,
 )
 from gateway.routes.projects.tasks import archive_task_in
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -8218,6 +8219,8 @@ async def request_task_archive(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task_id)
         found = await _earlier_archive_request(db, task_id, me, key)
         if found is not None:
             if archive_request_of(found) is None:

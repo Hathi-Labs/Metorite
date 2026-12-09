@@ -574,6 +574,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
+    # WS-MCP SW-16b: AGENT_WRITE_FENCE_ORGS refuses the task writes of an
+    # agent session outside the tasks that it holds. It changes what an agent
+    # may write, so only the owner writes it.
+    "AGENT_WRITE_FENCE_ORGS",
     # WS-42 PST-4: STATUS_SET_GUARD_ORGS turns on the shared-set refusal of the
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
