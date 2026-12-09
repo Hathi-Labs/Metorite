@@ -2137,11 +2137,9 @@ class FlagRegistry(BaseSettings):
     # STUDIO_CODE_FIRST_ORGS lists the org ids where Mira builds code first.
     # There the `studio-code` pack follows `studio` and has the Studio
     # surface, so each Studio turn of a code writer holds the code tools, and
-    # a file save of a draft shows no card (owner Q5, 2026-12-07). The owner
-    # of a private app also reads its screens there with no approval
-    # (`get_screen_files`). `*` opens every org. Empty opens none: the pack is
-    # on only by a line of the pack list, each file save shows its card, and
-    # the owner waits on the approval, as before. The code right still
+    # a file save of a draft shows no card (owner Q5, 2026-12-07). `*` opens
+    # every org. Empty opens none: the pack is on only by a line of the pack list,
+    # and each file save shows its card, as before. The code right still
     # gates each save. Reader: `acb_common.studio_flags.code_first_on`. A
     # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio.md section

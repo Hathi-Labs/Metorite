@@ -1315,15 +1315,7 @@ async def get_screen_files(
         if await store.screen_paused(db):
             raise _screen_refused(SCREEN_PAUSED)
         if app.review_status != "approved":
-            # STU-CF-R2 (task 5548), PRIVATE-OWNER RULE, dark by STU-LAND (task 5554): for an org on
-            # STUDIO_CODE_FIRST_ORGS the owner of a PRIVATE package reads its own screens with no
-            # approval. Each other viewer, and each other org, waits on the approval.
-            if not code_first_on(user.organization_id):
-                raise _screen_refused(SCREEN_NOT_APPROVED)
-            mine = await store.private_owner_screen_files(db, user.email, app.id, app.version)
-            if mine is None:
-                raise _screen_refused(SCREEN_NOT_APPROVED)
-            return {"files": mine.files, "files_sha256": mine.files_sha256}
+            raise _screen_refused(SCREEN_NOT_APPROVED)
         found = await store.approved_screen_files(db, app.id, app.version)
     if found is None:
         raise _not_found()

@@ -1419,13 +1419,10 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 (`ai_studio.md` §6.3, STU-CF-R2, task 5548). For each listed org, the
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
-card there. The code right still decides who may save. The owner of a private
-app also reads its screens there with no approval (`get_screen_files`). `*`
-lists every org.
+card there. The code right still decides who may save. `*` lists every org.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
-The owner of a private app waits on the approval, as each viewer does.
 `ai_studio_rows/G16.md` lists each behaviour that the flag holds.
 
 Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
