@@ -1049,6 +1049,11 @@ class _Outcome:
     #: D13c-3. The count of the older file rows of the same field that a
     #: render deleted. Set only after the file and the field are written.
     replaced: int | None = None
+    #: STU-FILE Q9. The staged uploads that a write claimed, and the uploads
+    #: that it released, from ``objects_store.collect_file_counts``. None when
+    #: the write claimed and released none.
+    files_claimed: int | None = None
+    files_released: int | None = None
     #: D13c-2. The count of the rows and the columns of the lines table of a
     #: render, for the audit row. ``lines`` stays the C13 count of a save.
     line_rows: int | None = None
@@ -2479,11 +2484,14 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     how: dict[str, Any] = {} if via is None else {"via": via}
     try:
         # D22c-1 fix round 3: the history row of the record's write, for its run.
-        with objects_store.collect_change_ids() as change_ids:
+        # STU-FILE Q9: the counts of the files that the write claimed and released.
+        with objects_store.collect_change_ids() as change_ids,                 objects_store.collect_file_counts() as file_counts:
             answers = await objects_store.apply_writes(
                 db, member, package_id=package.id, writes=[write, *line_writes], viewer=viewer,
                 **how)
         out.event_change = change_ids[0] if change_ids else None
+        if file_counts.claimed or file_counts.released:
+            out.files_claimed, out.files_released = file_counts.claimed, file_counts.released
     except objects_store.BatchError as exc:
         # The SAVEPOINT of the batch rolled back, so the session is usable.
         line = lines[exc.index - 1] if 0 < exc.index <= len(lines) else None
@@ -4406,6 +4414,11 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.replaced is not None:
         # D13c-3: the count of the older file rows that the render deleted.
         detail["replaced"] = out.replaced
+    if out.files_claimed is not None and not out.preview:
+        # STU-FILE Q9: counts only, never a name or a key. A preview rolled
+        # its claim back, so its row holds none.
+        detail["files_claimed"] = out.files_claimed
+        detail["files_released"] = out.files_released
     if out.line_rows is not None:
         # D13c-2: the size of the lines table, and no value, label or line id.
         detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns

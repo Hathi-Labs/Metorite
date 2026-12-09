@@ -31,6 +31,20 @@ e. The plan of ``files_store.UPLOAD_RATE_SQL`` uses ``studio_upload_rate_idx``
    as the app role, for a custom plan and for a generic plan. The rate
    migration runs twice.
 
+**Slice 3 (task 5771).**
+
+f. An update claims a staged upload of the same member, object and field.
+   A create claims one in the same write.
+g. A staged upload of another member, field, object, package or org is
+   refused with the one sentence, and it stays staged. A second claim of one
+   row is refused. A refused write keeps the row staged. A preview write
+   claims nothing.
+h. A replace and a clear release the old upload, and keep a render row. A
+   write that names a released id is refused.
+i. A ``many`` file field refuses a 21st file. An append-only object claims on
+   a create, and refuses each update.
+j. The audit row of the door holds the counts of the claim and the release.
+
 Run (a PRIVATE ladder database, one R8 suite at a time, because the
 ``promoted`` fixture drops ``<db>_h3rls``)::
 
@@ -58,12 +72,13 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
+from acb_common.studio_fields import FieldError
 from fastapi import HTTPException, Response
-from gateway.routes.studio import packages
+from gateway.routes.studio import invoke, packages
 from gateway.studio import files_store, objects_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
@@ -102,6 +117,9 @@ _SLUG_LIKE = f"stufile{TAG}-%"
 STUDIO = ("feature:studio",)
 PUBLISHER = ("feature:studio", "studio:publish")
 NOT_FOUND = "Not found"
+DIRECT_KEY = "r8-direct-key-" + "f" * 30
+#: STU-FILE Q3: the one sentence of each file id that a write may not set.
+NOT_CLAIMED = "Field `{key}` takes a file that you uploaded to this field. Upload it again."
 #: Bytes with NUL and high bytes, so a text path would break them.
 PDF = b"%PDF-1.4\n\x00\xff\xfe binary \x80" + bytes(range(256)) * 20 + b"\n%%EOF"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x01\xfe\xff" * 40
@@ -139,11 +157,11 @@ def _user(org: str, email: str, grants: tuple[str, ...] = STUDIO) -> UserContext
 
 class _Request:
     def __init__(self, payload: Any = None, headers: dict[str, str] | None = None,
-                 path: str = "/") -> None:
+                 path: str = "/", query: dict[str, str] | None = None) -> None:
         self._raw = b"" if payload is None else json.dumps(payload).encode("utf-8")
         self.method, self.headers = "POST", dict(headers or {})
         self.url = SimpleNamespace(path=path)
-        self.query_params: dict[str, str] = {}
+        self.query_params: dict[str, str] = dict(query or {})
 
     async def stream(self) -> Any:
         yield self._raw
@@ -245,6 +263,7 @@ def world(promoted, monkeypatch):  # noqa: F811
     p = promoted
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", f"{p.org_a},{p.org_b}")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", DIRECT_KEY)
     with p.admin_engine.begin() as c:
         users: dict[str, str] = {}
         for email, org in ((OWEN, p.org_a), (ANA, p.org_a), (BEN, p.org_a), (ZED, p.org_b)):
@@ -272,10 +291,13 @@ def world(promoted, monkeypatch):  # noqa: F811
         w.inv2 = await _oid(w.a, w.pid2, "invoice")
         w.inv_b = await _oid(w.b, w.pid_b, "invoice")
         w.r1 = await _record(w.a, OWEN, w.pid, "invoice", {"title": "One"})
+        w.r2 = await _record(w.a, OWEN, w.pid, "invoice", {"title": "Two"})
         w.rz = await _record(w.b, ZED, w.pid_b, "invoice", {"title": "Org B"})
 
     _run(w, setup)
     yield w
+    invoke._IN_FLIGHT.clear()
+    invoke._READS_IN_FLIGHT.clear()
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
             "SELECT id FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE}).all()]
@@ -728,3 +750,271 @@ def test_r8_the_rate_migration_runs_twice(world) -> None:
     with world.p.admin_engine.begin() as c:
         _exec_file(c, str(_RATE_MIGRATION))
     assert index() == before
+
+
+# ── f. The claim ───────────────────────────────────────────────────────────
+
+
+def _data(world: Any, rid: str) -> dict[str, Any] | None:
+    rows = _admin(world, "SELECT data FROM studio_records WHERE id = CAST(:r AS uuid)", r=rid)
+    return rows[0][0] if rows else None
+
+
+def _write(world: Any, op: str, data: dict[str, Any], *, rid: str | None = None,
+           member: str = OWEN, oid: str | None = None, pid: str | None = None) -> Any:
+    """One create or update through the store, as *member*. Answers the
+    record, or the error that the store raised."""
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            try:
+                if op == "create":
+                    return await objects_store.create_record(
+                        db, member, oid or world.inv, data, package_id=pid or world.pid,
+                        viewer=Viewer(member))
+                return await objects_store.update_record(
+                    db, member, oid or world.inv, rid or world.r1, data,
+                    package_id=pid or world.pid, viewer=Viewer(member))
+            except (FieldError, objects_store.ObjectStoreError) as exc:
+                return exc
+    return _run(world, go)
+
+
+def _refused(got: Any, key: str) -> None:
+    assert isinstance(got, FieldError), got
+    assert (got.field, got.message) == (key, NOT_CLAIMED.format(key=key))
+
+
+def test_r8_an_update_claims_a_staged_upload_of_the_member_and_field(world) -> None:
+    fid = _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, "pdf"))
+    got = _write(world, "update", {"pdf": {"id": fid}})
+    assert isinstance(got, objects_store.Record), got
+    assert _data(world, world.r1)["pdf"] == {"id": fid}
+    assert _row(world, fid)["record_id"] == world.r1
+    # The member writes the field again: the held file stays, with no claim.
+    got = _write(world, "update", {"title": "Again", "pdf": {"id": fid}})
+    assert isinstance(got, objects_store.Record), got
+
+
+def test_r8_a_create_claims_a_staged_upload_in_one_write(world) -> None:
+    """STU-FILE Q3 replaces the refusal of D13b-2: a staged row names no
+    record, so a create claims it in the same write, after the INSERT."""
+    async def stage() -> tuple[str, str, str]:
+        return (await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
+                await _stage(world.a, OWEN, world.pid, world.inv, "photos", content=PNG,
+                             mime="image/png", name="a.png"),
+                await _stage(world.a, OWEN, world.pid, world.inv, "photos", content=PNG,
+                             mime="image/png", name="b.png"))
+
+    pdf, p1, p2 = _run(world, stage)
+    got = _write(world, "create", {"title": "New", "pdf": {"id": pdf},
+                                   "photos": [{"id": p1}, {"id": p2}]})
+    assert isinstance(got, objects_store.Record), got
+    assert {_row(world, f)["record_id"] for f in (pdf, p1, p2)} == {got.id}
+
+
+# ── g. Each other staged row is refused, and stays staged ──────────────────
+
+
+@pytest.mark.parametrize("which", ["member", "field", "object", "package", "org", "none"])
+def test_r8_a_staged_upload_of_another_place_is_refused(world, which: str) -> None:
+    """The claim binds the member, the field, the object, the package and the
+    org. Each other row is refused with the one sentence, on an update and on
+    a create, and it stays staged. Mutation: drop one bind of ``_CLAIM_SQL``,
+    and its case goes red."""
+    async def stage() -> str:
+        if which == "member":
+            return await _stage(world.a, BEN, world.pid, world.inv, "pdf")
+        if which == "field":
+            return await _stage(world.a, OWEN, world.pid, world.inv, "receipt")
+        if which == "object":
+            return await _stage(world.a, OWEN, world.pid, world.tic, "pdf")
+        if which == "package":
+            return await _stage(world.a, OWEN, world.pid2, world.inv2, "pdf")
+        if which == "org":
+            return await _stage(world.b, OWEN, world.pid_b, world.inv_b, "pdf")
+        return str(uuid.uuid4())
+
+    fid = _run(world, stage)
+    before = _data(world, world.r1)
+    _refused(_write(world, "update", {"title": "Changed", "pdf": {"id": fid}}), "pdf")
+    _refused(_write(world, "create", {"title": "New", "pdf": {"id": fid}}), "pdf")
+    assert _data(world, world.r1) == before
+    if which != "none":
+        assert _row(world, fid)["record_id"] is None
+
+
+def test_r8_a_second_claim_of_one_row_is_refused(world) -> None:
+    fid = _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, "pdf"))
+    assert isinstance(_write(world, "update", {"pdf": {"id": fid}}), objects_store.Record)
+    _refused(_write(world, "update", {"pdf": {"id": fid}}, rid=world.r2), "pdf")
+    _refused(_write(world, "create", {"title": "New", "pdf": {"id": fid}}), "pdf")
+    assert _row(world, fid)["record_id"] == world.r1
+
+
+def test_r8_a_refused_write_keeps_the_row_staged(world) -> None:
+    """Write 0 claims a staged row, and write 1 is refused. The batch rolls
+    back, so the row stays staged. A create that claims one file and names
+    one bad id is refused, and its claim rolls back too."""
+    fid = _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, "pdf"))
+    before = (_data(world, world.r1), _data(world, world.r2))
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            with pytest.raises(objects_store.BatchError) as err:
+                await objects_store.apply_writes(db, OWEN, package_id=world.pid, writes=[
+                    objects_store.Write(op="update", object_id=world.inv, record_id=world.r1,
+                                        data={"pdf": {"id": fid}}),
+                    objects_store.Write(op="update", object_id=world.inv, record_id=world.r2,
+                                        data={"pdf": {"id": str(uuid.uuid4())}}),
+                ], viewer=Viewer(OWEN))
+            await db.execute(text("SELECT 1"))
+            return err.value
+
+    err = _run(world, go)
+    assert err.index == 1 and isinstance(err.cause, FieldError)
+    assert (_data(world, world.r1), _data(world, world.r2)) == before
+    assert _row(world, fid)["record_id"] is None
+    count = int(_admin(world, "SELECT count(*) FROM studio_records WHERE object_id = "
+                              "CAST(:o AS uuid)", o=world.inv)[0][0])
+    _refused(_write(world, "create", {"pdf": {"id": fid},
+                                      "photos": [{"id": str(uuid.uuid4())}]}), "photos")
+    assert _row(world, fid)["record_id"] is None
+    assert int(_admin(world, "SELECT count(*) FROM studio_records WHERE object_id = "
+                             "CAST(:o AS uuid)", o=world.inv)[0][0]) == count
+
+
+def _door(world: Any, action: str, payload: Any, *, preview: bool = False) -> tuple[int, Any]:
+    """The real action door, as Owen. A live call carries the direct proof. A
+    preview call carries ``preview=1``."""
+    where = f"/studio/apps/{world.pid}/actions/{action}"
+    headers = {} if preview else {
+        direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, OWEN, "POST", where)}
+    request = _Request(payload, headers=headers, path=where,
+                       query={"preview": "1"} if preview else None)
+
+    async def go() -> tuple[int, Any]:
+        invoke._IN_FLIGHT.clear()
+        token = bind_tenant(world.a)
+        try:
+            return 200, await invoke.invoke_action(world.pid, action, request=request,
+                                                   user=_user(world.a, OWEN))
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+        finally:
+            release_tenant(token)
+    return _run(world, go)
+
+
+def _audits(world: Any) -> list[dict[str, Any]]:
+    rows = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                         "AND kind = 'action' ORDER BY id", p=world.pid)
+    return [r[0] for r in rows]
+
+
+def test_r8_a_preview_write_claims_nothing(world) -> None:
+    fid = _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, "pdf"))
+    status, got = _door(world, "change", {"id": world.r1, "data": {"pdf": {"id": fid}}},
+                        preview=True)
+    assert status == 200, got
+    assert _row(world, fid)["record_id"] is None
+    assert "pdf" not in _data(world, world.r1)
+    last = _audits(world)[-1]
+    assert last["outcome"] == "simulated" and "files_claimed" not in last
+
+
+# ── h. The release ─────────────────────────────────────────────────────────
+
+
+def test_r8_a_replace_and_a_clear_release_the_old_upload_and_keep_a_render_row(world) -> None:
+    """STU-FILE Q3. A replace releases the old upload. A clear releases the
+    upload of the field. A render row of another field is never released: the
+    sweep of D13c-3 owns it. A field that the write does not name keeps its
+    file. Mutation: drop ``source = 'upload'`` from the release, and the render
+    case goes red with the CHECK of 660."""
+    async def stage() -> tuple[str, str, str]:
+        return (await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
+                await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
+                await _render(world.a, OWEN, world.pid, world.inv, world.r1, "receipt"))
+
+    s1, s2, render = _run(world, stage)
+    assert isinstance(_write(world, "update", {"pdf": {"id": s1}, "receipt": {"id": render}}),
+                      objects_store.Record)
+    assert isinstance(_write(world, "update", {"pdf": {"id": s2}}), objects_store.Record)
+    assert _row(world, s1)["released_at"] is not None
+    assert _row(world, s2)["released_at"] is None and _row(world, s2)["record_id"] == world.r1
+    # A render row is never released, also when the write clears its field.
+    s3 = _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, "receipt"))
+    assert isinstance(_write(world, "update", {"receipt": {"id": s3}}), objects_store.Record)
+    assert _row(world, render)["released_at"] is None
+    assert isinstance(_write(world, "update", {"pdf": None}), objects_store.Record)
+    assert _row(world, s2)["released_at"] is not None
+    assert _row(world, s3)["released_at"] is None
+    assert _data(world, world.r1)["receipt"] == {"id": s3}
+
+
+def test_r8_a_write_that_names_a_released_id_is_refused(world) -> None:
+    s1, s2 = _run(world, lambda: _two_pdf(world))
+    assert isinstance(_write(world, "update", {"pdf": {"id": s1}}), objects_store.Record)
+    assert isinstance(_write(world, "update", {"pdf": {"id": s2}}), objects_store.Record)
+    assert _row(world, s1)["released_at"] is not None
+    _refused(_write(world, "update", {"pdf": {"id": s1}}), "pdf")
+    _refused(_write(world, "create", {"pdf": {"id": s1}}), "pdf")
+    assert _data(world, world.r1)["pdf"] == {"id": s2}
+
+
+async def _two_pdf(world: Any) -> tuple[str, str]:
+    return (await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
+            await _stage(world.a, OWEN, world.pid, world.inv, "pdf"))
+
+
+# ── i. The cap of a many field, and an append-only object ──────────────────
+
+
+def test_r8_a_many_file_field_refuses_a_21st_file(world) -> None:
+    async def stage() -> list[str]:
+        return [await _stage(world.a, OWEN, world.pid, world.inv, "photos", content=PNG,
+                             mime="image/png", name=f"{i}.png") for i in range(21)]
+
+    ids = _run(world, stage)
+    got = _write(world, "update", {"photos": [{"id": f} for f in ids]})
+    assert isinstance(got, FieldError) and got.field == "photos"
+    assert got.message == "Field `photos` holds at most 20 files."
+    assert all(_row(world, f)["record_id"] is None for f in ids)
+    got = _write(world, "update", {"photos": [{"id": f} for f in ids[:20]]})
+    assert isinstance(got, objects_store.Record), got
+    assert len(_data(world, world.r1)["photos"]) == 20
+
+
+def test_r8_an_append_only_object_claims_on_a_create_and_refuses_each_update(world) -> None:
+    async def stage() -> tuple[str, str]:
+        return (await _stage(world.a, OWEN, world.pid, world.log, "att"),
+                await _stage(world.a, OWEN, world.pid, world.log, "att"))
+
+    s1, s2 = _run(world, stage)
+    made = _write(world, "create", {"note": "In", "att": {"id": s1}}, oid=world.log)
+    assert isinstance(made, objects_store.Record), made
+    assert _row(world, s1)["record_id"] == made.id
+    got = _write(world, "update", {"att": {"id": s2}}, rid=made.id, oid=world.log)
+    assert isinstance(got, objects_store.AppendOnly), got
+    assert _row(world, s2)["record_id"] is None
+    assert _row(world, s1)["released_at"] is None
+
+
+# ── j. The audit row of the door ───────────────────────────────────────────
+
+
+def test_r8_the_audit_row_of_the_door_counts_the_claim_and_the_release(world) -> None:
+    """STU-FILE Q9. The audit row of a write that claims or releases a file
+    holds the counts, and no name and no key. A write with no file holds
+    neither count. Mutation: drop the sink in ``_apply_batch``, and this goes
+    red."""
+    s1, s2 = _run(world, lambda: _two_pdf(world))
+    assert _door(world, "change", {"id": world.r1, "data": {"title": "T"}})[0] == 200
+    assert _door(world, "change", {"id": world.r1, "data": {"pdf": {"id": s1}}})[0] == 200
+    assert _door(world, "change", {"id": world.r1, "data": {"pdf": {"id": s2}}})[0] == 200
+    plain, first, second = _audits(world)[-3:]
+    assert "files_claimed" not in plain and "files_released" not in plain
+    assert (first["files_claimed"], first["files_released"]) == (1, 0)
+    assert (second["files_claimed"], second["files_released"]) == (1, 1)
+    text_of = json.dumps(_audits(world))
+    assert "Receipt 1.pdf" not in text_of and "studio-files" not in text_of
