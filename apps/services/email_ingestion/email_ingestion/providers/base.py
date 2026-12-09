@@ -544,6 +544,11 @@ class Attachment:
     mime_type: str
     size_bytes: int
     provider_attachment_id: str
+    #: The stable id of the part inside its mail, the dedupe key of the
+    #: stored row (task 5779). Gmail: ``partId``. IMAP: the part number.
+    #: Outlook: the attachment id. ``provider_attachment_id`` is only the
+    #: download handle, and Gmail changes it on each fetch.
+    provider_part_id: str | None = None
 
 
 @dataclass(frozen=True)

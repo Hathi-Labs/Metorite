@@ -8,6 +8,7 @@
  * or dismiss the banner and configure later in the Integrations page.
  */
 
+import { useFileDrop } from "@/lib/useFileDrop";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useState, useRef, useEffect, useCallback, useId, useMemo, useReducer, useSyncExternalStore } from "react";
@@ -34,7 +35,6 @@ import {
   composeMessage,
   editStart,
   hasFailed,
-  hasFiles,
   isUploading,
   readyFiles,
 } from "@/lib/chatAttachments";
@@ -111,6 +111,7 @@ import {
   type SentVersion,
 } from "@/lib/redraftCard";
 import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
+import { mailActOf, type CardActResult } from "@/lib/cardSend";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -1055,7 +1056,6 @@ export default function AgentChat({
   const att = useChatAttachments(sessionId);
   const attRef = useRef(att);
   attRef.current = att;
-  const [dragOver, setDragOver] = useState(false);
   const hasReadyFiles = readyFiles(att.items).length > 0;
 
   // ── The composer's height (owner request, 2026-10-09) ─────────────────────
@@ -1729,7 +1729,11 @@ export default function AgentChat({
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
+      settle?: (
+        outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy,
+        /** Task 5642: what the gateway did with a Send on a parked email card. */
+        card?: CardActResult,
+      ) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
       /** The card draws its own "someone answered it" line, so no notice. */
@@ -1739,7 +1743,7 @@ export default function AgentChat({
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy, card }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1769,7 +1773,7 @@ export default function AgentChat({
           // Task 5553: the notice says it and goes. It was a message at the end
           // of the thread, under the answer, for good.
           if (!answeredLine) showPassingNotice(answeredBy === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT);
-          settle?.("answered", reason, answeredBy);
+          settle?.("answered", reason, answeredBy, card);
           return;
         }
         if (resend) {
@@ -1819,7 +1823,7 @@ export default function AgentChat({
           });
           return;
         }
-        settle?.(outcome, reason);
+        settle?.(outcome, reason, undefined, card);
       });
     },
     [setMessages, showPassingNotice],
@@ -2584,6 +2588,9 @@ export default function AgentChat({
     // Task 3978: a Discard that also deletes the earlier draft is a REJECT, with
     // the same Undo, so a slip of the finger trashes nothing.
     const rejecting = answer === "REJECT" || answer === DELETE_EARLIER_ANSWER;
+    // Task 5642: Send or Save draft on an email card. Its line never reads
+    // "Approved" before the send is known (`lib/cardSend.ts`).
+    const mail = !rejecting && card.reply ? mailActOf(answer) : null;
     // The card leaves with a word: one line says "Applying", then what
     // became of the answer (UXD-3). It draws under the newest message.
     dispatchConfirmation({
@@ -2595,6 +2602,7 @@ export default function AgentChat({
       intent: rejecting ? "rejected" : "approved",
       ...receiptPlaceNow(sessionId),
       ...(rejecting ? { undo: true } : {}),
+      ...(mail ? { mail } : {}),
     });
     const heldFor = sessionId;
     const send = () => {
@@ -2606,8 +2614,8 @@ export default function AgentChat({
         // "resent": the run died with an update and the answer went out as a
         // message. The card leaves, as on any answer no run can take, and its
         // line goes with it: the notice of the resend says what happened.
-        (outcome, reason) => dispatchConfirmation(
-          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason)),
+        (outcome, reason, _by, acted) => dispatchConfirmation(
+          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason, acted)),
         heldFor,
         // HRD-16: the receipt line says "someone answered it" for this card.
         true,
@@ -3023,6 +3031,15 @@ export default function AgentChat({
   // A watcher reads the room and cannot drive its agents. The composer says so
   // instead of failing the send with a 403 after they have typed a paragraph.
   const canSend = room ? room.you.canSend : true;
+  // Task 5783: the shared drop zone of the chat and of the mail composers.
+  const drop = useFileDrop({
+    enabled: canSend,
+    onFiles: (files, via) => {
+      att.add(files, via === "paste" ? { pasted: true } : undefined);
+      if (via === "drop") focusAfterPress();
+    },
+  });
+  const dragOver = drop.over;
   // Stop while a run is live and the box is empty, else Send (lib/chatSteer.ts).
   const primary = primaryAction({ runActive: isRunActive && !loadingHistory, hasText: !!input.trim() || hasReadyFiles });
   const uploadingFiles = isUploading(att.items);
@@ -3475,15 +3492,7 @@ export default function AgentChat({
             <div className="glass:glass-glow-ring" />
           </div>
           <div data-guide="chat.message-field" data-chat-composer data-drop={dragOver ? "over" : undefined}
-            onDragOver={(e) => { if (canSend && hasFiles(e.dataTransfer?.types)) { e.preventDefault(); setDragOver(true); } }}
-            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
-            onDrop={(e) => {
-              setDragOver(false);
-              if (!canSend || !hasFiles(e.dataTransfer?.types)) return;
-              e.preventDefault();
-              att.add(Array.from(e.dataTransfer.files));
-              focusAfterPress();
-            }}
+            {...drop.zoneProps}
             // Task 2867: a press anywhere in the composer notes whether the
             // box had focus, before the press can move it.
             onPointerDownCapture={() => { pressFocusRef.current = boxHadFocus(inputRef.current); }}
@@ -3505,10 +3514,7 @@ export default function AgentChat({
                 if (ghostBase) setGhostHidden(ghostBase.key);
                 // A pasted image goes the same way as an attach. Pasted text
                 // stays text: a copy from a page can carry a picture as well.
-                const cd = e.clipboardData;
-                if (!cd || !hasFiles(cd.types) || cd.getData("text/plain")) return;
-                e.preventDefault();
-                att.add(Array.from(cd.files), { pasted: true });
+                drop.onPaste(e);
               }}
               onKeyDown={handleKeyDown} rows={1}
               disabled={loadingHistory}

@@ -1,0 +1,5 @@
+Lint	UNKNOWN STEP	2026-12-08T04:37:32.7003474Z FAILED tests/unit/test_no_new_clock_flakes.py::test_no_new_module_instant_or_wall_clock_budget
+Lint	UNKNOWN STEP	2026-12-08T04:37:32.7005592Z FAILED tests/unit/test_projects_field_parity.py::test_every_field_is_sent_exempt_or_planned
+Lint	UNKNOWN STEP	2026-12-08T04:37:33.9861036Z FAILED tests/unit/test_projects_field_parity.py::test_a_new_field_fails_by_name
+Lint	UNKNOWN STEP	2026-12-08T04:37:33.9865560Z FAILED tests/unit/test_projects_ui_actions.py::test_every_client_method_is_mapped_exempt_or_planned
+Lint	UNKNOWN STEP	2026-12-08T04:37:33.9868138Z FAILED tests/unit/test_projects_ui_actions.py::test_a_new_client_method_fails_by_name

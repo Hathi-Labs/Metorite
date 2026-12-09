@@ -5060,6 +5060,31 @@ def _stored_call_resumes(stored: Any, row: dict[str, Any]) -> bool:
         return False
 
 
+async def _resume_or_late_send(
+    req: UserInputResponseRequest, user: UserContext,
+    background: BackgroundTasks | None,
+) -> dict[str, Any] | Response | None:
+    """The two late paths of an answer that no run took, in order.
+
+    1. RESUME-2a: :func:`_resume_from_row`, a late Approve of a parked plain
+       card with a stored call.
+    2. Task 5642 (Rung 0, ``email_app_master_plan.md`` §18.9.2): a Send or a
+       Save draft on a parked email card acts on THAT card once, with no model
+       and no new card (``late_card.act_parked_card``). The claim of the
+       card's row is one statement, so two presses send once.
+
+    None takes the old path of the route, byte for byte."""
+    resumed = await _resume_from_row(req, user)
+    if resumed is not None:
+        return resumed
+    from gateway.routes.email.automation.late_card import act_parked_card
+
+    return await act_parked_card(
+        request_id=req.request_id, answer=req.answer, thread_id=req.thread_id,
+        user=user, background=background or BackgroundTasks(),
+    )
+
+
 async def _late_decline_from_row(
     req: UserInputResponseRequest, user: UserContext,
 ) -> bool:
@@ -5135,6 +5160,7 @@ async def _late_decline_from_row(
 async def respond_user_input(
     req: UserInputResponseRequest,
     user: UserContext = Depends(get_current_user),
+    background: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Resolve a pending ``ask_user`` request so the blocked agent resumes.
 
@@ -5288,8 +5314,10 @@ async def respond_user_input(
 
         # RESUME-2a: a late Approve of a parked plain card with a stored call
         # runs that call once, in a new reply, with no member turn. Dark
-        # behind CHAT_RESUME_ORGS. None takes the path below, as before.
-        _resumed = await _resume_from_row(req, user)
+        # behind CHAT_RESUME_ORGS. Task 5642: a Send on a parked email card
+        # acts on that card once (`_resume_or_late_send`). None takes the path
+        # below, as before.
+        _resumed = await _resume_or_late_send(req, user, background)
         if isinstance(_resumed, Response):
             return _resumed  # type: ignore[return-value]
         if _resumed is not None:

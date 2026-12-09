@@ -11,6 +11,7 @@ module re-exports each of them, so each Tally import still works. It keeps:
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
@@ -60,6 +61,7 @@ __all__ = [
     "answer",
     "day",
     "day_range",
+    "fit_rows",
     "from_signed",
     "fy_start",
     "guarded",
@@ -97,6 +99,32 @@ def from_signed(total: Decimal) -> Amount:
     if total == 0:
         return Amount(Decimal(0), None)
     return Amount(abs(total), "Cr" if total > 0 else "Dr")
+
+
+def fit_rows(body: dict[str, Any], key: str, rows: list[Any], cut: bool = False) -> dict[str, Any]:
+    """CONN-7d. Put under *key* the most leading *rows* that keep the answer
+    within MAX_ANSWER_BYTES, and set ``row_count`` and ``truncated``. *cut*
+    is True when the caller already left rows out. The rest of *body* stays
+    whole, so a total in it still covers every row."""
+
+    def place(n: int) -> int:
+        body["row_count"] = n
+        body["truncated"] = cut or n < len(rows)
+        body[key] = rows[:n]
+        text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        return len(text.encode("utf-8"))
+
+    if place(len(rows)) <= MAX_ANSWER_BYTES:
+        return body
+    lo, hi = 0, len(rows)  # place(lo) fits or lo is 0, place(hi) does not
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if place(mid) <= MAX_ANSWER_BYTES:
+            lo = mid
+        else:
+            hi = mid
+    place(lo)
+    return body
 
 
 def timeout_sentence(deadline_s: float) -> str:

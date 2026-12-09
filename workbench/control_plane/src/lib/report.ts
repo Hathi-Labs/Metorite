@@ -46,8 +46,8 @@ export const REPORT_LIMITS = {
   sections: 30,
   bullets: 16,
   sources: 30,
-  tableColumns: 6,
-  tableRows: 20,
+  tableColumns: 15,
+  tableRows: 500,
   boardColumns: 4,
   boardCards: 6,
   events: 12,
@@ -102,6 +102,30 @@ export interface Report {
 }
 
 type Data = Record<string, unknown>;
+
+/**
+ * The rows of a table that the CHAT CARD draws (owner decision, task 5431,
+ * option A). It limits the drawing only: the report data and the full view
+ * keep `REPORT_LIMITS.tableRows`. It is not a key of `REPORT_LIMITS`, which
+ * mirrors the server's refusals.
+ */
+export const REPORT_CARD_TABLE_ROWS = 50;
+
+/**
+ * The note of the rows a table does not draw. The full view says how many.
+ * The chat card also says where they are. `make_report` saves no Excel file,
+ * so the note never names one. It names the full view only when this chat
+ * can open it.
+ */
+function rowsNote(total: number, card: boolean, canOpen: boolean): string {
+  const cap = card ? REPORT_CARD_TABLE_ROWS : REPORT_LIMITS.tableRows;
+  const note = moreNote(past(total, cap), "row", "rows");
+  if (!note || !card) return note;
+  if (!canOpen) return `${note}, not shown here`;
+  return total > REPORT_LIMITS.tableRows
+    ? `${note}, open the report for the first ${REPORT_LIMITS.tableRows}`
+    : `${note}, open the report for the full table`;
+}
 
 const obj = (v: unknown): Data | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Data) : null;
@@ -377,8 +401,14 @@ export function bareChartSpec(spec: Data): Data {
   return { ...spec, title: undefined, subtitle: undefined };
 }
 
-/** A visual as a template and its data, or null when no template draws it. */
-export function mapVisual(v: ReportVisual): MappedVisual | null {
+/**
+ * A visual as a template and its data, or null when no template draws it.
+ * `card` is the chat card, and `canOpen` says it can open the full report.
+ */
+export function mapVisual(
+  v: ReportVisual,
+  { card = false, canOpen = false }: { card?: boolean; canOpen?: boolean } = {},
+): MappedVisual | null {
   const d = v.data;
   const title = v.title || undefined;
   const objs = (raw: unknown) => list(raw).map(obj).filter((x): x is Data => x !== null);
@@ -406,7 +436,7 @@ export function mapVisual(v: ReportVisual): MappedVisual | null {
         return Array.isArray(r) ? r : o && Array.isArray(o.cells) ? o.cells : [r];
       });
       const width = Math.max(allColumns.length, ...allRows.map((r) => r.length), 0);
-      const rows = allRows.slice(0, REPORT_LIMITS.tableRows).map((cells) => ({
+      const rows = allRows.slice(0, card ? REPORT_CARD_TABLE_ROWS : REPORT_LIMITS.tableRows).map((cells) => ({
         cells: cells.slice(0, REPORT_LIMITS.tableColumns).map(cell),
       }));
       // An empty base: a report row carries no id, so it links nowhere.
@@ -414,7 +444,7 @@ export function mapVisual(v: ReportVisual): MappedVisual | null {
         template: "dataGrid",
         data: { title, columns: allColumns.slice(0, REPORT_LIMITS.tableColumns), rows, openBase: "" },
         more: notes(
-          moreNote(past(allRows.length, REPORT_LIMITS.tableRows), "row", "rows"),
+          rowsNote(allRows.length, card, canOpen),
           moreNote(past(width, REPORT_LIMITS.tableColumns), "column", "columns"),
         ),
       };

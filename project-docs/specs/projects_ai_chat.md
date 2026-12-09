@@ -2368,6 +2368,11 @@ field changes between the spec and the file.
   tells the model to name the PDF in words and to paste no link, as slice A
   (#1063) does for every file. The result keeps `download_url`.
 - `make_document` says the same in its docstring and its note.
+- **A long table in the chat card (CAPS-4, task 5431, owner option A).** The
+  card draws 50 rows and 15 columns. A note above the table counts the other
+  rows, and it names the full report when the chat can open it. The full view
+  and the report file keep 500 rows. `make_report` saves no Excel file, so
+  the note names none. Fence: `src/components/reportView.test.ts`.
 
 #### 14.10.6 Reach and guidance
 
@@ -5418,7 +5423,9 @@ it in its `tool_scope`.
    sets `jbig2dec_binary=None`, so that path is off.
 2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
    one part, the main document, and at most 20 MB of it once unpacked. A
-   PDF reads at most 100 pages. One PDF stream unpacks to at most 1 MB, and
+   PDF reads at most 1,000 pages (CAPS-4, task 5431, raised it from 100).
+   The 2,000,000 characters of the text and the deadline still stop a read.
+   One PDF stream unpacks to at most 1 MB, and
    one page enters a form XObject at most 100 times. A text file keeps
    5,000 lines. One call returns 40,000 characters, and a longer file gives
    the offset of the next page.

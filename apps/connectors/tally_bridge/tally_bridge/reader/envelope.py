@@ -52,6 +52,10 @@ class Collection:
 # The inline TDL collections. The TDL text comes from this table only.
 COLLECTIONS: dict[str, Collection] = {
     "BridgeCompanies": Collection("Company", ("Name", "StartingFrom", "BooksFrom")),
+    # CONN-7e: the voucher type masters, so "Sales" also finds the vouchers of
+    # a child type such as "Sales GST". A master list, like R03c: Tally works
+    # nothing out.
+    "BridgeVoucherTypes": Collection("VoucherType", ("Name", "Parent")),
 }
 
 # XML 1.0 allows tab, newline and carriage return, and no other control character.

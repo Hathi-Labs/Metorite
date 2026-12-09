@@ -312,9 +312,8 @@ from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
-    JWT_SHAPE,
-    KEY_SHAPES,
-    PRIVATE_KEY_SHAPE,
+    CODE_KEY_SHAPES,
+    holds_code_key_shape,
     looks_like_secret,
 )
 from acb_common.studio_folder import split_folder, tree_sha
@@ -334,6 +333,7 @@ from acb_common.studio_manifest import (
 from acb_common.studio_paths import (
     AGENTS_FILE,  # noqa: F401
     FILE_EXTENSIONS,  # noqa: F401
+    LISTING_FILE,  # noqa: F401
     MAX_FILE_PATH_CHARS,  # noqa: F401
     MAX_FILE_PATH_DEPTH,  # noqa: F401
     MAX_FILES_BYTES,  # noqa: F401
@@ -348,6 +348,7 @@ from acb_common.studio_paths import (
     _good_module_name,
     check_file_paths,
     check_files_text,
+    code_paths,
     is_module_path,
     is_screen_source,
     is_source_file,  # noqa: F401
@@ -953,15 +954,12 @@ def is_tool_version(paths: object) -> bool:
 
 
 def holds_screen_files(paths: object) -> bool:
-    """True when *paths* hold files and are not a tool version: the TS and
-    TSX files of a screen (G8b). CE-3a: a module under ``modules/`` counts as
-    a screen file, so approve and request fail closed for it."""
-    if paths is None or isinstance(paths, str | bytes):
-        return False
-    try:
-        return len(paths) > 0 and not is_tool_version(paths)  # type: ignore[arg-type]
-    except TypeError:
-        return False
+    """True when *paths* hold code files (:func:`code_paths`) and are not a
+    tool version: the TS and TSX files of a screen (G8b). CE-3a: a module
+    under ``modules/`` counts as a screen file, so approve and request fail
+    closed for it. PUB-2a: ``listing.json`` (:data:`LISTING_FILE`) is not
+    code, so a version of that file alone holds no screen file."""
+    return len(code_paths(paths)) > 0 and not is_tool_version(paths)
 
 
 class ToolPersistRefused(Exception):
@@ -1669,18 +1667,18 @@ def _path_refusal() -> Iterator[None]:
 
 # --- the draft files of a package (WS-STU G8a) ------------------------------
 
-#: G8a. The shapes of a key in code: the vendor keys, a JWT and a PEM private
-#: key block, from the one list (``acb_common.secret_shapes``). The bearer
-#: rule and the ``password=`` rule of ``looks_like_secret`` are left out on
-#: purpose, because ordinary TypeScript such as ``{ token: string }`` matches
-#: them. ``routes/apps/_conformance.py`` and ``routes/workflows/engine/graph.py``
-#: scan code the same way.
-_CODE_KEY_SHAPES = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
+#: G8a. The shapes of a key in code: ``CODE_KEY_SHAPES`` of the one list
+#: (``acb_common.secret_shapes``). The bearer rule and the ``password=`` rule
+#: of ``looks_like_secret`` are left out on purpose, because ordinary
+#: TypeScript such as ``{ token: string }`` matches them. The release ingest
+#: (``acb_common.app_release``) reads the same tuple. ``routes/apps/_conformance.py``
+#: and ``routes/workflows/engine/graph.py`` scan code the same way.
+_CODE_KEY_SHAPES = CODE_KEY_SHAPES
 
 
 def holds_key_shape(text: str) -> bool:
     """True when *text* holds a key shape of :data:`_CODE_KEY_SHAPES` (G8a)."""
-    return any(rx.search(text) for rx in _CODE_KEY_SHAPES)
+    return holds_code_key_shape(text)
 
 
 def _paths_hold_key_shape(files: Mapping[Any, Any]) -> bool:
@@ -1886,8 +1884,10 @@ async def _write_draft_files(db: Any, member: str, package_id: str, files: objec
         kept = module_entries(_draft_snap(row[2], stored).doc)
         if module_entries(files) != kept:
             raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
-    clear = isinstance(files, Mapping) and not files
-    if not clear:
+    # PUB-2a: listing.json is not code (code_paths). A map with no code file
+    # asks no gate, as a clear asks none (G8b decision 4).
+    no_code = isinstance(files, Mapping) and not code_paths(files)
+    if not no_code:
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
@@ -2100,14 +2100,16 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     *files_expected_hash* is None, :class:`DraftChanged` raises with
     :data:`DRAFT_FILES_UNNAMED_TEXT` and nothing is written. So a publish
     never copies files that its caller did not name. A draft with no files
-    publishes with no hash. When the draft holds files, the call asks the code-right gate in this
-    session before any write (*studio_held* is the answer of
-    ``members_holding_studio`` that the caller asked before it opened *db*).
-    A refusal raises :class:`CodeRefused`. Then :func:`check_draft_files`
-    runs again, then the tool rule, and version N+1 holds the files and
-    their hash with ``review_status = 'auto'``. A draft with no files never
-    reads the gate (J7a acceptance 9). An explicit *files* (the build of
-    :func:`persist_tool`) reads no draft.
+    publishes with no hash. When the draft holds code files
+    (:func:`code_paths`: each file but ``listing.json``, PUB-2a), the call
+    asks the code-right gate in this session before any write (*studio_held*
+    is the answer of ``members_holding_studio`` that the caller asked before
+    it opened *db*). A refusal raises :class:`CodeRefused`. Then
+    :func:`check_draft_files` runs again on each file, then the tool rule,
+    and version N+1 holds the files and their hash with ``review_status =
+    'auto'``. A draft with no files never reads the gate (J7a acceptance 9).
+    A draft of ``listing.json`` alone reads no gate either. An explicit
+    *files* (the build of :func:`persist_tool`) reads no draft.
 
     With *name_revision* (the default, G17), the version names the draft
     revision whose manifest it publishes, in ``draft_revision``. When the
@@ -2140,10 +2142,12 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
             # draft files never copies them (G8b review, P2).
             raise DraftFilesUnnamed(DRAFT_FILES_UNNAMED_TEXT)
         if draft_sha is not None:
-            refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
-            if refusal is not None:
-                raise CodeRefused(refusal)
-            stored = check_draft_files(_files_doc(draft[0]))
+            draft_doc = _files_doc(draft[0])
+            if code_paths(draft_doc):  # PUB-2a: listing.json alone is not code
+                refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+                if refusal is not None:
+                    raise CodeRefused(refusal)
+            stored = check_draft_files(draft_doc)
         if current.live_version is not None:
             live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
@@ -2206,7 +2210,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     ``files`` and ``files_sha256`` of the target, so a save with
     ``based_on`` of that hash passes. A target with no files clears both
     columns. A target tool version (:func:`is_tool_version`) leaves the draft
-    files as they are. No route calls this function today.
+    files as they are. No route calls this function today. PUB-2a: a target
+    of ``listing.json`` alone holds no code (:func:`holds_screen_files`), so
+    it asks no gate, as a target with no files asks none.
 
     **The module set (CE-3c rule B).** The draft files take the module set of
     the target too. Before any write, both author paths read the files of the
@@ -3890,7 +3896,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     :class:`Author` and never :data:`NO_HISTORY`.
 
     **The files (G17b).** The draft files follow the revision. When the
-    restored map is not empty, the call asks the code-right gate in this
+    restored map holds a code file (:func:`code_paths`: each file but
+    ``listing.json``, PUB-2a), the call asks the code-right gate in this
     session first (*studio_held* as for :func:`publish_version`), and a
     refusal raises :class:`CodeRefused`. Then :func:`check_draft_files` runs
     on the map, so a refusal of a path, a limit or a key shape raises. Each
@@ -3946,10 +3953,11 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     if (manifest_hash(old.manifest) == manifest_hash(current.manifest)
             and back.sha == now_files.sha):
         raise PackageStoreError(REVERT_SAME)
-    if back.doc:
+    if code_paths(back.doc):  # PUB-2a: listing.json alone is not code
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
+    if back.doc:
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
         files_encoded, files_sha = check_draft_files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
@@ -4034,13 +4042,25 @@ async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
                             ) -> code_right.Refusal | None:
     """The code-right gate of :func:`save_draft_tree`, for a check that
     writes nothing (STU-ONE-5 review P2b). The save asks
-    ``code_right.code_refusal`` only when the file map changed and is not
+    ``code_right.code_refusal`` only when the code files changed and are not
     empty, and so does this. So ``POST .../tree/check`` and ``POST
     /studio/folder/check`` agree with the push. *stored* is the stored file
-    map, and empty for a new draft. Ask *studio_held* before *db*."""
-    if not files or dict(files) == dict(stored):
+    map, and empty for a new draft. Ask *studio_held* before *db*.
+
+    PUB-2a: the code files are the files of :func:`_code_files`, each file
+    but ``listing.json``. So an edit of ``listing.json`` alone asks no gate,
+    as an edit of ``app.json`` asks none."""
+    code = _code_files(files)
+    if not code or code == _code_files(stored):
         return None
     return await code_right.code_refusal(db, member, studio_held=studio_held)
+
+
+def _code_files(files: Mapping[str, str]) -> dict[str, str]:
+    """The entries of *files* whose path is code (:func:`code_paths`, PUB-2a).
+    The tree save and its check compare these, so a change of ``listing.json``
+    alone is not a change of code."""
+    return {str(p): files[p] for p in code_paths(files)}  # type: ignore[index]
 
 
 async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
@@ -4061,9 +4081,10 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
        ``tree_sha`` is not *base* raises :class:`DraftChanged`.
     3. The id rule (:data:`ID_FIXED`) and the held targets (:func:`_check_held`).
     4. Only when the file map changed: the module files must stay byte-equal
-       (:class:`ModuleReadOnly`), the code-right gate runs for a map that is
-       not empty (:class:`CodeRefused`), and :func:`check_draft_files` runs. So
-       a member without the code right can still save ``app.json``.
+       (:class:`ModuleReadOnly`), the code-right gate runs when the code files
+       (:func:`_code_files`) changed and are not empty (:class:`CodeRefused`),
+       and :func:`check_draft_files` runs on each file. So a member without the
+       code right can still save ``app.json`` and ``listing.json`` (PUB-2a).
     5. The write of each part that changed, and :func:`_record_save` once.
 
     Answers the new :class:`DraftTree` with no folder (the caller holds it),
@@ -4095,9 +4116,11 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
             raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
         after = _NO_FILES
         if files:
-            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
-            if refused is not None:
-                raise CodeRefused(refused)
+            code = _code_files(files)
+            if code and code != _code_files(stored.doc):
+                refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+                if refused is not None:
+                    raise CodeRefused(refused)
             files_encoded, files_sha = check_draft_files(files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = manifest_hash(manifest) != manifest_hash(current.manifest)
@@ -4152,6 +4175,10 @@ class InstallTarget:
     SBX-6c (``agent_sandbox.md`` §12.7 decision 7): ``live_review`` is the
     ``review_status`` of the live version, and ``live_holds_code`` is True
     when the live version holds ``files``. Such a package is a code package.
+    PUB-2a (``app_store.md`` §4 items 5 and 6): a live version whose files
+    are ``listing.json`` alone holds no code (:func:`code_paths`), so
+    ``live_holds_code`` is False for it. A version with an empty file map
+    stays a code package, as before.
     ``live_screen`` is True when those files are the TS files of a screen
     (:func:`holds_screen_files`). ``live_missing`` is True when the package
     names a live version and no version row answers. :attr:`approval_required`
@@ -4209,9 +4236,12 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     if state is None:
         return dataclasses.replace(target, live_missing=True)
     paths = state[1]
+    # PUB-2a: a live version of listing.json alone holds no code. Each other
+    # version with files, an empty map too, stays a code package.
+    holds_code = paths is not None and (not paths or len(code_paths(paths)) > 0)
     return dataclasses.replace(
         target, live_review=None if state[0] is None else str(state[0]),
-        live_holds_code=paths is not None, live_screen=holds_screen_files(paths))
+        live_holds_code=holds_code, live_screen=holds_screen_files(paths))
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

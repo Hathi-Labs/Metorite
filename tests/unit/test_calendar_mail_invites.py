@@ -356,7 +356,7 @@ async def test_r8_a_series_cancel_takes_a_date_with_a_higher_number(mail) -> Non
 @_DB_GATE
 async def test_r8_a_cancel_with_no_time_strikes_the_entry(mail) -> None:
     bare = ics(method="CANCEL", seq=1, start="", end="")
-    assert await _apply(mail, bare) == "skipped"
+    assert await _apply(mail, bare) == "unmatched"
     await _apply(mail, ics())
     assert await _apply(mail, bare) == "cancelled"
     assert [r.status for r in _stored(mail)] == ["cancelled"]

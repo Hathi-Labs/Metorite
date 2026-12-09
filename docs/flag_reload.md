@@ -123,9 +123,10 @@ reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 `AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
 (`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
 lead and an owner or admin may post a steer or a pause through
-`POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
+`POST /projects/agent-runs/{run_id}/notices`. EOS-3 sends the same message to
+each run of a target through `POST /projects/agent-notices`. The run's own agent then gets
 the unread notices on five tool results. `*` lists every org, and the default
-is empty. Empty means the route answers 404, and no answer carries `notices`
+is empty. Empty means the two routes answer 404, and no answer carries `notices`
 or `unread_notices`.
 
 The one reader of `AGENT_NOTICES_ORGS` is
@@ -785,6 +786,22 @@ read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
 reload applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
+(`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
+each listed org, a mailbox gets the preset rules once after its first sync, at
+its next new mail. A Gmail mailbox with no settings row then reads Auto-run ON,
+as Outlook and IMAP do. A stored choice still wins. `*` lists every org, and
+the default is empty. Empty keeps the behaviour of before: no seed, and a Gmail
+mailbox with no row reads OFF. The rules that a seed made stay, and so does an
+ON that a settings save stored while the flag was on
+(`email_app_master_plan.md` §12.3.13.7 point 4 holds the rollback).
+
+Its one reader is `gateway.routes.email.automation.rules.default_rules_on`.
+Each sync cycle asks it, so a reload applies to the next cycle. The flip
+starts automatic writes in members' mailboxes. It stays OWNER-GATE
+(`enforcement-flip`). After the flip, run
+`scripts/seed_default_email_rules.py` once, first as a dry run.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
@@ -795,6 +812,16 @@ Its one reader is
 `gateway.routes.email.automation.mark_done.mark_done_on`. Each request and
 each job asks it, so a reload applies to the next one. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`EMAIL_SAVE_ATTACHMENT_ORGS` gives `read_email_attachment` the argument
+`save_file` (task 5624, FILES-1). For each listed org, `save_file` puts the
+original file of one attachment of the member's own mail into the chat's input
+folder, so the chat can zip it. `*` lists every org, and the default is empty.
+Empty keeps the tool as before, and nothing saves.
+
+Its one reader is `acb_skills.chat_inputs.save_attachment_on`. The tool list of
+each run and each call ask it, so a reload applies at the next turn. A flip
+stays OWNER-GATE.
 
 `FIND_CLAIM_CHECK` turns on the "not found" check of a chat answer
 (`find_engine.md` §5.5, FIND-7). Its values are `off`, `shadow` and `on`, and

@@ -2028,16 +2028,22 @@ async def test_a_record_answer_shows_labels_not_raw_keys(monkeypatch) -> None:
     assert "cf_region_x1" not in out and "cf_tags_x2" not in out
 
 
-async def test_a_long_list_holds_fifty_rows_and_says_more(monkeypatch) -> None:
-    """D1: 50 rows at most, and the next page is named."""
-    rows = [{"id": str(uuid4()), "name": f"Deal {i}"} for i in range(50)]
-    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 120})
-    out = await _T.crm_list_records("deals", page_size=500)
-    assert calls[0]["params"]["page_size"] == 50
-    assert out.count("\n- ") == 50
+async def test_a_long_list_holds_max_rows_in_route_pages_and_says_more(monkeypatch) -> None:
+    """CAPS-4: MAX_ROWS rows at most, read in route pages of ROUTE_PAGE_MAX,
+    and the next page is named. Short rows keep the answer under its bound."""
+    assert (_T.MAX_ROWS, _T.ROUTE_PAGE_MAX) == (500, 100)
+    monkeypatch.setattr(_T, "answer_chars", lambda: 10**6)
+    rows = [{"id": f"r{i}", "name": f"D{i}"} for i in range(_T.ROUTE_PAGE_MAX)]
+    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 1200})
+    out = await _T.crm_list_records("deals", page_size=5000)
+    lists = [c for c in calls if c["path"] == "/crm/deals"]
+    # Mutation: drop the clamp of _page_size, and a route page of 5000 goes out.
+    assert [c["params"]["page_size"] for c in lists] == [_T.ROUTE_PAGE_MAX] * 5
+    assert [c["params"]["page"] for c in lists] == [1, 2, 3, 4, 5]
+    assert out.count("\n- ") == _T.MAX_ROWS
     # The shared hint line (acb_common.paging), 2026-10-14.
-    assert out.rstrip().endswith("Showing 1-50 of 120. Call again with page=2 for the rest.")
-    last = await _T.crm_list_records("deals", page=3, page_size=50)
+    assert out.rstrip().endswith("Showing 1-500 of 1200. Call again with page=2 for the rest.")
+    last = await _T.crm_list_records("deals", page=3, page_size=500)
     assert "Call again" not in last
 
 

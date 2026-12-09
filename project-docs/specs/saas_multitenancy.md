@@ -3111,6 +3111,24 @@ vocabulary: the chooser lists organizations, never roles (D12).
   `/signin` with `callbackUrl` set to the original link. The copy-link actions
   of Projects and Tasks stamp `org` (`taskDeepLink`). An in-app href does not.
 
+  **Task links that leave the app (BUILT 2026-12-08, MCP-G13, task 1062).**
+  Three server paths also stamp `org` on a task link:
+
+  - The MCP edge stamps the org of the connection on each task link that a
+    tool returns (`apps/services/agent_edge/AGENTS.md`, EA-13f).
+  - The calendar sync stamps the org of the calendar connection on the link
+    in an outside calendar (`calendar_sync/task_out.py`). An event that the
+    sync sent before keeps its old link until the sync updates it.
+  - The interrupt push stamps the org of the bell row on its tap target
+    (`reach/push_message.py`).
+
+  The GitHub auto-link reads the link with `org` before or after `task`.
+  The links that the WhatsApp assistant writes carry no `org` yet.
+
+  Fences: `tests/unit/test_mcp_edge_org_links.py`,
+  `tests/unit/test_calendar_sync_tasks.py`, `tests/unit/test_interrupt_push.py`
+  and `tests/fixtures/github_autolink_cases.json`.
+
   **Why it is safe.**
 
   1. A link only CHOOSES among accounts that this browser already holds. It

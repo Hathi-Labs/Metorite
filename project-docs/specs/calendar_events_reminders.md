@@ -1111,7 +1111,7 @@ Calendar read. No second gate applies.
 
 The tools go into `skill_projects` beside `create_personal_task`.
 `test_projects_chat_coverage.py` walks the `/projects` router, so each new
-route needs a manifest row in `skill_projects/manifest.py` in the PR that
+route needs a manifest row in `acb_common/app_manifests/projects.py` in the PR that
 adds the route. RM-1 added each row as a planned tool. RM-3 made it real.
 
 | Tool | Does | Confirm |
@@ -1951,12 +1951,12 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 **What CE-16b builds (2026-12-03).** Gmail mail reaches the writer.
 
 - The sync marks a new mail row that holds a `text/calendar` part, an `application/ics` part or an `.ics` file (migration 609, `email_messages.invite_tries`). A part inside an attached mail does not count.
-- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. It takes the fewest failed reads first, then the oldest mail. "Load older" marks its mails too.
+- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. CE-16h changes the order: see below. "Load older" marks its mails too.
 - The mark goes only in the transaction that wrote the entry. So a failed write is read again, also after the provider cursor moved. A rate limit counts no try. After 100 failed reads a mail waits.
 - A part over 256 KiB, a part that is no invite and a mail that is gone clear the mark.
 - An import takes only future events. The mail path makes no new row for a request of one meeting that is over, with one day of margin for an all-day date. A series stays. An old cancel with no stored row keeps a row that no screen draws, so an older request cannot bring the meeting back. A change or a cancel of a stored row still applies.
 - A mail in spam, junk, trash or drafts waits. When it leaves that folder, the next cycle reads it.
-- With the flag off for the org, no mail is marked and no request goes out. Mail that arrives while it is off is never read. A shared mailbox costs no read.
+- With the flag off for the org, no mail is marked and no request goes out. A shared mailbox costs no read. CE-16h reads the mail that arrived before the flip of 2026-12-09, one time.
 
 **What CE-16c builds (2026-12-04).** Outlook mail reaches the same writer.
 
@@ -1964,6 +1964,16 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The step of CE-16b reads the raw mail with `GET /me/messages/{id}/$value`, one request for each mail. It takes the `text/calendar` part, then an `.ics` part. It does not open an attached mail.
 - A raw mail over 2 MiB, or a calendar part over 256 KiB, makes no invite. A rate limit counts no try.
 - The tests use recorded replies. Fence: `tests/unit/test_calendar_mail_invites_outlook.py`.
+
+**What CE-16h builds (2026-12-09, task 5781).** The one-time read of the invites that arrived while the flag was off. The owner flipped `CALENDAR_INVITES_ORGS=*` on 2026-12-09 at 06:02 UTC.
+
+- The post-sync step marks the old invite mail of a mailbox one time, under the lock of the mailbox. It takes mail of the last 60 days, received before the flip, with a stored `.ics`, `text/calendar` or `application/ics` file. A shared mailbox and a mailbox made after the flip get no marks. The step sends no request.
+- `email_accounts.invite_backfill_at` (migration 661) records the run in the same transaction as the marks. So a second run marks nothing. A mark that waits keeps its count of failed reads.
+- The marks go through the same queue and the same writer. So rule 8 holds, and a meeting that is over makes no row.
+- The queue reads a fresh mail that was not tried first: 48 hours or newer, the newest first. Then it reads the other marks by failed reads, the newest first. So a fresh invite never waits behind the marks of an import.
+- A cancel with no time that finds no row writes nothing, and the writer answers `unmatched`. When an older mail of the mailbox still waits, the step counts one try and keeps the mark. The cancel then sorts after the older mail, which can hold its request.
+- The log gives the org, the mailbox and the count of marks. It gives no subject, address or title.
+- **Not found by the one-time read.** It finds an invite only by a stored file row. Gmail stores a file only when the part has a name, so a `text/calendar` part with no name (Exchange sends one) is not found. The Graph message list stores no files, so most Outlook invites are not found. Outlook puts a meeting request on the Outlook calendar, and a calendar connection syncs it. New mail is not affected: the sync marks it from the provider data.
 
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
@@ -1993,7 +2003,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A title keeps the escape and the right-to-left override characters in the database. CE-16d cleans them on the screen.
 - The Outlook sync stores the folder names `junk` and `trash`, which are in the list above. A user folder keeps its own name.
 - The mail poll is 300 seconds, so an invite can miss the 2 minutes of the demo.
-- A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours. Read new mail before import mail, before the flip.
+- ~~A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours.~~ Closed by CE-16h: fresh mail goes first.
 - A mail purge that reads a mailbox again marks its mails again. The writer answers `unchanged`, and the entry can then name a mail row that is gone.
 
 **What CE-16d builds (2026-12-04).** The screen of rules 4 and 8.

@@ -1,5 +1,7 @@
 "use client";
 
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
@@ -292,7 +294,7 @@ export function ComposePanel({
   /** Read picked files into base64 and append them to the attachments. A
    *  pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
-  const addFiles = async (files: FileList | null) => {
+  const addFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
     const problem = pickProblem(attachments, picked, readingRef.current);
@@ -311,6 +313,9 @@ export function ComposePanel({
       release();
     }
   };
+
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const drop = useFileDrop({ enabled: open && !sending, guardWindow: open, onFiles: (f) => void addFiles(f) });
 
   // Debounced auto-save once the user edits the draft.
   useEffect(() => {
@@ -605,7 +610,8 @@ export function ComposePanel({
       {/* Compose window — height-capped (the layer, which ends at the phone bar's
           top edge, minus its pt-12 offset) with the fields scrolling inside, so the footer
           with Send/Discard is always on screen, even on short phone viewports. */}
-      <div data-ask-clear="" className="relative w-full max-w-2xl bg-card border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-full sm:max-h-[85vh]">
+      <div data-ask-clear="" className="relative w-full max-w-2xl bg-card border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-full sm:max-h-[85vh]" {...drop.zoneProps}>
+        <DropOverlay show={drop.over} />
         {/* Header */}
         <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-border bg-secondary/50">
           <span className="text-sm font-medium text-foreground">New Message</span>
@@ -677,6 +683,7 @@ export function ComposePanel({
             <textarea
               value={body}
               onChange={(e) => { dirty.current = true; setBody(e.target.value); }}
+              onPaste={drop.onPaste}
               placeholder="Write your message..."
               rows={12}
               autoFocus
