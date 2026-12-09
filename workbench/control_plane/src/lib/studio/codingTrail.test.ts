@@ -45,6 +45,11 @@ class MemoryStorage {
 }
 
 describe("the gate: the code-first fact AND a build thread", () => {
+  it("off the fact, the hook reads no build map (no storage parse for a chat off the gate)", () => {
+    const src = readFileSync(new URL("./codingTrail.ts", import.meta.url), "utf8");
+    expect(src).toContain("() => (codeFirst ? buildThreadPkg(sessionId) : null),");
+  });
+
   it("is on only when both hold", () => {
     expect(codingTrailOf(true, "pkg-a")).toEqual({ pkg: "pkg-a" });
     expect(codingTrailOf(false, "pkg-a")).toBeNull();
@@ -71,12 +76,15 @@ describe("the gate: the code-first fact AND a build thread", () => {
       expect(buildThreadPkg(undefined)).toBeNull();
     });
 
-    it("tells its listeners when a thread is linked, and when the namespace moves", () => {
+    it("tells its listeners when a thread is linked, and when the namespace moves", async () => {
       const heard = vi.fn();
       const stop = subscribeBuildThreads(heard);
       addBuildThread("pkg-a", "t1");
       expect(heard).toHaveBeenCalledTimes(1);
       bindChatScope("m@x.test|org-2");
+      // Not during the render that bound the scope: a microtask later.
+      expect(heard).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
       expect(heard).toHaveBeenCalledTimes(2);
       // Another org: the thread of org-1 is no build thread here.
       expect(buildThreadPkg("t1")).toBeNull();

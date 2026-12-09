@@ -6,7 +6,7 @@
  * page registers ONE opener for its app while it is mounted, and the trail asks for it. The button
  * shows only when the IDE of the SAME app is open, so it never does nothing.
  *
- * Fence: `ideFileOpener.test.ts`.
+ * Fence: `codingTrail.test.ts` ("Open in editor reaches only the IDE of the same app").
  */
 
 import { useEffect, useRef, useSyncExternalStore } from "react";

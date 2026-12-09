@@ -252,12 +252,16 @@ export function scopeFromAccess(a: {
  * Bind the scope every chat key is built in. Idempotent, and it touches no
  * storage, so a caller may run it during render. Returns true when the scope
  * changed. A change deletes nothing: the old namespace stays as it was.
+ *
+ * STU-CHAT: the build threads live in the namespace, so a new scope tells the
+ * listeners of `subscribeBuildThreads`. They hear it in a microtask, after the
+ * render that bound the scope: a store that changes during the render of
+ * another component is a React fault.
  */
 export function bindChatScope(scope: string | null): boolean {
   if (scope === boundScope) return false;
   boundScope = scope;
-  // The build threads live in the namespace, so a new scope is a new map (STU-CHAT).
-  buildThreadListeners.forEach((l) => l());
+  queueMicrotask(() => buildThreadListeners.forEach((l) => l()));
   return true;
 }
 

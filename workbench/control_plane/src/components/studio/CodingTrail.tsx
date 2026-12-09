@@ -169,11 +169,15 @@ export function TerminalBlock({ view }: { view: TerminalView }) {
         )}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-term-fg/10 px-2.5 py-1 text-[10px]">
+        {/* The state in the words of FLOW_STATES for a screen reader and the tooltip ("Failed").
+            The chip shows the exit status itself ("exit 1", "2 problems"), as D3 asks. */}
         <span
           data-exit-chip={view.state}
+          title={`${chip.word}: ${view.word}`}
           className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px ${termChipOf(view.state)}`}
         >
           <AppIcon name={chip.icon} size={10} className={running ? "motion-safe:animate-spin" : ""} />
+          <span className="sr-only">{chip.word}: </span>
           {view.word}
         </span>
         {duration && <span className="shrink-0 tabular-nums text-term-muted">{duration}</span>}

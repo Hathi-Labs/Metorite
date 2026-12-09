@@ -48,9 +48,10 @@ export function codingTrailOf(codeFirst: boolean, pkg: string | null): CodingTra
 /** Live: the coding trail of a chat, or null. */
 export function useCodingTrail(sessionId: string | null | undefined): CodingTrailValue | null {
   const codeFirst = useStudioCodeFirstOn();
+  // Off the fact, the build map is not read: a chat of a member with no code-first org parses no storage.
   const pkg = useSyncExternalStore(
     subscribeBuildThreads,
-    () => buildThreadPkg(sessionId),
+    () => (codeFirst ? buildThreadPkg(sessionId) : null),
     () => null,
   );
   return useMemo(() => codingTrailOf(codeFirst, pkg), [codeFirst, pkg]);

@@ -155,6 +155,10 @@ describe("D3: a terminal block for every command", () => {
     expect(textOf(terms[0])).toContain("$check screens");
     expect(terms[0]).toContain('data-exit-chip="failed"');
     expect(terms[0]).toContain("2 problems");
+    // The state in the words of FLOW_STATES, for a screen reader and the tooltip.
+    expect(terms[0]).toContain('<span class="sr-only">Failed: </span>');
+    expect(terms[0]).toContain('title="Failed: 2 problems"');
+    expect(terms[1]).toContain('title="Done: exit 0"');
     expect(textOf(terms[1])).toContain("pip install openpyxl==3.1.5");
     expect(terms[1]).toContain("exit 0");
     expect(terms[1]).toContain("Copy");
