@@ -511,6 +511,8 @@ const SCREEN_SDK = `
       }),
       // STU-CF-R4: the member who views the screen. A value, not a call: the parent puts it in at build time.
       me: VIEWER,
+      // Task 5761: true only in the frame of the author check. The runtime then opens each tab and view once.
+      walk: __WALK__,
       // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.
       rendered: function (painted, note) { postConsole("render", (painted ? "painted" : "blank") + (note ? ": " + String(note) : ""), null); }
     });
@@ -527,6 +529,8 @@ export interface BuildScreenSdkOpts {
    * Only `email` and `name` go into the frame. With none, `cc.me` holds two empty strings.
    */
   me?: ScreenMe;
+  /** Task 5761. The author check sets it. The runtime then opens each view of a ViewSwitcher or Tabs. */
+  walk?: boolean;
 }
 
 /**
@@ -545,8 +549,9 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
     DEV_REASON: safeScriptJson(DEV_REASON_SOURCE),
     ME: safeScriptJson(cleanMe(opts.me)),
+    WALK: opts.walk === true ? "true" : "false",
   };
-  return SCREEN_SDK.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME)__/g, (_m, k: string) => values[k]);
+  return SCREEN_SDK.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG

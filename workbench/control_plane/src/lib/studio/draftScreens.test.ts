@@ -128,11 +128,19 @@ describe("the runtime errors of the frame (STU-CF-R2)", () => {
     ]);
   });
 
+  it("keeps the view name of a line of the view walk, and fails the check for any view (task 5761)", () => {
+    const body = withRuntimeErrors(okBody(), ['View "Calendar": Cannot read properties of undefined', 'View "Board" drew nothing. Show a list, a table or an empty state in it.']);
+    expect(body.ok).toBe(false);
+    expect(body.errors[0]).toBe('screens/calc/index.tsx:1:1 runtime error: View "Calendar": Cannot read properties of undefined');
+    expect(body.errors[1]).toContain('View "Board" drew nothing');
+  });
+
   it("leave a quiet frame as it is, and cap the lines and clean the text", () => {
     const quiet = okBody();
     expect(withRuntimeErrors(quiet, [])).toBe(quiet);
-    const many = withRuntimeErrors(quiet, Array.from({ length: 12 }, (_, i) => `e${i}`));
+    const many = withRuntimeErrors(quiet, Array.from({ length: 20 }, (_, i) => `e${i}`));
     expect(many.errors).toHaveLength(MAX_RUNTIME_LINES);
+    expect(MAX_RUNTIME_LINES).toBeGreaterThanOrEqual(12);
     const hidden = withRuntimeErrors(quiet, ["bad" + String.fromCharCode(0x202e) + "text" + String.fromCharCode(10) + "second line"]);
     expect(hidden.errors[0]).toBe("screens/calc/index.tsx:1:1 runtime error: badtext second line");
     expect(hidden.errors[0].length).toBeLessThanOrEqual(CHECK_ERROR_CHARS);

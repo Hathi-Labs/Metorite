@@ -25,7 +25,7 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, NO_SENDS, RUNTIME_SETTLE_MS, answerCheck, checkBody, draftScreenPaths, dueChecks, keptRead,
-  CHECK_FRAME_BOX, mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
+  CHECK_FRAME_BOX, MAX_RUNTIME_LINES, mayStoreChecks, offerCheck, RENDER_WAIT_MS, replaceCheck, screenSource, sentKey, startDraftPoll, withRender, withRuntimeErrors,
 } from "@/lib/studio/draftScreens";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { getPackage } from "@/lib/studio/realDoor";
@@ -86,6 +86,7 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
         door={door}
         onNavigate={() => undefined}
         author
+        walkViews
         onResult={(o) => {
           outcome.current = o;
           // A compile error is final for this hash, so it goes at once. An ok waits for the frame.
@@ -103,7 +104,7 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
           timer.current = setTimeout(emit, painted ? RUNTIME_SETTLE_MS : 0);
         }}
         onConsoleEvent={(e) => {
-          if (e.level !== "error" || runtime.current.length >= 5) return;
+          if (e.level !== "error" || runtime.current.length >= MAX_RUNTIME_LINES) return;
           runtime.current.push(e.message);
           // After the ok went out, the new error goes out too and replaces it. Before, the timer sends it.
           if (sent.current) emit();

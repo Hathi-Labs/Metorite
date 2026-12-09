@@ -263,7 +263,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
     const cc = win.cc as Record<string, Record<string, unknown>>;
     // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
     // STU-CF-R4: `me` is a value, the viewer of the screen.
-    expect(Object.keys(cc)).toEqual(["door", "me", "rendered"]);
+    expect(Object.keys(cc)).toEqual(["door", "me", "walk", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
@@ -948,5 +948,14 @@ describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
     expect(asked).toBe(0);
     await expect(run({ method: "door.run", args: ["object:quote.create", { title: "x" }] })).resolves.toEqual({ ok: true });
     expect(asked).toBe(1);
+  });
+});
+
+describe("the walk flag of the screen SDK (task 5761)", () => {
+  it("is false for a member's frame and true only for the author check", () => {
+    expect(buildScreenSdk({ slug: "s", nonce: "n" })).toContain("walk: false,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", walk: false })).toContain("walk: false,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).toContain("walk: true,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).not.toContain("__WALK__");
   });
 });

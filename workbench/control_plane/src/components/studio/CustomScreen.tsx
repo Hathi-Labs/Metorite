@@ -96,6 +96,8 @@ export interface CustomScreenProps {
    * blank frame or a screen that threw while it drew. The line of the console never reaches `onConsoleEvent`.
    */
   onRendered?: (painted: boolean, note: string) => void;
+  /** Task 5761. The frame opens each view (each tab) once and writes the faults it finds with `console.error`. For the author check only. */
+  walkViews?: boolean;
   /**
    * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
@@ -117,6 +119,8 @@ interface ScreenJob {
   /** STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member. */
   me: ScreenMe;
   attempt: number;
+  /** Task 5761. The author check walks each view of the screen. */
+  walk: boolean;
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
@@ -184,7 +188,7 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
@@ -195,7 +199,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     () => (door.me ? { email: sessionEmail, name: sessionName } : meOf(sessionEmail)),
     [door.me, sessionEmail, sessionName],
   );
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, attempt }), [files, entry, screenId, nonce, me, attempt]);
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me, attempt, walk: walkViews }), [files, entry, screenId, nonce, me, attempt, walkViews]);
   // The callback of the render that started a job. A layout effect sets it before the compile effect runs.
   const resultRef = useRef(onResult);
   useLayoutEffect(() => {
@@ -349,7 +353,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         return;
       }
       const css = result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, walk: job.walk }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files) });
     })();
     return () => {
