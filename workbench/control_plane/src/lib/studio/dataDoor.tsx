@@ -187,8 +187,8 @@ export interface StudioDataDoor {
   /**
    * STU-CF-R3. The sentence of an action that this door does not know (`doorVet.ts`), or null. The
    * dispatcher of a screen asks it before a read and before a write. A sentence refuses the call with
-   * the sentence as its reason, and the frame writes it with `console.error`, so the render check of
-   * the draft fails a screen that invents an action. Optional: a door with none vets nothing.
+   * the sentence as its reason, and the frame writes it with `console.error`. No page of this PR reads that
+   * log yet (`DraftScreenChecker` comes in a later PR). Optional: a door with none vets nothing.
    */
   vet?(action: string): string | null;
 }

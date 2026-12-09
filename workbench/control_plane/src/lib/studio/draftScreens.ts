@@ -402,12 +402,6 @@ export function dueChecks(ledger: CheckLedger, sha: string, now: number): { ledg
   return { ledger: due.length || next.size !== ledger.size ? next : ledger, due };
 }
 
-/** STU-CF-R2: how long the frame of a screen runs, after its load, before the page calls the screen `ok`. */
-export const RUNTIME_SETTLE_MS = 2_500;
-
-/** The most runtime error lines in one result. */
-export const MAX_RUNTIME_LINES = 5;
-
 /**
  * STU-CF-R3. How long after its load a frame has to report its first paint. A frame that says nothing in
  * this time is a blank screen: the result is not `ok`.
@@ -416,14 +410,6 @@ export const RENDER_WAIT_MS = 8_000;
 
 /** The words of a screen that never painted, for a member who reads the check lines. */
 export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";
-
-/**
- * The box of the hidden frames of the render check (task 5554, round 2). It stays INSIDE the window, behind
- * the page and transparent. Chrome does not draw a cross-origin frame that is off screen, and a sandboxed
- * frame is cross-origin. So a frame at -10000px got no animation frame, never reported its paint, and every
- * screen read as blank. A screen with a canvas, such as 3D, needs a real size to draw.
- */
-export const CHECK_FRAME_BOX = "pointer-events-none fixed bottom-0 right-0 -z-10 h-[480px] w-[720px] overflow-hidden opacity-0";
 
 /**
  * The body of a result that holds the verdict of the first paint (STU-CF-R3). `painted` true keeps a body that
@@ -435,28 +421,6 @@ export function withRender(body: CheckBody, painted: boolean, note?: string): Ch
   if (painted) return { ...body, rendered: true };
   const line = cleanCheckLine(`${body.entry}:1:1 render error: ${(note ?? "").replace(/\s+/g, " ").trim() || NO_PAINT_LINE}`);
   return { ...body, ok: false, rendered: false, errors: [line] };
-}
-
-/**
- * The body of a result that also holds the runtime errors of the frame (STU-CF-R2). A screen that throws,
- * rejects a promise or logs `console.error` is not `ok`. The lines keep the six keys of the body, and each line
- * loses its hidden characters and is cut. No line: the body stays as it is.
- */
-export function withRuntimeErrors(body: CheckBody, messages: readonly string[]): CheckBody {
-  const lines = messages
-    .map((m) => cleanCheckLine(`${body.entry}:1:1 runtime error: ${m.replace(/\s+/g, " ").trim()}`))
-    .filter((l) => l.trim() !== "")
-    .slice(0, MAX_RUNTIME_LINES);
-  if (!lines.length) return body;
-  const errors = [...body.errors, ...lines].slice(0, MAX_CHECK_ERRORS);
-  return { ...body, ok: false, rendered: false, errors };
-}
-
-/** A new body for a key that the ledger holds: a runtime error that came after the first send. The send is pending. */
-export function replaceCheck(ledger: CheckLedger, body: CheckBody): CheckLedger {
-  const next = new Map(ledger);
-  next.set(sentKey(body), { body, state: "pending", at: 0, fails: 0 });
-  return next;
 }
 
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */

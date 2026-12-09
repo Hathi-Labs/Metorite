@@ -146,25 +146,6 @@ function droppedRowLine(object: string | undefined, index: number, problems: rea
   return `Sample row ${index + 1} of ${object ?? "an object"} is dropped, and a generated row stands in its place. ${why}`;
 }
 
-/**
- * STU-CF-R4. The lines for the own rows of the app that the preview would drop, over all objects. The author check
- * adds them to the errors of the frame, because the log of `sampleRowsFor` runs in the page and not in the frame.
- * The same rule as `sampleRowsFor`: `validateRecord`, and the first `MAX_SAMPLE_ROWS` rows.
- */
-export function droppedSampleLines(
-  objects: Readonly<Record<string, readonly FieldSpec[]>>,
-  samples: Readonly<Record<string, readonly Record<string, unknown>[]>> | undefined,
-): string[] {
-  const out: string[] = [];
-  for (const [name, fields] of Object.entries(objects)) {
-    (samples?.[name] ?? []).slice(0, MAX_SAMPLE_ROWS).forEach((row, i) => {
-      const r = validateRecord(sampleFieldsOf(fields), row);
-      if (!r.ok) out.push(droppedRowLine(name, i, r.problems));
-    });
-  }
-  return out;
-}
-
 /** The most sample rows that one object shows (the manifest allows 8 for each object). */
 export const MAX_SAMPLE_ROWS = 8;
 
@@ -184,7 +165,7 @@ export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMP
   const rows: Row[] = [];
   for (let i = 0; i < total; i++) {
     const given = own[i] === undefined ? null : validateRecord(checked, own[i]);
-    // STU-CF-R4: a swap is never silent. The render check reads this error, so the build fails and Mira fixes the row.
+    // STU-CF-R4: a swap is never silent. The page logs this error. The render check of a later PR reads it.
     if (given && !given.ok) console.error(droppedRowLine(opts.self, i, given.problems));
     if (given?.ok) {
       const row: Row = { id: `s${i + 1}` };

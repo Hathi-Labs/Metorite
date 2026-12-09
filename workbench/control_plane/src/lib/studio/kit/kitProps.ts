@@ -2,8 +2,8 @@
  * The prop names of the studio kit (STU-CF-R3, task 5554). Mira writes the names of shadcn and
  * Tremor, such as `rows`, `onChange` and `activeNav`. One table per part maps each of them to the
  * name that the part reads. A name that is in neither list logs ONE `console.error` for that part
- * and name. The Studio render check fails a screen that logs one, so a wrong name fails the build
- * and no longer draws nothing.
+ * and name, so the browser console of the author names the wrong name. The render check of the draft
+ * (`DraftScreenChecker`, a later PR) is to fail a screen that logs one.
  *
  * Pure: no React import.
  */

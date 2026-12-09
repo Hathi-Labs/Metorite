@@ -4,8 +4,8 @@
  *
  * A screen of Mira can invent an action name such as `ticket_list`. A door answers an invented read with no
  * rows, so nothing showed the fault. This names the fault in one sentence that starts with
- * {@link UNKNOWN_ACTION}. The frame (`screenRuntime.ts` `frameDoor`) writes it with `console.error`, and
- * the render check of the draft (`DraftScreenChecker`) fails a screen that logs an error.
+ * {@link UNKNOWN_ACTION}. The dispatcher refuses the call with it, and the frame (`screenRuntime.ts` `frameDoor`)
+ * writes it with `console.error`. No page of this PR reads that log. The render check of the draft (`DraftScreenChecker`) reads it, and it comes in a later PR.
  *
  * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
  * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), or when the app
