@@ -405,6 +405,15 @@ def test_a_full_partial_page_says_that_more_mail_exists(monkeypatch) -> None:
     assert "More emails exist" in out and "offset=2" in out
 
 
+def test_a_full_partial_page_says_how_far_back_it_reaches(monkeypatch) -> None:
+    out, _ = _ask(monkeypatch, {
+        "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
+        "searched_back_to": "2026-11-20"}, query="blades", limit=2)
+    assert "Found at least 2 emails" in out
+    assert "reach back to 2026-11-20" in out
+    assert "time limit" not in out
+
+
 def test_an_exact_read_keeps_its_old_words(monkeypatch) -> None:
     out, _ = _ask(monkeypatch, {
         "emails": [_email(1)], "total": 1, "total_exact": True,

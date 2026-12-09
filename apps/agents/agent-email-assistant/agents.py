@@ -2885,7 +2885,7 @@ async def _search_everywhere(
             f"{_one_line(e.get('subject') or '(no subject)', 160)} — {matched}")
     frame = UntrustedFrame.new()
     order = "best match first" if query else "newest first"
-    if partial:
+    if "total_exact" in data:
         order = "newest mail first, best match first inside each part of time"
     lead = "Found at least" if partial else "Found"
     lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
@@ -2961,8 +2961,7 @@ def _is_partial(data: dict[str, Any]) -> bool:
 
 def _partial_line(data: dict[str, Any]) -> str:
     """The one line of a partial word search: how far back it read, and how to
-    read older mail. A page that is full gets no line, because its paging
-    line says that more mail exists."""
+    read older mail. It is for a read that the time limit ended."""
     back = data.get("searched_back_to")
     if not isinstance(back, str) or not back:
         return ""
@@ -2973,9 +2972,17 @@ def _partial_line(data: dict[str, Any]) -> str:
 
 def _partial_page_line(data: dict[str, Any], start: int, shown: int, size: int) -> str:
     """The paging line of a partial read. The total is "at least", so the
-    line never says that a page is the last one while more mail may match."""
-    if shown >= size and not _partial_line(data):
-        return page_line(None, start, shown, more=True, noun="emails")
+    line never says that a page is the last one while more mail may match.
+    A full page says how far back it reaches, and the time-limit line is for
+    a page that the time limit cut short."""
+    if shown >= size:
+        line = page_line(None, start, shown, more=True, noun="emails")
+        back = data.get("searched_back_to")
+        if isinstance(back, str) and back:
+            line += (f" The newest matches reach back to {_one_line(back, 10)}. "
+                     "To read older mail, call again with offset, or use days, "
+                     "from_email or one folder.")
+        return line
     return _partial_line(data)
 
 

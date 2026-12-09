@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+import time
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -292,6 +293,7 @@ async def search_messages(
         account_id = await resolve_account_filter(db, account_id, uid)
         text_q = (q or "").strip()
         broadened = False
+        began = time.monotonic()
         for attempt in (0, 1):
             params: dict[str, Any] = {"uid": uid, "q": text_q}
             match_q, rank_q = _tsquery_sql(params, text_q, broadened)
@@ -435,7 +437,8 @@ async def search_messages(
                 rows, total, window_meta = await read_windowed(
                     db, sql_for=sql_for, params=params,
                     offset=params["offset"], page_size=page_size,
-                    budget_ms=newest_first_budget_ms)
+                    # The second try spends what the first left of the budget.
+                    budget_ms=newest_first_budget_ms - int((time.monotonic() - began) * 1000))
                 rows = list(rows)
             else:
                 rows = (await db.execute(text(page_sql.replace(_WINDOW_MARK, "")), params)).fetchall()

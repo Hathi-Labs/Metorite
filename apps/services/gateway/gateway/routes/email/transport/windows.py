@@ -153,7 +153,7 @@ async def read_windows(
 #: ``SET LOCAL`` of the time limit of one window. ``set_config`` takes a bind.
 _WINDOW_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
 #: What a window may run past the budget, in ms, before the database cancels it.
-_WINDOW_GRACE_MS = 5000
+_WINDOW_GRACE_MS = 2000
 
 
 async def read_windowed(
@@ -169,7 +169,8 @@ async def read_windowed(
     the page. *meta* is ``total_exact`` (False when the read stopped before the
     end of the mailbox, so *total* means "at least"), ``searched_back_to`` (the
     date of the oldest window that was read in full when the read stopped
-    short, else None), and ``windows_run`` (for the log line only). The loop
+    short, or the date of the oldest row of a full page, else None), and
+    ``windows_run`` (for the log line only). The loop
     collects ``offset + page_size`` rows, so a later page works too. Each window
     runs in a savepoint with a time limit of the time left plus a grace. A
     cancelled window ends the read as partial.
@@ -209,10 +210,13 @@ async def read_windowed(
     read = await read_windows(
         run, target=offset + page_size, budget_s=budget_s, clock=clock)
     await db.execute(text(_WINDOW_LIMIT_SQL), {"ms": saved})
+    back = read.searched_back_to
+    if back is None and not read.exhausted and read.rows:
+        # A full page: the read went back as far as its oldest row.
+        back = getattr(read.rows[-1], "received_at", None)
     meta: dict[str, Any] = {
         "total_exact": read.exhausted,
-        "searched_back_to": (read.searched_back_to.date().isoformat()
-                             if read.searched_back_to else None),
+        "searched_back_to": back.date().isoformat() if back else None,
         "windows_run": read.windows_run,
     }
     return read.rows[offset:offset + page_size], len(read.rows), meta

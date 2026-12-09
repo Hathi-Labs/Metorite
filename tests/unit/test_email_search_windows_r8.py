@@ -165,6 +165,8 @@ class TestTheWindows:
         assert _order(got) == [s["d2"], s["d10"], s["d40"]]
         assert got["total_exact"] is False
         assert got["total"] == 3, "at least the rows of the page, never a false exact count"
+        # A full page says how far back it reaches: the date of its oldest row.
+        assert got["searched_back_to"] == got["emails"][-1]["received_at"][:10]
 
     async def test_a_later_page_slices_the_same_order(
         self, promoted, app_engine, seeded, monkeypatch,  # noqa: F811
@@ -199,6 +201,34 @@ class TestTheWindows:
         assert order and order == _want(s)[:len(order)], "a newest-first prefix"
         assert len(order) < 7, "the budget ended the read before the whole mailbox"
         assert got["total"] == len(order)
+
+    async def test_a_window_that_times_out_ends_the_read_and_the_session_goes_on(
+        self, promoted, app_engine, seeded, monkeypatch,  # noqa: F811
+    ):
+        """The expected production path: a window passes its time limit. The
+        database cancels it (SQLSTATE 57014), the savepoint rolls back, the
+        read is partial, and the next statement of the session still runs with
+        the old time limit back."""
+        p, s = promoted, seeded
+        monkeypatch.setattr(windows_mod, "_WINDOW_GRACE_MS", 0)
+
+        def sql_for(extra: str) -> str:
+            return ("SELECT em.id, pg_sleep(5) FROM email_messages em"
+                    " WHERE em.account_id = CAST(:a AS uuid)"
+                    f" AND {extra} ORDER BY em.received_at DESC NULLS LAST, em.id DESC"
+                    " LIMIT :limit OFFSET :offset")
+
+        async with _as_member(p, p.org_b), messages_mod._tenant_session() as db:
+            before = (await db.execute(text("SHOW statement_timeout"))).scalar()
+            rows, total, meta = await windows_mod.read_windowed(
+                db, sql_for=sql_for, params={"a": s["box"]}, offset=0,
+                page_size=5, budget_ms=1000)
+            alive = (await db.execute(text("SELECT 1"))).scalar()
+            after = (await db.execute(text("SHOW statement_timeout"))).scalar()
+        assert rows == [] and total == 0
+        assert meta["total_exact"] is False
+        assert alive == 1, "the session must survive a cancelled window"
+        assert after == before, "the time limit of the session must come back"
 
     async def test_another_org_reads_no_row_of_this_mailbox(
         self, promoted, app_engine, seeded, monkeypatch,  # noqa: F811
