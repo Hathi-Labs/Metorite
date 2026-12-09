@@ -283,13 +283,13 @@ function Row({
         </div>
       )}
       {state !== "needs_reconnect" && row.calendars.length > 1 && (
-        <fieldset className="mb-1.5 text-[11px]">
+        <fieldset className="mb-1.5 min-w-0 text-[11px]">
           <legend className="mb-0.5 font-medium text-foreground">{CALENDARS_TITLE}</legend>
           <ul className="space-y-0.5">
             {row.calendars.map((cal) => {
               const boxId = `cal-${row.id}-${cal.id}`;
               return (
-                <li key={cal.id} className="flex items-center gap-2">
+                <li key={cal.id} className="flex min-w-0 items-center gap-2">
                   <Checkbox
                     id={boxId}
                     size="sm"
