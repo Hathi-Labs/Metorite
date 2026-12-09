@@ -5,8 +5,10 @@
 - **Status:** ACTIVE, 2026-10-27. SBX-12a built dark (task 3427, PR
   pending, 2026-12-09, §12.12). SBX-5c2b is built dark and is not merged
   (task 4567, 2026-12-09, §12.6 decision 9). The owner decided B3 part (b)
-  as option b1 (answer 67ded74d, 2026-12-09): the first run of a new write
-  tool is dry, and each write asks on its own card in `run_tool`.
+  as option b1 (answer 67ded74d, 2026-12-09). The first run of a new write
+  tool is dry, and each write asks on a card in `run_tool`. SBX-5c2b has no
+  flag of its own. The build of a write tool opens wherever the `build_tool`
+  switches are on. So §12.11 decision 7 needs the new card words (O5) first.
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
@@ -5081,10 +5083,10 @@ SBX-5c2 (task 4567), the build half:
   no approved write scope fails on each dry write, as in SBX-5c2a.
 - **The session text (done-when 41).** The first message of the build
   session lists the approved write scopes and the routes of a write. The
-  rules say that a write goes through `md.Door().batch(rows)`, that the
-  test and the first run get 403 `sandbox_read_only` for each row, and that
-  `main.py` must not stop on that answer. A build with no approved write
-  scope keeps the old rule: `write_scopes` is `[]`.
+  rules say that a write goes through `md.Door().batch(rows)`. The test and
+  the first run get 403 `sandbox_read_only` for each row, and `main.py`
+  must not stop on that answer. A build with no approved write scope keeps
+  the old rule: `write_scopes` is `[]`.
 - **The read scopes of a write tool.** `_clean_scopes` keeps its rule of 1
   to 8 read scopes (SBX-5c2b choice). A tool that only writes sends one read
   scope, as the refusal already tells the model. The write path needs no change
@@ -5607,7 +5609,7 @@ by the build of 2026-12-09:
 
 47. (SBX-5c2b) The saved answer of a tool that writes tells the model that
     no write was made yet, gives the count of the dry writes, and tells it
-    to call `run_tool` with the package id. The test and the first run mint
+    to call `run_tool` with the `pkg:` id. The test and the first run mint
     no write scope and run no watcher. A tool that fails a dry count is not
     saved.
     `::test_the_saved_answer_tells_the_model_to_call_run_tool` and
@@ -5628,8 +5630,8 @@ Follow-ups of the review of SBX-5c1 (P3), built with SBX-5c2b:
 - `watch_held` checks `stop` again after `_next_card`. A hermetic pin joins
   the test of the door (done-when 30 and 38).
   `tests/unit/test_sandbox_held_card.py::test_watch_held_checks_the_stop_again_after_the_next_card`.
-- The scan of done-when 39 reads the callers of the allowed SQL names too:
-  only `_append_version` uses them, only three functions call it, and only
+- The scan of done-when 39 reads the callers of the allowed SQL names too.
+  Only `_append_version` uses them, and only three functions call it. Only
   `rollback` passes `copy_from`.
   `tests/unit/test_studio_packages_store.py::test_only_the_named_callers_reach_the_files_sql`.
 
@@ -8014,8 +8016,8 @@ here, and each needs its own check before anyone acts on it.
   `sbx5c2-mt-8aee071e`, with done-when 43 to 45, 46 and 46b. B3 part (b)
   waits for the answer of Vijay on task 4567.
 - 2026-12-09 — The owner decided B3 part (b) as option b1 (answer 67ded74d,
-  task 4567): the first run of a new write tool is dry, and `run_tool` makes
-  each write behind its own card. SBX-5c2b is built dark on branch
+  task 4567): the first run of a new write tool is dry. Then `run_tool` makes
+  each write behind a card. SBX-5c2b is built dark on branch
   `sbx5c2b-mt-8aee071e`. The build card shows the write scopes, the package
   check takes only those scopes, and `_judge` counts the dry writes of the
   approved scopes. Done-when 26, 27, 40 to 42 and 47 to 49 have tests. The

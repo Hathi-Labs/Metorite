@@ -1247,6 +1247,37 @@ _APPEND_CALLERS = {"persist_repair", "publish_version", "rollback"}
 _COPY_FROM_CALLERS = {"rollback"}
 
 
+def _loose_references(tree: ast.AST) -> list[str]:
+    """Each reference to ``_append_version`` that is not the callee of a
+    call (a ``functools.partial``, an alias, a callback), each reference to
+    a statement of ``_FILES_SQL_USERS`` at module level that is not its own
+    definition (a module-level alias), and each import of one of them."""
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom | ast.Import):
+            names = {a.name.split(".")[-1] for a in node.names}
+            if names & {*_FILES_SQL_USERS, "_append_version"}:
+                found.append(f"import of {sorted(names)}")
+            continue
+        seen = (node.id if isinstance(node, ast.Name) else
+                node.attr if isinstance(node, ast.Attribute) else "")
+        if seen == "_append_version":
+            up = parent.get(node)
+            if not (isinstance(up, ast.Call) and up.func is node):
+                found.append("a reference to _append_version that is not a call")
+        elif seen in _FILES_SQL_USERS and getattr(node, "ctx", None) is not None:
+            if isinstance(node.ctx, ast.Store):
+                continue
+            up = node
+            while up in parent and not isinstance(
+                    up, ast.FunctionDef | ast.AsyncFunctionDef):
+                up = parent[up]
+            if not isinstance(up, ast.FunctionDef | ast.AsyncFunctionDef):
+                found.append(f"a module-level use of {seen}")
+    return found
+
+
 def test_only_the_named_callers_reach_the_files_sql() -> None:
     """SBX-5c2b (P3 of the review of SBX-5c1, §12.6 decision 9, done-when 39).
     ``_FILES_SQL_ALLOWED`` lets the named statements of the store write
@@ -1261,13 +1292,27 @@ def test_only_the_named_callers_reach_the_files_sql() -> None:
     3. Only ``rollback`` passes ``copy_from``, the copy of the files of an
        older version. No other call, from any module, passes it.
 
+    4. No reference to ``_append_version`` is anything but the callee of a
+       call, no module-level code uses a statement of ``_FILES_SQL_USERS``,
+       and no import names one of them (``_loose_references``). So a
+       ``functools.partial`` of ``_append_version`` and a module-level alias
+       of ``_VERSION_COPY_SQL`` turn it red.
+
+    The scan is still ADVISORY against a deliberate evasion. It reads direct
+    calls, function bodies and the references above. It does not follow a
+    value through a data structure, ``getattr``, ``globals()`` or a second
+    alias in a function that it did not flag. The review of a change to the
+    store stays the fence for that.
+
     Mutation: use ``_VERSION_COPY_SQL`` in a new function, call
-    ``_append_version(..., copy_from=1)`` from ``persist_tool``, or call it
-    with ``**kw`` from the run path -> red."""
+    ``_append_version(..., copy_from=1)`` from ``persist_tool``, call it
+    with ``**kw`` from the run path, or alias either name at module level or
+    with ``functools.partial`` -> red."""
     users: dict[str, set[str]] = {name: set() for name in _FILES_SQL_USERS}
     callers: set[str] = set()
     copy_from: set[str] = set()
     spread: list[str] = []
+    loose: list[str] = []
     for top in ("apps", "packages"):
         for path in (_ROOT / top).rglob("*.py"):
             parts = set(path.relative_to(_ROOT).parts)
@@ -1277,7 +1322,9 @@ def test_only_the_named_callers_reach_the_files_sql() -> None:
             rel = path.relative_to(_ROOT).as_posix()
             if not any(name in source for name in (*_FILES_SQL_USERS, "_append_version")):
                 continue
-            for fn in ast.walk(ast.parse(source)):
+            tree = ast.parse(source)
+            loose.extend(f"{rel}: {why}" for why in _loose_references(tree))
+            for fn in ast.walk(tree):
                 if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
                     continue
                 for node in ast.walk(fn):
@@ -1302,6 +1349,14 @@ def test_only_the_named_callers_reach_the_files_sql() -> None:
     assert callers == {f"{_STORE_PATH}:{fn}" for fn in _APPEND_CALLERS}, callers
     assert copy_from == {f"{_STORE_PATH}:{fn}" for fn in _COPY_FROM_CALLERS}, copy_from
     assert spread == [], spread
+    assert loose == [], loose
+    # The scan sees the two evasions of its docstring.
+    for evasion in ("import functools\nx = functools.partial(_append_version, 1)\n",
+                    "y = _VERSION_COPY_SQL\n",
+                    "from m import _VERSION_INSERT_SQL as z\n"):
+        assert _loose_references(ast.parse(evasion)), evasion
+    assert _loose_references(ast.parse("_VERSION_COPY_SQL = 'x'\nasync def f():\n"
+                                       "    await _append_version(1)\n")) == []
 
 
 # ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────

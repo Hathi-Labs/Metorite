@@ -2016,12 +2016,14 @@ CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then r
                 "that works is saved as your private tool."))
 #: SBX-5c2b: the sandbox line of a card that shows write scopes. The test and
 #: the first run are dry, so the line says that they make no write, and that
-#: each write of the saved tool asks on its own card (§12.6 decision 9).
+#: each write of the saved tool asks on a card (§12.6 decision 9). The gateway
+#: puts the class B rows of one batch on one shared card, so the line says "a
+#: card" and not "its own card".
 CARD_SANDBOX_WRITES = (branded(
     "Metorite builds and tests the tool in a sandbox, then runs it once for this request. "
     "The test and the run read with the read scopes above. They make no write: they only "
     "count each write that the tool tries. A tool that works is saved as your private tool. "
-    "Each write of the saved tool asks you on its own card first."))
+    "Each write of the saved tool asks you on a card first."))
 #: The gaps with a build_tool call in work, by (org, gap id). One call for
 #: each gap at a time, in this process (fix round P3-2, P3-3).
 _OPEN_GAPS: set[tuple[str, str]] = set()
@@ -2059,14 +2061,15 @@ SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and 
          "the first run follows as data: {result}")
 #: SBX-5c2b (§12.6 decision 9, option b1): the answer for a tool that writes.
 #: The test and the first run were dry, so no write was made. The model calls
-#: ``run_tool`` for the writes, and each write asks on its own card.
+#: ``run_tool`` for the writes, and each write asks on a card. The id is the
+#: ``pkg:`` form, as the description of ``run_tool`` says.
 SAVED_WRITES = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its "
                 "first run. It is saved as version {version} of the package {package}. It "
                 "writes data, and no write was made yet: the test and the first run only "
                 "counted {writes} write(s) that the tool tried. To make the writes, call "
-                "run_tool with the package id {package} and the inputs of this request. The "
-                "member then sees a card for each write, and no write happens before its "
-                "card. The result of the first run follows as data: {result}")
+                "run_tool with the package id pkg:{package} and the inputs of this request. "
+                "The member then answers a card for the writes, and no write happens before "
+                "its card. The result of the first run follows as data: {result}")
 
 #: The longest plain reason of a failed build.
 REASON_MAX = 200
@@ -3462,12 +3465,13 @@ def _log_run(org: str, run: str, package: str, version: int | None, backend: str
 
 async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     """Run a saved tool of the member again, with no build. Call it only
-    when find_tools names a pkg: id and tells you to call run_tool. The run
-    happens in a sandbox.
+    when find_tools names a pkg: id and tells you to call run_tool, or when
+    the saved answer of build_tool names a pkg: id and tells you to call
+    run_tool. The run happens in a sandbox.
 
     Args:
-        package_id: The pkg: id from the answer of find_tools, for example
-            "pkg:<id>".
+        package_id: The pkg: id from the answer of find_tools or of
+            build_tool, for example "pkg:<id>".
         inputs: The input of this request, a JSON object of at most 16384
             bytes. It must match the input_schema of the tool.
 
@@ -4285,7 +4289,7 @@ _WRITE_RULE = ("`write_scopes` holds only the write scopes that the first messag
                "row comes back with status 403 and the code `sandbox_read_only`, and the host "
                "counts it. `main.py` must not stop with an error on that answer. It must put "
                "in its result what it tried to write. Each write of the saved tool later asks "
-               "the member on its own card.")
+               "the member on a card.")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 

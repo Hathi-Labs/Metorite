@@ -5675,7 +5675,8 @@ async def test_the_build_card_shows_the_write_scopes(chat: Any) -> None:
     assert card["context"].count(data("crm:write")) == 1, "a repeat shows once"
     assert ute.CARD_SANDBOX_WRITES in card["context"]
     assert ute.CARD_SANDBOX not in card["context"] and "can only read" not in card["context"]
-    assert "make no write" in card["context"] and "own card" in card["context"]
+    assert "make no write" in card["context"]
+    assert "asks you on a card first" in card["context"] and "own card" not in card["context"]
     for field in ("title", "detail", "context"):
         assert "BRIEF-WORDS" not in card[field]
     assert card["fenced"] is True
@@ -5925,7 +5926,7 @@ async def test_the_saved_answer_tells_the_model_to_call_run_tool(chat: Any) -> N
     assert told == ute.SAVED_WRITES.format(
         gap=GAP, rounds=1, version=1, package=PERSISTED_PKG, writes=2,
         result=data('{"pages": 2}')), told
-    assert "call run_tool with the package id " + PERSISTED_PKG in told
+    assert "call run_tool with the package id pkg:" + PERSISTED_PKG in told
     assert "no write was made yet" in told and "no write happens before its card" in told
     assert told != ute.SAVED.format(gap=GAP, rounds=1, version=1, package=PERSISTED_PKG,
                                     result=data('{"pages": 2}'))
@@ -6042,3 +6043,30 @@ async def test_a_saved_write_tool_mints_its_write_scopes_on_its_first_stored_run
     assert (stored[0]["app_id"], stored[0]["version"]) == (PERSISTED_PKG, 1)
     assert tuple(stored[0]["read_scopes"]) == ("crm:read",)
     assert len(seen.calls) == 1, "the watcher of the cards ran beside the command"
+
+
+def test_the_saved_answer_and_the_run_tool_description_use_one_id_form() -> None:
+    """SBX-5c2b done-when 47 (review P3). ``SAVED_WRITES`` tells the model to
+    call ``run_tool`` with the ``pkg:`` id. The description of ``run_tool``
+    allows that call: it names the saved answer of ``build_tool`` as a source
+    of the id, in the same ``pkg:`` form. ``package_ref`` takes the id of the
+    answer. The card and the model text say "a card", because the gateway
+    puts the class B rows of one batch on one shared card.
+
+    Mutation: write the bare id in ``SAVED_WRITES``, or drop the saved answer
+    from the description -> red."""
+    import inspect
+
+    from acb_skills import user_tool_build as ute
+
+    told = ute.SAVED_WRITES.format(gap=GAP, rounds=1, version=1, package=PERSISTED_PKG,
+                                   writes=1, result="x")
+    found = re.search(r"call run_tool with the package id (\S+) and", told)
+    assert found is not None, told
+    assert found.group(1).startswith(ute.PKG_PREFIX), "the same id form as run_tool"
+    assert ute.package_ref(found.group(1)) == PERSISTED_PKG
+    doc = " ".join(inspect.getdoc(ute.run_tool).split())
+    assert "the saved answer of build_tool names a pkg: id" in doc
+    assert "The pkg: id from the answer of find_tools or of build_tool" in doc
+    for text in (told, ute.CARD_SANDBOX_WRITES):
+        assert "own card" not in text and "card for each write" not in text
