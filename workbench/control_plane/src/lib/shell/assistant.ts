@@ -348,6 +348,29 @@ function subscribeWidth(listener: () => void): () => void {
 const getWidth = () => window.innerWidth;
 const getServerWidth = () => 1440;
 
+/**
+ * The width that the assistant holds at the right of the page: a dock BESIDE
+ * the page only. A dock that floats, a full view and a phone sheet are overlays
+ * themselves, so a page overlay keeps the whole width there (task 5611).
+ */
+export function assistantRoom(
+  s: { open: boolean; mode: AssistantMode; width: number },
+  viewportWidth: number,
+  isMobile: boolean,
+): number {
+  if (!s.open || isMobile || dockFloats(viewportWidth, isMobile)) return 0;
+  return effectiveMode(s.mode, viewportWidth, isMobile) === "dock" ? s.width : 0;
+}
+
+/**
+ * Whether the full view covers the page on a desktop. The page column is then
+ * `inert`, so a fixed overlay of the page hides: it would paint over the chat
+ * and take no input (task 5646).
+ */
+export function assistantCovers(s: { open: boolean; mode: AssistantMode }): boolean {
+  return s.open && effectiveMode(s.mode, 0, false) === "full";
+}
+
 /** The window's width, live. The server answers a desktop width. */
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeWidth, getWidth, getServerWidth);

@@ -323,6 +323,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writes it. The `EMAIL_` prefix covers it too, and the exact name keeps
     # the fence if that prefix ever narrows.
     "EMAIL_MARK_DONE_ORGS",
+    # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
+    # ON by default. It starts automatic writes in members' mailboxes, so
+    # only the operator writes it.
+    "EMAIL_DEFAULT_RULES_ORGS",
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
@@ -545,6 +549,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
+    # WS-MCP SW-64: AGENT_NOTICES_ORGS lets a person write to a running agent
+    # of the org. It widens who may write to a run, so only the owner writes it.
+    "AGENT_NOTICES_ORGS",
     # WS-MCP SW-77a: AGENT_BOX_HEALTH_ORGS opens the box heartbeat for an org.
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
@@ -715,6 +722,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-D2b-1: scripts/dev_seed_studio.py reads the gateway token of a local
     # dev_up.sh stack. It never runs on a box.
     "DEV_UP_GATEWAY_TOKEN",
+    # Task 5638: scripts/demo_seed/seed_demo.py lets host.docker.internal pass its local-only
+    # guard only inside the dev container, which sets this to 1. It holds no secret.
+    "DEV_UP_IN_CONTAINER",
     # WS-49 BH-6: the scripts of the root copy (root_lib_files.txt) are in
     # the scan now. These are their own variables and the BH-6 deploy steps.
     "ACK", "DROPIN", "EXPIRES", "EXPIRY_WHY", "HEALTH_TRIES", "NAME",

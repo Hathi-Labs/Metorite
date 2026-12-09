@@ -5,6 +5,11 @@
 ; certificate (brief §10 question 8).
 
 #define AppVersion GetEnv("TALLY_BRIDGE_VERSION")
+; CONN-D1: the file name takes the product name. build.ps1 passes
+; /DSetupBase=<Brand>ConnectorSetup from its -Brand.
+#ifndef SetupBase
+  #define SetupBase "MetoriteConnectorSetup"
+#endif
 
 [Setup]
 AppId={{6C1E2A1D-5B0F-4E9A-9C3B-2F7D8A4E1B60}
@@ -17,7 +22,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename=TallyBridgeSetup-{#AppVersion}
+OutputBaseFilename={#SetupBase}-{#AppVersion}
 UninstallDisplayName=Tally Bridge
 Compression=lzma2
 SolidCompression=yes

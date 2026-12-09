@@ -990,7 +990,7 @@ echo "$*" >>"$STUB_LOG"
 case "$1" in
   run) echo 0123abcd ;;
   exec) printf '%s\\n' "$STUB_PROBE" ;;
-  diff) [[ -n "${STUB_DIFF:-}" ]] && printf '%s\\n' "$STUB_DIFF"; true ;;
+  diff) [[ -n "${STUB_DIFF:-}" ]] && printf '%s\\n' "$STUB_DIFF"; exit "${STUB_DIFF_RC:-0}" ;;
   inspect) printf '%s\\n' "$STUB_INSPECT" ;;
   rm) ;;
   *) exit 9 ;;
@@ -1037,6 +1037,15 @@ def test_prove_compute_ignores_the_init_mount_point(tmp_path: Path) -> None:
     res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path, diff=diff))
     assert res.returncode == 0, res.stderr
     assert "PASS (d)" in res.stdout
+
+
+def test_prove_compute_fails_when_docker_diff_fails(tmp_path: Path) -> None:
+    # Task 5634: `|| true` read a failed `docker diff` as "no path" and passed (d).
+    env = {**_prove_env(tmp_path), "STUB_DIFF_RC": "1"}
+    res = _sh("prove_compute.sh", "--check", env=env)
+    assert res.returncode != 0, res.stdout
+    assert "PASS (d)" not in res.stdout
+    assert "diff 'docker diff failed'" in res.stderr
 
 
 @pytest.mark.parametrize(

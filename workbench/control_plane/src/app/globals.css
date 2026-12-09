@@ -2710,8 +2710,12 @@ html[data-look="glass"] .sidebar-rail[data-collapsed="true"]:not([data-peek="ope
 .sidebar-rail[data-peek="open"] [data-rail-corner] {
   opacity: 0;
 }
-/* While it peeks, the names read as the open sidebar's do. */
-html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"]) [data-rail-label] {
+/* While it peeks, the names read as the open sidebar's do. The selected row
+   keeps its own ink: a pane row and the Chat row mark it by the class
+   `glass:bg-sidebar-accent` and set no `aria-current`, and the 85 % sidebar
+   ink on the accent fill read 2.3 to 3.4 : 1 (task 5649). The class adds no
+   specificity inside `:not()`, so the other rows do not change. */
+html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"], .glass\:bg-sidebar-accent) [data-rail-label] {
   color: color-mix(in srgb, var(--sidebar-foreground) 85%, transparent);
 }
 /* One material, folded or peeking (owner, 2026-11-01: "it sort of changes
@@ -3594,6 +3598,13 @@ html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
   color: var(--rf-ink);
 }
 
+/* The setup screen (task 5618): its buttons draw 11.96 px at compact
+   density. `FirstOpen.tsx` marks the column of the two choices. The column
+   takes no page mark, because that mark paints a canvas on the column only. */
+html[data-refresh] [data-rf-crm-setup] button {
+  font-size: max(12px, 0.8125rem);
+}
+
 /* ── GL-6, app group B: Projects, Tasks, People, Knowledge, Approvals,
    Organisation, Integrations, Settings ──────────────────────────────────
    Two floors that glass sets for the whole look. They live here because the
@@ -4145,9 +4156,11 @@ aside[data-design-refresh] nav a svg {
   height: 1.25rem;
 }
 /* The active row takes the accent, so a member's or an org's accent still
-   recolours it. Under Aroh the default accent is Evergreen. */
+   recolours it. Under Aroh the default accent is Evergreen. The surface is
+   `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
+   The raw tint gave 3.65 : 1 in dark glass with the default blue (task 5645). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {
-  background-color: var(--primary);
+  background-color: var(--primary-fill, var(--primary));
   color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
@@ -4161,13 +4174,19 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
   color: inherit;
 }
 /* The classic sidebar puts a note under each item. On the accent fill of the
-   active row, the note takes the accent's own ink at full strength, so it passes AA. */
-aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+   active row, the note takes the accent's own ink at full strength, so it passes AA.
+   The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
+   (0,4,1) beat the shorter form and painted the second ink on the fill (task
+   5639). Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
   color: var(--primary-foreground);
 }
+/* A count pill on the active row is the row's pair, turned around: the ink is
+   the pill and the fill is its text, so it reads as well as the row does. A
+   24 % wash of the ink gave about 3.1 : 1 in dark (task 5647). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
-  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
-  color: var(--primary-foreground);
+  background-color: var(--primary-foreground);
+  color: var(--primary-fill, var(--primary));
 }
 
 /* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
@@ -4400,6 +4419,15 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-x
   color: var(--rf-ink-3);
 }
 
+/* Task 5618: the date heads of the chat list (11 px at compact density) and
+   the "Files" head of the file pane (11.96 px). */
+html[data-refresh] [data-design-refresh="artifacts"] h3.text-\[11px\] {
+  font-size: max(12px, 0.75rem);
+}
+html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane="files"] aside .text-xs.font-semibold {
+  font-size: max(12px, 0.8125rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the My Email page (AROH-8, task 4947) ──────
    `email/page.tsx` sets `data-design-refresh="email"` on its page root, and
    marks the panes. `EmailList.tsx` marks the list and each row.
@@ -4533,6 +4561,13 @@ html[data-refresh] [data-design-refresh="email"] [data-rf-mail-message] [data-rf
   color: var(--rf-ink-3);
 }
 
+/* Task 5618: the "Email Automation" head of the rail (11 px at compact
+   density). The THEME-1f floor skips it for its `glass:text-caption`. No
+   page mark here: on a phone the rail opens in a drawer outside the page. */
+html[data-refresh] [data-rf-mail-rail] .tracking-widest.text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Calendar page (AROH-8, task 4947) ──────
    `calendar/page.tsx` sets `data-design-refresh="calendar"` on its page root.
    `CalendarView.tsx` marks the date in the bar and the view switch.
@@ -4658,6 +4693,23 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [
   font-size: 0.9375rem;
   line-height: 1.4;
   color: var(--rf-ink);
+}
+
+/* Task 5618: the chips of a rail card (due day, estimate, energy, priority).
+   They were 11 px at compact density, where "2mo ago" read as one word. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"] .text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+
+/* THEME-1n (task 5452): the warning buttons of the day banners and of the
+   startup ritual. `text-warning` on `bg-warning/20` read 3.59 to 3.94 : 1 in
+   light. The letters and the icon take the heading ink, and the tint keeps the
+   warning colour. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn] {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn="sheet"] {
+  font-size: max(12px, 0.75rem);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
@@ -4891,9 +4943,10 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
   background: var(--rf-card);
   box-shadow: var(--rf-card-shadow);
 }
-html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+/* `h2.text-xs`, so the size beats the THEME-1f 12 px floor on `.text-xs`. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2.text-xs {
   padding-block: 0.25rem;
-  font-size: 0.875rem;
+  font-size: max(12px, var(--text-subhead));
   font-weight: 600;
   color: var(--rf-ink);
 }

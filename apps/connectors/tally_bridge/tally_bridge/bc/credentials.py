@@ -125,3 +125,35 @@ class DevFileBcStore:
 
     def delete(self) -> None:
         self._path.unlink(missing_ok=True)
+
+
+class StoredSignIn:
+    """The sign-in of the BC reader, read from a store at each request
+    (BC-OP-4b). A key that the setup page saves holds from the next read, with
+    no restart. With no saved credential, the user and the secret are empty,
+    so BC refuses the sign-in and the health check reads down.
+
+    It fits the ``SignIn`` protocol of ``bc/reader/auth.py``. Its repr hides
+    the secret."""
+
+    def __init__(self, store: BcStore) -> None:
+        self.store = store
+
+    def __repr__(self) -> str:
+        return "StoredSignIn(<hidden>)"
+
+    def _load(self) -> BcCredential | None:
+        try:
+            return self.store.load()
+        except Exception:  # an unreadable store signs in with nothing
+            return None
+
+    @property
+    def user(self) -> str:
+        cred = self._load()
+        return cred.user if cred else ""
+
+    @property
+    def secret(self) -> str:
+        cred = self._load()
+        return cred.secret if cred else ""

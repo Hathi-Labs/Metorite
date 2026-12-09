@@ -62,7 +62,17 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 
 pytestmark = _DB_GATE
 
-NOW = datetime.now(UTC).replace(microsecond=0)
+#: The instant of each test. ``_pin_now`` sets it at the start of each test,
+#: not at import: the seeds and the 7-day floor of the reader meet the
+#: database clock, and CI runs a file up to 30 minutes after import (the
+#: clock-flake fence, ``test_no_new_clock_flakes.py`` rule A).
+NOW: datetime
+
+
+@pytest.fixture(autouse=True)
+def _pin_now() -> None:
+    global NOW
+    NOW = datetime.now(UTC).replace(microsecond=0)
 
 
 def _digits(n: int = 15) -> str:

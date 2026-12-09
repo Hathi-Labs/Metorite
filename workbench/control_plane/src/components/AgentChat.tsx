@@ -111,6 +111,7 @@ import {
   type SentVersion,
 } from "@/lib/redraftCard";
 import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
+import { mailActOf, type CardActResult } from "@/lib/cardSend";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -1729,7 +1730,11 @@ export default function AgentChat({
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
+      settle?: (
+        outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy,
+        /** Task 5642: what the gateway did with a Send on a parked email card. */
+        card?: CardActResult,
+      ) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
       /** The card draws its own "someone answered it" line, so no notice. */
@@ -1739,7 +1744,7 @@ export default function AgentChat({
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy, card }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1769,7 +1774,7 @@ export default function AgentChat({
           // Task 5553: the notice says it and goes. It was a message at the end
           // of the thread, under the answer, for good.
           if (!answeredLine) showPassingNotice(answeredBy === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT);
-          settle?.("answered", reason, answeredBy);
+          settle?.("answered", reason, answeredBy, card);
           return;
         }
         if (resend) {
@@ -1819,7 +1824,7 @@ export default function AgentChat({
           });
           return;
         }
-        settle?.(outcome, reason);
+        settle?.(outcome, reason, undefined, card);
       });
     },
     [setMessages, showPassingNotice],
@@ -2584,6 +2589,9 @@ export default function AgentChat({
     // Task 3978: a Discard that also deletes the earlier draft is a REJECT, with
     // the same Undo, so a slip of the finger trashes nothing.
     const rejecting = answer === "REJECT" || answer === DELETE_EARLIER_ANSWER;
+    // Task 5642: Send or Save draft on an email card. Its line never reads
+    // "Approved" before the send is known (`lib/cardSend.ts`).
+    const mail = !rejecting && card.reply ? mailActOf(answer) : null;
     // The card leaves with a word: one line says "Applying", then what
     // became of the answer (UXD-3). It draws under the newest message.
     dispatchConfirmation({
@@ -2595,6 +2603,7 @@ export default function AgentChat({
       intent: rejecting ? "rejected" : "approved",
       ...receiptPlaceNow(sessionId),
       ...(rejecting ? { undo: true } : {}),
+      ...(mail ? { mail } : {}),
     });
     const heldFor = sessionId;
     const send = () => {
@@ -2606,8 +2615,8 @@ export default function AgentChat({
         // "resent": the run died with an update and the answer went out as a
         // message. The card leaves, as on any answer no run can take, and its
         // line goes with it: the notice of the resend says what happened.
-        (outcome, reason) => dispatchConfirmation(
-          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason)),
+        (outcome, reason, _by, acted) => dispatchConfirmation(
+          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason, acted)),
         heldFor,
         // HRD-16: the receipt line says "someone answered it" for this card.
         true,

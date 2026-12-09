@@ -271,7 +271,7 @@ async def reconcile_task_blocks(
     if not work["push"] and not work["remove"]:
         stats.skipped = "nothing_to_do"
         return stats
-    task_url_for = _task_url_builder()
+    task_url_for = _task_url_builder(org)
 
     for d, link in work["push"]:
         creating = link is None or not link.external_id
@@ -428,14 +428,17 @@ def _provider_key(provider: str) -> str:
     return provider
 
 
-def _task_url_builder() -> Callable[[str], str | None]:
+def _task_url_builder(org: str) -> Callable[[str], str | None]:
+    """The link of a task for the event that leaves the app. ``org=`` names the
+    organization of the connection, so the link opens in that account (MT-1k,
+    "Org-aware links"). *org* is the organization that the pass is bound to."""
     try:
         from gateway.routes.email.transport.oauth import _workbench_public_url
 
         base = _workbench_public_url().rstrip("/")
     except Exception:  # noqa: BLE001 - a missing base must not stop the sync
         return lambda _tid: None
-    return lambda tid: f"{base}/projects?task={tid}"
+    return lambda tid: f"{base}/projects?task={tid}&org={org}"
 
 
 # ── The return path: read the calendar "Metorite" ──────────────────────────

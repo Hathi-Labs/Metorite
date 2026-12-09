@@ -993,6 +993,13 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "(integrations_console.md section 3.8.4, remote phishing).",
     ),
     # ── Email ──
+    # Task 5536: the chat mail card draws its formatted view.
+    "POST /api/email/markdown/preview": (
+        "stream",
+        "The chat mail card reads the formatted view of its own body, to draw it, and reads it again "
+        "after each pause in typing. It sends, saves and changes nothing, and reads no mailbox. The "
+        "chat writes the body itself, and the send converts it with the same converter.",
+    ),
     "GET /api/email/reply-zero/mark-done": (
         "stream",
         "The Email page reads whether Mark done is on for the organization, to draw its buttons. "

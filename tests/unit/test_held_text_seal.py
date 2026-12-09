@@ -35,6 +35,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import send_later as sl
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._held_card_fakes import email_tool_mode  # noqa: F401 - OA-7b: owner and pack
 
 
@@ -78,6 +79,8 @@ async def _send(drow: SimpleNamespace, provider: _Provider, digest: str | None,
     class _Db:
         async def execute(self, sql: Any, params: Any = None) -> Any:
             q = str(sql)
+            if (lock := draft_lock_answer(sql)) is not None:
+                return lock
             if "FROM email_assistant_settings" in q:
                 return SimpleNamespace(fetchone=lambda: SimpleNamespace(signature=""))
             if q.startswith("DELETE"):
@@ -214,6 +217,8 @@ class _TemplateDb:
 
     async def execute(self, sql: Any, params: Any = None) -> Any:
         q = " ".join(str(sql).split())
+        if (lock := draft_lock_answer(sql)) is not None:
+            return lock
         if q.startswith("DELETE"):
             return SimpleNamespace(fetchone=lambda: None)
         if "FROM email_signature_settings" in q:
