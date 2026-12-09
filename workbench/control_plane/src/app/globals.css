@@ -1,4 +1,7 @@
 @import "tailwindcss";
+/* DEVX-LOCAL (task 5594): never scan the Next build cache. In a git worktree `.git` is a file, so the scanner can
+   miss .gitignore and read Turbopack's compressed cache, which turns random bytes into invalid utilities. */
+@source not "../../.next";
 @plugin "@tailwindcss/typography";
 
 /* ── The Metorite design system — HSL colour tokens ──────────────────────

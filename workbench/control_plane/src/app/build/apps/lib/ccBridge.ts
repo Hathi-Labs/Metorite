@@ -58,6 +58,8 @@ import { useEffect, useRef } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
+import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
+import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
@@ -402,13 +404,12 @@ const SCREEN_SDK = `
     var SLUG = __SLUG__;
     var MODE = "screen";
     var NONCE = __NONCE__;
-    var TIMEOUT_MS = __TIMEOUT__;
+__CF_VIEWER__    var TIMEOUT_MS = __TIMEOUT__;
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var seq = 0;
     var pending = Object.create(null);
-    function fail(code, message, reason) {
-      var e = new Error(String(message));
-      e.code = code;
+__CF_WORDS__    function fail(code, message, reason) {
+__CF_FAIL__      e.code = code;
       if (reason) e.reason = String(reason);
       return e;
     }
@@ -497,29 +498,61 @@ const SCREEN_SDK = `
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
-      })
+      })__CF_CC__
     });
   })();
 </script>`;
+
+/**
+ * STU-LAND (task 5554). The four parts of the SDK that STU-CF-R3 and R4 added, for an org on
+ * STUDIO_CODE_FIRST_ORGS: `cc.me`, the member words of an error, `err.hint` and `cc.rendered`. Off, each marker
+ * is filled with main's text, so the script is main's, byte for byte (`ccBridge.test.ts`).
+ */
+const CODE_FIRST_SDK: Readonly<Record<"CF_VIEWER" | "CF_WORDS" | "CF_FAIL" | "CF_CC", { on: string; off: string }>> = {
+  CF_VIEWER: { on: "    // STU-CF-R4: the viewer, as the parent read it from its session. Two strings, and no other identity data.\n    var VIEWER = Object.freeze(__ME__);\n", off: "" },
+  CF_WORDS: { on: "    var MEMBER_WORDS = __MEMBER_WORDS__;\n    var DEV_REASON = new RegExp(__DEV_REASON__, \"i\");\n    // STU-CF-R3: a screen shows err.message to a member. The sentence of the code is a note for the author and for Mira,\n    // so it moves to err.hint. The message is the plain reason of the door, or the member sentence of the code.\n", off: "" },
+  CF_FAIL: { on: "      var r = reason ? String(reason).trim() : \"\";\n      var plain = code === \"door_refused\" && r && r.length <= 200 && !DEV_REASON.test(r);\n      var e = new Error(plain ? r : (Object.prototype.hasOwnProperty.call(MEMBER_WORDS, code) ? MEMBER_WORDS[code] : MEMBER_WORDS.door_refused));\n      e.hint = String(message);\n", off: "      var e = new Error(String(message));\n" },
+  CF_CC: { on: ",\n      // STU-CF-R4: the member who views the screen. A value, not a call: the parent puts it in at build time.\n      me: VIEWER,\n      // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.\n      rendered: function (painted, note) { postConsole(\"render\", (painted ? \"painted\" : \"blank\") + (note ? \": \" + String(note) : \"\"), null); }", off: "" },
+};
 
 export interface BuildScreenSdkOpts {
   /** The id of the screen. The broker answers only this id ({@link acceptsBridgeMessage}). */
   slug: string;
   /** The page's bridge nonce ({@link newBridgeNonce}), the same value as for {@link useCcBridge}. */
   nonce: string;
+  /**
+   * STU-CF-R4. The viewer, for `cc.me`: the parent's own session, or the sample member of a preview door.
+   * Only `email` and `name` go into the frame. With none, `cc.me` holds two empty strings.
+   */
+  me?: ScreenMe;
+  /**
+   * STU-LAND (task 5554). True for an org on STUDIO_CODE_FIRST_ORGS (the `studio_code_first` fact of the shell read).
+   * Absent or false: the script is main's, with no `cc.me`, no `cc.rendered` and main's error message.
+   */
+  codeFirst?: boolean;
 }
 
 /**
  * The `<script>` of the screen SDK, for the body of a screen frame before the
  * runtime (`CustomScreen.tsx`). The values go in as JSON with each `<` escaped.
+ * One pass fills each marker, so a value that holds a marker (a slug, a name) is never filled again.
  */
 export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
-  return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
-    .replace("__NONCE__", () => safeScriptJson(opts.nonce))
-    .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
-    .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
-    .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
-    .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
+  const on = opts.codeFirst === true;
+  const template = SCREEN_SDK.replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
+    (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off));
+  const values: Record<string, string> = {
+    SLUG: safeScriptJson(opts.slug),
+    NONCE: safeScriptJson(opts.nonce),
+    TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
+    APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
+    BEAT_MS: String(BEAT_EVERY_MS),
+    TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
+    MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
+    DEV_REASON: safeScriptJson(DEV_REASON_SOURCE),
+    ME: safeScriptJson(cleanMe(opts.me)),
+  };
+  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
@@ -856,6 +889,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
+      // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
+      const unknown = opts.door.vet?.(source.action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       return reads.run(async () => {
         let rows: Row[];
         try {
@@ -871,6 +907,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     "door.run": async (args, gone) => {
       const { action, args: body } = runArgs(args);
+      const unknown = opts.door.vet?.(action);
+      if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
       if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");

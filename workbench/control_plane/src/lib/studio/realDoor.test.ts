@@ -1144,3 +1144,47 @@ describe("the live preview door (STU-I11b)", () => {
     expect(body.match(/fetchImpl\(/g)).toHaveLength(1);
   });
 });
+
+// STU-CF-R3 (task 5554). A screen of Mira passes a bare row. The server takes {data}, {id, data} and {id} only
+// (`_write_input`). Mutation: send `args` as they are in `run` or in `ask` -> the next two cases turn red.
+describe("STU-CF-R3: the write body that the server takes", () => {
+  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  it("run sends a bare row as {data}, {id, ...fields} as {id, data} and a delete as {id}", async () => {
+    const { impl, calls } = fakeFetch(200, { record: { id: "a" } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { site: "A" });
+    await door.run("object:visit.update", { id: "a", site: "B" });
+    await door.run("object:visit.delete", { id: "a", why: "x" });
+    expect(calls.map((c) => c.body)).toEqual([{ data: { site: "A" } }, { id: "a", data: { site: "B" } }, { id: "a" }]);
+  });
+  it("ask sends the same shapes with ask=1, and a body in the right shape is unchanged", async () => {
+    const { impl, calls } = fakeFetch(202, { state: "awaiting", request_id: RID });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.ask!("object:visit.create", { id: "x", site: "A" });
+    await door.ask!("object:visit.update", { id: "a", data: { site: "B" } });
+    await door.ask!("object:visit.update", { id: "a", site: "C" });
+    expect(calls.map((c) => c.body)).toEqual([{ data: { site: "A" } }, { id: "a", data: { site: "B" } }, { id: "a", data: { site: "C" } }]);
+  });
+  it("a declared action keeps its args, and a read body is not changed", async () => {
+    const { impl, calls } = fakeFetch(200, { records: [], total: 0 });
+    const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "ping", uses: "crm.list_deals" }], fetchImpl: impl });
+    await door.run("ping", { deal: "d1", note: "x" });
+    await door.read({ action: "object:visit.list", args: { limit: 5 } });
+    expect(calls.map((c) => c.body)).toEqual([{ deal: "d1", note: "x" }, { limit: 5 }]);
+  });
+  it("vet names an invented action and passes the verbs, the other sources and a declared id", () => {
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: fakeFetch().impl });
+    expect(door.vet!("ticket_list")).toMatch(/^Unknown action "ticket_list"\. Read rows with door\.read\(\{action: "object:ticket\.list"\}\)\.$/);
+    for (const ok of ["object:visit.list", "object:visit.create", "mcp:x.y", "find", "close_visit"]) expect(door.vet!(ok), ok).toBeNull();
+  });
+});
+
+describe("createLivePreviewDoor keeps the sample viewer (task 5554, round 4)", () => {
+  it("passes the base door's me, so a preview's My views read the sample viewer", async () => {
+    const { createLivePreviewDoor } = await import("./realDoor");
+    const base = { scope: "sample:x", sample: true, me: { email: "meera@example.com", name: "Meera Iyer" },
+      read: async () => [], run: async () => ({ ok: false, message: "no" }) };
+    const door = createLivePreviewDoor({ base, packageId: "00000000-0000-4000-8000-000000000001", actions: [] } as never);
+    expect((door as { me?: unknown }).me).toEqual({ email: "meera@example.com", name: "Meera Iyer" });
+  });
+});

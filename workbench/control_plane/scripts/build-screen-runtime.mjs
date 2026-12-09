@@ -20,6 +20,10 @@
  *   compile-worker.js   the compile worker, with the browser build of esbuild-wasm
  *   esbuild.wasm        the compiler, copied from node_modules/esbuild-wasm
  *   fixture.json        the fixture screen of the repo, for the dark preview page
+ *   kit-classes.json    every class that kit.css defines (the screen compile leaves them out of its own CSS)
+ *   screen-tailwind.css the Tailwind input of a screen's own classes (the worker compiles over it)
+ *   vendor/             one prebuilt IIFE for each curated library, and manifest.json
+ *                       (name, version, sha256, bytes). STU-CF-R1, task 5547
  *   manifest.json       the version of the runtime, and the size of each file
  *
  * The swap is atomic. The script writes each file into
@@ -74,8 +78,12 @@ export async function frameBuild(root) {
     } finally {
       rmSync(near, { force: true });
     }
-    const [runtime, worker] = await Promise.all([mod.buildScreenRuntime(root), mod.buildScreenCompileWorker(root)]);
-    return { runtime, worker };
+    const [runtime, worker, vendors] = await Promise.all([
+      mod.buildScreenRuntime(root),
+      mod.buildScreenCompileWorker(root),
+      mod.buildScreenVendors(root),
+    ]);
+    return { runtime, worker, vendors, tailwind: mod.screenTailwindInput(root), kitClasses: mod.kitClassNames(runtime.css) };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -86,21 +94,36 @@ export async function frameBuild(root) {
  * parameters so that a test can run the write without the 28 s build.
  */
 export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = path.join(root, "node_modules", "esbuild-wasm", "esbuild.wasm") } = {}) {
-  const { runtime, worker } = await build(root);
+  const { runtime, worker, vendors = [], tailwind = "", kitClasses = [] } = await build(root);
   writeFileSync(path.join(dir, "runtime.js"), runtime.js);
   writeFileSync(path.join(dir, "kit.css"), runtime.css);
   writeFileSync(path.join(dir, "compile-worker.js"), worker);
   copyFileSync(wasm, path.join(dir, "esbuild.wasm"));
+  writeFileSync(path.join(dir, "screen-tailwind.css"), tailwind);
+  writeFileSync(path.join(dir, "kit-classes.json"), JSON.stringify(kitClasses));
+  // STU-CF-R1 (task 5547): one prebuilt file for each curated library, with a manifest.
+  mkdirSync(path.join(dir, "vendor"), { recursive: true });
+  const vendorManifest = { vendors: {} };
+  for (const v of vendors) {
+    const file = `${v.spec.replace(/^@/, "").replace(/\//g, "__")}.js`;
+    writeFileSync(path.join(dir, "vendor", file), v.js);
+    vendorManifest.vendors[v.spec] = { file, version: v.version, sha256: v.sha256, bytes: Buffer.byteLength(v.js) };
+  }
+  writeFileSync(path.join(dir, "vendor", "manifest.json"), JSON.stringify(vendorManifest, null, 2));
   const fixture = readFileSync(path.join(root, "src", "lib", "studio", "kitScreenFixture.tsx"), "utf8");
   writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ "index.tsx": fixture }));
 
   const br = (buf) => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
   const sizes = {};
-  for (const name of ["runtime.js", "kit.css", "compile-worker.js", "esbuild.wasm"]) {
+  for (const name of ["runtime.js", "kit.css", "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "kit-classes.json"]) {
     const buf = readFileSync(path.join(dir, name));
     sizes[name] = { bytes: statSync(path.join(dir, name)).size, brotli: br(buf) };
   }
-  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", sizes };
+  for (const v of vendors) {
+    const file = vendorManifest.vendors[v.spec].file;
+    sizes[`vendor/${file}`] = { bytes: vendorManifest.vendors[v.spec].bytes, brotli: br(readFileSync(path.join(dir, "vendor", file))) };
+  }
+  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", kitClasses: "kit-classes.json", kitClassCount: kitClasses.length, sizes };
   writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return manifest;
 }

@@ -352,7 +352,9 @@ export function buildPage(
 ): BuiltPage {
   const views = manifest.views ?? [];
   const ids = new Set(views.map((v) => v.id));
-  const wide = new Set(views.filter((v) => v.block === "calendar").map((v) => v.id));
+  // A calendar and a code screen take the full row. A code screen is a whole app screen: in half a row its
+  // frame is about 380 px wide, below the md breakpoint, so its sidebar stacks (task 5554, round 2).
+  const wide = new Set(views.filter((v) => v.block === "calendar" || v.block === "code").map((v) => v.id));
   const pages = (Array.isArray(manifest.pages) ? manifest.pages : [])
     .slice(0, PAGE_CAPS.pages)
     .map((p) => readPage(p, ids, wide))

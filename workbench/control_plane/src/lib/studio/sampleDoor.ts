@@ -13,10 +13,12 @@
  * The Gallery (STU-D19a) draws on sample assets. Its door gives the address of
  * a picture that ships in this repo (`fileAddress`). No real door has one.
  */
+import { writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import { sampleRowsFor } from "./sampleRows";
+import { SAMPLE_ME } from "./screenMe";
 
 /** One object with a field of each of the 22 types. */
 export const SAMPLE_FIELDS: FieldSpec[] = [
@@ -113,7 +115,9 @@ export const NO_PHOTO_EVERY = 9;
 
 /** `count` sample assets, with the ids `s1`, `s2` and on. */
 export function sampleAssetRows(count: number): Row[] {
-  return sampleRowsFor(SAMPLE_ASSET_FIELDS, count).map((row, i) => {
+  return sampleRowsFor(SAMPLE_ASSET_FIELDS, count).map((full, i) => {
+    // Each asset keeps its own number, so a gallery of 200 cards never repeats a name.
+    const row: Row = { ...full, name: `Asset ${i + 1}` };
     if ((i + 1) % NO_PHOTO_EVERY !== 0) return row;
     const { photo: _photo, ...rest } = row;
     void _photo;
@@ -170,6 +174,7 @@ export function makeSampleDoor(
   let next = store.length + 1;
   return {
     scope: "sample:draft",
+    me: SAMPLE_ME,
     // The pictures of the sample files, for the Gallery (STU-D19a). No real door has this.
     fileAddress: sampleFileAddress,
     async read(source) {
@@ -177,8 +182,10 @@ export function makeSampleDoor(
       if (source?.action.endsWith(".aggregate")) return [sampleAggregate(store, source.args)];
       return store.map((r) => ({ ...r }));
     },
-    async run(action, args): Promise<ActionResult> {
+    async run(action, given): Promise<ActionResult> {
       await wait();
+      // STU-CF-R3: the body shape of the real door, whatever the screen passed.
+      const args = writeBody(action, given);
       // A patch: an update that carries an id and lacks a required field. A
       // Board sends `{id, data: {status}}`. The patch joins the stored record
       // before the check, and a null clears the field. The Form sends whole

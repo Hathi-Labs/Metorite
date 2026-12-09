@@ -10,6 +10,9 @@
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
+import { unknownActionMessage } from "./doorVet";
+import { writeBody } from "./outsideKit/writeBody";
+import { SAMPLE_ME } from "./screenMe";
 
 export const SAMPLE_COUNT = 5;
 export const SAMPLE_LABEL = "Sample data. Changes stay in this session only.";
@@ -18,25 +21,104 @@ export const PREVIEW_KEPT = "Kept in this preview only. Nothing is saved.";
 
 const PEOPLE = ["asha@example.com", "ravi@example.com", "meera@example.com"];
 
-function one(f: FieldSpec, i: number): unknown {
+// STU-CF-R3: small fixed lists, so a preview reads like a real small company. Never random.
+const NAMES = ["Asha Nair", "Ravi Kulkarni", "Meera Iyer", "Imran Sheikh", "Priya Deshmukh"];
+const COMPANIES = ["Kulkarni Textiles", "Sahyadri Foods", "Bluebird Logistics", "Nair & Sons", "Deccan Tools"];
+const TITLES = [
+  "Follow up on the pending quote", "Review the monthly report", "Schedule the site visit",
+  "Update the customer records", "Prepare the delivery plan",
+];
+const CITIES = ["Pune", "Mumbai", "Bengaluru", "Chennai", "Hyderabad"];
+const ADDRESSES = [
+  "12 MG Road, Pune", "48 Linking Road, Mumbai", "7 Indiranagar Main, Bengaluru",
+  "21 Anna Salai, Chennai", "5 Banjara Hills, Hyderabad",
+];
+const NOTES = [
+  "Customer asked for a call back on Monday.", "Waiting for the parts to arrive from the supplier.",
+  "Sent the revised estimate. No reply yet.", "Work is done. The customer needs to sign off.",
+  "Needs a second visit to check the fix.",
+];
+const AMOUNTS = [125000, 480000, 1250000, 275000, 89000];
+const PHONES = ["+919876543210", "+919822012345", "+919845067890", "+919790011223", "+919900188776"];
+
+/** The words of a key and a label, in lower case, for the name rules of `textFor`. */
+function wordsOf(f: FieldSpec): string {
+  return `${f.key} ${f.label ?? ""}`.toLowerCase().replace(/[_-]+/g, " ");
+}
+
+/** "Product name", "item name": a name of a thing, not of a person. It gets no person name. */
+const THING_NAME = /\b(product|item|part|project|task|file|site|asset|plan|service|category|team|stage|department|brand|model|sku|template|group)s? name\b/;
+
+/** A short realistic value for a text field that a common name or label names. null: no rule. */
+function textFor(f: FieldSpec, i: number): string | null {
+  const w = wordsOf(f);
+  const pick = (list: readonly string[]) => list[i % list.length];
+  if (/\b(company|organi[sz]ation|vendor|supplier|firm|business)\b/.test(w)) return pick(COMPANIES);
+  if (/\b(email|e mail)\b/.test(w)) return `${pick(NAMES).split(" ")[0].toLowerCase()}@example.in`;
+  if (/\b(phone|mobile|whatsapp|tel)\b/.test(w)) return pick(PHONES);
+  if (/\b(city|town|location|place)\b/.test(w)) return pick(CITIES);
+  if (/\b(address)\b/.test(w)) return pick(ADDRESSES);
+  if (/\b(subject|title|summary|issue|heading)\b/.test(w)) return pick(TITLES);
+  if (/\b(description|notes?|details?|comments?|remarks?)\b/.test(w)) return pick(NOTES);
+  if (THING_NAME.test(w)) return null;
+  if (/\b(name|customer|client|contact|owner|assignee|agent|manager|technician|requester|reporter)\b/.test(w)) return pick(NAMES);
+  return null;
+}
+
+const DAY_MS = 86_400_000;
+/** The first and the last day of the spread, from today: about 10 days back, 14 days ahead. */
+const FIRST_DAY = -10;
+const LAST_DAY = 14;
+
+/** The day offset of row `i` of `count`, spread from `FIRST_DAY` to `LAST_DAY`. */
+function dayOffset(i: number, count: number): number {
+  return count <= 1 ? 0 : Math.round(FIRST_DAY + (i * (LAST_DAY - FIRST_DAY)) / (count - 1));
+}
+
+/** The calendar day of `today` (UTC) moved by `days`, as `YYYY-MM-DD`. */
+function dayText(today: Date, days: number): string {
+  const base = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  return new Date(base + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** A due or end date reads later than the row's own day. */
+const LATER = /\b(due|deadline|end|ends|until|expir\w*|renew\w*|delivery|close|closes|closing)\b/;
+
+export interface SampleOptions {
+  /** The day the dates count from. Default: today. A test passes one, so its dates stay fixed. */
+  today?: Date;
+  /** The names of the objects of the app. A relation to one of them holds the id of a sample row of it. */
+  objects?: readonly string[];
+  /** The name of the object that these fields belong to. A relation to itself links to the previous row, never to its own row. */
+  self?: string;
+  /** The rows that the app carries for this object (`samples` of the manifest). */
+  own?: readonly Record<string, unknown>[];
+}
+
+function one(f: FieldSpec, i: number, count: number, today: Date, objects: ReadonlySet<string>, self?: string): unknown {
   const n = i + 1;
-  const day = String(Math.min(28, n * 2)).padStart(2, "0");
+  const off = dayOffset(i, count) + (LATER.test(wordsOf(f)) ? 4 : 0);
+  const day = dayText(today, off);
   switch (f.type) {
-    case "text": return `${f.label || f.key} ${n}`;
-    case "longText": return `Sample notes ${n}.\nA second line.`;
+    case "text": return textFor(f, i) ?? `${f.label || f.key} ${n}`;
+    case "longText": return `${NOTES[i % NOTES.length]}\nA second line.`;
     case "number": return n * 3;
-    case "money": return { minor: n * 125000, currency: "INR" };
-    case "date": return `2026-11-${day}`;
-    case "datetime": return `2026-11-${day}T09:30:00Z`;
+    case "money": return { minor: AMOUNTS[i % AMOUNTS.length], currency: "INR" };
+    case "date": return day;
+    case "datetime": return `${day}T${String(9 + (i % 6)).padStart(2, "0")}:30:00Z`;
     case "checkbox": return i % 2 === 0;
     case "select": return f.options?.length ? f.options[i % f.options.length] : `Option ${String.fromCharCode(65 + (i % 3))}`;
     case "multiSelect": return f.options?.length ? [f.options[i % f.options.length]] : [];
     case "person": return PEOPLE[i % PEOPLE.length];
-    case "relation": return { id: `sample-${f.to || "record"}-${n}` };
+    // A link to an object of the app holds the id of a real sample row (`s1`..`s5`), so a join finds it.
+    case "relation":
+      // A link to its own object points at the previous row, so a screen that walks parents ends at row 1.
+      if (f.to && f.to === self) return i > 0 ? { id: `s${i}` } : f.required ? { id: "s2" } : null;
+      return f.to && objects.has(f.to) ? { id: `s${(i % SAMPLE_COUNT) + 1}` } : { id: `sample-${f.to || "record"}-${n}` };
     case "file": return { id: `00000000-0000-4000-8000-00000000000${n % 10}` };
     case "url": return `https://example.com/${f.key}/${n}`;
-    case "email": return `contact${n}@example.com`;
-    case "phone": return `+9198765432${String(10 + n).padStart(2, "0")}`;
+    case "email": return `${NAMES[i % NAMES.length].split(" ")[0].toLowerCase()}@example.in`;
+    case "phone": return PHONES[i % PHONES.length];
     case "geo": return { lat: 18.5204 + i / 100, lng: 73.8567 + i / 100 };
     case "richText": return `**Sample report ${n}**\n\n- First point\n- Second point`;
     case "rating": return Math.min(f.max ?? 5, Math.max(f.min ?? 1, (f.min ?? 1) + (i % 5)));
@@ -50,18 +132,97 @@ function one(f: FieldSpec, i: number): unknown {
   }
 }
 
-/** `count` rows for `fields`. A field of many values holds a list. Every row has an id `s1`, `s2`, and so on. */
-export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMPLE_COUNT): Row[] {
+/**
+ * The fields as a sample row meets them (STU-CF-R4). A file field takes no sample value, so it is never required
+ * of a sample row. The server check (`_check_sample_values`) holds the same rule.
+ */
+function sampleFieldsOf(fields: readonly FieldSpec[]): FieldSpec[] {
+  return fields.map((f) => (f.type === "file" && f.required ? { ...f, required: false } : f));
+}
+
+/** One line for a sample row that the preview drops. It names the row and each reason, and never a value. */
+function droppedRowLine(object: string | undefined, index: number, problems: readonly { field: string; message: string }[]): string {
+  const why = problems.map((p) => (p.field ? `${p.field}: ${p.message}` : p.message)).join(" | ");
+  return `Sample row ${index + 1} of ${object ?? "an object"} is dropped, and a generated row stands in its place. ${why}`;
+}
+
+/**
+ * STU-CF-R4. The lines for the own rows of the app that the preview would drop, over all objects. The author check
+ * adds them to the errors of the frame, because the log of `sampleRowsFor` runs in the page and not in the frame.
+ * The same rule as `sampleRowsFor`: `validateRecord`, and the first `MAX_SAMPLE_ROWS` rows.
+ */
+export function droppedSampleLines(
+  objects: Readonly<Record<string, readonly FieldSpec[]>>,
+  samples: Readonly<Record<string, readonly Record<string, unknown>[]>> | undefined,
+): string[] {
+  const out: string[] = [];
+  for (const [name, fields] of Object.entries(objects)) {
+    (samples?.[name] ?? []).slice(0, MAX_SAMPLE_ROWS).forEach((row, i) => {
+      const r = validateRecord(sampleFieldsOf(fields), row);
+      if (!r.ok) out.push(droppedRowLine(name, i, r.problems));
+    });
+  }
+  return out;
+}
+
+/** The most sample rows that one object shows (the manifest allows 8 for each object). */
+export const MAX_SAMPLE_ROWS = 8;
+
+/**
+ * `count` rows for `fields`. A field of many values holds a list. Every row has an id `s1`, `s2`, and so on.
+ * The rows of the app (`opts.own`) come first: slot `n` holds `own[n-1]` when it passes `validateRecord`, and
+ * the generated row of that slot when it does not. So a link to `s2` always finds a row. The count grows to
+ * the number of own rows, up to `MAX_SAMPLE_ROWS`. The dates count from `opts.today`, so they stay fixed for
+ * one day and a test fixes them.
+ */
+export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMPLE_COUNT, opts: SampleOptions = {}): Row[] {
+  const own = (opts.own ?? []).slice(0, MAX_SAMPLE_ROWS);
+  const total = Math.max(0, Math.max(count, own.length));
+  const today = opts.today ?? new Date();
+  const objects = new Set(opts.objects ?? []);
+  const checked = sampleFieldsOf(fields);
   const rows: Row[] = [];
-  for (let i = 0; i < Math.max(0, count); i++) {
+  for (let i = 0; i < total; i++) {
+    const given = own[i] === undefined ? null : validateRecord(checked, own[i]);
+    // STU-CF-R4: a swap is never silent. The render check reads this error, so the build fails and Mira fixes the row.
+    if (given && !given.ok) console.error(droppedRowLine(opts.self, i, given.problems));
+    if (given?.ok) {
+      const row: Row = { id: `s${i + 1}` };
+      for (const f of fields) if (Object.hasOwn(given.value, f.key)) row[f.key] = given.value[f.key];
+      rows.push(row);
+      continue;
+    }
     const row: Row = { id: `s${i + 1}` };
     for (const f of fields) {
-      const v = one(f, i);
+      const v = one(f, i, total, today, objects, opts.self);
       row[f.key] = f.many && f.type !== "multiSelect" ? [v] : v;
     }
     rows.push(row);
   }
   return rows;
+}
+
+export interface SampleDoorOptions {
+  /** The sample rows that the app carries, by object name (`samples` of the manifest). The preview doors read them first. */
+  samples?: Readonly<Record<string, readonly Record<string, unknown>[]>>;
+  /** The ids of the actions that the app declares, so a screen that names one is not flagged as unknown. */
+  actions?: readonly string[];
+  /** The day that the dates count from. A test fixes it. */
+  today?: Date;
+}
+
+/** The rows of one object on a preview door: the app's own rows first, the generated rows after them. */
+function rowsFor(
+  name: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, opts: SampleDoorOptions,
+): Row[] {
+  return sampleRowsFor(objects[name], SAMPLE_COUNT, {
+    today: opts.today, objects: Object.keys(objects), self: name, own: opts.samples?.[name],
+  });
+}
+
+/** The vet of a preview door (`StudioDataDoor.vet`): an action that the app does not declare. */
+function vetOf(objects: Readonly<Record<string, readonly FieldSpec[]>>, opts: SampleDoorOptions) {
+  return (action: string): string | null => unknownActionMessage(action, { objects: Object.keys(objects), actions: opts.actions });
 }
 
 /** The object name in `object:<name>.list`, or null. */
@@ -103,7 +264,7 @@ export function gotObject(action: string): string | null {
  * holds a plain sample name and not a sample id.
  */
 export function makeRefusingDoor(
-  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>,
+  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
 ): StudioDataDoor {
   const rows = new Map<string, Row[]>();
   const rowsOf = (name: string): Row[] => {
@@ -111,7 +272,7 @@ export function makeRefusingDoor(
     if (!r) {
       // A file cell shows its value as text. A plain sample name reads better than a sample id.
       const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
-      r = sampleRowsFor(objects[name]).map((row, i) => {
+      r = rowsFor(name, objects, doorOpts).map((row, i) => {
         const out: Row = { ...row };
         for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
         return out;
@@ -123,6 +284,8 @@ export function makeRefusingDoor(
   return {
     scope: `sample-frame:${scope}`,
     sample: true,
+    me: SAMPLE_ME,
+    vet: vetOf(objects, doorOpts),
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
@@ -148,13 +311,13 @@ const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v ==
  * A record passes `validateRecord` first, and a refusal gives the validator's sentence.
  */
 export function makeDraftDoor(
-  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>,
+  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
 ): StudioDataDoor {
   const stores = new Map<string, { rows: Row[]; next: number }>();
   const storeOf = (name: string) => {
     let s = stores.get(name);
     if (!s) {
-      const rows = sampleRowsFor(objects[name]);
+      const rows = rowsFor(name, objects, doorOpts);
       s = { rows, next: rows.length + 1 };
       stores.set(name, s);
     }
@@ -162,15 +325,19 @@ export function makeDraftDoor(
   };
   return {
     scope: `sample:${scope}`,
+    me: SAMPLE_ME,
+    vet: vetOf(objects, doorOpts),
     async read(source) {
       const name = listedObject(source.action);
       if (!name || !objects[name]) return [];
       return storeOf(name).rows.map((r) => ({ ...r }));
     },
-    async run(action, args): Promise<ActionResult> {
+    async run(action, given): Promise<ActionResult> {
       const w = writtenObject(action);
       const fields = w ? objects[w.name] : undefined;
       if (!w || !fields) return { ok: false, message: SAMPLE_REFUSAL };
+      // STU-CF-R3: the same body shape as the real door takes, whatever the screen passed.
+      const args = writeBody(action, given);
       const store = storeOf(w.name);
       if (w.verb === "delete") {
         const at = store.rows.findIndex((r) => r.id === args?.id);

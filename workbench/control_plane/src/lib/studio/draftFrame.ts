@@ -15,6 +15,8 @@ import { draftObjects } from "./draftObjects";
 import type { FieldSpec } from "./fieldCheck";
 import type { PreviewControls } from "./packagePreview";
 import { type ObjectRow, type PackageDetail, manifestDetail } from "./realDoor";
+import type { StudioDataDoor } from "./dataDoor";
+import { makeRefusingDoor } from "./sampleRows";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -62,7 +64,49 @@ export function frameControls(detail: Pick<PackageDetail, "actions">): PreviewCo
   return { owner: true, actions: detail.actions.filter((a) => !/^object:[^.]+\.(history|runs)$/.test(String(a.uses))) };
 }
 
+/**
+ * STU-CF-R3. The sample rows that the draft carries for each object (`samples` of the manifest), for the preview
+ * doors. An object with none is left out. The live door never reads them.
+ */
+export function frameDoorSamples(manifest: unknown): Record<string, Record<string, unknown>[]> {
+  const out: Record<string, Record<string, unknown>[]> = {};
+  const raw = isObject(manifest) && Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : [];
+  for (const o of raw) {
+    if (typeof o.name !== "string" || !Array.isArray(o.samples)) continue;
+    const rows = o.samples.filter(isObject).slice(0, 8);
+    // STU-CF-R4: a row that the preview leaves out is named, never dropped in silence.
+    if (rows.length < o.samples.length) {
+      console.error(`${o.samples.length - rows.length} sample row(s) of ${o.name} are left out: a sample row is an object, and an object holds at most 8.`);
+    }
+    if (rows.length) out[o.name.trim()] = rows;
+  }
+  return out;
+}
+
+/** The ids of the actions that the draft declares, so a screen that names one is not flagged as unknown. */
+export function frameDoorActions(manifest: unknown): string[] {
+  const raw = isObject(manifest) && Array.isArray(manifest.actions) ? manifest.actions.filter(isObject) : [];
+  return raw.map((a) => a.id).filter((x): x is string => typeof x === "string");
+}
+
 /** The fields of each object of the draft, for the refusing door. */
 export function frameDoorFields(manifest: unknown): Record<string, FieldSpec[]> {
   return Object.fromEntries(draftObjects(manifest).map((o) => [o.name, o.fields]));
+}
+
+/** STU-CF-R3. The one line that the app page of a draft shows above its sample data. */
+export const DRAFT_PAGE_LINE = "Draft. This shows sample data. Publish the app to use real records.";
+
+/**
+ * STU-CF-R3. The door of the app page (`/studio/package-preview`). A draft has no object rows, so the real door refuses
+ * each `object:<o>.list`. The page reads a draft on the preview door with the app's own `samples`, the same door as the
+ * app pane of the IDE. A live app keeps the real door (`real`, the door keeper's). `real` runs only for a live app.
+ */
+export function pageDoorFor(
+  pkg: string, detail: Pick<PackageDetail, "draft" | "draftHash" | "manifest">, real: () => StudioDataDoor,
+): StudioDataDoor {
+  if (!detail.draft) return real();
+  return makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
+    samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest),
+  });
 }

@@ -7,6 +7,8 @@ import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
+import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
+import MAIN_SDK from "./__fixtures__/mainScreenSdk.json";
 import {
   APP_METHOD_NAMES,
   BridgeCallError,
@@ -295,7 +297,8 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 }
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
-function runScreenSdk(nonce = "n-screen") {
+// STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -334,7 +337,7 @@ function runScreenSdk(nonce = "n-screen") {
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -348,13 +351,34 @@ describe("the screen SDK (L1a D4, D5)", () => {
   it("has door only, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc)).toEqual(["door"]);
+    // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
+    // STU-CF-R4: `me` is a value, the viewer of the screen.
+    expect(Object.keys(cc)).toEqual(["door", "me", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
     expect(sdk).not.toMatch(/storage|ai\.complete|tools\.call|user\.me|__ccTest/);
+  });
+
+  // STU-CF-R4 (task 5554). `cc.me` is the viewer: two strings that the parent filled, frozen, and nothing else.
+  // Mutation: drop `me: VIEWER` from the SDK -> "holds the viewer" turns red. Put `id` or `role` in `cleanMe` -> "keeps only" turns red.
+  it("holds the viewer in cc.me, frozen, with email and name only (STU-CF-R4)", () => {
+    const { win } = runScreenSdk("n1", { email: "asha.rao@acme.in", name: "Asha Rao" });
+    const cc = win.cc as { me: { email: string; name: string } };
+    expect(cc.me).toEqual({ email: "asha.rao@acme.in", name: "Asha Rao" });
+    expect(Object.isFrozen(cc.me)).toBe(true);
+    const { win: none } = runScreenSdk("n2");
+    expect((none.cc as { me: unknown }).me).toEqual({ email: "", name: "" });
+  });
+
+  it("keeps only email and name of the viewer, and a marker or a tag in a name is plain text", () => {
+    const hostile = { email: "a@b.in", name: "</script><b>__SLUG__", role: "admin", id: "u1" } as unknown as { email: string; name: string };
+    const { win, sdk } = runScreenSdk("n3", hostile);
+    const cc = win.cc as { me: Record<string, string> };
+    expect(cc.me).toEqual({ email: "a@b.in", name: "</script><b>__SLUG__" });
+    expect(sdk.match(/<\/script>/g)).toHaveLength(1);
   });
 
   it("sends the nonce, and takes a reply only from its parent", async () => {
@@ -366,7 +390,27 @@ describe("the screen SDK (L1a D4, D5)", () => {
     await expect(p).resolves.toEqual([{ id: "v1" }]);
     const q = cc.door.read({ action: "object:visit.list" });
     reply({ __ccsdk: true, id: posted[1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
-    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
+    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: "Not open.", hint: STUDIO_CODE_ERRORS.door_refused });
+  });
+
+  // STU-CF-R3 (task 5554). A screen shows err.message to a member, so it holds member words. The developer sentence is err.hint.
+  // Mutation: set `message` back to the sentence of the code in `fail` -> both cases below turn red.
+  it("gives a screen member words in message and keeps the developer hint (STU-CF-R3)", async () => {
+    const { win, posted, reply } = runScreenSdk("abc123");
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown> } };
+    const refuse = async (reason?: string) => {
+      const q = cc.door.read({ action: "object:visit.list" });
+      reply({ __ccsdk: true, id: posted[posted.length - 1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", ...(reason ? { reason } : {}) });
+      return q.catch((e: Error & { hint?: string; code?: string }) => e);
+    };
+    const plain = await refuse("Not open.");
+    expect(plain).toMatchObject({ message: "Not open.", hint: STUDIO_CODE_ERRORS.door_refused, code: "door_refused" });
+    for (const reason of [undefined, 'Unknown action "ticket_list". Read rows with door.read({action: "x"}).']) {
+      const e = await refuse(reason);
+      expect(e).toMatchObject({ message: READ_REFUSED_WORDS, hint: STUDIO_CODE_ERRORS.door_refused, code: "door_refused" });
+    }
+    const gone = await refuse("The door has no such action.");
+    expect((gone as Error).message).toBe(READ_REFUSED_WORDS);
   });
 
   it("stops a click on a link, and asks the parent", () => {
@@ -522,7 +566,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(runSeconds(SCREEN_CALL_LIMITS)).toBe(360);
     expect(SCREEN_CALL_LIMITS.approval_seconds).toBe(300);
     timeouts[1].fn();
-    await expect(run).rejects.toMatchObject({ code: "timeout", message: STUDIO_CODE_ERRORS.timeout });
+    await expect(run).rejects.toMatchObject({ code: "timeout", message: "The screen took too long.", hint: STUDIO_CODE_ERRORS.timeout });
     timeouts[0].fn();
     await expect(read).rejects.toMatchObject({ code: "timeout" });
   });
@@ -965,5 +1009,62 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(p)).toBe("runtime_busy");
     expect(await codeOf(d(RUN()))).toBe("runtime_busy");
     expect(calls).toHaveLength(1);
+  });
+});
+
+// STU-CF-R3 (task 5554). A door that names an unknown action refuses the call with the sentence as the reason,
+// before a read and before a write. Mutation: drop the `vet` call in `door.read` -> the first case turns red.
+describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
+  const door = (): StudioDataDoor & { reads: number } => {
+    const d = {
+      scope: "test", reads: 0,
+      vet: (a: string) => (a.startsWith("object:") ? null : `Unknown action "${a}".`),
+      read: async () => { d.reads += 1; return [] as never[]; },
+      run: async () => ({ ok: false }),
+    };
+    return d;
+  };
+  it("refuses a read with door_refused and the sentence, and the door never reads", async () => {
+    const d = door();
+    const run = screenDispatcher({ door: d, navigate: () => undefined });
+    await expect(run({ method: "door.read", args: [{ action: "ticket_list" }] })).rejects.toMatchObject({ code: "door_refused", reason: 'Unknown action "ticket_list".' });
+    expect(d.reads).toBe(0);
+    await expect(run(READ)).resolves.toEqual([]);
+  });
+  it("refuses a write before it asks the member", async () => {
+    let asked = 0;
+    const run = screenDispatcher({ door: door(), navigate: () => undefined, ask: async () => { asked += 1; return { ok: true }; } });
+    await expect(run({ method: "door.run", args: ["quote_create", { title: "x" }] })).rejects.toMatchObject({ code: "door_refused", reason: 'Unknown action "quote_create".' });
+    expect(asked).toBe(0);
+    await expect(run({ method: "door.run", args: ["object:quote.create", { title: "x" }] })).resolves.toEqual({ ok: true });
+    expect(asked).toBe(1);
+  });
+});
+
+// ── STU-LAND (task 5554): off the code-first fact the SDK is main's, byte for byte ────────────────────
+describe("the screen SDK off STUDIO_CODE_FIRST_ORGS (STU-LAND)", () => {
+  it("is main's script, byte for byte, with or without a viewer", () => {
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce })).toBe(script);
+    expect(buildScreenSdk({ slug, nonce, codeFirst: false, me: { email: "a@b.in", name: "A" } })).toBe(script);
+    // Mutation: fill a code-first part with the flag off -> red.
+    expect(script).not.toMatch(/VIEWER|MEMBER_WORDS|DEV_REASON|rendered|err\.hint|e\.hint/);
+  });
+
+  it("on the fact, holds cc.me, cc.rendered and the member words, and no marker stays", () => {
+    const on = buildScreenSdk({ slug: "screen:Visits", nonce: "n", codeFirst: true, me: { email: "a@b.in", name: "A" } });
+    expect(on).toContain("me: VIEWER,");
+    expect(on).toContain("rendered: function (painted, note)");
+    expect(on).toContain("e.hint = String(message);");
+    for (const sdk of [on, buildScreenSdk({ slug: "s", nonce: "n" })]) expect(sdk).not.toMatch(/__CF_[A-Z]+__/);
+  });
+
+  it("off, cc holds the door only and an error keeps main's message", async () => {
+    const { win, reply, posted } = runScreenSdk("n-off", { email: "a@b.in", name: "A" }, false);
+    const cc = win.cc as Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>;
+    expect(Object.keys(cc)).toEqual(["door"]);
+    const q = cc.door.read({ action: "object:visit.list" });
+    reply({ __ccsdk: true, id: posted[posted.length - 1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
+    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
   });
 });
