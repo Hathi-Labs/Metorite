@@ -6,7 +6,7 @@
 > **Board:** WS-AUTO in `work_plan.md` §2.1. **Decision:** D161, and D192 for the answer of §12. D75, D100, D103, D124, D129, D131, D132, D140, D145 and workflows G5 bind it.
 > **Metorite:** project "Automations", epic 807, this spec task 1396. The slices are AUTO-1 (816), AUTO-4 (817), AUTO-5 to AUTO-10 (1389 to 1394). AUTO-8a is task 1392, AUTO-8b-1 is task 2194 and AUTO-8b-2 is task 2230. Its four slices are tasks 3080 to 3083. AUTO-2 is task 814, AUTO-3 is task 815 and AUTO-Q1 is task 1395.
 
-> **Prepared work (D262, 2026-12-09):** §13. Mira prepares the work that arrives, and a person approves each act that leaves the company. Epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709.
+> **Prepared work (D262, 2026-12-09):** §13. Mira prepares the work that arrives, and a person approves each act that leaves the company. Epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709. The Company map is §13.10.
 
 > **Research first:** the comments "Research notes, 2026-11-02 (Open Instinct)" on epic 807, copied into §8, and the Hermes research of 2026-10-27.
 > **Gate summary:** every slice is AGENT-SAFE. A flag that spends credits stays the owner's flip. A slice that changes what a member sees follows the D145 loop.
@@ -546,7 +546,7 @@ Each row points to its owner. This section builds none of them.
 
 ### 13.5 The ladder
 
-Each rung ends in a demo that the owner uses on production (D211). A later rung gets its tasks when the rung before it passes its demo.
+Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10).
 
 1. **Rung 1.** A mail with no reply for 3 days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
 2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one.
@@ -569,6 +569,7 @@ Each rung ends in a demo that the owner uses on production (D211). A later rung 
 | **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
 | **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
 | **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
+| **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
 
 Two tests run by hand in chat, on the admin's own data, before rung 3. Test A asks for the numbers. Test B takes an enquiry to a draft quote, and it stops at the draft. They run only with the owner's OK.
 
@@ -583,3 +584,48 @@ D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): `specs/com
 - `.claude/hooks/ste-lint.mjs` checks the words of this section.
 - PW-1 adds a test to `tests/unit/test_feed_mail_kinds.py`: a `no_answer` card with a draft carries the draft and no send act. Until PW-1 lands, this rule is advisory.
 - `tests/unit/test_chat_parity.py` fails when "Review and send" or the offer has no chat tool and no parity row.
+- MAP-2 adds the pane to `src/lib/nav.ts` as `preview`. `nav.test.ts` holds the live set, so the pane cannot reach the live nav by accident.
+- MAP-1 adds a test: a member who did not connect the books gets no figure from the map. Until MAP-1 lands, this rule is advisory.
+
+
+### 13.10 The Company map (D262 item 6)
+
+The Company map is a read-only app under "Across teams". It shows how value flows through the company, and how its records connect. The owner chose this home on 2026-12-09. The owner and the admins see it first. Each role sees its own stretch after option (b) (§13.3).
+
+**Two views.**
+
+- **Flow.** The stages are the market, enquiries, quotes, orders won, invoiced, cash in and kept. Line width is rupees a year. Each stage also shows the value that waits there now, and its days. Leaks drop out below: not answered, lost, discounts and not collected. A control splits the lines by segment, channel, product line or team.
+- **Connections.** It opens at one record and shows a few steps each way. It uses the layout of the Agents map (`agent_coordination.md` §3.12). Line width is the rupees at stake.
+
+**The rules.**
+
+1. One measure sets the line width: rupees a year. A value that waits now is a label.
+2. Code computes each figure, and each figure passes `number_check`. A model never writes a figure.
+3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it.
+4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
+5. The map opens at a stage or a record, and never at the whole company.
+6. The map adds no store. It reads the books, the CRM and the company model.
+7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
+
+**What each stretch needs.** Read on 2026-12-08.
+
+| Stretch | Source | State |
+|---|---|---|
+| Invoice to cash | The books reads: Tally `outstanding` and Zoho Books invoices | Built. The pilot reads are not proven |
+| Enquiry to order | CRM deals, stages and lost reasons, as in `routes/crm/reports.py` | Built. `crm_status_changes` records native moves only, so imported deals have few dates |
+| The whole flow | The company-model life cycles (ONT rung 1) and the dated states (KG-30) | Planned |
+| The market | Research with sources, which the owner confirms | Not built. It waits on MAP-Q1 |
+| Connections | Company-model links and `kb_links` behind `search_company` (D128) | Planned |
+
+**The slices.** Each slice waits in Backlog until the rung before it passes its demo.
+
+| Id | Task | Rung | What | Done when | Tier |
+|---|---|---|---|---|---|
+| **MAP-1** | 5810 | 2 | The read of the stretch from invoice to cash, for the admin who connected the books | A fixture ledger gives the figures. A member who did not connect the books gets none | HIGH, books access |
+| **MAP-2** | 5811 | 2 | The pane under "Across teams" as `preview`, the Flow view, the stage panel, and the stages as a list on a phone | The UI gate passes. `nav.test.ts` and `test_chat_parity.py` pass | STANDARD, UI, D145 preview |
+| **MAP-3** | 5812 | 3 | The stretch from enquiry to order, split by segment and `lead_source` | A fixture pipeline gives the figures. A member sees only the deals that they may open | STANDARD |
+| **MAP-4** | 5813 | 4 | The whole flow, with the market part as an estimate | On fixtures, what comes in equals what goes on plus the leaks. Each estimate shows its source | STANDARD. Waits on ONT rung 1, KG-30 and MAP-Q1 |
+| **MAP-5** | 5814 | 4 | The Connections view, opened at one record | A fixture late purchase order shows the customer orders that it holds up. A hidden record never shows | STANDARD, UI. Waits on ONT rung 1 |
+| **MAP-6** | 5815 | 4 | The stretch of each role, under option (b) | Each role sees only its stretch | HIGH. Needs the option (b) decision |
+
+The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4).
