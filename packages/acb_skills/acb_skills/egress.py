@@ -1931,7 +1931,9 @@ CARD_WRITE_KEY = "card_write"
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
 #: steered model should not reach it with one hasty click: delete, merge, a
 #: bulk update, a move of a project, a revert, a status set, a change of access
-#: (``grant_access``, ``revoke_access``). The archive is the one class C
+#: (``grant_access``, ``revoke_access``), and a stand-in record, which grants
+#: an admin the right to answer for the member (``add_answer_stand_in``,
+#: ``remove_answer_stand_in``, SW-121c, D169). The archive is the one class C
 #: exception, and it is not on this list either: :data:`HELD_CLASS_C_TOOLS`
 #: holds it behind its own flag. ``crm_approve_mapping_plan`` (class C, task
 #: 3953) approves the field map of the whole org, and no owner decision keeps
@@ -1981,10 +1983,6 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # The Projects core pack.
     "add_subtasks": _pin("task_id titles"),
     "answer_agent_question": _pin("run_id answer option_ids"),
-    # SW-121c (task 5039): the member names or ends a stand-in, one card each.
-    # The card names both people, and the routes decide who may be one.
-    "add_answer_stand_in": _pin("stand_in until"),
-    "remove_answer_stand_in": _pin("record_id person"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),

@@ -1013,7 +1013,7 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "answer_agent_question": [{"run_id": ASK_RUN_ID, "answer": "Use the staging box"}],
     # SW-121c: the member names one admin, and ends one record, one card each.
     "add_answer_stand_in": [{"stand_in": "Ravi"}],
-    "remove_answer_stand_in": [{"person": "priya@x.io"}],
+    "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
     # SW-43c: the member's own answer to an agent, taken back or changed
     "change_agent_answer": [
         {"task_id": UUID, "withdraw": True},
@@ -1180,6 +1180,9 @@ _ONE_ID: dict[str, str] = {
     "promote_reminder": "reminder_id",
     "save_as_template": "project_id",
     "create_project_from_template": "template_id",
+    # SW-121c: a stand-in is a grant, so each write is class C (D169).
+    "add_answer_stand_in": "stand_in",
+    "remove_answer_stand_in": "record_id",
 }
 
 

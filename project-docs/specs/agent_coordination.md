@@ -4421,9 +4421,10 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 | Tool | Class | What it does |
 |---|---|---|
 | `answer_stand_ins` | A (read) | Lists `mine` and `for_others` |
-| `add_answer_stand_in` | B (one card) | Names one admin, and an optional end date. `via` is `chat`. |
-| `remove_answer_stand_in` | B (one card) | Ends one record of the member |
+| `add_answer_stand_in` | C (one card) | Names one admin, and an optional end date. `via` is `chat`. |
+| `remove_answer_stand_in` | C (one card) | Ends one record of the member |
 
+- **Why class C.** A stand-in is a grant: it lets an admin answer for the member. D169 (items 3 and 10) keeps a change of access off a held chat, as it keeps `grant_access` and `revoke_access` off. So a chat that read outside mail does not hold the two writes.
 - **The confirmation.** Each write shows one card through `_confirm`, because it is an identity write. The card names the giver, the stand-in, the end date and the effect: "<name> can then answer agent questions that are addressed to you." Nothing is written before Approve.
 - **No person, no write.** A run with no person present refuses both writes (`no_person_present`).
 - **The member only.** The tool takes no `giver` input. The session of the member sets it.
@@ -4522,7 +4523,8 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - The add tool resolves the name through the candidates route. An exact address or an exact name resolves. Two matches, or only close matches, get a refusal that lists them, before any card.
     - The end date is a day. The tool sends the end of that day in the member's zone. With no saved zone, the day ends in UTC, and the card says so.
     - `remove_answer_stand_in` ends a record that the member gave, or a record that names the member. The route allows both.
-    - The two writes are class B, so a held chat keeps them (`egress.HELD_CARD_WRITE_TOOLS`), as it keeps each class B Projects write. The card is the guard.
+    - The two writes are class C (review of `543baaf491`). A stand-in is a grant, and D169 keeps a change of access off a held chat. So the writes are not on `egress.HELD_CARD_WRITE_TOOLS`, and `is_held_off_write` drops them, as it drops `grant_access`. Each card leads with its impact line.
+    - Each date that a tool shows is the day in the member's saved zone, or in UTC with no saved zone. So a member west of UTC reads the day that they chose.
     - Not on the MCP door (Q24f). The four rows name no op, and `test_mcp_edge_coverage.py` holds the four routes in `NEVER_ON_THE_EDGE`.
     - R8: `test_answer_stand_ins_r8.py::test_the_chat_tool_writes_one_record_with_via_chat` runs the tool through the skill's client against the real routes as the app role.
 - **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**

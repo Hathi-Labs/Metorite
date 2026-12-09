@@ -83,9 +83,6 @@ KEPT_PROJECTS = frozenset({
     # WS-SF SF-7a: the repository of a project, class B, one card.
     "set_project_github_repo",
     "check_known_bug",  # WS-SF SF-5b: one card, the mailbox line in a held chat
-    # SW-121c (task 5039): class B, one card that names both people. The routes
-    # decide who may be a stand-in, and only an owner or admin can be one.
-    "add_answer_stand_in", "remove_answer_stand_in",
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
@@ -168,6 +165,9 @@ OFF_PROJECTS = frozenset({
     "change_agent_answer",
     # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
     "ask_person", "withdraw_ask",
+    # SW-121c (task 5039): a stand-in is a grant. It lets an admin answer for
+    # the member, so D169 holds it off, as it holds grant_access off.
+    "add_answer_stand_in", "remove_answer_stand_in",
 })
 
 #: The class A Projects tools that write a file of the chat. They stay.
@@ -436,8 +436,7 @@ def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
 
 def _skill_functions() -> dict[str, ast.AsyncFunctionDef]:
     found: dict[str, ast.AsyncFunctionDef] = {}
-    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py",
-                 "stand_ins.py"):
+    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py"):
         found.update(_functions(SKILL_DIR / name))
     return found
 

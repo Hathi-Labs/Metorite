@@ -4,9 +4,12 @@ Spec: ``project-docs/specs/agent_coordination.md`` §5.13.8, "The chat surface
 (SW-121c)" and the SW-121c row. Code: ``skill_projects/stand_ins.py``.
 
 * ``answer_stand_ins`` (class A) lists ``mine`` and ``for_others``.
-* ``add_answer_stand_in`` (class B) names one admin and an optional end date,
+* ``add_answer_stand_in`` (class C) names one admin and an optional end date,
   with ``via`` ``chat``. One card.
-* ``remove_answer_stand_in`` (class B) ends one record of the member. One card.
+* ``remove_answer_stand_in`` (class C) ends one record of the member. One card.
+
+A stand-in is a grant, so D169 keeps both writes off a held chat, as it keeps
+``grant_access`` and ``revoke_access`` off.
 
 The gateway is a fake here. The R8 case that runs the tool against the real
 routes and FORCE RLS is
@@ -26,6 +29,11 @@ routes and FORCE RLS is
   ``test_the_route_refusals_surface_as_their_message``.
 * M6. ``_read_list``: drop the 404 branch.
   ``test_with_the_flag_off_each_tool_says_so_and_writes_nothing``.
+* M7. ``egress.HELD_CARD_WRITE_TOOLS``: pin ``add_answer_stand_in`` again,
+  and mark the tool ``card_write=True``. The pin alone keeps the tool off, as
+  for any tool with no card mark. ``test_a_held_chat_neither_offers_nor_runs_a_write``.
+* M8. ``_day``: cut the ISO text, and take no zone.
+  ``test_a_member_west_of_utc_reads_the_day_that_was_written``.
 """
 
 from __future__ import annotations
@@ -59,7 +67,7 @@ MINE = {"id": RECORD, "giver": ME, "stand_in": "priya@x.io", "display_name": "Pr
         "expires_at": None, "revoked_at": None, "holds_role": True}
 THEIRS = {"id": GIVEN, "giver": "omar@x.io", "stand_in": ME, "display_name": "Omar Ali",
           "created_at": "2026-12-02T10:00:00+00:00", "created_via": "card",
-          "expires_at": "2026-12-31T23:59:59+00:00", "revoked_at": None}
+          "expires_at": "2026-12-31T18:29:59+00:00", "revoked_at": None}
 ADMINS = [
     {"email": "priya@x.io", "display_name": "Priya Rao"},
     {"email": "ravi@x.io", "display_name": "Ravi Kumar"},
@@ -109,8 +117,8 @@ def test_the_manifest_maps_the_four_routes_and_the_door_has_no_op() -> None:
     assert got == {
         ("GET", LIST): ("answer_stand_ins", "A"),
         ("GET", CANDIDATES): ("answer_stand_ins", "A"),
-        ("POST", LIST): ("add_answer_stand_in", "B"),
-        ("DELETE", f"{LIST}/{{record_id}}"): ("remove_answer_stand_in", "B"),
+        ("POST", LIST): ("add_answer_stand_in", "C"),
+        ("DELETE", f"{LIST}/{{record_id}}"): ("remove_answer_stand_in", "C"),
     }
     for pair in got:
         assert rows[pair].op == "" and "Q24f" in rows[pair].off_door, pair
@@ -146,7 +154,7 @@ def test_the_read_lists_mine_and_for_others(monkeypatch) -> None:
     assert "«Priya Rao» («priya@x.io»)" in out and "no end date" in out
     assert "«Omar Ali» («omar@x.io»)" in out and "until 2026-12-31" in out
     assert f"record_id: {RECORD}" in out and f"record_id: {GIVEN}" in out
-    assert [c["path"] for c in calls] == [LIST]
+    assert [c["path"] for c in calls] == [LIST, "/projects/my/today"]
     assert writes(calls) == []
 
 
@@ -154,7 +162,7 @@ def test_the_read_lists_the_candidates_on_request(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
     out = _run(skill_projects.answer_stand_ins(candidates=True))
     assert "Admins who can answer for you (4):" in out and "«lena@x.io»" in out
-    assert [c["path"] for c in calls] == [LIST, CANDIDATES]
+    assert [c["path"] for c in calls] == [LIST, "/projects/my/today", CANDIDATES]
 
 
 def test_an_empty_read_and_a_lost_role_say_so(monkeypatch) -> None:
@@ -187,6 +195,7 @@ def test_the_card_names_the_giver_the_stand_in_the_end_and_the_effect(monkeypatc
     _run(skill_projects.add_answer_stand_in("Lena Park", until="2099-12-31"))
     (card,) = asked
     body = card["context"]
+    assert body.split("\n")[1].startswith("impact: 1 stand-in record.")
     assert "«Lena Park» can then answer agent questions that are addressed to you." in body
     assert f"giver: «{ME}» (you)" in body
     assert "stand_in: «Lena Park» («lena@x.io»)" in body
@@ -367,3 +376,71 @@ def test_remove_after_the_record_went_says_so(monkeypatch) -> None:
     approve(monkeypatch)
     out = _run(skill_projects.remove_answer_stand_in(record_id=RECORD))
     assert "The record is gone, or it is not yours" in out
+
+
+# ── The member's day (P2 of the review of 543baaf491) ───────────────────────
+
+
+def test_a_member_west_of_utc_reads_the_day_that_was_written(monkeypatch) -> None:
+    """A record written until 2026-12-20 in America/Los_Angeles ends at
+    2026-12-20T23:59:59-08:00. The route sends that time in UTC, on 2026-12-21.
+    The list and the remove card show 2026-12-20."""
+    written = {**MINE, "expires_at": "2026-12-21T07:59:59+00:00",
+               "created_at": "2026-12-02T06:00:00+00:00"}
+    _gateway(monkeypatch, mine=[written], theirs=[], zone="America/Los_Angeles")
+    out = _run(skill_projects.answer_stand_ins())
+    assert "until 2026-12-20" in out and "2026-12-21" not in out
+    assert "since 2026-12-01" in out
+    asked = approve(monkeypatch)
+    _run(skill_projects.remove_answer_stand_in(record_id=RECORD))
+    assert "ends: «2026-12-20»" in asked[0]["context"]
+
+
+def test_the_add_and_the_list_agree_on_the_day(monkeypatch) -> None:
+    calls = _gateway(monkeypatch, zone="America/Los_Angeles")
+    approve(monkeypatch)
+    _run(skill_projects.add_answer_stand_in("Lena Park", until="2099-12-20"))
+    (sent,) = writes(calls)
+    assert sent["json"]["expires_at"] == "2099-12-20T23:59:59-08:00"
+
+
+# ── A held chat (D169): a stand-in is a grant ───────────────────────────────
+
+
+async def test_a_held_chat_neither_offers_nor_runs_a_write(monkeypatch) -> None:
+    """The chat read outside mail, and ``HELD_CARD_WRITES_ORGS`` names the org.
+    A pack built then holds the read and neither write. A write tool that
+    joined the run before the mark answers the held text: no card, no call."""
+    pytest.importorskip("agent_framework", reason="MAF not installed")
+    from acb_common import get_settings
+    from acb_skills import egress as eg
+    from acb_skills import tool_packs as tp
+
+    from tests.unit._egress_mark_store import install_memory_mark_store
+    from tests.unit.test_held_card_writes import _build, _mark_chat
+    from tests.unit.test_tool_packs_choice import _bound, _name, _run_ctx, _tenant
+
+    monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+    install_memory_mark_store(monkeypatch)
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    pair = {"add_answer_stand_in", "remove_answer_stand_in"}
+    joined = {_name(t): t for t in (await _build("projects-authority")).tools}
+    assert pair <= set(joined), "non-vacuity: an open chat holds both writes"
+
+    await _mark_chat()
+    held = await _build("projects-authority")
+    names = {_name(t) for t in held.tools}
+    assert held.held is True
+    assert "answer_stand_ins" in names and not names & pair
+    assert pair <= set(held.dropped)
+    for name in pair:
+        assert eg.is_held_card_write(joined[name]) is False
+        assert eg.is_held_chat_off(joined[name]) is True
+
+    with _tenant(), _bound(**_run_ctx(), **{tp.PACK_RUN_KEY: "rk-rx1"}):
+        added = await joined["add_answer_stand_in"].func(stand_in="Lena Park")
+        ended = await joined["remove_answer_stand_in"].func(record_id=RECORD)
+    assert added == eg.EGRESS_HELD_PACK_ANSWER_OTHER.format(name="add_answer_stand_in")
+    assert ended == eg.EGRESS_HELD_PACK_ANSWER_OTHER.format(name="remove_answer_stand_in")
+    assert asked == [] and calls == []

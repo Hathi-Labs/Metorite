@@ -9,9 +9,15 @@ are addressed to the member. The record lives in ``pm_answer_stand_ins``,
 and ``gateway/routes/projects/answer_stand_ins.py`` is its one writer.
 
 * ``answer_stand_ins`` (class A) lists ``mine`` and ``for_others``.
-* ``add_answer_stand_in`` (class B) names one admin and an optional end
+* ``add_answer_stand_in`` (class C) names one admin and an optional end
   date. It sends ``via`` ``chat``.
-* ``remove_answer_stand_in`` (class B) ends one record of the member.
+* ``remove_answer_stand_in`` (class C) ends one record of the member.
+
+The two writes are class C because a stand-in is a grant: it gives an admin
+the right to answer for the member. D169 (items 3 and 10) keeps a change of
+access off a held chat, as it keeps ``grant_access`` and ``revoke_access``.
+So neither write is on ``egress.HELD_CARD_WRITE_TOOLS``, and a chat that
+read outside mail does not hold them (``egress.is_held_off_write``).
 
 The rules:
 
@@ -21,8 +27,11 @@ The rules:
 * **The member only.** No tool takes a giver. The session of the member
   names the giver at the route (R5).
 * **One card for each write**, through :func:`writes._confirm`, the one card
-  door. Each call before the card is a read. Nothing is written before
-  Approve.
+  door. The card leads with its impact, as each class C card does. Each call
+  before the card is a read. Nothing is written before Approve. A list in
+  the one-row argument is refused before any read.
+* **The member's day.** Each date that a tool shows is the day in the
+  member's saved zone, or in UTC with no saved zone.
 * **No person, no write.** A run with no person present refuses both writes
   before any read (``acb_common.no_person``).
 * **The flag.** With ``AGENT_ANSWER_STAND_INS_ORGS`` off, each route answers
@@ -44,9 +53,10 @@ from acb_common.no_person import NO_PERSON_TEXT, no_person_present
 
 from skill_projects import client
 from skill_projects.client import GatewayRefusal, data, delete, get, post, uuid_of
+from skill_projects.guarded import ONE_ACT, _guard_card, _many
 from skill_projects.reads import member_zone
 from skill_projects.refusals import REFUSED
-from skill_projects.writes import _confirm, _fields_block, _not_confirmed
+from skill_projects.writes import _confirm, _not_confirmed
 
 try:
     from acb_skills.tool_annotations import annotate as _annotate
@@ -86,10 +96,23 @@ def _who(row: dict[str, Any], key: str) -> str:
     return f"{data(name)} ({data(email)})" if name and name != email else data(email)
 
 
-def _day(iso: Any) -> str:
-    """The date part of an ISO time, or ``""``."""
-    text = str(iso or "")
-    return text[:10] if len(text) >= 10 else ""
+async def _member_tz() -> Any:
+    """The member's saved zone, or UTC when no zone is saved, as
+    :func:`_end_of` reads it."""
+    zone = await member_zone()
+    return ZoneInfo(zone) if zone else UTC
+
+
+def _day(iso: Any, tz: Any = UTC) -> str:
+    """The day of the ISO time *iso* in the zone *tz*, or ``""``. The route
+    sends a time with a zone. A time with no zone reads as UTC."""
+    try:
+        at = datetime.fromisoformat(str(iso or ""))
+    except ValueError:
+        return ""
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return at.astimezone(tz).date().isoformat()
 
 
 async def _read_list() -> dict[str, Any] | None:
@@ -114,7 +137,8 @@ async def answer_stand_ins(candidates: bool = False) -> str:
     got = await _read_list()
     if got is None:
         return _off(False)
-    lines = _record_lines(got)
+    tz = await _member_tz() if (got.get("mine") or got.get("for_others")) else UTC
+    lines = _record_lines(got, tz)
     if candidates:
         found = (await get(CANDIDATES_PATH)) or {}
         rows = [r for r in found.get("rows") or [] if isinstance(r, dict) and r.get("email")]
@@ -125,17 +149,18 @@ async def answer_stand_ins(candidates: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _record_lines(got: dict[str, Any]) -> list[str]:
-    """The two lists of the member's records, one row each."""
+def _record_lines(got: dict[str, Any], tz: Any = UTC) -> list[str]:
+    """The two lists of the member's records, one row each. Each date is the
+    day in the zone *tz*."""
     mine = [r for r in got.get("mine") or [] if isinstance(r, dict)]
     theirs = [r for r in got.get("for_others") or [] if isinstance(r, dict)]
     lines = [f"They answer for you ({len(mine)}):"]
     if not mine:
         lines.append("  Only you can answer the questions that agents address to you.")
     for r in mine:
-        until = _day(r.get("expires_at"))
+        until = _day(r.get("expires_at"), tz)
         row = (
-            f"- {_who(r, 'stand_in')} · since {_day(r.get('created_at')) or '?'}"
+            f"- {_who(r, 'stand_in')} · since {_day(r.get('created_at'), tz) or '?'}"
             f" · {('until ' + until) if until else 'no end date'}"
         )
         if r.get("holds_role") is False:
@@ -145,9 +170,9 @@ def _record_lines(got: dict[str, Any]) -> list[str]:
     if not theirs:
         lines.append("  Nobody lets you answer for them.")
     for r in theirs:
-        until = _day(r.get("expires_at"))
+        until = _day(r.get("expires_at"), tz)
         lines += [
-            f"- {_who(r, 'giver')} · since {_day(r.get('created_at')) or '?'}"
+            f"- {_who(r, 'giver')} · since {_day(r.get('created_at'), tz) or '?'}"
             f" · {('until ' + until) if until else 'no end date'}",
             f"  record_id: {r.get('id')}",
         ]
@@ -226,8 +251,7 @@ def _route_refusal(exc: GatewayRefusal, wrote: bool = True) -> str:
     raise exc
 
 
-@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False,
-           card_write=True)
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def add_answer_stand_in(stand_in: str, until: str = "") -> str:
     """Let ONE admin answer the agent questions that are addressed to the
     member. stand_in is the name or the email of the admin. Only another
@@ -235,10 +259,12 @@ async def add_answer_stand_in(stand_in: str, until: str = "") -> str:
     optional last day, YYYY-MM-DD, in the member's zone. With no until, the
     record has no end date. One card names the member, the admin, the end
     date and the effect, and nothing is written before the member approves.
-    A run that no person watches cannot do this. remove_answer_stand_in
-    undoes it."""
+    A run that no person watches cannot do this, and a chat that read outside
+    mail does not hold this tool. remove_answer_stand_in undoes it."""
     if no_person_present():
         return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(stand_in):
+        return f"add_answer_stand_in {ONE_ACT.replace('id', 'admin')}"
     got = await _read_list()
     if got is None:
         return _off(True)
@@ -270,8 +296,8 @@ async def add_answer_stand_in(stand_in: str, until: str = "") -> str:
     if not await _confirm(
         title="Let an admin answer for you?",
         detail=f"{name} · {end}",
-        context=_fields_block(
-            card, lead=f"{effect_line(name)} Each answer shows both names."),
+        context=_guard_card(
+            f"1 stand-in record. {effect_line(name)} Each answer shows both names.", card),
     ):
         return _not_confirmed()
     try:
@@ -310,17 +336,19 @@ def _pick_record(got: dict[str, Any], record_id: str, person: str) -> tuple[dict
             "answer_stand_ins. Nothing was changed.")
 
 
-@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False,
-           card_write=True)
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def remove_answer_stand_in(record_id: str = "", person: str = "") -> str:
     """End ONE stand-in record of the member. Pass the record_id from
     answer_stand_ins, or person: the name or the email of the other person
     of the record. That is the admin who answers for the member, or the
     member for whom the member answers. One card names both people and the
     effect, and nothing is written before the member approves. A run that no
-    person watches cannot do this. add_answer_stand_in gives a new record."""
+    person watches cannot do this, and a chat that read outside mail does not
+    hold this tool. add_answer_stand_in gives a new record."""
     if no_person_present():
         return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(record_id) or _many(person):
+        return f"remove_answer_stand_in {ONE_ACT.replace('id', 'record_id or person')}"
     got = await _read_list()
     if got is None:
         return _off(True)
@@ -339,12 +367,12 @@ async def remove_answer_stand_in(record_id: str = "", person: str = "") -> str:
         other = _who(row, "giver")
         card = {"giver": other, "stand_in": you}
         effect = f"You can then no longer answer agent questions that are addressed to {other}."
-    until = _day(row.get("expires_at"))
+    until = _day(row.get("expires_at"), await _member_tz()) if row.get("expires_at") else ""
     card["ends"] = until or "No end date"
     if not await _confirm(
         title="End this stand-in record?",
         detail=other,
-        context=_fields_block(card, lead=effect),
+        context=_guard_card(f"1 stand-in record ends. {effect}", card),
     ):
         return _not_confirmed()
     try:
