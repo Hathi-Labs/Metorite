@@ -2825,7 +2825,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **G5. "Are you sure?".** The tool reads the runs of the task (`GET /projects/tasks/{id}/agent-runs`). Approve closes the open run (`close_reviewed_run`). So when that run is live (`in_progress` or `awaiting`), the approve card starts with "Are you sure?". A 404 of that read means no run line. Request changes has no "Are you sure?".
 - **G6. `If-Match`.** The tool sends `If-Match` with the version it read before the card. A 412 gives "The task changed after the card. Read it again".
 - **After the card.** Each 409 and 403 gives one sentence. A 409 of SW-18b quotes the fixed `message` of the route. A 404 "Not Found" gives "Agent review is not on".
-- **G8. Rung and demo (§6d of `orchestration_playbook.md`).** Rung 2 of Agent review. The demo is task <n>, `Agent review · Rung 2 demo · the reviewer gets a bell and decides from the chat`, with the tag `Demo`. The demo script:
+- **G8. Rung and demo (§6d of `orchestration_playbook.md`).** Rung 2 of Agent review. The demo is task 5804, `Agent review · Rung 2 demo · the reviewer gets a bell and decides from the chat`, with the tag `Demo`. The demo script:
   1. On the pilot org, both review flags are on. A lead sets `review_required` on one project, as in Rung 1.
   2. An agent sets a task to done. The task lands in "In review", and the reviewer gets one bell.
   3. The reviewer asks the chat to request changes, with a comment. The chat shows one card, and the reviewer approves it.
