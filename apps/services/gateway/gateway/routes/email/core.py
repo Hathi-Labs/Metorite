@@ -1216,7 +1216,8 @@ async def _attachment_summaries(db: Any, message_ids: Any) -> dict[str, str]:
         return {}
     try:
         rows = (await db.execute(text(
-            "SELECT message_id, filename, mime_type FROM email_attachments "
+            # DISTINCT: a copy that a sync left names the file once (task 5779).
+            "SELECT DISTINCT message_id, filename, mime_type FROM email_attachments "
             "WHERE message_id::text = ANY(:ids) ORDER BY filename"
         ), {"ids": ids})).fetchall()
     except Exception:  # noqa: BLE001 — table optional / DB hiccup
@@ -1471,8 +1472,14 @@ async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            "SELECT id, filename, mime_type, size_bytes, download_url "
-            "FROM email_attachments WHERE message_id = :mid ORDER BY filename"
+            # Task 5779, the read guard: one row for each (filename, size),
+            # the oldest, so a copy that a sync left shows once.
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (filename, size_bytes)"
+            "  id, filename, mime_type, size_bytes, download_url "
+            " FROM email_attachments WHERE message_id = :mid"
+            " ORDER BY filename, size_bytes, created_at ASC NULLS LAST, id"
+            ") a ORDER BY filename"
         ),
         {"mid": message_id},
     )
@@ -1503,9 +1510,15 @@ async def _fetch_attachments_batch(
         return out
     result = await db.execute(
         text(
-            "SELECT message_id, id, filename, mime_type, size_bytes "
-            "FROM email_attachments WHERE message_id::text = ANY(:mids) "
-            "ORDER BY message_id, filename"
+            # Task 5779, the read guard: one row for each (filename, size)
+            # of a mail, the oldest, as in _fetch_attachments.
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (message_id, filename, size_bytes)"
+            "  message_id, id, filename, mime_type, size_bytes "
+            " FROM email_attachments WHERE message_id::text = ANY(:mids)"
+            " ORDER BY message_id, filename, size_bytes,"
+            "  created_at ASC NULLS LAST, id"
+            ") a ORDER BY message_id, filename"
         ),
         {"mids": [str(m) for m in message_ids]},
     )
