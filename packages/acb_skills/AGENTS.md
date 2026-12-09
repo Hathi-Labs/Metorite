@@ -298,6 +298,7 @@ not write a second copy of that seam. A bare test file name is under
    - Fence: `test_run_phase_event.py`.
 5l-1c2. step_narration.py -- the step lines of a long chat turn (task 5843, spec `projects_ai_chat.md` §24.13). Dark behind `CHAT_STEP_NARRATION_ORGS`.
    - `narration_event` is the ONE builder of the CUSTOM `step_narration` label, and its value is the fixed `{"on": True}`. Do not reuse the `progress` or `run_phase` events: the BFF route and the fold drop them.
+   - `STEP_LINE_PREFIX` (`[step] `) is the mark of a step line, and `strip_step_lines` is the ONE strip of the marks from the saved `content` (`gateway.chat_fold`). Unmarked text is always the answer.
    - `step_narration_on` is the ONE reader of the flag, and it fails closed. `orchestrator.executor._step_narration_slot` and `_step_narration_block` are its callers (orchestrator contract 22g).
    - Fence: `test_step_narration.py`.
 5l-1d. answer_claims.py -- the claim check of a chat answer (HRD-13, task 2992, spec `chat_failure_modes.md` §6 row HRD-13). Dark behind `CHAT_CLAIM_CHECK_ORGS`, and shadow only (D-HRD-6). It never edits `answer_check.py`, which `crm_platform.md` §18.11.2 owns.

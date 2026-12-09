@@ -282,10 +282,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      chat proxy and `chat_fold.py` stamp it the same way.
    - A step line of a long turn has one rule, `lib/stepNarration.ts`
      (task 5843, `projects_ai_chat.md` §24.13). Only a turn with the
-     `step_narration` mark has step lines, and only a short text before a
-     read of `placementOf` or a hand-off is one. `splitStepLines` blanks each
-     line in the body and keeps its index, because the cutoffs count the
-     segments. `MessageBubble` draws the lines in the flow while the turn
+     `step_narration` mark has step lines, and only a line that the model
+     marks `[step]` is one. Unmarked text is always the answer. Never guess
+     a step line from the shape of a text. `splitStepLines` takes each
+     marked line out of the body and keeps each segment index, because the
+     cutoffs count the segments. `MessageBubble` draws the lines in the flow while the turn
      works, and in the trail after it. Fences: `stepNarration.test.ts` and
      `e2e/chat-step-narration.spec.ts`.
    - `components/RecommendedBadge.tsx` is the one mark of a recommended

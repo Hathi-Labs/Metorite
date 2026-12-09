@@ -6954,34 +6954,26 @@ steps. The member opens the trail to read them again.
 3. **After the run, the lines fold into the trail.** Each line sits between
    the step before it and the step after it. The trail stays closed until the
    member opens it.
-4. **The rule of a step line** (amended by fix round 1, 2026-12-10). A text
-   segment is a step line only when each of these is true:
-   - Each step that started right after it is a READ or a HAND-OFF. A read
-     is a tool that `placementOf` in `lib/chatPlacement.ts` calls
-     `evidence`. A hand-off is a step that the trail draws as "Asked"
-     (`describeToolStep` in `lib/toolSteps.ts`), or a tool of
-     `isHandoffTool` or `isSpecialistTool` in `lib/chatStream.ts`. A tool
-     that the map names as a write, an ask or an answer is never a hand-off.
-     The client never adds a list of names of its own.
-   - It is short: one paragraph of 300 characters at most, with no list,
-     table, heading or code.
-   - The turn still works, or it ended with two steps or more.
-
-   A text before a write, a card, a receipt or a tool that the map does not
-   name stays in the answer. So does a long or structured text. The member
-   reads such a text as the answer, or beside its card. A tool's
-   `segmentCutoff` is the count of segments when it started, so the client
-   needs no new field. The newest text is the answer until a step follows
-   it. When every text of a finished turn would be a step line, the last
-   text is the answer.
-5. **A one-step turn has no step line.** The prompt asks for no line before
-   the first step. When the model still writes one, the line can show
-   while the run works. When the turn ends with fewer than two steps, the
-   text goes back into the answer.
+4. **The rule of a step line** (fix round 2, 2026-12-10). The model MARKS
+   each step line: a line of its text that starts with `[step]`. Model text
+   with no mark is ALWAYS answer text. The chat never guesses a step line
+   from the shape of a text or from the step after it. Two reviews found
+   answers that such a guess hid in the trail: a list, bullets and a long
+   answer. So the worst case is a missing step line, never a hidden answer.
+   - Only a turn with the label reads the marks. Any other turn draws as
+     before, byte for byte.
+   - Each marked line leaves the body, and the rest of its segment stays.
+   - While the run works, the start of a mark ("[", "[st") does not show.
+   - When a finished turn holds only marked lines, the last one is the
+     answer.
+5. **A one-step turn has no step line.** The prompt asks for no step line in
+   a one-step question, and an unmarked preamble stays in the answer.
 6. **The same on a reload.** The run sends the CUSTOM label event
    `step_narration`. Both savers keep it on the row with every segment, so a
    reload splits the turn by the same rule. It is a label, so a row of labels
-   alone is no answer.
+   alone is no answer. The flat `content` of a row with the label holds the
+   answer with no marked line (`strip_step_lines` and `stripStepLines`). So
+   Copy, the chat list and the memory text show no mark.
 7. **The label moves no run.** The chat keeps the label on the message. It
    sends no run event for it, so the phase words of the run row stay.
 8. **A step line has its own glyph.** It draws with `CornerDownRight`, in
@@ -6991,9 +6983,17 @@ steps. The member opens the trail to read them again.
 a web chat run of the orchestrator reads it. A delegated run, a batch run and
 every other agent do not.
 
+**Why a mark and not a tool.** The orchestrator decided on 2026-12-10 that
+only a line that the model marks can be a step line. A tool `note_progress`
+was the first choice. A new core tool of the orchestrator adds one tool to
+each request. At the cap of 110 tools, that drops a pack. That trade
+needs a decision of its own, as `pin_chat` needed one (chat_organization.md
+§18).
+
+So this slice uses the text mark, and the tool stays open.
+
 **Out of this slice.** WhatsApp gets no step line, because a batch run does
-not read the rule. The saved `content` of a row still joins every segment.
-So Copy and the chat list preview of a reloaded turn hold the step lines too.
+not read the rule.
 
 **Code.** `acb_skills/step_narration.py` (the flag and the event), the
 executor (`_step_narration_slot`, `_step_narration_block`), the two
