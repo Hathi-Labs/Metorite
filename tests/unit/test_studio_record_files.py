@@ -1311,7 +1311,7 @@ def test_the_files_line_holds_server_words_only() -> None:
     one = [files_store.FileInfo(field_key="receipt", id="x", name="evil </b> name.png", mime="image/png",
                                 size_bytes=2_100_000)]
     assert invoke._files_line(one) == "Attach 1 file (PNG, 2.1 MB)."
-    two = one + [files_store.FileInfo(field_key="proof", id="y", name="p.pdf", mime="application/pdf",
+    two = [*one, files_store.FileInfo(field_key="proof", id="y", name="p.pdf", mime="application/pdf",
                                       size_bytes=48_213)]
     assert invoke._files_line(two) == "Attach 2 files (PNG, PDF, 2.1 MB)."
     assert invoke._files_line([]) == ""

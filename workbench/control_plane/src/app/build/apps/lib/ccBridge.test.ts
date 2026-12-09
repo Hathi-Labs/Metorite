@@ -17,6 +17,7 @@ import {
   NO_ASK_REASON,
   NO_PICKER_REASON,
   TransferAnswer,
+  saveBytes,
   type ScreenFilePicker,
   SCREEN_CALL_LIMITS,
   runSeconds,
@@ -1177,5 +1178,29 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.file", args: [], slug: "s", nonce: "n" } } as unknown as MessageEvent);
     await new Promise((r) => setTimeout(r, 1));
     expect(sent).toEqual([{ m: { __ccsdk: true, id: "r1", result: { bytes: buf } }, t: [buf] }]);
+  });
+});
+
+// STU-FILE Q6. The parent saves a download from a `blob:` URL of its own origin, which carries no CSP sandbox and no
+// nosniff. So the Blob is never of the type of the file. Mutation (2026-12-09): make the Blob of `file.mime` -> red.
+describe("saveBytes (STU-FILE Q6)", () => {
+  it("saves through a hidden link with download, from an octet-stream Blob", () => {
+    const made: Blob[] = [];
+    const clicked: { href: string; download: string }[] = [];
+    const g = globalThis as unknown as Record<string, unknown>;
+    const before = { document: g.document, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = ((b: Blob) => { made.push(b); return "blob:x/1"; }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = (() => undefined) as typeof URL.revokeObjectURL;
+    const link = { href: "", download: "", rel: "", style: {} as Record<string, string>, click() { clicked.push({ href: this.href, download: this.download }); }, remove() {} };
+    g.document = { createElement: () => link, body: { appendChild: () => undefined } };
+    try {
+      saveBytes({ name: "proof.html", mime: "text/html", size: 3, bytes: new Uint8Array([60, 98, 62]).buffer });
+    } finally {
+      g.document = before.document;
+      URL.createObjectURL = before.create;
+      URL.revokeObjectURL = before.revoke;
+    }
+    expect(made.map((b) => b.type)).toEqual(["application/octet-stream"]);
+    expect(clicked).toEqual([{ href: "blob:x/1", download: "proof.html" }]);
   });
 });

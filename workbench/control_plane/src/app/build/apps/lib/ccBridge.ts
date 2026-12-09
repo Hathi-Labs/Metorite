@@ -880,10 +880,12 @@ export class TransferAnswer {
 /**
  * STU-FILE Q6. Save the bytes of a file to the disk of the member: a hidden link of the parent with a
  * `blob:` URL of this origin and the `download` attribute. The frame has `allow-scripts` only, so it
- * cannot start a download itself.
+ * cannot start a download itself. The Blob is `application/octet-stream`, never the type of the file:
+ * a `blob:` URL of this origin carries no `Content-Security-Policy: sandbox` and no `nosniff`, so the
+ * browser must never render it. The name of the download keeps the extension.
  */
 export function saveBytes(file: FileBytes): void {
-  const url = URL.createObjectURL(new Blob([file.bytes], { type: file.mime || "application/octet-stream" }));
+  const url = URL.createObjectURL(new Blob([file.bytes], { type: "application/octet-stream" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = file.name || "file";
