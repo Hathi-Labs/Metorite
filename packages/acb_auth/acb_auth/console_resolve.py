@@ -194,6 +194,7 @@ __all__ = [
     "create_order_on_console",
     "decide_on_console",
     "embeddings_on_console",
+    "images_on_console",
     "invalidate",
     "invite_member_on_console",
     "is_wired",
@@ -2991,6 +2992,88 @@ async def embeddings_on_console(
         async with client:
             response = await client.post(
                 f"{base}/v1/embeddings", headers=headers, json=payload
+            )
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+
+    status = response.status_code
+    if status >= 500 or status in (401, 408, 429):
+        raise ConsoleRouterUnavailable(f"HTTP {status}")
+
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    return status, body
+
+
+#: The ONE tier that names a picture (`016_tier_task.sql` binds it to the
+#: `image` task). The door bills one unit for each picture that it returns.
+IMAGE_TIER = "tier-image"
+
+#: A picture takes longer than a chat turn. The Console gives each step of its
+#: chain 120 s, so this bound is longer, and it is still finite.
+_IMAGES_TIMEOUT_SECONDS = 180.0
+
+
+async def images_on_console(
+    payload: dict[str, Any],
+    *,
+    member: str | None = None,
+    #: Whether the gateway VERIFIED that member (H-73). A cap may key on it.
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+    run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/images/generations`` door for a picture.
+
+    STU-LOGO (task 5588). ``payload`` is ``{"model": "tier-image", "prompt":
+    ..., "n": 1}``. The door refuses any other field (``extra="forbid"``), and
+    in particular a ``size``, so the caller sends none.
+
+    Returns the Console's ``(status_code, body)``, and raises
+    :class:`ConsoleRouterUnavailable` when no answer was produced. The line
+    between the two is the one :func:`embeddings_on_console` draws.
+
+    🔴 **The credential path is the chat client's, exactly.** The same
+    :func:`router_is_wired` gate, the same :func:`router_credential` pick and
+    the same :func:`_attribution_headers`. A second credential picker here
+    would be the second Console client this module forbids.
+
+    ⚠️ **THERE IS NO RETRY.** The Console CHARGES each picture that it
+    returns, so a blind retry of a request that succeeded bills twice.
+    """
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+
+    settings = get_settings()
+    base = settings.customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+
+    # The same local refusal the chat and decide clients make.
+    _require_proven_member_on_deployment(kind, member, member_proven)
+
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(
+        _attribution_headers(
+            member=member, agent=agent, module_slug=module_slug, run_id=run_id,
+            member_proven=member_proven, build_id=build_id,
+        )
+    )
+
+    try:
+        client = _new_http_client(_IMAGES_TIMEOUT_SECONDS)
+        async with client:
+            response = await client.post(
+                f"{base}/v1/images/generations", headers=headers, json=payload
             )
     except Exception as exc:
         raise ConsoleRouterUnavailable(str(exc)[:200]) from exc

@@ -1471,6 +1471,17 @@ def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
     assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
 
 
+def test_off_the_logo_flag_a_new_logo_gets_mains_refusal() -> None:
+    with_logo = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    got = store.dark_key_errors(with_logo, None, {"logo": False})
+    assert [(e.path, e.message) for e in got] == [("$.logo", _main_unknown_key("$.logo", "logo"))]
+    assert store.dark_key_errors(with_logo, None, {"logo": True}) == []
+    stored = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    assert store.dark_key_errors(dict(stored), stored, {"logo": False}) == []
+    assert [e.path for e in store.dark_key_errors({**stored, "logo": "000000000000"}, stored, {"logo": False})] == [
+        "$.logo"]
+
+
 def _folder_save(open_keys: dict[str, bool]) -> tuple[Any, _FakeDb]:
     """One folder save (``save_draft_tree``) of :func:`_samples_draft` over a stored draft with no samples, on
     the fake database. Answers the refusal or None, and the database."""
@@ -1509,10 +1520,12 @@ def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(mo
     org = "22222222-2222-4222-8222-222222222222"
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", org if on else "")
     user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
                        organization_id=org)
     keys = route._dark_keys_open(user)["open_keys"]
     assert keys["samples"] is on
+    assert keys["logo"] is on
     src = inspect.getsource(route)
     assert src.count("**_dark_keys_open(user)") == 3
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src
