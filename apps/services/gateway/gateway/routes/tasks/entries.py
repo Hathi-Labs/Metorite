@@ -444,9 +444,11 @@ _MINE_FOR_UPDATE_SQL = (
 #: The ONE rule of who sees an entry (§4.1, D138 Q2), in two arms: the
 #: owner, or a member with an attendee row that names them in
 #: `member_email`. The attendee arm reads `member_email` only, so a guest row
-#: never matches a member.
+#: never matches a member. CE-10g: the attendee arm never matches a synced
+#: copy (`external`). The copy is the owner's alone, and it may be a private
+#: event at Google or Outlook. Fence: ``test_calendar_private_events_r8.py``.
 OWNER_ARM = "e.owner_email = :me"
-ATTENDEE_ARM = "x.member_email = :me"
+ATTENDEE_ARM = "x.member_email = :me AND e.kind <> 'external'"
 
 
 def _visible_ids(conditions: tuple[str, ...]) -> str:

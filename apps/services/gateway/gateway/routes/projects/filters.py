@@ -2273,7 +2273,7 @@ def _pull_request_exists(condition: str) -> str:
     )
 
 
-def agent_focus_clause(focus: str) -> str:
+def agent_focus_clause(focus: str, *, stand_in_role: bool = False) -> str:
     """The WHERE predicate of one agent-strip focus, over the task alias ``t``.
 
     ⚠️ **ONE text for the strip and the list.** ``agent_summary`` counts the
@@ -2303,6 +2303,11 @@ def agent_focus_clause(focus: str) -> str:
     While ``agent_runs_enabled`` is off the three run foci keep nothing, as
     the cards show no pill. The two pull request foci do not read the flag.
     An unknown focus is a ``ValueError``: the route turns it into a 422.
+
+    SW-121e (Q24d). ``waiting`` reads ``person_may_answer_sql`` under the
+    ``agent_runs.ReaderRule`` of the bound tenant. *stand_in_role* is the
+    answer of ``agent_runs.holds_stand_in_role`` for the caller's session.
+    With ``AGENT_ANSWER_ADDRESSEE_ORGS`` off, the text is the one of ``main``.
     """
     if focus == "free":
         return unheld_clause()
@@ -2324,15 +2329,18 @@ def agent_focus_clause(focus: str) -> str:
             from gateway.routes.projects.agent_runs import (
                 listed_question_sql,
                 person_may_answer_sql,
+                reader_rule,
             )
 
             # The pill row names its run `run_id`. A task has one open run at
             # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
             # the task is the run of the pill. AP-16 reads the run id for the
             # person that the open question is for.
+            rule = reader_rule(current_tenant(),
+                               stand_in_role="TRUE" if stand_in_role else "FALSE")
             return _state_exists(
                 "s.state = 'awaiting' AND "
-                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id', rule=rule)}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"
@@ -2357,7 +2365,7 @@ def agent_focus_clause(focus: str) -> str:
 
 
 def agent_filter_clauses(
-    agent_focus: str | None, agent_worked: bool, me: str,
+    agent_focus: str | None, agent_worked: bool, me: str, *, stand_in_role: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE pieces and bind params of the two agent filters (task #986).
 
@@ -2365,6 +2373,8 @@ def agent_filter_clauses(
     the rows that the board shows. An unknown focus is a **422** that lists the
     allowed values. *me* is the SESSION's member (``actor(user)``), never a
     name from the request (R11). Neither filter is in a saved view.
+    *stand_in_role* is ``agent_runs.holds_stand_in_role`` of the same session
+    (SW-121e).
     """
     clauses: list[str] = []
     params: dict[str, Any] = {}
@@ -2375,7 +2385,7 @@ def agent_filter_clauses(
                 detail=(f"Unknown agent focus '{agent_focus}'."
                         f" One of: {list(AGENT_FOCI + HOLD_FOCI)}."),
             )
-        clauses.append(agent_focus_clause(agent_focus))
+        clauses.append(agent_focus_clause(agent_focus, stand_in_role=stand_in_role))
         params[AGENT_FOCUS_ME] = me.strip().lower()
     if agent_worked:
         from gateway.routes.projects.agent_worked import agent_worked_sql

@@ -96,6 +96,8 @@ NO_REACH: dict[str, str] = {
                          "consent counts the module and the writes of each action"),
     "ObjectDef.notes_of": ("names the parent of a notes object (D22b-1). The `on` relation "
                            "carries the link, and the fields part reads it"),
+    "ObjectDef.samples": ("the sample rows of the preview of the Studio IDE (STU-CF-R3). Only the draft "
+                          "of the owner shows them. A viewer and the live door never read them"),
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -206,6 +208,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "append_only": "none", "writer": "none",
         # D22b-1: the parent of a notes object. Its `on` field carries the link.
         "notes_of": "none",
+        # STU-CF-R3: sample rows for the preview only. No live read or write reads them.
+        "samples": "none",
     },
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",

@@ -119,7 +119,7 @@ function wait(seconds: number | null): string {
 /** The refusals that the lookup and the approve share. Null for another. */
 function shared(status: number, code: string | null, retryAfter: number | null): Failure | null {
   if (status === 404) {
-    return { kind: "off", text: "Local connectors are not on for your organization." };
+    return { kind: "off", text: "Connecting a computer is not on for your organization." };
   }
   if (status === 429 && code === "paused") {
     return {
@@ -180,7 +180,7 @@ export function approveFailure(
     // accept a notice that the admin never read.
     return {
       kind: "notice_changed",
-      text: "The data notice changed. Reload the page to read the new text, then pair again.",
+      text: "The data notice changed. Reload the page to read the new text, then connect again.",
     };
   }
   if (status === 409 && code === "name_taken") {
@@ -246,6 +246,26 @@ export const KIND_FACT_LABEL = "Connects to";
 
 export function isBcKind(kind: string | null | undefined): boolean {
   return (kind ?? "").trim().toLowerCase() === BC_KIND;
+}
+
+/**
+ * The short word of a kind, for a title: "Connect Tally from OFFICE-PC".
+ * `KIND_LABEL` says "TallyPrime" and "Business Central (on-premises)", which
+ * is longer than the owner's title, so this small table stays beside it.
+ */
+const KIND_SHORT: Record<string, string> = { tally: "Tally", [BC_KIND]: "Business Central" };
+
+/**
+ * LCJ-2 (task 5679): the title of the approval step. The kind comes from the
+ * kind table, and the product from the brand layer. A kind with no entry
+ * shows as the server sent it. With no kind, the title is the plain default.
+ */
+export function connectTitle(kind: string | null | undefined, machine: string | null | undefined): string {
+  const k = (kind ?? "").trim();
+  if (!k) return "Connect a computer";
+  const what = KIND_SHORT[k.toLowerCase()] ?? k;
+  const where = (machine ?? "").trim();
+  return where ? `Connect ${what} from ${where}` : `Connect ${what}`;
 }
 
 /** The kind in words, for the approval screen and the connection sheet. */
@@ -392,7 +412,7 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
 
 export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
   return (
-    `This replaces the connector on ${clash.machine || name}. The program there stops until you pair it again. ` +
+    `This replaces the connector on ${clash.machine || name}. The program there stops until you connect it again. ` +
     "This form sets who may use it again."
   );
 }

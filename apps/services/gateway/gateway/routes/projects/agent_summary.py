@@ -190,6 +190,7 @@ from gateway.routes.projects.agent_runs import (
     REVIEW_PR_MAX,
     REVIEW_PR_PATTERN,
     RUN_TOPOLOGIES,
+    holds_stand_in_role,
     may_end_any,
 )
 from gateway.routes.projects.analytics import cycle_cte_sql
@@ -278,7 +279,9 @@ async def agent_summary(
         sql = _SUMMARY_SQL.format(
             visible=task_visibility_clause(vis),
             triage=triage_exclusion_clause(),
-            **{focus: agent_focus_clause(focus) for focus in AGENT_FOCI},
+            # SW-121e: the role test of a stand-in comes from the session.
+            **{focus: agent_focus_clause(focus, stand_in_role=holds_stand_in_role(user))
+               for focus in AGENT_FOCI},
         )
         row = (await db.execute(text(sql), {
             **vis.params,

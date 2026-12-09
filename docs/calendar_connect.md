@@ -102,6 +102,11 @@ calendar list. Hiding it deletes nothing, and the sync goes on.
 
 ### Microsoft 365 (Entra)
 
+When the company of a member blocks user consent, Microsoft says "Need
+admin approval". Metorite then shows the admin consent link in Calendar
+settings, and a **Copy note for my admin** button. The server sends the
+client ID of the link.
+
 A member with a work or school account can send you this note:
 
 > Please approve the Metorite app for these delegated permissions:

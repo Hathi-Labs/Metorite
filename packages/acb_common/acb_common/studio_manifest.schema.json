@@ -835,6 +835,15 @@
           "title": "Rules",
           "type": "array"
         },
+        "samples": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 8,
+          "title": "Samples",
+          "type": "array"
+        },
         "writer": {
           "anyOf": [
             {
