@@ -23,6 +23,7 @@
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
+import { callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -63,6 +64,12 @@ export interface ToolStep {
    * until the member opens it, also while it runs ({@link startsOpen}).
    */
   terminal?: "python" | "shell";
+  /** A Studio code save: the files it wrote, for the code blocks of the detail. */
+  files?: StudioFileChange[];
+  /** A Studio check of the screens: the lines of its terminal box. */
+  check?: StudioCheckView;
+  /** The detail holds nothing raw: it draws no argument list, and no tool output. */
+  plain?: true;
 }
 
 /** The longest target drawn on the one-line row. The detail shows the rest. */
@@ -261,6 +268,36 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   studio_workflow_save: { kind: "edit", verb: V.save, object: "a workflow" },
   studio_workflow_build: { kind: "edit", verb: V.build, object: "a workflow" },
   studio_workflow_module: { kind: "edit", verb: V.save, object: "a code module" },
+  // ── The rest of the Studio tools: a sentence for each, never "Used studio …" ──
+  studio_validate: { kind: "think", verb: V.check, object: "the app" },
+  studio_outline: { kind: "read", verb: V.read, object: "the outline of the app" },
+  studio_skill_list: { kind: "read", verb: V.list, object: "the skills" },
+  studio_skill_save: { kind: "edit", verb: V.save, object: "a skill" },
+  studio_skill_state: { kind: "edit", verb: V.change, object: "the state of a skill" },
+  studio_skill_repair: { kind: "edit", verb: V.update, object: "a skill" },
+  studio_skill_undo: { kind: "edit", verb: V.undo, object: "a skill change" },
+  studio_skill_share: { kind: "edit", verb: V.change, object: "who can use a skill" },
+  studio_publish: { kind: "edit", verb: V.update, object: "the live version of the app" },
+  studio_delete_package: { kind: "edit", verb: V.delete, object: "an app" },
+  studio_template_list: { kind: "read", verb: V.list, object: "the app templates" },
+  studio_create_from_template: { kind: "edit", verb: V.create, object: "an app from a template" },
+  studio_package_get: { kind: "read", verb: V.read, object: "the app" },
+  studio_record_list: { kind: "read", verb: V.list, object: "the records of the app" },
+  studio_record_create: { kind: "edit", verb: V.add, object: "a record" },
+  studio_record_update: { kind: "edit", verb: V.update, object: "a record" },
+  studio_record_delete: { kind: "edit", verb: V.delete, object: "a record" },
+  studio_app_read: { kind: "read", verb: V.read, object: "the app" },
+  studio_request_approval: { kind: "other", verb: V.ask, object: "for approval of the app" },
+  studio_list_approvals: { kind: "read", verb: V.list, object: "the approvals" },
+  studio_approve: { kind: "other", verb: V.complete, object: "an approval" },
+  studio_reject: { kind: "other", verb: V.complete, object: "a rejection" },
+  studio_install_package: { kind: "edit", verb: V.add, object: "the app to your workspace" },
+  studio_connection_ask: { kind: "other", verb: V.ask, object: "you to connect an account" },
+  studio_workflow_publish: { kind: "edit", verb: V.update, object: "the live version of a workflow" },
+  studio_workflow_live: { kind: "edit", verb: V.change, object: "if a workflow runs" },
+  studio_view_manage: { kind: "edit", verb: V.change, object: "a view of the app" },
+  studio_check_look: { kind: "run", verb: V.check, object: "how the app looks" },
+  studio_logo: { kind: "edit", verb: V.create, object: "the app logo" },
   // PAR-9 (task 3950): the Custom Apps of the App Workshop, noun-first names too.
   custom_app_read: { kind: "read", verb: V.read, object: "a custom app" },
   custom_app_save: { kind: "edit", verb: V.save, object: "a custom app" },
@@ -387,7 +424,8 @@ export function startsOpen(event: Pick<ToolEvent, "name" | "args" | "status" | "
  */
 export function eventFailed(event: Pick<ToolEvent, "name" | "args" | "status" | "subAgentName" | "result" | "mcp">): boolean {
   if (event.status === "error") return true;
-  return event.status === "done" && isComputeRunTool(bareToolName(event.name))
+  const bare = bareToolName(event.name);
+  return event.status === "done" && (isComputeRunTool(bare) || bare.startsWith("studio_"))
     && describeToolStep(event).status === "failed";
 }
 
@@ -663,6 +701,22 @@ export function describeToolStep(
     return delegateStep(status, slug, args, agentKey);
   }
 
+  // ── An AI Studio tool: the file, the lines, the check (`studioSteps.ts`) ───
+  const studio = describeStudioStep(bare, args, event.result, status);
+  if (studio) {
+    return {
+      kind: studio.kind,
+      status: studio.status ?? status,
+      label: studio.label,
+      ...(studio.target ? { target: studio.target } : {}),
+      ...(studio.files ? { files: studio.files } : {}),
+      ...(studio.check ? { check: studio.check } : {}),
+      // Plain words only when the step has its own detail. Any other step draws
+      // the arguments and the result, so the reason of a refusal shows.
+      ...(studio.files || studio.check ? { plain: true as const } : {}),
+    };
+  }
+
   // ── Files ─────────────────────────────────────────────────────────────────
   const path = pathOf(args);
   if (/^(write_artifact|write_file|create_file|save_file)$/.test(bare)) {
@@ -704,6 +758,16 @@ export function describeToolStep(
   if (named) {
     const q = str(args.query) ?? str(args.q) ?? str(args.search);
     const terminal = isTerminalCodeTool(bare) ? terminalOf(args, event.result) : null;
+    // A Studio write that the server refused, or that the member stopped, is no done act.
+    if (bare.startsWith("studio_") && status !== "running") {
+      const doneLabel = phrase(named.verb, "done", named.object);
+      if (notApproved(event.result)) {
+        return { kind: "other", status: "done", label: didNotLabel(doneLabel, bare) };
+      }
+      if (callFailed(event.result, status)) {
+        return { kind: named.kind === "read" ? "read" : "other", status: "failed", label: couldNotLabel(doneLabel, bare) };
+      }
+    }
     return {
       kind: named.kind,
       status,

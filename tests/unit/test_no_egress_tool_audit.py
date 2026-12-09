@@ -738,7 +738,8 @@ async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
 
 #: Each text that a held run reads. None may claim what the code does not do.
 _HELD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
-               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER")
+               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER",
+               "EGRESS_HELD_PROGRAM_ANSWER")
 
 
 @pytest.mark.parametrize("name", _HELD_TEXTS)
