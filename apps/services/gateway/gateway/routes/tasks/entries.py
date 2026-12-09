@@ -575,7 +575,8 @@ _NOT_SHADOWED_INVITE = (
 #: before a cancelled one, then the copy that I answered best (CE-18), then a
 #: fixed order. Two rows of ONE calendar of one account are the
 #: provider's own two events, so both stay. Two calendars of one account may
-#: hold the same meeting (CE-10e), so one copy shows. A row from before CE-10e
+#: hold the same meeting (CE-10e), so one copy shows: the copy of the
+#: member's own (primary) calendar first. A row from before CE-10e
 #: has no calendar, and such a pair of one account both stay. The two copies
 #: must also start together. A stranger who knows a UID can put an event with it in one
 #: account, and one account may not hold a move yet. In each case both show.
@@ -597,10 +598,10 @@ _NOT_SECOND_COPY = (
     "OR t.external_calendar_id <> e.external_calendar_id) "
     "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
     "AND t.start_date IS NOT DISTINCT FROM e.start_date "
-    f"AND (t.status = 'cancelled', {_answer_rank('t')}, t.source, t.connection_id, "
-    "COALESCE(t.external_calendar_id, '')) "
-    f"< (e.status = 'cancelled', {_answer_rank('e')}, e.source, e.connection_id, "
-    "COALESCE(e.external_calendar_id, ''))))"
+    "AND (t.status = 'cancelled', COALESCE(t.external_calendar_primary, true) = false, "
+    f"{_answer_rank('t')}, t.source, t.connection_id, COALESCE(t.external_calendar_id, '')) "
+    "< (e.status = 'cancelled', COALESCE(e.external_calendar_primary, true) = false, "
+    f"{_answer_rank('e')}, e.source, e.connection_id, COALESCE(e.external_calendar_id, ''))))"
 )
 
 # ── One meeting from two senders (CE-16k, §8.4 rule 3) ─────────────────────

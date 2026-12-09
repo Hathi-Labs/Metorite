@@ -302,7 +302,8 @@ async def test_r8_a_calendar_that_went_away_is_skipped_and_listed_again(world) -
     out = await _sync(world, cid)
     assert out.status == "ok", out
     meta = _meta(world, cid).provider_meta
-    assert meta.get("calendars") in ("", None)  # the next sync lists again
+    # The failed calendar stays on the list, so the member can still untick it.
+    assert [c["id"] for c in json.loads(meta["calendars"])] == [PRIMARY, TEAM]
     assert "p1" in _rows(world)
 
 
@@ -315,6 +316,30 @@ async def test_r8_one_google_event_in_two_calendars_is_one_row(world) -> None:
     await _two_syncs(world, cid)
     rows = _rows(world)
     assert set(rows) == {"both"} and rows["both"].external_calendar_id == PRIMARY
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_an_event_moved_into_an_earlier_calendar_keeps_its_row(world) -> None:
+    """Google keeps the id on "Move to". The primary reads first, then the team
+    calendar reports the event gone. The row must stay, now in the primary."""
+    gone = {"kind": "calendar#event", "id": "mv", "status": "cancelled"}
+    _routes(world,
+            primary=[answer(_page("P-1")), answer(_page("P-1b")),
+                     answer(_page("P-2", _ev("mv", "Moved", etag="2")))],
+            team=[answer(_page("T-1", _ev("mv", "Moved"))), answer(_page("T-2", gone))])
+    cid = await _connect(world, ANA)
+    await _two_syncs(world, cid)
+    assert _rows(world)["mv"].external_calendar_id == TEAM
+    out = await _sync(world, cid)
+    assert out.status == "ok", out
+    rows = _rows(world)
+    assert "mv" in rows and rows["mv"].external_calendar_id == PRIMARY
+    # Later, a delete from the primary calendar removes it.
+    world.http.on("GET", "/calendars/primary/events", answer(_page("P-3", dict(gone))))
+    world.http.on("GET", f"/calendars/{TEAM}/events", answer(_page("T-3")))
+    await _sync(world, cid)
+    assert "mv" not in _rows(world)
 
 
 @pytest.mark.asyncio
@@ -377,9 +402,38 @@ async def test_r8_one_meeting_in_two_calendars_of_one_account_shows_once(world) 
     async with _scope(world), tenant_session(world.org) as db:
         rows = await read_my_entries(db, ANA, start - timedelta(days=1), start + timedelta(days=1),
                                      invites=True)
-    ids = sorted(r.get("external_id") or r["title"] for r in rows if r.get("kind") == "external")
-    titles = [r["title"] for r in rows if r.get("kind") == "external"]
-    assert len(titles) == 2, ids  # "meet@x" once, "solo@x" once
+    ext = [r for r in rows if r.get("kind") == "external"]
+    assert len(ext) == 2, ext  # "meet@x" once, "solo@x" once
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_copy_of_my_own_calendar_wins_over_a_shared_one(world) -> None:
+    """A delegate sees one meeting in the manager's calendar (no seat) and in
+    their own (needs an answer). The own copy shows, with its answer prompt."""
+    from acb_common.db import tenant_session
+    from gateway.calendar_sync.writer import apply_changes
+    from gateway.connections import store
+    from gateway.routes.tasks.entries import read_my_entries
+
+    cid = await _connect(world, ANA)
+    start = datetime(2026, 11, 18, 10, tzinfo=UTC)
+
+    def ev(eid: str, **kw: Any) -> RemoteEvent:
+        return RemoteEvent(external_id=eid, title=eid, etag="e", starts_at=start,
+                           ends_at=start + timedelta(hours=1), ical_uid="meet@x", **kw)
+
+    async with tenant_engine_scope(_dsn(world.p)), tenant_session(world.org) as db:
+        conn = await store.lock_by_id(db, world.org, cid)
+        # The shared calendar sorts first and is read first: its copy has no seat.
+        await apply_changes(db, world.org, conn, "google", SyncResult(
+            [ev("A-shared")], "c", False), calendar_id="aaa-boss", primary=False)
+        await apply_changes(db, world.org, conn, "google", SyncResult(
+            [ev("Z-mine", my_rsvp="needs_action")], "c", False), calendar_id="zzz-me", primary=True)
+    async with _scope(world), tenant_session(world.org) as db:
+        rows = await read_my_entries(db, ANA, start - timedelta(days=1), start + timedelta(days=1),
+                                     invites=True)
+    assert [r["title"] for r in rows if r.get("kind") == "external"] == ["Z-mine"]
 
 
 @pytest.mark.asyncio

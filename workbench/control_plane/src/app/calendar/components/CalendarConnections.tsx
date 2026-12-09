@@ -460,6 +460,7 @@ export function ConnectedCalendarsSection({
   const [pushLines, setPushLines] = useState<Record<string, string>>({});
   const pushInFlight = useRef(false);
   const [tickingId, setTickingId] = useState<string | null>(null);
+  const tickInFlight = useRef(false);
   const [tickLines, setTickLines] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState<CalendarConnection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -503,7 +504,9 @@ export function ConnectedCalendarsSection({
   }
 
   async function toggleCalendar(row: CalendarConnection, calendarId: string, on: boolean) {
-    if (tickingId) return;
+    // One request at a time. A ref, so two clicks in one render cannot both send.
+    if (tickInFlight.current) return;
+    tickInFlight.current = true;
     setTickingId(row.id);
     setTickLines((m) => {
       const { [row.id]: _gone, ...rest } = m;
@@ -516,6 +519,7 @@ export function ConnectedCalendarsSection({
       setTickLines((m) => ({ ...m, [row.id]: r.message }));
     }
     setTickingId(null);
+    tickInFlight.current = false;
     refreshConnections();
   }
 

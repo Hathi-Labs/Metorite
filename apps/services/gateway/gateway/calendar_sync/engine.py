@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -43,7 +43,12 @@ from gateway.calendar_sync.provider import (
     SourceError,
     Window,
 )
-from gateway.calendar_sync.writer import DROP_CALENDARS_SQL, WriteStats, apply_changes
+from gateway.calendar_sync.writer import (
+    DROP_CALENDARS_SQL,
+    MOVE_SQL,
+    WriteStats,
+    apply_changes,
+)
 from gateway.connections import store
 
 _log = get_logger("calendar_sync.engine")
@@ -224,11 +229,25 @@ async def _write(
         added = updated = removed = 0
         new_cursors = {k: v for k, v in connections.cursors(locked).items()
                        if k in read} if not full else {}
-        for cal_id, is_primary, result in plan.reads:
-            if cal_id in off:
-                continue
+        reads = [r for r in plan.reads if r[0] not in off]
+        # An event that one calendar reports gone and another reports live has
+        # MOVED (Google keeps the id across "Move to"). Its delete is dropped,
+        # and the live calendar takes the row over below.
+        live: dict[str, tuple[str, bool]] = {}
+        for cal_id, is_primary, result in reads:
+            for ev in result.changes:
+                if not ev.deleted:
+                    live.setdefault(ev.external_id, (cal_id, is_primary))
+        moved: dict[str, tuple[str, bool]] = {}
+        for cal_id, is_primary, result in reads:
+            keep = []
+            for ev in result.changes:
+                if ev.deleted and ev.external_id in live and live[ev.external_id][0] != cal_id:
+                    moved[ev.external_id] = live[ev.external_id]
+                    continue
+                keep.append(ev)
             stats: WriteStats = await apply_changes(
-                db, org, locked, provider.source, result,
+                db, org, locked, provider.source, replace(result, changes=keep),
                 calendar_id=cal_id, primary=is_primary)
             added, updated, removed = (added + stats.added, updated + stats.updated,
                                        removed + stats.removed)
@@ -236,6 +255,10 @@ async def _write(
                 new_cursors[cal_id] = result.next_cursor
             else:
                 new_cursors.pop(cal_id, None)
+        for ext_id, (cal_id, is_primary) in moved.items():
+            await db.execute(text(MOVE_SQL), {
+                "org": org, "conn": connection_id, "external_id": ext_id,
+                "cal": cal_id, "primary": is_primary})
         dropped = (await db.execute(text(DROP_CALENDARS_SQL), {
             "org": org, "conn": connection_id, "read": read,
             "primary_read": bool(primary_ids & set(read)),
@@ -249,10 +272,10 @@ async def _write(
         meta: dict[str, Any] = {
             connections.META_CURSORS: connections.dump_cursors(new_cursors),
             connections.META_RETRY_AT: ""}
-        if plan.listed and not plan.skipped:
+        if plan.listed:
+            # A calendar that failed with 403 or 404 stays on the list, so the
+            # member can still untick it. The next full read lists again.
             meta[connections.META_CALENDARS] = json.dumps(plan.calendars)
-        elif plan.skipped:
-            meta[connections.META_CALENDARS] = ""  # list again at the next sync
         if full:
             meta[connections.META_FULL_AT] = now.isoformat()
         await store.merge_provider_meta(db, org, connection_id, meta)
