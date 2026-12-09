@@ -25,7 +25,7 @@
  * Fence: `CodingTrail.test.tsx`.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import AppIcon, { themedIcon } from "@/components/Icon";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -45,7 +45,17 @@ import {
 } from "@/components/ThinkingContainer";
 import Button from "@/components/ui/Button";
 import { FLOW_STATES } from "@/lib/statusAccent";
-import { codingStepOpens, hasCodingDetail, nowLineOf, nowText, type CodingTrailValue } from "@/lib/studio/codingTrail";
+import {
+  anchorOf,
+  codingStepOpens,
+  hasCodingDetail,
+  nowLineOf,
+  nowText,
+  slotKey,
+  type CodingTrailValue,
+  type TimelineSlot,
+  type TrailInsert,
+} from "@/lib/studio/codingTrail";
 import { openInIde, useCanOpenInIde } from "@/lib/studio/ideFileOpener";
 import { countsOf, fileChanges, type StudioFileChange } from "@/lib/studio/studioSteps";
 import { librariesByStep, librariesLabel, type AddedLibrary } from "@/lib/studio/studioLibraries";
@@ -314,9 +324,18 @@ function rowLabel(step: ToolStep): string {
 }
 
 /** The meta line of a row: the file, the line counts, the time (D2). */
-function MetaLine({ event, files, running }: { event: ToolEvent; files: readonly StudioFileChange[]; running: boolean }) {
-  const now = useNow(running);
-  const time = running
+function MetaLine({ event, files, running, waiting }: {
+  event: ToolEvent;
+  files: readonly StudioFileChange[];
+  running: boolean;
+  waiting: boolean;
+}) {
+  const now = useNow(running && !waiting);
+  // While a card waits on the member, the step waits too. A clock that ticks on the member's time
+  // would say that the agent works.
+  const time = running && waiting
+    ? "waiting for you"
+    : running
     ? event.startedAt ? `running · ${Math.max(0, Math.floor((now - event.startedAt) / 1000))} s` : "running"
     : durationWord(event.endedAt !== undefined && event.startedAt !== undefined ? event.endedAt - event.startedAt : null);
   const counts = files.length > 0 ? countsOf(files) : null;
@@ -341,6 +360,7 @@ export function CodingStepRow({
   onToggle,
   pkg,
   ideOpen,
+  waiting = false,
 }: {
   event: ToolEvent;
   open: boolean;
@@ -348,6 +368,8 @@ export function CodingStepRow({
   pkg: string;
   /** The IDE of this app is open, so a diff can open its file there. */
   ideOpen: boolean;
+  /** A card of the turn waits on the member. A running step then waits for them. */
+  waiting?: boolean;
 }) {
   const step = describeToolStep(event);
   const running = step.status === "running";
@@ -385,7 +407,7 @@ export function CodingStepRow({
             <AppIcon name="ChevronDown" size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} />
           </span>
         </button>
-        <MetaLine event={event} files={files} running={running} />
+        <MetaLine event={event} files={files} running={running} waiting={waiting} />
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
             {term && <TerminalBlock view={term} />}
@@ -439,14 +461,15 @@ function ModelText({ text }: { text: string }) {
  * behind "Thinking…", because the run row holds its line. In a build thread the owner asked to see
  * each command as it runs (D3, D5), so the coding trail names it.
  */
-function NowRow({ events, answerStarted, phaseWord, firstLine }: {
+function NowRow({ events, answerStarted, phaseWord, firstLine, waiting }: {
   events: ToolEvent[];
   answerStarted?: boolean;
   phaseWord?: string;
   firstLine?: boolean;
+  waiting: boolean;
 }) {
-  const now = useNow(true);
-  const line = nowLineOf(events, { answerStarted, phaseWord, firstLine }, now);
+  const now = useNow(!waiting);
+  const line = waiting ? WAITING_LINE : nowLineOf(events, { answerStarted, phaseWord, firstLine }, now);
   return (
     <div data-trail-now="" className="flex min-w-0 items-center border-t border-border/40 py-1.5 pr-3">
       <span className={TRAIL_ICON_CELL} aria-hidden>
@@ -457,6 +480,19 @@ function NowRow({ events, answerStarted, phaseWord, firstLine }: {
         <span aria-hidden> · </span>
         {nowText(line)}
       </span>
+    </div>
+  );
+}
+
+/** The Now line while a card waits: the turn is parked on the member, so no clock runs. */
+export const WAITING_LINE = { label: "Waiting for you", seconds: null };
+
+/** A card of the turn in the content column, beside the axis. */
+function InsertRow({ insert }: { insert: TrailInsert }) {
+  return (
+    <div className="relative flex min-w-0" data-trail-insert={insert.key}>
+      <span className={TRAIL_ICON_CELL} aria-hidden />
+      <div className="mr-3 min-w-0 flex-1">{insert.node}</div>
     </div>
   );
 }
@@ -482,13 +518,21 @@ export default function CodingTrail({
   evidenceFor,
   notice,
   build,
-}: ThinkingContainerProps & { build: CodingTrailValue }) {
+  inserts,
+}: ThinkingContainerProps & {
+  build: CodingTrailValue;
+  /** The cards of the turn: each in its place in the timeline (`codingTrail.ts` `TrailInsert`). */
+  inserts?: readonly TrailInsert[];
+}) {
   // D1: open from the first render, and open again on a fresh mount. No effect ever opens it, and
   // it does not hang on a gate that came late: a late gate mounts this trail fresh.
   const [expanded, setExpanded] = useState(true);
+  const waitingCards = (inserts ?? []).filter((i) => i.place.kind === "wait");
+  const placed = (inserts ?? []).filter((i) => i.place.kind !== "wait");
+  const waiting = waitingCards.length > 0;
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const hasProse = !!(reasoningBlocks?.some((b) => b.trim()) || narrationSegments?.some((s) => s.trim()));
-  const hasContent = toolEvents.length > 0 || hasProse || progressLines.length > 0;
+  const hasContent = toolEvents.length > 0 || hasProse || progressLines.length > 0 || placed.length > 0;
   const timeline = useMemo(
     () => buildTimeline(reasoningBlocks ?? [], toolEvents, narrationSegments ?? []),
     [reasoningBlocks, toolEvents, narrationSegments],
@@ -497,6 +541,53 @@ export default function CodingTrail({
   const ideOpen = useCanOpenInIde(build.pkg);
   const failedCount = toolEvents.filter(eventFailed).length;
   const title = headerTitle(toolEvents, isActive, hasProse);
+  // Each placed card after the item that it follows (`anchorOf`), keyed by that item.
+  const after = new Map<string, TrailInsert[]>();
+  const slots: TimelineSlot[] = timeline.map((it) =>
+    it.kind === "tool" ? { kind: "tool", event: it.event } : { kind: it.kind, blockIndex: it.blockIndex });
+  for (const ins of placed) {
+    if (ins.place.kind === "wait") continue;
+    const at = anchorOf(slots, ins.place);
+    after.set(at, [...(after.get(at) ?? []), ins]);
+  }
+  const insertRows = (anchor: string) => (after.get(anchor) ?? []).map((ins) => <InsertRow key={`i:${ins.key}`} insert={ins} />);
+  const rows: ReactNode[] = [...insertRows("start")];
+  timeline.forEach((item, i) => {
+    const key = slotKey(slots[i]);
+    if (item.kind === "reasoning") {
+      if (item.text.trim()) {
+        const live = isActive && item.blockIndex === (reasoningBlocks?.length ?? 0) - 1;
+        rows.push(
+          <ProseTimelineEntry
+            key={key}
+            text={item.text}
+            live={live}
+            icon={themedIcon("Brain")}
+            iconClass={live ? "text-info" : "text-muted-foreground/50"}
+          />,
+        );
+      }
+    } else if (item.kind === "narration") {
+      // A segment in the trail always came before a step, so it never streams here.
+      if (item.text.trim()) rows.push(<ModelText key={key} text={item.text} />);
+    } else {
+      const event = item.event;
+      const step = describeToolStep(event);
+      const open = overrides[event.id] ?? codingStepOpens(event, step);
+      const toggle = () => setOverrides((prev) => ({ ...prev, [event.id]: !open }));
+      rows.push(
+        hasCodingDetail(event, step) ? (
+          <CodingStepRow key={key} event={event} open={open} onToggle={toggle} pkg={build.pkg} ideOpen={ideOpen} waiting={waiting} />
+        ) : (
+          <ToolStepRow key={key} event={event} open={open} onToggle={toggle} evidence={evidenceFor?.(event) ?? null} />
+        ),
+      );
+      const libs = libraries.get(event.id);
+      if (libs) rows.push(<LibrariesRow key={`l:${event.id}`} libs={libs} />);
+    }
+    rows.push(...insertRows(key));
+  });
+
   const totalMs = useMemo(() => {
     if (isActive || toolEvents.length === 0) return null;
     const starts = toolEvents.map((t) => t.startedAt).filter((n): n is number => n !== undefined);
@@ -552,53 +643,32 @@ export default function CodingTrail({
         )}
       </div>
 
-      {expanded && hasContent && (
+      {hasContent && (
         // No height cap: the steps are the transcript, as in Copilot, and the chat scrolls them.
-        <div data-trail-body="" className="chat-fade-in border-t border-border/40">
+        // Closed, the body stays mounted and only hides, so a card keeps what the member did in it.
+        <div data-trail-body="" hidden={!expanded} className="chat-fade-in border-t border-border/40">
           <div className="relative py-2.5">
             <div className={`absolute ${TRAIL_AXIS} bottom-2 top-2 w-px bg-secondary/60`} aria-hidden="true" />
             <div className="space-y-2.5">
-              {timeline.map((item) => {
-                if (item.kind === "reasoning") {
-                  if (!item.text.trim()) return null;
-                  const live = isActive && item.blockIndex === (reasoningBlocks?.length ?? 0) - 1;
-                  return (
-                    <ProseTimelineEntry
-                      key={`r-${item.blockIndex}`}
-                      text={item.text}
-                      live={live}
-                      icon={themedIcon("Brain")}
-                      iconClass={live ? "text-info" : "text-muted-foreground/50"}
-                    />
-                  );
-                }
-                if (item.kind === "narration") {
-                  // A segment in the trail always came before a step, so it never streams here.
-                  if (!item.text.trim()) return null;
-                  return <ModelText key={`n-${item.blockIndex}`} text={item.text} />;
-                }
-                const event = item.event;
-                const step = describeToolStep(event);
-                const open = overrides[event.id] ?? codingStepOpens(event, step);
-                const toggle = () => setOverrides((prev) => ({ ...prev, [event.id]: !open }));
-                const libs = libraries.get(event.id);
-                return (
-                  <div key={event.id} className="space-y-2.5">
-                    {hasCodingDetail(event, step) ? (
-                      <CodingStepRow event={event} open={open} onToggle={toggle} pkg={build.pkg} ideOpen={ideOpen} />
-                    ) : (
-                      <ToolStepRow event={event} open={open} onToggle={toggle} evidence={evidenceFor?.(event) ?? null} />
-                    )}
-                    {libs && <LibrariesRow libs={libs} />}
-                  </div>
-                );
-              })}
+              {/* ONE flat list, each element keyed: a card that moves to a new place when a step
+                  arrives is reordered, never remounted. */}
+              {rows}
             </div>
           </div>
         </div>
       )}
 
-      {isActive && <NowRow events={toolEvents} answerStarted={answerStarted} phaseWord={phaseWord} firstLine={firstLine} />}
+      {isActive && (
+        <NowRow events={toolEvents} answerStarted={answerStarted} phaseWord={phaseWord} firstLine={firstLine} waiting={waiting} />
+      )}
+      {/* A card that waits on the member has ONE place: the foot of the trail, open or closed. The
+          step that asked is the last row while the run waits. It stays in view, the pin finds it,
+          and a toggle of the trail never remounts it. */}
+      {waitingCards.length > 0 && (
+        <div data-trail-waiting="" className="space-y-2 border-t border-border/40 py-2">
+          {waitingCards.map((ins) => <InsertRow key={ins.key} insert={ins} />)}
+        </div>
+      )}
     </div>
   );
 }

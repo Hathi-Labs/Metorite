@@ -78,7 +78,7 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { CODE_THEME } from "@/lib/codeTheme";
 import ThinkingContainer from "@/components/ThinkingContainer";
 import CodingTrail from "@/components/studio/CodingTrail";
-import { CodingTrailContext, codingSegments } from "@/lib/studio/codingTrail";
+import { CodingTrailContext, codingSegments, type TrailInsert } from "@/lib/studio/codingTrail";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -160,6 +160,8 @@ interface MarkdownMessageProps {
   /** A read's receipt for its step in the trail (`ThinkingContainer`,
    *  spec `projects_ai_chat.md` §24 rule 2). `MessageBubble` supplies it. */
   evidenceFor?: (event: ToolEvent) => React.ReactNode | null;
+  /** STU-CHAT: the cards of the turn, for the coding trail of a build thread. Main's trail ignores it. */
+  trailInserts?: readonly TrailInsert[];
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -660,6 +662,7 @@ export default function MarkdownMessage({
   wordForm,
   evidenceFor,
   linkChips,
+  trailInserts,
 }: MarkdownMessageProps) {
   // The names this message's tools printed, for the pills (WS-27bm S9).
   const entityIndex = useMemo(
@@ -728,6 +731,7 @@ export default function MarkdownMessage({
               answerStarted={!!answerBody.trim()}
               evidenceFor={evidenceFor}
               notice={progressNotice}
+              inserts={trailInserts}
             />
           ) : (
           <ThinkingContainer

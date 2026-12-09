@@ -13,13 +13,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import MarkdownMessage, { type ToolEvent } from "@/components/MarkdownMessage";
 import MessageBubble from "@/components/MessageBubble";
 import type { ChatMessage } from "@/lib/chatStore";
-import CodingTrail, { CodingStepRow, DIFF_LINES, FileDiff } from "@/components/studio/CodingTrail";
+import CodingTrail, { CodingStepRow, DIFF_LINES, FileDiff, WAITING_LINE } from "@/components/studio/CodingTrail";
 import {
   FINISHED_TURN,
   NOW,
   RUNNING_SEGMENTS,
+  RESULT_CARD,
   RUNNING_TURN,
+  SAVE_APPROVED,
   SAVE_CUT,
+  SAVE_NEW,
   SAVE_STOPPED,
   TURN_SEGMENTS,
 } from "@/components/__fixtures__/trailEvents";
@@ -293,3 +296,77 @@ describe("a turn with a card between two steps (MessageBubble lays out the cards
     }
   });
 });
+
+describe("follow-up 1: the coding trail owns a turn with cards (one timeline)", () => {
+  const turn = (extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id: "a1", role: "assistant", timestamp: 0,
+    content: TURN_SEGMENTS[3].text,
+    segments: TURN_SEGMENTS,
+    toolEvents: FINISHED_TURN,
+    customEvents: [RESULT_CARD],
+    ...extra,
+  } as unknown as ChatMessage);
+  const bubble = (message: ChatMessage, props: Record<string, unknown> = {}) =>
+    inThread(createElement(MessageBubble, { message, sessionId: "s1", ...props } as never));
+
+  it("a result card sits in the trail at its place: after the steps before it, before the words after it", () => {
+    const html = bubble(turn());
+    const [trail] = blocks(html, "data-trail-coding");
+    expect(trail).toContain("data-trail-insert=\"ui:0\"");
+    const card = html.indexOf("data-trail-insert=\"ui:0\"");
+    expect(html.indexOf("Ran a Python script")).toBeLessThan(card);
+    expect(card).toBeLessThan(html.indexOf(TURN_SEGMENTS[2].text));
+  });
+
+  it("an approval line sits right after the step that asked, among four steps with no words between", () => {
+    const html = bubble(turn(), { receipts: [SAVE_APPROVED] });
+    const line = html.indexOf("data-trail-insert=\"rcpt:save-new\"");
+    expect(line).toBeGreaterThan(-1);
+    expect(html.indexOf("Wrote index.tsx")).toBeLessThan(line);
+    expect(line).toBeLessThan(html.indexOf("Checked the screens: 2 problems"));
+    // Once: the line draws in the trail, and not again after the answer.
+    expect(html.split("Save 1 file change in the draft?").length - 1).toBe(1);
+  });
+
+  it("a card that came after the last words draws after the answer, not in the trail", () => {
+    const html = bubble(turn({ customEvents: [{ ...RESULT_CARD, segmentCutoff: 4 }] } as Partial<ChatMessage>));
+    const [trail] = blocks(html, "data-trail-coding");
+    expect(trail).not.toContain("data-trail-insert=\"ui:0\"");
+    const late = html.indexOf("data-turn-late");
+    expect(late).toBeGreaterThan(html.indexOf(TURN_SEGMENTS[3].text));
+  });
+
+  it("an approval card that waits sits at the foot of the trail, outside its body, and the clocks stop", () => {
+    const running = turn({
+      content: "", streaming: true, isThinkingActive: true,
+      segments: TURN_SEGMENTS.slice(0, 1),
+      toolEvents: [READ_WAIT, { ...SAVE_NEW, status: "running", result: undefined, endedAt: undefined, startedAt: NOW - 30_000 }],
+      customEvents: [],
+    } as Partial<ChatMessage>);
+    const html = bubble(running, { trailWaiting: { key: "confirm", node: createElement("div", { "data-approval": "" }, "Save 1 file change in the draft?") } });
+    const [trail] = blocks(html, "data-trail-coding");
+    const [body] = blocks(trail, "data-trail-body");
+    const [foot] = blocks(trail, "data-trail-waiting");
+    expect(foot).toContain("data-approval");
+    expect(body).not.toContain("data-approval");
+    const [now] = blocks(trail, "data-trail-now");
+    expect(textOf(now)).toContain(WAITING_LINE.label);
+    expect(textOf(now)).not.toMatch(/\d+ s/);
+    expect(textOf(body)).toContain("waiting for you");
+    expect(textOf(body)).not.toContain("running ·");
+  });
+
+  it("closed, the body stays mounted and hides, so a card keeps what the member did in it", () => {
+    const src = readFileSync(new URL("./CodingTrail.tsx", import.meta.url), "utf8");
+    expect(src).toContain('<div data-trail-body="" hidden={!expanded}');
+    expect(src).toMatch(/\{hasContent && \(/);
+  });
+
+  it("off the gate the turn is main's: the card is not in any trail", () => {
+    const html = inThread(createElement(MessageBubble, { message: turn(), sessionId: "s1" } as never), null);
+    expect(html).not.toContain("data-trail-insert");
+    expect(html).not.toContain("data-trail-coding");
+  });
+});
+
+const READ_WAIT: ToolEvent = { id: "read-wait", name: "studio_files", args: { package_id: "pkg_1" }, status: "done", startedAt: NOW - 40_000, endedAt: NOW - 39_000, segmentCutoff: 1 };

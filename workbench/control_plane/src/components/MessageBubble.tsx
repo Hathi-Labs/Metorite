@@ -30,6 +30,7 @@ import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
 import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
+import { CodingTrailContext, answerStart, stepOfAnswer, type TrailInsert } from "@/lib/studio/codingTrail";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
 import { answersFromTools } from "@/lib/askAnswers";
@@ -179,6 +180,7 @@ function MessageBubble({
   turnCards,
   onUndo,
   onUndoArchive,
+  trailWaiting,
 }: {
   message: ChatMessage;
   sessionId: string;
@@ -225,6 +227,11 @@ function MessageBubble({
   turnCards?: readonly TurnCard[];
   onUndo?: (key: string) => void;
   onUndoArchive?: (key: string) => void;
+  /**
+   * STU-CHAT (task 5842): the approval cards that wait on the member, when the coding trail of a
+   * build thread holds them (`codingTrail.confirmInTrail`). Absent: AgentChat draws them after the turn.
+   */
+  trailWaiting?: { key: string; node: React.ReactNode };
 }) {
   // Whether a document may open in the side panel here (`lib/sidePanelFit.ts`).
   const panelFits = useSidePanelFits();
@@ -392,6 +399,8 @@ function MessageBubble({
   // — the same follow-up contract as the ```choices``` MCQ block.
   // The answers the run itself recorded, so a reload keeps a card answered.
   const toolAnswers = useMemo(() => answersFromTools(dedupedToolEvents), [dedupedToolEvents]);
+  // STU-CHAT (task 5842): in a build thread the coding trail owns the turn (below). Null: main's layout.
+  const codingTrail = React.useContext(CodingTrailContext);
   const genUiRaw = (message.customEvents ?? [])
     .filter((e) => e.name === "generative_ui" && e.value != null);
   const genUiEvents = genUiRaw.map((e) => e.value);
@@ -859,6 +868,59 @@ function MessageBubble({
       </EntityIndexContext.Provider>
     );
 
+  // ═══ STU-CHAT (task 5842): the coding trail owns the turn of a build thread ═══
+  // The steps, the words between them, and each card at its place: one timeline, as in Copilot. A
+  // card keeps the place that `genUiFlow` gives it among the words. An approval line goes right after
+  // the step that asked for it (`stepOfAnswer`). A card that waits goes to the foot of the trail. The
+  // cards that came after the last step draw after the answer, in their order. Off the gate, none of
+  // this runs, and the turn is main's (`trailOffArm.test.tsx`).
+  const codingTurn = codingTrail && dedupedToolEvents.length > 0 ? (() => {
+    const words = message.segments ?? [];
+    const cut = answerStart(words.length, dedupedToolEvents);
+    const clamp = (at: number | undefined) => Math.min(Math.max(at ?? words.length, 0), words.length);
+    const inserts: TrailInsert[] = [];
+    const late: { at: number; key: string; node: React.ReactNode }[] = [];
+    const place = (key: string, at: number, node: React.ReactNode) => {
+      if (at <= cut) inserts.push({ key, node, place: { kind: "segment", at } });
+      else late.push({ at, key, node });
+    };
+    const byStep = new Map<string, ConfirmationReceipt[]>();
+    const byWords = new Map<number, ConfirmationReceipt[]>();
+    for (const r of receipts ?? []) {
+      const step = r.cutoff === undefined || r.cutoff <= cut ? stepOfAnswer(dedupedToolEvents, r.cutoff, r.at) : null;
+      if (step) byStep.set(step, [...(byStep.get(step) ?? []), r]);
+      else byWords.set(clamp(r.cutoff), [...(byWords.get(clamp(r.cutoff)) ?? []), r]);
+    }
+    for (const [id, lines] of byStep) {
+      inserts.push({ key: `rcpt:${id}`, node: renderRecord({ lines }), place: { kind: "step", id } });
+    }
+    for (const [at, lines] of byWords) place(`rcpt@${at}`, at, renderRecord({ lines }));
+    for (const card of turnCards ?? []) place(`turn:${card.key}`, clamp(card.at), renderRecord({ card }));
+    // A card reads the names of the turn, as in main's flow.
+    const ui = (i: number) => <EntityIndexContext.Provider value={entityIndex}>{renderGenUi(i)}</EntityIndexContext.Provider>;
+    genUiEvents.forEach((spec, i) => {
+      const c = cutoffs[i];
+      const stamped = typeof c === "number" && Number.isInteger(c) && c >= 0;
+      const rec = (spec && typeof spec === "object" ? spec : {}) as Record<string, unknown>;
+      const requestId = typeof rec.request_id === "string" ? rec.request_id : null;
+      const answered = requestId ? (askAnswers?.get(requestId) ?? toolAnswers.get(requestId)) : undefined;
+      if (genUiPlacement(spec) === "ask" && answered === undefined) {
+        inserts.push({ key: `ui:${i}`, node: ui(i), place: { kind: "wait" } });
+      } else if (stamped) {
+        place(`ui:${i}`, c, ui(i));
+      } else {
+        late.push({ at: Number.POSITIVE_INFINITY, key: `ui:${i}`, node: ui(i) });
+      }
+    });
+    // The write cards (email, tasks, projects, profile) are inert unless the turn holds their tools.
+    if (writes.length) place("writes", clamp(stamps.length ? Math.max(...stamps) : undefined), renderRecord({}));
+    else late.push({ at: Number.POSITIVE_INFINITY, key: "writes", node: renderRecord({}) });
+    if (trailWaiting) inserts.push({ key: trailWaiting.key, node: trailWaiting.node, place: { kind: "wait" } });
+    // A stable sort: at one place, the order above (approvals, question cards, cards, writes).
+    late.sort((a, b) => a.at - b.at);
+    return { inserts, late };
+  })() : null;
+
   // ═══ Assistant message — no bubble, renders directly ═══
   return (
     <ArtifactOpenContext.Provider value={artifactOpeners}>
@@ -871,9 +933,9 @@ function MessageBubble({
           ThinkingContainer, code blocks, and artifact cards have their own
           visual containers. Only the timestamp and action bar are added. */}
       <MarkdownMessage
-        content={flow ? head : message.content}
+        content={flow && !codingTurn ? head : message.content}
         // In flow order the caret sits on the LAST text block, wherever it is.
-        streaming={flow ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
+        streaming={flow && !codingTurn ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
         toolEvents={dedupedToolEvents}
         progressLines={message.progressLines}
         progressNotice={message.progressNotice?.text}
@@ -882,7 +944,7 @@ function MessageBubble({
         phaseWord={message.phaseWord}
         quietStep={message.quietStep}
         reasoningBlocks={message.reasoningBlocks}
-        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
+        segments={flow && !codingTurn ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
         onChoice={onChoice}
         sessionId={sessionId}
         entityPills={pills}
@@ -895,6 +957,7 @@ function MessageBubble({
         wordForm={usedTasks}
         linkChips={linkChips}
         evidenceFor={evidenceFor}
+        trailInserts={codingTurn?.inserts}
       />
       {/* Inline artifact cards — dismissable (persisted), keyed by sha/path. */}
       {(() => {
@@ -932,7 +995,13 @@ function MessageBubble({
           surface:"panel" specs render as a compact open-chip (the immersive
           view lives in the side panel); specs carrying a request_id route
           interactions through the blocking HITL resume path. */}
-      {blocks.length > 0 && (
+      {/* STU-CHAT: the cards that came after the last step, after the answer, in their order. */}
+      {codingTurn && codingTurn.late.length > 0 && (
+        <EntityIndexContext.Provider value={entityIndex}>
+          {codingTurn.late.map((l) => <div key={`late:${l.key}`} data-turn-late="" className="mt-3">{l.node}</div>)}
+        </EntityIndexContext.Provider>
+      )}
+      {!codingTurn && blocks.length > 0 && (
         <EntityIndexContext.Provider value={entityIndex}>
           {blocks.flatMap((b, k) => {
             // The key counts the blocks of its own kind, so a receipt that
@@ -1080,5 +1149,6 @@ export default React.memo(MessageBubble, (a, b) =>
   // answer, and a folded card has nothing else that changes.
   (a.turnCards?.length ?? 0) === (b.turnCards?.length ?? 0) &&
   (a.turnCards ?? []).every((c, i) => c.key === b.turnCards?.[i].key && c.at === b.turnCards?.[i].at) &&
+  a.trailWaiting === b.trailWaiting &&
   sameParticipants(a.participants, b.participants),
 );
