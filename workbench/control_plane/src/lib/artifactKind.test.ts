@@ -46,15 +46,34 @@ describe("classifyArtifact", () => {
     expect(classifyArtifact("a.pdf", "outputs/a.pdf")).toBe("pdf");
     expect(classifyArtifact("a.docx", "outputs/a.docx")).toBe("docx");
     expect(classifyArtifact("a", "outputs/a", "application/pdf")).toBe("pdf");
+    // Email attachments (task 5765): the provider sends odd or decorated types.
+    expect(classifyArtifact("scan", "scan", "application/x-pdf")).toBe("pdf");
+    expect(classifyArtifact("scan", "scan", 'Application/PDF; name="scan.pdf"')).toBe("pdf");
+    expect(classifyArtifact("memo", "memo", `${"Application/Vnd.Openxmlformats-Officedocument.Wordprocessingml.Document"}; charset=binary`)).toBe("docx");
+    expect(classifyArtifact("Report.DOCX", "Report.DOCX", "application/octet-stream")).toBe("docx");
+    expect(classifyArtifact("Q3.PDF", "Q3.PDF", "application/octet-stream")).toBe("pdf");
   });
 
   it("classifies the ordinary kinds unchanged", () => {
     expect(classifyArtifact("n.md", "outputs/n.md")).toBe("markdown");
     expect(classifyArtifact("r.py", "outputs/r.py")).toBe("code");
     expect(classifyArtifact("c.png", "outputs/c.png")).toBe("image");
-    expect(classifyArtifact("d.csv", "outputs/d.csv")).toBe("code");
+    expect(classifyArtifact("d.csv", "outputs/d.csv")).toBe("sheet");
     expect(classifyArtifact("l.log", "outputs/l.log")).toBe("text");
     expect(classifyArtifact("b.bin", "outputs/b.bin")).toBe("binary");
+  });
+
+  it("FV-1: a workbook, a CSV and a TSV are a sheet, never hex or code", () => {
+    for (const n of ["m.xlsx", "m.xlsm", "m.csv", "m.tsv", "M.XLSX"]) {
+      expect(classifyArtifact(n, `inputs/${n}`), n).toBe("sheet");
+    }
+    expect(classifyArtifact("m.xls", "inputs/m.xls")).toBe("binary");
+  });
+
+  it("FV-2: a PowerPoint deck is a deck, never hex", () => {
+    expect(classifyArtifact("q.pptx", "inputs/q.pptx")).toBe("deck");
+    expect(classifyArtifact("Q.PPTX", "inputs/Q.PPTX")).toBe("deck");
+    expect(classifyArtifact("q.ppt", "inputs/q.ppt")).toBe("binary");
   });
 
   it("a report file is a report, tested before the code list that holds json", () => {
@@ -143,7 +162,7 @@ describe("isRenderable", () => {
   it("is true for exactly the kinds with a rendered view", () => {
     expect(isRenderable("html")).toBe(true);
     expect(isRenderable("react")).toBe(true);
-    for (const k of ["markdown", "report", "code", "image", "pdf", "docx", "text", "binary"] as const) {
+    for (const k of ["markdown", "report", "code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) {
       expect(isRenderable(k)).toBe(false);
     }
   });
@@ -155,7 +174,7 @@ describe("isRenderable", () => {
 describe("opensRendered", () => {
   it("is true for a document, an artifact and a report", () => {
     for (const k of ["markdown", "html", "react", "report"] as const) expect(opensRendered(k), k).toBe(true);
-    for (const k of ["code", "image", "pdf", "docx", "text", "binary"] as const) expect(opensRendered(k), k).toBe(false);
+    for (const k of ["code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) expect(opensRendered(k), k).toBe(false);
   });
 });
 
@@ -166,7 +185,7 @@ describe("canDownloadPdf", () => {
   it("is true for Markdown and HTML only", () => {
     expect(canDownloadPdf("markdown")).toBe(true);
     expect(canDownloadPdf("html")).toBe(true);
-    for (const k of ["react", "report", "code", "image", "pdf", "docx", "text", "binary"] as const) {
+    for (const k of ["react", "report", "code", "image", "pdf", "docx", "sheet", "deck", "text", "binary"] as const) {
       expect(canDownloadPdf(k)).toBe(false);
     }
   });

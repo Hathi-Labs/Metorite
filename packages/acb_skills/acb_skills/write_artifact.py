@@ -1443,8 +1443,13 @@ def genui_refusal(spec: dict) -> str | None:
 #: the same. Fence: ``test_genui_report_refusal.py``.
 GENUI_REPORT_MAX_KPIS = 8
 GENUI_REPORT_MAX_SOURCES = 30
-GENUI_REPORT_MAX_TABLE_COLUMNS = 6
-GENUI_REPORT_MAX_TABLE_ROWS = 20
+#: CAPS-4 (task 5431) raised the table from 6 x 20 to 15 x 500, the caps of
+#: ``documents.TABLE_MAX_COLUMNS`` and ``documents.TABLE_MAX_ROWS``. The chat
+#: card draws the first 50 rows (``REPORT_CARD_TABLE_ROWS`` in
+#: ``lib/report.ts``), and the full view draws every row.
+#: :data:`GENUI_REPORT_MAX_CHARS` still bounds the JSON.
+GENUI_REPORT_MAX_TABLE_COLUMNS = 15
+GENUI_REPORT_MAX_TABLE_ROWS = 500
 #: The whole report as JSON, in characters. A card is not a document store.
 GENUI_REPORT_MAX_CHARS = 200_000
 #: DATA-2g (``datasets.md`` §7a): a card draws in the browser, so it never
