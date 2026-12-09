@@ -1294,6 +1294,14 @@ The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
 `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
 lists again, so a reload closes the tools at the next call.
 
+`SANDBOX_DOOR_API_ORGS` opens the one API read of the sandbox door,
+`POST /connections/api/{name}/read` (`agent_sandbox.md` §12.2, SBX-2d). The
+door answers 404 for that pair unless both this list and `SANDBOX_DOOR_ORGS`
+hold the org of the capability. `*` lists every org, and the default is
+empty. Its one reader is
+`acb_common.api_connections_flag.sandbox_door_api_allowed`. A reload applies a
+change. The flip is OWNER-GATE (`enforcement-flip`).
+
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its

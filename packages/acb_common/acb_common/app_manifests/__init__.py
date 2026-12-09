@@ -45,6 +45,7 @@ from acb_common.app_manifests.base import (
     scopes_of,
 )
 from acb_common.app_manifests.base import door_routes as _door_routes
+from acb_common.app_manifests.connections import CONNECTIONS_DOOR
 from acb_common.app_manifests.crm import CRM
 from acb_common.app_manifests.knowledge import KNOWLEDGE
 from acb_common.app_manifests.projects import PROJECTS_DOOR
@@ -118,21 +119,34 @@ def door_op(app_id: object, op: object) -> DoorOp | None:
 #
 # The code of a user tool reads the CRM and Projects through the existing
 # routes, as the member. A row joins only with ``sandbox=True`` on its own
-# line (AD-3, D136). These two apps are not in :data:`APPS`, so the MCP door
+# line (AD-3, D136). These apps are not in :data:`APPS`, so the MCP door
 # serves none of their ops. Fence: ``tests/unit/test_sandbox_routes_coverage.py``.
+#
+# SBX-2d (task 3993): ``CONNECTIONS_DOOR`` adds one POST read of class A,
+# ``POST /connections/api/{name}/read``. It is not in :data:`SANDBOX_ROUTES`,
+# which holds GET reads only. The door admits it only through the hand-held
+# set :data:`SANDBOX_POST_READ_PAIRS`.
 
 #: The apps whose rows the sandbox door may read. No other app.
-SANDBOX_APPS: tuple[App, ...] = (CRM, PROJECTS_DOOR)
+SANDBOX_APPS: tuple[App, ...] = (CRM, PROJECTS_DOOR, CONNECTIONS_DOOR)
 
 #: Each ``(method, template)`` pair that a ``sandbox=True`` row names, mapped
-#: to the read scope of its one app.
+#: to the read scope of its one app. The GET reads and the POST reads.
 _SANDBOX_SCOPES: Mapping[tuple[str, str], str] = {
     (row.method, row.path): one.read_scope
     for one in SANDBOX_APPS for row in one.routes if row.sandbox
 }
 
 #: The allowlist of the sandbox door: GET reads of class A only.
-SANDBOX_ROUTES: frozenset[tuple[str, str]] = frozenset(_SANDBOX_SCOPES)
+SANDBOX_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    pair for pair in _SANDBOX_SCOPES if pair[0] == "GET")
+
+#: SBX-2d: the POST reads of class A that the door admits with no ticket. A
+#: person holds this set by hand. A row that sets ``sandbox_post_read`` with
+#: no edit here stays refused, and the coverage fence fails.
+SANDBOX_POST_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/connections/api/{name}/read"),
+})
 
 #: The read scope of each app of :data:`SANDBOX_APPS`.
 SANDBOX_READ_SCOPES: frozenset[str] = frozenset(one.read_scope for one in SANDBOX_APPS)
@@ -144,8 +158,9 @@ _SANDBOX_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
 
 
 def sandbox_scope(pair: tuple[str, str | None]) -> str | None:
-    """The read scope that a pair of :data:`SANDBOX_ROUTES` needs, or ``None``
-    for any pair off the list."""
+    """The read scope that a pair of :data:`SANDBOX_ROUTES` or of
+    :data:`SANDBOX_POST_READ_PAIRS` needs, or ``None`` for any pair off both
+    lists."""
     method, template = pair
     if template is None:
         return None
@@ -181,8 +196,10 @@ SANDBOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = {
     for one in SANDBOX_APPS for row in one.routes if row.sandbox_write
 }
 
-#: The write scope of each app of :data:`SANDBOX_APPS`.
-SANDBOX_WRITE_SCOPES: frozenset[str] = frozenset(one.write_scope for one in SANDBOX_APPS)
+#: The write scope of each app of :data:`SANDBOX_APPS` that has a write row.
+#: ``CONNECTIONS_DOOR`` has none, so the door has no ``connections:write``.
+SANDBOX_WRITE_SCOPES: frozenset[str] = frozenset(
+    one.write_scope for one in SANDBOX_APPS if any(row.sandbox_write for row in one.routes))
 
 
 def sandbox_write_scope(pair: tuple[str, str | None]) -> str | None:
@@ -199,12 +216,14 @@ __all__ = [
     "APP_ID_PATTERN",
     "ARG_KEY_PATTERN",
     "CLASSES",
+    "CONNECTIONS_DOOR",
     "IF_MATCH_PATTERN",
     "KNOWLEDGE",
     "OP_PATTERN",
     "PROJECTS",
     "SANDBOX_APPS",
     "SANDBOX_BATCH_PAIR",
+    "SANDBOX_POST_READ_PAIRS",
     "SANDBOX_READ_SCOPES",
     "SANDBOX_ROUTES",
     "SANDBOX_WRITE_ROUTES",

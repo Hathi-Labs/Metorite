@@ -21,16 +21,96 @@ with a noted capability row is a 5xx, or the app raises, the middleware adds
 it forwards ``http.response.start``. It counts once for each request. A
 persist of a user tool refuses a run with a count above 0.
 
-It holds no token, no hash and no answer text. It reads no header.
-Fence: ``tests/unit/test_sandbox_door_identity.py`` and
-``tests/unit/test_sandbox_door_log_lines.py``.
+**The body cap (SBX-2d, §12.2, the slice SBX-2d).** A door request for a
+pair of ``app_manifests.SANDBOX_POST_READ_PAIRS`` carries a body of at most
+:data:`BODY_CAP_BYTES` (64 KiB). The middleware reads that body from
+``receive`` BEFORE the app runs, and gives the app a ``receive`` that plays
+the same messages again. A larger body gets the 422
+:data:`BODY_TOO_LARGE` at once: no dependency, no row read, no
+``request.body()`` and no upstream call runs. A door request is one with a
+header whose NAME starts with ``x-sandbox-``, as
+``acb_auth.deps._is_sandbox_request`` reads it. The cap runs only while
+``SANDBOX_DOOR_ORGS`` and ``SANDBOX_DOOR_API_ORGS`` are both on, so a dark
+door keeps its 401 or its 404 for any body.
+
+It holds no token, no hash and no answer text. It reads no header value.
+Fence: ``tests/unit/test_sandbox_door_identity.py``,
+``tests/unit/test_sandbox_door_log_lines.py`` and
+``tests/unit/test_sandbox_door_api.py``.
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from acb_auth import sandbox_capabilities, sandbox_door_faults
+from acb_common import app_manifests
+from acb_common.api_connections_flag import sandbox_door_api_on
+
+#: SBX-2d: the most bytes of the body of a POST read of the door (decision 3).
+BODY_CAP_BYTES = 64 * 1024
+#: SBX-2d: the fixed code of a body over :data:`BODY_CAP_BYTES`.
+BODY_TOO_LARGE = "sandbox_body_too_large"
+
+_SANDBOX_PREFIX = b"x-sandbox-"
+
+
+def _template_pattern(template: str) -> re.Pattern[str]:
+    """The concrete paths of *template*: each ``{param}`` is one segment."""
+    parts = re.split(r"(\{[^/{}]+\})", template)
+    return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
+
+
+#: Each POST read pair of the hand-held set, with the pattern of its paths.
+_POST_READS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (method, template, _template_pattern(template))
+    for method, template in sorted(app_manifests.SANDBOX_POST_READ_PAIRS))
+
+
+def _post_read_template(scope: Any) -> str | None:
+    """The template of a POST read pair that this door request asks for, or
+    ``None``. Only a request with an ``x-sandbox-`` header name counts."""
+    method = str(scope.get("method", "")).upper()
+    path = str(scope.get("path", ""))
+    match = next((t for m, t, pattern in _POST_READS
+                  if m == method and pattern.fullmatch(path)), None)
+    if match is None:
+        return None
+    for name, _value in scope.get("headers") or ():
+        if bytes(name).lower().startswith(_SANDBOX_PREFIX):
+            return match
+    return None
+
+
+async def _read_capped(receive: Any) -> tuple[list[Any], bool]:
+    """The ``http.request`` messages of the body, and False. Or no message
+    and True, as soon as the body passes :data:`BODY_CAP_BYTES`."""
+    messages: list[Any] = []
+    size = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message.get("type") != "http.request":
+            return messages, False
+        size += len(message.get("body", b"") or b"")
+        if size > BODY_CAP_BYTES:
+            return [], True
+        if not message.get("more_body", False):
+            return messages, False
+
+
+def _body_too_large() -> tuple[dict[str, Any], bytes]:
+    body = json.dumps({"detail": BODY_TOO_LARGE}).encode("utf-8")
+    start = {
+        "type": "http.response.start",
+        "status": 422,
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ],
+    }
+    return start, body
 
 
 def _too_large() -> tuple[dict[str, Any], bytes]:
@@ -63,6 +143,14 @@ class SandboxDoorLimits:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            receive = await self._capped_receive(scope, receive, send)
+            if receive is None:
+                return
+        await self._serve(scope, receive, send)
+
+    async def _serve(self, scope: Any, receive: Any, send: Any) -> None:
+        """The 4 MB cap, the counts and the log line of one request."""
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
@@ -124,6 +212,30 @@ class SandboxDoorLimits:
             # the count ran, or when the call was not refused).
             await sandbox_capabilities.count_refusal(holder)
             sandbox_capabilities.close_door_call(token)
+
+    @staticmethod
+    async def _capped_receive(scope: Any, receive: Any, send: Any) -> Any:
+        """SBX-2d: the ``receive`` of the app. For a door request of a POST
+        read pair, the body read once under the cap and played again. Over
+        the cap, it sends the 422 and gives ``None``, so the app never runs."""
+        template = _post_read_template(scope)
+        if template is None or not sandbox_capabilities.door_orgs() or not sandbox_door_api_on():
+            return receive
+        messages, over = await _read_capped(receive)
+        if over:
+            sandbox_capabilities.log_door_call(
+                status=422, code=BODY_TOO_LARGE, method="POST", template=template)
+            start, body = _body_too_large()
+            await send(start)
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return None
+
+        async def replay() -> Any:
+            if messages:
+                return messages.pop(0)
+            return await receive()
+
+        return replay
 
     @staticmethod
     def _log(holder: sandbox_capabilities.DoorCall, status: int, code: str, size: int) -> None:

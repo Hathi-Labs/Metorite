@@ -1527,8 +1527,25 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # 3.13.18 gave the 3.13 pin from the same texts, and it gave main's 3.13
     # pin exactly on main's texts. This pin needs the diff-reviewer review and
     # the independent verification.
-    (3, 12): "14adc41308dadb3ff41e35a0f58f7fe7bfb77c42aa675c7a466cfc009c5b6bf9",
-    (3, 13): "cf0dcb19629fa2d65a3aacc78fc40ea70ba561d1c9bd5bb606d1bcff6984c98a",
+    # SBX-2d (2026-12-09, agent_sandbox.md §12.2, the slice SBX-2d, task
+    # 3993): step 5 of `_sandbox_gate` admits a POST with no ticket only for
+    # a pair of the hand-held set `app_manifests.SANDBOX_POST_READ_PAIRS`,
+    # one pair: `POST /connections/api/{name}/read`. Every other non-GET
+    # still gets 403 `sandbox_read_only`. That pair is 404
+    # `sandbox_route_unknown` unless `SANDBOX_DOOR_API_ORGS` holds the
+    # organization of the ROW (`sandbox_door_api_allowed`). Steps 6 to 8 then
+    # run as for a GET read, with the scope `connections:read`. The docstring
+    # of `_sandbox_user` names the new case. Nothing new is read from the
+    # request, and no new identity path exists: the org comes from the row.
+    # The body cap of 64 KiB is in `gateway/sandbox_door.py`, outside this
+    # digest. The pins before it were 3.12 ``14adc413…cfc009c5b6bf9`` and
+    # 3.13 ``cf0dcb19…ea70ba561d1c9bd5bb606d1bcff6984c98a``. CPython 3.12.16
+    # gave the 3.12 pin with this test's own function. CPython 3.13.18 gave
+    # the 3.13 pin from the same texts, with a copy of the function that
+    # gives main's two pins exactly on main's texts. This pin needs the
+    # diff-reviewer review and the independent verification.
+    (3, 12): "8bb3faf2b2cc0f1626cf6a6a7a37903d5a88b3b1f1f4faa5fce67c73c74b8122",
+    (3, 13): "65de1677fdc22b96526090a6d7c85f70553a3c42141c1816bc1aac7799b85588",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
