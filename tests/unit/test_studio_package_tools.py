@@ -2629,23 +2629,39 @@ def code_first(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
 
 
-async def test_one_build_makes_one_package_even_when_the_manifest_id_changes(gw, code_first) -> None:
-    """STU-CF-R3 (M5). A second ``studio_save`` with no package id in the same run goes into the package
-    that the first one made. Mutation: drop ``_bound_package`` -> two packages -> red. Another run, and a
-    frame with no run, still make their own package."""
+async def test_one_build_refuses_a_second_app_with_another_manifest_id(gw, code_first) -> None:
+    """STU-CF-R3 (M5) and STU-LAND review P2.1 (coordinator decision, 2026-12-09). One build makes one
+    package, and never replaces its app in silence. A second ``studio_save`` with no package id and another
+    manifest id in the same run is refused with a plain sentence, and nothing is written. Mutation: drop the
+    refusal -> the second app replaces the first -> red. Another run still makes its own package."""
     from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
     with artifact_context_scope():
         bind_artifact_context(no_egress=False, run_id="run-one-build")
         first = await _save(_visit("visits", name="Install visits"))
-        second = await _save(_visit("visit-log", name="Visit log"))
-        assert second["package_id"] == first["package_id"]
+        out = await st.studio_save(_visit("visit-log", name="Visit log"))
+        assert out["ok"] is False and out["package_id"] == first["package_id"]
+        assert _msg(out) == ("This build already made the app «Install visits». Finish that app here, "
+                             "or start a new chat for another app.")
         assert len(gw.packages) == 1
-        assert gw.packages[first["package_id"]]["manifest"]["name"] == "Visit log"
+        assert gw.packages[first["package_id"]]["manifest"]["name"] == "Install visits"
     with artifact_context_scope():
         bind_artifact_context(no_egress=False, run_id="run-another")
         await _save(_visit("tickets", name="Tickets"))
     assert len(gw.packages) == 2
+
+
+async def test_a_second_save_of_the_same_app_goes_into_the_one_package(gw, code_first) -> None:
+    """STU-CF-R3 (M5). A second ``studio_save`` with no package id and the same manifest id goes into the
+    package that the first one made, and makes no twin. Mutation: drop ``_bound_package`` -> two packages -> red."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-one-app")
+        first = await _save(_visit("visits", name="Install visits"))
+        second = await _save(_visit("visits", name="Visit log"))
+    assert second["package_id"] == first["package_id"] and len(gw.packages) == 1
+    assert gw.packages[first["package_id"]]["manifest"]["name"] == "Visit log"
 
 
 async def test_a_save_with_no_id_uses_the_package_that_the_dock_is_bound_to(gw, code_first) -> None:

@@ -4444,7 +4444,11 @@ async def studio_save(
     based = str(based_on or "").strip().lower()
     try:
         if not pid and _code_first():
-            pid, last = _bound_package()
+            pid, last, made = _bound_package()
+            if pid and made is not None and doc.get("id") != made[0]:
+                # STU-LAND review P2.1 (coordinator decision, 2026-12-09): M5 stays, but a build never
+                # replaces its app with another one in silence. A save with another manifest id is refused.
+                return _refusal(_ONE_BUILD_ONE_APP.format(name=_title_name(made[1] or made[0])), package_id=pid)
             if pid:
                 # STU-CF-R3 (M5), dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS one
                 # build makes one package. A save with no id goes into the package that this build made,
@@ -4461,41 +4465,50 @@ async def studio_save(
         return _refusal(str(exc))
     if out.get("ok"):
         out.update(_record_extra(added, skipped))
-        _remember_package(out.get("package_id"), out.get("based_on"))
+        _remember_package(out.get("package_id"), out.get("based_on"), doc.get("id"), doc.get("name"))
     return out
 
 
-#: The package that each run made or was bound to, and the hash of the last good save of the run there, by
-#: the key of the run (:func:`_run_scope`). The oldest entry goes first.
-_RUN_PACKAGE: dict[str, tuple[str, str]] = {}
+#: STU-LAND review P2.1: the refusal of a build save that names another app than the one this build made.
+_ONE_BUILD_ONE_APP = ("This build already made the app {name}. Finish that app here, or start a new chat for "
+                      "another app.")
+
+#: The package that each run made or was bound to, by the key of the run (:func:`_run_scope`): the package,
+#: the hash of the last good save of the run there, and the manifest id and the name that the save sent.
+#: The oldest entry goes first.
+_RUN_PACKAGE: dict[str, tuple[str, str, str, str]] = {}
 _RUN_PACKAGE_KEPT = 2048
 
 
-def _bound_package() -> tuple[str, str]:
-    """The package of this build and the hash of the last good save of THIS run there, or ("", "").
+def _bound_package() -> tuple[str, str, tuple[str, str] | None]:
+    """The package of this build, the hash of the last good save of THIS run there, and the manifest id and
+    name of the app that this run saved there. ("", "", None) when the build knows no package.
 
     The dock of the IDE binds ``studio_package_id`` in the artifact context, and the first save of a run
-    remembers its package. A dock package that this run did not save gets "" for the hash, so a save with
-    no based_on gets the stale refusal, and Mira reads the draft first. A frame with no run knows none."""
+    remembers its package. A dock package that this run did not save gets "" for the hash and no app, so a
+    save with no based_on gets the stale refusal, and Mira reads the draft first. The app that the "New app"
+    button made keeps the id rule of before (``_keep_draft_id``). A frame with no run knows none."""
     from acb_skills.write_artifact import artifact_context
 
     ctx = artifact_context()
     bound = _skill_path(ctx.get("studio_package_id")) if ctx.get("studio_package_id") else None
     key = _run_scope()
-    pid, last = _RUN_PACKAGE.get(key, ("", "")) if key else ("", "")
-    if bound:
-        return bound, last if pid == bound else ""
-    return pid, last
+    pid, last, mid, name = _RUN_PACKAGE.get(key, ("", "", "", "")) if key else ("", "", "", "")
+    made = (mid, name) if pid and mid else None
+    if bound and pid != bound:
+        return bound, "", None
+    return (bound or pid), last, made
 
 
-def _remember_package(package_id: Any, based_on: Any) -> None:
-    """Keep the package of a good save, and the hash that the save wrote, for the later saves of the run."""
+def _remember_package(package_id: Any, based_on: Any, manifest_id: Any = "", name: Any = "") -> None:
+    """Keep the package of a good save, the hash that the save wrote, and the manifest id and the name that
+    the save sent, for the later saves of the run."""
     key = _run_scope()
     pid = _skill_path(package_id) if package_id else None
     if not key or not pid:
         return
     _RUN_PACKAGE.pop(key, None)
-    _RUN_PACKAGE[key] = (pid, str(based_on or ""))
+    _RUN_PACKAGE[key] = (pid, str(based_on or ""), str(manifest_id or ""), str(name or ""))
     while len(_RUN_PACKAGE) > _RUN_PACKAGE_KEPT:
         _RUN_PACKAGE.pop(next(iter(_RUN_PACKAGE)))
 
