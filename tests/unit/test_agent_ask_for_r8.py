@@ -32,6 +32,22 @@ Run::
   ``test_with_the_flag_off_the_named_person_gets_no_bell``.
 * F7. ``rollup.py`` ``_waits``: ``person`` drops ``asked``.
   ``test_epic_rollup_r8.py::test_a_waiting_run_shows_the_named_person``.
+
+**SW-121f (task 5042, ``agent_coordination.md`` §5.13.8, Q24g choice (d)).**
+A question may name a second person in ``also_for``, beside ``for``. It
+amends D239.1. The mutations:
+
+* F8. ``R`` ``also_for_of``: drop the test of the run's member.
+  ``test_an_also_for_that_is_the_run_member_gets_422``.
+* F9. ``R`` ``also_for_of``: skip :func:`ask_for_of` for the second person.
+  ``test_an_also_for_that_fails_a_test_of_for_gets_422``.
+* F10. ``R`` ``also_for_of``: drop the test of the person in ``for``.
+  ``test_an_also_for_equal_to_for_gets_422``.
+* F11. ``R`` ``question_reason_sql``: drop ``also_for=True``.
+  ``test_also_for_is_stored_and_both_people_see_it_in_for_me``.
+* F12. ``R`` ``person_may_answer_sql`` or ``_answer_right_of``: read
+  ``also_for`` with the flag off.
+  ``test_with_the_flag_off_also_for_gives_no_answer_right``.
 """
 
 from __future__ import annotations
@@ -81,6 +97,9 @@ OUTSIDER = "ap16-outsider@askfor.test"
 BLIND_ADMIN = "ap16-blind-admin@askfor.test"
 #: A member of the other organization, with the role admin there.
 B_ADMIN = "ap16-b-admin@askfor.test"
+#: SW-121f. A plain member with no role. A test makes them a watcher, so the
+#: tests of ``for`` pass, and then names them in ``also_for``.
+SECOND = "ap16-second@askfor.test"
 
 ANSWER_REFUSED = (
     "Only {name}, the creator of the task, its assignees, or an owner, admin or "
@@ -125,6 +144,21 @@ class TestTheOneText:
         assert "content ->> 'for'" in sql and "content_metadata" not in sql
         assert "ORDER BY fq.seq DESC LIMIT 1" in sql and "in_reply_to = fq.id" in sql
 
+    def test_also_for_reads_only_in_why_of_for_me(self) -> None:
+        """SW-121f. ``why`` reads the second person. The answer set, the bell
+        (the same text) and the live answer do not, so the flag alone gives
+        the right (``_answer_right_of``)."""
+        key = f"content ->> '{filters.ALSO_FOR_KEY}'"
+        assert key in agent_runs.question_reason_sql("r")
+        assert key in agent_runs.asked_you_sql("r.id", also_for=True)
+        assert key not in agent_runs.asked_you_sql("r.id")
+        assert key not in agent_runs.answer_reason_sql("r")
+        assert key not in agent_runs.person_may_answer_sql("r")
+        assert key not in filters.answerer_sql("p", "r", "TRUE")
+        assert key not in filters.live_answer_sql("true")
+        source = inspect.getsource(agent_runs._answer_right_of)
+        assert "addressee_only and also_for_named(question) == me" in source
+
     def test_the_route_takes_for_and_never_an_org(self) -> None:
         """R5. The org of the named person is the org of the session."""
         assert agent_runs.ActivityIn.model_fields["ask_for"].alias == "for"
@@ -160,7 +194,7 @@ def world(promoted):  # noqa: F811 — a fixture
     with no assignee. One hidden project that only the run's member sees."""
     org, org_b = promoted.org_a, promoted.org_b
     ns = SimpleNamespace(p=promoted, org=org, org_b=org_b)
-    for who in (CREATOR, MEMBER, WATCHER, LEAD, NAMED_ADMIN, OUTSIDER, BLIND_ADMIN):
+    for who in (CREATOR, MEMBER, WATCHER, LEAD, NAMED_ADMIN, OUTSIDER, BLIND_ADMIN, SECOND):
         b.member(promoted, org, who)
     b.member(promoted, org_b, B_ADMIN)
     for who in (NAMED_ADMIN, BLIND_ADMIN):
@@ -183,6 +217,7 @@ def world(promoted):  # noqa: F811 — a fixture
     ns.lead = _person(LEAD, org)
     ns.named_admin = _person(NAMED_ADMIN, org, roles=("admin",))
     ns.outsider = _person(OUTSIDER, org)
+    ns.second = _person(SECOND, org)
     return ns
 
 
@@ -203,14 +238,28 @@ def w(world, monkeypatch):
     return world
 
 
-async def _ask_for(w: Any, call: Any, named: str | None, *, task: str | None = None) -> Any:
-    """Start a run and ask, with ``for`` when *named* is not None."""
+async def _ask_for(w: Any, call: Any, named: str | None, *, task: str | None = None,
+                   also: str | None = None) -> Any:
+    """Start a run and ask, with ``for`` when *named* is not None, and with
+    ``also_for`` when *also* is not None (SW-121f)."""
     run = await _start(w, call, user=w.agent, task=task or w.task)
     body = _select("Merge it?")
     if named is not None:
         body["for"] = named
+    if also is not None:
+        body["also_for"] = also
     asked = await _act(call, w.agent, run["id"], **body)
     return run["id"], asked
+
+
+def watch(w: Any, email: str) -> None:
+    """SW-121f. *email* watches the task, so the tests of ``for`` pass. The
+    fixture ``w`` deletes each watcher but :data:`WATCHER` before each test."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_watchers (organization_id, task_id, watcher) "
+            "VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :w) ON CONFLICT DO NOTHING"),
+            {"o": w.org, "t": w.task, "w": email})
 
 
 async def _mine(call: Any, user: Any) -> list[dict[str, Any]]:
@@ -433,3 +482,99 @@ class TestTheBell:
             _run, refused = await _ask_for(w, call, OUTSIDER)
             assert refused.status_code == 422, refused.text
 
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: SW-121f, a second named person (also_for)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def _refused_also(w: Any, call: Any, named: str, also: str) -> None:
+    """A 422 with the fixed text of ``also_for``, and no question, no comment
+    and no bell."""
+    _run, asked = await _ask_for(w, call, named, also=also)
+    assert asked.status_code == 422, asked.text
+    assert asked.json()["detail"] == {
+        "error": agent_runs.ALSO_FOR_REFUSED, "message": agent_runs.ALSO_FOR_REFUSAL}
+    assert also.lower() not in asked.text.lower()
+    assert _questions(w) == 0
+    assert _bells(w) == []
+    with w.p.admin_engine.connect() as c:
+        assert c.execute(text(
+            "SELECT count(*) FROM pm_activities WHERE type = 'comment'")).scalar() == 0
+
+
+@_DB_GATE
+class TestAlsoFor:
+    """SW-121f (Q24g choice (d)). ``also_for`` names a second person beside
+    ``for``. The flag ``AGENT_ANSWER_ADDRESSEE_ORGS`` is off here, as on
+    ``main``: the key is checked, stored and listed, and it gives no right.
+    ``test_answer_addressee_r8.py`` holds the cases with the flag on."""
+
+    async def test_also_for_is_stored_and_both_people_see_it_in_for_me(
+            self, w, monkeypatch):
+        """F11. Both named people read ``why`` ``asked_you``. The second person
+        has no right with the flag off, so ``can_answer`` is false for them."""
+        monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", "")
+        watch(w, SECOND)
+        async with _session(w.p) as call:
+            run, asked = await _ask_for(w, call, LEAD, also=SECOND.upper())
+            assert asked.status_code == 201, asked.text
+            content = asked.json()["activity"]["content"]
+            assert (content["for"], content["also_for"]) == (LEAD, SECOND)
+            [lead] = await _mine(call, w.lead)
+            [second] = await _mine(call, w.second)
+        assert lead["run_id"] == run and lead["why"] == "asked_you"
+        assert second["run_id"] == run and second["why"] == "asked_you"
+        assert second["can_answer"] is False
+        # The bell does not add the second person (narrowed out of SW-121f).
+        assert SECOND not in _bells(w)
+
+    async def test_an_also_for_that_is_the_run_member_gets_422(self, w):
+        """F8. A member never approves their own run."""
+        async with _session(w.p) as call:
+            await _refused_also(w, call, LEAD, MEMBER)
+
+    async def test_an_also_for_that_fails_a_test_of_for_gets_422(self, w):
+        """F9. The outsider is not in the circle and holds no role."""
+        async with _session(w.p) as call:
+            await _refused_also(w, call, LEAD, OUTSIDER)
+            await _refused_also(w, call, LEAD, "nobody@nowhere.test")
+            await _refused_also(w, call, LEAD, B_ADMIN)
+
+    async def test_an_also_for_equal_to_for_gets_422(self, w):
+        """F10. The same person twice is no second person."""
+        async with _session(w.p) as call:
+            await _refused_also(w, call, LEAD, LEAD.upper())
+
+    async def test_also_for_needs_for_and_a_question(self, w):
+        async with _session(w.p) as call:
+            run, alone = await _ask_for(w, call, None, also=WATCHER)
+            assert alone.status_code == 422, alone.text
+            thought = await _act(call, w.agent, run, type="thought", body="x",
+                                 also_for=WATCHER)
+            assert thought.status_code == 422, thought.text
+        assert _questions(w) == 0
+
+    async def test_with_the_flag_off_also_for_gives_no_answer_right(self, w, monkeypatch):
+        """F12. The dark rule of SW-121f. With the flag off, the second person
+        gets the refusal of ``main``: the same status and the same text as
+        when the question does not name them."""
+        monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", "")
+        watch(w, SECOND)
+        async with _session(w.p) as call:
+            plain, asked = await _ask_for(w, call, LEAD)
+            assert asked.status_code == 201, asked.text
+            on_main = await _act(call, w.second, plain, type="prompt", selected=["pg"])
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs"))
+            named, asked = await _ask_for(w, call, LEAD, also=SECOND)
+            assert asked.status_code == 201, asked.text
+            got = await _act(call, w.second, named, type="prompt", selected=["pg"])
+            read = await call(w.second, "GET", f"/projects/agent-runs/{named}")
+            status = await _status(call, w.agent, named)
+        assert on_main.status_code == 403, on_main.text
+        assert (got.status_code, got.json()) == (on_main.status_code, on_main.json())
+        assert got.json()["detail"] == ANSWER_REFUSED_FOR.format(named=LEAD, name=MEMBER)
+        assert read.json()["run"]["can_answer"] is False
+        assert status == ("awaiting", "awaiting")

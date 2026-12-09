@@ -4267,15 +4267,21 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
 
-**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
+**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a, SW-121b, SW-121c, SW-121d and SW-121g are merged. SW-121f is built and not merged. SW-121e is open.
 
 **Q24a to Q24h are ANSWERED, 2026-12-04 (answer `8e5baab5`, task 4821).** The owner chose "Approve the spec with every recommended answer". "The answers to Q24a to Q24h" below holds each answer, and one reading of the orchestrator.
 
 **SW-121a is BUILT except the create and revoke bell (task 5456), dark, 2026-12-06 (task 5037), merged 2026-12-08 (PR 3953, cd2b3d4c64).** It builds the stand-in record (migration 653), its four routes, the `stand_in` arm of `answer_right`, `answer_own_run` and the `giver_only` mark. A flag of its own keeps it dark: `AGENT_ANSWER_STAND_INS_ORGS`. The bell of a create and of a revoke is NOT built. It waits for an owner choice (task 5456), and its R8 case is a strict xfail. The edge half of `giver_only` is built by SW-121g (task 5459). The key is live in the tool, and its effect is dark behind `AGENT_ANSWER_STAND_INS_ORGS`.
 
-**SW-121c is BUILT, dark, 2026-12-09 (task 5039), not merged.** It builds the three chat tools of the stand-in record in `skill_projects/stand_ins.py`, behind `AGENT_ANSWER_STAND_INS_ORGS`.
+**SW-121b is BUILT, dark, 2026-12-08 (task 5038), merged (PR 4035, `20dd977df2`).** It builds the panel "Who answers for me" and the card action, client only.
 
-**SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
+**SW-121g is BUILT, 2026-12-06 (task 5459), merged (PR 4034, `a5d2ff08a9`).** It builds the edge half of `giver_only`.
+
+**SW-121c is BUILT, dark, 2026-12-09 (task 5039), merged (PR 4130, `3b4f2ffddb`).** It builds the three chat tools of the stand-in record in `skill_projects/stand_ins.py`, behind `AGENT_ANSWER_STAND_INS_ORGS`.
+
+**SW-121d is BUILT, 2026-12-04 (task 5040), merged (PR 3633, `8572b1890e`).** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
+
+**SW-121f is BUILT, dark, 2026-12-09 (task 5042), not merged.** It builds `also_for`, the second named person of Q24g choice (d). It amends D239.1, and D249 records the amendment. The key is live. Its answer right is dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
@@ -4535,7 +4541,7 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
   - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.
   - **Risk.** STANDARD, UI. **Gate.** AGENT-SAFE, dark. It merges on green (D218), and the owner preview gates the flip. **Depends on.** SW-121a.
-- **SW-121c · The chat tools (task 5039). BUILT, dark, 2026-12-09, not merged.**
+- **SW-121c · The chat tools (task 5039). BUILT, dark, 2026-12-09, merged (PR 4130, `3b4f2ffddb`).**
   - **Scope.** The three tools, their manifest rows and their card text.
   - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
   - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
@@ -4550,7 +4556,7 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - Each date that a tool shows is the day in the member's saved zone, or in UTC with no saved zone. So a member west of UTC reads the day that they chose.
     - Not on the MCP door (Q24f). The four rows name no op, and `test_mcp_edge_coverage.py` holds the four routes in `NEVER_ON_THE_EDGE`.
     - R8: `test_answer_stand_ins_r8.py::test_the_chat_tool_writes_one_record_with_via_chat` runs the tool through the skill's client against the real routes as the app role.
-- **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**
+- **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, merged (PR 3633, `8572b1890e`).**
   - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
   - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`TestTheAnswerRule`) and `tests/unit/test_answer_watcher.py`.
@@ -4568,21 +4574,29 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_question_bell_audience_r8.py`, `tests/unit/test_agent_questions_r8.py` and `tests/unit/test_answer_addressee_r8.py`.
   - **Risk.** HIGH: who gets the bell, and whom the lists show. **Gate.** AGENT-SAFE, dark. The owner answered Q24d and Q24e (answer `8e5baab5`). **Depends on.** SW-121a and SW-121d.
-- **SW-121f · A second named person (`also_for`) (task 5042).**
+- **SW-121f · A second named person (`also_for`) (task 5042). BUILT, dark, 2026-12-09, not merged.**
   - **Scope.** Q24g choice (d). `ask_on_task` takes `also_for`, and `ask_for_of` checks it by the tests of `for`. `ask_for_is_sql` and `asked_you_sql` read both keys. The `addressee` arm of `answer_right` passes both people. The lane text of `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md`. The edge passes `also_for`. `for` stays one string (R6). No migration.
   - **Done when.** R8: a question names the owner in `for` and a second person in `also_for`. Each of the two answers with 201 and the stamp `addressee`, and `steers` is true. An `also_for` that is the run's member gets 422, and so does one that fails a test of `for`. An assignee who is not named still gets 403. For me lists the question for both people, with `why` `asked_you`. A question with no `also_for` reads as before. With the flag off, the answer set is as on `main`, plus the second person.
   - **Fence.** `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py` (extend both, R8), with a mutation for the 422 of the run's member. A new `also_for` row of `tests/unit/test_signal_matrix_r8.py`. `tests/unit/test_edge_projection_fence.py` holds the new key.
   - **Risk.** HIGH: identity, who may answer. It amends D239.1. **Gate.** AGENT-SAFE. The owner answered Q24g with choice (d) (answer `8e5baab5`). **Depends on.** SW-121.
+  - **The dark rule. It replaces one sentence of "Done when".** That sentence said: "With the flag off, the answer set is as on `main`, plus the second person." The orchestrator of task 5042 changed it at dispatch. The reason: a new answer right is an identity write, and §6 makes each slice ship dark. So `also_for` gives a right only where `AGENT_ANSWER_ADDRESSEE_ORGS` names the organization. With the flag off, the answer set is exactly as on `main`. The second person answers only when the rule of `main` already lets them. The key is still taken, checked (422), stored, passed by the edge and listed in For me. `test_with_the_flag_off_also_for_gives_no_answer_right` pins it.
+  - **Notes of the build (2026-12-09).**
+    - The route takes `also_for` on an elicitation with `for` only, else 422. `agent_runs.also_for_of` runs each test of `ask_for_of`, then refuses the run's member and the person in `for`. Each refusal is 422 `also_for_refused`, with one text, and nothing is written. The edge refuses `also_for` with no `for` before the start.
+    - `_answer_right_of` gives `addressee` to the second person with the flag on only. The stamp `addressee` makes the answer live (`answerer_sql`), so `steers` is true and the watcher wakes.
+    - `filters.ask_for_is_sql` takes `also_for`, false by default. Only `question_reason_sql` passes true. So `why` of For me reads `asked_you` for both people, in both states of the flag. `person_may_answer_sql`, the live answer of the flag off (SW-120) and the bell keep `for` only.
+    - A known gap until SW-121e: `can_answer` and Waiting on me read the answer set. So a second person who is in no group of D-EA-14 reads `can_answer` false and no Waiting on me entry, also with the flag on. The route takes their answer with the flag on. SW-121e moves those reads onto `answer_right`.
+    - Not built: a stand-in of the second person, `giver_only` for the second person, and the bell of the second person (narrowed at dispatch). The 403 text of the rule names the person in `for` only.
+    - The lane texts name the owner in `for` and Ishaan in `also_for` on a HIGH or seam Approve. They name the owner alone on a flag flip, a production act, money, identity or a new screen.
 
 **Verify commands.**
 
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
-timeout 1200 uv run pytest tests/unit/test_answerer_one_text.py tests/unit/test_answer_addressee_r8.py \
+timeout 1200 uv run pytest tests/unit/test_agent_ask_for_r8.py tests/unit/test_answerer_one_text.py tests/unit/test_answer_addressee_r8.py \
   tests/unit/test_answer_stand_ins_r8.py tests/unit/test_signal_matrix_r8.py \
   tests/unit/test_agent_questions_r8.py tests/unit/test_question_bell_audience_r8.py \
   tests/unit/test_waiting_on_r8.py tests/unit/test_edge_projection_fence.py -v -rxs
-timeout 600 uv run pytest tests/unit/test_answer_stand_in_tools.py tests/unit/test_mcp_edge_prompts.py \
+timeout 600 uv run pytest tests/unit/test_answer_stand_in_tools.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_also_for.py \
   tests/unit/test_answer_watcher.py tests/unit/test_flag_reload.py tests/unit/test_tenant_coverage.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects/lib/answerStandIns.test.ts
 ```
