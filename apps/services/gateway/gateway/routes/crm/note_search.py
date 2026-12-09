@@ -40,6 +40,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.vector_scan import set_iterative_scan
 from fastapi import Depends, HTTPException, Query
 from gateway.kb_index import embed as embed_door
 from gateway.kb_index.index import vector_literal
@@ -96,9 +97,12 @@ class NoteSearchResponse(BaseModel):
 
 
 #: The nearest notes of the org. RLS filters AFTER the HNSW scan, so an
-#: iterative scan keeps reading until the LIMIT is met (as ``kb_index.query``).
+#: iterative scan keeps reading until the LIMIT is met (FS-5a,
+#: ``acb_common.vector_scan``). ``distance`` lets the route sort the rows of a
+#: relaxed_order scan again.
 _SEARCH_SQL = (
     "SELECT a.id::text AS activity_id, a.deal_id::text AS deal_id, "
+    "(v.embedding <=> CAST(:vec AS vector)) AS distance, "
     "a.lead_id::text AS lead_id, a.contact_id::text AS contact_id, "
     "a.company_id::text AS company_id, a.module_record_id::text AS module_record_id, "
     "m.module AS module, a.subject, a.body, "
@@ -185,10 +189,12 @@ async def search_notes(
         return NoteSearchResponse(hits=[], degraded=True)
 
     async with _tenant_session() as db:
-        await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        await set_iterative_scan(db)
         rows = (await db.execute(text(_SEARCH_SQL), {
             "o": org, "vec": vector_literal(vector), "n": int(limit),
         })).all()
+    # The ORDER BY again: a relaxed_order scan can give the rows out of order.
+    rows = sorted(rows, key=lambda r: (float(r.distance), r.activity_id))
     hits = [
         NoteHit(activity_id=r.activity_id, parent=_parent(r), at=wire(r.at),
                 snippet=snippet(r.subject, r.body))

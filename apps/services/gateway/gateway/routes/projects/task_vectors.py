@@ -94,6 +94,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import tenant_session
+from acb_common.vector_scan import set_iterative_scan
 from gateway.jobs import queue, worker
 from gateway.kb_index import embed as embed_door
 from gateway.kb_index.index import vector_literal
@@ -623,13 +624,15 @@ async def nearest(
     if len(vector) != embed_door.EMBED_DIMS or limit < 1:
         return []
     # RLS and the clause filter AFTER the HNSW scan, so an iterative scan keeps
-    # reading until the LIMIT is met (as ``kb_index.query``).
-    await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+    # reading until the LIMIT is met (FS-5a, ``acb_common.vector_scan``).
+    await set_iterative_scan(db)
     sql = nearest_sql(vis, include_triage=include_triage)
     rows = (await db.execute(text(sql), {
         **vis.params, "vec": vector_literal(list(vector)), "n": int(limit),
         "exclude": exclude_task_id,
     })).fetchall()
+    # The ORDER BY again: a relaxed_order scan can give the rows out of order.
+    rows = sorted(rows, key=lambda r: (float(r.distance), str(r.task_id)))
     return [Nearest(task_id=str(r.task_id), distance=float(r.distance), closed=bool(r.closed))
             for r in rows]
 

@@ -42,6 +42,7 @@ import time
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.vector_scan import set_iterative_scan
 from fastapi import Depends, Query
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
@@ -375,6 +376,8 @@ async def search_messages(
                     qvec = None
                 if qvec is not None:
                     params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+                    # FS-5a: no iterative scan here. The ORDER BY ranks a blend,
+                    # so no vector index serves it, and the recall is lexical.
                     # 0.5·lexical (capped to 1) + 0.5·cosine-similarity. A message
                     # with no embedding yet (sim NULL → 0) still ranks on its lexical
                     # score, so unembedded mail is never hidden.
@@ -492,6 +495,11 @@ async def search_messages(
 #: the unrelated out. A default, tuned by the eval after the KG-2 backfill.
 VECTOR_MIN_SIM = 0.30
 
+#: The limit of the ANN statement of :func:`semantic_messages`, in
+#: milliseconds (FS-5a). The caller stops waiting at about 0.8 s. This limit
+#: stops the statement, so an iterative scan of a cold index ends soon after.
+SEMANTIC_STATEMENT_MS = 1500
+
 
 async def semantic_messages(
     *, user: UserContext, words: str, k: int, received_after: str | None,
@@ -509,7 +517,9 @@ async def semantic_messages(
     2. *embed* (``async (words) -> vector | None``) runs with no session open.
        ``None`` gives ``[]``.
     3. A second read orders by cosine distance and keeps the hits at or above
-       :data:`VECTOR_MIN_SIM`.
+       :data:`VECTOR_MIN_SIM`. RLS and the account scope filter AFTER the
+       ivfflat scan, so the read sets the iterative scan first (FS-5a,
+       ``acb_common.vector_scan``), with :data:`SEMANTIC_STATEMENT_MS`.
     """
     text_q = (words or "").strip()
     if not text_q:
@@ -542,6 +552,7 @@ async def semantic_messages(
         where_sql, params = await scope(db)
         params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
         params["limit"] = max(1, int(k))
+        await set_iterative_scan(db, statement_ms=SEMANTIC_STATEMENT_MS)
         rows = (await db.execute(text(
             f"""SELECT em.id, em.provider_message_id, em.thread_id,
                        em.account_id, em.folder, em.labels,
@@ -561,7 +572,8 @@ async def semantic_messages(
                  LIMIT :limit"""
         ), params)).fetchall()
     # The floor and the tie-break run here: a second sort key or a WHERE on the
-    # distance would stop Postgres from using the ivfflat ordering scan.
+    # distance would stop Postgres from using the ivfflat ordering scan. The
+    # sort also puts the rows of a relaxed_order scan back in order (FS-5a).
     rows = sorted(
         (r for r in rows if float(getattr(r, "sim", 0.0) or 0.0) >= VECTOR_MIN_SIM),
         key=lambda r: (-float(r.sim), -(r.received_at.timestamp() if r.received_at else 0.0),

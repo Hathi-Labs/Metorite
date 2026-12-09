@@ -16,6 +16,7 @@ import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import honorifics, member_actions
 from acb_common.brand import branded
+from acb_common.vector_scan import set_iterative_scan
 from acb_llm.context import StreamTimeout
 from acb_llm.voice import voice_prompt
 from acb_skills.card_revise import draft_digest, draft_files_digest
@@ -337,20 +338,28 @@ async def _read_sent_fewshot(
     db: Any, account_id: str, qvec: list[float] | None, *,
     exclude_thread_id: str | None = None, limit: int = 3,
 ) -> str:
-    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector."""
+    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector.
+
+    RLS, the account and the Sent folder filter AFTER the ivfflat scan, so the
+    read sets the iterative scan first (FS-5a, ``acb_common.vector_scan``).
+    The outer ORDER BY puts the rows of a relaxed_order scan back in order."""
     if qvec is None:
         return ""
     try:
         qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+        await set_iterative_scan(db)
         rows = (await db.execute(text(
-            """SELECT em.body_text, em.snippet
-               FROM email_embeddings ee
-               JOIN email_messages em ON em.id = ee.message_id
-               WHERE ee.account_id = :aid
-                 AND LOWER(COALESCE(em.folder, '')) = 'sent'
-                 AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
-               ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
-               LIMIT :lim"""
+            """WITH near AS MATERIALIZED (
+                 SELECT em.body_text, em.snippet,
+                        ee.embedding <=> CAST(:qv AS vector) AS distance
+                 FROM email_embeddings ee
+                 JOIN email_messages em ON em.id = ee.message_id
+                 WHERE ee.account_id = :aid
+                   AND LOWER(COALESCE(em.folder, '')) = 'sent'
+                   AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
+                 ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
+                 LIMIT :lim)
+               SELECT body_text, snippet FROM near ORDER BY distance"""
         ), {"aid": account_id, "qv": qlit,
             "extid": exclude_thread_id or "", "lim": limit})).fetchall()
     except Exception as exc:  # noqa: BLE001

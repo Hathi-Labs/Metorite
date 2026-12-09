@@ -44,6 +44,7 @@ from typing import Any
 
 from acb_auth import UserContext
 from acb_common import get_logger
+from acb_common.vector_scan import set_iterative_scan
 from sqlalchemy import text
 
 from gateway.kb_index import embed as embed_door
@@ -347,10 +348,10 @@ async def query(
     semantic: list[Any] = []
     if vector is not None and not title_only:
         # RLS and the visibility clause filter AFTER the HNSW scan, which
-        # returns about ef_search rows. An iterative scan keeps reading until
-        # the LIMIT is met, so a small org keeps its recall (pgvector 0.8,
-        # production has 0.8.2). SET LOCAL ends with the transaction.
-        await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        # returns about ef_search rows. The iterative scan keeps reading until
+        # the LIMIT is met, so a small org keeps its recall (FS-5a, the ONE
+        # setup in ``acb_common.vector_scan``). It ends with the transaction.
+        await set_iterative_scan(db)
         semantic = list((await db.execute(
             text(f"SELECT {_COLUMNS}, "
                  "(c.embedding <=> CAST(:vec AS vector)) AS distance "
@@ -364,6 +365,9 @@ async def query(
                  "ORDER BY distance, c.id LIMIT :n"),
             {**vparams, **params, "vec": vector_literal(vector)},
         )).mappings().all())
+        # A relaxed_order scan can give the rows slightly out of order, and
+        # the fusion ranks by position. So sort by the ORDER BY again.
+        semantic.sort(key=lambda r: (float(r["distance"]), r["chunk_id"]))
 
     fused = fuse(
         [dict(r) for r in lexical], [dict(r) for r in semantic],
