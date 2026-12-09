@@ -36,6 +36,17 @@ keeps the row (ON DELETE SET NULL).
 gives the 5 newest rows of one package of the bound org. It names no member.
 ``packages_store.tool_version_for_review`` is its one caller, after the
 check of ``studio:publish``.
+
+**The claim of a repair (SBX-12a, §12.12 decision 2).** :func:`claim_repair`
+is the ONE writer of ``signal``. One UPDATE in the bound org sets the signal
+on the ``run`` row of a failed run of the member. It sets it only when the
+row has no signal yet, and when no row of the same tool in the same agent
+run has one. Postgres locks the row and checks the WHERE again after the
+lock, so two processes never both get the row. That one-row UPDATE is the
+cap of one repair for each failed run, and of one repair for each tool in
+one agent run. :func:`record_run` takes ``repair_of``: each row of a repair
+build names the failed run. Fence:
+``tests/unit/test_user_tool_repair.py::test_only_the_claim_writes_signal``.
 """
 
 from __future__ import annotations
@@ -55,6 +66,8 @@ PHASES: tuple[str, ...] = ("build", "smoke", "run")
 BACKENDS: tuple[str, ...] = ("docker-runc", "docker-runsc", "remote-runsc", "e2b")
 #: The values of ``user_tool_runs.outcome`` (§7.3).
 OUTCOMES: tuple[str, ...] = ("succeeded", "failed", "timeout", "refused", "cancelled")
+#: The values of ``user_tool_runs.signal`` (§6.7, the CHECK ``user_tool_runs_signal``).
+SIGNALS: tuple[str, ...] = ("exit_code", "schema", "door_5xx")
 #: The longest member address, thread id and run id.
 EMAIL_MAX = 320
 ID_MAX = 200
@@ -73,9 +86,10 @@ _ERROR_CLASS = re.compile(r"[a-z0-9_]{1,64}")
 _INSERT_SQL = (
     "INSERT INTO user_tool_runs (member_email, run_id, thread_id, phase, backend, "
     "outcome, exit_code, wall_ms, api_reads, error_class, gap_id, app_id, version, "
-    "credits, started_at, ended_at) "
+    "repair_of, credits, started_at, ended_at) "
     "SELECT :member, :run, s.id, :phase, :backend, :outcome, :exit_code, :wall_ms, "
     ":api_reads, :error_class, CAST(:gap AS uuid), CAST(:app AS uuid), :version, "
+    "CAST(:repair_of AS uuid), "
     "CAST(:credits AS numeric), LEAST(COALESCE(CAST(:started AS timestamptz), now()), now()), now() "
     "FROM chat_session s WHERE s.id = :thread "
     "RETURNING CAST(id AS text)"
@@ -88,6 +102,24 @@ _HAS_BUILD_SQL = (
     "SELECT EXISTS (SELECT 1 FROM user_tool_runs "
     f"WHERE organization_id = {_BOUND_ORG} AND gap_id = CAST(:gap AS uuid) "
     "AND phase = 'build')"
+)
+
+
+#: The claim of one repair (SBX-12a, §12.12 decision 2). It sets the signal
+#: on the ``run`` row of a failed run of the member, of one package and one
+#: version, in the bound org. The row must have no signal, and no row of the
+#: same package in the same agent run may have one. Postgres checks the WHERE
+#: again after the row lock, so one claim gets the row. RLS binds both reads.
+_CLAIM_SQL = (
+    "UPDATE user_tool_runs r SET signal = :signal "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.id = CAST(:failed AS uuid) "
+    "AND r.phase = 'run' AND r.outcome = 'failed' AND r.signal IS NULL "
+    "AND r.member_email = :member AND r.app_id = CAST(:app AS uuid) "
+    "AND r.version = :version "
+    "AND NOT EXISTS (SELECT 1 FROM user_tool_runs o "
+    "WHERE o.organization_id = r.organization_id AND o.run_id = :run "
+    "AND o.app_id = r.app_id AND o.signal IS NOT NULL) "
+    "RETURNING CAST(r.id AS text)"
 )
 
 
@@ -154,11 +186,12 @@ def check_row(
     exit_code: int | None = None, wall_ms: int | None = None, api_reads: int = 0,
     error_class: str | None = None, gap_id: str | None = None, app_id: str | None = None,
     version: int | None = None, started_at: datetime | None = None,
-    credits: Decimal | None = None,
+    credits: Decimal | None = None, repair_of: str | None = None,
 ) -> dict[str, Any]:
     """The parameters of the INSERT, or :class:`ToolRunError`. Pure. Each
     check is a CHECK of the migration, so the database refuses nothing that
-    passes here."""
+    passes here. *repair_of* is the id of the failed run that a repair build
+    answers (SBX-12a), or None."""
     email = _short(member, EMAIL_MAX, "member_email")
     if email != email.strip().lower() or "@" not in email:
         raise ToolRunError("member_email")
@@ -188,7 +221,8 @@ def check_row(
             "backend": backend, "outcome": outcome, "exit_code": exit_code,
             "wall_ms": wall, "api_reads": reads, "error_class": error_class,
             "gap": _uuid(gap_id, "gap_id"), "app": _uuid(app_id, "app_id"),
-            "version": version, "started": started_at, "credits": _credits(credits)}
+            "version": version, "started": started_at, "credits": _credits(credits),
+            "repair_of": _uuid(repair_of, "repair_of")}
 
 
 async def record_run(
@@ -197,6 +231,7 @@ async def record_run(
     api_reads: int = 0, error_class: str | None = None, gap_id: str | None = None,
     app_id: str | None = None, version: int | None = None,
     started_at: datetime | None = None, credits: Decimal | None = None,
+    repair_of: str | None = None,
 ) -> str | None:
     """Write one ``user_tool_runs`` row in the bound org, and give its id.
 
@@ -205,12 +240,14 @@ async def record_run(
     A bad value raises :class:`ToolRunError` before any statement. A chat
     that the bound tenant cannot see gives no row and None. ``ended_at`` is
     the clock of the database at the write, and ``started_at`` defaults to
-    it. *credits* is the bill of the sandbox meter (SBX-7b), or None."""
+    it. *credits* is the bill of the sandbox meter (SBX-7b), or None.
+    *repair_of* is the id of the failed run that a repair build answers
+    (SBX-12a), or None."""
     params = check_row(member=member, run_id=run_id, thread_id=thread_id, phase=phase,
                        backend=backend, outcome=outcome, exit_code=exit_code,
                        wall_ms=wall_ms, api_reads=api_reads, error_class=error_class,
                        gap_id=gap_id, app_id=app_id, version=version,
-                       started_at=started_at, credits=credits)
+                       started_at=started_at, credits=credits, repair_of=repair_of)
     row = (await db.execute(text(_INSERT_SQL), params)).first()
     return None if row is None else str(row[0])
 
@@ -225,6 +262,38 @@ async def has_build_row(db: Any, gap_id: str) -> bool:
     if gap is None:
         raise ToolRunError("gap_id")
     return bool((await db.execute(text(_HAS_BUILD_SQL), {"gap": gap})).scalar())
+
+
+async def claim_repair(db: Any, *, member: str, run_id: str, failed_id: str, app_id: str,
+                       version: int, signal: str) -> bool:
+    """Claim the one repair of the failed run *failed_id* (SBX-12a, §12.12
+    decision 2). True when this call set *signal* on the row, so this
+    process owns the repair. False when the row is not a failed ``run`` row
+    of *member*, of *app_id* and *version*, when it has a signal already, or
+    when another row of the same tool in the agent run *run_id* has one.
+
+    *db* is a session that the caller opened with ``tenant_session(org)``.
+    The member and the run come from the run binding, never from a tool
+    argument (R5). A bad value raises :class:`ToolRunError` before any
+    statement."""
+    email = _short(member, EMAIL_MAX, "member_email")
+    if email != email.strip().lower() or "@" not in email:
+        raise ToolRunError("member_email")
+    run = _short(run_id, ID_MAX, "run_id")
+    failed = _uuid(failed_id, "failed_id") if isinstance(failed_id, str) and failed_id else None
+    if failed is None:
+        raise ToolRunError("failed_id")
+    app = _uuid(app_id, "app_id") if isinstance(app_id, str) and app_id else None
+    if app is None:
+        raise ToolRunError("app_id")
+    if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= INT_MAX:
+        raise ToolRunError("version")
+    if signal not in SIGNALS:
+        raise ToolRunError("signal")
+    row = (await db.execute(text(_CLAIM_SQL), {
+        "signal": signal, "failed": failed, "member": email, "app": app,
+        "version": version, "run": run})).first()
+    return row is not None
 
 
 @dataclass(frozen=True)
@@ -275,9 +344,11 @@ __all__ = [
     "LAST_RUNS",
     "OUTCOMES",
     "PHASES",
+    "SIGNALS",
     "ToolRun",
     "ToolRunError",
     "check_row",
+    "claim_repair",
     "has_build_row",
     "last_runs",
     "record_run",

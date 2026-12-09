@@ -863,6 +863,15 @@ class ToolBuild:
     #: next round refuses with :class:`SmokeRestoreFailed`, and the session
     #: file store refuses each read.
     restore_failed: bool = False
+    #: SBX-12a (§12.12 decision 2): the id of the failed run that this repair
+    #: build answers. Each row of the build names it in ``repair_of``.
+    repair_of: str | None = None
+    #: SBX-12a: the id of the ``run`` row that :meth:`_write_row` wrote, or
+    #: None. A repair needs the id of the failed run.
+    row_id: str | None = field(default=None, repr=False)
+    #: SBX-12a: True when the claim of a repair got no row. Then
+    #: :meth:`_record` writes no row for this build.
+    unclaimed: bool = False
 
     @property
     def tool_data(self) -> Path:
@@ -1649,7 +1658,12 @@ class ToolBuild:
         the sandbox meter billed (SBX-7b), or None.
 
         With :attr:`hold_rows` set, a ``run`` row waits for the credits of
-        the step, and :meth:`flush_rows` writes it after the record."""
+        the step, and :meth:`flush_rows` writes it after the record.
+
+        SBX-12a: a repair build whose claim got no row (:attr:`unclaimed`)
+        writes no row."""
+        if self.unclaimed:
+            return
         wall_ms = int((time.monotonic() - started) * 1000)
         row = {"phase": phase, "outcome": outcome, "error_class": error_class,
                "exit_code": exit_code, "api_reads": api_reads, "wall_ms": wall_ms,
@@ -1674,9 +1688,12 @@ class ToolBuild:
 
         # The meter off bills nothing, and the call stays as before.
         extra: dict[str, Any] = {} if credits is None else {"credits": credits}
+        if self.repair_of is not None:
+            # SBX-12a: each row of a repair build names the failed run.
+            extra["repair_of"] = self.repair_of
         try:
             async with tenant_session(self.org) as db:
-                await user_tool_runs.record_run(
+                row_id = await user_tool_runs.record_run(
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
                     phase=row["phase"], backend=self.backend, outcome=row["outcome"],
                     exit_code=row["exit_code"], wall_ms=row["wall_ms"],
@@ -1684,6 +1701,9 @@ class ToolBuild:
                     gap_id=self.gap_id, app_id=self.app_id, version=self.version,
                     started_at=row["started_at"], **extra,
                 )
+            if row["phase"] == "run":
+                # SBX-12a: the id of the run row, for the claim of a repair.
+                self.row_id = None if row_id is None else str(row_id)
         except Exception as exc:
             _log.warning("user_tool_build.row_failed", phase=row["phase"],
                          error=type(exc).__name__)
@@ -1707,7 +1727,7 @@ async def _reset_package(build: ToolBuild) -> None:
 @contextlib.asynccontextmanager
 async def start_build(
     approved_scopes: Iterable[str], *, gap_id: str | None = None, image_only: bool = False,
-    app_id: str | None = None,
+    app_id: str | None = None, repair_of: str | None = None,
 ) -> AsyncIterator[ToolBuild]:
     """Start one build of a user tool in the bound run (decisions 1 to 8).
 
@@ -1730,6 +1750,10 @@ async def start_build(
     *app_id* is the Studio package of a module build (CE-3b-1). It goes into
     each ``user_tool_runs`` row of the build, and nothing else reads it. The
     caller takes it from the store read of the member's own package (R5).
+
+    *repair_of* is the id of the failed run of a repair build (SBX-12a,
+    §12.12 decision 6). Each row of the build names it. Only :func:`_repair`
+    passes it, from the row that the failed run wrote.
     """
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
     from orchestrator import sandbox_broker as sb
@@ -1766,7 +1790,7 @@ async def start_build(
                 handle=handle, org=binding.org, member=member, thread=binding.thread,
                 run_id=_run_id(binding.thread), approved=approved,
                 deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
-                image_only=bool(image_only), app_id=app_id,
+                image_only=bool(image_only), app_id=app_id, repair_of=repair_of,
             )
             try:
                 try:
@@ -3385,10 +3409,31 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
             told = RAN.format(version=version, package=pid, result=_result_text(result.value))
     else:
         _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
-        told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
-            version=version, package=pid, why=result.error_class or RUN_FAULT,
-            reason=plain_reason(result.error_class or RUN_FAULT, run=True))
+        # SBX-12a (§12.12 decisions 1 to 6): one repair of a failed run of a
+        # read-only tool of the owner, after the card of the member. It runs
+        # after the block of the run, so the run row and its id exist.
+        told = await _failed_answer(turn, pid, int(version or 0), copy, inputs, tool_run,
+                                    result, inline=inline)
     return told + _cards_stopped_line(report)
+
+
+async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int,
+                         copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                         result: RoundResult, *, inline: bool) -> str:
+    """The answer of :func:`run_tool` after a failed run: the failed answer
+    of version N, or the result of version N+1 after one repair
+    (:func:`_repair`). A busy sandbox adds :data:`REPAIR_BUSY`."""
+    told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
+        version=version, package=pid, why=result.error_class or RUN_FAULT,
+        reason=plain_reason(result.error_class or RUN_FAULT, run=True))
+    repaired = await _repair(turn, pid, version, copy, inputs, failed, result)
+    if repaired.result is not None:
+        value = _result_text(repaired.result.value)
+        return (RAN_INLINE.format(result=value) if inline
+                else RAN.format(version=repaired.version, package=pid, result=value))
+    if repaired.busy:
+        return f"{told} {REPAIR_BUSY.format(version=version)}"
+    return told
 
 
 def _cards_stopped_line(report: Any) -> str:
@@ -3425,6 +3470,416 @@ async def _run_tool_reach(call_kwargs: dict[str, Any]) -> str | None:
 
 
 run_tool.__egress_reach__ = _run_tool_reach  # type: ignore[attr-defined]
+
+
+# ── The repair of a failed run (SBX-12a, §12.12) ────────────────────────────
+#
+# Level (a) of §6.7 for a read-only tool of the owner. ``run_tool`` calls
+# :func:`_repair` after the block of a failed run. It reads the signal
+# (decision 3), checks the gates, asks the member with the build card
+# (decision 1, option ii), checks the gates again, starts one build with the
+# read scopes of version N, claims the repair on the row of the failed run
+# (decision 2), runs the build session on the five files of version N, runs
+# the input of the failed run, and stores version N+1 only when that run
+# passes and the contract of version N holds (decisions 5 and 7). The org,
+# the member, the thread and the run come from the run binding only (R5).
+
+#: The error class of a run step that exits with a code that is not 0, and
+#: of a run whose output fails the output schema (:func:`_as_run`).
+RUN_EXIT_CODE = "run_" + EXIT_CODE[len("smoke_"):]
+RUN_OUTPUT_SCHEMA = "run_" + OUTPUT_SCHEMA[len("smoke_"):]
+#: The signal of each error class that can start a repair (decision 3). A
+#: door 5xx turns either one into :data:`REPAIR_DOOR_5XX`. Each other class
+#: starts no repair.
+_REPAIR_CLASSES: dict[str, str] = {RUN_EXIT_CODE: "exit_code", RUN_OUTPUT_SCHEMA: "schema"}
+REPAIR_DOOR_5XX = "door_5xx"
+#: The line of a repair (decision 10): ids, a signal, an outcome and the time.
+REPAIR_EVENT = "user_tool.repair"
+#: The most bytes of the output of the failed run in the session text
+#: (decision 4), after the scrub.
+REPAIR_OUTPUT_MAX = 4096
+#: The frame label of that output. It must be in ``untrusted.FRAME_LABELS``,
+#: or the frame takes the generic label (task 3849).
+REPAIR_OUTPUT_LABEL = "SANDBOX OUTPUT"
+#: The fixed line after the failed answer when the sandbox is busy (decision 6).
+REPAIR_BUSY = "The sandbox is busy, so no repair started. Version {version} stays live."
+#: The error class of a repair that changed a file of the contract (decision 5).
+CONTRACT_CHANGED = "repair_contract_changed"
+#: The error class of a gate that closed during the repair build (decision 6).
+REPAIR_GATES_CLOSED = "repair_gates_closed"
+#: The files that a repair keeps byte for byte (decision 5).
+REPAIR_KEPT_FILES: tuple[str, ...] = ("tool.json", "smoke.json", "requirements.lock")
+#: The card of a repair (decision 1). Only fixed text, the fenced name of
+#: the tool, the version, the error class and the read scopes fill it.
+REPAIR_CARD_TITLE = "Repair this tool?"
+REPAIR_CARD_SANDBOX = branded(
+    "Metorite makes a new version of the tool in a sandbox, and runs it on the input of the "
+    "run that failed. Metorite keeps the new version only when that run passes. The input, "
+    "the result and the read scopes of the tool do not change.")
+_SKILL_NAME = re.compile(r"^name:[ \t]*(\S[^\r\n]{0,79})$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class _Repaired:
+    """What :func:`_repair` gives :func:`run_tool`: the result of version
+    N+1 and its number when it ran and persisted, or *busy* when the sandbox
+    was busy at the start of the build."""
+
+    result: RoundResult | None = None
+    version: int | None = None
+    busy: bool = False
+
+
+def _repairs_per_run() -> int:
+    """The setting ``user_tool_repairs_per_run`` (decision 2): 0 or 1. A
+    value above 1 reads as 1, because D187.3 caps a failed run at one
+    repair. A negative value, a value that is not a number, and a fault read
+    as 0. It reads the settings on each call."""
+    try:
+        raw = getattr(get_settings(), "user_tool_repairs_per_run", 0)
+        if isinstance(raw, bool):
+            return 0
+        count = int(raw)
+    except Exception:  # fail closed: no repair
+        return 0
+    return 1 if count >= 1 else 0
+
+
+def _repairs_on() -> bool:
+    """True when :func:`_repairs_per_run` allows one repair."""
+    return _repairs_per_run() > 0
+
+
+def _log_repair(org: str, run: str, package: str, version: int, signal: str | None,
+                outcome: str, started: float) -> None:
+    """The one line of a repair (decision 10): ids, the signal, the outcome
+    and the time. No output, no input and no token."""
+    _log.info(REPAIR_EVENT, org=org, run=run, tool=package, version=version, signal=signal,
+              outcome=outcome, wall_ms=int((time.monotonic() - started) * 1000))
+
+
+async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
+    """The signal of the failed run *result* of *failed* (decision 3), or
+    None.
+
+    Only ``run_exit_code`` and ``run_output_schema`` can give a signal. Then
+    the counts of the run token must be readable, and each of these must be
+    0: the refusals, the answers (403, 404 and 429), the dry writes and the
+    dry refusals of SBX-5c2a. The run must hold no mark of a lost count. A
+    5xx count above 0 gives ``door_5xx``. ``_run_step`` and ``_judge`` keep
+    their verdict, so this function reads the counts again."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+
+    signal = _REPAIR_CLASSES.get(str(result.error_class or ""))
+    token = failed.run_token
+    if result.passed or signal is None or not token:
+        return None
+    try:
+        counts = await sandbox_capabilities.door_counts(failed.org, token)
+        answers = await sandbox_door_faults.door_answers(failed.org, token)
+        marked = await sandbox_capabilities.refusal_marked(failed.org, failed.run_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_counts_unreadable", error=type(exc).__name__)
+        return None
+    faults = await _read_faults(failed.org, token)
+    dry = await _read_dry(failed.org, token)
+    if counts is None or answers is None or faults is None or dry is None:
+        return None
+    if int(counts.refusals) or int(answers) or bool(marked) or int(dry.total):
+        return None
+    return REPAIR_DOOR_5XX if faults > 0 else signal
+
+
+async def _repair_gates(org: str, member: str, package_id: str, version: int,
+                        base_sha256: str) -> str | None:
+    """The gates of a repair (decision 6, steps 2, 3 and 9), or None when
+    each one is open. A code names the first gate that refuses.
+
+    The switches: ``user_tool_repairs_per_run``, ``inline_on(org)`` and
+    ``build_tool_open(org)``. The session and the run hold no mark of
+    outside content (§5.7, SBX-20c). Then ONE ``tenant_session(org)`` reads
+    the package again with ``packages_store.runnable_tool_files``: the
+    member must be the owner, and the package must not be paused or
+    archived. Its live version must still be *version*, with the files hash
+    *base_sha256*. Each fault refuses."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    from acb_skills import egress
+
+    if not _repairs_on():
+        return "repairs_off"
+    if not inline_on(org):
+        return "inline_off"
+    if not build_tool_open(org):
+        return "tools_off"
+    try:
+        if egress.run_read_outside_text() or await egress.session_is_marked():
+            return "marked"
+    except Exception:  # fail closed
+        return "marked"
+    try:
+        async with tenant_session(org) as db:
+            live = await packages_store.runnable_tool_files(db, member, package_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_store_unreadable", error=type(exc).__name__)
+        return PKG_UNREADABLE
+    if live is None:
+        return PKG_NOT_FOUND
+    if live.via != packages_store.VIA_OWNER or live.refusal is not None:
+        return "not_owner"
+    if live.status == "archived":
+        return PKG_ARCHIVED
+    if live.paused:
+        return PKG_PAUSED
+    if live.version != version:
+        return "version_moved"
+    if live.files_sha256 is None or str(live.files_sha256) != base_sha256:
+        return PKG_FILES_HASH
+    return None
+
+
+def _tool_label(copy: CheckedCopy, package_id: str) -> str:
+    """The name of the tool for the card: the ``name`` of the front matter
+    of ``SKILL.md``, or the package id."""
+    found = _FRONT_MATTER.match(copy.files.get("SKILL.md", ""))
+    named = _SKILL_NAME.search(found.group(1)) if found else None
+    return named.group(1).strip() if named else package_id
+
+
+def _repair_card(copy: CheckedCopy, package_id: str, version: int,
+                 error_class: str) -> tuple[str, str, str]:
+    """The title, the detail and the context of the repair card (decision
+    1): the tool, version N, the error class and the read scopes of version
+    N. The name and the scopes are fenced. No output of the run is here."""
+    from acb_common.tool_refusals import data
+
+    scopes = copy.package.read_scopes
+    detail = (f"Version {version} failed ({error_class}). Read scopes: "
+              f"{', '.join(data(s) for s in scopes)}.")
+    lines = [f"The tool: {data(_tool_label(copy, package_id))}",
+             f"The version that failed: {version}", f"The error: {error_class}",
+             "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    if copy.package.lock_lines:
+        lines.append(CARD_PYPI)
+    lines.append(REPAIR_CARD_SANDBOX)
+    return REPAIR_CARD_TITLE, detail, "\n".join(lines)
+
+
+def _output_tail(output: str) -> str:
+    """The output of the failed run after :func:`scrub_for_model`, cut to
+    its last :data:`REPAIR_OUTPUT_MAX` bytes (decision 4). The scrub reads
+    the whole output first, so a cut never splits a secret out of its
+    shape."""
+    from orchestrator import sandbox_broker as sb
+
+    scrubbed: str = sb.scrub_for_model(str(output or ""))
+    return scrubbed.encode("utf-8")[-REPAIR_OUTPUT_MAX:].decode("utf-8", errors="ignore")
+
+
+def _repair_task(copy: CheckedCopy, version: int, result: RoundResult) -> str:
+    """The first message of the repair session (decision 4): the five files
+    of version N, the error class, the exit code, and the tail of the output
+    of the failed run inside the untrusted frame. It holds no value of the
+    input of the run."""
+    from acb_common.tool_refusals import data
+
+    from acb_skills import untrusted
+
+    framed, note = untrusted.frame_untrusted(
+        REPAIR_OUTPUT_LABEL, _output_tail(result.output),
+        what="The last part of the output of the failed run follows.")
+    lines = [
+        f"Repair version {version} of this tool. Its run failed with the error class "
+        f"{result.error_class} and the exit code {result.exit_code}.",
+        "The five files of that version are in pkg/ now. They follow as data.",
+        "Change only main.py and SKILL.md. Keep tool.json, smoke.json and requirements.lock "
+        "as they are, byte for byte. A change to one of them refuses the new version.",
+        "Then call smoke_test. After a pass, the new version runs on the input of the failed "
+        "run.",
+    ]
+    for name in PACKAGE_FILES:
+        lines.append(f"The file {name}: {data(copy.files.get(name, ''))}")
+    return "\n".join([*lines, note, framed])
+
+
+def _same_contract(base: dict[str, str], new: dict[str, str]) -> bool:
+    """True when ``tool.json``, ``smoke.json`` and ``requirements.lock`` of
+    *new* are those of *base*, byte for byte (decision 5)."""
+    return all(name in base and name in new and base[name] == new[name]
+               for name in REPAIR_KEPT_FILES)
+
+
+async def _seed_package(build: ToolBuild, files: dict[str, str]) -> None:
+    """Write the five files of version N into ``pkg/`` (decision 6 step 7),
+    through the safe opener."""
+    await build._write_files(files)
+
+
+async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: str,
+                        version: int, copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                        result: RoundResult, signal: str) -> str | None:
+    """Steps 5 to 10 of decision 6, inside the build block. None when the
+    first run of version N+1 passed, ``pkg/`` still holds its checked copy,
+    and the contract of version N holds. Else the error class. A claim that
+    got no row sets :attr:`ToolBuild.unclaimed`, and nothing more runs."""
+    from acb_common.db import tenant_session
+    from gateway.studio import user_tool_runs
+
+    try:
+        async with tenant_session(org) as db:
+            claimed = await user_tool_runs.claim_repair(
+                db, member=member, run_id=failed.run_id, failed_id=str(failed.row_id),
+                app_id=package_id, version=version, signal=signal)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_claim_failed", error=type(exc).__name__)
+        claimed = False
+    if not claimed:
+        build.unclaimed = True
+        return "repair_unclaimed"
+    # Decision 4: no file of the failed run is left when the session starts.
+    await build._clean_round()
+    await _seed_package(build, copy.files)
+    await _build_session(build, need="", brief="", scopes=copy.package.read_scopes,
+                         task=_repair_task(copy, version, result))
+    if not build.passed:
+        return next((r.error_class for r in reversed(build.results) if r.error_class),
+                    NO_PASS)
+    # Step 9: the session can last 600 s, so each gate is read again.
+    if await _repair_gates(org, member, package_id, version, copy.sha256) is not None:
+        return REPAIR_GATES_CLOSED
+    first = await build.first_run(inputs)
+    if not first.passed:
+        return first.error_class or RUN_FAULT
+    if not await build.package_unchanged():
+        return PACKAGE_CHANGED
+    new = build.checked
+    if new is None or not (_same_contract(copy.files, new.files)
+                           and _same_contract(copy.files, new.files_to_keep())):
+        return CONTRACT_CHANGED
+    return None
+
+
+async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id: str,
+                          version: int, copy: CheckedCopy, failed: ToolBuild) -> tuple[Any, str]:
+    """Steps 10 and 11 of decision 6, after the build block ended, so each
+    capability is revoked. ``(version N+1, "repaired")``, or ``(None,
+    code)``."""
+    from acb_common.db import tenant_session
+    from gateway.studio import catalog as studio_catalog
+    from gateway.studio import packages_store
+
+    new = build.checked
+    if new is None:
+        return None, NO_PASS
+    refused = await _persist_refusal(build, member)
+    if refused is not None:
+        return None, refused
+    _pins, refused = await _package_refusal(new)
+    if refused is not None:
+        return None, refused
+    try:
+        known = await studio_catalog.load_catalog(may_use=None)
+    except studio_catalog.CatalogUnavailable:
+        return None, CATALOG_UNAVAILABLE
+
+    def gates() -> bool:
+        return bool(build_tool_open(org) and inline_on(org) and _repairs_on())
+
+    try:
+        async with tenant_session(org) as db:
+            stored = await packages_store.persist_repair(
+                db, member, package_id, base_version=version, base_sha256=copy.sha256,
+                files=new.files_to_keep(), catalog=known, gates=gates,
+                repair_of=str(failed.row_id))
+    except packages_store.ToolPersistRefused:
+        return None, "repair_persist_refused"
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_persist_failed", error=type(exc).__name__)
+        return None, PERSIST_FAILED
+    return stored, "repaired"
+
+
+async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int,
+                  copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                  result: RoundResult) -> _Repaired:
+    """The one repair of a failed run of :func:`run_tool` (§12.12 decisions
+    1 to 7). *failed* is the run that ended, and *result* its result.
+
+    It starts nothing for a run that passed, for an error class that gives no
+    signal, for a version with a write scope (SBX-12b), with repairs off or
+    inline off, and for a run with no row id. Then the signal (decision 3),
+    the gates, the card (option ii: ``responder`` is the member, and a
+    decline or a timeout starts nothing), the gates again, and one build.
+    A busy sandbox gives :attr:`_Repaired.busy`. Each other failure keeps
+    version N, and nothing persists."""
+    import uuid as _uuid
+
+    from orchestrator import sandbox_broker as sb
+
+    from acb_skills import progress_notice
+    from acb_skills.ask_tools import request_confirmation
+
+    org, member, _thread, run = turn
+    started = time.monotonic()
+    if (result.passed or str(result.error_class or "") not in _REPAIR_CLASSES
+            or copy.package.write_scopes or failed.row_id is None
+            or not _repairs_on() or not inline_on(org)):
+        return _Repaired()
+    signal = await _repair_signal(failed, result)
+    if signal is None:
+        _log_repair(org, run, package_id, version, None, "no_signal", started)
+        return _Repaired()
+    why = await _repair_gates(org, member, package_id, version, copy.sha256)
+    if why is not None:
+        _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
+        return _Repaired()
+    answer = await request_confirmation(
+        *_repair_card(copy, package_id, version, str(result.error_class)),
+        non_interactive_default="deny", fenced=True, request_id=_uuid.uuid4().hex,
+        responder=member, timeout_s=get_settings().sandbox_approval_timeout_seconds)
+    if answer is not True:
+        _log_repair(org, run, package_id, version, signal, "declined", started)
+        return _Repaired()
+    # Step 3: a gate can change while the card waits.
+    why = await _repair_gates(org, member, package_id, version, copy.sha256)
+    if why is not None:
+        _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
+        return _Repaired()
+    async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+        try:
+            async with start_build(copy.package.read_scopes,
+                                   repair_of=str(failed.row_id)) as build:
+                code = await _repair_build(
+                    build, org=org, member=member, package_id=package_id, version=version,
+                    copy=copy, inputs=inputs, failed=failed, result=result, signal=signal)
+        except sb.SandboxBusy:
+            _log_repair(org, run, package_id, version, signal, "busy", started)
+            return _Repaired(busy=True)
+        except (sandbox_meter.MeterRefused, sb.SandboxRefused, ValueError, BuildStartFault):
+            _log_repair(org, run, package_id, version, signal, "not_started", started)
+            return _Repaired()
+        except (BuildClosed, SmokeRoundsExhausted, BuildBudgetExceeded):
+            _log_repair(org, run, package_id, version, signal, "failed", started)
+            return _Repaired()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("user_tool_build.repair_fault", error=type(exc).__name__)
+            _log_repair(org, run, package_id, version, signal, "failed", started)
+            return _Repaired()
+        if code is not None:
+            outcome = "unclaimed" if build.unclaimed else f"failed_{code}"[:64]
+            _log_repair(org, run, package_id, version, signal, outcome, started)
+            return _Repaired()
+        stored, outcome = await _repair_persist(
+            build, org=org, member=member, package_id=package_id, version=version,
+            copy=copy, failed=failed)
+    if stored is None or build.run_result is None:
+        _log_repair(org, run, package_id, version, signal, f"failed_{outcome}"[:64], started)
+        return _Repaired()
+    _log_repair(org, run, package_id, version, signal, outcome, started)
+    return _Repaired(result=build.run_result, version=int(stored.version))
 
 
 # ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
@@ -4060,25 +4515,29 @@ def _session_agent(build: ToolBuild, done: asyncio.Event) -> Any:
 
 
 async def _build_session(build: ToolBuild, *, need: str, brief: str,
-                         scopes: tuple[str, ...]) -> None:
+                         scopes: tuple[str, ...], task: str | None = None) -> None:
     """Run the build session until a round passes, the round cap stops it,
     or the build budget ends (decision 13). The session model never sees a
-    token. A fault of the model ends the session, and the build then fails."""
+    token. A fault of the model ends the session, and the build then fails.
+
+    SBX-12a (§12.12 decision 6 step 8): *task* replaces the text of
+    :func:`_session_task` as the first message. Only :func:`_repair` passes
+    it, with the text of :func:`_repair_task`."""
     done = asyncio.Event()
     agent = _session_agent(build, done)
     session = agent.create_session()
-    work = asyncio.ensure_future(agent.run(_session_task(need, brief, scopes),
-                                           session=session))
+    first = task if task is not None else _session_task(need, brief, scopes)
+    work = asyncio.ensure_future(agent.run(first, session=session))
     stop = asyncio.ensure_future(done.wait())
     try:
         await asyncio.wait({work, stop}, timeout=max(build.remaining(), 0.0),
                            return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in (work, stop):
-            task.cancel()
-        for task in (work, stop):
+        for pending in (work, stop):
+            pending.cancel()
+        for pending in (work, stop):
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+                await pending
     if build.remaining() <= 0 and not build.passed:
         build.timed_out = True
 

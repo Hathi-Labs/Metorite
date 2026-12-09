@@ -344,6 +344,9 @@ class Stores:
         self.dry_scopes: dict[str, int] = {}
         self.dry_refusals = 0
         self.dry_error = False
+        #: The answer count of each token hash (SBX-12a), and a read fault.
+        self.answers: dict[str, int] = {}
+        self.answers_error = False
 
 
 @pytest.fixture
@@ -397,6 +400,11 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         return sandbox_dry_writes.DryWrites(scopes=dict(stores.dry_scopes),
                                             refusals=stores.dry_refusals)
 
+    async def door_answers(org: str, token_sha256: str) -> int:
+        if stores.answers_error:
+            raise ConnectionError("redis is down")
+        return int(stores.answers.get(token_sha256, 0))
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
@@ -405,7 +413,11 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(sandbox_door_faults, "door_answers", door_answers)
     monkeypatch.setattr(sandbox_dry_writes, "dry_writes", dry_writes)
+    # SBX-12a: the suites of this world pin the answers of a run with no
+    # repair. tests/unit/test_user_tool_repair.py turns repairs on.
+    monkeypatch.setattr(s, "user_tool_repairs_per_run", 0)
 
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
@@ -1573,7 +1585,9 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
     if engine.is_file():
         tree = ast.parse(engine.read_text(encoding="utf-8"))
         sites = _start_build_sites(tree)
-        if sites != ["build_tool"]:
+        # SBX-12a (§12.12 decision 1): the repair of a failed run starts its
+        # build after its own card too.
+        if sorted(sites) not in (["build_tool"], ["_repair", "build_tool"]):
             found.append(f"start_build is named in {sites}")
         # SBX-5b4: only run_tool starts a run of a stored tool. CE-4c-2:
         # run_module starts the run of a module through start_run too.
@@ -1581,9 +1595,9 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
         if sorted(runs) not in ([], ["run_tool"], ["run_module", "run_tool"]):
             found.append(f"start_run is named in {runs}")
         for fn in ast.walk(tree):
-            if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "build_tool" and not (
+            if isinstance(fn, ast.AsyncFunctionDef) and fn.name in sites and not (
                     _starts_after_the_card(fn)):
-                found.append("build_tool starts a build before the card says yes")
+                found.append(f"{fn.name} starts a build before the card says yes")
     return found
 
 
@@ -1596,6 +1610,9 @@ def test_only_build_tool_starts_a_build_after_the_card() -> None:
     it. Only ``run_tool`` names ``start_run``. Only the engine reaches
     ``acquire_tool``. SBX-20b: ``tool_gap_path.py`` imports ``inline_on``,
     the one flag reader of the inline build, and nothing else of it.
+    SBX-12a (§12.12 decision 1): ``_repair`` names ``start_build`` too, and
+    only after its own card and its ``is not True`` return
+    (``test_user_tool_repair.py::test_the_entry_follows_decision_1``).
 
     Mutations: call ``start_build`` before the card, or drop the ``is not
     True`` return, or import ``start_build`` in ``_tool_injection.py``, or
