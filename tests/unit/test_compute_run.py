@@ -787,7 +787,7 @@ def test_the_rules_say_files_go_into_out() -> None:
 
     assert "out/" in addendum.COMPUTE_RULE and "out/result.csv" in addendum.COMPUTE_RULE
     assert "xlsx" in addendum.COMPUTE_RULE  # SBX-CX2
-    assert "out/" in cr.compute_run.__doc__
+    assert "out/" in cr.compute_run.__doc__ and "xlsx" in cr.compute_run.__doc__
 
 
 def test_the_tool_text_says_to_call_it_at_once() -> None:
