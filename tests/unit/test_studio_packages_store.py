@@ -1314,32 +1314,40 @@ def _main_unknown_key(path: str, key: str) -> str:
     return err.message.replace("`zzz`", f"`{key}`")
 
 
-def test_off_the_flags_a_new_logo_or_new_samples_get_mains_refusal() -> None:
-    with_logo = {**_DARK_BASE, "logo": "abcdefabcdef"}
+def _samples_draft() -> dict[str, Any]:
     with_samples = copy.deepcopy(_DARK_BASE)
     with_samples["objects"][0]["samples"] = [{"site": "North gate"}]
-    got = store.dark_key_errors(with_logo, None, logo_open=False, samples_open=False)
-    assert [(e.path, e.message) for e in got] == [("$.logo", _main_unknown_key("$.logo", "logo"))]
-    got = store.dark_key_errors(with_samples, None, logo_open=False, samples_open=False)
+    return with_samples
+
+
+def test_off_code_first_new_samples_get_mains_refusal() -> None:
+    got = store.dark_key_errors(_samples_draft(), None, {"samples": False})
     assert [(e.path, e.message) for e in got] == [
         ("$.objects[0].samples", _main_unknown_key("$.objects[0].samples", "samples"))]
-    # On the flags, both pass, as STU-LOGO and STU-CF-R3 built them.
-    assert store.dark_key_errors(with_logo, None, logo_open=True, samples_open=False) == []
-    assert store.dark_key_errors(with_samples, None, logo_open=False, samples_open=True) == []
+    # On the flag the samples pass, as STU-CF-R3 built them. A key that no flag names is open.
+    assert store.dark_key_errors(_samples_draft(), None, {"samples": True}) == []
+    assert store.dark_key_errors(_samples_draft(), None, None) == []
 
 
-def test_off_the_flags_a_save_that_keeps_the_stored_logo_and_samples_passes() -> None:
-    """A draft saved while the flags were on keeps working after a flip to off: a key that the stored
-    draft holds with the same value adds nothing. A changed value is new, and it gets the refusal."""
-    stored = copy.deepcopy(_DARK_BASE)
-    stored["logo"] = "abcdefabcdef"
-    stored["objects"][0]["samples"] = [{"site": "North gate"}]
-    assert store.dark_key_errors(copy.deepcopy(stored), stored, logo_open=False, samples_open=False) == []
+def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
+    """A draft saved while the flag was on keeps working after a flip to off: samples that the stored draft
+    holds as they are add nothing. A changed row is new, and it gets the refusal."""
+    stored = _samples_draft()
+    assert store.dark_key_errors(copy.deepcopy(stored), stored, {"samples": False}) == []
     moved = copy.deepcopy(stored)
-    moved["logo"] = "000000000000"
     moved["objects"][0]["samples"] = [{"site": "South gate"}]
-    assert [e.path for e in store.dark_key_errors(moved, stored, logo_open=False, samples_open=False)] == [
-        "$.logo", "$.objects[0].samples"]
+    assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
+
+
+def test_off_the_logo_flag_a_new_logo_gets_mains_refusal() -> None:
+    with_logo = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    got = store.dark_key_errors(with_logo, None, {"logo": False})
+    assert [(e.path, e.message) for e in got] == [("$.logo", _main_unknown_key("$.logo", "logo"))]
+    assert store.dark_key_errors(with_logo, None, {"logo": True}) == []
+    stored = {**_DARK_BASE, "logo": "abcdefabcdef"}
+    assert store.dark_key_errors(dict(stored), stored, {"logo": False}) == []
+    assert [e.path for e in store.dark_key_errors({**stored, "logo": "000000000000"}, stored, {"logo": False})] == [
+        "$.logo"]
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -1352,11 +1360,13 @@ def test_both_routes_that_take_a_manifest_pass_the_flags_of_the_session_org(monk
 
     org = "22222222-2222-4222-8222-222222222222"
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
-    monkeypatch.setattr(get_settings(), "studio_logo_orgs", org if on else "")
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", org if on else "")
     user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
                        organization_id=org)
-    assert route._dark_keys_open(user) == {"logo_open": on, "samples_open": on}
+    keys = route._dark_keys_open(user)["open_keys"]
+    assert keys["samples"] is on
+    assert keys["logo"] is on
     src = inspect.getsource(route)
     assert src.count("**_dark_keys_open(user)") == 2
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src

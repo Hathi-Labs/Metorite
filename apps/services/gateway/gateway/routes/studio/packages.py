@@ -999,12 +999,15 @@ def _draft_author(user: UserContext) -> store.Author:
     return store.member_author(user.email)
 
 
-def _dark_keys_open(user: UserContext) -> dict[str, bool]:
+def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
     """The flags of the session org for the keys that an org off them may not add (STU-LAND, task 5554):
     ``logo`` follows ``STUDIO_LOGO_ORGS`` and ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``. The org is
     the session's, never input (R5). ``store.dark_key_errors`` holds the rule."""
     org = user.organization_id
-    return {"logo_open": flags.logo_allowed(org), "samples_open": code_first_on(org)}
+    keys: dict[str, bool] = {}
+    keys["samples"] = code_first_on(org)
+    keys["logo"] = flags.logo_allowed(org)
+    return {"open_keys": keys}
 
 
 async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], *,
