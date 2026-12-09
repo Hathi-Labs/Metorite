@@ -43,6 +43,16 @@ export const SCREEN_ENTRY = "index.tsx";
 /** The global of the frame runtime. The bundle of a screen reads its imports from it. */
 export const SCREEN_RUNTIME_GLOBAL = "__ccScreen";
 
+/**
+ * STU-LAND review of PR 4156. Tailwind is its own asset of the compile worker (`screen-tailwind.js`), not a part
+ * of `compile-worker.js`. The worker reads it with `importScripts` only for a code-first org, and the script puts
+ * `{ compile }` of the `tailwindcss` package on this global of the worker.
+ */
+export const SCREEN_TAILWIND_GLOBAL = "__ccScreenTailwind";
+
+/** The file of the Tailwind asset, under `SCREEN_ASSET_BASE`. */
+export const SCREEN_TAILWIND_LIB = "screen-tailwind.js";
+
 /** The bare imports that a screen may name. Each other bare import is refused. */
 export const SCREEN_ALLOWED_IMPORTS: readonly string[] = Object.freeze([
   "react",

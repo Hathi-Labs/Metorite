@@ -109,7 +109,7 @@ describe("the asset swap", () => {
     const wasm = path.join(parent, "fake.wasm");
     writeFileSync(wasm, Buffer.from([0, 97, 115, 109]));
     const manifest = await main(["--if-flag"], { [FLAG]: "1" }, { out, loadEnv: false, build: fakeBuild, wasm });
-    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit-classes.json", "kit-main.css", "kit.css", "manifest.json", "runtime.js", "screen-tailwind.css", "vendor"]);
+    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit-classes.json", "kit-main.css", "kit.css", "manifest.json", "runtime.js", "screen-tailwind.css", "screen-tailwind.js", "vendor"]);
     const onDisk = JSON.parse(readFileSync(path.join(out, "manifest.json"), "utf8"));
     expect(onDisk).toEqual(manifest);
     // STU-LAND review P0b of PR 4156: main's sheet, for an org off the code-first fact.

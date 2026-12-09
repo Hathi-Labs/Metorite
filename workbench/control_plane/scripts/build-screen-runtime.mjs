@@ -24,6 +24,8 @@
  *   fixture.json        the fixture screen of the repo, for the dark preview page
  *   kit-classes.json    every class that kit.css defines (the screen compile leaves them out of its own CSS)
  *   screen-tailwind.css the Tailwind input of a screen's own classes (the worker compiles over it)
+ *   screen-tailwind.js  the compile() of Tailwind, which the worker reads with importScripts for a
+ *                       code-first org only. The worker bundle holds no copy of Tailwind.
  *   vendor/             one prebuilt IIFE for each curated library, and manifest.json
  *                       (name, version, sha256, bytes). STU-CF-R1, task 5547
  *   manifest.json       the version of the runtime, and the size of each file
@@ -80,12 +82,13 @@ export async function frameBuild(root) {
     } finally {
       rmSync(near, { force: true });
     }
-    const [runtime, worker, vendors] = await Promise.all([
+    const [runtime, worker, vendors, tailwindLib] = await Promise.all([
       mod.buildScreenRuntime(root),
       mod.buildScreenCompileWorker(root),
       mod.buildScreenVendors(root),
+      mod.buildScreenTailwind(root),
     ]);
-    return { runtime, worker, vendors, tailwind: mod.screenTailwindInput(root), kitClasses: mod.kitClassNames(runtime.css) };
+    return { runtime, worker, vendors, tailwind: mod.screenTailwindInput(root), tailwindLib, kitClasses: mod.kitClassNames(runtime.css) };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -96,7 +99,7 @@ export async function frameBuild(root) {
  * parameters so that a test can run the write without the 28 s build.
  */
 export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = path.join(root, "node_modules", "esbuild-wasm", "esbuild.wasm") } = {}) {
-  const { runtime, worker, vendors = [], tailwind = "", kitClasses = [] } = await build(root);
+  const { runtime, worker, vendors = [], tailwind = "", tailwindLib = "", kitClasses = [] } = await build(root);
   writeFileSync(path.join(dir, "runtime.js"), runtime.js);
   writeFileSync(path.join(dir, "kit.css"), runtime.css);
   // STU-LAND review P0b of PR 4156: main's sheet, for an org off the code-first fact. A build with no
@@ -106,6 +109,8 @@ export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = 
   writeFileSync(path.join(dir, "compile-worker.js"), worker);
   copyFileSync(wasm, path.join(dir, "esbuild.wasm"));
   writeFileSync(path.join(dir, "screen-tailwind.css"), tailwind);
+  // STU-LAND review of PR 4156: Tailwind is its own asset, so the worker of an org off the fact stays small.
+  writeFileSync(path.join(dir, "screen-tailwind.js"), tailwindLib);
   writeFileSync(path.join(dir, "kit-classes.json"), JSON.stringify(kitClasses));
   // STU-CF-R1 (task 5547): one prebuilt file for each curated library, with a manifest.
   mkdirSync(path.join(dir, "vendor"), { recursive: true });
@@ -121,7 +126,7 @@ export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = 
 
   const br = (buf) => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
   const sizes = {};
-  const named = ["runtime.js", "kit.css", ...(hasMainCss ? ["kit-main.css"] : []), "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "kit-classes.json"];
+  const named = ["runtime.js", "kit.css", ...(hasMainCss ? ["kit-main.css"] : []), "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "screen-tailwind.js", "kit-classes.json"];
   for (const name of named) {
     const buf = readFileSync(path.join(dir, name));
     sizes[name] = { bytes: statSync(path.join(dir, name)).size, brotli: br(buf) };
