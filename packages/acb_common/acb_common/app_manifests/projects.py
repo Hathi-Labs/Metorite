@@ -536,7 +536,8 @@ PROJECTS_DOOR = App(
         # run closes, so class C. SW-18b: the same route asks for changes, which
         # wakes the agent. A signed agent and a run with no person present get
         # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
-        # SW-18c (task 4581) builds the chat tool, with one card.
+        # SW-18c (task 4581) built the chat tool, with one card. It stays off
+        # MCP_ROUTES, so an agent never reaches it.
         Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C",
               off_door=AGENT_REVIEW),
         Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED,

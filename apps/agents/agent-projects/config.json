@@ -177,6 +177,7 @@
     "add_report_recipient",
     "answer_decision",
     "change_agent_answer",
+    "approve_agent_work",
     "ask_person",
     "withdraw_ask",
     "grant_access",

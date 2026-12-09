@@ -232,6 +232,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-SF SF-7a: the GitHub repository of a project, as owner/name.
   "repository": { label: "Repository" },
   "required": { label: "Required", kind: "flag" },
+  // SW-18c: the named reviewer of agent work on the card of `approve_agent_work`.
+  "reviewer": { label: "Reviewer", kind: "person" },
   // SP-8a: the review depth of an epic, which the lead sets.
   "risk tier": { label: "Risk tier", kind: "words" },
   "rule": { label: "Rule" },

@@ -691,6 +691,361 @@ async def test_email_wins_over_a_program_mark(chat) -> None:
     assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
 
 
+# ── LNK-OPEN-m2 (task 5809): the rest of the texts, and two review notes ───
+#
+# §3.8.12 row (m), follow-up. The note of a held delegated run, the texts of
+# a held Projects or CRM pack, the refusal of a held parameter and the two
+# WhatsApp texts of a parked egress call pick their words by
+# ``egress.mark_source``. No effect reads the source. Mutations (R7),
+# measured on 2026-12-09, each by hand:
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | N1 | ``egress_hold_note`` always takes the email note | the hold-note test |
+# | N2 | ``_by_source`` always gives the email text | the hold-note, the pack and the parameter tests |
+# | N3 | ``held_param_refusal`` always takes the email text | the parameter test |
+# | N4 | ``egress.mark_is_program`` always reads False | the WhatsApp test |
+# | N5 | ``session_mark_state`` returns on a cache hit with no read | the stale-cache test |
+# | N6 | the retry after a failed EXPIRE is ``SETEX`` (the code of LNK-OPEN-m) | the gap test |
+
+_PROGRAM_WORDS = "connected program"
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _forget_marks(chat: Any) -> None:
+    """Empty the process cache and the store, so the next mark is the only one."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    clear_marks()
+    chat.values.clear()
+
+
+async def _email_mark_only() -> None:
+    from acb_skills import egress
+
+    assert await egress.mark_untrusted_answer()
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+
+
+@pytest.mark.parametrize("cards", [False, True], ids=["plain", "cards"])
+async def test_the_note_of_a_held_run_names_the_source_of_the_mark(
+    chat, monkeypatch, cards: bool,
+) -> None:
+    """The note and the held answer of one run give the same reason. Before
+    LNK-OPEN-m2, the note named email while the answer named the program."""
+    from acb_skills import egress
+
+    monkeypatch.setattr("acb_skills.held_card.held_card_send_enabled", lambda: cards)
+    await _program_answer_marks(chat)
+    note = egress.egress_hold_note(reads_open=False)
+    answer = egress.egress_held_answer("send_email")
+    assert note == (egress.EGRESS_HOLD_NOTE_PROGRAM_CARDS if cards
+                    else egress.EGRESS_HOLD_NOTE_PROGRAM)
+    for text in (note, answer):
+        assert _PROGRAM_WORDS in text and _MAIL_REASON not in _plain(text), text
+    assert "because the email asked for it" not in note
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.egress_hold_note(reads_open=False) == (
+        egress.EGRESS_HOLD_NOTE_MAIL_CARDS if cards else egress.EGRESS_HOLD_NOTE_MAIL)
+
+
+@pytest.mark.parametrize("form", ["other", "continue", "no_writes"])
+async def test_a_held_pack_names_the_source_of_the_mark(chat, monkeypatch, form: str) -> None:
+    """A held Projects or CRM pack (an owner that reads no mail) gives the
+    reason of the mark: a connected program, or outside senders."""
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "held_card_writes_on", lambda *_a: form == "other")
+    monkeypatch.setattr(egress, "offer_continue", lambda: form == "continue")
+    ctx = {egress.PACK_CALL_KEY: True, "agent_name": "projects-assistant",
+           "session_id": SESSION}
+    pairs = {
+        "other": (egress.EGRESS_HOLD_NOTE_PACK_OTHER, egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER,
+                  egress.EGRESS_HELD_PACK_ANSWER_OTHER,
+                  egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER),
+        "continue": (egress.EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HELD_PACK_ANSWER_NO_WRITES_CONTINUE,
+                     egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE),
+        "no_writes": (egress.EGRESS_HOLD_NOTE_PACK_NO_WRITES,
+                      egress.EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES,
+                      egress.EGRESS_HELD_PACK_ANSWER_NO_WRITES,
+                      egress.EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES),
+    }
+    mail_note, program_note, mail_answer, program_answer = pairs[form]
+    monkeypatch.setattr(egress, "_reads_granted", lambda: False)
+    await _program_answer_marks(chat)
+    assert egress.egress_hold_note(ctx) == program_note
+    assert egress.egress_held_answer("x", ctx) == program_answer.format(name="x")
+    for text in (program_note, program_answer):
+        assert _PROGRAM_WORDS in text and "outside senders" not in text, text
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.egress_hold_note(ctx) == mail_note
+    assert egress.egress_held_answer("x", ctx) == mail_answer.format(name="x")
+
+
+async def test_the_refusal_of_a_held_parameter_names_the_source(chat) -> None:
+    from acb_skills import egress
+
+    await _program_answer_marks(chat)
+    text = egress.held_param_refusal("create_project", "lead")
+    assert text == egress._HELD_PARAM_REFUSED_PROGRAM.format(
+        tool="create_project", param="lead", reason=egress.HELD_PARAM_REASONS["lead"])
+    assert _PROGRAM_WORDS in text and "outside senders" not in text
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert "read email from outside senders" in egress.held_param_refusal("create_project", "lead")
+
+
+async def test_the_whatsapp_texts_of_a_parked_call_name_the_source(chat) -> None:
+    """The model reads the parked text, and the member reads the detail on
+    the phone. Both named the email assistant for a program mark."""
+    from acb_skills import whatsapp_acts
+    from acb_skills.answer_claims import NOT_ACTED, call_outcome
+    from orchestrator import _tool_injection as ti
+
+    await _program_answer_marks(chat)
+    assert ti._whatsapp_parked_text() == whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM
+    assert whatsapp_acts.egress_detail() == whatsapp_acts.EGRESS_DETAIL_PROGRAM
+    for text in (whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM, whatsapp_acts.EGRESS_DETAIL_PROGRAM):
+        assert _PROGRAM_WORDS in text and "email" not in text.lower(), text
+    assert call_outcome(whatsapp_acts.EGRESS_PARKED_TEXT_PROGRAM) == NOT_ACTED
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert ti._whatsapp_parked_text() == whatsapp_acts.EGRESS_PARKED_TEXT
+    assert whatsapp_acts.egress_detail() == whatsapp_acts.EGRESS_DETAIL
+
+
+async def test_a_cached_program_source_learns_of_a_later_email_mark(chat, monkeypatch) -> None:
+    """Review P2. This process holds the program source in its cache. Another
+    process then writes an email mark. The next read of the state reads the
+    value again, so the words turn to email. A fault of that read gives the
+    email words and keeps the state. A cached email source reads nothing."""
+    from acb_skills import egress
+
+    await _program_answer_marks(chat)
+    assert egress.mark_source() == egress.MARK_SOURCE_PROGRAM
+    chat.values[_MARK_KEY] = egress.MARK_SOURCE_EMAIL  # the other process
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+    chat.calls.clear()
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert ("get", _MARK_KEY) not in chat.calls, "email needs no read"
+
+    _forget_marks(chat)
+    await _program_answer_marks(chat)
+
+    async def _down(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(chat, "get", _down)
+    assert await egress.session_mark_state() == egress.MARK_MARKED
+    assert egress.mark_source() == egress.MARK_SOURCE_EMAIL
+
+
+async def test_a_program_mark_keeps_an_email_mark_that_came_in_the_gap(
+    chat, monkeypatch,
+) -> None:
+    """Review P2. ``SET NX`` finds a key, and the key ends before ``EXPIRE``.
+    Then an email mark comes in. The retry is ``SET NX`` again, so it keeps
+    the email mark and returns True. A plain write would replace it."""
+    from acb_skills import egress
+
+    chat.values[_MARK_KEY] = "old"
+    real_expire = chat.expire
+
+    async def _gap(name: str, seconds: int) -> bool:
+        chat.values.pop(name, None)
+        result = await real_expire(name, seconds)
+        chat.values[name] = egress.MARK_SOURCE_EMAIL  # the email mark of another run
+        return result
+
+    monkeypatch.setattr(chat, "expire", _gap)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is True
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_EMAIL
+    assert ("setex", _MARK_KEY) not in chat.calls
+
+    async def _gone(name: str, seconds: int) -> bool:  # no email mark came in
+        chat.values.pop(name, None)
+        return await real_expire(name, seconds)
+
+    chat.values[_MARK_KEY] = "old"
+    monkeypatch.setattr(chat, "expire", _gone)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is True
+    assert chat.values[_MARK_KEY] == egress.MARK_SOURCE_PROGRAM
+
+    real_set = chat.set
+    calls = {"n": 0}
+
+    async def _second_set_fails(*a: Any, **k: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ConnectionError("redis down")
+        return await real_set(*a, **k)
+
+    chat.values[_MARK_KEY] = "old"
+    monkeypatch.setattr(chat, "set", _second_set_fails)
+    assert await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM) is False
+
+
+# ── LNK-OPEN-m2 round 2: the web card, the withheld reason, the cut refusal ──
+#
+# | # | Mutation | Tests that fail |
+# |---|---|---|
+# | W1 | ``_untrusted_answer_card`` puts back the email literal | the web card test |
+# | W2 | ``_egress_withheld_result`` always gives the mail reason | the withheld test |
+# | W3 | ``cut_refusal`` gives the email words for *program* | the cut test |
+# | W4 | ``held_cut_refusal`` passes ``program=False`` | the cut test and each caller row |
+# | W5 | ``skill_projects.writes._check_card`` calls ``cut_refusal`` again | the caller row ``projects`` |
+# | W6 | agent-crm ``_held_fields_block`` calls ``cut_refusal`` again | the caller row ``crm`` |
+# | W7 | ``studio_tools._card`` calls ``cut_refusal`` again | the caller row ``studio`` |
+# | W8 | ``skill_my_tasks.core._mail_card`` calls ``cut_refusal`` again | the caller row ``my_tasks`` |
+
+
+async def _web_card_detail(monkeypatch: Any) -> str:
+    """The detail line of the web card of one egress call, read at the card."""
+    from acb_skills import ask_tools
+    from orchestrator import _tool_injection as ti
+
+    seen: list[str] = []
+
+    async def _confirm(_title: str, detail: str, _view: str, **_k: Any) -> bool:
+        seen.append(detail)
+        return False
+
+    monkeypatch.setattr(ti, "_untrusted_answer_card_refusal", lambda: None)
+    monkeypatch.setattr(ask_tools, "request_confirmation", _confirm)
+    assert await ti._untrusted_answer_card("fetch_page", {"url": "https://example.com"}) is False
+    [detail] = seen
+    return detail
+
+
+async def test_the_web_card_and_whatsapp_give_one_reason_by_the_source(
+    chat, monkeypatch,
+) -> None:
+    """Review P2 of round 1: the web card named the email assistant for a
+    program mark. The web and WhatsApp now read one pair."""
+    from acb_skills import egress, whatsapp_acts
+
+    assert whatsapp_acts.EGRESS_DETAIL is egress.EGRESS_CARD_DETAIL
+    assert whatsapp_acts.EGRESS_DETAIL_PROGRAM is egress.EGRESS_CARD_DETAIL_PROGRAM
+    await _program_answer_marks(chat)
+    detail = await _web_card_detail(monkeypatch)
+    assert detail == egress.EGRESS_CARD_DETAIL_PROGRAM == whatsapp_acts.egress_detail()
+    assert _PROGRAM_WORDS in detail and "mail" not in detail.lower()
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert await _web_card_detail(monkeypatch) == egress.EGRESS_CARD_DETAIL
+
+
+async def test_the_withheld_reason_of_a_copilot_run_names_the_source(chat) -> None:
+    from acb_skills import permission_policy as pp
+
+    await _program_answer_marks(chat)
+    said = pp._egress_withheld_result().feedback
+    assert pp.EGRESS_WITHHELD_PROGRAM_REASON in said and "email" not in said
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert pp.EGRESS_WITHHELD_MAIL_REASON in pp._egress_withheld_result().feedback
+
+
+def _cut_body() -> Any:
+    from acb_common import card_body as cb
+
+    body = cb.card_body("Note.", [("description", "description: «" + "d" * 5000 + "»")])
+    assert cb.is_cut(body)
+    return body
+
+
+async def test_the_cut_refusal_names_the_source(chat) -> None:
+    from acb_common import card_body as cb
+    from acb_skills import egress
+
+    body = _cut_body()
+    program = cb.cut_refusal(body, program=True)
+    assert "read text from a connected program" in program and "email" not in program
+    assert "Shorten description to about" in program
+    assert _MAIL_REASON in cb.cut_refusal(body)
+    await _program_answer_marks(chat)
+    assert egress.held_cut_refusal(body) == program
+    _forget_marks(chat)
+    await _email_mark_only()
+    assert egress.held_cut_refusal(body) == cb.cut_refusal(body)
+
+
+_LONG = "d" * 5000
+_PROGRAM_CUT = "This chat read text from a connected program, so a card here"
+
+
+async def _cut_projects() -> str:
+    """``skill_projects.writes._check_card``, the one door of a Projects card."""
+    pytest.importorskip("skill_projects")
+    from acb_common.card_body import card_body
+    from acb_common.tool_refusals import GatewayRefusal
+    from skill_projects import writes
+
+    with pytest.raises(GatewayRefusal) as refused:
+        await writes._check_card(str(card_body("Note.", [("description", f"description: {_LONG}")])))
+    return str(refused.value)
+
+
+async def _cut_crm() -> str:
+    """``agent-crm`` ``_held_fields_block``, the card body of a CRM write."""
+    from acb_common.tool_refusals import GatewayRefusal
+
+    from tests.unit._crm_agent_fakes import load_agent_module
+
+    crm = load_agent_module()
+    with pytest.raises(GatewayRefusal) as refused:
+        await crm._held_fields_block({"description": _LONG})
+    return str(refused.value)
+
+
+async def _cut_studio() -> str:
+    """``studio_tools._card``, the one builder of a skill or a package card."""
+    from acb_skills import studio_tools
+
+    with pytest.raises(studio_tools._Refused) as refused:
+        await studio_tools._card("Note.", [("description", f"Description: «{_LONG}»")])
+    return str(refused.value)
+
+
+async def _cut_my_tasks() -> str:
+    """``skill_my_tasks.core._mail_card``: a held chat gets the refusal as the
+    answer, before any card shows."""
+    pytest.importorskip("skill_my_tasks")
+    from skill_my_tasks import core
+
+    said = await core._mail_card("Title", "Detail", [("description", f"description: {_LONG}")])
+    assert isinstance(said, str)
+    return said
+
+
+@pytest.mark.parametrize("door", [_cut_projects, _cut_crm, _cut_studio, _cut_my_tasks],
+                         ids=["projects", "crm", "studio", "my_tasks"])
+async def test_each_caller_of_the_cut_refusal_gives_the_words_of_the_source(
+    chat, monkeypatch, door: Any,
+) -> None:
+    """Each real caller that refuses a cut card in a held chat gives the words
+    of the source of the mark: a connected program, or outside senders."""
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "held_card_writes_on", lambda *_a: True)
+    await _program_answer_marks(chat)
+    said = await door()
+    assert _PROGRAM_CUT in said and "Shorten" in said, said
+    assert _MAIL_REASON not in said, said
+    _forget_marks(chat)
+    await _email_mark_only()
+    said = await door()
+    assert "This chat read email from outside senders, so a card here" in said, said
+
+
 def test_a_tool_with_no_link_key_reads_as_a_url_row() -> None:
     from orchestrator import _maf_mcp
 
