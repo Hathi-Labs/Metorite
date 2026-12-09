@@ -25,6 +25,10 @@ role. Graph is a mock transport. No test calls Microsoft.
   ``test_the_list_takes_only_meeting_mail_and_follows_only_graph_links``.
 * M7. ``outlook.py``: drop ``_graph_link`` on the next link.
   ``test_the_list_takes_only_meeting_mail_and_follows_only_graph_links``.
+* M8. ``mail_invites.py``: count any failure with a status as final.
+  ``test_r8_a_refused_token_refresh_lists_again_until_the_retry_time``.
+* M9. ``mail_invites.py``: drop the ``GRAPH_RETRY_FOR`` bound.
+  ``test_r8_a_refused_token_refresh_lists_again_until_the_retry_time``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -265,3 +269,31 @@ async def test_r8_a_shared_mailbox_and_a_new_mailbox_send_no_list(box) -> None:
 def test_the_log_holds_no_id_list() -> None:
     src = Path(mail_invites.__file__).read_text(encoding="utf-8")
     assert "listed=%d" in src and "ids=%" not in src
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_a_refused_token_refresh_lists_again_until_the_retry_time(
+    box, monkeypatch,
+) -> None:
+    """Review P2: a 400 of the token endpoint is not a refusal of the list."""
+    w = box
+    _store(w, "req")
+    token = httpx.Request("POST", "https://login.microsoftonline.com/x/token")
+    calls: list[int] = []
+
+    async def refused(**_kw: Any) -> list[str]:
+        calls.append(1)
+        raise httpx.HTTPStatusError(
+            "invalid_grant", request=token,
+            response=httpx.Response(400, request=token))
+
+    monkeypatch.setattr(w.outlook, "list_invite_ids", refused)
+    async with tenant_engine_scope(_dsn(w.p)):
+        for _ in range(2):
+            await mail_invites.run_pending_invites(w.org, w.boxes["ana"], w.outlook)
+    assert len(calls) == 2 and _stamp(w) is None
+    monkeypatch.setattr(mail_invites, "GRAPH_RETRY_FOR", timedelta(0))
+    async with tenant_engine_scope(_dsn(w.p)):
+        await mail_invites.run_pending_invites(w.org, w.boxes["ana"], w.outlook)
+    assert len(calls) == 3 and _stamp(w) is not None and o._marks(w) == {"req": None}

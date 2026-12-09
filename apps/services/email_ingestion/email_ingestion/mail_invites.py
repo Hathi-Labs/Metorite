@@ -30,9 +30,10 @@ transaction only asks whether the read is due. Then one Graph list runs with
 no session open, and it gives the ids of the meeting mail. A second
 transaction marks the stored rows with those ids, under the same rules as the
 read above, and writes the record. A rate limit, or a failure that can pass,
-writes no record, so the next cycle lists again. A 400, 403 or 404 writes the
-record, because a second list gets the same answer. Gmail has no list, so its
-mail is never read twice.
+writes no record, so the next cycle lists again, for ``GRAPH_RETRY_FOR`` after
+the flip. A 400, 403 or 404 of Graph (``ProviderListRefused``) writes the
+record, because a second list gets the same answer. A refused token refresh
+does not. Gmail has no list, so its mail is never read twice.
 
 **Order (CE-16i item 3).** A fresh mail that was not tried is read first, the
 newest first. Then the others, by tries and the newest first. So a fresh invite
@@ -62,7 +63,11 @@ from sqlalchemy import text
 
 from email_ingestion import sender_auth
 from email_ingestion.post_sync import hooks
-from email_ingestion.providers.base import MailInvite, ProviderRateLimited
+from email_ingestion.providers.base import (
+    MailInvite,
+    ProviderListRefused,
+    ProviderRateLimited,
+)
 
 logger = logging.getLogger("email_ingestion.mail_invites")
 
@@ -145,9 +150,9 @@ _GRAPH_DONE = text(
     "WHERE id = CAST(:account AS uuid) AND organization_id = CAST(:org AS uuid) "
     "AND invite_graph_backfill_at IS NULL")
 
-#: A list that fails with one of these gets the same answer again, so the
-#: record is written and the mailbox is not listed again.
-_GRAPH_FINAL = frozenset({400, 403, 404})
+#: After this time from the flip, a list that keeps failing writes the record,
+#: so a broken mailbox does not list on each cycle for ever.
+GRAPH_RETRY_FOR = timedelta(days=7)
 
 #: The stored facts, read again in the transaction that writes.
 _FACTS = text(
@@ -199,12 +204,6 @@ async def _backfill(db: Any, org: str, account_id: str) -> None:
                     org, account_id, row.marked)
 
 
-def _status(exc: BaseException) -> int | None:
-    response = getattr(exc, "response", None)
-    status = getattr(response, "status_code", None)
-    return status if isinstance(status, int) else None
-
-
 async def _graph_backfill(org: str, account_id: str, listed: Any) -> None:
     """The Outlook read of one mailbox, one time (CE-16h2). No session is open
     across the list."""
@@ -214,10 +213,11 @@ async def _graph_backfill(org: str, account_id: str, listed: Any) -> None:
     except ProviderRateLimited:
         return  # the next cycle lists again
     except Exception as exc:
-        status = _status(exc)
-        logger.warning("sync.invite_backfill_failed account=%s status=%s error=%s",
-                       account_id, status, type(exc).__name__)
-        if status not in _GRAPH_FINAL:
+        final = isinstance(exc, ProviderListRefused) or (
+            datetime.now(UTC) - BACKFILL_BEFORE > GRAPH_RETRY_FOR)
+        logger.warning("sync.invite_backfill_failed account=%s final=%s error=%s",
+                       account_id, final, type(exc).__name__)
+        if not final:
             return
         ids = []
     async with tenant_session(org) as db:

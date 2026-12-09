@@ -41,6 +41,7 @@ from .base import (
     InlineRead,
     MailInvite,
     ProviderAttachmentFailed,
+    ProviderListRefused,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInUnchecked,
@@ -169,6 +170,8 @@ _INVITE_PARTS_MAX = 100
 INVITE_LIST_TOP = 500
 #: The most pages of that list: 20 000 mails of the window, newest first.
 INVITE_LIST_MAX_PAGES = 40
+#: The answers of Graph to the list that do not change on a second try.
+_LIST_REFUSED = frozenset({400, 403, 404})
 
 
 def _mail_invite(raw: bytes) -> MailInvite | None:
@@ -2773,7 +2776,9 @@ class OutlookProvider(BaseEmailProvider):
         applies the exact bounds and the folder rules to the stored rows.
 
         The read stops after :data:`INVITE_LIST_MAX_PAGES` pages. A 429 raises
-        ``ProviderRateLimited``. Each other failure raises. A next link that
+        ``ProviderRateLimited``. A 400, 403 or 404 of Graph raises
+        ``ProviderListRefused``. Each other failure raises, a refused token
+        refresh too. A next link that
         is not a Graph link raises before any request goes to it."""
         client = await self._get_client()
         params: dict[str, Any] | None = {
@@ -2788,6 +2793,8 @@ class OutlookProvider(BaseEmailProvider):
             resp = await client.get(url, params=params)
             if resp.status_code == 429:
                 raise ProviderRateLimited("Graph refused the list for a rate limit")
+            if resp.status_code in _LIST_REFUSED:
+                raise ProviderListRefused(f"Graph refused the list: {resp.status_code}")
             resp.raise_for_status()
             body = resp.json()
             for item in body.get("value") or []:
