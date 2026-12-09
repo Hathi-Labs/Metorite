@@ -1509,6 +1509,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1778,6 +1788,17 @@ The flip is OWNER-ONLY (gate SBX-G7).
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`WAIT_SHARE_ORGS` shows the wait share in the program strip of the Agents view
+(`software_factory.md` §5.1, AMR-16). For a listed org, the summary read and the
+tree read of the map add `wait_share`. It is the share of today's run time (UTC)
+that waited on an ask to a person. `*` lists every org, and the default is empty.
+Empty means the key is not in the answer. The read also needs
+`AGENTS_VIEW_ORGS`, `AGENT_MAP_ORGS` and `AGENT_LENSES_ORGS`.
+
+The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

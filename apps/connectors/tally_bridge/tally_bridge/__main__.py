@@ -114,6 +114,10 @@ def main(argv: list[str] | None = None) -> int:
         help="setup-link: write the address to this file and print nothing (the installer)",
     )
     parser.add_argument(
+        "--open-url",
+        help="tray: show this local setup address in the window at start (the installer)",
+    )
+    parser.add_argument(
         "--status-file",
         help="serve: write the tray status file here every few seconds (TLY-3). Off by default",
     )
@@ -567,18 +571,27 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
 
 def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
     """TLY-3: the tray icon of the signed-in person. It reads the status file
-    and starts ``setup-link`` beside it, with a consent prompt. CONN-3c:
-    ``--macos`` shows the menu-bar icon, with no consent prompt."""
+    and starts ``setup-link`` beside it, with a consent prompt. CONN-7g: with
+    the WebView2 runtime, the setup page opens in the window of the program.
+    Without it, Open starts the browser as before. CONN-3c: ``--macos``
+    shows the menu-bar icon, with no consent prompt."""
     if getattr(args, "macos", False):
         from tally_bridge.macos import stores as macos_stores
         from tally_bridge.tray.app import macos_launch, run_tray_macos
 
         return run_tray_macos(macos_stores.status_path(), macos_launch())
     from tally_bridge.tray.app import elevated_launch, run_tray
+    from tally_bridge.tray.window import run_window_tray, webview2_version
     from tally_bridge.windows import stores
 
     exe = Path(sys.executable).parent / "tally_bridge.exe"
-    return run_tray(stores.status_path(), elevated_launch(exe))
+    launch = elevated_launch(exe)
+    if webview2_version() is not None:
+        return run_window_tray(stores.status_path(), launch, getattr(args, "open_url", None))
+    logging.getLogger("tally_bridge.tray").warning(
+        "WebView2 is not on this PC, so the setup page opens in the browser"
+    )
+    return run_tray(stores.status_path(), launch, getattr(args, "open_url", None))
 
 
 def _setup_link(args: argparse.Namespace) -> int:

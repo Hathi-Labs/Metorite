@@ -22,6 +22,9 @@ dependencies = [
     # program imports them. On macOS, pystray brings the PyObjC parts itself.
     "pystray>=0.19,<1; sys_platform == 'win32' or sys_platform == 'darwin'",
     "pillow>=10; sys_platform == 'win32' or sys_platform == 'darwin'",
+    # CONN-7g: the window of the connector hosts the setup page in WebView2.
+    # Only the tray program imports it, inside its Windows entry.
+    "pywebview>=5.3,<7; sys_platform == 'win32'",
     # CONN-3a: the login Keychain holds the store key on macOS. macOS only,
     # and only macos/keychain.py imports it, inside the real back end.
     "keyring>=25,<26; sys_platform == 'darwin'",

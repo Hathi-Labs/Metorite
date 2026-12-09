@@ -2258,7 +2258,9 @@ CARD_WRITE_KEY = "card_write"
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
 #: steered model should not reach it with one hasty click: delete, merge, a
 #: bulk update, a move of a project, a revert, a status set, a change of access
-#: (``grant_access``, ``revoke_access``). The archive is the one class C
+#: (``grant_access``, ``revoke_access``), and a stand-in record, which grants
+#: an admin the right to answer for the member (``add_answer_stand_in``,
+#: ``remove_answer_stand_in``, SW-121c, D169). The archive is the one class C
 #: exception, and it is not on this list either: :data:`HELD_CLASS_C_TOOLS`
 #: holds it behind its own flag. ``crm_approve_mapping_plan`` (class C, task
 #: 3953) approves the field map of the whole org, and no owner decision keeps

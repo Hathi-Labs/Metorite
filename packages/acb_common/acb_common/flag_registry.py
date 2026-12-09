@@ -2207,6 +2207,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
 
+    # STU-UX-1 (task 5592), dark by STU-LAND (task 5554):
+    # STUDIO_INSTALL_WORDS_ORGS lists the org ids where the install card of
+    # Mira says the terms of an app in six plain rows, as the install dialog
+    # of NEXT_PUBLIC_STUDIO_INSTALL_WORDS does. `*` opens every org. Empty
+    # opens none: the card lists the raw terms, as before. The approve card
+    # does not change. Reader: `acb_common.studio_flags.install_words_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 14 J6.
+    studio_install_words_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and
@@ -2505,6 +2516,20 @@ class FlagRegistry(BaseSettings):
     # gate SBX-G7. Fences: tests/unit/test_user_tool_review_r8.py and
     # tests/unit/test_flag_reload.py.
     user_tool_share_orgs: str = ""
+
+    # ── Agents: the wait share in the program strip (WS-MCP AMR-16, task 4299,
+    #    software_factory.md §5.1) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the summary read and the tree read of the Agents map
+    # (`detail=summary`, `detail=tree`) add `wait_share`: the share of the run
+    # time of today (UTC) that waited on an ask to a person. Off, the key is
+    # not in the answer. The read still needs AGENTS_VIEW_ORGS, AGENT_MAP_ORGS
+    # and AGENT_LENSES_ORGS. The one reader is
+    # `gateway.wait_share_flag.wait_share_allowed`. A SIGHUP reload applies a
+    # change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_map_wait_share_r8.py.
+    wait_share_orgs: str = ""
 
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #

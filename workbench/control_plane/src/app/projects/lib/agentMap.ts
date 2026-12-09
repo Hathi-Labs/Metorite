@@ -310,6 +310,29 @@ export interface AgentMap {
    * Null for a bad or an absent value.
    */
   advice?: MapAdvice | null;
+  /**
+   * AMR-16 (task 4299): the share of today's run time that waited on an ask to
+   * a person. Only the summary and the tree read send it, and only while
+   * `WAIT_SHARE_ORGS` holds the org and the floor is met. Absent or null: no fact.
+   */
+  waitShare?: MapWaitShare | null;
+}
+
+/** AMR-16. The window of the wait share, as `agent_summary.WAIT_SHARE_WINDOW` names it. */
+export const WAIT_SHARE_WINDOW = "today_utc";
+
+/** AMR-16. The wait share of the map read (`agent_summary.WAIT_SHARE_KEYS`). */
+export interface MapWaitShare {
+  /** Person time / (person time + agent time), from 0 to 1. */
+  share: number;
+  /** The seconds that the runs waited on an ask to a person. */
+  person_s: number;
+  /** The agent seconds of the same runs. */
+  agent_s: number;
+  /** The measured runs that ended today. */
+  runs: number;
+  /** The tasks done today that hold one of those runs. */
+  finished_tasks: number;
 }
 
 /** AMR-18. The kinds of the advisor, as `acb_common.capacity_advice.AdviceKind` names them. */
@@ -615,6 +638,31 @@ export function adviceOf(value: unknown): MapAdvice | null {
   return { kind, subject_kind, subject, subject_label: text(row.subject_label) || subject, reason, action, numbers, tone };
 }
 
+/** A whole number of 0 or more, else `null`. */
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * AMR-16. The wait share of a map answer. It parses to null when a part is
+ * missing or out of range, and when the window or the rule is not the one the
+ * strip names ("today in UTC", "asks only"), so the words never claim a rule
+ * that the server did not use.
+ */
+export function waitShareOf(value: unknown): MapWaitShare | null {
+  const row = record(value);
+  if (!row) return null;
+  const share = row.share;
+  const person_s = count(row.person_s);
+  const agent_s = count(row.agent_s);
+  const runs = count(row.runs);
+  const finished_tasks = count(row.finished_tasks);
+  if (typeof share !== "number" || !Number.isFinite(share) || share < 0 || share > 1) return null;
+  if (person_s === null || agent_s === null || runs === null || finished_tasks === null) return null;
+  if (row.window !== WAIT_SHARE_WINDOW || row.asks_only !== true) return null;
+  return { share, person_s, agent_s, runs, finished_tasks };
+}
+
 /** SW-59a. One of `RUN_ROLES`, else `null`. */
 /** SW-115. A word of `list`, or `null`. */
 function wordOf<T extends string>(value: unknown, list: readonly T[]): T | null {
@@ -852,6 +900,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
       : {}),
     ...("advice" in body ? { advice: adviceOf(body.advice) } : {}),
+    ...("wait_share" in body ? { waitShare: waitShareOf(body.wait_share) } : {}),
   };
 }
 
