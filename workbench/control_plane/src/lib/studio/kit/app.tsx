@@ -15,6 +15,7 @@ import RailRow from "@/components/ui/RailRow";
 
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FileBytes } from "@/lib/studio/fileRef";
+import { HEAD_BYTES, imageSize } from "@/lib/studio/fileThumb";
 
 import { cx, useControllable } from "./cx";
 import "./utilities";
@@ -532,13 +533,18 @@ export interface FileViewBodyProps {
 export function FileViewBody({ state, url, canSave, saving, onSave, className }: FileViewBodyProps): ReactElement {
   const file = state.kind === "ready" ? state.file : null;
   const image = file && viewKind(file.mime) === "image" ? file : null;
+  // The size in pixels from the header, with no decode: the width and the height keep the room of the image.
+  const dims = image ? imageSize(new Uint8Array(image.bytes, 0, Math.min(image.bytes.byteLength, HEAD_BYTES))) : null;
   return (
     <div data-kit-file-view="" className={cx("flex min-w-0 flex-col gap-2", className)}>
       {state.kind === "none" ? <p className="text-sm text-muted-foreground">No file.</p> : null}
       {state.kind === "loading" ? <div className="h-24 w-full motion-safe:animate-pulse rounded-lg bg-secondary" aria-label="Loading the file" /> : null}
       {state.kind === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
-      {/* A fixed height keeps the room of the image, so nothing moves when it draws (UI gate G8). */}
-      {image && url ? <img src={url} alt={image.name} className="h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" /> : null}
+      {/* The width and the height keep the room of the image, so nothing moves when it draws (UI gate G8). */}
+      {image && url ? (
+        <img src={url} alt={image.name} width={dims?.width} height={dims?.height}
+          className="h-auto max-h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" />
+      ) : null}
       {file ? (
         <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
           <Icon name={image ? "Image" : "FileText"} size={16} className="shrink-0 text-muted-foreground" />
