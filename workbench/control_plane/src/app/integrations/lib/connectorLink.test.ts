@@ -46,7 +46,7 @@ describe("a link row", () => {
       status: "needs_reconnect",
       detail: { name: "t", transport: "link", machine: "OFFICE-PC", notice_accepted_at: "2026-12-02T11:40:00+00:00" },
     });
-    expect(linkStateLine(r, NOW)).toBe("Pair this machine again.");
+    expect(linkStateLine(r, NOW)).toBe("Connect this computer again.");
   });
   it("says Connected with the time of the last call", () => {
     const r = link({ status: "connected", last_sync_at: "2026-12-02T11:58:00Z" });
@@ -99,10 +99,10 @@ describe("a link row", () => {
 });
 
 describe("Disconnect", () => {
-  it("asks first, and says the machine must pair again", () => {
+  it("asks first, and says the computer must connect again", () => {
     const c = disconnectCopy(link());
     expect(c.title).toBe("Disconnect this connector?");
-    expect(c.body).toMatch(/pair the machine again/i);
+    expect(c.body).toMatch(/connect the computer again/i);
     expect(c.confirmLabel).toBe("Disconnect");
   });
   it("keeps the old copy for a URL server", () => {
