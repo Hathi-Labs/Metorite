@@ -370,6 +370,11 @@ export interface RealDoorOptions {
   actions: readonly DeclaredAction[] | undefined;
   /** For a test. Default: the global `fetch`. */
   fetchImpl?: typeof fetch;
+  /**
+   * STU-LAND (task 5554, review P0a of PR 4156): the code-first fact of the org. On, a write sends the body
+   * shape of `writeBody` ({data}, {id, data} or {id}). Off, it sends the arguments as they came, as on main.
+   */
+  codeFirst?: boolean;
 }
 
 /** The URL of one declared action of a package, through the BFF. */
@@ -489,8 +494,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       else if (declared.has(action)) id = action;
       if (!id) return { ok: false, message: WRITE_ACTION.test(action) ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
       try {
-        // STU-CF-R3: a screen passes a bare row or {id, ...fields}. The server takes {data}, {id, data} and {id}.
-        const out = await post(id, writeBody(action, args), runOpts?.view);
+        // STU-CF-R3, dark by STU-LAND: a screen passes a bare row or {id, ...fields}. The server takes {data},
+        // {id, data} and {id}. Off the code-first fact the body is main's: the arguments as they came.
+        const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };
@@ -504,7 +510,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       const id = verbs[action];
       if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
       try {
-        const out = await post(id, writeBody(action, args), undefined, "ask=1");
+        const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, "ask=1");
         if (out.status === 202) {
           const b = isObject(out.body) ? out.body : {};
           if (typeof b.request_id !== "string" || !REQUEST_ID.test(b.request_id)) {
@@ -652,13 +658,13 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
  */
 export function createDoorKeeper(
   make: (opts: RealDoorOptions) => StudioDataDoor = createRealDoor,
-): (packageId: string, actions: readonly DeclaredAction[] | undefined) => StudioDataDoor {
+): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean) => StudioDataDoor {
   let key = "";
   let door: StudioDataDoor | null = null;
-  return (packageId, actions) => {
-    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}`;
+  return (packageId, actions, codeFirst = false) => {
+    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}`;
     if (door === null || next !== key) {
-      door = make({ packageId, actions });
+      door = make({ packageId, actions, codeFirst });
       key = next;
     }
     return door;

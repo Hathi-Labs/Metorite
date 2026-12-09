@@ -354,7 +354,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
         body = <Loading />;
         break;
       }
-      const door = keeper(pkg, detail.data.actions);
+      const door = keeper(pkg, detail.data.actions, codeFirst);
       const { map, sha } = held;
       body = (
         <div className="grid gap-3 sm:gap-4 lg:grid-cols-2" data-read={sha ?? ""}>

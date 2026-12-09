@@ -225,11 +225,17 @@ describe("a code screen cell (task 5554, round 2)", () => {
   const code = { id: "main", block: "code", screen: "main" } as ViewDef;
   it("takes the full row of a page with the default columns", () => {
     // Field-visits: one page, one cell, no cols and no span. The screen drew in half the pane.
-    const b = buildPage({ views: [code], pages: [{ id: "main", cells: [{ view: "main" }] }] });
+    const b = buildPage({ views: [code], pages: [{ id: "main", cells: [{ view: "main" }] }] }, null, null, true);
     expect(b.cells[0].span).toBe(2);
   });
   it("keeps an explicit span", () => {
-    const b = buildPage({ views: [code, view("t")], pages: [{ id: "main", cols: 2, cells: [{ view: "main", span: 1 }, { view: "t" }] }] });
+    const b = buildPage({ views: [code, view("t")], pages: [{ id: "main", cols: 2, cells: [{ view: "main", span: 1 }, { view: "t" }] }] }, null, null, true);
     expect(b.cells[0].span).toBe(1);
+  });
+  it("off the code-first fact keeps main's cell (STU-LAND review P0c of PR 4156)", () => {
+    // Mutation: widen a code view with the fact off -> red.
+    const b = buildPage({ views: [code], pages: [{ id: "main", cells: [{ view: "main" }] }] });
+    expect(b.cells[0].span).toBe(buildPage({ views: [view("main")], pages: [{ id: "main", cells: [{ view: "main" }] }] }).cells[0].span);
+    expect(b.cells[0].span).not.toBe(2);
   });
 });

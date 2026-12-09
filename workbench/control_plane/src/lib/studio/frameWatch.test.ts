@@ -96,14 +96,14 @@ describe("the frame watch", () => {
     const w = createFrameWatch();
     const f = {};
     w.mount(f, 0);
-    expect(w.stale(f, BEAT_FIRST_LOAD_LIMIT_MS)).toBe(false);
-    expect(w.stale(f, BEAT_FIRST_LOAD_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+    expect(w.stale(f, BEAT_LIMIT_MS)).toBe(false);
+    expect(w.stale(f, BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
     expect(w.isDead(f)).toBe(true);
   });
 
   // STU-CF-R2 (b): the scripts of a heavy screen (about 2 MB) block the beat before the first load.
   it("a frame that is slow to its first load is not stale before the longer limit", () => {
-    const w = createFrameWatch();
+    const w = createFrameWatch({ codeFirst: true });
     const f = {};
     w.mount(f, 0);
     w.beat(f, 100);
@@ -116,7 +116,7 @@ describe("the frame watch", () => {
 
   // STU-CF-R2 (a): a hidden tab throttles the timers, so the last beat is old when the tab shows again.
   it("a tab that shows again gives the frame a grace window to beat", () => {
-    const w = createFrameWatch();
+    const w = createFrameWatch({ codeFirst: true });
     const f = {};
     w.load(f, 0);
     w.beat(f, 1_000);
@@ -141,7 +141,7 @@ describe("the frame watch", () => {
     w.mount(f, 0);
     w.beat(f, 1_000);
     w.mount(f, 50_000);
-    expect(w.stale(f, 1_000 + BEAT_FIRST_LOAD_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+    expect(w.stale(f, 1_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
     const g = {};
     w.mount(g, 0);
     w.beat(g, 2_000);
@@ -158,5 +158,14 @@ describe("the frame watch", () => {
     w.rest(f, 50_000);
     expect(w.stale(f, 50_000 + BEAT_CHECK_MS)).toBe(false);
     expect(w.stale(f, 50_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+  });
+  // STU-LAND review P0d of PR 4156: off the code-first fact a shown tab gives no grace, as on main.
+  it("off the code-first fact, resume changes nothing", () => {
+    const w = createFrameWatch();
+    const f = {};
+    w.load(f, 0);
+    w.beat(f, 1_000);
+    w.resume(f, 600_000);
+    expect(w.stale(f, 1_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
   });
 });

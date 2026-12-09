@@ -120,7 +120,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const codeFirst = useStudioCodeFirstOn();
   const d = detail.data;
   const door = useMemo(
-    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions)) : keeper(pkg, controls.actions)) : null),
+    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
   );
