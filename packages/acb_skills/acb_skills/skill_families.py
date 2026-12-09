@@ -824,8 +824,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "projects-waiting": {
         "label": "Projects waiting asks",
         "summary": (
-            "Ask a member a question about a task, and withdraw the ask. "
-            "Approve the agent work that waits for review, or send it back."
+            "Ask a member a question about a task, withdraw the ask, and "
+            "approve the agent work that waits for review or send it back."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to ask one "
