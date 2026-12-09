@@ -2,7 +2,9 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. Task 5546 (2026-12-08) adds seven packages
+- **Status:** ACTIVE, 2026-10-27. SBX-12a built dark (task 3427, PR
+  pending, 2026-12-09, §12.12).
+  Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
   It is built and not merged, and no box holds the new image yet.
   Task 5530 (2026-12-07) adds §12.4 decision
@@ -6734,6 +6736,11 @@ name the flag.
 
 ### 12.12 SBX-12 — repair a tool that failed
 
+**Status (2026-12-09):** SBX-12a built dark (task 3427, PR pending). "The
+build notes (SBX-12a)"
+below name each place where the build differs from this text. SBX-12b and
+SBX-12c are not built.
+
 **Status (2026-12-02):** Not built. The Opus spec audit of 2026-12-02
 (task 3427, read only, `main` `7a0b2d1fa`) gave NO-GO for code until this
 section. This section closes its four gaps. Its anchors were read again at
@@ -6766,10 +6773,11 @@ SBX-12c each get their own spec audit before code. Their tasks (4888 and
 SBX-5c2. So a repair build cannot keep the write scopes of a tool that
 writes.
 
-**Why 12c waits.** `_LIVE_FILES_SQL` (`packages_store.py:347` to `:353`)
-filters on `owner_email`, so today only the owner runs a tool. SBX-6b
-adds the reader `runnable_tool_files`, and its branch 2 reads the private
-pin (§12.7 decision 5).
+**Why 12c waits.** SBX-6b added the reader `runnable_tool_files`
+(`packages_store.py:2521`). Its field `via` tells how the member reaches
+the version: as the owner, by a pin or by an install. SBX-12a repairs only
+a version that the member reaches as the owner (`VIA_OWNER`). A pin and an
+install wait for SBX-12c (§12.7 decision 5).
 
 **Not in SBX-12a.**
 
@@ -6845,7 +6853,7 @@ section again there.
    step 3), because a gate can change while the card waits.
 
    A note, not a blocker: two `run_tool` calls that fail in one turn each
-   show a card. The second approval gets `REPAIR_BUSY` while the first
+   show a card. The second approval gets the busy answer while the first
    repair holds the sandbox.
 
    **Why option (ii).** The code cannot prove the condition of
@@ -6934,6 +6942,11 @@ section again there.
    - A repair starts only when the door counted no refusal, no answer and
      no mark for the run token. So a tool that gets a 404 and then exits 1
      starts no repair.
+   - **The dry counts (SBX-5c2a).** A read-only tool that posts a batch
+     gets dry counts: the rows by write scope and the dry refusals
+     (`sandbox_dry_writes`). `_repair_signal` reads them with `_read_dry`.
+     A dry count above 0, or a read that fails, starts no repair. A tool
+     that tried to write is not a tool that SBX-12a repairs.
 
    **The narrowing of signal 3. Decided: option (a), Vijay's answer
    `38c0017b` (2026-12-02).** D187.3
@@ -6954,7 +6967,8 @@ section again there.
    | `run_output_schema` | Readable, 5xx count 0 | `schema` | Yes |
    | `run_exit_code` or `run_output_schema` | Readable, 5xx count above 0 | `door_5xx` | Yes |
    | Any class | One count unreadable, a refusal, an answer or a mark | None | No |
-   | `run_timeout`, `run_killed`, `run_call_cap`, `run_quota`, `run_scope_refusal`, `run_counts_unreadable`, `run_fault`, `sandbox_failed`, a refusal before the run | Not read | None | No |
+   | Any class | A dry count above 0, or dry counts that cannot be read (SBX-5c2a) | None | No |
+   | `run_timeout`, `run_killed`, `run_call_cap`, `run_quota`, `run_scope_refusal`, `run_counts_unreadable`, `run_missing_module`, `run_fault`, `sandbox_failed`, a refusal before the run | Not read | None | No |
 4. **The error text of the repair.** The run step merges standard error
    into standard output (`ran.output`). The repair takes the last 4 KB of
    that one stream from the result of the failed run.
@@ -7190,9 +7204,11 @@ section again there.
    - `inline_on(org)`. It reads the settings on each call, so a reload
      applies.
    - `_repairs_on()`, the setting `user_tool_repairs_per_run` (decision 2).
-   - The session holds no mark (§5.7).
-   - The package of version N, read again with `live_tool_files` in one
-     `tenant_session(org)`. It is not paused and not archived. Its
+   - The session holds no mark (§5.7), and the run read no outside text
+     (SBX-20c, `egress.run_read_outside_text`).
+   - The package of version N, read again with `runnable_tool_files` in one
+     `tenant_session(org)`. The member reaches it as the owner (`via` is
+     `VIA_OWNER`). It is not paused and not archived. Its
      `live_version` is still N, and its `files_sha256` is still the base
      hash. `_stored_tool` refuses a paused package (`:2164`), and
      `acquire_tool` reads only `tools_enabled`. So no other step catches a
@@ -7207,10 +7223,9 @@ section again there.
    starts.
 
    **A busy sandbox.** When `start_build` raises `SandboxBusy`, no claim
-   exists. `run_tool` gives the failed answer of version N and the fixed
-   line `REPAIR_BUSY`: "The sandbox is busy, so no repair started. Version
-   N stays live." The failed run keeps no signal. So the next failed run of
-   the tool can start a repair.
+   exists. The failed run keeps no signal. So the next failed run of the
+   tool can start a repair.
+   An inline answer is `NOT_STARTED_INLINE` (§12.11 decision 5), and only another answer adds `REPAIR_BUSY`.
 7. **The store.** `packages_store.py` gets a new function,
    `persist_repair`. It takes `db`, the member, the package, the base
    version, the base files hash, the files, the catalog and `gates`.
@@ -7297,9 +7312,16 @@ section again there.
    no build. That count is the door count, the 5xx count or `door_answers`.
    Test:
    `test_user_tool_repair.py::test_no_repair_after_an_answer_or_a_kill`.
+2b. A run of a read-only tool can have a dry count above 0, or dry
+   counts that cannot be read. That run gets no claim and no build, also
+   when it exits 1. `_judge` keeps its verdict. Test:
+   `test_user_tool_repair.py::test_no_repair_after_a_dry_count`.
 3. The door counts each 403, 404 and 429 of a live capability under
-   `sandbox_door_answers`. A lost count sets the mark. Test:
-   `test_user_tool_repair.py::test_the_door_counts_its_answers`.
+   `sandbox_door_answers`. A lost count sets the mark. A refusal that the
+   door counted gets no answer count. So a door call gives one count and
+   at most one mark. Tests:
+   `test_user_tool_repair.py::test_the_door_counts_its_answers` and
+   `test_user_tool_repair.py::test_one_count_and_one_mark_for_each_door_call`.
 4. A failed stored run whose door answered 5xx gets the signal
    `door_5xx`. By decision 3, `_run_step` and `_judge`
    keep their behaviour. That holds for a stored run and for a first run.
@@ -7319,7 +7341,7 @@ section again there.
    `test_user_tool_repair_r8.py::test_one_claim_for_each_failed_run`.
 7b. With `user_tool_max_per_org=1` and the sandbox busy, `start_build`
    raises `SandboxBusy` before the claim. The failed run keeps no signal,
-   and the answer holds `REPAIR_BUSY`. Test:
+   and the inline answer is `NOT_STARTED_INLINE`. Test:
    `test_user_tool_repair.py::test_a_busy_sandbox_uses_no_claim`.
 8. The failed run row holds its `signal`. Each row of the repair build
    holds `repair_of` = the id of the failed run. Test (R8):
@@ -7394,7 +7416,7 @@ section again there.
 | File | What changes |
 |---|---|
 | `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. By decision 3, `_run_step` and `_judge` do not change. `_build_session` takes `task` |
-| `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair` and `_CLAIM_SQL` |
+| `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair`, `_CLAIM_SQL`, and the read `repair_claimed` with `_CLAIMED_SQL` |
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
@@ -7443,6 +7465,46 @@ in `tenant_session(org)`. The org and the member come from the run binding,
 never from a tool argument. The claim and `persist_repair` filter on the
 member. 12a adds no table and no column, so it adds no migration. The R8
 tests use two orgs and two members.
+
+#### The build notes (SBX-12a, 2026-12-09)
+
+The build follows this section, with these changes. Each one is in the
+code, and a test of `test_user_tool_repair.py` holds it.
+
+- The gates read `runnable_tool_files`, because `live_tool_files` is gone.
+  A version that the member reaches by a pin or an install gets no repair
+  (`not_owner`). That waits for SBX-12c.
+- The mark gate also reads `egress.run_read_outside_text()` (SBX-20c). A
+  run that read outside text gets no repair. This is stricter than
+  decision 6.
+- `run_missing_module` (task 5539) came after the table of decision 3. It
+  gives no signal.
+- `_repair_persist` calls `persist_repair`, and only `_repair` calls
+  `_repair_persist`. Done-when 14 checks both names.
+- `test_only_build_tool_starts_a_build_after_the_card` of
+  `test_user_tool_build.py` now accepts two starts, `build_tool` and
+  `_repair`. Each one must start after its own card.
+- The frame label of the output is `SANDBOX OUTPUT`. A label that is not
+  in `untrusted.FRAME_LABELS` takes the generic label (task 3849).
+- `progress_notice.hold_alive` holds the build part only, not the wait of
+  the card. `build_tool` does the same.
+- `_repair` reads `_repairs_on()` and `inline_on(org)` before it reads the
+  counts of the run.
+- A repair build gives no package id to `start_build`, so its session gets
+  no Studio tools. Its rows hold `repair_of`, and their `app_id` is empty.
+- A start fault after the acquire writes a `build` row with `repair_of` and
+  no claim. Done-when 7 binds a lost claim only.
+- Before the card, `_repair_gates` also reads `repair_claimed`. After one
+  claimed repair in an agent run, a second failure of the tool shows no
+  card and takes no sandbox. The claim UPDATE stays the cap, and only the
+  claim writes `signal` (done-when 16).
+- The repair build is one quiet step (`progress_notice.quiet_step`), as
+  the inline build of `build_tool` is.
+- Two claims of two failed runs of one tool in one agent run do not race.
+  The lock of (org, thread) in `start_build` raises `SandboxBusy` for the
+  second build before its claim.
+- `user_tool_repairs_per_run` is a platform setting (prefix `USER_TOOL_`),
+  not a flag of an org. So `flag_registry` does not list it.
 
 #### SBX-12b and SBX-12c (outline, audit first)
 

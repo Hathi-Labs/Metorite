@@ -1369,9 +1369,9 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
     if verdict == _WA_TOO_LONG:
-        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+        from acb_skills.egress import call_too_long_text
 
-        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+        return call_too_long_text(tool_name)
     return None
 
 
@@ -1400,11 +1400,11 @@ def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | No
     so it asks nothing and runs nothing."""
     if not positional:
         return None
-    from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+    from acb_skills.egress import call_too_long_text
 
     _log.info("permission.untrusted_answer_refused", tool=tool_name,
               outcome="positional_arguments")
-    return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+    return call_too_long_text(tool_name)
 
 
 async def _egress_reach(fn: Any, call_kwargs: dict[str, Any]) -> str | None:
@@ -1452,11 +1452,11 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
     if held is not None:
         return held
     if _too_long_for_web_card(tool_name, call_kwargs):
-        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+        from acb_skills.egress import call_too_long_text
 
         _log.info("permission.untrusted_answer_refused", tool=tool_name,
                   outcome="view_too_long")
-        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+        return call_too_long_text(tool_name)
     card = (functools.partial(_untrusted_answer_card, reach=reach)
             if isinstance(reach, str) and reach else _untrusted_answer_card)
     if await card(tool_name, call_kwargs):
@@ -1533,6 +1533,18 @@ async def _run_holds_mail_here() -> bool:
         return True
 
 
+def _store_write_refused_text(tool_name: str) -> str:
+    """The refusal of a store write in a run that holds mail, in the words of
+    the source of the chat's mark (LNK-OPEN-m, ``egress.store_write_refused_text``).
+    A fault gives the email words, so the refusal itself never fails."""
+    try:
+        from acb_skills.egress import store_write_refused_text
+
+        return store_write_refused_text(tool_name)
+    except Exception:
+        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+
+
 async def _store_write_refusal(tool_name: str) -> str | None:
     """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
     None. The tool gate gives it at once, and asks no card.
@@ -1548,7 +1560,7 @@ async def _store_write_refusal(tool_name: str) -> str | None:
         return RUN_STORE_WRITE_REFUSED.format(tool=tool_name)
     if await _run_holds_mail_here():
         _log.info("permission.mail_store_write_refused", tool=tool_name)
-        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+        return _store_write_refused_text(tool_name)
     if await _run_thread_holds_forward():
         _log.info("permission.forward_store_write_refused", tool=tool_name)
         return FORWARD_STORE_WRITE_REFUSED.format(tool=tool_name)

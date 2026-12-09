@@ -3,7 +3,7 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
-import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
+import { BEAT_CHECK_MS, BEAT_EVERY_MS, BEAT_LIMIT_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
@@ -122,6 +122,27 @@ describe("the bridge nonce in the frame", () => {
     expect(doc).not.toMatch(/\bparent\.postMessage/);
   });
 
+  // Task 5805. Mutation: put back /^\s*<!doctype[^>]*>/ -> "goes after a doctype behind comments".
+  it("goes after a doctype behind comments and whitespace, so the frame keeps standards mode (task 5805)", () => {
+    const opts = { slug: "demo", mode: "live" as const, nonce: "n-5805" };
+    const head = "<!-- x -->\n <!--a--><!doctype html>";
+    const doc = buildAppSrcDoc(`${head}<html><head><script>app</script></head></html>`, opts);
+    expect(doc.startsWith(head)).toBe(true);
+    expect(firstScript(doc)).toContain('var NONCE = "n-5805";');
+    // A comment with no doctype keeps the place of today: the SDK goes first.
+    expect(buildAppSrcDoc("<!-- x --><script>app</script>", opts).startsWith("\n<script>")).toBe(true);
+  });
+
+  it("never passes over an app script in a comment that the HTML parser closes early (task 5805)", () => {
+    const opts = { slug: "demo", mode: "live" as const, nonce: "n-5805" };
+    // The parser reads `<!-->`, `<!--->` and `<!-- a --!>` as whole comments, so the script after each one runs.
+    for (const lead of ["<!-->", "<!--->", "<!-- a --!>"]) {
+      const doc = buildAppSrcDoc(`${lead}<script>app</script><!-- --><!doctype html>`, opts);
+      expect(doc.startsWith("\n<script>"), lead).toBe(true);
+      expect(firstScript(doc)).toContain('var NONCE = "n-5805";');
+    }
+  });
+
   it("goes in front of a bundle script that comes before the bundle's <head>, and after a leading doctype", () => {
     const doc = buildAppSrcDoc("<script>x</script><head></head>", { slug: "demo", mode: "live", nonce: "n-1" });
     expect(firstScript(doc)).toContain('var NONCE = "n-1";');
@@ -159,22 +180,42 @@ function runAppSdk(nonce: string, bundle = "<script>x</script><head></head><body
   const sent: Record<string, unknown>[] = [];
   const spy = { postMessage: (m: Record<string, unknown>) => sent.push(m) };
   const listeners: Record<string, ((ev: unknown) => void)[]> = {};
+  const registered: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
+  const intervals: { fn: () => void; ms: number }[] = [];
   const script = { parentNode: { removeChild: () => order.push("removed") } };
   const box: Record<string, unknown> = {
     parent: spy,
     document: { currentScript: script, querySelector: (sel: string) => (sel === "#here" ? { textContent: "hi" } : null) },
     console: { error: () => undefined },
-    addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
+    addEventListener: (t: string, fn: (ev: unknown) => void, opt?: boolean | { capture?: boolean }) => {
+      (listeners[t] ??= []).push(fn);
+      registered.push({ type: t, fn, capture: opt === true || (typeof opt === "object" && opt?.capture === true) });
+    },
     // A call waits 30 s. The test never fires that timer.
     setTimeout: () => 0,
     clearTimeout: () => undefined,
+    setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
   };
   box.window = box;
   box.__order = order;
   const ctx = vm.createContext(box);
   vm.runInContext(firstScript(buildAppSrcDoc(bundle, { slug: "demo", mode: "live", nonce })), ctx);
   const app = (src: string) => vm.runInContext(src, ctx);
-  return { order, sent, spy, listeners, box, app };
+  /**
+   * Fire an event at the window, as the DOM does at the target: each capture
+   * listener first, then each other listener, each group in the order it was
+   * added. `stopImmediatePropagation` stops every listener after it.
+   */
+  const fire = (type: string) => {
+    let stopped = false;
+    const ev = { type, stopImmediatePropagation: () => { stopped = true; }, stopPropagation: () => undefined };
+    const all = registered.filter((r) => r.type === type);
+    for (const r of [...all.filter((x) => x.capture), ...all.filter((x) => !x.capture)]) {
+      if (stopped) return;
+      r.fn(ev);
+    }
+  };
+  return { order, sent, spy, listeners, box, app, fire, intervals };
 }
 
 describe("the App Runtime SDK hides its nonce (task 4899)", () => {
@@ -226,6 +267,30 @@ describe("the App Runtime SDK hides its nonce (task 4899)", () => {
     expect(listeners.pagehide).toHaveLength(1);
     listeners.pagehide?.[0]({});
     expect(sent.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: "n-left" });
+  });
+
+  // Task 5805. Mutation: drop the capture flag of the pagehide listener -> this case.
+  it("an app capture pagehide listener that calls stopImmediatePropagation does not stop the left post (task 5805)", () => {
+    const { sent, fire, app } = runAppSdk("n-cap");
+    app(
+      "globalThis.__ran = 0;" +
+        'window.addEventListener("pagehide", function (e) { __ran += 1; e.stopImmediatePropagation(); }, true);' +
+        'window.addEventListener("pagehide", function (e) { e.stopImmediatePropagation(); });',
+    );
+    fire("pagehide");
+    expect(sent.filter((m) => m.event === "left")).toEqual([{ __ccsdk: true, event: "left", slug: "demo", mode: "live", nonce: "n-cap" }]);
+    // Not a vacuous pass: the app listener ran too.
+    expect(app("__ran")).toBe(1);
+  });
+
+  it("posts a beat at once, then every BEAT_EVERY_MS, with the nonce, to the parent it took at the start (task 5805)", () => {
+    const { sent, intervals, app } = runAppSdk("n-beat");
+    const beat = { __ccsdk: true, event: "beat", slug: "demo", mode: "live", nonce: "n-beat" };
+    expect(sent.filter((m) => m.event === "beat")).toEqual([beat]);
+    expect(intervals.map((i) => i.ms)).toEqual([BEAT_EVERY_MS]);
+    app("window.parent = { postMessage: function () {} }; setInterval = function () { throw new Error('x'); };");
+    intervals[0].fn();
+    expect(sent.filter((m) => m.event === "beat")).toEqual([beat, beat]);
   });
 
   it("answers a test request only from that parent, so the test runner still drives the frame", async () => {
@@ -1246,6 +1311,69 @@ describe("the app frame gate (task 4899)", () => {
     expect(p.left()).toBe(1);
     a.ask("with-real-nonce");
     expect(p.calls).toEqual([]);
+  });
+
+  // Task 5805: the beat of a real App Runtime SDK, through the real listener, into
+  // the gate, under fake timers. The test runs the check of useAppFrame each
+  // BEAT_CHECK_MS. Mutations, each turns this case red:
+  //   - drop `beat` of the SDK -> "keeps a frame that beats".
+  //   - make `check` of the gate always false -> "kills a frame with no beat".
+  it("kills a frame with no beat for BEAT_LIMIT_MS, and keeps a frame that beats (task 5805)", () => {
+    vi.useFakeTimers();
+    try {
+      const gate = createAppFrameGate();
+      const run = (nonce: string) => {
+        const win = { postMessage: () => undefined } as unknown as Window;
+        const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+        const l = createBridgeListener({
+          slug: "demo",
+          nonce,
+          getFrame: () => gate.frame(nonce, frame),
+          current: () => ({ onFrameBeat: () => gate.beat(frame, Date.now()) }),
+        });
+        // The SDK of this document posts to the listener with the frame window as the source.
+        const timers: ReturnType<typeof setInterval>[] = [];
+        const box: Record<string, unknown> = {
+          parent: { postMessage: (data: unknown) => l.onMessage({ source: win, data } as unknown as MessageEvent) },
+          document: { currentScript: null },
+          console: { error: () => undefined },
+          addEventListener: () => undefined,
+          setTimeout,
+          clearTimeout,
+          setInterval: (fn: () => void, ms: number) => {
+            const t = setInterval(fn, ms);
+            timers.push(t);
+            return t;
+          },
+        };
+        box.window = box;
+        const ctx = vm.createContext(box);
+        gate.show(nonce);
+        vm.runInContext(firstScript(buildAppSrcDoc("<body></body>", { slug: "demo", mode: "live", nonce })), ctx);
+        let dead = false;
+        const check = setInterval(() => {
+          if (!dead && gate.check(frame, Date.now(), false)) dead = true;
+        }, BEAT_CHECK_MS);
+        const quiet = () => timers.forEach((t) => clearInterval(t));
+        return { frame, quiet, dead: () => dead, stop: () => clearInterval(check) };
+      };
+      const live = run("n-live");
+      gate.load(live.frame);
+      vi.advanceTimersByTime(BEAT_LIMIT_MS * 3);
+      expect(live.dead()).toBe(false);
+      expect(gate.frame("n-live", live.frame)).toBe(live.frame);
+      // The app stops the beat, as a frame that moved on does: its window and its timers go.
+      live.quiet();
+      // The last beat came at most BEAT_EVERY_MS ago, so the frame lives this long still.
+      vi.advanceTimersByTime(BEAT_LIMIT_MS - BEAT_EVERY_MS);
+      expect(live.dead()).toBe(false);
+      vi.advanceTimersByTime(BEAT_EVERY_MS + BEAT_CHECK_MS);
+      expect(live.dead()).toBe(true);
+      expect(gate.frame("n-live", live.frame)).toBeNull();
+      live.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the left event of a removed frame never kills the new frame of the next document", () => {

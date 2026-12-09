@@ -298,11 +298,12 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import hashlib
+import inspect
 import json
 import math
 import re
 import uuid
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -965,7 +966,8 @@ def holds_screen_files(paths: object) -> bool:
 class ToolPersistRefused(Exception):
     """:func:`persist_tool` found no ``no_match`` gap row of the bound org to
     move to ``built``. The caller's transaction must roll back, so no package
-    and no version stay (SBX-5b3)."""
+    and no version stay (SBX-5b3). :func:`persist_repair` raises it for each
+    refusal of a repair version (SBX-12a), before any write."""
 
 
 class DraftChanged(Exception):
@@ -2380,6 +2382,95 @@ async def persist_tool(db: Any, member: str, *, gap_id: str, manifest: dict[str,
     if not moved:
         raise ToolPersistRefused("The gap row did not move to built.")
     return package, version
+
+
+#: The notes of a repair version (SBX-12a, ``agent_sandbox.md`` §12.12
+#: decision 7).
+REPAIR_NOTES = "A repair of the version before it, after a failed run of the tool."
+
+#: The locked read of a repair (SBX-12a, §12.12 decision 7): the package row
+#: of the member and version ``:v`` of it, in one statement. It locks the
+#: ``apps`` row, as a pause does (``_STOP_ROW_SQL``), so a pause and a repair
+#: wait for each other. Each table names the bound org, and ``owner_email``
+#: names the member, so a package of another member or org gives no row.
+_REPAIR_BASE_SQL = (
+    "SELECT a.paused_at IS NOT NULL, a.status, a.live_version, v.manifest, "
+    "v.files_sha256 "
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id "
+    f"AND v.version = :v AND v.organization_id = {_BOUND_ORG} "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "FOR UPDATE OF a"
+)
+
+
+async def persist_repair(db: Any, member: str, package_id: str, *, base_version: int,
+                         base_sha256: str, files: Mapping[str, str],
+                         catalog: Mapping[str, str], gates: Callable[[], Any],
+                         repair_of: str) -> PackageVersion:
+    """Store version N+1 of a tool of *member* after a repair (SBX-12a,
+    ``agent_sandbox.md`` §12.12 decision 7). *base_version* is version N,
+    the version of the failed run, and *base_sha256* is the files hash that
+    the run read (``CheckedCopy.sha256``).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, never a tool argument (R5). *catalog* is the map of
+    ``gateway/studio/catalog.load_catalog``, read before the session.
+    *gates* is a callable of the caller that answers True while the switches
+    of a repair are on. The store does not import ``acb_skills``, so the
+    caller passes the check. *repair_of* is the id of the failed run.
+
+    First :func:`check_files` validates *files*. Then ``_REPAIR_BASE_SQL``
+    locks the package row and reads version N. Under that lock each of these
+    raises :class:`ToolPersistRefused` and writes nothing: no row (a package
+    of another member or org, or no version N), a paused or an archived
+    package, a ``live_version`` that is not N, a files hash of N that is not
+    *base_sha256*, and *gates* that do not answer True. Then version N+1
+    takes the manifest of version N, never the draft. It does not call
+    :func:`publish_version`, so ``apps.manifest`` and the draft files stay
+    as they are. ``live_version`` moves to N+1, and one ``app_audit`` row of
+    kind ``publish`` names ``repair_of``. One transaction holds each write.
+    """
+    m = _member(member)
+    pid = _package_id(package_id)
+    base = _version_number(base_version)
+    known = _catalog(catalog)
+    if not callable(gates):
+        raise PackageStoreError("gates is required: pass the check of the repair switches")
+    if not isinstance(base_sha256, str) or not base_sha256:
+        raise PackageStoreError("base_sha256 is required")
+    try:
+        failed = str(uuid.UUID(str(repair_of)))
+    except ValueError:
+        raise PackageStoreError("repair_of must be the id of the failed run") from None
+    if files is None:
+        raise _bad_files("$.files", "A stored tool needs its files.")
+    stored = check_files(files)
+    row = (await db.execute(text(_REPAIR_BASE_SQL), {"m": m, "id": pid, "v": base})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    paused, status, live_version, manifest, files_sha = row
+    if bool(paused):
+        raise ToolPersistRefused(TOOL_PAUSED)
+    if str(status) == "archived":
+        raise ToolPersistRefused(TOOL_ARCHIVED)
+    if live_version is None or int(live_version) != base:
+        raise ToolPersistRefused("live_version_moved")
+    if files_sha is None or str(files_sha) != base_sha256:
+        raise ToolPersistRefused("files_hash_mismatch")
+    answer = gates()
+    if inspect.isawaitable(answer):
+        answer = await answer
+    if answer is not True:
+        raise ToolPersistRefused("gates_off")
+    encoded = _check_publishable(_json_doc(manifest), known)
+    version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
+    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
+    await _audit(db, m, pid, version.version, "publish", {
+        "version": version.version, "sha256": version.bundle_sha256,
+        "notes": REPAIR_NOTES, "base_version": base, "repair_of": failed})
+    return version
 
 
 async def list_versions(db: Any, member: str, package_id: str, *,

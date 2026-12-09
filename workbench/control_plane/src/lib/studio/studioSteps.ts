@@ -362,7 +362,12 @@ const CHECK_TOOLS: Record<string, { object: string; kind: StepKind }> = {
 };
 
 /** Does the result have the shape of a finished check (a list of problems, or a look verdict)? */
-function checkShape(result: string | undefined): boolean {
+function checkShape(bare: string, result: string | undefined): boolean {
+  // A refusal of the look check also holds `errors`. Only a finished look check has a `look` verdict.
+  if (bare === "studio_check_look") {
+    const o = resultObject(result);
+    return o ? typeof o.look === "string" : /["']look["']\s*:/.test(result ?? "");
+  }
   const obj = resultObject(result);
   if (obj) return Array.isArray(obj.errors) || Array.isArray(obj.failed) || typeof obj.look === "string";
   return /["']errors["']\s*:\s*\[/.test(result ?? "") || /["']look["']\s*:/.test(result ?? "");
@@ -382,7 +387,7 @@ function checkToolStep(bare: string, result: string | undefined, status: StepSta
   const { object, kind } = CHECK_TOOLS[bare];
   const running = status === "running";
   if (running) return { kind, label: `Checking ${object}`, status };
-  const ran = status !== "failed" && !refusedLike(result) && (resultOk(result) !== false || checkShape(result));
+  const ran = status !== "failed" && !refusedLike(result) && (resultOk(result) !== false || checkShape(bare, result));
   if (!ran) return { kind, label: `Could not check ${object}`, status: "failed" };
   if (resultOk(result) !== false) return { kind, label: `Checked ${object}`, status };
   if (resultWord(result, "look") === "unchecked") {

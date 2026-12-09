@@ -323,3 +323,13 @@ describe("a Stop reads Did not, for every tool, and is never failed", () => {
     },
   );
 });
+
+describe("a refused look check is failed, not a count of problems", () => {
+  it("reads a refusal that holds errors as failed", () => {
+    const refusal = { ok: false, errors: [{ path: "$", message: "No access to this app" }], diff: [] };
+    const s = done("studio_check_look", { package_id: "bad" }, refusal);
+    expect(s.label).toBe("Could not check how the app looks");
+    expect(s.status).toBe("failed");
+    expect(eventFailed({ name: "studio_check_look", status: "done", result: JSON.stringify(refusal) })).toBe(true);
+  });
+});
