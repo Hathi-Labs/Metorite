@@ -198,6 +198,8 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 mime_type=p.get("mimeType", "application/octet-stream"),
                 size_bytes=int(body.get("size", 0) or 0),
                 provider_attachment_id=att_id,
+                # Task 5779: the partId is stable, the attachmentId is not.
+                provider_part_id=p.get("partId") or None,
             ))
     return out
 

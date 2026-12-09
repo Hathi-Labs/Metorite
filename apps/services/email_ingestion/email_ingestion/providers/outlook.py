@@ -3090,6 +3090,7 @@ def _outlook_attachments(raw: dict) -> list[Attachment]:
             mime_type=att.get("contentType", "application/octet-stream"),
             size_bytes=att.get("size", 0),
             provider_attachment_id=att["id"],
+            provider_part_id=att["id"],
         ))
     return out
 
