@@ -2315,7 +2315,7 @@ PACKS: dict[str, Pack] = {
     # follows `projects` (FOLLOWS).
     "projects-waiting": Pack(
         slug="projects-waiting",
-        when="Load to ask a member a question about a task, to wait on someone, to withdraw an ask, or to approve agent work.",
+        when="Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
         rules=_PROJECTS_WAITING_RULES,
         words=_PROJECTS_WAITING_WORDS,
         replaces_core="projects",

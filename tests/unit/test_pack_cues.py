@@ -55,7 +55,7 @@ WHEN = {
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
-    "projects-waiting": "Load to ask a member a question about a task, to wait on someone, to withdraw an ask, or to approve agent work.",
+    "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
