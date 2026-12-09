@@ -1635,7 +1635,7 @@ async def save_draft_tree(
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
                     db, user.email, pid, manifest, files, base=base,
-                    author=_draft_author(user), studio_held=held, **_dark_keys_open(user))
+                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record}

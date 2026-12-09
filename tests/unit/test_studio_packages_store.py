@@ -1384,4 +1384,4 @@ def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(mo
     src = inspect.getsource(route)
     assert src.count("**_dark_keys_open(user)") == 3
     assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src
-    assert "author=_draft_author(user), studio_held=held, **_dark_keys_open(user))" in src
+    assert "author=_draft_author(user), **_dark_keys_open(user), studio_held=held)" in src
