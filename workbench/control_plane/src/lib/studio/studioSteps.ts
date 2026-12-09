@@ -89,7 +89,7 @@ export function resultWord(result: string | undefined, key: string): string | nu
 }
 
 /** A string key of a cut result: the text up to the cut, with its escapes read. */
-function resultText(result: string | undefined, key: string): string | null {
+export function resultText(result: string | undefined, key: string): string | null {
   const obj = resultObject(result);
   if (obj && typeof obj[key] === "string") return obj[key] as string;
   const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(result ?? "");
@@ -128,11 +128,33 @@ function baseName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
 }
 
-/** The changes of a code save, from its arguments. */
-export function fileChanges(args: Record<string, unknown> | undefined, result?: string): StudioFileChange[] {
+/**
+ * The `changed` rows of a save result, also from a result that the stream cut. The stream keeps
+ * 2,000 characters, and the rows come before the long `diff`, so a cut text still holds them whole.
+ * Null when the text holds no whole list. STU-CHAT (task 5842): the coding trail reads it.
+ */
+export function changedRows(result: string | undefined): Record<string, unknown>[] | null {
+  const whole = resultObject(result)?.changed;
+  if (Array.isArray(whole)) return whole.filter(isObject);
+  // A path holds no bracket (`screenCompile` PATH_RE), so the first `]` ends the list.
+  const m = /"changed"\s*:\s*(\[[^\]]*\])/.exec(result ?? "");
+  if (!m) return null;
+  try {
+    const rows: unknown = JSON.parse(m[1]);
+    return Array.isArray(rows) ? rows.filter(isObject) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The changes of a code save, from its arguments. `cutResult` reads the rows of a cut result too
+ * ({@link changedRows}). Main's trail leaves it off, so its words do not change.
+ */
+export function fileChanges(args: Record<string, unknown> | undefined, result?: string, cutResult = false): StudioFileChange[] {
   const raw = parsed(args?.changes);
   if (!Array.isArray(raw)) return [];
-  const rows = resultObject(result)?.changed;
+  const rows = cutResult ? changedRows(result) : resultObject(result)?.changed;
   const known = new Map<string, { before: number | null; after: number | null }>();
   if (Array.isArray(rows)) {
     for (const r of rows) {
