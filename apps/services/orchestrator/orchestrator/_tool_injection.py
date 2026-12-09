@@ -8043,6 +8043,7 @@ async def _inject_mcp_servers(
     opened: list[Any] | None = None,
     member_present: bool = False,
     skill_pins: Mapping[str, Mapping[str, Any]] | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> None:
     """Give *agent* the enabled MCP servers of the run's organization.
 
@@ -8091,6 +8092,11 @@ async def _inject_mcp_servers(
     LIVE item hashes to the approval, with the cleaned cached text. A tool
     with no pin, which is each tool of the general chat path, attaches as
     before.
+
+    **The session of a link row** (LNK-OPEN-k, task 5800). *session_ctx* is
+    the ``session_id`` and ``batch_thread`` that the executor binds after this
+    step. The attach of a ``link`` row marks that session, and a row with no
+    durable mark does not attach (``_maf_mcp._mark_link_attach``).
 
     Best-effort: a registry fault or a server fault never blocks the run.
     Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -8169,6 +8175,7 @@ async def _inject_mcp_servers(
                 skill_pins=skill_pins,  # B1b-6 S4
                 # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
                 organization_id=str(org),
+                session_ctx=session_ctx,  # LNK-OPEN-k: the session a link row marks
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.

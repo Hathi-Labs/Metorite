@@ -6573,6 +6573,9 @@ class _BatchMcp:
     is_authorized: Any
     member_present: bool
     opened: list[Any] = dataclasses.field(default_factory=list)
+    #: LNK-OPEN-k (task 5800): the session that the attach of a ``link`` row
+    #: marks. The run binds the same values after the attach.
+    session_ctx: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -6769,6 +6772,7 @@ async def _assemble_batch_agents(
                 is_authorized=mcp.is_authorized,
                 opened=mcp.opened,
                 member_present=mcp.member_present,
+                session_ctx=mcp.session_ctx,  # LNK-OPEN-k
             )
             # API-4: the shared API tools, with the same org and grant check.
             # A holder exists only for a run that is not a batch thread.
@@ -7240,6 +7244,10 @@ async def _run_agent_inner(
                     # claim never runs an MCP write with no card.
                     member_present=(_authorizer is not None
                                     and bool(_verified_run_member())),
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
             # G2 (task 3494): the read packs of the member's own WhatsApp
             # turn. With CHAT_PACKS_BATCH_ORGS empty, this is None.
@@ -8756,6 +8764,10 @@ async def run_agent_stream(
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
                     skill_pins=_skill_pins,
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and

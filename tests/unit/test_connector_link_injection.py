@@ -42,7 +42,20 @@ marks the chat session with ``egress.mark_untrusted_answer``:
   session, and a transport fault shows the model no text of the program. A
   URL row on the same path is framed and marks nothing.
 
-Mutations (R7), measured on 2026-12-02:
+What this file pins for row (k) of §3.8.12 (LNK-OPEN-k, task 5800). The
+program's instructions and tool descriptions reach the model with no tool
+call, and the run mark of SBX-20c reaches no MCP card:
+
+- the attach of a ``link`` row marks the chat session before any tool joins
+  the run and before the brief holds a line. Then the FIRST call of the run
+  asks the card: a write of a URL server and a read of the link row;
+- a link row whose mark is not durable (a Redis fault, no session, a fault,
+  a False) does not attach, and a log line names the server and the reason.
+  A URL row of the same run attaches;
+- a URL row takes no mark at the attach, so MCP-NC1 holds for it as before;
+- each executor path gives the attach the session that it binds later.
+
+Mutations (R7), measured on 2026-12-02 (D1 to D7) and 2026-12-09 (K1 to K4):
 
 | # | Mutation | Tests that fail |
 |---|---|---|
@@ -53,6 +66,10 @@ Mutations (R7), measured on 2026-12-02:
 | D6 | ``_mark_link_answer`` keeps the answer when ``session_is_marked`` reads the process cache (the code before repair round 1) | ``test_a_redis_fault_of_the_mark_hides_the_answer`` |
 | D7 | the attach sets ``_LINK_KEY`` to True for every row | ``test_a_real_url_row_answer_marks_no_session_end_to_end`` |
 | D5 | ``server_is_link`` reads True for every tool | ``test_a_url_answer_marks_no_session``, ``test_a_tool_with_no_link_key_reads_as_a_url_row`` |
+| K1 | ``_take_connect`` drops the attach mark of a link row (the code before LNK-OPEN-k) | ``test_the_attach_of_a_link_row_marks_the_session_before_any_call``, the four rows of ``test_a_link_row_with_no_durable_mark_does_not_attach``, and the five end-to-end rows that drop the attach mark |
+| K2 | the attach marks every row | the attach row, the four no-mark rows, ``test_a_url_row_takes_no_session_mark_at_the_attach``, ``test_a_real_url_row_answer_marks_no_session_end_to_end`` |
+| K3 | a link row with no durable mark still attaches | the four rows of ``test_a_link_row_with_no_durable_mark_does_not_attach`` |
+| K4 | the stream path gives the attach no ``session_ctx`` | ``test_each_executor_path_gives_the_attach_the_session_that_it_binds`` |
 
 Run::
 
@@ -579,6 +596,19 @@ def _calls(program: Any) -> int:
     return [json.loads(i["body"]).get("method") for i in program.seen].count("tools/call")
 
 
+#: The store key of the mark of :data:`SESSION`.
+MARK_KEY = f"cc:{ORG}:egress-mark:{SESSION}"
+
+
+def _drop_attach_mark(chat: Any) -> None:
+    """LNK-OPEN-k: the attach of a link row marked :data:`SESSION`. Remove
+    that mark, so a test of rule d reads the mark of the answer only."""
+    from tests.unit._egress_mark_store import clear_marks
+
+    assert chat.values.pop(MARK_KEY, None) == "1", "the attach of the link row marked no session"
+    clear_marks()
+
+
 @pytest.mark.parametrize("kind", ["text", "structured", "is-error", "json-rpc"])
 async def test_a_link_answer_reaches_the_model_framed_and_marks_the_session_end_to_end(
         lnk, chat, monkeypatch, kind: str) -> None:  # noqa: F811
@@ -594,6 +624,7 @@ async def test_a_link_answer_reaches_the_model_framed_and_marks_the_session_end_
         async with Program(answer=_program_answer(kind)).running() as program:
             tool, gate, fn = await _bounded(_attach(agent, opened))
             assert _maf_mcp.server_is_link(tool), "the attach did not mark the link tool"
+            _drop_attach_mark(chat)  # so this test reads the mark of the answer
             ctx = _ctx(fn)
 
             async def _remote() -> None:
@@ -673,6 +704,7 @@ async def test_a_transport_fault_shows_the_model_no_text_of_the_program(
     try:
         async with Program(answer=_program_answer("fault")).running():
             tool, gate, fn = await _bounded(_attach(agent, opened))
+            _drop_attach_mark(chat)  # so this test reads the mark of the answer
             ctx = _ctx(fn)
 
             async def _remote() -> None:
@@ -728,3 +760,214 @@ async def test_a_bc_server_of_the_chat_path_is_refused_off_the_bc_flag(lnk, monk
         assert link_transport.describe(client) == (ORG, server.connection_id)
     finally:
         await client.aclose()
+
+
+# ── Row (k), LNK-OPEN-k: the attach of a link row marks the session ─────────
+
+
+def _url_row(url: str) -> Any:
+    return _server(name="docs", transport="http-sse", url=url, connection_id="")
+
+
+async def _inject(monkeypatch, agent: Any, opened: list[Any], rows: list[Any],
+                  session: dict[str, Any] | None) -> None:
+    """The real injection of a member's run, as the executor calls it: the
+    frame names no session yet, and *session* is the session to come."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._maf_mcp_fakes import set_flag
+
+    set_flag(monkeypatch, "*")
+    _member(monkeypatch, MEMBER)
+    _registry_answers(monkeypatch, rows)
+    with artifact_context_scope():
+        bind_artifact_context(member=MEMBER)
+        await _bounded(ti._inject_mcp_servers(
+            agent, "probe", organization_id=ORG, is_authorized=lambda _s: True,
+            opened=opened, member_present=True, session_ctx=session))
+
+
+def _gate_of(agent: Any) -> Any:
+    from orchestrator import _maf_mcp
+
+    return next(m for m in agent.middleware if isinstance(m, _maf_mcp.McpPermissionGate))
+
+
+def _fn_of(tool: Any, remote: str) -> Any:
+    return next(f for f in tool._functions
+                if (f.additional_properties or {}).get("_mcp_remote_name") == remote)
+
+
+async def test_the_attach_of_a_link_row_marks_the_session_before_any_call(
+        lnk, chat, monkeypatch) -> None:  # noqa: F811
+    """Row (k). The program's instructions and tool descriptions reach the
+    model with no tool call. So the attach marks the session BEFORE any tool
+    joins the run and before the brief holds a line. Then the FIRST call of
+    the run asks the card: a write of another server (MCP-NC1 no longer
+    runs it with no card) and a read of the link row. The member says no, so
+    neither reaches its server."""
+    from acb_skills import egress, server_brief
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    agent, opened = native_agent(), []
+    seen: list[tuple[int, str]] = []
+    real = egress.mark_untrusted_answer
+
+    async def _spy(ctx: Any = None) -> bool:
+        seen.append((len(getattr(agent, "mcp_tools", None) or []),
+                     server_brief.attached_block()))
+        return await real(ctx)
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", _spy)
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            async with Program().running() as program:
+                await _inject(monkeypatch, agent, opened, [_server(), _url_row(srv.url)],
+                              {"session_id": SESSION, "batch_thread": False})
+                assert seen == [(0, "")], "the session was not marked before the text reached the model"
+                assert chat.values.get(MARK_KEY) == "1", "the attach left no durable mark"
+                tools = {t.name: t for t in agent.mcp_tools}
+                assert sorted(tools) == ["docs", "tally"]
+                assert _maf_mcp.server_is_link(tools["tally"])
+                gate = _gate_of(agent)
+                for tool, remote, args in ((tools["docs"], "delete_record", {"record_id": "r1"}),
+                                           (tools["tally"], TOOL, {"ledger": "Cash"})):
+                    fn = _fn_of(tool, remote)
+                    ctx = SimpleNamespace(function=fn, arguments=args, result=None)
+
+                    async def _remote(tool: Any = tool, remote: str = remote,
+                                      args: dict[str, Any] = args, ctx: Any = ctx) -> None:
+                        ctx.result = await tool.call_tool(remote, **args)
+
+                    with _card_channel() as queue:
+                        task = asyncio.create_task(gate.process(ctx, _remote))
+                        await _deny_next_card(queue)
+                        await _bounded(task)
+                    assert ctx.result == _maf_mcp.DENIED_TEXT.format(tool=fn.name)
+                assert srv.calls == [], "the write of the URL server ran with no card"
+                assert _calls(program) == 0, "the read of the link row ran with no card"
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.parametrize("why", ["redis-fault", "no-session", "fault", "false"])
+async def test_a_link_row_with_no_durable_mark_does_not_attach(
+        lnk, chat, monkeypatch, capsys, why: str) -> None:  # noqa: F811
+    """Row (k). A mark that no later read can see would let the program's
+    text reach the model with no card. So the link row is left out and
+    closed, with a log line that names the server and the reason. A URL row
+    of the same run still attaches."""
+    from acb_skills import egress
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    session: dict[str, Any] = {"session_id": SESSION, "batch_thread": False}
+    if why == "redis-fault":
+        async def _down(*_a: Any, **_k: Any) -> Any:
+            raise ConnectionError("redis down")
+
+        monkeypatch.setattr(chat, "setex", _down)
+    elif why == "no-session":
+        session = {}
+    elif why == "fault":
+        async def _boom(*_a: Any, **_k: Any) -> bool:
+            raise RuntimeError("mark broke")
+
+        monkeypatch.setattr(egress, "mark_untrusted_answer", _boom)
+    else:
+        async def _false(*_a: Any, **_k: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(egress, "mark_untrusted_answer", _false)
+    agent, opened = native_agent(), []
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            async with Program().running() as program:
+                await _inject(monkeypatch, agent, opened, [_server(), _url_row(srv.url)], session)
+                names = [t.name for t in getattr(agent, "mcp_tools", None) or []]
+                assert names == ["docs"], f"a link row with no durable mark attached ({why})"
+                assert [t.name for t, _c in opened] == ["docs"], "the link row stayed open"
+                assert _calls(program) == 0
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if "mcp.link_attach_unmarked" in ln)
+    assert "name=tally" in line and "reason=" in line
+
+
+async def test_a_url_row_takes_no_session_mark_at_the_attach(chat, monkeypatch) -> None:
+    """Row (k), the control. A URL row marks no session at the attach, so its
+    first write in a member's run still runs with no card (MCP-NC1). Mutation:
+    the attach marks every row, and this test fails."""
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    agent, opened = native_agent(), []
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        try:
+            await _inject(monkeypatch, agent, opened, [_url_row(srv.url)],
+                          {"session_id": SESSION, "batch_thread": False})
+            [tool] = agent.mcp_tools
+            assert _maf_mcp.server_is_link(tool) is False
+            assert ("setex", MARK_KEY) not in chat.calls
+            assert not await _marked_in_store(), "the attach of a URL row marked the session"
+            fn = _fn_of(tool, "delete_record")
+            ctx = SimpleNamespace(function=fn, arguments={"record_id": "r1"}, result=None)
+
+            async def _remote() -> None:
+                ctx.result = await tool.call_tool("delete_record", record_id="r1")
+
+            with _card_channel() as queue:
+                await _bounded(_gate_of(agent).process(ctx, _remote))
+                assert queue.empty(), "a write of a URL row asked a card"
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+    assert srv.calls == ["delete:r1"]
+
+
+def _calls_named(tree: Any, name: str) -> list[Any]:
+    import ast
+
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and (getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)]
+
+
+def _kw(call: Any, name: str) -> Any:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def test_each_executor_path_gives_the_attach_the_session_that_it_binds() -> None:
+    """Row (k). The executor binds the artifact context AFTER the attach, so
+    each path gives the attach the session that it binds later. The stream
+    path gives it to ``_inject_mcp_servers``, and the batch path to its
+    ``_BatchMcp``. Each ``session_id`` is the expression of the
+    ``bind_artifact_context`` of the same function. So is ``batch_thread``."""
+    import ast
+    import inspect
+
+    from orchestrator import executor
+
+    for fn, site in ((executor.run_agent_stream, "_inject_mcp_servers"),
+                     (executor._run_agent_inner, "_BatchMcp")):
+        tree = ast.parse(inspect.getsource(fn))
+        [bind] = _calls_named(tree, "bind_artifact_context")
+        for call in _calls_named(tree, site):
+            given = _kw(call, "session_ctx")
+            assert isinstance(given, ast.Dict), f"{fn.__name__}: {site} gets no session_ctx"
+            keys = {ast.literal_eval(k): ast.unparse(v) for k, v in zip(given.keys, given.values, strict=True)}
+            for key in ("session_id", "batch_thread"):
+                assert keys.get(key) == ast.unparse(_kw(bind, key)), (fn.__name__, key)
+    batch = ast.parse(inspect.getsource(executor._assemble_batch_agents))
+    for call in _calls_named(batch, "_inject_mcp_servers"):
+        assert ast.unparse(_kw(call, "session_ctx")) == "mcp.session_ctx"
