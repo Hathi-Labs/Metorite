@@ -18,6 +18,13 @@ routes layer.
 ``STUDIO_LIVE_PREVIEW_ORGS`` (I11a) lets a preview of the action door read a
 class A ``mcp:`` action live: :func:`live_preview_on`. Default OFF, and off
 means that each ``mcp:`` action of a preview stays ``source_not_open``.
+
+``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R2, task 5548, dark by STU-LAND, task
+5554) makes Mira build code first: :func:`code_first_on`. The tool packs
+(``acb_skills.tool_packs``) and the file save (``acb_skills.studio_tools``)
+read it, and neither may import the routes layer. Default OFF, and off means
+that the ``studio-code`` pack has no surface and follows no pack, and each
+file save of a draft shows its card.
 """
 
 from __future__ import annotations
@@ -71,3 +78,18 @@ def num_f8_org() -> str | None:
     else None. The store asks this, because it may import no ``db`` module."""
     org = current_tenant()
     return str(org).strip().lower() if num_f8_allowed(org) and org else None
+
+
+def code_first_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_FIRST_ORGS`` holds the org, or holds ``*``
+    (STU-CF-R2, dark by STU-LAND). Default OFF. The one reader of the setting.
+    The caller passes the bound tenant of the run, never a value from request
+    input (R5). It fails closed: no org, an org off the list and a fault of
+    the settings read each give False."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_code_first_orgs", "") or ""))
+    except Exception:  # never open code first after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed

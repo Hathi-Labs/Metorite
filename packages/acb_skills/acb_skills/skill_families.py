@@ -1267,8 +1267,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # change the code files of the draft of an app. G16c-1 (task 4902) adds the
     # check. A pack of the same owner, before studio-share. It has no surface, and
     # it is NOT in tool_packs.FOLLOWS: it ships dark, and only the owner's pack list
-    # turns it on. The orchestrator also drops each tool of the pack for a member
-    # without the code right (J7). Fence:
+    # turns it on. STU-LAND (task 5554): an org on STUDIO_CODE_FIRST_ORGS is the
+    # exception (tool_packs.CODE_FIRST_FOLLOWS). The orchestrator also drops each
+    # tool of the pack for a member without the code right (J7). Fence:
     # test_studio_code_tools.py.
     "studio-code": {
         "label": "AI Studio code files",

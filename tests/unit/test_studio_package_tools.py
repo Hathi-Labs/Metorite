@@ -2618,3 +2618,73 @@ async def test_a_gap_page_with_rows_marks_the_chat_and_an_empty_one_does_not(
     assert out["ok"] and out["shown"] == 1 and marked == [1]
     out = await st.studio_list_actions(gaps=True, offset=5)
     assert out["shown"] == 0 and marked == [1]
+
+
+@pytest.fixture
+def code_first(monkeypatch) -> None:
+    """STU-LAND (task 5554): the org of the run (``ORG``, the ``redis`` fixture) is on
+    STUDIO_CODE_FIRST_ORGS, so one build makes one package (STU-CF-R3 M5)."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+
+
+async def test_one_build_makes_one_package_even_when_the_manifest_id_changes(gw, code_first) -> None:
+    """STU-CF-R3 (M5). A second ``studio_save`` with no package id in the same run goes into the package
+    that the first one made. Mutation: drop ``_bound_package`` -> two packages -> red. Another run, and a
+    frame with no run, still make their own package."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-one-build")
+        first = await _save(_visit("visits", name="Install visits"))
+        second = await _save(_visit("visit-log", name="Visit log"))
+        assert second["package_id"] == first["package_id"]
+        assert len(gw.packages) == 1
+        assert gw.packages[first["package_id"]]["manifest"]["name"] == "Visit log"
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-another")
+        await _save(_visit("tickets", name="Tickets"))
+    assert len(gw.packages) == 2
+
+
+async def test_a_save_with_no_id_uses_the_package_that_the_dock_is_bound_to(gw, code_first) -> None:
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    first = await _save(_visit("visits"))
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-dock", studio_package_id=first["package_id"])
+        out = await _save(_visit("visits-2", name="Other"))
+    assert out["package_id"] == first["package_id"] and len(gw.packages) == 1
+
+
+async def test_off_the_code_first_flag_each_save_with_no_id_makes_a_package(gw) -> None:
+    """STU-LAND (task 5554). An org off STUDIO_CODE_FIRST_ORGS keeps the save of before: a save with
+    no package id creates a package, also in one run. Mutation: bind the package with the flag off -> red."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(no_egress=False, run_id="run-off")
+        first = await _save(_visit("visits", name="Install visits"))
+        second = await _save(_visit("visit-log", name="Visit log"))
+    assert second["package_id"] != first["package_id"] and len(gw.packages) == 2
+
+
+async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw, card, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 1 of the verifier. Off STUDIO_CODE_FIRST_ORGS the card call holds no
+    ``plan`` key at all, so the event is main's and the client draws the text. On the flag it holds the
+    sections, with the parts and the tables line of the text. Mutation: pass the plan with the flag off,
+    or pass ``plan=None`` -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    off = await st.studio_plan(_visit())
+    assert off["decision"] == "approved"
+    assert "plan" not in card.shown[-1], card.shown[-1]
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+    on = await st.studio_plan(_visit(name="Install visits 2"))
+    assert on["decision"] == "approved"
+    plan = card.shown[-1]["plan"]
+    assert plan["name"] == "Install visits 2"
+    assert plan["parts"] == st.parts_count(_visit()) and plan["tables"] == st.structure_line(_visit())
+    assert card.shown[-1]["context"] == card.shown[-2]["context"].replace("Install visits", "Install visits 2")

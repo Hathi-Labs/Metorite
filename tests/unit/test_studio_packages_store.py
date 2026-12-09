@@ -1296,3 +1296,64 @@ def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> 
     with pytest.raises(store.ApprovalConflict) as err:
         store._check_code_approve(found, "pending", True, "a" * 64, False)
     assert str(err.value) == store.SCREEN_REVIEW_WAITS
+
+
+# ── STU-LAND (task 5554), item 7 of the verifier: an org off the flags may not ADD logo or samples ──
+
+_DARK_BASE: dict[str, Any] = {
+    "studio": 1, "id": "visits", "name": "Visits", "purpose": "Track visits.",
+    "objects": [{"name": "visit", "fields": [{"key": "site", "type": "text"}]}],
+}
+
+
+def _main_unknown_key(path: str, key: str) -> str:
+    """The text that ``validate_manifest`` gives for a key that v1 does not know, the words of main's
+    ``extra_forbidden`` branch. It reads a key that the tip does not know either, so it is main's text."""
+    [err] = studio_manifest.validate_manifest({**_DARK_BASE, "zzz": 1})
+    assert err.path == "$.zzz"
+    return err.message.replace("`zzz`", f"`{key}`")
+
+
+def _samples_draft() -> dict[str, Any]:
+    with_samples = copy.deepcopy(_DARK_BASE)
+    with_samples["objects"][0]["samples"] = [{"site": "North gate"}]
+    return with_samples
+
+
+def test_off_code_first_new_samples_get_mains_refusal() -> None:
+    got = store.dark_key_errors(_samples_draft(), None, {"samples": False})
+    assert [(e.path, e.message) for e in got] == [
+        ("$.objects[0].samples", _main_unknown_key("$.objects[0].samples", "samples"))]
+    # On the flag the samples pass, as STU-CF-R3 built them. A key that no flag names is open.
+    assert store.dark_key_errors(_samples_draft(), None, {"samples": True}) == []
+    assert store.dark_key_errors(_samples_draft(), None, None) == []
+
+
+def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
+    """A draft saved while the flag was on keeps working after a flip to off: samples that the stored draft
+    holds as they are add nothing. A changed row is new, and it gets the refusal."""
+    stored = _samples_draft()
+    assert store.dark_key_errors(copy.deepcopy(stored), stored, {"samples": False}) == []
+    moved = copy.deepcopy(stored)
+    moved["objects"][0]["samples"] = [{"site": "South gate"}]
+    assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_both_routes_that_take_a_manifest_pass_the_flags_of_the_session_org(monkeypatch, on: bool) -> None:
+    """The create and the save of a draft pass the flags of the session org to the store. Mutation: drop
+    ``**_dark_keys_open(user)`` from either call, or pass True -> red."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common import get_settings
+    from gateway.routes.studio import packages as route
+
+    org = "22222222-2222-4222-8222-222222222222"
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
+                       organization_id=org)
+    keys = route._dark_keys_open(user)["open_keys"]
+    assert keys["samples"] is on
+    src = inspect.getsource(route)
+    assert src.count("**_dark_keys_open(user)") == 2
+    assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src

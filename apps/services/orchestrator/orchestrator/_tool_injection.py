@@ -5952,8 +5952,9 @@ async def _apply_tool_packs(
     # behind (B9), so such an exit keeps every specialist.
     retired = _retired_owners(org, read_only=read_only)
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
-    # its parent off, as it is on where the pack flag names its parent.
-    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name))
+    # its parent off, as it is on where the pack flag names its parent. STU-LAND:
+    # with the org, a code-first pack follows its parent too (CODE_FIRST_FOLLOWS).
+    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name), org)
     flag_on = frozenset(allowed)
     allow = flag_on - disabled
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
@@ -6066,7 +6067,11 @@ async def _apply_tool_packs(
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
-        _keep_empty_note(empty_notes, build)
+        # STU-CF-R2: for an org on STUDIO_CODE_FIRST_ORGS, ``studio-code`` has the surface of Studio,
+        # so it loads in each Studio turn. The note of the code-off drop shows only when the member
+        # or the loader asked for it.
+        if choice.layers.get(slug) != "surface" or tool_packs.matched_layer(slug, turn.words) is not None:
+            _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
         builds.append(build)
