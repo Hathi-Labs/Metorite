@@ -10,6 +10,10 @@
  * `screens/<rest>` at `pages/<rest>` (`studio_folder.py` rule 4).
  *
  * Each problem prints as `file:line:column message`, with the path of the folder.
+ *
+ * PR 4172 review P1-2: the check follows the contract of the org that downloaded the kit. The kit route
+ * stamps `kit.json` with `{"codeFirst": ...}`. Off, or with no valid stamp, the compile refuses each curated
+ * library with main's words (`compileWithEsbuild` with `allowVendors` false), as the server reader fails closed.
  * Fence: `screenCheck.test.ts`, and `kitFiles.test.ts` for the bundled copy.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -22,6 +26,10 @@ import { compileWithEsbuild, problemLine, type EsbuildApi } from "../screenCompi
 export const FOLDER_SCREENS_DIR = "pages";
 /** The folder of the screens in the stored draft. The gateway twin is `packages_store.SCREENS_DIR`. */
 export const STORED_SCREENS_DIR = "screens";
+/** The stamp of the contract of the org, at the root of the folder. The gateway twin is `kit_zip.KIT_STAMP`. */
+export const KIT_STAMP = "kit.json";
+/** The line that the check prints when the folder holds no valid stamp. */
+export const NO_STAMP_LINE = `${KIT_STAMP} is missing or not valid, so the check refuses each library, as Studio does for an organization without code first. Download the kit again to get it.`;
 
 const CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 
@@ -53,8 +61,13 @@ export interface FolderCheck {
   lines: string[];
 }
 
-/** Compile each screen of *folder* (folder path to text). A problem line names the folder path. */
-export async function checkFolderScreens(esbuild: EsbuildApi, folder: Readonly<Record<string, string>>): Promise<FolderCheck> {
+/**
+ * Compile each screen of *folder* (folder path to text). A problem line names the folder path. *codeFirst* is
+ * the stamp of the org: without it, the compile refuses each curated library.
+ */
+export async function checkFolderScreens(
+  esbuild: EsbuildApi, folder: Readonly<Record<string, string>>, codeFirst: boolean,
+): Promise<FolderCheck> {
   const files = storedScreenFiles(folder);
   const screens = draftScreenPaths(files);
   const lines = new Set<string>();
@@ -62,7 +75,7 @@ export async function checkFolderScreens(esbuild: EsbuildApi, folder: Readonly<R
     const src = screenSource(files, entry);
     // A folder screen compiles its own folder, so its problem paths start at that folder.
     const base = src.entry === entry ? "" : entry.slice(0, entry.length - src.entry.length);
-    const result = await compileWithEsbuild(esbuild, src.files, src.entry);
+    const result = await compileWithEsbuild(esbuild, src.files, src.entry, undefined, codeFirst);
     if (result.ok) continue;
     const err = result.error;
     if (!err.problems?.length) {
@@ -92,9 +105,21 @@ export function readFolderScreens(root: string): Record<string, string> {
   return out;
 }
 
+/** The `codeFirst` of the `kit.json` of the folder at *root*, or null when it is missing or not valid. */
+export function readKitStamp(root: string): boolean | null {
+  try {
+    const stamp = JSON.parse(readFileSync(path.join(root, KIT_STAMP), "utf-8")) as { codeFirst?: unknown };
+    return typeof stamp?.codeFirst === "boolean" ? stamp.codeFirst : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The command `node check/screen-compile.mjs`. Prints each problem, and answers the exit code. */
 export async function runScreenCheck(esbuild: EsbuildApi, root: string, print: (line: string) => void): Promise<number> {
-  const { screens, lines } = await checkFolderScreens(esbuild, readFolderScreens(root));
+  const stamp = readKitStamp(root);
+  if (stamp === null) print(NO_STAMP_LINE);
+  const { screens, lines } = await checkFolderScreens(esbuild, readFolderScreens(root), stamp === true);
   for (const line of lines) print(line);
   if (!screens.length) {
     print("No screen to compile. A screen is the file pages/<name>/index.tsx.");

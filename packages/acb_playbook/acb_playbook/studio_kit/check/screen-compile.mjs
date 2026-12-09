@@ -410,6 +410,8 @@ async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwin
 // src/lib/studio/outsideKit/screenCheck.ts
 var FOLDER_SCREENS_DIR = "pages";
 var STORED_SCREENS_DIR = "screens";
+var KIT_STAMP = "kit.json";
+var NO_STAMP_LINE = `${KIT_STAMP} is missing or not valid, so the check refuses each library, as Studio does for an organization without code first. Download the kit again to get it.`;
 var CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 function storedScreenPath(folderPath) {
   const prefix = `${FOLDER_SCREENS_DIR}/`;
@@ -427,14 +429,14 @@ function storedScreenFiles(folder) {
   }
   return out;
 }
-async function checkFolderScreens(esbuild2, folder) {
+async function checkFolderScreens(esbuild2, folder, codeFirst) {
   const files = storedScreenFiles(folder);
   const screens = draftScreenPaths(files);
   const lines = /* @__PURE__ */ new Set();
   for (const entry of screens) {
     const src = screenSource(files, entry);
     const base = src.entry === entry ? "" : entry.slice(0, entry.length - src.entry.length);
-    const result = await compileWithEsbuild(esbuild2, src.files, src.entry);
+    const result = await compileWithEsbuild(esbuild2, src.files, src.entry, void 0, codeFirst);
     if (result.ok) continue;
     const err = result.error;
     if (!err.problems?.length) {
@@ -460,8 +462,18 @@ function readFolderScreens(root) {
   }
   return out;
 }
+function readKitStamp(root) {
+  try {
+    const stamp = JSON.parse(readFileSync(path.join(root, KIT_STAMP), "utf-8"));
+    return typeof stamp?.codeFirst === "boolean" ? stamp.codeFirst : null;
+  } catch {
+    return null;
+  }
+}
 async function runScreenCheck(esbuild2, root, print) {
-  const { screens, lines } = await checkFolderScreens(esbuild2, readFolderScreens(root));
+  const stamp = readKitStamp(root);
+  if (stamp === null) print(NO_STAMP_LINE);
+  const { screens, lines } = await checkFolderScreens(esbuild2, readFolderScreens(root), stamp === true);
   for (const line of lines) print(line);
   if (!screens.length) {
     print("No screen to compile. A screen is the file pages/<name>/index.tsx.");

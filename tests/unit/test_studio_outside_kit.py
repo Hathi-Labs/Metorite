@@ -26,6 +26,12 @@ STU-STORE-3 (task 5574) adds the runtime of a code-first screen:
 * O9. ``studio_examples`` copies a folder by hand: ``test_each_example_is_the_split_of_its_draft``.
 * O10. An example screen imports ``lodash``: ``test_each_example_passes_the_import_check``.
 * O11. The topic says "Prebuilt first" again: ``test_agents_md_teaches_code_first_and_no_stale_rule``.
+
+PR 4172 review P1-2, the kit follows the contract of the org that downloads it:
+
+* O12. ``build_studio_files`` stamps one fact for each org: ``test_the_kit_holds_the_stamp_of_the_org``.
+* O13. The route stamps the zip from the request, or not at all:
+  ``test_the_route_stamps_the_contract_of_the_session_org``.
 """
 
 from __future__ import annotations
@@ -49,6 +55,7 @@ from acb_playbook import build_studio_kit_zip, load_topic
 from acb_playbook.kit_zip import (
     APP_ELSEWHERE,
     DATA_EXTRA,
+    KIT_STAMP,
     LIBRARIES_MARKER,
     STUDIO_CHECK_SCRIPT,
     STUDIO_EXAMPLES_DIR,
@@ -58,6 +65,7 @@ from acb_playbook.kit_zip import (
     libraries_section,
     order_schema,
     screen_imports,
+    studio_readme_name,
 )
 from acb_skills.studio_tools import studio_describe
 
@@ -74,7 +82,7 @@ def _describe() -> dict:
 
 
 def _kit_schemas(files: dict[str, bytes] | None = None) -> dict[str, dict]:
-    files = files if files is not None else build_studio_files()
+    files = files if files is not None else build_studio_files(code_first=True)
     return {p: json.loads(files[p]) for p in STUDIO_SCHEMAS}
 
 
@@ -162,7 +170,7 @@ def test_the_schemas_are_not_files_of_the_repo():
 
 
 def test_the_static_files_ship_as_committed():
-    files = build_studio_files()
+    files = build_studio_files(code_first=True)
     for path in sorted(p for p in STUDIO_KIT_DIR.rglob("*") if p.is_file() and p.suffix in {".ts", ".json", ".mjs"}):
         rel = path.relative_to(STUDIO_KIT_DIR).as_posix()
         assert files[rel] == path.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8"), rel
@@ -200,7 +208,7 @@ def _spec_rule(number: int) -> str:
 
 @pytest.mark.parametrize("number", sorted(GUARDRAILS))
 def test_agents_md_names_the_guardrails(number):
-    agents = build_studio_files()["AGENTS.md"].decode("utf-8").replace("**", "")
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8").replace("**", "")
     words = GUARDRAILS[number]
     assert words in _spec_rule(number), f"rule {number} changed in the spec. Update the kit and this test."
     assert f"Rule {number}." in agents
@@ -208,7 +216,7 @@ def test_agents_md_names_the_guardrails(number):
 
 
 def test_agents_md_points_to_the_table_and_holds_the_folder_and_the_rules():
-    agents = build_studio_files()["AGENTS.md"].decode("utf-8")
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     assert "section 19.10" in agents
     for path in ("app.json", "data/<object>.json", "pages/<name>.page.json", "pages/<name>/index.tsx",
                  "logic/*", "workflows/<name>.json", "skill/SKILL.md", "AGENTS.md"):
@@ -220,7 +228,7 @@ def test_agents_md_points_to_the_table_and_holds_the_folder_and_the_rules():
 
 def test_agents_md_teaches_code_first_and_no_stale_rule():
     """STU-STORE-3: the kit teaches the runtime of Mira's code-first rules (``_STUDIO_CODE_FIRST_RULES``)."""
-    agents = build_studio_files()["AGENTS.md"].decode("utf-8")
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     for heading in ("## Code first", "## No ceiling", "## The folder", "## The libraries", "## The UI kit",
                     "## The house pattern", "## The design bar", "## The door", "## The examples",
                     "## Plug it in"):
@@ -241,7 +249,7 @@ def _kit_exports() -> set[str]:
 
 
 def test_each_kit_part_that_agents_md_names_is_an_export_of_the_kit():
-    agents = build_studio_files()["AGENTS.md"].decode("utf-8")
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     section = agents[agents.index("## The UI kit"):agents.index("## The house pattern")]
     names = set(re.findall(r"`([A-Za-z]+)`", section))
     assert {"KanbanBoard", "DataTable", "useToast", "chartTheme"} <= names
@@ -266,7 +274,7 @@ def test_the_kit_parts_of_agents_md_name_each_part_of_mira():
 
 
 def test_the_libraries_of_agents_md_equal_screen_imports_json():
-    agents = build_studio_files()["AGENTS.md"].decode("utf-8")
+    agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     imports = screen_imports()
     assert libraries_section(imports) in agents
     rows = re.findall(r"^\| `([^`]+)` \| ([0-9][^ |]*) \| ([^|]*) \|$", agents, re.M)
@@ -278,7 +286,7 @@ def test_the_libraries_of_agents_md_equal_screen_imports_json():
 
 
 def test_the_kit_package_pins_each_library():
-    files = build_studio_files()
+    files = build_studio_files(code_first=True)
     package = json.loads(files["package.json"])
     imports = screen_imports()
     dev = package["devDependencies"]
@@ -296,7 +304,7 @@ def test_the_kit_package_pins_each_library():
 
 
 def test_the_tsconfig_checks_each_screen_of_pages():
-    tsconfig = json.loads(build_studio_files()["tsconfig.json"])
+    tsconfig = json.loads(build_studio_files(code_first=True)["tsconfig.json"])
     assert {"pages/**/*.ts", "pages/**/*.tsx"} <= set(tsconfig["include"])
     assert not any(p.startswith(("screens/", "examples/")) for p in tsconfig["include"])
 
@@ -305,7 +313,7 @@ def test_the_tsconfig_checks_each_screen_of_pages():
 
 
 def _examples() -> dict[str, dict[str, str]]:
-    files = build_studio_files()
+    files = build_studio_files(code_first=True)
     out: dict[str, dict[str, str]] = {}
     for path, body in files.items():
         if path.startswith("examples/"):
@@ -317,7 +325,7 @@ def _examples() -> dict[str, dict[str, str]]:
 def test_the_zip_holds_two_or_three_examples_with_a_code_screen():
     examples = _examples()
     assert 2 <= len(examples) <= 3, sorted(examples)
-    with zipfile.ZipFile(BytesIO(build_studio_kit_zip())) as zf:
+    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True))) as zf:
         names = set(zf.namelist())
     for slug, folder in examples.items():
         assert {"app.json", "skill/SKILL.md"} <= set(folder), slug
@@ -364,9 +372,13 @@ def test_each_example_passes_the_import_check():
 
     for slug, folder in _examples().items():
         _, stored, _ = join_folder(folder)
-        assert screen_import_problems(stored) == [], slug
+        assert screen_import_problems(stored, code_first=True) == [], slug
         specs = {site.spec for text in stored.values() for site in import_sites(text)}
         assert "@cc/ui/blocks" in specs, slug
+        # P1-2: off the code-first fact, the check refuses each library, as the topic says.
+        off = screen_import_problems(stored, code_first=False)
+        libraries = sorted(specs & {v["spec"] for v in screen_imports()["vendors"]})
+        assert [p["message"].split('"')[1] for p in off] == libraries, slug
     # One example shows a library of the list, and a second file of its screen.
     every = {site.spec for f in _examples().values() for p, t in f.items() if p.endswith((".ts", ".tsx"))
              for site in import_sites(t)}
@@ -374,8 +386,25 @@ def test_each_example_passes_the_import_check():
     assert "./status" in every
 
 
+def test_the_kit_holds_the_stamp_of_the_org():
+    """P1-2: ``kit.json`` holds ``codeFirst`` of the org. It is the one file of
+    the kit that differs between the two orgs, with the sums."""
+    on, off = build_studio_files(code_first=True), build_studio_files(code_first=False)
+    assert json.loads(on[KIT_STAMP])["codeFirst"] is True
+    assert json.loads(off[KIT_STAMP])["codeFirst"] is False
+    assert {p for p in on if on[p] != off.get(p)} == {KIT_STAMP, "SHA256SUMS"}
+    assert set(on) == set(off)
+    for files in (on, off):
+        readme = files[studio_readme_name()].decode("utf-8")
+        assert KIT_STAMP in readme and "installMockDoor(rows, globalThis, kit)" in readme
+        agents = files["AGENTS.md"].decode("utf-8")
+        assert "`kit.json`" in agents and "`codeFirst` is `false`" in agents
+    with pytest.raises(TypeError):
+        build_studio_files()  # each caller picks the contract
+
+
 def test_claude_md_and_gemini_md_point_to_agents_md():
-    files = build_studio_files()
+    files = build_studio_files(code_first=True)
     assert files["CLAUDE.md"] == b"@AGENTS.md\n"
     gemini = files["GEMINI.md"].decode("utf-8")
     assert "AGENTS.md" in gemini and "Rule 8" not in gemini
@@ -385,7 +414,7 @@ def test_claude_md_and_gemini_md_point_to_agents_md():
 
 
 def test_the_zip_is_deterministic():
-    one, two = build_studio_kit_zip(), build_studio_kit_zip()
+    one, two = build_studio_kit_zip(code_first=True), build_studio_kit_zip(code_first=True)
     assert one == two
     with zipfile.ZipFile(BytesIO(one)) as zf:
         assert zf.namelist() == sorted(zf.namelist())
@@ -394,7 +423,7 @@ def test_the_zip_is_deterministic():
 
 def test_the_sums_match_the_files():
     import hashlib
-    files = build_studio_files()
+    files = build_studio_files(code_first=True)
     for line in files["SHA256SUMS"].decode("utf-8").splitlines():
         digest, path = line.split("  ", 1)
         assert hashlib.sha256(files[path]).hexdigest() == digest, path
@@ -407,7 +436,7 @@ _SECRET = re.compile(
 
 
 def test_the_zip_holds_no_token_no_address_and_no_org_data():
-    with zipfile.ZipFile(BytesIO(build_studio_kit_zip())) as zf:
+    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True))) as zf:
         for name in zf.namelist():
             text = zf.read(name).decode("utf-8")
             assert not _SECRET.search(text), f"{name} holds a secret or an id"
@@ -431,7 +460,7 @@ def test_read_playbook_serves_the_topic():
     # STU-STORE-3: the kit puts the libraries of screen_imports.json in place of the marker line.
     assert topic.body.count(LIBRARIES_MARKER) == 1
     want = topic.body.rstrip().replace(LIBRARIES_MARKER, libraries_section()) + "\n"
-    assert build_studio_files()["AGENTS.md"].decode("utf-8") == want
+    assert build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8") == want
 
 
 # ── The route ─────────────────────────────────────────────────────────────
@@ -471,7 +500,21 @@ def test_a_studio_org_gets_the_zip(client, monkeypatch):
     assert res.headers["content-type"] == "application/zip"
     assert res.headers["content-disposition"] == 'attachment; filename="metorite-studio-app-kit.zip"'
     assert res.headers["cache-control"] == "no-store"
-    assert res.content == build_studio_kit_zip()
+    assert res.content == build_studio_kit_zip(code_first=False)
+
+
+@pytest.mark.parametrize("listed", ["", "*", ORG, "22222222-2222-4222-8222-222222222222"])
+def test_the_route_stamps_the_contract_of_the_session_org(client, monkeypatch, listed):
+    """P1-2: ``kit.json`` holds ``code_first_on`` of the bound tenant."""
+    c, _ = client
+    monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", listed)
+    want = listed in ("*", ORG)
+    res = c.get("/agent-kit/studio/app.zip?organization_id=*&code_first=true")
+    assert res.status_code == 200
+    with zipfile.ZipFile(BytesIO(res.content)) as zf:
+        assert json.loads(zf.read(KIT_STAMP))["codeFirst"] is want
+    assert res.content == build_studio_kit_zip(code_first=want)
 
 
 def test_a_member_without_the_studio_feature_gets_403(client, monkeypatch):

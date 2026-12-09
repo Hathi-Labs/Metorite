@@ -31,6 +31,13 @@ file save of a draft shows its card.
 install dialog of ``NEXT_PUBLIC_STUDIO_INSTALL_WORDS`` does:
 :func:`install_words_on`. ``acb_skills.studio_tools`` reads it. Default OFF,
 and off means that the card lists the raw terms, as before.
+
+``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R2, task 5548, dark by STU-LAND, task
+5554) makes Mira build code first: :func:`code_first_on`. The tool packs
+(``acb_skills.tool_packs``) and the file save (``acb_skills.studio_tools``)
+read it, and neither may import the routes layer. Default OFF, and off means
+that the ``studio-code`` pack has no surface and follows no pack, and each
+file save of a draft shows its card.
 """
 
 from __future__ import annotations
@@ -112,5 +119,20 @@ def install_words_on(organization_id: str | None) -> bool:
     try:
         listed = _parse_orgs(str(getattr(get_settings(), "studio_install_words_orgs", "") or ""))
     except Exception:  # never change the card after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def code_first_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_FIRST_ORGS`` holds the org, or holds ``*``
+    (STU-CF-R2, dark by STU-LAND). Default OFF. The one reader of the setting.
+    The caller passes the bound tenant of the run, never a value from request
+    input (R5). It fails closed: no org, an org off the list and a fault of
+    the settings read each give False."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_code_first_orgs", "") or ""))
+    except Exception:  # never open code first after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed

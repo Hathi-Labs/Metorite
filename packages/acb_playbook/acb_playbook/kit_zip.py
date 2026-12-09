@@ -254,6 +254,11 @@ STUDIO_CHECK_SCRIPT = "node check/screen-compile.mjs && tsc -p ."
 STUDIO_EXAMPLES_DIR = Path(__file__).resolve().parent / "studio_examples"
 #: The suffixes of the made files of ``studio_kit/`` that the zip holds.
 _KIT_SUFFIXES = {".ts", ".json", ".mjs"}
+#: PR 4172 review P1-2: the stamp of the contract of the org that downloads the kit. The route writes
+#: ``{"codeFirst": code_first_on(org)}``. ``npm run check`` (``outsideKit/screenCheck.ts``) reads it, and a
+#: preview passes it to the mock door. Off, Studio refuses each curated library, and the real door takes
+#: only ``{data}`` or ``{id, data}``. No stamp reads as off, as the server reader fails closed.
+KIT_STAMP = "kit.json"
 
 
 def live_manifest_schema() -> dict:
@@ -392,8 +397,11 @@ def _studio_readme(version: int) -> str:
         "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
         "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
         "Run npm install, then npm run check. It compiles each screen as Studio does, then checks the types of your screens.",
+        f"{KIT_STAMP} holds the contract of your organization. When codeFirst is false, Studio refuses each library "
+        "import, and a write sends {data} or {id, data}. npm run check reads it. Do not edit it.",
         "examples/ holds full apps. Copy one to the root of the folder to start from it.",
-        "mock/door.ts and samples/ serve a local preview and the tests. Studio does not take package.json.",
+        "mock/door.ts and samples/ serve a local preview and the tests. Pass kit.json to the mock door: "
+        "installMockDoor(rows, globalThis, kit). Studio does not take package.json.",
         "The kit holds no token. Studio makes the sample rows of the real app.",
     ]
     return "\n".join(lines) + "\n"
@@ -404,10 +412,20 @@ def studio_readme_name() -> str:
     return f"{_brand.product_name().upper()}_STUDIO_KIT.md"
 
 
-def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
+def studio_stamp(code_first: bool) -> str:
+    """The text of :data:`KIT_STAMP`: the contract of the org that downloads the kit."""
+    body = {"$comment": "The contract of the organization that downloaded this kit. npm run check reads it. "
+                        "Pass it to the mock door. Do not edit it.",
+            "codeFirst": bool(code_first)}
+    return json.dumps(body, indent=2) + "\n"
+
+
+def build_studio_files(live: dict | None = None, *, code_first: bool) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
-    *live* replaces the live manifest schema, for a test only.
+    *live* replaces the live manifest schema, for a test only. *code_first* is
+    ``code_first_on`` of the org that downloads the kit, and :data:`KIT_STAMP`
+    holds it (PR 4172 review P1-2). It has no default, so each caller picks.
     """
     imports = screen_imports()
     text: dict[str, str] = {
@@ -416,6 +434,7 @@ def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
         "package.json": json.dumps(studio_package(imports), indent=2) + "\n",
+        KIT_STAMP: studio_stamp(code_first),
     }
     for path, schema in studio_file_schemas(live).items():
         text[path] = json.dumps(schema, indent=2, sort_keys=True) + "\n"
@@ -432,6 +451,6 @@ def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
     return files
 
 
-def build_studio_kit_zip(live: dict | None = None) -> bytes:
-    """The zip of the Studio app kit. Deterministic: fixed times, sorted entries."""
-    return _zip(build_studio_files(live))
+def build_studio_kit_zip(live: dict | None = None, *, code_first: bool) -> bytes:
+    """The zip of the Studio app kit, with the stamp of *code_first*. Deterministic: fixed times, sorted entries."""
+    return _zip(build_studio_files(live, code_first=code_first))

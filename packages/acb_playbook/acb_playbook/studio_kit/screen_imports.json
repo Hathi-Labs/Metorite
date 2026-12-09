@@ -125,6 +125,33 @@
         "screens/Visits.tsx"
       ],
       "text": "A screen may not import \"../modules/tax/main\". A file under modules/ runs on the server, and a screen runs in the browser."
+    },
+    {
+      "spec": "date-fns",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "code_first": false,
+      "text": "A screen may not import \"date-fns\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks."
+    },
+    {
+      "spec": "lucide-react",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "code_first": false,
+      "text": "A screen may not import \"lucide-react\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks. Draw icons with Icon from @cc/ui/blocks."
+    },
+    {
+      "spec": "left-pad",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "code_first": false,
+      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks."
     }
   ],
   "kit": {
