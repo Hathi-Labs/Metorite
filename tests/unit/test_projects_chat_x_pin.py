@@ -110,6 +110,9 @@ STAYS_X: dict[str, str] = {
     "POST /projects/nodes/{project_id}/sequences/{name}/reserve": "mcp-door",
     # SW-27c1 (task 3938): the agent of the run marks its number.
     "POST /projects/reservations/{reservation_id}/mark": "mcp-door",
+    # MCP-G28b (task 2541): the batch path is the gateway side of the MCP
+    # tool update_tasks. The chat edits many tasks through bulk_edit.
+    "POST /projects/tasks/batch": "mcp-door",
     # WS-64 OP-6e, D-OP-13 and EA3-40: only the run's member answers, on the card
     "POST /projects/agent-runs/{run_id}/archive-approval": "card-answer",
     # AP-16 (task 5284): a person takes a question in the Everyone tab.
@@ -221,11 +224,13 @@ def test_the_counts_the_spec_states() -> None:
     49 in all. EOS-3 (task 5463) added the same steer to each run of a
     target, a person act too: 41 stay, and 50 in all. SW-121c (task 5039)
     built the chat tools of the stand-in record, and its four routes left
-    class X: 41 stay, and 46 in all."""
-    assert len(STAYS_X) == 41
+    class X: 41 stay, and 46 in all. MCP-G28b (task 2541) then added the
+    batch path of the MCP tool update_tasks, a door for an outside agent:
+    42 stay, and 47 in all."""
+    assert len(STAYS_X) == 42
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 46
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 47
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:
