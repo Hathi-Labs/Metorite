@@ -11691,6 +11691,10 @@ _CHECK_UNCHECKED = f"{CHECK_UNCHECKED}. Never say that a screen compiles before 
 _CHECK_NO_SCREEN = ("The draft has no screen to check. A screen is a file screens/<name>/index.tsx "
                     "or screens/<Name>.tsx. "
                     "Never say that a screen compiles.")
+#: Main's words, for an org off ``STUDIO_CODE_FIRST_ORGS``: the check route lists only
+#: ``screens/<Name>.tsx`` there (``screen_checks.screen_paths``, STU-LAND).
+_CHECK_NO_FLAT_SCREEN = ("The draft has no screen to check. A screen is a file screens/<Name>.tsx. "
+                         "Never say that a screen compiles.")
 _CHECK_OK = ("Each screen of the draft compiled, drew on the screen and threw no error in the "
              "browser of the author.")
 #: The ok words for an org off ``STUDIO_CODE_FIRST_ORGS``, where an ok result is a compile only (STU-LAND).
@@ -11824,7 +11828,7 @@ async def _check_once(pid: str, *, count_round: bool = True) -> dict[str, Any]:
     based_on = sha or EMPTY_DRAFT
     if not screens:
         return _result(False, [], [], package_id=pid, based_on=based_on, check="unchecked",
-                       screens=[], note=_CHECK_NO_SCREEN)
+                       screens=[], note=_CHECK_NO_SCREEN if _code_first() else _CHECK_NO_FLAT_SCREEN)
     bad = [p for p in screens if isinstance(results.get(p), dict)
            and results[p].get("ok") is False]
     # STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS an ok result counts only

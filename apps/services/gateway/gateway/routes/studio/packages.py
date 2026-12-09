@@ -1802,8 +1802,11 @@ async def save_screen_check(
     pid = _package_id(package_id)
     raw = await _raw_body(request, screen_checks.MAX_CHECK_BODY_BYTES,
                           screen_checks.CHECK_BODY_OVER_CAP)
+    # STU-LAND (task 5554): the folder screen of STU-CF-R2 is for an org on STUDIO_CODE_FIRST_ORGS. Each
+    # other org keeps main's one shape and main's words.
+    folder = code_first_on(user.organization_id)
     try:
-        check = screen_checks.parse_check(_parse_json(raw))
+        check = screen_checks.parse_check(_parse_json(raw), folder=folder)
     except screen_checks.CheckRefused as exc:
         raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
     found = await _checked_draft(user, pid)
@@ -1812,8 +1815,8 @@ async def save_screen_check(
             "code": DRAFT_CHANGED,
             "message": "The draft files changed after the compile. Nothing was stored."})
     if check.entry not in found.files:
-        raise _unprocessable(screen_checks.CHECK_NOT_A_SCREEN, [
-            {"path": "$.entry", "message": screen_checks.CHECK_NOT_A_SCREEN}])
+        raise _unprocessable(screen_checks.not_a_screen(folder), [
+            {"path": "$.entry", "message": screen_checks.not_a_screen(folder)}])
     try:
         await screen_checks.store_check(str(user.organization_id), user.email, pid, check)
     except screen_checks.CheckUnavailable:
@@ -1836,7 +1839,7 @@ async def get_screen_checks(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     found = await _checked_draft(user, pid)
-    screens = screen_checks.screen_paths(found.files)
+    screens = screen_checks.screen_paths(found.files, folder=code_first_on(user.organization_id))
     results: dict[str, dict[str, Any]] = {}
     if found.sha256 is not None and screens:
         try:

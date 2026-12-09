@@ -53,6 +53,9 @@ MAX_CHECK_BODY_BYTES = 16 * 1024
 #: and ``screens/<name>/index.tsx`` is the folder screen that a ``code`` view names.
 SCREEN_PATH = re.compile(
     r"screens/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*/index\.tsx)", re.ASCII)
+#: STU-LAND (task 5554): main's one shape, ``screens/<Name>.tsx``, for an org off
+#: ``STUDIO_CODE_FIRST_ORGS``. The routes pass ``folder=code_first_on(org)``.
+FLAT_SCREEN_PATH = re.compile(r"screens/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx", re.ASCII)
 #: A short version token, such as ``esbuild-wasm@0.28.1``.
 VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -67,6 +70,9 @@ CHECK_BODY_OVER_CAP = ("The check result is too large. Send at most 20 errors. N
 #: The 422 of an entry that is not a screen of the current draft.
 CHECK_NOT_A_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx or "
                       "screens/<name>/index.tsx. Nothing was stored.")
+#: Main's words of the same 422, for an org off ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND).
+CHECK_NOT_A_FLAT_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx. "
+                           "Nothing was stored.")
 #: The 503 of a Redis fault. It names no key and no fault.
 CHECK_UNAVAILABLE = "The check results cannot be read or stored now. Try again."
 
@@ -109,14 +115,21 @@ class ScreenCheck:
         return out
 
 
-def is_screen_path(path: object) -> bool:
-    """True when *path* is ``screens/<Name>.tsx`` or ``screens/<name>/index.tsx``."""
-    return isinstance(path, str) and SCREEN_PATH.fullmatch(path) is not None
+def is_screen_path(path: object, *, folder: bool = True) -> bool:
+    """True when *path* is ``screens/<Name>.tsx`` or ``screens/<name>/index.tsx``.
+    With *folder* false (an org off ``STUDIO_CODE_FIRST_ORGS``), only main's flat shape."""
+    shape = SCREEN_PATH if folder else FLAT_SCREEN_PATH
+    return isinstance(path, str) and shape.fullmatch(path) is not None
 
 
-def screen_paths(files: Mapping[str, Any]) -> list[str]:
-    """The screens of *files*, in sorted order."""
-    return sorted(p for p in files if is_screen_path(p))
+def screen_paths(files: Mapping[str, Any], *, folder: bool = True) -> list[str]:
+    """The screens of *files*, in sorted order. *folder* as :func:`is_screen_path`."""
+    return sorted(p for p in files if is_screen_path(p, folder=folder))
+
+
+def not_a_screen(folder: bool) -> str:
+    """The words of the 422 of an entry that is not a screen, for the shapes of the org."""
+    return CHECK_NOT_A_SCREEN if folder else CHECK_NOT_A_FLAT_SCREEN
 
 
 def _hidden(body: Mapping[str, Any]) -> bool:
@@ -129,7 +142,7 @@ def _hidden(body: Mapping[str, Any]) -> bool:
                for v in values if isinstance(v, str))
 
 
-def parse_check(body: object) -> ScreenCheck:
+def parse_check(body: object, *, folder: bool = True) -> ScreenCheck:
     """The result of *body*, or :class:`CheckRefused`.
 
     The body holds the six keys ``based_on``, ``entry``, ``compiler``,
@@ -154,8 +167,8 @@ def parse_check(body: object) -> ScreenCheck:
         raise CheckRefused("$.based_on", "based_on is the draft_files_sha256 of the read: 64 "
                                          "hexadecimal digits.")
     entry = body.get("entry")
-    if not is_screen_path(entry):
-        raise CheckRefused("$.entry", CHECK_NOT_A_SCREEN)
+    if not is_screen_path(entry, folder=folder):
+        raise CheckRefused("$.entry", not_a_screen(folder))
     compiler = body.get("compiler")
     if not isinstance(compiler, str) or not VERSION_TOKEN.fullmatch(compiler):
         raise CheckRefused("$.compiler", "compiler is a short version token, such as "

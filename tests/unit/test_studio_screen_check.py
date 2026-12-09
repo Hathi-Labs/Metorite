@@ -305,3 +305,33 @@ def test_the_routes_never_compile() -> None:
     src = inspect.getsource(screen_checks) + inspect.getsource(routes._checked_draft)
     for word in ("esbuild", "subprocess", "/artifacts/compile", "tsc"):
         assert word not in src.replace("esbuild-wasm@0.28.1", ""), word
+
+
+# ── STU-LAND (task 5554), item 8 of the verifier: the folder screen is for a code-first org ─────────
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_folder_screen_shape_is_for_a_code_first_org_only(api: SimpleNamespace, monkeypatch, on: bool) -> None:
+    """Off STUDIO_CODE_FIRST_ORGS the check routes keep main's one shape, screens/<Name>.tsx: the read lists
+    no folder screen, and a PUT of one is 422 with main's words. On the flag both shapes work. Mutation:
+    drop ``folder=`` from either route -> red."""
+    folder_files = {**FILES, "screens/stock/index.tsx": "export default () => null;\n"}
+    api.state["draft"][MEMBER] = store.DraftFiles(files=folder_files, sha256=SHA, refusal=None)
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG if on else "")
+    read = api.client().get(_url())
+    assert read.status_code == 200
+    assert ("screens/stock/index.tsx" in read.json()["screens"]) is on, read.json()
+    put = api.client().put(_url(), json=_body(entry="screens/stock/index.tsx", ok=True, errors=[]))
+    if on:
+        assert put.status_code == 200, put.text
+    else:
+        assert put.status_code == 422 and api.redis.hashes == {}
+        assert put.json()["detail"]["message"] == (
+            "entry must be the path of a screen of the draft, screens/<Name>.tsx. Nothing was stored.")
+
+
+def test_main_words_of_the_flat_screen_refusal() -> None:
+    assert screen_checks.not_a_screen(False) == screen_checks.CHECK_NOT_A_FLAT_SCREEN
+    assert screen_checks.is_screen_path("screens/a/index.tsx") is True
+    assert screen_checks.is_screen_path("screens/a/index.tsx", folder=False) is False
+    assert screen_checks.is_screen_path("screens/A.tsx", folder=False) is True
