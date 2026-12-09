@@ -527,3 +527,26 @@ def test_a_failed_notify_logs_the_sentence(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="tally_bridge.tray"):
         assert tray_app.click_icon(tray, Mute()) == tray_app.SETUP_FAILED
     assert tray_app.SETUP_FAILED in caplog.text
+
+
+def test_only_one_menu_bar_icon_holds_the_lock(tmp_path):
+    pytest.importorskip("fcntl")  # the Windows job has no fcntl
+    from tally_bridge.tray.app import hold_single_copy
+
+    first = hold_single_copy(tmp_path / "menubar.lock")
+    assert first is not None
+    assert hold_single_copy(tmp_path / "menubar.lock") is None
+    first.close()  # the first program ended
+    again = hold_single_copy(tmp_path / "menubar.lock")
+    assert again is not None
+    again.close()
+
+
+def test_a_second_menu_bar_icon_ends_with_code_zero(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    from tally_bridge.tray import app
+
+    # A second copy must not reach pystray: no icon, and launchd sees success.
+    monkeypatch.setitem(sys.modules, "pystray", None)
+    with app.hold_single_copy(tmp_path / app.MENUBAR_LOCK):
+        assert app.run_tray_macos(tmp_path / "status.json", lambda _f: 0) == 0
