@@ -928,6 +928,9 @@ _READERS = frozenset({
     "apps/skills/skill-projects/skill_projects/guarded.py",
     # WS-55 EA-18d: `answer_agent_question` refuses a marked run before any call.
     "apps/skills/skill-projects/skill_projects/question_answers.py",
+    # SW-121c (task 5039): the two stand-in writes refuse a marked run before
+    # any read. `test_answer_stand_in_tools.py` holds it.
+    "apps/skills/skill-projects/skill_projects/stand_ins.py",
     "apps/services/gateway/gateway/routes/workflows/service.py",
     "apps/services/orchestrator/orchestrator/executor.py",
     # WS-STU B2c-2a: the Studio door refuses a delegated write of a marked run
@@ -1174,9 +1177,13 @@ def test_no_injected_tool_can_approve() -> None:
     # raises a card. `test_decisions_tool.py` holds that. SW-43c: the tool of the
     # member's own answer to an agent refuses a marked run the same way, and
     # `test_agent_answer_tools.py` holds that. WS-55 EA-18d: so does `answer_agent_question`.
+    # SW-121c: the three stand-in tools answer nothing. They name who may answer
+    # for the member, the writes refuse a marked run before any read, and
+    # `test_answer_stand_in_tools.py` holds that.
     assert {n for n in names if pattern.search(n)} == {
         "crm_answer_question", "answer_decision", "change_agent_answer",
-        "answer_agent_question"}
+        "answer_agent_question", "answer_stand_ins", "add_answer_stand_in",
+        "remove_answer_stand_in"}
 
 
 def test_a_new_module_keeps_the_import_graph_low() -> None:
