@@ -16,7 +16,7 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { SCREEN_VENDOR_IMPORTS } from "@/lib/studio/screenCompile";
-import { callFailed, notApproved, resultObject } from "@/lib/studio/studioSteps";
+import { callFailed, changedRows, notApproved } from "@/lib/studio/studioSteps";
 import { bareToolName } from "@/lib/toolSteps";
 
 /**
@@ -81,13 +81,11 @@ function changesOf(args: Record<string, unknown> | undefined): Record<string, un
   return Array.isArray(raw) ? raw.filter(isObject) : [];
 }
 
-/** The paths that the result names as new files: in `changed`, with no lines before. */
+/** The paths that the result names as new files: in `changed`, with no lines before. A cut result counts too. */
 function newPaths(result: string | undefined): Set<string> {
-  const rows = resultObject(result)?.changed;
   const out = new Set<string>();
-  if (!Array.isArray(rows)) return out;
-  for (const r of rows) {
-    if (isObject(r) && typeof r.path === "string" && r.lines_before === null) out.add(r.path);
+  for (const r of changedRows(result) ?? []) {
+    if (typeof r.path === "string" && r.lines_before === null) out.add(r.path);
   }
   return out;
 }

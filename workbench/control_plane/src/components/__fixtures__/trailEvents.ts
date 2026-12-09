@@ -192,3 +192,26 @@ export const TURN_SEGMENTS = [
 
 /** The text of the model in {@link RUNNING_TURN}: two segments, and no answer yet. */
 export const RUNNING_SEGMENTS = TURN_SEGMENTS.slice(0, 2);
+
+const LONG_FILE = ['import { LineChart, Line } from "recharts";', ...Array.from({ length: 59 }, (_, i) => `export const row${i + 1} = { label: "Row ${i + 1}", total: ${i + 1} * 100 };`)].join("\n");
+
+/**
+ * A save of a long new file, with the result cut by the stream at 2,000 characters
+ * (`event_translator.RESULT_CAP`): the `changed` rows are whole, the `diff` is cut, and the text is
+ * no JSON.
+ */
+export const SAVE_CUT: ToolEvent = {
+  id: "save-cut",
+  name: "studio_file_save",
+  args: { package_id: "pkg_1", based_on: "b".repeat(64), changes: [{ op: "write", path: "screens/rows/index.tsx", text: `${LONG_FILE}\n` }] },
+  result: JSON.stringify({
+    ok: true, errors: [], package_id: "pkg_1", based_on: "c".repeat(64),
+    changed: [{ path: "screens/rows/index.tsx", op: "write", lines_before: null, lines_after: 60 }],
+    diff: `<<<STUDIO FILE DIFF 0123456789abcdef>>>\n--- a/screens/rows/index.tsx\n+++ b/screens/rows/index.tsx\n@@ -0,0 +1,60 @@\n${LONG_FILE.split("\n").map((l) => `+${l}`).join("\n")}`,
+    diff_lines: 64, note: "Saved.",
+  }).slice(0, 2000),
+  status: "done",
+  startedAt: T0 + 16_000,
+  endedAt: T0 + 16_900,
+  segmentCutoff: 3,
+};

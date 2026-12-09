@@ -5,6 +5,8 @@
  * Mutation: open the coding trail with the code-first fact off, or for a chat that is no build
  * thread. A case turns red.
  */
+import { readFileSync } from "node:fs";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,6 +25,7 @@ import {
 } from "@/components/__fixtures__/trailEvents";
 import { addBuildThread, bindChatScope, buildThreadPkg, subscribeBuildThreads } from "@/lib/sessions";
 import {
+  FLOW_HEAD_ID,
   codingSegments,
   codingStepOpens,
   codingTrailOf,
@@ -115,6 +118,16 @@ describe("the model's words sit between the steps (D2)", () => {
     const { narration, answer } = codingSegments(RUNNING_SEGMENTS, RUNNING_TURN);
     expect(narration).toEqual(RUNNING_SEGMENTS.map((s) => s.text));
     expect(answer).toEqual([]);
+  });
+
+  it("a turn with cards hands down only its head: the words stay in the answer", () => {
+    const head = [{ id: FLOW_HEAD_ID, text: `${TURN_SEGMENTS[0].text}\n\n${TURN_SEGMENTS[1].text}` }];
+    const { narration, answer } = codingSegments(head, FINISHED_TURN);
+    expect(narration).toEqual([]);
+    expect(answer).toEqual(head);
+    // The id is MessageBubble's: a rename there must turn this red.
+    const bubble = readFileSync(new URL("../../components/MessageBubble.tsx", import.meta.url), "utf8");
+    expect(bubble).toContain(`id: "${FLOW_HEAD_ID}"`);
   });
 
   it("a turn with no segment cutoff keeps every segment as the answer", () => {

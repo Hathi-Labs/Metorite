@@ -75,15 +75,23 @@ export function codingStepOpens(event: ToolEvent, step: ToolStep = describeToolS
 
 // ── The model's words between the steps (D2) ─────────────────────────────
 
+/** The id of the head segment that `MessageBubble` hands down in a turn with cards. */
+export const FLOW_HEAD_ID = "flow-head";
+
 /**
  * Split the text of a turn for the coding trail. Each segment that came before a step goes into the
  * trail, in its place between the steps, as in Copilot. The segments after the last step are the
  * answer. Main's chat puts every segment in the answer (Phase 3c), because its trail is closed.
  */
-export function codingSegments<S extends { text: string }>(
+export function codingSegments<S extends { id?: string; text: string }>(
   segments: readonly S[],
   toolEvents: ReadonlyArray<Pick<ToolEvent, "segmentCutoff">>,
 ): { narration: string[]; answer: S[] } {
+  // A turn with a card or a receipt: `MessageBubble` lays out the words and the cards itself
+  // (`chatPlacement.genUiFlow`), and hands down only the head as ONE segment. Its index is not the
+  // index of a step's cutoff, so the split would move the answer above the steps. The words stay
+  // where main puts them, and the trail shows the steps only.
+  if (segments.some((s) => s.id === FLOW_HEAD_ID)) return { narration: [], answer: [...segments] };
   let cut = 0;
   for (const e of toolEvents) {
     if (typeof e.segmentCutoff === "number" && e.segmentCutoff > cut) cut = e.segmentCutoff;

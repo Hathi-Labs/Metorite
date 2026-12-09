@@ -11,12 +11,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import MarkdownMessage, { type ToolEvent } from "@/components/MarkdownMessage";
-import CodingTrail, { DIFF_LINES, FileDiff } from "@/components/studio/CodingTrail";
+import MessageBubble from "@/components/MessageBubble";
+import type { ChatMessage } from "@/lib/chatStore";
+import CodingTrail, { CodingStepRow, DIFF_LINES, FileDiff } from "@/components/studio/CodingTrail";
 import {
   FINISHED_TURN,
   NOW,
   RUNNING_SEGMENTS,
   RUNNING_TURN,
+  SAVE_CUT,
   SAVE_STOPPED,
   TURN_SEGMENTS,
 } from "@/components/__fixtures__/trailEvents";
@@ -246,5 +249,47 @@ describe("the coding trail draws with no message around it", () => {
     }));
     expect(html).toContain("Working…");
     expect(html).toContain("Reading your message");
+  });
+});
+
+describe("a save whose result the stream cut", () => {
+  it("still draws a new file as added lines, with its counts", () => {
+    const html = renderToStaticMarkup(createElement(CodingStepRow, { event: SAVE_CUT, open: true, pkg: "pkg_1", ideOpen: false }));
+    expect((html.match(/data-line-sign="\+"/g) ?? []).length).toBe(DIFF_LINES);
+    const [meta] = blocks(html, "data-step-meta");
+    expect(textOf(meta)).toContain("+60");
+    expect(textOf(meta)).toContain("−0");
+  });
+});
+
+describe("a turn with a card between two steps (MessageBubble lays out the cards)", () => {
+  const card = {
+    name: "generative_ui",
+    value: { type: "card", props: { title: "Sales chart ready" }, children: [] },
+    segmentCutoff: 2,
+  };
+  const message: ChatMessage = {
+    id: "a1", role: "assistant", timestamp: 0,
+    content: TURN_SEGMENTS[3].text,
+    segments: TURN_SEGMENTS,
+    toolEvents: FINISHED_TURN,
+    customEvents: [card],
+  } as unknown as ChatMessage;
+
+  it("each of the model's words shows once, and none is lost", () => {
+    const html = inThread(createElement(MessageBubble, { message, sessionId: "s1" }));
+    expect(html).toContain("data-trail-coding");
+    for (const s of TURN_SEGMENTS) {
+      expect(html.split(s.text).length - 1, s.text).toBe(1);
+    }
+  });
+
+  it("the answer stays under the trail, also when the card comes after the last words", () => {
+    for (const at of [2, 4]) {
+      const html = inThread(createElement(MessageBubble, { message: { ...message, customEvents: [{ ...card, segmentCutoff: at }] }, sessionId: "s1" }));
+      const [trail] = blocks(html, "data-trail-coding");
+      expect(trail, `card at ${at}`).not.toContain(TURN_SEGMENTS[3].text);
+      for (const s of TURN_SEGMENTS) expect(html.split(s.text).length - 1, `${at}: ${s.text}`).toBe(1);
+    }
   });
 });

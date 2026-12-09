@@ -47,7 +47,7 @@ import Button from "@/components/ui/Button";
 import { FLOW_STATES } from "@/lib/statusAccent";
 import { codingStepOpens, hasCodingDetail, nowLineOf, nowText, type CodingTrailValue } from "@/lib/studio/codingTrail";
 import { openInIde, useCanOpenInIde } from "@/lib/studio/ideFileOpener";
-import { countsOf, type StudioFileChange } from "@/lib/studio/studioSteps";
+import { countsOf, fileChanges, type StudioFileChange } from "@/lib/studio/studioSteps";
 import { librariesByStep, librariesLabel, type AddedLibrary } from "@/lib/studio/studioLibraries";
 import {
   STREAM_CAP,
@@ -313,9 +313,8 @@ function rowLabel(step: ToolStep): string {
 }
 
 /** The meta line of a row: the file, the line counts, the time (D2). */
-function MetaLine({ event, step, running }: { event: ToolEvent; step: ToolStep; running: boolean }) {
+function MetaLine({ event, files, running }: { event: ToolEvent; files: readonly StudioFileChange[]; running: boolean }) {
   const now = useNow(running);
-  const files = step.files ?? [];
   const time = running
     ? event.startedAt ? `running · ${Math.max(0, Math.floor((now - event.startedAt) / 1000))} s` : "running"
     : durationWord(event.endedAt !== undefined && event.startedAt !== undefined ? event.endedAt - event.startedAt : null);
@@ -353,7 +352,10 @@ export function CodingStepRow({
   const running = step.status === "running";
   const failed = step.status === "failed";
   const term = terminalOf(event, step);
-  const files = !term && step.plain ? step.files ?? [] : [];
+  // The files again, from a cut result too: the stream cuts a save of a long new file (`changedRows`).
+  const files = !term && step.plain && step.files?.length
+    ? fileChanges(event.args, running ? undefined : event.result, true)
+    : [];
   return (
     <div className="relative flex min-w-0" data-step-status={step.status} data-step-kind={step.kind} data-coding-step="">
       <span data-trail-icon="" className={`${TRAIL_ICON_CELL} relative z-10 mt-[0.3rem]`}>
@@ -382,7 +384,7 @@ export function CodingStepRow({
             <AppIcon name="ChevronDown" size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} />
           </span>
         </button>
-        <MetaLine event={event} step={step} running={running} />
+        <MetaLine event={event} files={files} running={running} />
         {open && (
           <div className="mt-1.5 min-w-0 space-y-1.5">
             {term && <TerminalBlock view={term} />}
@@ -429,7 +431,13 @@ function ModelText({ text }: { text: string }) {
   );
 }
 
-/** The Now line (D5): the current step and the time on it, at the foot of a working trail. */
+/**
+ * The Now line (D5): the current step and the time on it, at the foot of a working trail.
+ *
+ * A quiet step (SBX-21c, `quietStep`) still shows its words here. Main's closed trail hides the step
+ * behind "Thinking…", because the run row holds its line. In a build thread the owner asked to see
+ * each command as it runs (D3, D5), so the coding trail names it.
+ */
 function NowRow({ events, answerStarted, phaseWord, firstLine }: {
   events: ToolEvent[];
   answerStarted?: boolean;

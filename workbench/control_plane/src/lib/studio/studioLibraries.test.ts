@@ -8,8 +8,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
-import { SAVE_NEW, SAVE_PATCH, SAVE_STOPPED } from "@/components/__fixtures__/trailEvents";
+import { SAVE_CUT, SAVE_NEW, SAVE_PATCH, SAVE_STOPPED } from "@/components/__fixtures__/trailEvents";
 import { SCREEN_VENDOR_IMPORTS } from "@/lib/studio/screenCompile";
+import { fileChanges } from "@/lib/studio/studioSteps";
 import {
   LIBRARY_USE,
   importedSpecs,
@@ -111,5 +112,21 @@ describe("a library shows once in a trail", () => {
     const byStep = librariesByStep([SAVE_NEW, again, patch]);
     expect([...byStep.keys()]).toEqual(["save-new", "patch-zod"]);
     expect(byStep.get("patch-zod")!.map((l) => l.spec)).toEqual(["zod"]);
+  });
+});
+
+describe("a save of a long new file, with the result cut by the stream", () => {
+  it("is cut, and is no JSON", () => {
+    expect(SAVE_CUT.result!.length).toBe(2000);
+    expect(() => JSON.parse(SAVE_CUT.result!)).toThrow();
+  });
+
+  it("still finds the library, from the whole rows before the cut diff", () => {
+    expect(librariesAdded(SAVE_CUT).map((l) => l.spec)).toEqual(["recharts"]);
+  });
+
+  it("the coding trail reads the file as new; main's reading stays as it was", () => {
+    expect(fileChanges(SAVE_CUT.args, SAVE_CUT.result, true)[0]).toMatchObject({ added: 60, removed: 0 });
+    expect(fileChanges(SAVE_CUT.args, SAVE_CUT.result)[0].removed).toBeNull();
   });
 });
