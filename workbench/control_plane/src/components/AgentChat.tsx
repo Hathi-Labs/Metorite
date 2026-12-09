@@ -186,7 +186,8 @@ import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missing
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
-import { CodingTrailContext, confirmInTrail, useCodingTrail } from "@/lib/studio/codingTrail";
+import { confirmInTrail } from "@/lib/studio/codingTrail";
+import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
 import type { AskOutcome } from "@/lib/shell/assistant";
 import {
   composerControls,

@@ -78,7 +78,8 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { CODE_THEME } from "@/lib/codeTheme";
 import ThinkingContainer from "@/components/ThinkingContainer";
 import CodingTrail from "@/components/studio/CodingTrail";
-import { CodingTrailContext, codingSegments, type TrailInsert } from "@/lib/studio/codingTrail";
+import { codingSegments, type TrailInsert } from "@/lib/studio/codingTrail";
+import { CodingTrailContext } from "@/lib/studio/codingTrailContext";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

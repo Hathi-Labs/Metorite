@@ -10,7 +10,7 @@
  * The trail is a coding trail only when BOTH hold:
  *   1. the code-first fact of the server (`shellPrefs.useStudioCodeFirstOn`), and
  *   2. the chat is a build thread of an app (`sessions.buildThreadPkg`).
- * Each is live, so a gate that arrives late (the shell read answers after the first render) turns
+ * Each is live (`codingTrailContext.tsx`), so a gate that arrives late (the shell read answers after the first render) turns
  * the trail into the coding trail. Off, the chat draws main's trail byte for byte
  * (`trailOffArm.test.tsx`).
  *
@@ -20,14 +20,12 @@
  * Fence: `codingTrail.test.ts`.
  */
 
-import { createContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { elapsedSeconds } from "@/lib/computeRun";
 import { FIRST_STEP } from "@/lib/runStatus";
 import { WRITING_STEP } from "@/lib/runStep";
-import { buildThreadPkg, subscribeBuildThreads } from "@/lib/sessions";
-import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { terminalOf } from "@/lib/studio/terminalView";
 import { describeToolStep, startsOpen, type ToolStep } from "@/lib/toolSteps";
 
@@ -37,24 +35,10 @@ export interface CodingTrailValue {
   pkg: string;
 }
 
-/** Null: a chat that is no build thread, or the fact is off. Main's trail draws. */
-export const CodingTrailContext = createContext<CodingTrailValue | null>(null);
-
-/** The gate: the code-first fact AND a build thread. The ONE rule. */
+/** The gate: the code-first fact AND a build thread. The ONE rule. The live hook and the React
+ *  context that carry it are in `codingTrailContext.tsx`, a client file, so this file stays pure. */
 export function codingTrailOf(codeFirst: boolean, pkg: string | null): CodingTrailValue | null {
   return codeFirst && pkg ? { pkg } : null;
-}
-
-/** Live: the coding trail of a chat, or null. */
-export function useCodingTrail(sessionId: string | null | undefined): CodingTrailValue | null {
-  const codeFirst = useStudioCodeFirstOn();
-  // Off the fact, the build map is not read: a chat of a member with no code-first org parses no storage.
-  const pkg = useSyncExternalStore(
-    subscribeBuildThreads,
-    () => (codeFirst ? buildThreadPkg(sessionId) : null),
-    () => null,
-  );
-  return useMemo(() => codingTrailOf(codeFirst, pkg), [codeFirst, pkg]);
 }
 
 // ── Which rows open (D1, D3, D6) ──────────────────────────────────────────

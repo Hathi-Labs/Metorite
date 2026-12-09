@@ -26,7 +26,7 @@ import {
   SAVE_STOPPED,
   TURN_SEGMENTS,
 } from "@/components/__fixtures__/trailEvents";
-import { CodingTrailContext } from "@/lib/studio/codingTrail";
+import { CodingTrailContext } from "@/lib/studio/codingTrailContext";
 import type { StudioFileChange } from "@/lib/studio/studioSteps";
 
 const BUILD = { pkg: "pkg_1" };

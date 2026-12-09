@@ -46,7 +46,7 @@ class MemoryStorage {
 
 describe("the gate: the code-first fact AND a build thread", () => {
   it("off the fact, the hook reads no build map (no storage parse for a chat off the gate)", () => {
-    const src = readFileSync(new URL("./codingTrail.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("./codingTrailContext.tsx", import.meta.url), "utf8");
     expect(src).toContain("() => (codeFirst ? buildThreadPkg(sessionId) : null),");
   });
 
