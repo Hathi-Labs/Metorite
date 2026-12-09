@@ -7200,12 +7200,14 @@ Fence: `tests/unit/test_process_fence_ratchet.py`. `tests/unit/test_decision_ids
 
 ### D262 — Prepared work: Mira prepares the work that arrives, a person approves every act that leaves the company, and direction stays optional (DECIDED, owner in chat, 2026-12-09)
 
-Owner words in chat, 2026-12-09: "I agree that founders do not use it ... we should still help executionally. This should not become a requirement for us to run the entire company." Then: "ideally, we'll need to have approval gates to at least have one human in the loop somewhere ... It will have a human in the loop appropriately before executing the final sending or execution." Then, on the access choice: "go ahead with your recommendation". Owning section: **`specs/proactive_agent.md` §13**. Board: the epic "PW · Prepared work" in the project Proactive Intelligence. PW-0 is task 5709.
+Owner words in chat, 2026-12-09: "I agree that founders do not use it ... we should still help executionally. This should not become a requirement ..." Then: "Wherever necessary, a human in the loop should be there." Then, on the access choice: "go ahead with your recommendation".
+
+Owning section: **`specs/proactive_agent.md` §13**. Board: the epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709.
 
 1. Mira prepares work across sales, finance, operations, service and internal follow-up: a reply draft, a document, a task. A person approves each act that leaves the company, moves money or writes the books. This restates D131 rule 4 and D124.2. It adds no new gate. An internal act that can be undone stays ungated (D131 "Act and report").
-2. Prepared work lives in the surfaces that exist: the email drafts (`email_ai_drafts`), the My Day groups "Needs you" and "Ready for you", the held card, and `pm_decisions` for a named second approver. No new app and no new approval stack.
+2. Prepared work lives in the surfaces that exist. They are the email drafts (`email_ai_drafts`), the My Day groups "Needs you" and "Ready for you", and the held card. `pm_decisions` holds an ask to a named second approver. D262 adds no app and no approval stack.
 3. **Access, option (a) now.** A routine that reads the books reaches only the admin who connected them (`proactive_loop.md` §8.5). A narrow read of one member's own records is option (b). It is a later HIGH slice, with its own decision.
-4. Direction stays optional. No Compass app, and no setup is needed to use Aroh.
+4. Direction stays optional. D262 adds no Compass app, and a company needs no setup to use Aroh.
 5. Rung 1 is the drafted follow-up on the `no_answer` card.
 
 **It withdraws the Compass plan of 2026-12-08** (WS-DIR, never merged). This decision flips no flag.
