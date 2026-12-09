@@ -42,8 +42,9 @@ _log = get_logger("gateway.tasks.invite_reply")
 
 _WORDS = {"accepted": "Accepted", "tentative": "Tentative", "declined": "Declined"}
 
-#: My invite, under the rules of the grid: no dismissed or waiting stranger, and
-#: no invite that a synced copy replaced. The mailbox is mine and not shared.
+#: My invite, under the rules of the grid: no dismissed or waiting stranger, no
+#: invite that a synced copy replaced, and no twin that another invite of the
+#: same meeting hides (CE-16k). The mailbox is mine and not shared.
 _ANSWERABLE_SQL = (
     "SELECT e.title, e.starts_at, e.ends_at, e.start_date, e.end_date, e.ical_uid, "
     "e.recurrence_id, COALESCE(e.ical_sequence, 0) AS sequence, "
@@ -57,14 +58,22 @@ _ANSWERABLE_SQL = (
     "AND m.shared_since IS NULL "
     "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
     "AND e.owner_email = :me AND e.kind = 'invite' AND e.status <> 'cancelled' "
-    f"AND {entries._ON_THE_GRID} AND {entries._NOT_SHADOWED_INVITE}")
+    f"AND {entries._ON_THE_GRID} AND {entries._NOT_SHADOWED_INVITE} "
+    f"AND {entries._NOT_TWIN_INVITE}")
 
 #: Only for the version that the reply answered. A change of the meeting that
-#: arrived during the send keeps it open.
+#: arrived during the send keeps it open. The answer also goes on my hidden
+#: twins of the meeting with no higher SEQUENCE (CE-16k), so a twin that shows
+#: later does not ask again.
 _STORE_SQL = (
-    "UPDATE calendar_entry_attendees a SET rsvp = :answer FROM calendar_entries e "
-    "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
-    "AND e.owner_email = :me AND COALESCE(e.ical_sequence, 0) = :sequence "
+    "UPDATE calendar_entry_attendees a SET rsvp = :answer "
+    "FROM calendar_entries s, calendar_entries e "
+    "WHERE s.organization_id = CAST(:org AS uuid) AND s.id = CAST(:entry AS uuid) "
+    "AND s.owner_email = :me AND COALESCE(s.ical_sequence, 0) = :sequence "
+    "AND e.organization_id = s.organization_id AND e.owner_email = :me "
+    "AND (e.id = s.id OR (e.kind = 'invite' AND s.kind = 'invite' "
+    f"AND e.ical_uid IS NOT NULL AND {entries._same_event('e', 's')} "
+    "AND COALESCE(e.ical_sequence, 0) <= :sequence)) "
     "AND a.organization_id = e.organization_id AND a.entry_id = e.id "
     "AND a.member_email = :me")
 
