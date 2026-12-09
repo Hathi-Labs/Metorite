@@ -80,6 +80,7 @@ from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
     recipient_clause,
 )
+from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -291,6 +292,9 @@ async def list_messages(
     # Only the chat's `query_inbox` sends it. The Mail UI never does, so its
     # list keeps the exact sender filter.
     near_sender: bool = False,
+    # FS-2 (task 5829). A plain default again. Only the chat's `query_inbox`
+    # sends it, and only an org of MAIL_SEARCH_WINDOWS_ORGS takes the path.
+    newest_first_budget_ms: int = 0,
 ):
     """List/search emails across accounts.
 
@@ -311,6 +315,13 @@ async def list_messages(
 
     ``near_sender`` (HRD-18b) opts in to the near spelling of a sender filter
     that finds no mail. It acts only when ``FIND_ORGS`` holds the org too.
+
+    ``newest_first_budget_ms`` (FS-2, task 5829) reads a full-text query in
+    windows of ``received_at``, newest first, within that time budget
+    (``transport/windows.py``). It acts only for a chat read (the parameter is
+    set), a ``query``, ``sort=newest``, no collapse and no thread, and only
+    when ``MAIL_SEARCH_WINDOWS_ORGS`` holds the org. The answer then carries
+    ``total_exact`` and ``searched_back_to``. Any other read is unchanged.
     """
     # Chat speed (2026-10-25): the assistant's `query_inbox` waited a median
     # 7.5 s on this route, and the page itself reads in about 0.1 s. One log
@@ -474,6 +485,12 @@ async def list_messages(
         # of a sender needs the count first, so it keeps the old order.
         listing = near_sender is True and not thread_id
         page_first = bool(query) and not (listing and from_email)
+        # FS-2: the windows serve a chat read that is a plain newest-first
+        # full-text query. The near retry of a sender keeps the count first.
+        windowed = (
+            page_first and newest_first_budget_ms > 0 and not thread_id
+            and not do_collapse and sort not in ("oldest", "importance")
+            and windows_allowed(getattr(user, "organization_id", None)))
         total: int | None = None
         near: dict[str, Any] = {}
         if not page_first:
@@ -498,34 +515,43 @@ async def list_messages(
                    em.is_read, em.is_starred, em.is_flagged,
                    em.importance, em.categories,
                    em.received_at, em.synced_at, em.snoozed_until"""
-        if do_collapse:
-            # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
-            # (so a thread appears represented by its latest matching message);
-            # the outer query then paginates/orders those representatives.
-            page_sql = (
-                f"""SELECT * FROM (
-                        SELECT DISTINCT ON ({conv_key}) {_COLS}
+        window_meta: dict[str, Any] = {}
+        if windowed:
+            # FS-2 (task 5829): the full-text read goes in windows of
+            # received_at, newest first, so each window uses the index.
+            rows, total, window_meta = await _read_windowed(
+                db, cols=_COLS, where_sql=where_sql, order_sql=order_sql,
+                params=params, offset=params["offset"], page_size=page_size,
+                budget_ms=newest_first_budget_ms)
+        else:
+            if do_collapse:
+                # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
+                # (so a thread appears represented by its latest matching message);
+                # the outer query then paginates/orders those representatives.
+                page_sql = (
+                    f"""SELECT * FROM (
+                            SELECT DISTINCT ON ({conv_key}) {_COLS}
+                            FROM email_messages em
+                            JOIN email_accounts ea ON em.account_id = ea.id
+                            WHERE {where_sql}
+                            ORDER BY {conv_key}, em.received_at DESC NULLS LAST
+                        ) conv
+                        ORDER BY {order_plain}
+                        LIMIT :limit OFFSET :offset""")
+            else:
+                page_sql = (
+                    f"""SELECT {_COLS}
                         FROM email_messages em
                         JOIN email_accounts ea ON em.account_id = ea.id
                         WHERE {where_sql}
-                        ORDER BY {conv_key}, em.received_at DESC NULLS LAST
-                    ) conv
-                    ORDER BY {order_plain}
-                    LIMIT :limit OFFSET :offset""")
-        else:
-            page_sql = (
-                f"""SELECT {_COLS}
-                    FROM email_messages em
-                    JOIN email_accounts ea ON em.account_id = ea.id
-                    WHERE {where_sql}
-                    ORDER BY {order_sql}
-                    LIMIT :limit OFFSET :offset""")
-        result = await db.execute(text(page_sql), params)
-        rows = result.fetchall()
-        if total is None:
-            total = total_from_page(params["offset"], page_size, len(rows))
-        if total is None:
-            total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
+                        ORDER BY {order_sql}
+                        LIMIT :limit OFFSET :offset""")
+            result = await db.execute(text(page_sql), params)
+            rows = result.fetchall()
+            if total is None:
+                total = total_from_page(params["offset"], page_size, len(rows))
+            if total is None:
+                total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
         _paged = time.monotonic()
 
         messages = [_row_to_message(row) for row in rows]
@@ -603,6 +629,7 @@ async def list_messages(
             # Thread counts, "also in" and the row models.
             rest_ms=round((_done - _paged) * 1000),
             total_ms=round((_done - _started) * 1000),
+            windows=window_meta.pop("windows_run", None),
         )
         return {
             "emails": emails_out,
@@ -610,7 +637,28 @@ async def list_messages(
             "page": page,
             "page_size": page_size,
             **near,
+            **window_meta,
         }
+
+
+async def _read_windowed(
+    db: Any, *, cols: str, where_sql: str, order_sql: str, params: dict[str, Any],
+    offset: int, page_size: int, budget_ms: int,
+) -> tuple[list[Any], int, dict[str, Any]]:
+    """The page of a full-text read, read in windows of ``received_at`` (FS-2).
+
+    The loop, the time limit and the meta of the answer live in
+    :func:`windows.read_windowed`. This builds the SQL of one window.
+    """
+    def sql_for(extra: str) -> str:
+        return (f"SELECT {cols} FROM email_messages em "
+                f"JOIN email_accounts ea ON em.account_id = ea.id "
+                f"WHERE {where_sql} AND {extra} "
+                f"ORDER BY {order_sql} LIMIT :limit OFFSET :offset")
+
+    return await read_windowed(
+        db, sql_for=sql_for, params=params, offset=offset,
+        page_size=page_size, budget_ms=budget_ms)
 
 
 def total_from_page(offset: int, limit: int, rows: int) -> int | None:

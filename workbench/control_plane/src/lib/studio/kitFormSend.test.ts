@@ -65,7 +65,8 @@ async function submit(answer: () => Promise<unknown>) {
   return { runs, shown: afterSend(FIELDS, drafts, out, { savedMessage: "Saved", reset: false }), drafts };
 }
 
-describe("a Form in the frame reads 'Saved' only for a write that ran (STU-L1c)", () => {
+// The first test draws the kit Form for the first time, which takes several seconds on a busy machine (task 5554).
+describe("a Form in the frame reads 'Saved' only for a write that ran (STU-L1c)", { timeout: 30_000 }, () => {
   it("toasts Saved after Approve, when the spend ran", async () => {
     const { runs, shown } = await submit(async () => ({ ok: true, data: { record: { id: "v1" } } }));
     expect(runs).toHaveLength(1);

@@ -1585,6 +1585,11 @@ class Settings(FlagRegistry):
     # `user_tool_step_seconds_build` seconds: the session, the installs and
     # the smoke rounds. Fence: tests/unit/test_user_tool_build.py.
     user_tool_max_per_org: int = 1
+    # SBX-12a (agent_sandbox.md §6.7 and §12.12 decision 2). The repairs of
+    # one failed run of a user tool. 0 stops each repair. A value above 1
+    # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
+    # restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repairs_per_run: int = 1
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the

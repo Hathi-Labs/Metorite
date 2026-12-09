@@ -37,6 +37,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
+import { connectGuideOf } from "./connectGuide";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import {
   MODEL_FAILED,
@@ -95,7 +96,16 @@ export async function getConnections(): Promise<Connection[] | null> {
   if (res.status === 404) return null;
   if (!res.ok) return fail(res);
   const body = (await res.json().catch(() => ({}))) as { connections?: Connection[] };
-  return Array.isArray(body.connections) ? body.connections : [];
+  const rows = Array.isArray(body.connections) ? body.connections : [];
+  // LCJ-1: the same response carries `connect_guide`. It rides on the list as a
+  // hidden property, so the page needs no second read and no caller changes.
+  Object.defineProperty(rows, "connectGuide", { value: connectGuideOf(body), enumerable: false });
+  return rows;
+}
+
+/** LCJ-1: `connect_guide` of the connections read that filled the list. False when absent. */
+export function connectGuideOn(list: readonly Connection[] | null | undefined): boolean {
+  return (list as { connectGuide?: boolean } | null | undefined)?.connectGuide === true;
 }
 
 /**

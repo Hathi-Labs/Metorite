@@ -1,0 +1,74 @@
+/**
+ * The unknown action of a screen (STU-CF-R3, task 5554). Pure, and it imports nothing, so the frame
+ * runtime and the doors of the page share it.
+ *
+ * A screen of Mira can invent an action name such as `ticket_list`. A door answers an invented read with no
+ * rows, so nothing showed the fault. This names the fault in one sentence that starts with
+ * {@link UNKNOWN_ACTION}. The dispatcher refuses the call with it, and the frame (`screenRuntime.ts` `frameDoor`)
+ * writes it with `console.error`. No page of this PR reads that log. The render check of the draft (`DraftScreenChecker`) reads it, and it comes in a later PR.
+ *
+ * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
+ * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), or when the app
+ * declares it by id. The shape test alone needs no context. The names of the objects add the test of an
+ * object that the app does not hold.
+ */
+
+/** The start of each sentence of this module. The frame logs a refusal that starts with it. */
+export const UNKNOWN_ACTION = "Unknown action";
+
+/** The verbs of an object source that a door knows. */
+const OBJECT_VERBS = ["list", "get", "aggregate", "tree", "history", "runs", "create", "update", "delete", "render"] as const;
+const OBJECT_SOURCE = /^object:([a-z][a-z0-9_]{0,47})\.([a-z]+)$/;
+/** The other kinds of source. A door of sample rows gives no row for them, and that is not a fault. */
+const OTHER_SOURCE = /^(integration|logic|workflow|manifest|mcp):/;
+
+export interface DoorContext {
+  /** The names of the objects that the app declares. Absent: the test does not check the object. */
+  objects?: Iterable<string>;
+  /** The ids of the actions that the app declares. */
+  actions?: Iterable<string>;
+}
+
+const TAIL = 'Read rows with door.read({action: "object:<name>.list"}) and change them with door.run("object:<name>.create", {data: {...}}).';
+
+/** What the name `ticket_list` or `list_ticket` means: an object and a verb, or null. */
+function guess(action: string): { object: string; verb: string } | null {
+  const a = /^([a-z][a-z0-9_]*?)_(list|get|create|update|delete|read|save|add|new)$/.exec(action);
+  const b = /^(list|get|create|update|delete|read|save|add|new)_([a-z][a-z0-9_]*)$/.exec(action);
+  const [object, verb] = a ? [a[1], a[2]] : b ? [b[2], b[1]] : [null, null];
+  if (!object || !verb) return null;
+  const real = verb === "read" ? "list" : verb === "save" || verb === "add" || verb === "new" ? "create" : verb;
+  return { object, verb: real };
+}
+
+/**
+ * The sentence for an action that is unknown, or null when the action is known. Never throws.
+ * The sentence names the action, and then the call that works.
+ */
+export function unknownActionMessage(action: unknown, ctx: DoorContext = {}): string | null {
+  if (typeof action !== "string" || !action) return null;
+  const declared = new Set(ctx.actions ?? []);
+  if (declared.has(action)) return null;
+  const quoted = `${UNKNOWN_ACTION} "${action.slice(0, 80)}".`;
+  const obj = OBJECT_SOURCE.exec(action);
+  if (obj) {
+    if (!(OBJECT_VERBS as readonly string[]).includes(obj[2])) {
+      return `${quoted} An object has these verbs: list, get, create, update, delete. Read rows with door.read({action: "object:${obj[1]}.list"}).`;
+    }
+    const names = ctx.objects ? [...ctx.objects] : null;
+    if (names && !names.includes(obj[1])) {
+      const have = names.length ? ` The app declares: ${names.slice(0, 8).join(", ")}.` : " The app declares no object.";
+      return `${quoted} The app has no object "${obj[1]}".${have}`;
+    }
+    return null;
+  }
+  if (OTHER_SOURCE.test(action)) return null;
+  const g = guess(action);
+  if (g) {
+    const call = g.verb === "list" || g.verb === "get"
+      ? `Read rows with door.read({action: "object:${g.object}.${g.verb}"}).`
+      : `Change rows with door.run("object:${g.object}.${g.verb}", {data: {...}}).`;
+    return `${quoted} ${call}`;
+  }
+  return `${quoted} ${TAIL}`;
+}

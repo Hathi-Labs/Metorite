@@ -923,6 +923,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_sandbox_broker_compute.py.
     compute_run_orgs: str = ""
 
+    # ── Local connectors: the guided connect dialogs (WS-LNK LCJ-1, task 5677,
+    #    integrations_console.md §3.8.4) ──────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the connections read sends `connect_guide: true`, and
+    # the Add menu of Connections shows "Connect Tally" and "Connect Business
+    # Central (on-premises)". Off, the key is false and the Add menu does not
+    # change. It opens no route and no data: the pairing still needs
+    # LINK_CONNECTOR_ORGS. The one reader is
+    # `gateway.routes.integrations_connections.connect_guide_allowed`. A SIGHUP
+    # reload applies a change. A flip is OWNER-GATE (`enforcement-flip`), after
+    # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
+    connect_guide_orgs: str = ""
+
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
     # `CONNECTED_SYSTEMS_ORGS` lists the organization ids whose chat gets the
@@ -1597,6 +1611,17 @@ class FlagRegistry(BaseSettings):
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
 
+    # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
+    # whose chat full-text mail read goes in windows of `received_at`, newest
+    # first (one month, three months, one year, then the rest), within a time budget. `*`
+    # opens every org. Empty: off, the default, and the read is the old one.
+    # Only the chat's `query_inbox` asks for it (`newest_first_budget_ms`), so
+    # the Mail UI list never changes. The one reader is
+    # `gateway.routes.email.transport.windows.windows_allowed`. A SIGHUP reload
+    # applies a change. Fences: tests/unit/test_email_search_windows.py and
+    # tests/unit/test_email_search_windows_r8.py.
+    mail_search_windows_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -2207,6 +2232,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
 
+    # STU-UX-1 (task 5592), dark by STU-LAND (task 5554):
+    # STUDIO_INSTALL_WORDS_ORGS lists the org ids where the install card of
+    # Mira says the terms of an app in six plain rows, as the install dialog
+    # of NEXT_PUBLIC_STUDIO_INSTALL_WORDS does. `*` opens every org. Empty
+    # opens none: the card lists the raw terms, as before. The approve card
+    # does not change. Reader: `acb_common.studio_flags.install_words_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section
+    # 14 J6.
+    studio_install_words_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and
@@ -2505,6 +2541,20 @@ class FlagRegistry(BaseSettings):
     # gate SBX-G7. Fences: tests/unit/test_user_tool_review_r8.py and
     # tests/unit/test_flag_reload.py.
     user_tool_share_orgs: str = ""
+
+    # ── Agents: the wait share in the program strip (WS-MCP AMR-16, task 4299,
+    #    software_factory.md §5.1) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the summary read and the tree read of the Agents map
+    # (`detail=summary`, `detail=tree`) add `wait_share`: the share of the run
+    # time of today (UTC) that waited on an ask to a person. Off, the key is
+    # not in the answer. The read still needs AGENTS_VIEW_ORGS, AGENT_MAP_ORGS
+    # and AGENT_LENSES_ORGS. The one reader is
+    # `gateway.wait_share_flag.wait_share_allowed`. A SIGHUP reload applies a
+    # change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_map_wait_share_r8.py.
+    wait_share_orgs: str = ""
 
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #

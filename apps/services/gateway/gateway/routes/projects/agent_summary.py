@@ -193,8 +193,18 @@ from gateway.routes.projects.agent_runs import (
     holds_stand_in_role,
     may_end_any,
 )
+from gateway.routes.projects.analytics import cycle_cte_sql
+from gateway.routes.projects.analytics_agents import (
+    _TODAY_UTC,
+    RUN_AGENT_SECONDS_SQL,
+    RUN_MEASURED_SQL,
+    run_time_joins_sql,
+)
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
+    CLOSING_CATEGORIES,
+    COMPLETED_CATEGORY,
+    STARTED_CATEGORY,
     _tenant_session,
     actor,
     load_visible_project,
@@ -219,6 +229,7 @@ from gateway.routes.projects.filters import (
     run_life_at_sql,
     waiting_of,
 )
+from gateway.wait_share_flag import wait_share_allowed
 from sqlalchemy import text
 
 #: ``scope`` is the CTE of the visible tasks. Each count is the number of
@@ -2107,6 +2118,11 @@ async def _agent_map_summary(
     ``:nodes`` of the lines, so a lane keeps its line and its team. With a
     ``project_id``, a node that step 3 of :func:`_outside_project` lists stays
     a context row, and is not kept.
+
+    AMR-16 (task 4299): while :func:`wait_share_allowed` holds the org, the
+    answer may hold ``wait_share`` (:data:`WAIT_SHARE_KEYS`), from ONE more
+    statement over the same ``seen`` text and the same scope
+    (:data:`_WAIT_SHARE_SQL`). :func:`wait_share_out` decides when it is absent.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -2170,6 +2186,9 @@ async def _agent_map_summary(
         limits_on = limit_pause.limits_on()
         paused = await _paused_words(db, kept) if limits_on else {}
         steer = await _steer_marks(db, [*kept, *stays])
+        # AMR-16: the wait share of today, through the same ``seen`` and scope.
+        share_rows = await read(_WAIT_SHARE_SQL, **_WAIT_SHARE_BINDS) if wait_share_allowed(
+            getattr(user, "organization_id", None)) else []
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -2191,6 +2210,10 @@ async def _agent_map_summary(
     shown_lines = pairs[:MAP_SUMMARY_SESSIONS_MAX]
     teams = _teams(shown_lines, line_at)
     extra: dict[str, Any] = {}
+    # AMR-16: absent with the flag off, under the floor, or with no run time.
+    share = wait_share_out(share_rows[0]) if share_rows else None
+    if share is not None:
+        extra["wait_share"] = share
     if tree:
         # The sub-agents that the counts hold and the rows left out, so the map says so.
         held_kids = sum(int(c.total or 0) for c in counted)
@@ -2238,6 +2261,104 @@ async def _agent_map_summary(
                       or any(extra.get("truncated_counts", {}).values())),
         "viewer": viewer,
         **extra,
+    }
+
+
+# ── WS-MCP AMR-16: the wait share of the program strip (software_factory.md §5.1) ──
+
+#: The keys of ``wait_share`` on the summary read and the tree read, in this
+#: order. ``share`` is ``person_s / (person_s + agent_s)``, from 0 to 1, with 4
+#: places. ``person_s`` and ``agent_s`` are whole seconds. ``runs`` counts the
+#: measured runs of the window, and ``finished_tasks`` the tasks done today
+#: that hold one of them. ``window`` is :data:`WAIT_SHARE_WINDOW`, and
+#: ``asks_only`` is always true: only an ask to a person counts as person time.
+WAIT_SHARE_KEYS: tuple[str, ...] = (
+    "share", "person_s", "agent_s", "runs", "finished_tasks", "window", "asks_only",
+)
+
+#: The window of the wait share: today, as the UTC day (``_TODAY_UTC`` of
+#: ``analytics_agents``, the day of the pulse).
+WAIT_SHARE_WINDOW = "today_utc"
+
+#: The least number of finished tasks with a measured run in the window. Under
+#: it the figure is absent, never 0. It is the one floor of the map advisor.
+WAIT_SHARE_FLOOR = FLOOR_ITEMS
+
+#: AMR-16 (owner picks of 2026-12-09, answer 77cafcb2). ONE statement over the
+#: ONE ``seen`` text, so the reach (``task_visibility_clause`` and
+#: :func:`_reach_sql`) and the project scope (``{only}``) are those of the map.
+#: It adds no second rule of reach.
+#:
+#: * ``measured``: each run of ``seen`` that has an agent time
+#:   (``RUN_MEASURED_SQL``) and that ended today, by the run test of
+#:   ``analytics_agents.failed_today_sql``. ``person_s`` is ``w.wait_s`` of
+#:   ``run_time_joins_sql``: the waits on the asks (``elicitation``) of the run,
+#:   to their answers. A member wait with no ask does not count.
+#:   ``agent_s`` is ``RUN_AGENT_SECONDS_SQL``, the agent time of the KPI tile.
+#: * ``finished``: the tasks of ``measured`` that the cycle text of the
+#:   analytics reads (``analytics.cycle_cte_sql``, one window of 1 week) counts
+#:   as done, with the finish today. It is no second rule of "done".
+#:
+#: The org predicate is defence in depth beside FORCE RLS, which the session
+#: binds. It binds ``:weeks``, ``:closing``, ``:done_cat`` and ``:started_cat``
+#: (:data:`_WAIT_SHARE_BINDS`).
+_WAIT_SHARE_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), measured AS (
+    SELECT r.id, r.task_id,
+           coalesce(w.wait_s, 0) AS person_s,
+           """ + RUN_AGENT_SECONDS_SQL + """ AS agent_s
+      FROM seen
+      JOIN pm_agent_runs r ON r.id = seen.id AND r.task_id IS NOT NULL
+     """ + run_time_joins_sql() + """
+     WHERE r.organization_id = CAST(:vis_org AS uuid)
+       AND """ + RUN_MEASURED_SQL + """
+       AND coalesce(r.ended_at, r.last_activity_at) >= """ + _TODAY_UTC + """
+), finished AS (
+""" + cycle_cte_sql("t.id IN (SELECT task_id FROM measured)") + """
+    SELECT c.task_id FROM cyc c
+     WHERE c.to_category = :done_cat
+       AND c.finished_at >= """ + _TODAY_UTC + """
+)
+SELECT count(*) AS runs,
+       coalesce(sum(person_s), 0) AS person_s,
+       coalesce(sum(agent_s), 0) AS agent_s,
+       (SELECT count(*) FROM finished) AS finished_tasks
+  FROM measured
+"""
+
+#: The binds of the cycle text in :data:`_WAIT_SHARE_SQL`. One week holds
+#: today, because the week of the window starts on the Monday of today.
+_WAIT_SHARE_BINDS: dict[str, Any] = {
+    "weeks": 1,
+    "closing": sorted(CLOSING_CATEGORIES),
+    "done_cat": COMPLETED_CATEGORY,
+    "started_cat": STARTED_CATEGORY,
+}
+
+
+def wait_share_out(row: Any) -> dict[str, Any] | None:
+    """The ``wait_share`` value (:data:`WAIT_SHARE_KEYS`) of one row of
+    :data:`_WAIT_SHARE_SQL`, or None when the figure is absent.
+
+    It is absent with no measured run, with fewer than
+    :data:`WAIT_SHARE_FLOOR` finished tasks, and when the person time and the
+    agent time add up to 0. A run with no ask adds agent time only, so a
+    share of 0 is a real figure above the floor.
+    """
+    runs = int(getattr(row, "runs", 0) or 0)
+    finished = int(getattr(row, "finished_tasks", 0) or 0)
+    person = max(0.0, float(getattr(row, "person_s", 0) or 0))
+    agent = max(0.0, float(getattr(row, "agent_s", 0) or 0))
+    total = person + agent
+    if runs == 0 or finished < WAIT_SHARE_FLOOR or total <= 0:
+        return None
+    return {
+        "share": round(person / total, 4),
+        "person_s": round(person),
+        "agent_s": round(agent),
+        "runs": runs,
+        "finished_tasks": finished,
+        "window": WAIT_SHARE_WINDOW,
+        "asks_only": True,
     }
 
 

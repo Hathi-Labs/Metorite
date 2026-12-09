@@ -23,25 +23,105 @@
 import * as React from "react";
 import { Component, createElement, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import * as jsxRuntime from "react/jsx-runtime";
+import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
 
 import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
+import { rootPainted } from "@/lib/studio/rootPainted";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
+import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
+import { readResult } from "@/lib/studio/readResult";
+import { useMe } from "@/lib/studio/screenMe";
 
 interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
   };
+  /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
+  me?: { email: string; name: string };
+  /** STU-CF-R3: tell the page what the first paint held. Old pages have none. */
+  rendered?: (painted: boolean, note?: string) => void;
 }
 
-/** The words of a refused change, from the error of the SDK: the reason of the door, or the code sentence. */
-function refusedWords(err: unknown): string {
+/**
+ * STU-LAND (task 5554). True when the parent built the SDK for an org on STUDIO_CODE_FIRST_ORGS: only that SDK holds
+ * `cc.me`. Off, the runtime keeps main's contract: the rows as the door gave them, main's words of a refused change,
+ * no `door.me` and no paint report.
+ */
+function codeFirstFrame(): boolean {
+  try {
+    const cc = (window as unknown as { cc?: object }).cc;
+    return !!cc && Object.prototype.hasOwnProperty.call(cc, "me");
+  } catch {
+    return false;
+  }
+}
+
+/** Main's words of a refused change: the reason of the door, else the message of the SDK. */
+function mainRefusedWords(err: unknown): string {
   const e = err as { reason?: unknown; message?: unknown } | null;
   if (e && typeof e.reason === "string" && e.reason) return e.reason;
   if (e && typeof e.message === "string" && e.message) return e.message;
   return "The change did not run.";
+}
+
+/** Tell the page that the first paint held something (`painted`), or nothing or a crash. Never throws. */
+function reportRender(painted: boolean, note?: string): void {
+  try {
+    (window as unknown as { cc?: ScreenSdk }).cc?.rendered?.(painted, note);
+  } catch {
+    /* the report is best effort */
+  }
+}
+
+/** How long the beacon waits for an animation frame before it reports anyway. */
+const BEACON_FALLBACK_MS = 500;
+
+/**
+ * After the first commit, one frame later: report whether `#root` holds a painted screen. A frame that the
+ * browser does not draw (off screen, or in a hidden tab) gets no animation frame, so a timer reports too.
+ * The first of the two reports, once. `rootPainted` reads the DOM only, so it needs no drawn frame.
+ */
+function RenderBeacon(): null {
+  React.useEffect(() => {
+    let done = false;
+    const report = () => {
+      if (done) return;
+      done = true;
+      const root = document.getElementById("root");
+      const painted = !!root && rootPainted(root);
+      reportRender(painted, painted ? undefined : "The screen drew nothing.");
+    };
+    const id = requestAnimationFrame(report);
+    const timer = setTimeout(report, BEACON_FALLBACK_MS);
+    return () => {
+      cancelAnimationFrame(id);
+      clearTimeout(timer);
+    };
+  }, []);
+  return null;
+}
+
+/** The words of a refused change, from the error of the SDK: a plain reason of the door, else the member words of its `message`. */
+function refusedWords(err: unknown): string {
+  const e = err as { reason?: unknown; message?: unknown } | null;
+  if (e && isMemberReason(e.reason)) return e.reason.trim();
+  if (e && typeof e.message === "string" && e.message.trim()) return e.message;
+  return CHANGE_REFUSED_WORDS;
+}
+
+/**
+ * STU-CF-R3. A refusal of an action that the app does not know (`doorVet.ts`) is a fault of the screen, not of the
+ * member. The frame writes it with `console.error`, so the browser console of the author shows it.
+ * No page of this PR reads that log. The render check of the draft (`DraftScreenChecker`) reads it, and it comes in a later PR.
+ * Any other refusal stays quiet: a decline, a busy door and a read-only app are not faults of the code.
+ */
+function logUnknownAction(err: unknown): void {
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  if (typeof reason === "string" && reason.startsWith(UNKNOWN_ACTION)) console.error(reason);
 }
 
 /** The answer of a spend, as an `ActionResult`. A screen reads `ok`, `message` and `data` only. */
@@ -62,18 +142,31 @@ function sdk(): ScreenSdk {
 
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
+  const on = codeFirstFrame();
   return {
     scope: "screen:frame",
+    // STU-CF-R4: the viewer. A screen that reads `door.me` gets what `useMe()` gives, and never a name that is made up.
+    // Off the code-first fact the door has no `me`, as on main.
+    ...(on ? { me: useMe() } : {}),
     async read(source: StudioSource): Promise<Row[]> {
-      const rows = await sdk().door.read(source);
+      let rows: unknown;
+      try {
+        rows = await sdk().door.read(source);
+      } catch (err) {
+        if (on) logUnknownAction(err);
+        throw err;
+      }
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
-      return rows as Row[];
+      // The rows also answer `ok`, `rows` and `records`, the shape a model often writes for a read (task 5554).
+      // Off the code-first fact the rows are the array that the door gave, as on main.
+      return on ? readResult(rows as Row[]) : (rows as Row[]);
     },
     async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
       try {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
-        return { ok: false, message: refusedWords(err) };
+        if (on) logUnknownAction(err);
+        return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
       }
     },
   };
@@ -91,6 +184,7 @@ class ScreenBoundary extends Component<{ children: ReactNode }, BoundaryState> {
   }
   componentDidCatch(err: unknown, info: ErrorInfo): void {
     console.error(err instanceof Error ? err : new Error(String(err)), info.componentStack ?? "");
+    reportRender(false, "The screen threw while it drew.");
   }
   render(): ReactNode {
     if (this.state.error === null) return this.props.children;
@@ -115,18 +209,35 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   }
   const screen = createElement(Screen, { door: frameDoor() });
   ReactDOMClient.createRoot(el).render(
-    createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
+    // STU-LAND (task 5554): the paint report is for a code-first org. Off, the tree is main's.
+    codeFirstFrame()
+      ? createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen), createElement(RenderBeacon))
+      : createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
   );
+}
+
+/**
+ * The modules of the frame. The four imports of a screen, and `react-dom`, which the curated
+ * libraries read (STU-CF-R1). A library file adds itself with `register`, once for each name.
+ */
+const modules: Record<string, unknown> = {
+  react: React,
+  "react/jsx-runtime": jsxRuntime,
+  "react-dom": ReactDOM,
+  "react-dom/client": ReactDOMClient,
+  "@cc/ui/blocks": blocks,
+};
+
+/** A curated library file calls this to put its exports in `modules`. A name that is there stays. */
+function register(spec: string, exports: unknown): void {
+  if (Object.hasOwn(modules, spec)) throw new Error(`The frame already has the module ${spec}.`);
+  modules[spec] = exports;
 }
 
 const runtime = Object.freeze({
   react: React.version,
-  modules: Object.freeze({
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
-    "react-dom/client": ReactDOMClient,
-    "@cc/ui/blocks": blocks,
-  }),
+  modules,
+  register,
   mount,
 });
 
