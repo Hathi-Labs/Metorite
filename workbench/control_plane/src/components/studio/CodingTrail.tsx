@@ -473,7 +473,8 @@ function NowRow({ events, answerStarted, phaseWord, firstLine, waiting }: {
   return (
     <div data-trail-now="" className="flex min-w-0 items-center border-t border-border/40 py-1.5 pr-3">
       <span className={TRAIL_ICON_CELL} aria-hidden>
-        <span className="block size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
+        {/* A still dot while the turn waits on the member: nothing works then. */}
+        <span className={`block size-1.5 rounded-full bg-info ${waiting ? "" : "motion-safe:animate-pulse"}`} />
       </span>
       <span className="min-w-0 truncate text-[11px] text-muted-foreground glass:text-caption">
         <span className="font-medium text-foreground">Now</span>
