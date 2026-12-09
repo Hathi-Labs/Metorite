@@ -999,6 +999,14 @@ def _draft_author(user: UserContext) -> store.Author:
     return store.member_author(user.email)
 
 
+def _dark_keys_open(user: UserContext) -> dict[str, bool]:
+    """The flags of the session org for the keys that an org off them may not add (STU-LAND, task 5554):
+    ``logo`` follows ``STUDIO_LOGO_ORGS`` and ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``. The org is
+    the session's, never input (R5). ``store.dark_key_errors`` holds the rule."""
+    org = user.organization_id
+    return {"logo_open": flags.logo_allowed(org), "samples_open": code_first_on(org)}
+
+
 async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], *,
                           resume: bool = False) -> tuple[store.Package, bool]:
     """Create a private draft package of the caller from *manifest*, in the
@@ -1035,7 +1043,8 @@ async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], 
             "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
             "that one member holds."})
     # The author comes from the session and the bound stamp (G17, R5).
-    package = await store.create_package(db, user.email, manifest, author=_draft_author(user))
+    package = await store.create_package(db, user.email, manifest, author=_draft_author(user),
+                                         **_dark_keys_open(user))
     return package, True
 
 
@@ -1222,7 +1231,7 @@ async def save_draft(
             # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
                                                   author=_draft_author(user),
-                                                  expected_hash=expected)
+                                                  expected_hash=expected, **_dark_keys_open(user))
         if package is None:
             raise _not_found()
     return {"package": _package_out(package),

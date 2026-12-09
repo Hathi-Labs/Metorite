@@ -160,7 +160,9 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             live_version=r["live_version"], created_at=r["created"], updated_at=r["updated"],
             manifest_id=r["manifest"]["id"]) for r in rows]
 
-    async def create_package(db, member, manifest, *, author):
+    async def create_package(db, member, manifest, *, author, logo_open=True, samples_open=True):
+        # STU-LAND (task 5554): the route passes the flags of the session org (``_dark_keys_open``).
+        store.dark_key_errors(manifest, None, logo_open=logo_open, samples_open=samples_open)
         # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
         assert author in (store.member_author(member), store.MIRA_AUTHOR)
         w.authors.append(("create", author))
@@ -173,7 +175,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             "live_version": None, "created": now, "updated": now}
         return _package(w.packages[pid])
 
-    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None):
+    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None, logo_open=True,
+                              samples_open=True):
         # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
         assert author in (store.member_author(member), store.MIRA_AUTHOR)
         w.authors.append(("save", author))

@@ -1172,8 +1172,48 @@ def _package(row: Any) -> Package:
         paused_by=None if row[12] is None else str(row[12]))
 
 
+def _not_a_key(path: str, key: str) -> ManifestError:
+    """Main's refusal of a key that v1 does not know (``extra_forbidden`` of ``validate_manifest``)."""
+    return ManifestError(path=path, message=f"`{key}` is not a v1 manifest key. Remove it.")
+
+
+def dark_key_errors(manifest: Any, stored: Any, *, logo_open: bool,
+                    samples_open: bool) -> list[ManifestError]:
+    """The keys that a save of an org off their flag may not ADD (STU-LAND, task 5554).
+
+    ``logo`` follows ``STUDIO_LOGO_ORGS`` (STU-LOGO), and the ``samples`` of an object follow
+    ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R3). Off, a key that the stored draft does not hold with the
+    same value gets main's refusal of an unknown key, so an org that is off sees main's check. A key
+    that the stored draft already holds, with the same value, passes: a save after a flip to off
+    keeps working, and it widens nothing. The callers that take input pass the flags of the bound
+    tenant (``routes/studio/packages.py``)."""
+    out: list[ManifestError] = []
+    if not isinstance(manifest, dict):
+        return out
+    before = stored if isinstance(stored, dict) else {}
+    if not logo_open and "logo" in manifest and not (
+            "logo" in before and before.get("logo") == manifest.get("logo")):
+        out.append(_not_a_key("$.logo", "logo"))
+    if not samples_open:
+        kept = {o.get("name"): o for o in before.get("objects") or [] if isinstance(o, dict)}
+        for i, o in enumerate(manifest.get("objects") or []):
+            if not (isinstance(o, dict) and "samples" in o):
+                continue
+            old = kept.get(o.get("name")) or {}
+            if not ("samples" in old and old.get("samples") == o.get("samples")):
+                out.append(_not_a_key(f"$.objects[{i}].samples", "samples"))
+    return out
+
+
+def _refuse_new_dark_keys(manifest: Any, stored: Any, *, logo_open: bool, samples_open: bool) -> None:
+    errors = dark_key_errors(manifest, stored, logo_open=logo_open, samples_open=samples_open)
+    if errors:
+        raise PackageStoreError("The manifest is not valid.", errors)
+
+
 async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
-                         author: Author | _NoHistory) -> Package:
+                         author: Author | _NoHistory, logo_open: bool = True,
+                         samples_open: bool = True) -> Package:
     """Create a package of *member* from *manifest*: private, a draft, no files.
 
     The name is ``manifest["name"]`` and the description is
@@ -1196,6 +1236,7 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
         raise PackageStoreError(RESERVED_OWNER_TEXT)
     who = _author(author)
     encoded = check_manifest(manifest)
+    _refuse_new_dark_keys(manifest, None, logo_open=logo_open, samples_open=samples_open)
     params = {"name": manifest["name"], "desc": manifest["purpose"], "m": m,
               "manifest": encoded}
     for _ in range(SLUG_TRIES):
@@ -1478,7 +1519,8 @@ async def update_manifest(db: Any, member: str, package_id: str,
                           manifest: dict[str, Any], *,
                           author: Author | _NoHistory,
                           expected_hash: str | None = None,
-                          message: str = "") -> Package | None:
+                          message: str = "", logo_open: bool = True,
+                          samples_open: bool = True) -> Package | None:
     """Replace the manifest of the package *package_id* of *member*.
 
     The name and the description follow the new manifest. The slug, the
@@ -1519,6 +1561,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     _expect(current.manifest, expected_hash)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    _refuse_new_dark_keys(manifest, current.manifest, logo_open=logo_open, samples_open=samples_open)
     # STU-LOGO: a save that names no logo keeps the stamp of the stored one. The hash leaves the
     # key out, so a save that read the draft before the logo was made still passes its check.
     kept = current.manifest.get("logo")
