@@ -31,7 +31,11 @@ so a taken key raises :class:`store.ClaimTaken` (409, PKG-Q29).
 **One nav claim.** The install claims one ``nav`` key: the href of the app,
 :func:`app_href`. The payload holds the href, the name of the manifest as
 the label, the icon of a package card in the Studio library, and the
-feature ``studio``. The workbench serves the href with a redirect to the app
+feature ``studio``. STORE-1 (task 5573, review F3) adds ``description``: the
+``purpose`` of the manifest, so the app store shows what a shared app is for
+to a member who cannot read the package lists. The shell manifest gives the
+claim only to a viewer who holds the install and the feature, so the purpose
+goes to nobody who does not see the name. The workbench serves the href with a redirect to the app
 page (``src/app/apps/[id]/page.tsx``).
 
 ⚠️ **The href is outside ``/studio``.** The sidebar drops an install entry
@@ -87,6 +91,8 @@ UNTITLED = "Untitled app"
 MAX_JOBS = 20
 #: The longest verb or app name in a job payload, in characters.
 MAX_LABEL_CHARS = 120
+#: The longest purpose in the nav payload, in characters (STORE-1).
+MAX_PURPOSE_CHARS = 280
 #: The shape of a field key, as ``studio_fields`` checks it.
 _FIELD_KEY_RE = re.compile(NAME_PATTERN, re.ASCII)
 #: The bidi controls (U+202A to U+202E and U+2066 to U+2069).
@@ -98,14 +104,33 @@ def _unsafe(text: str) -> bool:
     return any(ch in _BIDI or unicodedata.category(ch) == "Cc" for ch in text)
 
 
+def _clean_text(value: Any, limit: int) -> str | None:
+    """*value* when it is text: stripped, free of control and bidi characters,
+    and cut to *limit*. None when nothing is left."""
+    if not isinstance(value, str):
+        return None
+    clean = "".join(ch for ch in value if ch not in _BIDI and unicodedata.category(ch) != "Cc")
+    return clean.strip()[:limit].strip() or None
+
+
 def _app_name(manifest: Mapping[str, Any]) -> str | None:
     """The manifest name for a job payload: stripped, free of control and bidi
     characters, and cut to :data:`MAX_LABEL_CHARS`. None when nothing is left."""
-    name = manifest.get("name")
-    if not isinstance(name, str):
-        return None
-    clean = "".join(ch for ch in name if ch not in _BIDI and unicodedata.category(ch) != "Cc")
-    return clean.strip()[:MAX_LABEL_CHARS].strip() or None
+    return _clean_text(manifest.get("name"), MAX_LABEL_CHARS)
+
+
+def _describe() -> bool:
+    """True when the bound tenant of this publish or install is on
+    ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554). Then the nav claim
+    carries the purpose (STORE-1). The org is the bound tenant, never input
+    (R5). It fails closed, so a fault writes main's nav payload."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.studio_flags import code_first_on
+
+        return code_first_on(current_tenant())
+    except Exception:  # fail closed: main's payload
+        return False
 
 
 def app_href(app_id: str) -> str:
@@ -223,19 +248,27 @@ def _field_claims(manifest: Mapping[str, Any]) -> list[Contribution]:
     return out
 
 
-def claims_of(app_id: str, manifest: Mapping[str, Any]) -> list[Contribution]:
+def claims_of(app_id: str, manifest: Mapping[str, Any], *, describe: bool = False) -> list[Contribution]:
     """The claims of a published Studio app: one ``nav`` entry (PKG-8a), one
     ``jobs`` entry for each job of the manifest (PKG-8c), and one ``fields``
     entry for each extension field (PKG-14a-2).
 
     PKG-8d adds the cards, the search and the needs. A bad extension field
-    raises :class:`ContributionRefused`.
+    raises :class:`ContributionRefused`. With *describe* (STORE-1, dark by
+    STU-LAND: :func:`_describe`), the nav entry also holds the ``purpose`` as
+    ``description``. Without it, the nav payload is main's.
     """
     name = manifest.get("name")
     label = name.strip() if isinstance(name, str) and name.strip() else UNTITLED
     href = app_href(app_id)
-    nav = Contribution(point="nav", key=href, payload={
-        "href": href, "label": label, "icon": NAV_ICON, "feature": NAV_FEATURE})
+    payload: dict[str, Any] = {"href": href, "label": label, "icon": NAV_ICON, "feature": NAV_FEATURE}
+    purpose = manifest.get("purpose") if describe else None
+    if isinstance(purpose, str):  # a line break is a space, or the two words join
+        purpose = " ".join(purpose.split())
+    purpose = _clean_text(purpose, MAX_PURPOSE_CHARS)
+    if purpose is not None:
+        payload["description"] = purpose
+    nav = Contribution(point="nav", key=href, payload=payload)
     return [nav, *_job_claims(app_id, manifest), *_field_claims(manifest)]
 
 
@@ -259,7 +292,7 @@ async def keep_private_install(
     *ends_at* is the end date of a new install (PKG-12). A move keeps the
     end date that the install holds, so a move ignores *ends_at*.
     """
-    claims = claims_of(app_id, manifest)
+    claims = claims_of(app_id, manifest, describe=_describe())
     moved = await store.set_version(
         db, app_id=app_id, version=version, scope_subject=owner, scope_kind="private",
         contributions=claims)
@@ -327,7 +360,7 @@ async def keep_scope_install(
     """
     if scope_kind not in ROUTE_KINDS:
         raise store.ScopeRefused("bad_scope", BAD_SCOPE)
-    claims = claims_of(app_id, manifest)
+    claims = claims_of(app_id, manifest, describe=_describe())
     moved = await store.set_version(
         db, app_id=app_id, version=version, scope_subject=scope_subject,
         scope_kind=scope_kind, contributions=claims)
