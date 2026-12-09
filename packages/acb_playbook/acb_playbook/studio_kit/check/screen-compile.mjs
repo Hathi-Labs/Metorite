@@ -154,6 +154,7 @@ var NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${SCREEN_PATH
 var FLAT_NO_SCREEN_LINE = `This draft has no screen. A screen is a file ${FLAT_SCREEN_PATH_SHAPE} of the draft files.`;
 var MAX_CHECK_BODY_BYTES = 16 * 1024;
 var CHECK_RESEND_MS = 90 * 6e4;
+var PROBE_START = Object.freeze({ outcome: null, render: null, runtime: Object.freeze([]), sent: false });
 
 // src/lib/studio/limits.ts
 var STUDIO_LIMITS = {
