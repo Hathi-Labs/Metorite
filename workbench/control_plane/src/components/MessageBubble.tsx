@@ -29,6 +29,7 @@ import type { ToolEvent } from "@/components/MarkdownMessage";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
 import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
+import { splitStepLines, stepAnswer, stepNarrationOn, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
@@ -310,6 +311,30 @@ function MessageBubble({
     });
   }, [message.toolEvents]);
 
+  // Task 5843 (`projects_ai_chat.md` §24.13): the step lines of a turn with
+  // the step-line mark. While the turn works they draw in the flow. After it,
+  // they draw in the trail. The body keeps each segment index, with a step
+  // line's text blank. With no mark, `steps.body` is `message.segments`.
+  const stepsLive = turnIsLive(message);
+  const steps = useMemo(
+    () => splitStepLines(
+      { segments: message.segments, customEvents: message.customEvents },
+      stepsLive,
+    ),
+    [message.segments, message.customEvents, stepsLive],
+  );
+  const stepTrail = !stepsLive && steps.trail.length > 0 ? steps.trail : undefined;
+  // Fix round 3: the flat text of a labelled turn, with no marked line and no
+  // half mark. The body falls back to it, and Copy takes it, so no raw mark
+  // ever draws or leaves the bubble. Any other turn keeps `message.content`.
+  const answerContent = stepNarrationOn(message.customEvents)
+    ? stepAnswer(message.content, stepsLive)
+    : message.content;
+  const trailToolEvents = useMemo(
+    () => (stepTrail ? withStepCutoffs(dedupedToolEvents) : dedupedToolEvents),
+    [stepTrail, dedupedToolEvents],
+  );
+
   // The names this turn's tools printed (WS-27bm S9), built once. The answer
   // gets it as a prop, and a generative-UI `markdown` node reads it through
   // the context. Only a Projects turn builds it: another agent's tools hold
@@ -410,7 +435,7 @@ function MessageBubble({
   const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
   const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
-  const segs = hasRecords ? textSegments(message.segments, message.content) : (message.segments ?? []);
+  const segs = hasRecords ? textSegments(steps.body, answerContent) : (steps.body ?? []);
   const lines = receipts ?? [];
   const stamps = writes.flatMap((e) => {
     const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
@@ -871,10 +896,10 @@ function MessageBubble({
           ThinkingContainer, code blocks, and artifact cards have their own
           visual containers. Only the timestamp and action bar are added. */}
       <MarkdownMessage
-        content={flow ? head : message.content}
+        content={flow ? head : answerContent}
         // In flow order the caret sits on the LAST text block, wherever it is.
         streaming={flow ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
-        toolEvents={dedupedToolEvents}
+        toolEvents={trailToolEvents}
         progressLines={message.progressLines}
         progressNotice={message.progressNotice?.text}
         isThinkingActive={message.isThinkingActive}
@@ -882,7 +907,7 @@ function MessageBubble({
         phaseWord={message.phaseWord}
         quietStep={message.quietStep}
         reasoningBlocks={message.reasoningBlocks}
-        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
+        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : steps.body}
         onChoice={onChoice}
         sessionId={sessionId}
         entityPills={pills}
@@ -895,6 +920,8 @@ function MessageBubble({
         wordForm={usedTasks}
         linkChips={linkChips}
         evidenceFor={evidenceFor}
+        stepLines={stepsLive && steps.lines.length > 0 ? steps.lines : undefined}
+        stepTrail={stepTrail}
       />
       {/* Inline artifact cards — dismissable (persisted), keyed by sha/path. */}
       {(() => {
@@ -973,9 +1000,9 @@ function MessageBubble({
         <div className="flex items-center gap-2 mt-1.5 opacity-100 transition-opacity">
           {/* The hello is words that code wrote, not a model answer: no Copy
               and no feedback under it (BUD-1). */}
-          {message.content.trim() && !isHelloRow(message.id) && (
+          {answerContent.trim() && !isHelloRow(message.id) && (
             <MessageActionBar
-              content={message.content}
+              content={answerContent}
               messageId={message.id}
               role="assistant"
               sessionId={sessionId}
