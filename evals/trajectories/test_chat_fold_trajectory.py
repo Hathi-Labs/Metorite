@@ -308,6 +308,44 @@ def test_a_turn_the_ai_could_not_answer_folds_to_none():
     assert fold_run_events(events) is None
 
 
+def test_step_lines_keep_every_segment_and_the_label():
+    """Task 5843 (projects_ai_chat.md §24.13): a flag-on run sends the
+    `step_narration` label and writes a step line between its steps. The row
+    keeps the label and every segment, and each tool keeps the count of
+    segments at its start. The client splits the step lines out by that
+    count (`lib/stepNarration.ts`), so a reload draws what the live turn drew.
+    A failed turn that sent only the label folds to nothing."""
+    events = [
+        _ev("RUN_STARTED", 1000, runId="r-5843"),
+        _ev("CUSTOM", 1010, name="step_narration", value={"on": True}),
+        _ev("TOOL_CALL_START", 1100, toolCallId="t1", toolCallName="search_company"),
+        _ev("TOOL_CALL_RESULT", 1200, toolCallId="t1", content="4 orders", success=True),
+        _ev("TEXT_MESSAGE_START", 1250, messageId="m-1"),
+        _ev("TEXT_MESSAGE_CONTENT", 1300, messageId="m-1",
+            delta="Found 4 purchase orders. Now opening the newest one."),
+        _ev("TEXT_MESSAGE_END", 1310, messageId="m-1"),
+        _ev("TOOL_CALL_START", 1400, toolCallId="t2", toolCallName="read_email"),
+        _ev("TOOL_CALL_RESULT", 1500, toolCallId="t2", content="PO-1182", success=True),
+        _ev("TEXT_MESSAGE_START", 1550, messageId="m-2"),
+        _ev("TEXT_MESSAGE_CONTENT", 1600, messageId="m-2", delta="The price is 4,250."),
+        _ev("TEXT_MESSAGE_END", 1610, messageId="m-2"),
+        _ev("RUN_FINISHED", 1700),
+    ]
+    folded = fold_run_events(events)
+    assert folded is not None
+    assert folded["agent_state"]["segments"] == [
+        {"id": "m-1", "text": "Found 4 purchase orders. Now opening the newest one."},
+        {"id": "m-2", "text": "The price is 4,250."},
+    ]
+    assert [e["name"] for e in folded["custom_events"]] == ["step_narration"]
+    assert [t.get("segmentCutoff") for t in folded["tool_events"]] == [None, 1]
+    assert fold_run_events([
+        _ev("RUN_STARTED", 1000, runId="r-5843b"),
+        _ev("CUSTOM", 1010, name="step_narration", value={"on": True}),
+        _ev("RUN_ERROR", 2000, code="ai_unavailable", ref="r-5843b", message="x"),
+    ]) is None
+
+
 def test_reasoning_groups_on_paragraph_breaks():
     blocks: list[str] = []
     for chunk in ["First thought", " continues.", "\n\nSecond thought."]:

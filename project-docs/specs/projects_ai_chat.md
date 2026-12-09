@@ -50,7 +50,9 @@ task 4922, slice 2b-1 of task 4348) merged as 8571304d9d (PR 3497). §21.19
 item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
 4348) merged as b8a04e7ce7 (PR 3549). §21.19 item 10 (the run keys under the
 org, task 4923, slice 2b-2b of task 4348) was built 2026-12-08, on a
-branch.** §10 says which
+branch. §24.13 (the step lines of a long turn, task 5843) was built
+2026-12-09 on branch `chat-narration-5843`, dark behind
+`CHAT_STEP_NARRATION_ORGS`.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -6248,6 +6250,11 @@ Every element of an assistant turn is one of four kinds.
    report, a table. At most ONE for an answer, after the text. A list of fewer
    than six items stays Markdown, with no card.
 
+**Amended 2026-12-09 (§24.13, task 5843).** With `CHAT_STEP_NARRATION_ORGS`
+on, a turn has a fifth kind, the STEP LINE: a short line of text between two
+steps. It shows in the flow while the run works, and it folds into the trail
+after the answer. With the flag off, the four kinds above hold as written.
+
 ### 24.3 What is built
 
 | Part | Where | What it does |
@@ -6917,6 +6924,60 @@ write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
 Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
 `MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
 `e2e/chat-receipt-order.spec.ts`.
+
+### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
+
+**Status.** Built 2026-12-09 on branch `chat-narration-5843`. It is dark
+behind `CHAT_STEP_NARRATION_ORGS` (`docs/flag_reload.md`). With the flag off,
+the prompt, the stream and the screen are the same as before.
+
+**The owner's ask.** In a big request of many steps, the chat showed only a
+working trail until the answer. The owner asked for short lines between the
+steps: what a step found, and what comes next. The member then takes part in
+the work, and the screen is not blank. The owner gave the UX decisions to the
+orchestrator.
+
+**The interaction.** A member sends a request that needs three or more steps.
+While the run works, a short muted line comes under the step trail after each
+step. The line says what the step found and what comes next. When the run
+ends, the lines leave the flow and go into the closed step trail, beside their
+steps. The member opens the trail to read them again.
+
+**The rules.**
+
+1. **A step line stays visible while the run works.** A step line is a fifth
+   kind of element (§24.2), in a flagged turn only. Each line is one muted
+   line in the flow, under the trail and above the answer. The step rows stay
+   in the trail.
+2. **The answer is the one answer block.** No step line joins the answer
+   text, live or after a reload.
+3. **After the run, the lines fold into the trail.** Each line sits between
+   the step before it and the step after it. The trail stays closed until the
+   member opens it.
+4. **The rule of a step line.** It is a text segment that a step followed. A
+   tool's `segmentCutoff` is the count of segments when it started, so the
+   client needs no new field. The newest text is the answer until a step
+   follows it. A turn that ended on a step keeps its last text as the answer.
+5. **A one-step turn has no step line.** The prompt asks for no line before
+   the first step, and a text that no step followed is the answer.
+6. **The same on a reload.** The run sends the CUSTOM label event
+   `step_narration`. Both savers keep it on the row with every segment, so a
+   reload splits the turn by the same rule. It is a label, so a row of labels
+   alone is no answer.
+
+**The prompt.** `agent_writing_voice.md` §12 holds the rule and its text. Only
+a web chat run of the orchestrator reads it. A delegated run, a batch run and
+every other agent do not.
+
+**Out of this slice.** WhatsApp gets no step line, because a batch run does
+not read the rule. The saved `content` of a row still joins every segment.
+So Copy and the chat list preview of a reloaded turn hold the step lines too.
+
+**Code.** `acb_skills/step_narration.py` (the flag and the event), the
+executor (`_step_narration_slot`, `_step_narration_block`), the two
+`LABEL_EVENTS` sets, `lib/stepNarration.ts` (the split), `MessageBubble.tsx`
+and `MarkdownMessage.tsx` (the draw). Fences: `tests/unit/test_step_narration.py`,
+`lib/stepNarration.test.ts` and `e2e/chat-step-narration.spec.ts`.
 
 ## 25. The fixed prefix of each request (2026-10-09)
 

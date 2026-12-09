@@ -713,5 +713,5 @@ rules. A step line shows in the flow while the run works. After the answer,
 it folds into the step trail.
 
 **Fence.** `tests/unit/test_step_narration.py` fails when this block and the
-code differ, when the rule enters the core or an overlay, or when a run that
-the flag does not name reads it.
+code differ. It also fails when the rule enters the core or an overlay, or
+when a run that the flag does not name reads it.
