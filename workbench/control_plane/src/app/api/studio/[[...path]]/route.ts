@@ -105,7 +105,9 @@ function refusal(status: number, code: string, message: string, headers?: Record
  * STU-FILE Q6. The upload branch: the origin, the size and the slots, each before the body read. Then the
  * bytes go on whole, with no proof. The gateway runs the door order of Q2.
  */
-async function forwardUpload(req: NextRequest, path: string[], member: string): Promise<NextResponse> {
+async function forwardUpload(
+  req: NextRequest, path: string[], member: string, headers: () => Promise<Record<string, string>>,
+): Promise<NextResponse> {
   if (!sameOrigin(req)) {
     return refusal(403, "cross_origin", "Upload the file from a page of this app.");
   }
@@ -127,7 +129,7 @@ async function forwardUpload(req: NextRequest, path: string[], member: string): 
     }
     const res = await gatewayFetch(buildUpstreamUrl(path, req), {
       method: "POST",
-      headers: await gatewayHeaders({ "Content-Type": "application/octet-stream" }),
+      headers: await headers(),
       body,
       signal: AbortSignal.timeout(120_000),
     });
@@ -180,7 +182,10 @@ async function forward(
   const { path = [] } = await params;
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
-  if (method === "POST" && isUploadPath(path)) return forwardUpload(req, path, me.email);
+  // The identity is resolved above. The upload builds its gateway headers only after its own checks.
+  if (method === "POST" && isUploadPath(path)) {
+    return forwardUpload(req, path, me.email, () => gatewayHeaders({ "Content-Type": "application/octet-stream" }));
+  }
   const upstream = buildUpstreamUrl(path, req);
   try {
     const init: RequestInit = {

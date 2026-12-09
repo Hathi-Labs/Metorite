@@ -61,7 +61,7 @@ import { ACTION_FAILED } from "./TypedActionButton";
 import { unknownActionMessage } from "./doorVet";
 import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
 import {
-  FILE_TOO_LARGE_TO_READ, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
+  FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
   type FileBytes, type FileRef, type UploadedFile,
 } from "./fileRef";
 
@@ -597,11 +597,15 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     // STU-FILE Q6. The upload of one file that the parent picked. `uploadPath` checks the object and the
     // field and encodes each part. The body is the file itself, so the parent holds no copy of the bytes.
     async upload(object: string, field: string, file: Blob & { name?: string }): Promise<UploadedFile> {
-      const url = uploadPath(opts.packageId, object, field, typeof file.name === "string" ? file.name : "");
+      const name = typeof file.name === "string" ? file.name : "";
       let res: Response;
       try {
-        res = await fetchImpl(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-      } catch {
+        // `uploadPath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(uploadPath(opts.packageId, object, field, name), {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+        });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
         throw new DoorReadError(ACTION_FAILED, 0);
       }
       const body: unknown = await res.json().catch(() => ({}));
@@ -619,11 +623,12 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     // STU-FILE Q6 and Q7. The bytes of one file. Only an answer of the serve route passes: it always
     // sends a Content-Disposition. Content-Length comes first, then a read that stops at the cap.
     async file(ref: FileRef): Promise<FileBytes> {
-      const url = servePath(opts.packageId, ref);
       let res: Response;
       try {
-        res = await fetchImpl(url);
-      } catch {
+        // `servePath` checks each part first, so a bad part throws before any fetch.
+        res = await fetchImpl(servePath(opts.packageId, ref), { method: "GET" });
+      } catch (err) {
+        if (err instanceof FileRefError) throw err;
         throw new DoorReadError(ACTION_FAILED, 0);
       }
       if (!res.ok) {
