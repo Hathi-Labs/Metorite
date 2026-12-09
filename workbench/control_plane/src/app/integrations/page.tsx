@@ -181,7 +181,7 @@ function IntegrationsPageInner() {
 
   const actions =
     canManage && !isMobile ? (
-      <div ref={addRef}>
+      <div ref={addRef} data-guide="integrations.add">
         <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
           Add
         </Button>
