@@ -89,6 +89,28 @@ public struct RECT { public int Left; public int Top; public int Right; public i
     $bmp.Dispose()
 }
 
+function Test-Pipe {
+    # CONN-7i: the installed service must serve the setup pipe, and a client
+    # must get a key through it. The command prints "PIPE OK" and nothing of
+    # the key. The service starts the pipe a moment after /health answers.
+    $app = Join-Path $env:ProgramFiles "Tally Bridge"
+    $end = (Get-Date).AddSeconds(30)
+    $out = ""
+    $code = -1
+    while ($true) {
+        $out = (& (Join-Path $app "tally_bridge.exe") setup-pipe-check 2>&1 | Out-String).Trim()
+        $code = $LASTEXITCODE
+        if ($code -eq 0 -and $out -eq "PIPE OK") { break }
+        if ((Get-Date) -ge $end) { break }
+        Start-Sleep -Seconds 2
+    }
+    if ($code -ne 0 -or $out -ne "PIPE OK") {
+        Show-Evidence
+        throw "The setup pipe check failed in 30 s (exit $code): $out"
+    }
+    Write-Host "PASS: the installed service gave a setup key through the pipe (PIPE OK)."
+}
+
 function Test-Window {
     # The installer's last step, as the CI account: a new setup address, then
     # the program with --open-url. Silent setups skip that step.
@@ -97,6 +119,9 @@ function Test-Window {
     Remove-Item $urlFile -ErrorAction SilentlyContinue
     & (Join-Path $app "tally_bridge.exe") setup-link --windows --url-file $urlFile
     if ($LASTEXITCODE -ne 0) { throw "setup-link exited with $LASTEXITCODE." }
+    # CONN-7i: the window starts from this address. The pipe path would put a
+    # key on a command line, where any process can read it, so Test-Pipe proves
+    # the pipe and this proves the window.
     $url = (Get-Content $urlFile -Raw).Trim()
     $tray = Start-Process -FilePath (Join-Path $app "tally_bridge_tray.exe") -PassThru `
         -ArgumentList "--open-url", "`"$url`""
@@ -160,6 +185,7 @@ try {
         throw "The service wrote no $bridgeLog."
     }
     Write-Host "PASS: the installed service runs and answers /health."
+    Test-Pipe
     if ($ShotDir) { Test-Window }
 } finally {
     $unins = Join-Path $env:ProgramFiles "Tally Bridge\unins000.exe"
