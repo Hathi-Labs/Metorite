@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppShell, BarChartCard, Button, CalendarMonth, DataTable, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   DonutChartCard, EmptyState, FilterBar, Input, KanbanBoard, Label, PageHeader, RecordPanel, StatTile, Stepper,
-  ViewSwitcher, useToast,
+  ViewSwitcher, formatMoney, moneyMinor, moneyValue, sumMoney, useToast,
 } from "@cc/ui/blocks";
-import type { StudioDataDoor } from "@cc/ui/blocks";
+import type { MoneyValue, StudioDataDoor } from "@cc/ui/blocks";
 
 /** One purchase request: the fields of data/request.json, with the record id. */
 interface Request {
@@ -14,7 +14,8 @@ interface Request {
   requester?: string;
   vendor?: string;
   quantity?: number;
-  amount?: number;
+  /** A money field: `{minor, currency}`, with `minor` in paise for INR. */
+  amount?: MoneyValue;
   needed_by?: string;
   status?: string;
   reason?: string;
@@ -29,7 +30,8 @@ const STAGES = [
 ];
 
 const stageOf = (id?: string) => STAGES.find((s) => s.id === id) ?? STAGES[0];
-const money = (n?: number) => (typeof n === "number" ? n.toLocaleString("en-IN") : "-");
+// Money shows with formatMoney, and a total adds in paise with sumMoney. Never add moneyValue, which gives rupees.
+const money = (value: unknown) => formatMoney(value) || "-";
 
 export default function Screen({ door }: { door: StudioDataDoor }) {
   const toast = useToast();
@@ -62,10 +64,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const shown = useMemo(() => {
     const text = q.trim().toLowerCase();
     const list = rows.filter((r) => !text || `${r.item} ${r.vendor} ${r.requester}`.toLowerCase().includes(text));
-    return [...list].sort((a, b) => (sort === "amount" ? (b.amount ?? 0) - (a.amount ?? 0) : String(a.needed_by).localeCompare(String(b.needed_by))));
+    return [...list].sort((a, b) => (sort === "amount" ? moneyMinor(b.amount) - moneyMinor(a.amount) : String(a.needed_by).localeCompare(String(b.needed_by))));
   }, [rows, q, sort]);
   const open = rows.find((r) => r.id === openId) ?? null;
-  const openSpend = rows.filter((r) => r.status !== "ordered" && r.status !== "rejected").reduce((n, r) => n + (r.amount ?? 0), 0);
+  const openSpend = sumMoney(rows.filter((r) => r.status !== "ordered" && r.status !== "rejected").map((r) => r.amount));
+  // The chart reads numbers: the total of each vendor, in rupees.
+  const byVendor = Object.entries(
+    rows.reduce<Record<string, unknown[]>>((acc, r) => ({ ...acc, [r.vendor ?? "-"]: [...(acc[r.vendor ?? "-"] ?? []), r.amount] }), {}),
+  ).map(([vendor, amounts]) => ({ vendor, amount: moneyValue(sumMoney(amounts)) }));
 
   const board = (items: Request[]) => (
     <KanbanBoard
@@ -103,7 +109,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             { key: "vendor", header: "Vendor" },
             { key: "status", header: "Status", cell: ({ value }) => stageOf(String(value)).title },
             { key: "needed_by", header: "Needed by" },
-            { key: "amount", header: "Amount", align: "right", cell: ({ value }) => money(Number(value)) },
+            { key: "amount", header: "Amount", align: "right", cell: ({ value }) => money(value) },
           ]}
           data={shown as unknown as Record<string, unknown>[]}
         />
@@ -121,7 +127,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <DonutChartCard title="By stage" data={STAGES.map((s) => ({ name: s.title, value: rows.filter((r) => (r.status ?? "draft") === s.id).length }))} totalLabel="Requests" />
-        <BarChartCard title="Amount by vendor" xKey="vendor" data={Object.entries(rows.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.vendor ?? "-"]: (acc[r.vendor ?? "-"] ?? 0) + (r.amount ?? 0) }), {})).map(([vendor, amount]) => ({ vendor, amount }))} series={[{ key: "amount", label: "Amount" }]} />
+        <BarChartCard title="Amount by vendor" xKey="vendor" data={byVendor} series={[{ key: "amount", label: "Amount" }]} />
       </div>
     </div>
   );
@@ -194,7 +200,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               disabled={!draft.item.trim()}
               onClick={async () => {
                 setAdding(false);
-                await write("object:request.create", { data: { item: draft.item.trim(), vendor: draft.vendor.trim(), amount: Number(draft.amount) || 0, status: "submitted" } }, "Request sent.");
+                const amount = { minor: moneyMinor(draft.amount), currency: "INR" };
+                await write("object:request.create", { data: { item: draft.item.trim(), vendor: draft.vendor.trim(), amount, status: "submitted" } }, "Request sent.");
                 setDraft({ item: "", vendor: "", amount: "" });
               }}
             >

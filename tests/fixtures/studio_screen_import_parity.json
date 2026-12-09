@@ -1,0 +1,123 @@
+{
+  "$comment": "PR 4172 review P2-1: the import check of the gateway (gateway/studio/screen_imports.py) and the esbuild compile of Studio (outsideKit/screenCheck.ts) read each case. refused is what esbuild refuses: [folder path, line, spec], and the spec is null for a computed import. server replaces it for the gateway only where a gap is pinned, and gap says why. Readers: tests/unit/test_studio_screen_imports.py and src/lib/studio/outsideKit/screenCheck.test.ts.",
+  "cases": [
+    {
+      "name": "comments, texts, a regular expression and JSX text hide no import",
+      "files": {
+        "screens/v/index.tsx": "// import x from \"commented\";\n/* import y from \"block\";\n   require(\"block\") */\nimport { useState } from \"react\";\nconst help = \"import z from 'string'\";\nconst re = /import\\(\"x\"\\)/g;\nexport default function S() {\n  const [n] = useState(0);\n  return (\n    <div className=\"p-4\">\n      <p>Don't import from \"Excel\" by hand. It's slow.</p>\n      <a href=\"https://example.test/x\">Read: import the file</a>\n      {n > 1 ? <b>{`${n} rows`}</b> : null}\n    </div>\n  );\n}\nexport const late = () => import(\"left-pad\");\nexport const unused = [help, re];\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          17,
+          "left-pad"
+        ]
+      ]
+    },
+    {
+      "name": "a stray backtick in JSX text hides no later require (review P2-1, fixed)",
+      "files": {
+        "screens/v/index.tsx": "export default function S() {\n  return <p>Press the ` key to open the menu.</p>;\n}\nexport const pkg = require(\"x-pkg\");\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          4,
+          "x-pkg"
+        ]
+      ]
+    },
+    {
+      "name": "two stray backticks in JSX text hide no later import",
+      "files": {
+        "screens/v/index.tsx": "import { Button } from \"@cc/ui/blocks\";\nexport default function S() {\n  return <p>Type ` and then ` to quote.</p>;\n}\nexport * from \"is-odd\";\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          5,
+          "is-odd"
+        ]
+      ]
+    },
+    {
+      "name": "a JSX text line that starts with an import (review P2-1, pinned)",
+      "files": {
+        "screens/v/index.tsx": "export default function S() {\n  return (\n    <p>\n      import x from \"y\"\n    </p>\n  );\n}\n"
+      },
+      "refused": [],
+      "server": [
+        [
+          "pages/v/index.tsx",
+          4,
+          "y"
+        ]
+      ],
+      "gap": "The server reads the line as an import, and esbuild reads JSX text. The cheap fix, a skip of each import inside a brace, makes a worse gap: a quote in JSX text can hide a closing brace, and then the server misses each real import after it. A server problem here asks for a fix that the compile does not need. Write such text in a JSX expression, such as {'import x from \"y\"'}."
+    },
+    {
+      "name": "a static import, a bare import and an export from are refused at their lines",
+      "files": {
+        "screens/v/index.tsx": "import \"left-pad\";\nexport * from \"is-odd\";\nexport { a, b as c } from \"lodash\";\nimport type { Row } from \"type-only\";\nexport type { X } from \"types-x\";\nexport default function S(_row?: Row) { return null; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          1,
+          "left-pad"
+        ],
+        [
+          "pages/v/index.tsx",
+          2,
+          "is-odd"
+        ],
+        [
+          "pages/v/index.tsx",
+          3,
+          "lodash"
+        ]
+      ]
+    },
+    {
+      "name": "a computed import is refused",
+      "files": {
+        "screens/v/index.tsx": "export default function S() { return null; }\nexport const load = (name: string) => import(name);\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          2,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "a relative import resolves in the folder of its screen",
+      "files": {
+        "screens/v/index.tsx": "import { statusOf } from \"./status\";\nimport gone from \"./gone\";\nexport default function S() { return statusOf() + gone; }\n",
+        "screens/v/status.ts": "export const statusOf = () => 1;\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          2,
+          "./gone"
+        ]
+      ]
+    },
+    {
+      "name": "off the code-first fact, a library is refused (review P1-2)",
+      "code_first": false,
+      "files": {
+        "screens/v/index.tsx": "import { format } from \"date-fns\";\nimport { Button } from \"@cc/ui/blocks\";\nexport default function S() { return Button && format; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          1,
+          "date-fns"
+        ]
+      ]
+    }
+  ]
+}

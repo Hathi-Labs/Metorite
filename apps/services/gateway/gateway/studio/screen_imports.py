@@ -144,6 +144,11 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
 #   line starts again.
 # * Each ``{`` finds its ``}`` once, on a stack, while the lexer runs.
 # * Each line finds its first character once (:class:`_Lines`).
+# * P2-1: a template that does not close before the end of the file is a
+#   stray backtick, such as one in the text of a JSX element. esbuild reads
+#   the rest of the file as code, so the lexer does too. A scan from a later
+#   backtick meets the same end, so each later backtick is punctuation, and no
+#   scan to the end of the file starts again.
 #
 # The tokens are three lists, with no object for each token, and a run of
 # punctuation goes into them in one step. So 1 MiB of ``;`` is quick and small.
@@ -181,9 +186,10 @@ _FLAGS = re.compile("[A-Za-z0-9_$\u0080-\uffff]*")
 _NEWLINE = re.compile("\n")
 
 
-def _scan_template(src: str, j: int) -> tuple[int, str, bool]:
+def _scan_template(src: str, j: int) -> tuple[int, str, bool, bool]:
     """Scan a template from *j*, just after a backtick or a ``}``. Answers the
-    index after the end, the text, and True when a ``${`` ends the part."""
+    index after the end, the text, True when a ``${`` ends the part, and True
+    when a backtick or a ``${`` ends it before the end of the file."""
     buf: list[str] = []
     n = len(src)
     while j < n:
@@ -193,12 +199,12 @@ def _scan_template(src: str, j: int) -> tuple[int, str, bool]:
             j += 2
             continue
         if ch == "`":
-            return j + 1, "".join(buf), False
+            return j + 1, "".join(buf), False, True
         if src.startswith("${", j):
-            return j + 2, "".join(buf), True
+            return j + 2, "".join(buf), True, True
         buf.append(ch)
         j += 1
-    return n, "".join(buf), False
+    return n, "".join(buf), False, False
 
 
 def _scan_text(src: str, i: int) -> tuple[int, str]:
@@ -286,6 +292,7 @@ def _lex(src: str) -> _Lexed:
     holes: list[int] = []  # the brace depth at each open ${ of a template
     depth = 0
     no_regex_before = -1  # a / before this index is punctuation: the rest of its line holds no regex
+    stray_tick = False  # a template ran to the end of the file: each later backtick is punctuation
     step, step_no_regex = _STEP.match, _STEP_NO_REGEX.match
     pos, n = 0, len(src)
     while pos < n:
@@ -324,16 +331,7 @@ def _lex(src: str) -> _Lexed:
             pos += 1
         elif group == "close" or group == "tick":
             # A template, or the part of a template after a ${} closes.
-            if group == "close":
-                holes.pop()
-            end, text, hole = _scan_template(src, pos + 1)
-            if group == "tick":
-                add_kind("tplx" if hole else "tpl")
-                add_value(text)
-                add_start(pos)
-            if hole:
-                holes.append(depth)
-            pos = end
+            pos, stray_tick = _template(src, pos, group == "tick", lx, holes, depth, stray_tick)
         elif group == "text":
             end, text = _scan_text(src, pos)
             add_kind("str")
@@ -348,6 +346,27 @@ def _lex(src: str) -> _Lexed:
         else:
             pos, no_regex_before = _slash(src, pos, lx, no_regex_before)
     return lx
+
+
+def _template(src: str, pos: int, tick: bool, lx: _Lexed, holes: list[int], depth: int,
+              stray_tick: bool) -> tuple[int, bool]:
+    """Read the template at the backtick at *pos* (*tick*), or the part of a
+    template after the ``}`` at *pos* that closes a ``${``. Answers the index
+    after it, and True once a backtick was stray (P2-1)."""
+    if tick and stray_tick:  # a backtick after a stray one
+        lx.add("punct", "`", pos)
+        return pos + 1, True
+    if not tick:
+        holes.pop()
+    end, text, hole, closed = _scan_template(src, pos + 1)
+    if tick and not closed:  # a stray backtick
+        lx.add("punct", "`", pos)
+        return pos + 1, True
+    if tick:
+        lx.add("tplx" if hole else "tpl", text, pos)
+    if hole:
+        holes.append(depth)
+    return end, stray_tick
 
 
 def _slash(src: str, pos: int, lx: _Lexed, no_regex_before: int) -> tuple[int, int]:
