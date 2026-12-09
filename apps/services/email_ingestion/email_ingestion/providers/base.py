@@ -557,7 +557,7 @@ class MailInvite:
     (WS-CAL CE-16i item 1).
 
     ``auth_results`` is the FIRST ``Authentication-Results`` header of the
-    mail, or None. ``email_ingestion.sender_auth.verdict`` reads it. A
+    mail, or None. ``sender_auth.verdict`` reads it. A
     stranger writes ``text``, so it is data only.
     """
 
