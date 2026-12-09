@@ -176,22 +176,30 @@ def test_the_install_steps_run_in_an_order_that_works():
     steps = [_step(ln) for ln in _section("Run")]
     order = ["--startup auto install", "failure TallyBridge", "failureflag TallyBridge 1",
              "apply-windows --windows", "start", "setup-link --windows --wait --url-file",
-             "{code:SetupUrl}"]
+             "--open-url"]
     found = [next(i for i, s in enumerate(steps) if s.startswith(o)) for o in order]
     assert found == sorted(found), steps
 
 
 def test_the_page_opens_as_the_person_who_signed_in():
     """Review finding 7: the elevated step only writes the address. The page
-    opens through the shell as the original user, never as the admin."""
-    last = _section("Run")[-1]
-    assert last.startswith('Filename: "{code:SetupUrl}"')
-    for flag in ("shellexec", "runasoriginaluser", "postinstall", "nowait"):
-        assert flag in last
+    opens as the original user, never as the admin. CONN-7g: the program
+    shows it in its own window (``--open-url``), not the shell's browser."""
+    run = _section("Run")
+    with_url, without = run[-2], run[-1]
+    exe = r'Filename: "{app}\tally_bridge_tray.exe"'
+    assert with_url.startswith(exe) and without.startswith(exe)
+    assert 'Parameters: "--open-url ""{code:SetupUrl}"""' in with_url
+    for line in (with_url, without):
+        for flag in ("runasoriginaluser", "postinstall", "nowait"):
+            assert flag in line
+        assert "shellexec" not in line
     assert "function SetupUrl" in ISS and r"{tmp}\setup-url.txt" in ISS
-    # Verifier note N1: no address file (the bridge did not start), no step.
-    assert last.endswith("Check: HasSetupUrl") and "function HasSetupUrl: Boolean" in ISS
-    assert not any("--open" in ln for ln in _section("Run"))
+    # Verifier note N1: no address file (the bridge did not start), so the
+    # program starts with no address.
+    assert with_url.endswith("Check: HasSetupUrl") and without.endswith("Check: not HasSetupUrl")
+    assert "function HasSetupUrl: Boolean" in ISS
+    assert not any("setup-link" in ln and "--open" in ln for ln in run)
 
 
 def test_the_uninstall_undoes_every_change():

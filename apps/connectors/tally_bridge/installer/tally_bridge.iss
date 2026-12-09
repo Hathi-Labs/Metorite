@@ -40,10 +40,11 @@ Filename: "{app}\tally_bridge.exe"; Parameters: "apply-windows --windows"; Flags
 Filename: "{app}\tally_bridge.exe"; Parameters: "set-installer-sid --windows --from-session"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge_service.exe"; Parameters: "start"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge.exe"; Parameters: "setup-link --windows --wait --url-file ""{tmp}\setup-url.txt"""; Flags: runhidden waituntilterminated
-; The icon starts now for the person who ran the setup, and not as administrator.
-Filename: "{app}\tally_bridge_tray.exe"; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Show the Tally Bridge icon"
-; The page opens as the person who signed in, never in the administrator's browser.
-Filename: "{code:SetupUrl}"; Flags: shellexec runasoriginaluser postinstall nowait skipifsilent; Description: "Open the setup page"; Check: HasSetupUrl
+; The program starts now for the person who ran the setup, and not as
+; administrator. CONN-7g: it shows the setup page in its own window (the
+; browser only when WebView2 is missing), never in the administrator's browser.
+Filename: "{app}\tally_bridge_tray.exe"; Parameters: "--open-url ""{code:SetupUrl}"""; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Open the connector and its setup"; Check: HasSetupUrl
+Filename: "{app}\tally_bridge_tray.exe"; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Show the connector icon"; Check: not HasSetupUrl
 
 ; TLY-3: the tray icon starts at each sign-in, for every user of this PC.
 [Registry]

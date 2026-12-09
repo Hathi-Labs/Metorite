@@ -118,6 +118,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "due_at": { label: "Due", kind: "date" },
   "duplicate of": { label: "Duplicate of", kind: "task" },
   "email": { label: "Email", kind: "person" },
+  // SW-121c: the end of a stand-in record, a day and its zone, or "No end date".
+  "ends": { label: "Ends" },
   "ends_on": { label: "Ends", kind: "date" },
   "energy": { label: "Energy", kind: "words" },
   "estimate_mins": { label: "Estimate", kind: "minutes" },
@@ -140,6 +142,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "folder": { label: "Folder" },
   "from": { label: "From", kind: "task" },
   "gives access to": { label: "Gives access to" },
+  // SW-121c: the member whose agent questions a stand-in answers.
+  "giver": { label: "Questions for" },
   "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
@@ -247,6 +251,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "stage": { label: "Stage" },
   // WS-CRM CRM-M3a: each stage of a new pipeline, in order.
   "stage N": { label: "Stage", plural: "Stages" },
+  // SW-121c: the admin who answers agent questions for the member.
+  "stand_in": { label: "Answered by" },
   "start": { label: "Start", kind: "date" },
   "start_date": { label: "Start", kind: "date" },
   // WS-CRM CRM-M3a: where a new pipeline starts, "new" or "a copy of X".

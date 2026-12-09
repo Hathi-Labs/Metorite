@@ -203,5 +203,15 @@ jobs:
       - name: Install it, start the service and read /health
         shell: pwsh
         run: |
-          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe
+          & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe -ShotDir "$env:RUNNER_TEMP\window-shots"
           if (-not $?) { throw "smoke.ps1 failed" }
+
+      # CONN-7g: the captures of the window, for the owner's preview.
+      - name: Upload the window captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tally-bridge-window-shots
+          path: ${{ runner.temp }}/window-shots
+          if-no-files-found: warn
+          retention-days: 7
