@@ -442,8 +442,9 @@ def _render(name: str, got: Extracted, offset: int) -> str:
         )
     if got.stopped:
         of = f" of {got.total}" if got.total else ""
+        limit = "the text limit" if getattr(got, "limit", "") == "text" else "a limit"
         lines.append(
-            f"[The read stopped at a limit after {count}{of}. Say so to the member, "
+            f"[The read stopped at {limit} after {count}{of}. Say so to the member, "
             "and do not guess at the rest.]"
         )
     return "\n".join(lines)

@@ -4762,7 +4762,8 @@ On the host, 60,000 more rows with a shared string each cost Python about
    UTF-8 only, with no DTD. It keeps the `xl/` path rule, and reads each part
    once.
 3. **The numbers are those of §7.10.** The engine reads every row, and the
-   shared reader stops at 5,000 rows. So the shared reader has smaller caps:
+   shared reader stops at 200,000 rows or 250,000 cells (CAPS-4, task 5431,
+   raised it from 5,000 rows). So the shared reader has smaller caps:
    5,000 entries and 20 MB for a part.
 4. **The end record gives the count of entries.** zipfile makes an object
    for each entry at open. A directory of 500,000 entries would cost hundreds
