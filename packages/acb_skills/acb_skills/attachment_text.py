@@ -129,6 +129,7 @@ __all__ = [
     "AttachmentRefused",
     "Extracted",
     "ReaderBusy",
+    "extract_slides",
     "extract_table",
     "extract_text",
     "text_state",
@@ -1878,9 +1879,39 @@ class _Counted:
 class _Drawing(_Body):
     """The text of a slide or a notes page. DrawingML names its paragraph,
     run text, break and table as Word does (``p``, ``t``, ``br``, ``tbl``,
-    ``tr``, ``tc``), so the Word body reads it. A field is muted."""
+    ``tr``, ``tc``), so the Word body reads it. A field is muted.
+
+    ``levels`` holds the bullet level (``a:pPr lvl``, 0 to 8) of each line in
+    ``lines``, so a viewer can keep the nesting (FV-2). The text is the same.
+    """
 
     _MUTED = frozenset({"fld"})
+
+    def __init__(self, max_paragraphs: int | None = None) -> None:
+        super().__init__(max_paragraphs)
+        self.levels: list[int] = []
+        self._para_levels: list[int] = []
+        self._emit_level = 0
+
+    def start(self, name: str, attrs: dict[str, str]) -> None:
+        local = _local(name)
+        if local == "p":
+            self._para_levels.append(0)
+        elif local == "pPr" and self._para_levels:
+            raw = _attr(attrs, "lvl") or ""
+            if _INDEX_RE.fullmatch(raw):
+                self._para_levels[-1] = min(int(raw), 8)
+        super().start(name, attrs)
+
+    def _end_paragraph(self) -> None:
+        self._emit_level = self._para_levels.pop() if self._para_levels else 0
+        super()._end_paragraph()
+        self._emit_level = 0
+
+    def _emit(self, line: str) -> None:
+        if line:
+            super()._emit(line)
+            self.levels.append(self._emit_level)
 
 
 class _SlideIds:
@@ -1960,6 +1991,10 @@ class _Deck:
         self.counted = _Counted(self.body)
         self.slides = 0
         self.cut = False
+        #: For each slide: the index of its ``## Slide`` line, and the index
+        #: of its ``### Notes`` line or ``None``. The structured read (FV-2)
+        #: cuts ``body.lines`` at these, so it reads the same parse.
+        self.heads: list[list[int | None]] = []
 
     def full(self) -> bool:
         return self.cut or self.counted.stopped or self.body.full()
@@ -1989,6 +2024,7 @@ def _read_deck(zf: zipfile.ZipFile, deadline: _Deadline, deck: _Deck) -> int:
     over = total > MAX_PPTX_SLIDES
     parts = parts[:MAX_PPTX_SLIDES]
     for number, part in enumerate(parts, 1):
+        deck.heads.append([len(deck.body.lines), None])
         deck.body._emit(f"## Slide {number}")
         deck.part(zf, part, deadline, budget)
         deck.slides = number
@@ -2001,25 +2037,21 @@ def _read_deck(zf: zipfile.ZipFile, deadline: _Deadline, deck: _Deck) -> int:
         if notes and notes[0] not in parts:
             head = len(deck.body.lines)
             deck.body._emit("### Notes")
+            deck.heads[-1][1] = head
             deck.part(zf, notes[0], deadline, budget)
             if len(deck.body.lines) == head + 1:  # a notes page with no text
                 deck.body.lines.pop()
+                deck.body.levels.pop()
                 deck.body.chars -= len("### Notes") + 1
+                deck.heads[-1][1] = None
         if deck.full():
             break
     deck.cut = deck.cut or over
     return total
 
 
-def _pptx_text(data: bytes, deadline: _Deadline) -> Extracted:
-    """The text of each slide in order, then its speaker notes.
-
-    The zip and XML helpers of a Word document, with no new dependency. Each
-    part unpacks into the parse (:func:`_stream_xml`), inside one budget of
-    :data:`MAX_PPTX_XML_BYTES`. A bomb, :data:`MAX_OFFICE_ELEMENTS`,
-    :data:`MAX_PPTX_PARAGRAPHS`, :data:`MAX_PPTX_SLIDES` and
-    :data:`MAX_EXTRACT_CHARS` each stop the read and set ``stopped``.
-    """
+def _open_deck(data: bytes, deadline: _Deadline) -> tuple[_Deck, int]:
+    """One capped read of a deck. Returns the deck and its slide count."""
     deck = _Deck()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -2031,11 +2063,81 @@ def _pptx_text(data: bytes, deadline: _Deadline) -> Extracted:
         raise
     except Exception:  # every parser failure is one clean refusal
         raise AttachmentRefused(_not_readable(_POWERPOINT)) from None
+    return deck, total
+
+
+def _pptx_text(data: bytes, deadline: _Deadline) -> Extracted:
+    """The text of each slide in order, then its speaker notes.
+
+    The zip and XML helpers of a Word document, with no new dependency. Each
+    part unpacks into the parse (:func:`_stream_xml`), inside one budget of
+    :data:`MAX_PPTX_XML_BYTES`. A bomb, :data:`MAX_OFFICE_ELEMENTS`,
+    :data:`MAX_PPTX_PARAGRAPHS`, :data:`MAX_PPTX_SLIDES` and
+    :data:`MAX_EXTRACT_CHARS` each stop the read and set ``stopped``.
+    """
+    deck, total = _open_deck(data, deadline)
     stopped = deck.full()
     return Extracted(
         text="\n".join(deck.body.lines)[:MAX_EXTRACT_CHARS], kind="pptx", unit="slide",
         read=deck.slides, total=total, stopped=stopped,
     )
+
+
+#: The slides that the viewer shows, at most (FV-2).
+SLIDES_MAX_SHOWN = 200
+
+
+@dataclass(frozen=True)
+class Slides:
+    """A deck as slides: ``number``, ``title``, ``paragraphs`` (``text`` and
+    ``level``) and ``notes`` for each. ``total`` is the slide count of the
+    deck, and ``stopped`` says that a cap ended the read early."""
+
+    slides: list[dict[str, Any]]
+    total: int
+    stopped: bool
+
+
+def extract_slides(
+    data: bytes, suffix: str = ".pptx", *, seconds: float | None = None,
+    max_slides: int = SLIDES_MAX_SHOWN,
+) -> Slides:
+    """The slides of a deck, from the SAME parse as :func:`extract_text`.
+
+    The title of a slide is its first line of text. The size cap, the magic
+    check, the deadline and the refusal sentences are those of
+    :func:`extract_text`.
+    """
+    kind = suffix.lower()
+    if kind != ".pptx":
+        raise AttachmentRefused(unsupported_sentence(kind))
+    if len(data) > MAX_FILE_BYTES:
+        raise AttachmentRefused(
+            f"This file is {len(data)} bytes, and I read files of at most "
+            f"{MAX_FILE_BYTES} bytes."
+        )
+    _check_magic(data, kind)
+    deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
+    deck, total = _open_deck(data, deadline)
+    lines, levels = deck.body.lines, deck.body.levels
+    slides: list[dict[str, Any]] = []
+    for i, (head, notes_at) in enumerate(deck.heads[:max_slides]):
+        end = deck.heads[i + 1][0] if i + 1 < len(deck.heads) else len(lines)
+        body_end = notes_at if notes_at is not None else end
+        paragraphs = [
+            {"text": lines[j].translate(_CONTROLS), "level": levels[j]}
+            for j in range(head + 1, body_end)
+        ]
+        notes = [] if notes_at is None else [
+            lines[j].translate(_CONTROLS) for j in range(notes_at + 1, end)
+        ]
+        slides.append({
+            "number": i + 1,
+            "title": paragraphs[0]["text"] if paragraphs else "",
+            "paragraphs": paragraphs[1:],
+            "notes": notes,
+        })
+    return Slides(slides=slides, total=total, stopped=deck.full())
 
 
 # ── .pdf ────────────────────────────────────────────────────────────────────

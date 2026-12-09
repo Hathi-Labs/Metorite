@@ -115,6 +115,7 @@ __all__ = [
     "parse_bounded",
     "read_attachment",
     "read_attachment_bytes",
+    "slides_bounded",
     "table_bounded",
     "upload_paths_exist",
 ]
@@ -383,6 +384,14 @@ async def table_bounded(data: bytes, suffix: str) -> attachment_text.Table | str
     so the viewer route can never run more parses than the chat. It never raises.
     """
     return await _parse_text(data, suffix, None, attachment_text.extract_table)
+
+
+async def slides_bounded(data: bytes, suffix: str) -> attachment_text.Slides | str:
+    """The slides of a deck, or a sentence that says why there are none (FV-2).
+
+    The same bounded pool, slot and deadline as :func:`parse_bounded`.
+    """
+    return await _parse_text(data, suffix, None, attachment_text.extract_slides)
 
 
 async def _parse_text(

@@ -24,6 +24,7 @@ export type ArtifactKind =
   | "pdf"
   | "docx"
   | "sheet"
+  | "deck"
   | "text"
   | "binary";
 
@@ -130,6 +131,8 @@ export function classifyArtifact(
   // FV-1: a workbook, a CSV and a TSV open as a grid. The server parses them
   // (`?format=table`), so this comes BEFORE the code and text lists.
   if (SHEET_EXTS.has(ext)) return "sheet";
+  // FV-2: a deck opens slide by slide, parsed by the server (`?format=slides`).
+  if (ext === "pptx") return "deck";
   if (CODE_EXTS.has(ext)) return "code";
   if (IMAGE_EXTS.has(ext)) return "image";
   if (TEXT_EXTS.has(ext) || mimeType.startsWith("text/")) return "text";
