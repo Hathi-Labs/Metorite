@@ -879,7 +879,9 @@ def test_a_need_filled_twice_is_a_core_tool_candidate(runs_world, monkeypatch) -
         await built(w.b, ZED, w.chat_zed, other_org)
         await built(w.b, ZED, w.chat_zed, "another need of b")
         for outcome in ("no_match", "declined", "build_failed", "reuse"):
-            await _record_gap(w.a, ANA, w.chat_ana, need=not_built, outcome=outcome)
+            # Each row carries an app id, so only the outcome filter keeps it out.
+            await _record_gap(w.a, ANA, w.chat_ana, need=not_built, outcome=outcome,
+                              app_id=str(uuid.uuid4()))
         async with tenant_session(w.a) as db:
             summary = await gaps_store.gap_summary(db)
         token = bind_tenant(w.a)
