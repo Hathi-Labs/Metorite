@@ -4,7 +4,7 @@ Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``. Code:
 ``gateway/studio/files_store.py`` (slice 1), ``gateway/studio/objects_store.py``
 (``_apply_write``, the claim and the release, slice 3) and
 ``gateway/routes/studio/files.py`` (the serve route, slice 4), over the
-migrations that add the upload columns and the rate index (660 and 661 at
+migrations that add the upload columns and the rate index (663 and 664 at
 build), found by CONTENT, never by number (R1). The hermetic twins are
 ``tests/unit/test_studio_record_files.py`` and
 ``tests/unit/test_studio_file_field_check.py``.
@@ -427,7 +427,7 @@ _RAW_INSERT = (
 
 
 def test_r8_the_checks_refuse_each_bad_row(world) -> None:
-    """STU-FILE Q4. Each CHECK of 660 refuses its row, as the admin, so RLS
+    """STU-FILE Q4. Each CHECK of 663 refuses its row, as the admin, so RLS
     plays no part. A good staged upload and a good render pass."""
     staged = dict(org=world.a, p=world.pid, o=world.inv, r=None, s=3, c=None, src="upload",
                   k=_key(world.a), h="a" * 64, rel=None)
@@ -447,7 +447,7 @@ def test_r8_the_checks_refuse_each_bad_row(world) -> None:
     for change, check in (
             ({"r": None}, "studio_record_files_staged"),            # a staged render
             ({"rel": now}, "studio_record_files_released"),         # a released render
-            # A NULL source is a render from before 660, so it fails closed.
+            # A NULL source is a render from before 663, so it fails closed.
             ({"src": None, "r": None}, "studio_record_files_staged"),
             ({"src": None, "rel": now}, "studio_record_files_released"),
             # A render never holds a key, and an upload never holds bytes.
@@ -987,7 +987,7 @@ def test_r8_a_replace_and_a_clear_release_the_old_upload_and_keep_a_render_row(w
     upload of the field. A render row of another field is never released: the
     sweep of D13c-3 owns it. A field that the write does not name keeps its
     file. Mutation: drop ``source = 'upload'`` from the release, and the render
-    case goes red with the CHECK of 660."""
+    case goes red with the CHECK of 663."""
     async def stage() -> tuple[str, str, str]:
         return (await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
                 await _stage(world.a, OWEN, world.pid, world.inv, "pdf"),
@@ -1422,7 +1422,7 @@ def test_r8_an_upload_row_follows_the_visible_field_across_publishes(
 
 def test_r8_a_render_row_with_no_source_and_no_version_stays_closed_to_a_viewer(
         world, installed, staff) -> None:
-    """A render row from before 660 holds no source and no version. The rule
+    """A render row from before 663 holds no source and no version. The rule
     of D13c-3 still closes it to each viewer, and the owner reads it."""
     async def go() -> tuple[Any, Any]:
         async with tenant_session(world.a) as db:

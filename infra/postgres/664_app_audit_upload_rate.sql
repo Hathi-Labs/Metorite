@@ -1,5 +1,5 @@
 -- ============================================================================
--- 661_app_audit_upload_rate.sql — the index of the upload rate of a Studio
+-- 664_app_audit_upload_rate.sql — the index of the upload rate of a Studio
 -- file (WS-STU STU-FILE, slice 1, task 5769).
 --
 -- What: one partial btree index on `app_audit`.
@@ -33,9 +33,10 @@
 -- Depends on: 114 (`app_audit`, with `app_id`, `user_email`, `at` and
 -- `detail`).
 --
--- The number is taken at build time (R1): 661, on 2026-12-09, right after
--- 660. Check it again at merge (scripts/premerge.sh). The tests find this
--- file by CONTENT (`studio_upload_rate_idx`), never by number.
+-- The number is taken at build time (R1): 661 on 2026-12-09. Main then took
+-- 661, so it moved to 664 the same day, right after 663. Check it again at
+-- merge (scripts/premerge.sh). The tests find this file by CONTENT
+-- (`studio_upload_rate_idx`), never by number.
 -- ============================================================================
 
 -- Drop the leftover of a failed CONCURRENTLY build.
