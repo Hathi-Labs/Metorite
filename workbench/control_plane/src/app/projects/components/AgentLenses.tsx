@@ -903,9 +903,17 @@ export function AgentLenses({
       if (!model || !board) return [];
       const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
       // AMR-20c: on the whole map, the Health line names the machines of the sessions the map shows.
-      return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false, mapSessions: shape?.sessions });
+      // AMR-16: the wait share counts everyone the viewer sees, so a People choice hides it.
+      return programStrip(inScope, board, {
+        nowMs,
+        truncated: shown ? sessionsCut(shown) : false,
+        mapSessions: shape?.sessions,
+        waitShare: map?.waitShare ?? null,
+        peopleFiltered: Boolean(scope),
+        admin: map?.viewer === "admin",
+      });
     },
-    [model, board, scope, nowMs, shown, shape],
+    [model, board, scope, nowMs, shown, shape, map?.waitShare, map?.viewer],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -1137,6 +1145,8 @@ export function AgentLenses({
           onFind={setFind}
           advice={map?.advice ?? null}
           adviceOwner={projectId ? { email: mine, projectId } : null}
+          waitShare={map?.waitShare ?? null}
+          admin={map?.viewer === "admin"}
         />
         {truncated}
         {sheet}
