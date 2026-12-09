@@ -1750,7 +1750,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 
 | Mode | BC credential type | The wire | Decision |
 |---|---|---|---|
-| `basic` | `NavUserPassword` or `AccessControlService` | HTTP Basic: the BC user name, and the web service access key as the password. A BC password is the same wire | **The default** (BC-OP-BJ1, task 5793). The setting default is `basic`, and the setup page shows it first, as "BC user and web service key (recommended)". Bjain uses `NavUserPassword` (§3.8.15.11) |
+| `basic` | `NavUserPassword` or `AccessControlService` | HTTP Basic: the BC user name, and the web service access key as the password. A BC password is the same wire | **The default** (BC-OP-BJ1, task 5793). The setting default is `basic`, and the setup page shows it first, as "BC user and key (recommended)". Bjain uses `NavUserPassword` (§3.8.15.11) |
 | `windows` | `Windows` | Negotiate (Kerberos or NTLM) with a domain user and its password, through `pyspnego` | The second choice. It stays in the code and on the page. A saved `windows` value stays `windows` |
 
 - **Microsoft facts (read 2026-12-08).** "Web services authentication" says that Microsoft deprecated access keys (Basic auth) in October 2022, and that BC online does not take them. The endpoint page for on-premises still names "Basic authentication. Username and web service access key as password" as the sign-in of the on-premises API. "Deprecated features in the application" names no removal of the key on-premises. So the build takes the key as supported on-premises. BC-Q2 asks which type Bjain uses.
