@@ -884,7 +884,7 @@ export class TransferAnswer {
  * a `blob:` URL of this origin carries no `Content-Security-Policy: sandbox` and no `nosniff`, so the
  * browser must never render it. The name of the download keeps the extension.
  */
-export function saveBytes(file: FileBytes): void {
+export function saveBytes(file: FileBytes): () => void {
   const url = URL.createObjectURL(new Blob([file.bytes], { type: "application/octet-stream" }));
   const a = document.createElement("a");
   a.href = url;
@@ -894,7 +894,28 @@ export function saveBytes(file: FileBytes): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  let live = true;
+  const revoke = () => {
+    if (!live) return;
+    live = false;
+    URL.revokeObjectURL(url);
+  };
+  setTimeout(revoke, 60_000);
+  return revoke;
+}
+
+/** STU-FILE Q6 (verifier P2-2). The most `blob:` URLs of downloads that one frame keeps alive. */
+export const LIVE_DOWNLOADS = 2;
+/** STU-FILE Q6. The reason of a download that no click of the member started. */
+export const DOWNLOAD_CLICK_REASON = "A download starts only from a click in the screen.";
+
+/**
+ * True while the page has the transient activation of a click. A click in the frame gives it to the parent too.
+ * A browser with no `navigator.userActivation` cannot tell, so it allows the download.
+ */
+export function hasActivation(): boolean {
+  const ua = typeof navigator !== "undefined" ? (navigator as { userActivation?: { isActive: boolean } }).userActivation : undefined;
+  return ua ? ua.isActive : true;
 }
 
 /** The ref of a file call, or `door_refused` with the sentence of the path rule. */
@@ -920,8 +941,13 @@ export interface ScreenDispatcherOptions {
   picker?: ScreenFilePicker;
   /** STU-FILE Q6. The thumbnail of a picked file. Default: `makeThumbnail` (a Worker of the parent). */
   thumbnail?: (file: Blob) => Promise<ArrayBuffer | null>;
-  /** STU-FILE Q6. Save the bytes of a file to the disk. Default: {@link saveBytes}. */
-  save?: (file: FileBytes) => void;
+  /**
+   * STU-FILE Q6. Save the bytes of a file to the disk. Default: {@link saveBytes}. It may give back a function that
+   * frees the `blob:` URL. The dispatcher keeps at most {@link LIVE_DOWNLOADS} alive, and frees each one at dispose.
+   */
+  save?: (file: FileBytes) => (() => void) | void;
+  /** STU-FILE Q6. True while the page has the activation of a click. Default: {@link hasActivation}. */
+  activation?: () => boolean;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -967,6 +993,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
+  // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
+  let downloading = false;
+  const liveSaves: (() => void)[] = [];
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
@@ -1073,11 +1102,15 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }, gone);
     },
     // STU-FILE Q6. The parent reads the file through the same checks as `door.file`, then saves it with a
-    // hidden link of its own. The frame gets `true`, and no byte.
+    // hidden link of its own. The frame gets `true`, and no byte. A download needs the activation of a click in
+    // the frame, and one runs at a time, so a screen cannot fill the disk of the member.
     "door.download": (args, gone) => {
       const ref = refOf(args[0]);
+      if (!(opts.activation ?? hasActivation)()) throw new BridgeCallError("door_refused", DOWNLOAD_CLICK_REASON);
       const read = opts.door.file;
       if (!read) throw new BridgeCallError("door_refused", NO_FILE_REASON);
+      if (downloading) throw new BridgeCallError("runtime_busy");
+      downloading = true;
       return reads.run(async () => {
         let got: FileBytes;
         try {
@@ -1087,9 +1120,15 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         }
         if (gone.aborted) throw gone.reason;
         if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
-        (opts.save ?? saveBytes)(got);
+        const free = (opts.save ?? saveBytes)(got);
+        if (typeof free === "function") {
+          liveSaves.push(free);
+          while (liveSaves.length > LIVE_DOWNLOADS) (liveSaves.shift() as () => void)();
+        }
         return true;
-      }, gone);
+      }, gone).finally(() => {
+        downloading = false;
+      });
     },
     "nav.open": async (args) => {
       const href = args[0];
@@ -1135,6 +1174,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
       live.clear();
       reads.dispose();
+      for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),
   });

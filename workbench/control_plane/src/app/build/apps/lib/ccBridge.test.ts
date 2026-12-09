@@ -17,6 +17,8 @@ import {
   NO_ASK_REASON,
   NO_PICKER_REASON,
   TransferAnswer,
+  DOWNLOAD_CLICK_REASON,
+  LIVE_DOWNLOADS,
   saveBytes,
   type ScreenFilePicker,
   SCREEN_CALL_LIMITS,
@@ -1013,7 +1015,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
   it("door.file and door.download refuse an answer with no Content-Disposition", async () => {
     const { door, urls } = realOver(() => new Response(JSON.stringify({ records: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const saved: FileBytes[] = [];
-    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => saved.push(f) });
+    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => { saved.push(f); } });
     await expect(d({ method: "door.file", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
     await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
     expect(saved).toEqual([]);
@@ -1054,7 +1056,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
       file: async () => ({ name: "proof.pdf", mime: "application/pdf", size: 3, bytes: new Uint8Array([1, 2, 3]).buffer }) };
     const saved: FileBytes[] = [];
-    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => saved.push(f) });
+    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => { saved.push(f); } });
     await expect(d({ method: "door.download", args: [REF] })).resolves.toBe(true);
     expect(saved.map((f) => [f.name, f.mime, f.bytes.byteLength])).toEqual([["proof.pdf", "application/pdf", 3]]);
   });
@@ -1202,5 +1204,52 @@ describe("saveBytes (STU-FILE Q6)", () => {
     }
     expect(made.map((b) => b.type)).toEqual(["application/octet-stream"]);
     expect(clicked).toEqual([{ href: "blob:x/1", download: "proof.html" }]);
+  });
+});
+
+// Verifier P2-2 (task 5775). A download needs the activation of a click, one runs at a time, and the frame keeps at
+// most LIVE_DOWNLOADS blob URLs alive. Mutations (2026-12-09): drop the activation check -> "refuses a download with no
+// click" turns red. Drop `downloading` -> "one download at a time" turns red. Drop the shift -> "bounds the live
+// Blobs" turns red.
+describe("door.download is bounded (STU-FILE Q6)", () => {
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const REF = { object: "expense", record: RID, field: "receipt", id: FID };
+  const file = { name: "a.pdf", mime: "application/pdf", size: 1, bytes: new ArrayBuffer(1) };
+
+  it("refuses a download with no click, and reads nothing", async () => {
+    let reads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => { reads += 1; return file; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => false, save: () => undefined });
+    await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: DOWNLOAD_CLICK_REASON });
+    expect(reads).toBe(0);
+  });
+
+  it("runs one download at a time", async () => {
+    let open: () => void = () => undefined;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: () => new Promise((r) => { open = () => r(file); }) };
+    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, save: () => undefined, limits: { calls_per_second: 1000 } });
+    const first = d({ method: "door.download", args: [REF] });
+    expect(await codeOf(d({ method: "door.download", args: [REF] }))).toBe("runtime_busy");
+    open();
+    await expect(first).resolves.toBe(true);
+    const again = d({ method: "door.download", args: [REF] });
+    await new Promise((r) => setTimeout(r, 1));
+    open();
+    await expect(again).resolves.toBe(true);
+  });
+
+  it("bounds the live Blobs, and frees each one at dispose", async () => {
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => file };
+    const freed: number[] = [];
+    let n = 0;
+    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, limits: { calls_per_second: 1000 },
+      save: () => { const k = (n += 1); return () => freed.push(k); } });
+    for (let i = 0; i < 3; i += 1) await d({ method: "door.download", args: [REF] });
+    expect(LIVE_DOWNLOADS).toBe(2);
+    expect(freed).toEqual([1]);
+    d.dispose();
+    expect(freed).toEqual([1, 2, 3]);
   });
 });
