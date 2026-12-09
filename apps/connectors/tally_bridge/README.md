@@ -10,6 +10,8 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
   differ, the spec wins.
 - Task: TLY-1, Metorite task 3656.
 - The three-number check on a real office PC, and how to get the installer: `CHECK.md`.
+- The test of the Aroh Connector by a person: `TESTING-windows.md` and
+  `TESTING-macos.md`.
 
 ## The three modules
 

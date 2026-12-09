@@ -12,6 +12,9 @@ balance, one bank ledger and the receivables. Task 5221, under TLY-1 (task
 **The rule:** each number from the bridge must equal the number on the
 TallyPrime screen, to the paisa, with the same Dr or Cr side.
 
+The full test of the connector by a person is in `TESTING-windows.md`. On a
+Mac, use `TESTING-macos.md`.
+
 ---
 
 ## 1. Get the installer
