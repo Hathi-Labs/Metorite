@@ -36,6 +36,10 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
+> The Add menu shows "Connect Tally" and "Connect Business Central
+> (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
+> The picture of Tally step 3 waits for LCJ-8.
 > 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 5), with no
 > flag and no migration. The MCP list and the test error show only the mask of
 > an MCP server URL. So does each stdlib log record at a root handler. The mask
