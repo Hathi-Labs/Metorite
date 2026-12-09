@@ -818,21 +818,27 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # WS-AP AP-10a: the two tools that ask a member about a task. The pack has
     # its own slug, because the reminders pack is at its budget in its measured
-    # turns. It follows `projects` (tool_packs.FOLLOWS).
+    # turns. It follows `projects` (tool_packs.FOLLOWS). SW-18c adds
+    # approve_agent_work here: after SW-121c the authority pack holds 17 tools,
+    # and one more leaves no room beside the plan pack (test_pack_requests.py).
     "projects-waiting": {
         "label": "Projects waiting asks",
         "summary": (
-            "Ask a member a question about a task, and withdraw the ask."
+            "Ask a member a question about a task, withdraw the ask, and "
+            "approve the agent work that waits for review or send it back."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to ask one "
             "member a question about one task, and to withdraw an open ask, "
             "for the main assistant to load when a turn says to wait for "
-            "someone or to ask a person. Each change asks the member first. "
+            "someone or to ask a person. It also holds the card that "
+            "approves the agent work that waits for review or sends it "
+            "back. Each change asks the member first. "
             "A run loads a pack only where tool packs are on, so until then "
             "this switch has no effect."
         ),
         "tools": (
+            "approve_agent_work",
             "ask_person",
             "withdraw_ask",
         ),

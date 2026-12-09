@@ -1109,6 +1109,17 @@ def _fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) -> str:
         note, [(key, f"{key}: {one_line(value)}") for key, value in payload.items()])
 
 
+def _cut_refusal_words(body: object) -> str:
+    """``cut_refusal`` in the words of the source of the chat's mark
+    (LNK-OPEN-m2, ``egress.held_cut_refusal``). With no platform package, the
+    email words of before."""
+    try:
+        from acb_skills.egress import held_cut_refusal
+    except ImportError:
+        return cut_refusal(body)
+    return held_cut_refusal(body)
+
+
 async def _held_fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) -> str:
     """:func:`_fields_block`, for a write's card. A chat that read outside mail
     refuses a cut card, because a cut text is not consent there (RX-1).
@@ -1125,7 +1136,7 @@ async def _held_fields_block(payload: dict[str, Any], note: str = _ZOHO_NOTE) ->
     else:
         held = await chat_is_held()
     if held:
-        raise GatewayRefusal(cut_refusal(body))
+        raise GatewayRefusal(_cut_refusal_words(body))
     return body
 
 

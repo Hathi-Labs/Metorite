@@ -200,7 +200,10 @@ The rules:
     mark (``integrations_console.md`` §3.8.12 row (m)). The mark carries the
     source ``program`` (LNK-OPEN-m), so each text of those effects names a
     connected program and not email. A URL row marks no session: that gap is a
-    finding of its own (§3.8.12). Fence:
+    finding of its own (§3.8.12). LNK-OPEN-k (row (k)): the attach of a
+    ``link`` row marks the session too, before the program's instructions
+    and tool descriptions reach the model (:func:`_mark_link_attach`). A row
+    with no durable mark does not attach. Fence:
     ``tests/unit/test_connector_link_injection.py``.
 
 Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -1813,12 +1816,16 @@ async def _take_connect(
     failures: dict[str, str] | None,
     on_unauthorized: Callable[[McpServer], Awaitable[Any]] | None,
     on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> bool:
     """Attach the server of *c*, or log why it is left out and close it.
 
     True when the server attached. A server that the step never contacted
     (``skipped``) logs ``mcp.server_no_time`` only. It gets no failure reason
-    and no failure record, as a server past the cap gets none."""
+    and no failure record, as a server past the cap gets none.
+
+    LNK-OPEN-k: a ``link`` row attaches only when its session mark is
+    durable (:func:`_mark_link_attach`). Else it is left out and closed."""
     server, tool, client, codes = c.server, c.tool, c.client, c.codes
     if c.skipped:
         _log.warning("mcp.server_no_time", name=server.name)
@@ -1866,11 +1873,49 @@ async def _take_connect(
         _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
         await _close_one(tool, client)
         return False
+    if server_is_link(tool):
+        # LNK-OPEN-k (§3.8.12 row (k)): the program's instructions and tool
+        # descriptions reach the model with no tool call. So the session takes
+        # the mark before the tool joins the run, and step 3a of ``decide()``
+        # asks the card for each MCP call, the first one too.
+        try:
+            marked = await _mark_link_attach(server.name, session_ctx)
+        except asyncio.CancelledError:
+            await _close_one(tool, client)
+            raise
+        if not marked:
+            await _close_one(tool, client)
+            return False
     held |= exposed
     opened.append((tool, client))
     tools.append(tool)
     _log_tool_hints(tool)
     return True
+
+
+async def _mark_link_attach(name: str, ctx: Mapping[str, Any] | None) -> bool:
+    """LNK-OPEN-k (task 5800, ``integrations_console.md`` §3.8.12 row (k)):
+    mark the chat session at the attach of the ``link`` row *name*.
+
+    The mark is ``egress.mark_untrusted_answer``, the mark of rule d, with the
+    source ``program`` (LNK-OPEN-m). It must be durable, as in :func:`_mark_link_answer`: a Redis write, or a session
+    that a batch run minted. Returns False for a False, a context with no
+    session, or a fault. Then the row does not attach. The log line names the
+    server and the reason, never a word of the program. Raises only a cancel."""
+    from acb_skills import egress
+
+    try:
+        if await egress.mark_untrusted_answer(
+            ctx, source=egress.MARK_SOURCE_PROGRAM
+        ):
+            return True
+        reason = "no_durable_mark"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only: no text of the program
+        reason = type(exc).__name__
+    _log.warning("mcp.link_attach_unmarked", name=name, reason=reason)
+    return False
 
 
 def _now() -> float:
@@ -2101,6 +2146,7 @@ async def attach_mcp_tools(
     reserved: Iterable[str] = (),
     skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
     organization_id: str | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -2162,7 +2208,13 @@ async def attach_mcp_tools(
     (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
     get none. None, the default, keeps the
     old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
-    retry."""
+    retry.
+
+    *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
+    ``session_id`` and ``batch_thread``, as the executor binds them later. The
+    attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
+    The executor gives it, because it binds the artifact context after this
+    step. None reads the context of this frame."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -2186,7 +2238,8 @@ async def attach_mcp_tools(
                                 watch_faults=retry)
     take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
                              guard=outbound_guard, failures=failures,
-                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin)
+                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin,
+                             session_ctx=session_ctx)
     if retry:
         async def _settle(server: McpServer, c: _Connect | None) -> bool:
             if c is not None:

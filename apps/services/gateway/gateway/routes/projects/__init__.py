@@ -55,6 +55,7 @@ from gateway.routes.projects import assignees as _assignees  # noqa: F401
 from gateway.routes.projects import authorities as _authorities  # noqa: F401
 from gateway.routes.projects import admin as _admin  # noqa: F401
 from gateway.routes.projects import attachments as _attachments  # noqa: F401
+from gateway.routes.projects import batch as _batch  # noqa: F401
 from gateway.routes.projects import bulk as _bulk  # noqa: F401
 from gateway.routes.projects import calendar as _calendar  # noqa: F401
 from gateway.routes.projects import candidates as _candidates  # noqa: F401

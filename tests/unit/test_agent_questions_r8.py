@@ -95,6 +95,21 @@ The cases that the spec names with no M number, each red under its own mutation:
 * ``R``: the rule also binds a typed request.
   ``test_the_typed_archive_rule_does_not_change``.
 
+SW-121e (task 5041, ``agent_coordination.md`` §5.13.8, Q24d). With
+``AGENT_ANSWER_ADDRESSEE_ORGS`` on, an addressed question lists for the people
+whom ``answer_right`` names, and ``can_answer`` follows the same rule.
+``TestTheNarrowedList`` holds it. ``R`` ``answer_right_sql``:
+
+* M23. Keep the creator, assignee and member arms on an addressed question.
+  ``test_with_both_flags_on_the_list_follows_answer_right``.
+* M24. Drop the stand-in arm. The same test (``why`` ``stand_in``).
+* M25. ``Q`` ``question_row``: the role test still gives ``can_answer`` on an
+  addressed question. The same test (the Everyone row of the owner).
+* M26. The stand-in arm ignores ``AGENT_ANSWER_STAND_INS_ORGS``.
+  ``test_with_the_addressee_flag_only_no_stand_in_is_listed``.
+* M27. The stand-in arm ignores ``giver_only``.
+  ``test_a_giver_only_question_is_not_listed_for_a_stand_in``.
+
 Task 3911 (the asker and the addressee of a row), on a committed tree:
 
 * M21. ``Q`` ``question_row``: ``run_member`` reads the address, not the name.
@@ -1655,3 +1670,166 @@ class TestTheMyDayCard:
             _flag_off(monkeypatch)
             with pytest.raises(needs.SourceAbsent):
                 await _card_signals(w.creator)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-121e: the narrowed list (Q24d)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _rule_flags(monkeypatch: Any, *, addressee: bool, stand_ins: bool) -> None:
+    """The two flags of §5.13.8. The fixture keeps ``AGENT_QUESTIONS_ORGS`` at
+    ``*``, so they act."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "*" if addressee else "")
+    monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*" if stand_ins else "")
+
+
+def _stand_in(w: Any, giver: str, stand_in: str) -> None:
+    """One active record, and no other. The role of the stand-in comes from
+    the session of the reader (``holds_stand_in_role``)."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+            " VALUES (CAST(:o AS uuid), :g, :s)"), {"o": w.org, "g": giver, "s": stand_in})
+
+
+@pytest.fixture
+def narrowed(w):
+    """The world of this file, with a clean stand-in table before and after."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+
+
+_READERS = ("assignee", "admin", "owner", "member", "creator")
+
+
+async def _lists(w: Any, call: Any) -> tuple[dict[str, Any], dict[str, int], dict[str, Any]]:
+    """For each reader: For me as ``(run, why, can_answer)``, the Waiting on me
+    count of the leaf, and the Everyone rows of a role holder as
+    ``(run, can_answer)``."""
+    mine, counts, everyone = {}, {}, {}
+    for name in _READERS:
+        reader = getattr(w, name)
+        mine[name] = [(r["run_id"], r["why"], r["can_answer"]) for r in await _rows(call, reader)]
+        counts[name] = await _waiting_count(call, reader, w, project=w.leaf["id"])
+        if agent_runs.holds_answer_role(reader):
+            everyone[name] = [(r["run_id"], r["can_answer"])
+                              for r in await _rows(call, reader, scope="everyone")]
+    return mine, counts, everyone
+
+
+@_DB_GATE
+class TestTheNarrowedList:
+    """SW-121e. The question names :data:`ASSIGNEE` in ``for``. :data:`ADMIN`
+    is the stand-in of the assignee. :data:`OWNER` holds a role and no record.
+    The run's member and the creator are in the answer set of D-EA-14."""
+
+    async def test_with_both_flags_on_the_list_follows_answer_right(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == [(run, "stand_in", True)]
+        assert mine["owner"] == mine["member"] == mine["creator"] == []
+        assert counts == {"assignee": 1, "admin": 1, "owner": 0, "member": 0, "creator": 0}
+        # The Everyone tab still lists it. The role gives no can_answer here.
+        assert everyone["owner"] == [(run, False)]
+        assert everyone["admin"] == [(run, True)]
+
+    async def test_with_the_addressee_flag_only_no_stand_in_is_listed(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=False)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == []
+        assert counts["admin"] == 0 and counts["member"] == 0
+        assert everyone["admin"] == [(run, False)]
+
+    async def test_a_giver_only_question_is_not_listed_for_a_stand_in(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            asked = await _act(call, w.agent, run["id"], **{
+                **_select("Flip the flag?"), "for": ASSIGNEE, "giver_only": "flag_flip"})
+            assert asked.status_code == 201, asked.text
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run["id"], "asked_you", True)]
+        assert mine["admin"] == [] and counts["admin"] == 0
+        assert everyone["admin"] == [(run["id"], False)]
+
+    async def test_a_stand_in_who_is_the_runs_member_has_no_row_and_no_right(
+            self, narrowed, monkeypatch):
+        """Q24h. The record names the run's member, who holds the stand-in
+        role. The member gets no For me row, no Waiting on me count and no
+        ``can_answer``. The addressee keeps the row."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, MEMBER)
+        member_admin = _person(MEMBER, w.org, roles=("admin",))
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine = await _rows(call, member_admin)
+            count = await _waiting_count(call, member_admin, w, project=w.leaf["id"])
+            everyone = [(r["run_id"], r["can_answer"])
+                        for r in await _rows(call, member_admin, scope="everyone")]
+            addressee = await _rows(call, w.assignee)
+        assert mine == []
+        assert count == 0
+        assert everyone == [(run, False)]
+        assert [r["run_id"] for r in addressee] == [run]
+
+    @pytest.mark.parametrize("state", ["expired", "revoked"])
+    async def test_an_expired_or_revoked_record_gives_no_row(
+            self, narrowed, monkeypatch, state):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        with w.p.admin_engine.begin() as c:
+            if state == "expired":
+                # A record is kept as written, so the past comes in at INSERT.
+                c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                c.execute(text(
+                    "INSERT INTO pm_answer_stand_ins"
+                    " (organization_id, giver, stand_in, created_at, expires_at)"
+                    " VALUES (CAST(:o AS uuid), :g, :s,"
+                    " now() - interval '2 hours', now() - interval '1 hour')"),
+                    {"o": w.org, "g": ASSIGNEE, "s": ADMIN})
+            else:
+                c.execute(text(
+                    "UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = :g"),
+                    {"g": ASSIGNEE})
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == [] and counts["admin"] == 0
+        assert everyone["admin"] == [(run, False)]
+
+    async def test_with_the_flag_off_the_list_is_as_on_main(self, narrowed, monkeypatch):
+        """The record exists and gives nothing. The member and the creator
+        keep the row, and the role gives ``can_answer`` on Everyone."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=False, stand_ins=False)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["member"] == [(run, "my_agent", True)]
+        assert mine["creator"] == [(run, "created", True)]
+        assert mine["admin"] == mine["owner"] == []
+        assert counts == {"assignee": 1, "admin": 0, "owner": 0, "member": 1, "creator": 1}
+        assert everyone["owner"] == [(run, True)] and everyone["admin"] == [(run, True)]

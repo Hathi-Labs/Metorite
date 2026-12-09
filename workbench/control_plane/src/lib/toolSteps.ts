@@ -130,6 +130,7 @@ const V = {
   remove: ["Removing", "Removed"],
   change: ["Changing", "Changed"],
   undo: ["Undoing", "Undid"],
+  review: ["Reviewing", "Reviewed"],
 } as const satisfies Record<string, Verb>;
 
 /**
@@ -192,6 +193,8 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   my_decisions: { kind: "read", verb: V.read, object: "the decisions that wait for you" },
   // SW-43c: the derived words would read "Changed an agent answer".
   change_agent_answer: { kind: "edit", verb: V.change, object: "your answer to an agent" },
+  // SW-18c: the derived words would read "Approved an agent work".
+  approve_agent_work: { kind: "edit", verb: V.review, object: "the agent's work" },
   project_views: { kind: "read", verb: V.read, object: "the saved views" },
   recurrence: { kind: "read", verb: V.read, object: "a repeat rule" },
   team_capacity: { kind: "read", verb: V.read, object: "the team's capacity" },

@@ -194,8 +194,8 @@ class TestTheLongPoll:
         assert tools.call_timeout(tools.GET_AGENT_RUN, {"wait_seconds": 20}) == 32.0
         assert tools.call_timeout(tools.GET_AGENT_RUN, {}) == 12.0
         # MCP-G20: `update_tasks` is the one other tool with a limit of its
-        # own (`Tool.timeout_s`), because it runs up to 50 writes. Each of
-        # its items keeps the limit of TOOL_TIMEOUT_S.
+        # own (`Tool.timeout_s`). MCP-G28b: one batch write, and then the
+        # reads of the tasks whose text changed.
         assert tools.call_timeout(tools.UPDATE_TASKS, {"wait_seconds": 20}) == (
             tools.BULK_TOOL_TIMEOUT_S)
         # MCP-P1b-2: `app_write` waits for the member and then sends the

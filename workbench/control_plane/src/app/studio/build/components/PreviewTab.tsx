@@ -22,7 +22,9 @@ import { StudioDataContext } from "@/lib/studio/dataContext";
 import { draftObjects, type DraftObject } from "@/lib/studio/draftObjects";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { noBoardReason, objectBoardBlock, tableFields } from "@/lib/studio/packagePreview";
+import { frameDoorActions, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { SAMPLE_LABEL, makeDraftDoor } from "@/lib/studio/sampleRows";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import AppPreview from "./AppPreview";
 
@@ -81,9 +83,13 @@ export default function PreviewTab(props: PreviewTabProps) {
 function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {} }: PreviewTabProps) {
   const objects = useMemo(() => draftObjects(manifest), [manifest]);
   const [phone, setPhone] = useState(false);
+  // STU-LAND (task 5554): the code-first parts of the sample door only on the fact of the org. Off, main's rows.
+  const codeFirst = useStudioCodeFirstOn();
   const door = useMemo(
-    () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields]))),
-    [pkg, hash, objects],
+    () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields])), {
+      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
+    }),
+    [pkg, hash, objects, manifest, codeFirst],
   );
   const picked = objects.find((o) => o.name === object) ?? objects[0];
 

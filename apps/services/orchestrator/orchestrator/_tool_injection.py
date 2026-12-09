@@ -1497,9 +1497,11 @@ def _whatsapp_untrusted_answer(tool_name: str, call_kwargs: dict[str, Any]) -> s
 
 
 def _whatsapp_parked_text() -> str:
-    from acb_skills.whatsapp_acts import EGRESS_PARKED_TEXT
+    """The text of a parked egress call, in the words of the source of the
+    chat's mark (LNK-OPEN-m2, ``whatsapp_acts.egress_parked_text``)."""
+    from acb_skills.whatsapp_acts import egress_parked_text
 
-    return EGRESS_PARKED_TEXT
+    return egress_parked_text()
 
 
 def _run_reads_mail_itself() -> bool:
@@ -1784,15 +1786,16 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
         return False
     try:
         from acb_skills.ask_tools import request_confirmation
-        from acb_skills.egress import egress_call_view
+        from acb_skills.egress import egress_call_view, egress_card_detail
 
         view = egress_call_view(tool_name, call_kwargs, WEB_CALL_VIEW_CHARS)
         if view is None:
             _log.info("permission.untrusted_answer_refused", tool=tool_name,
                       outcome="view_too_long")
             return False
-        detail = ("This chat read an answer from the email assistant, which reads "
-                  "outside email. A mail could ask for this call.")
+        # LNK-OPEN-m2: the one pair of both channels, in the words of the
+        # source of the mark. The source picks words only.
+        detail = egress_card_detail()
         if reach:
             # The reach comes first, and the warning of the mark stays whole.
             detail = f"{reach} {detail}"
@@ -8055,6 +8058,7 @@ async def _inject_mcp_servers(
     opened: list[Any] | None = None,
     member_present: bool = False,
     skill_pins: Mapping[str, Mapping[str, Any]] | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> None:
     """Give *agent* the enabled MCP servers of the run's organization.
 
@@ -8104,6 +8108,11 @@ async def _inject_mcp_servers(
     with no pin, which is each tool of the general chat path, attaches as
     before.
 
+    **The session of a link row** (LNK-OPEN-k, task 5800). *session_ctx* is
+    the ``session_id`` and ``batch_thread`` that the executor binds after this
+    step. The attach of a ``link`` row marks that session, and a row with no
+    durable mark does not attach (``_maf_mcp._mark_link_attach``).
+
     Best-effort: a registry fault or a server fault never blocks the run.
     Fences: ``tests/unit/test_maf_mcp_injection.py``,
     ``tests/unit/test_maf_mcp_org_scope_r8.py``,
@@ -8114,6 +8123,8 @@ async def _inject_mcp_servers(
 
     _note_mcp_labels([], [], frozenset())  # CSY-10: no label of an older run stays
     _note_mcp_briefs([], [], None)  # CSY-1: no brief of an older run stays
+    _LINK_NOTES.set({})  # LCJ-3+4: no note of an older run stays
+    _LINK_SOURCES.set({})
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         # EM-G11d (UMCC): a mail could tell the model to send mailbox data to
         # a server, and no check here can prove that a server cannot fetch.
@@ -8181,6 +8192,7 @@ async def _inject_mcp_servers(
                 skill_pins=skill_pins,  # B1b-6 S4
                 # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
                 organization_id=str(org),
+                session_ctx=session_ctx,  # LNK-OPEN-k: the session a link row marks
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.
@@ -8195,6 +8207,14 @@ async def _inject_mcp_servers(
                   if str(p.name) not in held_names]
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
+        # LCJ-3+4: a ``link`` row whose program has not polled is named with
+        # its computer and the time of its last poll. Its tools never attach.
+        stale = [p for p in await _stale_link_rows(str(org), agent_name, is_authorized)
+                 if str(p.name) not in held_names and str(p.name) not in reasons]
+        for srv in stale:
+            reasons[str(srv.name)] = server_brief_link_no_poll()
+        # LCJ-3+4: the source line of each live Tally row that attached.
+        await _link_source_lines(str(org), servers, attached)
         # PERM-1: a server that the run held whole gets the CSY-5 `mail` line.
         # So does a server that attached with no read tool: it reads nothing.
         no_reads = _no_read_servers(attached, tools) if reads_only else frozenset()
@@ -8207,9 +8227,9 @@ async def _inject_mcp_servers(
             await _note_withheld_servers(
                 agent, agent_name, organization_id=str(org), is_authorized=is_authorized,
                 reads=frozenset(str(n) for n in attached), reads_open=True)
-        if maf_servers or parked or mail_held:
+        if maf_servers or parked or stale or mail_held:
             models = await _mcp_models(str(org), servers, attached)
-            _note_mcp_briefs([*servers, *parked], attached, tools, reasons, models)
+            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
         return
 
@@ -8558,6 +8578,80 @@ async def _reconnect_rows(org: str, agent_name: str, is_authorized: Any) -> list
         return []
 
 
+#: LCJ-3+4 (task 5680): ``{server name: LinkNote}`` of the ``link`` rows that did
+#: not answer in THIS run. :func:`_stale_link_rows` sets it, and
+#: :func:`_note_mcp_briefs` reads it.
+_LINK_NOTES: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_mcp_link_notes", default=None)
+#: LCJ-3+4: ``{server name: source line}`` of the live Tally rows of THIS run.
+_LINK_SOURCES: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "acb_mcp_link_sources", default=None)
+
+
+def server_brief_link_no_poll() -> str:
+    """The reason code of a ``link`` row that has not polled (:data:`server_brief.LINK_NO_POLL`)."""
+    from acb_skills import server_brief
+
+    return server_brief.LINK_NO_POLL
+
+
+async def _stale_link_rows(org: str, agent_name: str, is_authorized: Any) -> list[Any]:
+    """LCJ-3+4 (task 5680): the ``link`` rows of *org* that this run may use and
+    that have not polled in 60 s, as metadata only. The row rule is
+    :func:`_row_may_attach` (so a member with no grant gets no line), and the
+    flags are ``LINK_CONNECTOR_ORGS`` (inside ``link_stale_meta``) and
+    ``CONNECTED_SYSTEMS_ORGS``, as :func:`_reconnect_rows`. It sets the
+    :class:`LinkNote` of each row it returns. A fault gives none and never
+    blocks the run."""
+    try:
+        from acb_skills import server_brief
+
+        from orchestrator import _maf_mcp
+
+        if not _maf_mcp.connected_systems_org_allowed(org):
+            return []
+        from gateway.connections import mcp as mcp_registry
+
+        rows = []
+        notes: dict[str, Any] = {}
+        for srv, at in await mcp_registry.link_stale_meta(org):
+            if _row_may_attach(srv, agent_name, is_authorized, log_stdio=True, parked=True):
+                rows.append(srv)
+                notes[str(srv.name)] = server_brief.LinkNote(
+                    machine=str((getattr(srv, "connector", None) or {}).get("machine") or ""), at=at)
+        _LINK_NOTES.set(notes)
+        return rows
+    except Exception as exc:  # the class only
+        _log.warning("mcp.link_stale_notes_unavailable", error=type(exc).__name__)
+        return []
+
+
+async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> None:
+    """LCJ-3+4 (task 5680): for each live TallyPrime row that attached, the line
+    "From TallyPrime on <computer>, <time>" (:func:`server_brief.source_line`).
+    The time is the last poll. A row whose Tally is closed gets none: its answer
+    comes from the copy and names the age of the copy (TLY-4). The reads are
+    ``link_view``, so an org off ``LINK_CONNECTOR_ORGS`` reads nothing. A fault
+    gives no line and never blocks the run."""
+    try:
+        from acb_skills import server_brief
+        from gateway.connections import mcp as mcp_registry
+
+        names = {str(n) for n in (attached or [])}
+        lines: dict[str, str] = {}
+        for srv in servers:
+            if (str(srv.name) not in names or srv.transport != _LINK
+                    or str((srv.connector or {}).get("kind") or "tally").lower() != "tally"):
+                continue
+            view = await mcp_registry.link_view(org, srv)
+            if view is not None and view.code is None and view.polled_at is not None:
+                lines[str(srv.name)] = server_brief.source_line(
+                    str((srv.connector or {}).get("machine") or ""), view.polled_at)
+        _LINK_SOURCES.set(lines)
+    except Exception as exc:  # the class only
+        _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
+
+
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
     """CSY-8: add ONE to the daily count of each server and reason that left a server out
     of this turn. The reasons come from the closed list of CSY-5, so a turn is counted
@@ -8568,6 +8662,8 @@ async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
         from acb_common import mcp_use
 
         for name, reason in reasons.items():
+            if reason == "link_no_poll":  # LCJ-3+4: no reader reads this count
+                continue
             await mcp_use.count_left_out(org, str(name), str(reason))
     except Exception as exc:  # the class only
         _log.warning("mcp_use.counter_fault", op="count_left_out", error=type(exc).__name__)
@@ -8759,11 +8855,17 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # LCJ-3+4: a live Tally row asks the model to end its answer with the source line.
+        sources = _LINK_SOURCES.get() or {}
+        briefs = [(n, f"{b}\n{server_brief.source_rule(sources[n])}" if n in sources else b)
+                  for n, b in briefs]
+        link_notes = _LINK_NOTES.get() or {}
         # CSY-13: a server that did not answer gets its time and last tool call.
         unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
-                                                   unanswered.get(str(s.name)), reads_granted=granted))
+                                                   unanswered.get(str(s.name)), reads_granted=granted,
+                                                   link=link_notes.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)
