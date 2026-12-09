@@ -240,6 +240,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
+    # projects_ai_chat.md §24.13 (task 5843): the orgs whose chat run reads
+    # the rule of the step lines. It changes the prompt of each turn, so only
+    # the operator writes it. The `CHAT_` prefix covers it too, and the exact
+    # name keeps the fence if that prefix ever narrows.
+    "CHAT_STEP_NARRATION_ORGS",
     # my_day_command_centre.md §9.2 (WS-MDC CC-2): the orgs where the Today
     # chip reads the one Today predicate. It changes what each member sees, so
     # only the owner writes it (gate enforcement-flip).
