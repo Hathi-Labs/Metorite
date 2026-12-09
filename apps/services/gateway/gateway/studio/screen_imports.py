@@ -139,9 +139,13 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
 # linear in the length of the text. It reads each character a fixed number of
 # times:
 #
-# * A regular expression that does not close on its line marks the rest of
-#   that line. Each later ``/`` of the line is punctuation, so no scan of the
-#   line starts again.
+# * A line takes at most :data:`REGEX_TRIES_PER_LINE` failed scans of a
+#   regular expression. Then the rest of the line is marked: each later ``/``
+#   of it is punctuation, so no scan of the line starts again. Each failed scan
+#   reads at most the rest of its line. The re-review (P2-A) showed that a
+#   mark after the first failed scan is too soon: in ``x++ / a[s.split(/\//)]``
+#   the division fails, and then the ``//`` of the real regex hid the rest of
+#   the line as a comment.
 # * Each ``{`` finds its ``}`` once, on a stack, while the lexer runs.
 # * Each line finds its first character once (:class:`_Lines`).
 # * P2-1: a template that does not close before the end of the file is a
@@ -154,6 +158,9 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
 # punctuation goes into them in one step. So 1 MiB of ``;`` is quick and small.
 # Fence: the timing cases of ``tests/unit/test_studio_screen_imports.py``.
 
+#: The failed scans of a regular expression that one line takes before the
+#: lexer marks the rest of it (P2-A). A fixed number, so the time stays linear.
+REGEX_TRIES_PER_LINE = 4
 #: The words that can start an import site.
 _SITE_WORDS = frozenset({"import", "export", "require"})
 #: The words after which a ``/`` starts a regular expression.
@@ -220,21 +227,32 @@ def _scan_text(src: str, i: int) -> tuple[int, str]:
     return (j + 1 if j < n and src[j] == quote else j), "".join(buf)
 
 
+#: The plain characters of a regular expression, outside and inside a class:
+#: each character that :func:`_scan_regex` only steps over.
+_REGEX_PLAIN = re.compile(r"[^\\\[\]/\n]*")
+_CLASS_PLAIN = re.compile(r"[^\\\]\n]*")
+
+
 def _scan_regex(src: str, i: int) -> int | None:
-    """The index after the regular expression at *i*, or None when no ``/`` on its line ends it."""
+    """The index after the regular expression at *i*, or None when no ``/`` on its line ends it.
+    A run of plain characters goes in one step, so a line that a scan reads up
+    to four times (:data:`REGEX_TRIES_PER_LINE`) stays quick."""
     j, in_class, n = i + 1, False, len(src)
-    while j < n and src[j] != "\n":
-        if src[j] == "\\":
+    while True:
+        j = (_CLASS_PLAIN if in_class else _REGEX_PLAIN).match(src, j).end()
+        if j >= n or src[j] == "\n":
+            return None
+        ch = src[j]
+        if ch == "\\":
             j += 2
             continue
-        if src[j] == "[":
+        if ch == "[":
             in_class = True
-        elif src[j] == "]":
+        elif ch == "]":
             in_class = False
-        elif src[j] == "/" and not in_class:
+        else:  # a / outside a class: the class pattern steps over each / inside one
             return _FLAGS.match(src, j + 1).end()
         j += 1
-    return None
 
 
 @dataclass
@@ -291,12 +309,12 @@ def _lex(src: str) -> _Lexed:
     opens: list[int] = []  # the token index of each open {
     holes: list[int] = []  # the brace depth at each open ${ of a template
     depth = 0
-    no_regex_before = -1  # a / before this index is punctuation: the rest of its line holds no regex
+    tries = _RegexTries()
     stray_tick = False  # a template ran to the end of the file: each later backtick is punctuation
     step, step_no_regex = _STEP.match, _STEP_NO_REGEX.match
     pos, n = 0, len(src)
     while pos < n:
-        m = step(src, pos) if pos >= no_regex_before else step_no_regex(src, pos, no_regex_before)
+        m = step(src, pos) if pos >= tries.before else step_no_regex(src, pos, tries.before)
         group = m.lastgroup
         if group == "sp":
             pos = m.end()
@@ -344,8 +362,29 @@ def _lex(src: str) -> _Lexed:
             add_start(pos)
             pos = m.end()
         else:
-            pos, no_regex_before = _slash(src, pos, lx, no_regex_before)
+            pos = _slash(src, pos, lx, tries)
     return lx
+
+
+class _RegexTries:
+    """The failed scans of a regular expression on the line of the last one
+    (P2-A). After :data:`REGEX_TRIES_PER_LINE` of them, a ``/`` before
+    ``before`` is punctuation: the rest of the line is marked."""
+
+    __slots__ = ("before", "fails", "line_end")
+
+    def __init__(self) -> None:
+        self.before, self.line_end, self.fails = -1, -1, 0
+
+    def failed(self, src: str, pos: int) -> None:
+        """Count a failed scan at *pos*. The last one that a line may take marks the rest of it."""
+        line_end = src.find("\n", pos)
+        line_end = len(src) if line_end < 0 else line_end
+        if line_end != self.line_end:
+            self.line_end, self.fails = line_end, 0
+        self.fails += 1
+        if self.fails >= REGEX_TRIES_PER_LINE:
+            self.before = line_end
 
 
 def _template(src: str, pos: int, tick: bool, lx: _Lexed, holes: list[int], depth: int,
@@ -369,24 +408,22 @@ def _template(src: str, pos: int, tick: bool, lx: _Lexed, holes: list[int], dept
     return end, stray_tick
 
 
-def _slash(src: str, pos: int, lx: _Lexed, no_regex_before: int) -> tuple[int, int]:
+def _slash(src: str, pos: int, lx: _Lexed, tries: _RegexTries) -> int:
     """Read the ``/`` at *pos*: a comment, a regular expression or punctuation.
-    Answers the index after it, and the index before which a ``/`` is
-    punctuation. A regular expression that does not close marks the rest of
-    its line, so no later ``/`` of the line scans it again (P1-1)."""
+    Answers the index after it. A scan that fails counts in *tries*, and the
+    last one that a line may take marks the rest of the line (P1-1, P2-A)."""
     nxt = src[pos + 1:pos + 2]
     if nxt in ("/", "*"):  # a comment
         end = src.find("\n" if nxt == "/" else "*/", pos + 2)
-        return (len(src) if end < 0 else end + (0 if nxt == "/" else 2)), no_regex_before
-    if pos >= no_regex_before and _regex_ok(lx):
+        return len(src) if end < 0 else end + (0 if nxt == "/" else 2)
+    if pos >= tries.before and _regex_ok(lx):
         end = _scan_regex(src, pos)
         if end is not None:
             lx.add("regex", src[pos:end], pos)
-            return end, no_regex_before
-        line_end = src.find("\n", pos)
-        no_regex_before = len(src) if line_end < 0 else line_end
+            return end
+        tries.failed(src, pos)
     lx.add("punct", "/", pos)
-    return pos + 1, no_regex_before
+    return pos + 1
 
 
 class _Lines:

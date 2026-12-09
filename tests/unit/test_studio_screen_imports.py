@@ -396,8 +396,12 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         assert not calls(tops[name], "_check_out"), name
     source = inspect.getsource(packages._check_out)
     assert "screen_import_problems" in source
-    # P1-1: the lexer runs in a thread, never on the loop.
+    # P1-1: the lexer runs in a thread, never on the loop. The re-review: two at most at once.
     assert "asyncio.to_thread(screen_import_check.screen_import_problems" in source
+    (guard,) = [n for n in ast.walk(ast.parse(textwrap.dedent(source))) if isinstance(n, ast.AsyncWith)]
+    assert ast.unparse(guard.items[0].context_expr) == "IMPORT_CHECK_SLOTS"
+    assert "to_thread" in ast.unparse(guard)
+    assert packages.IMPORT_CHECK_SLOTS._value == 2
     assert "code_first=code_first" in source
     assert packages.code_first_on is code_first_on
     assert check.SCREENS_DIR == "screens"
