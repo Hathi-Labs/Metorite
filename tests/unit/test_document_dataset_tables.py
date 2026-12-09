@@ -208,6 +208,30 @@ async def test_a_bound_table_of_200_rows_gives_a_pdf_that_holds_each_row(tbl) ->
     assert "of 200 rows" not in text, "a whole list has no N of M line"
 
 
+async def test_a_typed_table_goes_to_the_excel_file_and_the_bound_one_does_not(tbl) -> None:
+    """CAPS-4 beside DATA-2g: one report with both kinds of table.
+
+    Mutations: put the bound rows into ``table_workbook``, or drop the
+    sentence of the note."""
+    from openpyxl import load_workbook
+
+    await _attach(tbl)
+    handle = tbl.add(_rows(30))
+    typed = {"kind": "table", "title": "Typed", "columns": ["Name", "Value"],
+             "rows": [[f"typed-{i}", i] for i in range(25)]}
+    out = await documents.make_document(_report(typed, _bound(handle)))
+    assert out["ok"] is True, out
+    assert out["tables"] == [{"section": 1, "rows": 30, "matched": 30, "partial": False}]
+    assert "The Excel file does not hold a table of a dataset." in out["note"]
+    (path,) = sorted(tbl.root.rglob("*.xlsx"))
+    assert out["table_file"].endswith(path.name)
+    book = load_workbook(path, read_only=True)
+    assert book.sheetnames == ["Typed"]
+    cells = [list(row) for row in book["Typed"].iter_rows(values_only=True)]
+    assert cells == [["Name", "Value"], *typed["rows"]]
+    assert "INV-00000" in _pdf_text(tbl), "the bound table is in the PDF"
+
+
 async def test_no_cell_reaches_the_answer_a_log_line_or_a_stored_file(tbl) -> None:
     await _attach(tbl)
     handle = tbl.add(_rows(200), columns=[*_COLUMNS, {"name": "note", "type": "text",

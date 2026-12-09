@@ -56,7 +56,7 @@ leads or deals. ``crm_list_records``, ``crm_get_record``,
 answer or a 404. A filter that the overlay does not take gives one
 sentence.
 
-**An answer is text, 50 rows at most.** When more rows exist, it ends with
+**An answer is text, 500 rows at most, and at most ``answer_chars()`` characters.** When more rows exist, it ends with
 "More: call again with page=N". Every tool reads only, so each one carries
 ``read_only=True`` and ``open_world=False`` in
 ``tool_annotations.TOOL_ANNOTATIONS``. The one exception is ``crm_report``:
@@ -93,6 +93,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import functools
+import inspect
 import os
 import re
 import time
@@ -121,8 +122,25 @@ from acb_common.tool_refusals import data as _fenced
 from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
-#: The most rows one tool answer holds (the owner's D1, 2026-10-13).
-MAX_ROWS = 50
+#: The most rows one tool answer holds. CAPS-4 (task 5431, the owner table
+#: of task 5428, 2026-12-06) raised it from 50. The text of an answer keeps
+#: its own bound, :func:`answer_chars`, so 500 rows never go into the prompt
+#: whole. Fence: ``tests/unit/test_caps4_files_crm.py``.
+MAX_ROWS = 500
+#: The most rows of one page of a gateway list route (``routes/crm/core.py``
+#: ``MAX_PAGE_SIZE``). A tool page of more rows reads route pages of this
+#: size (:func:`_get_rows`), so the route keeps its own bound.
+ROUTE_PAGE_MAX = 100
+#: The page of a list that a tool pages itself, with no ``page_size`` (the
+#: fields, the catalogue, the owners, the contacts of a deal, the change
+#: history, the stage dwell). It stays 50: a cut page of such a list would
+#: hide rows that no later page reaches, because the next page starts after
+#: the whole page.
+LIST_PAGE = 50
+#: The groups of one page of a grouped total. The route cuts page 1 of one
+#: group field at its ``MAX_GROUPS`` (50), so each later page must hold the
+#: same number, or page 2 skips or repeats a group (CRM-Q34-10).
+GROUP_ROWS = 50
 
 #: What the member reads when the CRM is off for the organization.
 CRM_OFF = (
@@ -382,6 +400,47 @@ async def _get(path: str, params: dict[str, Any] | None = None,
     return _answer_of(resp, path, "GET")
 
 
+async def _get_rows(path: str, params: dict[str, Any], number: int,
+                    size: int) -> dict[str, Any]:
+    """Page *number* of *size* rows of a list route, as ONE answer of the route.
+
+    CAPS-4: a tool page holds up to :data:`MAX_ROWS` rows, and a route page
+    up to :data:`ROUTE_PAGE_MAX`. So a larger tool page reads the route pages
+    that hold its rows, at most 6, and keeps the other keys of the first
+    one (``total``, ``module``, ``field_defs``). A short route page ends the
+    read. Each read is one GET as the member, inside the deadline of the call.
+
+    Fix round 1, the limits of this read, said plainly:
+
+    * The route pages by offset. It has no snapshot and no cursor, and each
+      GET runs its own ``count(*)``. So a write between two GETs can move the
+      edge of a route page by one row: one row can show twice, or not at all.
+      ``total`` comes from the first GET.
+    * ``READ_BUDGET`` counts tool calls, not route GETs. One call reads at
+      most 6 route pages, so a run reads at most 200 x 6 = 1,200 GETs. The
+      deadline of the call (``TOOL_CALL_SECONDS``) still ends each call.
+    """
+    if size <= ROUTE_PAGE_MAX:
+        return await _get(path, {**params, "page": number, "page_size": size}) or {}
+    start = (number - 1) * size
+    first = start // ROUTE_PAGE_MAX + 1
+    last = (start + size - 1) // ROUTE_PAGE_MAX + 1
+    body: dict[str, Any] = {}
+    rows: list[Any] = []
+    for route_page in range(first, last + 1):
+        data = await _get(path, {**params, "page": route_page,
+                                 "page_size": ROUTE_PAGE_MAX}) or {}
+        if not body:
+            body = dict(data)
+        got = data.get("rows") or []
+        rows.extend(got)
+        if len(got) < ROUTE_PAGE_MAX:
+            break
+    skip = start - (first - 1) * ROUTE_PAGE_MAX
+    body["rows"] = rows[skip:skip + size]
+    return body
+
+
 async def _post(path: str, body: dict[str, Any]) -> Any:
     """One POST as the member. ``crm_answer_question`` speaks it, to
     ``/crm/questions/{id}/reply`` (CRM-Q32-8) and to the confirm of a held
@@ -442,9 +501,11 @@ async def crm_mode() -> str | None:
 # module, and stops the reads at a budget with one plain instruction.
 
 #: The most ``crm_aggregate`` calls of one run before the budget line.
-AGGREGATE_BUDGET = 8
-#: The most CRM reads of one run, of all the read tools together.
-READ_BUDGET = 20
+#: CAPS-4 raised it from 8 (the owner table of task 5428).
+AGGREGATE_BUDGET = 50
+#: The most CRM reads of one run, of all the read tools together. CAPS-4
+#: raised it from 20. Each call still ends at :data:`TOOL_CALL_SECONDS`.
+READ_BUDGET = 200
 #: What a read past the budget answers. It reads nothing.
 BUDGET_LINE = (
     "BUDGET: this answer read the CRM {n} times already, and no more reads are open. "
@@ -679,6 +740,124 @@ def _answers_refusals(
     return wrapper
 
 
+# ── The size of one answer (CAPS-4) ─────────────────────────────────────────
+
+#: The note of an answer that :func:`bounded_answer` cut, for a list. A tool
+#: with ``page_size`` pages by it, so a smaller ``page_size`` reaches the rows
+#: that the cut left out. A list of :data:`LIST_PAGE` rarely passes the bound.
+CUT_ROWS_LINE = (
+    "CUT: one answer holds at most {limit:,} characters, so this answer shows the "
+    "first {shown} of the {rows} rows of this page. Tell the member that the list is "
+    "cut. For the rest, call again with a smaller page_size or a narrower filter. For "
+    "every row as a file, call make_document with format spreadsheet and a crm source."
+)
+#: The note of an answer that :func:`bounded_answer` cut, with no list.
+CUT_LINES_LINE = (
+    "CUT: one answer holds at most {limit:,} characters, so this answer shows the "
+    "first {shown} of its {lines} lines. Tell the member that the answer is cut, and "
+    "ask a narrower question for the rest."
+)
+#: The room that the note takes at the end of a cut answer.
+_CUT_ROOM = 600
+#: The mark at the end of a line that :func:`bounded_answer` cut inside.
+LINE_CUT_MARK = " [cut: this line is longer than one answer holds]"
+#: The room that the cut of one line leaves for the END lines of open frames.
+_END_ROOM = 200
+#: The least text of a cut line. With less room, no cut line goes in.
+_MIN_CUT = 40
+
+
+def answer_chars() -> int:
+    """The most characters of one CRM answer: the spill size,
+    ``TOOL_RESULT_SPILL_CHARS`` (24,000 by default).
+
+    CAPS-4: an answer of 500 rows can hold 100,000 characters, and an answer
+    over the spill size goes into the prompt whole when the spill does not
+    cover the run. A platform tool cannot tell whether it does
+    (``_tool_injection.spill_covers`` reads the agent). ``spill_result``
+    counts its text as stranger text, and a read of it marks the chat, which
+    holds the CRM writes. So the answer keeps this bound, says so plainly,
+    and names the file path for every row."""
+    from acb_common.settings import tool_result_spill_chars
+
+    return tool_result_spill_chars()
+
+
+def bounded_answer(text: str, limit: int | None = None) -> str:
+    """*text*, or its head of whole lines with one CUT note, in at most
+    *limit* characters (:func:`answer_chars` by default).
+
+    A row is a line that starts with ``- ``. The note names the rows shown
+    and the rows of the page. A frame that the head opens gets its END line
+    (``untrusted.close_cut_blocks``). The cut drops the page line at the end,
+    because its ``page=N`` would skip the rows that the cut left out.
+
+    A known limit: many short lines before the first row that together fill
+    the bound still give "the first 0 of N rows". The cut never drops a
+    line before a row, because a frame can open there."""
+    from acb_skills.untrusted import close_cut_blocks
+
+    most = answer_chars() if limit is None else int(limit)
+    if not isinstance(text, str) or len(text) <= most:
+        return text
+    lines = text.split("\n")
+    room = max(0, most - _CUT_ROOM)
+    # Fix round 2: a line before the first row holds at most half the room,
+    # so the rows after it get the other half. Its cut ends in the mark.
+    first_row = next((i for i, line in enumerate(lines) if line.startswith("- ")), len(lines))
+    half = room // 2
+    for i in range(first_row):
+        if len(lines[i]) > half:
+            lines[i] = f"{lines[i]:.{max(0, half - len(LINE_CUT_MARK))}}{LINE_CUT_MARK}"
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > room:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    rows = sum(1 for line in lines if line.startswith("- "))
+    if len(kept) < len(lines) and (
+            not kept or (rows and not any(line.startswith("- ") for line in kept))):
+        # Fix round 1: the first row (or the first line) alone is over the
+        # bound. Keep a cut of it with a mark, so the answer is never empty.
+        # Fix round 2: the cut keeps room for the END lines of open frames,
+        # and it goes in only when some text fits before a whole mark.
+        width = room - used - len(LINE_CUT_MARK) - 1 - _END_ROOM
+        if width >= _MIN_CUT:
+            # A str cut by its format precision: the cut is one text line,
+            # and the mark says so, so no row of a list is lost unsaid.
+            kept.append(f"{lines[len(kept)]:.{width}}{LINE_CUT_MARK}")
+    head = close_cut_blocks("\n".join(kept) + "\n", room) if kept else ""
+    if head and not head.endswith("\n"):
+        head += "\n"  # the CUT note always starts a line of its own
+    if rows:
+        shown = sum(1 for line in head.split("\n") if line.startswith("- "))
+        note = CUT_ROWS_LINE.format(limit=most, shown=shown, rows=rows)
+    else:
+        note = CUT_LINES_LINE.format(limit=most, shown=len(kept), lines=len(lines))
+    return f"{head}{note}"
+
+
+def _bounded(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
+    """*fn* with each text answer kept to :func:`answer_chars`.
+
+    Only a tool with ``page_size`` takes the bound, because the CUT note
+    tells the model to call again with a smaller ``page_size``. Each other
+    tool (``crm_get_record``, ``crm_change_history`` and the lists of
+    :data:`LIST_PAGE`) keeps its whole answer, as before CAPS-4: its page
+    holds at most :data:`LIST_PAGE` rows, and a cut there would hide rows
+    that no later call reaches."""
+    if "page_size" not in inspect.signature(fn).parameters:
+        return fn
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> str:
+        return bounded_answer(await fn(*args, **kwargs))
+    wrapper.__answer_bound__ = True  # type: ignore[attr-defined]
+    return wrapper
+
+
 def _read_tool(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
     """Answer a refusal in text, and carry the tool's risk on the function.
 
@@ -691,7 +870,7 @@ def _read_tool(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str
     name with no entry there is a KeyError at import, never a tool with no
     ``open_world`` (H-236).
     """
-    wrapped = _budgeted(fn.__name__, refusals_as_text(_answers_refusals(fn), CRM_VOICE))
+    wrapped = _bounded(_budgeted(fn.__name__, refusals_as_text(_answers_refusals(fn), CRM_VOICE)))
     wrapped.__tool_risk__ = TOOL_ANNOTATIONS[fn.__name__]  # type: ignore[attr-defined]
     return wrapped
 
@@ -1103,10 +1282,10 @@ def _more(total: int, page: int, page_size: int) -> str:
 
 
 def _page_of(rows: list[Any], page: int | None, noun: str = "items") -> Any:
-    """Page ``page`` of ``MAX_ROWS`` from a list the route sent whole."""
+    """Page ``page`` of :data:`LIST_PAGE` from a list the route sent whole."""
     number = _page(page)
-    return paged(rows, (number - 1) * MAX_ROWS, MAX_ROWS, default=MAX_ROWS,
-                 maximum=MAX_ROWS, noun=noun, page_size=MAX_ROWS)
+    return paged(rows, (number - 1) * LIST_PAGE, LIST_PAGE, default=LIST_PAGE,
+                 maximum=LIST_PAGE, noun=noun, page_size=LIST_PAGE)
 
 
 # ── Formatting ──────────────────────────────────────────────────────────────
@@ -1254,7 +1433,7 @@ async def crm_list_records(
     (a stage name or id), owner (an email, or 'me'), pipeline_id (deals),
     created_from/created_to, updated_from/updated_to, close_from/close_to
     (deals; dates as YYYY-MM-DD) and custom ({field key: value}, keys from
-    crm_list_fields). Returns at most 50 rows with their ids. A mirrored
+    crm_list_fields). Returns at most 500 rows with their ids. A mirrored
     module also works as entity, by its name or label ('invoices')."""
     try:
         slug = _entity_slug(entity)
@@ -1279,8 +1458,7 @@ async def crm_list_records(
         if mod is not None:
             return _no_filter(slug, mod)
     params["status_id"] = await _resolve_status(slug, params)
-    params.update(page=number, page_size=size)
-    data = await _get(f"/crm/{slug}", params)
+    data = await _get_rows(f"/crm/{slug}", params, number, size)
     rows = (data or {}).get("rows") or []
     total = int((data or {}).get("total") or len(rows))
     if not rows:
@@ -1323,9 +1501,8 @@ async def _list_as_module(
                              "updated_to": updated_to}
     extra.update({f"custom.{k}": v for k, v in (custom or {}).items()})
     try:
-        data = await _get(f"/crm/modules/{mod}/records", {
-            "q": q, "page": number, "page_size": size, **extra,
-        }) or {}
+        data = await _get_rows(f"/crm/modules/{mod}/records", {"q": q, **extra},
+                               number, size)
     except _GatewayError as exc:
         raise _not_a_module(refusal, exc) from None
     mod = str(data.get("module") or mod)
@@ -1343,9 +1520,7 @@ async def _list_as_module(
 
 async def _overlay_list(slug: str, mod: str, q: str | None, number: int, size: int) -> str:
     """The records of the module that plays the slot of *slug* (CRM-Q20-3a)."""
-    data = await _get(f"/crm/modules/{mod}/records", {
-        "q": q, "page": number, "page_size": size,
-    }) or {}
+    data = await _get_rows(f"/crm/modules/{mod}/records", {"q": q}, number, size)
     rows = data.get("rows") or []
     total = int(data.get("total") or len(rows))
     head = _from_module(slug, mod)
@@ -1745,8 +1920,8 @@ async def crm_list_owners(page: int = 1) -> str:
         return "The CRM has no owners yet."
     # The route returns at most OWNERS_MAX owners and no count, so the page
     # says when that cap is hit.
-    shown = prefix_page(owners, (number - 1) * MAX_ROWS, MAX_ROWS, cap=OWNERS_MAX,
-                        noun="owners", page_size=MAX_ROWS)
+    shown = prefix_page(owners, (number - 1) * LIST_PAGE, LIST_PAGE, cap=OWNERS_MAX,
+                        noun="owners", page_size=LIST_PAGE)
     lines = [f"Owners: {len(owners)}, page {number}."]
     for o in shown.items:
         lines.append(
@@ -2596,7 +2771,7 @@ async def crm_aggregate(
     # it ignores the page.
     params["group_field2"] = group_field2 or None
     if group_field2 or (slug.startswith(MODULE_PREFIX) and group_field and _page(page) > 1):
-        params.update(group_page=_page(page), group_page_size=MAX_ROWS)
+        params.update(group_page=_page(page), group_page_size=GROUP_ROWS)
     if fields:
         # CRM-Q25e part 2: one statement reads each field. The route checks
         # each key and the count (2 to 5).
@@ -2870,7 +3045,7 @@ def _route_page(groups: list[Any], data: dict[str, Any]) -> Page:
               for g in groups]
     count, page = int(data.get("group_count") or 0), int(data.get("group_page") or 1)
     pages = int(data.get("group_pages") or 0)
-    start = (page - 1) * MAX_ROWS
+    start = (page - 1) * GROUP_ROWS
     if not groups:
         line = f"Nothing on page {page}. The last page is {pages}." if count else ""
     else:
@@ -2979,7 +3154,7 @@ async def crm_stage_dwell(days: int | None = None, page: int = 1) -> str:
     for every stage instead."""
     number = _page(page)
     data = await _get("/crm/aggregate/stage-dwell", {
-        "days": days, "page": number, "page_size": MAX_ROWS,
+        "days": days, "page": number, "page_size": LIST_PAGE,
     }) or {}
     if data.get("reason"):
         return str(data["reason"])
@@ -3002,7 +3177,7 @@ async def crm_stage_dwell(days: int | None = None, page: int = 1) -> str:
             + (f" · owner {d['owner_email']}" if d.get("owner_email") else "")
             + f" (id={d['id']})"
         )
-    return "\n".join(lines) + _more(total, number, MAX_ROWS)
+    return "\n".join(lines) + _more(total, number, LIST_PAGE)
 
 
 #: The ``detail.code`` of ``GET /crm/catalogue`` for an org outside
@@ -4975,9 +5150,8 @@ async def _module_records_text(
     words of the route (task 3864: the filters that ``crm_list_records``
     gets for a module), and *lead* a first line (the module that served)."""
     size, number = _page_size(page_size), _page(page)
-    data = await _get(f"/crm/modules/{mod}/records", {
-        "q": q, "page": number, "page_size": size, **(extra or {}),
-    }) or {}
+    data = await _get_rows(f"/crm/modules/{mod}/records", {"q": q, **(extra or {})},
+                           number, size)
     return lead + _module_used(mod, data.get("module")) + await _module_records_body(
         mod, data, number, size)
 
@@ -5012,9 +5186,9 @@ def _aggregate_fields(mod: str, defs: list[Any]) -> str:
     ]
     if not usable:
         return f"crm_aggregate on module:{mod} can count and group by owner or month."
-    more = f", and {len(usable) - MAX_ROWS} more" if len(usable) > MAX_ROWS else ""
+    more = f", and {len(usable) - LIST_PAGE} more" if len(usable) > LIST_PAGE else ""
     return (
-        f"Fields for crm_aggregate on module:{mod}: {', '.join(usable[:MAX_ROWS])}"
+        f"Fields for crm_aggregate on module:{mod}: {', '.join(usable[:LIST_PAGE])}"
         f"{more}. crm_list_fields says what each can do."
     )
 
@@ -5176,7 +5350,7 @@ async def crm_change_history(
             "mapping_suggestion or analysis.")
     data = await _get("/crm/change-history", {
         "since": since or None, "until": until or None, "area": area or None,
-        "page": number, "page_size": MAX_ROWS,
+        "page": number, "page_size": LIST_PAGE,
     }) or {}
     rows = [r for r in (data.get("rows") or []) if isinstance(r, dict)]
     total = int(data.get("total") or 0)
@@ -5199,7 +5373,7 @@ async def crm_change_history(
             f"{r.get('summary')}" + (f" ({'; '.join(marks)})" if marks else "")
         )
         lines.extend(_change_lines(r))
-    lines.append(_more(total, number, MAX_ROWS).strip())
+    lines.append(_more(total, number, LIST_PAGE).strip())
     return "\n".join(line for line in lines if line)
 
 

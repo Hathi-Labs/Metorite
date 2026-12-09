@@ -115,6 +115,7 @@ __all__ = [
     "parse_bounded",
     "read_attachment",
     "read_attachment_bytes",
+    "slides_bounded",
     "table_bounded",
     "upload_paths_exist",
 ]
@@ -385,6 +386,14 @@ async def table_bounded(data: bytes, suffix: str) -> attachment_text.Table | str
     return await _parse_text(data, suffix, None, attachment_text.extract_table)
 
 
+async def slides_bounded(data: bytes, suffix: str) -> attachment_text.Slides | str:
+    """The slides of a deck, or a sentence that says why there are none (FV-2).
+
+    The same bounded pool, slot and deadline as :func:`parse_bounded`.
+    """
+    return await _parse_text(data, suffix, None, attachment_text.extract_slides)
+
+
 async def _parse_text(
     data: bytes, suffix: str, held: list[_Slot] | None = None,
     fn: Callable[[bytes, str], Any] | None = None,
@@ -442,8 +451,9 @@ def _render(name: str, got: Extracted, offset: int) -> str:
         )
     if got.stopped:
         of = f" of {got.total}" if got.total else ""
+        limit = "the text limit" if getattr(got, "limit", "") == "text" else "a limit"
         lines.append(
-            f"[The read stopped at a limit after {count}{of}. Say so to the member, "
+            f"[The read stopped at {limit} after {count}{of}. Say so to the member, "
             "and do not guess at the rest.]"
         )
     return "\n".join(lines)

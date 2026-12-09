@@ -304,10 +304,10 @@ async def _fetch_owned_attachment(
 async def download_attachment(
     attachment_id: str,
     user: UserContext = Depends(get_current_user),
-    format_: Literal["table"] | None = Query(
+    format_: Literal["table", "slides", "text"] | None = Query(
         None,
         alias="format",
-        description="`table` (FV-1) gives a workbook, a CSV or a TSV as JSON sheets",
+        description="`table` (FV-1) gives a sheet as JSON. `slides` (FV-2) gives a deck as JSON",
     ),
 ):
     """Proxy download an email attachment, streaming from the provider.
@@ -328,12 +328,12 @@ async def download_attachment(
             _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
             raise HTTPException(status_code=500, detail="Failed to download attachment")
     row = got.row
-    if format_ == "table":
+    if format_ in ("table", "slides", "text"):
         # The ownership check and the provider fetch above are the download's,
-        # so the preview has the download's access (FV-1).
-        from gateway.table_preview import table_response
+        # so the preview has the download's access (FV-1, FV-2).
+        from gateway.table_preview import preview_response
 
-        return await table_response(got.content, _text_suffix(row.filename, row.mime_type))
+        return await preview_response(format_, got.content, _text_suffix(row.filename, row.mime_type))
 
     # Sanitise the filename for the Content-Disposition header — strip quotes
     # / CR / LF so an attacker-controlled attachment name can't break out of

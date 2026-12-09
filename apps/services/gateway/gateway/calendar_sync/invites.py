@@ -173,7 +173,8 @@ async def apply_invite(
 ) -> str:
     """Write *invite*, which came in one mail of one mailbox. The answer is a
     word for the log: ``off``, ``skipped``, ``unchanged``,
-    ``added``, ``updated`` or ``cancelled``. The caller commits.
+    ``added``, ``updated``, ``cancelled`` or ``unmatched`` (a cancel with no
+    time that found no row, so it wrote nothing). The caller commits.
     ``new_only_ahead`` makes no NEW row for a request of a meeting that is
     over. A change or a cancel of a stored row still applies, and an old cancel
     keeps its memory as a row that no screen draws. ``sender_auth`` is the
@@ -237,7 +238,9 @@ async def _write(
         if exact is not None:
             return "cancelled"
         if invite.starts_at is None and invite.start_date is None:
-            return "cancelled" if hit else "skipped"  # no time, so no row to make
+            # No time, so no row to make. ``unmatched`` tells the queue that an
+            # older mail can still hold the request (CE-16h review P1).
+            return "cancelled" if hit else "unmatched"
     over = new_only_ahead and _is_over(invite)
     if over and not cancel:
         return "skipped"

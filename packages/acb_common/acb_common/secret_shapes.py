@@ -88,6 +88,18 @@ KEY_SHAPES: tuple[re.Pattern[str], ...] = tuple(rx for _, rx in _KEY_ROWS)
 PRIVATE_KEY_SHAPE: re.Pattern[str] = _PEM
 #: The JWT shape.
 JWT_SHAPE: re.Pattern[str] = _JWT
+#: The key shapes of a code file (G8a): the vendor keys, a JWT and a PEM
+#: private key block. The bearer rule and the ``password=`` rule are left
+#: out, because ordinary TypeScript such as ``{ token: string }`` matches
+#: them. The draft store (``packages_store.holds_key_shape``) and the release
+#: ingest (``acb_common.app_release``, PUB-2a G9) read this one tuple.
+CODE_KEY_SHAPES: tuple[re.Pattern[str], ...] = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
+
+
+def holds_code_key_shape(text: str) -> bool:
+    """True when *text* holds a shape of :data:`CODE_KEY_SHAPES`."""
+    return any(rx.search(text) for rx in CODE_KEY_SHAPES)
+
 
 _NOT_WORD = r"(?<![A-Za-z0-9_])"
 

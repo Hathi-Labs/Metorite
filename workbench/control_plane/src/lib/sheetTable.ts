@@ -23,9 +23,15 @@ export interface SheetsAnswer {
   stopped: boolean;
 }
 
+/** The address of a server preview: the file's own route, with `format=`
+ *  (`table` for a sheet, FV-1, and `slides` for a deck, FV-2). */
+export function previewUrl(fileUrl: string, format: "table" | "slides" | "text"): string {
+  return `${fileUrl}${fileUrl.includes("?") ? "&" : "?"}format=${format}`;
+}
+
 /** The address of the grid: the file's own route, with `format=table`. */
 export function tableUrl(fileUrl: string): string {
-  return `${fileUrl}${fileUrl.includes("?") ? "&" : "?"}format=table`;
+  return previewUrl(fileUrl, "table");
 }
 
 /** `0` is `A`, `26` is `AA`. */
