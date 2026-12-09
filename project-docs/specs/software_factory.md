@@ -48,6 +48,11 @@ derives the stage times at read time and adds no table.
 reads the review records: the rounds of a PR, and the share of PRs that passed
 the first review.
 
+**AMR-16 (task 4299) is BUILT, dark behind `WAIT_SHARE_ORGS` (§5.1a,
+2026-12-09, not merged).** The summary read and the tree read of the map give
+the share of today's run time that waited on an ask to a person. The program
+strip draws one fact. It adds no table and no migration.
+
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
 (software factory)") and the corrections (`1b47c079`).
@@ -1770,7 +1775,7 @@ decided the additions in reply `13a9cd98` under the program-view brief
 | AMR-13 (4296) | Intake and Triage stations before the agents, Watch after Live. A station shows only when its source exists | The intake queue. WS-TOF and SW-72 for Watch |
 | AMR-14 (4297) | Flow per station, in the tooltip and the filtered view only | SF-9 |
 | AMR-15 (4298) | One constraint badge, never below 5 items | AMR-14 |
-| AMR-16 (4299) | The share of cycle time that waits on people, never below 5 tasks | None new |
+| AMR-16 (4299) | The share of run time that waits on people, never below 5 finished tasks. BUILT, dark (§5.1a) | None new. Its own flag, `WAIT_SHARE_ORGS` |
 | AMR-17 (4300) | "Blocked by quota" as its own state | SW-77 (1923) |
 | AMR-18 (4301) | One suggestion chip | SF-12 |
 | AMR-8b (4302) | Line kinds inside a recorded topology frame only | AMR-8 (4209), and the writers SW-118 and SW-59a |
@@ -1778,6 +1783,77 @@ decided the additions in reply `13a9cd98` under the program-view brief
 
 The forecast to a rung demo does not go on the map. It is ORD-7 (task 4304), a
 proposal under WS-ORD.
+
+### 5.1a The wait share (AMR-16, task 4299)
+
+**Status: BUILT, dark behind `WAIT_SHARE_ORGS` (2026-12-09, not merged).** The
+owner approved seven picks on 2026-12-09 (answer `77cafcb2`). This section
+records them.
+
+**The interaction.** A member opens the Agents view of a project. The Flow
+today group of the program strip reads "Waits on people 62% of run time
+today". A tap or a click on its help control shows the rule and the counts.
+
+**The rules.**
+
+1. **Person time counts asks only.** It is the time from each ask
+   (`elicitation`) of a run to its answer, `w.wait_s` of
+   `analytics_agents.run_time_joins_sql`. A member wait with no ask does not
+   count.
+2. **The share** is person time / (person time + agent time), over the same
+   runs. Agent time is `RUN_AGENT_SECONDS_SQL`, only where `RUN_MEASURED_SQL`
+   holds. The words say "of run time", never "of cycle time".
+3. **The window** is today, the UTC day (`_TODAY_UTC`). A run counts when
+   `coalesce(ended_at, last_activity_at)` is today. A measured run has an
+   `ended_at`, so that is the day it ended.
+4. **The floor.** The figure is absent when fewer than 5 finished tasks have a
+   measured run in the window (`capacity_advice.FLOOR_ITEMS`). A finished task
+   is one that `analytics.cycle_cte_sql` counts as done, with its finish today.
+   The figure is also absent with no measured run, and when the two times add
+   up to 0.
+5. **A People choice hides the fact.** The UI hides it, and the server read
+   does not change with the choice.
+6. **Reach.** ONE statement over the ONE `seen` text of the map
+   (`_SEEN_RUNS_SQL`, `task_visibility_clause`, `_reach_sql`), through
+   `_map_sql`. So a project scope holds, and a member who is not an admin counts
+   only the runs in their reach. The help says so to that member. The read
+   sends `viewer`, as before.
+7. **Rollout.** `WAIT_SHARE_ORGS`, empty by default. Its one reader is
+   `gateway.wait_share_flag.wait_share_allowed`. Off, the key is not in the
+   answer.
+
+**The shape.** `wait_share` on `detail=summary` and `detail=tree`, in the
+order of `agent_summary.WAIT_SHARE_KEYS`:
+
+```json
+{"share": 0.3214, "person_s": 900, "agent_s": 1900, "runs": 5,
+ "finished_tasks": 5, "window": "today_utc", "asks_only": true}
+```
+
+`share` runs from 0 to 1, with 4 places. The two times are whole seconds. The
+plain map and `session=` never hold the key, so `MAP_KEYS` does not change. The
+client parses it in `lib/agentMap.ts` (`waitShareOf`). A different `window`, or
+`asks_only` that is not true, parses to null, so the words never claim a rule
+that the server did not use.
+
+**The strip.** `waitShareFact` in `lib/agentProgram.ts` builds the fact, after
+the release fact of Flow today. With no figure the fact is absent, never "—".
+The share rounds to a whole percent. `AgentProgramStrip` draws the rule in an
+`InfoTip`, so a tap and a key reach it. The phone has no People choice, so it
+shows the fact whenever the read sends it.
+
+**Fences.** `tests/unit/test_agent_map_wait_share_r8.py` (R8),
+`lib/agentProgram.test.ts`, `lib/agentMap.test.ts` and
+`components/AgentProgramStrip.test.ts`. These stay green:
+`tests/unit/test_agent_map_r8.py`, `tests/unit/test_capacity_advice_map_r8.py`
+and `tests/unit/test_flag_reload.py`.
+
+**Verify.**
+
+```bash
+uv run pytest -q tests/unit/test_agent_map_wait_share_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_flag_reload.py
+cd workbench/control_plane && npx vitest run src/app/projects/lib/agentProgram.test.ts src/app/projects/lib/agentMap.test.ts src/app/projects/components/AgentProgramStrip.test.ts
+```
 
 ### 5.2 Stage entry times (SF-9, task 4317)
 

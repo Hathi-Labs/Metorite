@@ -9,6 +9,8 @@
  * ⚠️ It adds no fact. Each number comes from the summary read through the
  * lens model, or from the AMR-9 `batonBoard`. A fact that no read gives today
  * reads "—", never a 0: a 0 would claim that nothing happened.
+ * AMR-16: Flow today, Waits on people, is `wait_share` of the summary read.
+ * Under its floor the read sends no figure, and the fact is absent, not "—".
  *
  * What fills each "—" (one place, so the next slice finds it):
  * - Flow today, merged and released: the release record of SW-72 (task 1918,
@@ -31,7 +33,7 @@
  */
 import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
-import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
+import { type MapCut, type MapWaitShare, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
 import { type ScaleCounts, type ScaleLevel, type TopologyCount, NO_MACHINE_WORD, UNNAMED_TIP_WORDS, namedMachines } from "./agentTree";
@@ -54,6 +56,8 @@ export interface ProgramFact {
   tone?: "warn";
   /** AMR-20: the tip of a fact whose label is cut, with the whole text. AMR-20c: of "+N", the hidden names. */
   title?: string;
+  /** AMR-16: the rule of the fact, one line each. The strip draws it in an `InfoTip`, so a tap and a key reach it. */
+  help?: readonly string[];
 }
 
 export interface ProgramGroup {
@@ -129,6 +133,53 @@ export interface ProgramRead {
    * scale group.
    */
   mapSessions?: readonly LensSession[] | null;
+  /** AMR-16: the wait share of the read. Absent or null: no fact. */
+  waitShare?: MapWaitShare | null;
+  /** AMR-16: a People choice narrows the map. The wait share counts everyone, so it hides then. */
+  peopleFiltered?: boolean;
+  /** AMR-16: the viewer is an admin (`viewer` of the read). Any other viewer counts only the runs they can see. */
+  admin?: boolean;
+}
+
+/* ── AMR-16: the wait share ─────────────────────────────────────────────── */
+
+/** The words of the wait share. "of run time", never "of cycle time" (owner, 2026-12-09). */
+export const WAIT_SHARE_COPY = {
+  label: "Waits on people",
+  asks: "Asks only: the time from an agent's question to the person's answer.",
+  window: "Today, in UTC.",
+  rule: "Person time / (person time + agent time).",
+  reach: "Only the runs you can see.",
+} as const;
+
+/** "62% of run time today". The share rounds to a whole percent. */
+export function waitShareText(share: number): string {
+  return `${Math.round(share * 100)}% of run time today`;
+}
+
+/** "8 runs, 5 finished tasks". */
+export function waitShareCounts(runs: number, finished: number): string {
+  return `${runs} ${runs === 1 ? "run" : "runs"}, ${finished} finished ${finished === 1 ? "task" : "tasks"}`;
+}
+
+/**
+ * AMR-16 (task 4299). The fact "Waits on people 62% of run time today", in the
+ * Flow today group. Null with no wait share in the read, and under a People
+ * choice: the server counts the runs of everyone that the viewer can see, so
+ * the figure would not match the narrowed map. Its help holds the rule and
+ * the counts, and for a viewer who is not an admin, the reach.
+ */
+export function waitShareFact(read: Pick<ProgramRead, "waitShare" | "peopleFiltered" | "admin">): ProgramFact | null {
+  const share = read.waitShare;
+  if (!share || read.peopleFiltered) return null;
+  const help = [
+    WAIT_SHARE_COPY.asks,
+    WAIT_SHARE_COPY.window,
+    WAIT_SHARE_COPY.rule,
+    `${waitShareCounts(share.runs, share.finished_tasks)}.`,
+    ...(read.admin ? [] : [WAIT_SHARE_COPY.reach]),
+  ];
+  return { key: "wait_share", label: WAIT_SHARE_COPY.label, value: waitShareText(share.share), filter: null, help };
 }
 
 const blank = (key: string, label: string): ProgramFact => ({ key, label, value: null, filter: null });
@@ -279,6 +330,7 @@ export const PROGRAM_ORDER: readonly ProgramGroupKey[] = ["now", "health", "flow
  * the rail, so "On CI" and the CI station never disagree.
  */
 export function programStrip(sessions: readonly LensSession[], board: BatonBoard, read: ProgramRead): ProgramGroup[] {
+  const waits = waitShareFact(read);
   const groups: Record<ProgramGroupKey, ProgramGroup> = {
     now: nowGroup(sessions, board, read.truncated ?? false),
     health: healthGroup(sessions, read.nowMs, read.mapSessions ?? null),
@@ -290,6 +342,8 @@ export function programStrip(sessions: readonly LensSession[], board: BatonBoard
         blank("released", FACT_WORDS.released),
         blank("next", FACT_WORDS.next),
         releaseFact(sessions),
+        // AMR-16: absent with no figure, never a "—" in its place.
+        ...(waits ? [waits] : []),
       ],
     },
     plan: { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },

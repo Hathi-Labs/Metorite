@@ -31,6 +31,10 @@
  * control (D-PC-13). A dismiss stays for the member and the project
  * (`lib/agentMapPrefs.ts`), until a new kind or a new subject comes.
  *
+ * AMR-16 (task 4299): Flow today can hold "Waits on people 62% of run time
+ * today". A fact with `help` draws the rule in an `InfoTip`, the one help
+ * control, so a tap and a key reach it. It is plain text, with no filter.
+ *
  * ⚠️ It reads nothing. `lib/agentProgram.ts` builds each fact.
  */
 import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
@@ -39,7 +43,7 @@ import Icon from "@/components/Icon";
 import ScrollStrip from "@/components/ScrollStrip";
 import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
-import { INFO_TIP_WIDTH, infoTipFit, infoTipReducer, takesEscape } from "@/components/ui/InfoTip";
+import InfoTip, { INFO_TIP_WIDTH, infoTipFit, infoTipReducer, takesEscape } from "@/components/ui/InfoTip";
 import { PREVENT_OUTSIDE_CLICK, domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 
 import { type StationKey } from "../lib/agentBaton";
@@ -339,6 +343,21 @@ function Fact({ fact, station, onFilter }: { fact: ProgramFact; station: Station
       >
         {factText(fact)}
       </Button>
+    );
+  }
+  if (fact.help && fact.help.length > 0) {
+    // AMR-16: the rule of the fact sits in the one help control, so a tap and a key reach it.
+    return (
+      <span data-agent-program-fact={fact.key} className="inline-flex items-center gap-0.5 whitespace-nowrap text-foreground">
+        {factText(fact)}
+        <InfoTip label={`How ${fact.label} is counted`} title={fact.label}>
+          {fact.help.map((line) => (
+            <p key={line} data-agent-program-help="">
+              {line}
+            </p>
+          ))}
+        </InfoTip>
+      </span>
     );
   }
   return (
