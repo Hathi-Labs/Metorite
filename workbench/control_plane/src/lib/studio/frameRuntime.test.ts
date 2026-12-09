@@ -38,6 +38,7 @@ import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { SCREEN_ICON_CAP } from "@/components/SandboxedHtml";
 import { THEME } from "@/lib/theme/themes";
 
 import { buildFrameBundle, buildFrameCss, buildScreenRuntime, kitClosure } from "./frameBuild";
@@ -452,6 +453,9 @@ describe("the runtime asset of a screen (L1a D3)", () => {
       .map((m) => m[1].replace(/(^|-)([a-z0-9])/g, (_, _dash, c: string) => c.toUpperCase()));
     expect(templated).toEqual(["Table2", "ArrowRight"]);
     expect([...new Set([...literal, ...pills, ...arrows, ...templated])].sort()).toEqual([...KIT_ICON_NAMES].sort());
+    // STU-FILE slice 8: the map of a screen holds each kit name and room for the names of the screen.
+    // Mutation (2026-12-09): set the screen cap back to 40 -> red, and the Download icon of FileView goes.
+    expect(SCREEN_ICON_CAP - KIT_ICON_NAMES.length).toBeGreaterThanOrEqual(30);
   }, 60_000);
 });
 

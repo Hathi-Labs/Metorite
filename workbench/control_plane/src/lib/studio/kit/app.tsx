@@ -426,7 +426,8 @@ export function FileFieldView({ state, thumb, label, has, can, disabled, onChoos
   return (
     <div data-kit-file-field="" className={cx("flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3", className)}>
       {label ? <div className="text-sm font-medium text-foreground">{label}</div> : null}
-      <div className="flex min-w-0 items-center gap-3">
+      {/* At a narrow width the buttons wrap under the file, so the name keeps its room. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
         {thumb ? (
           <img src={thumb} alt={picked?.name ?? ""} className="h-14 w-14 shrink-0 rounded-lg border border-border object-cover" />
         ) : (
@@ -434,11 +435,11 @@ export function FileFieldView({ state, thumb, label, has, can, disabled, onChoos
             <Icon name={picked && viewKind(picked.mime) === "document" ? "FileText" : "Paperclip"} size={18} />
           </div>
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-32 flex-1">
           <div className={cx("truncate text-sm", picked ? "text-foreground" : "text-muted-foreground")}>{name}</div>
-          {meta ? <div className="text-xs text-muted-foreground">{meta}</div> : null}
+          {meta ? <div className="truncate text-xs text-muted-foreground">{meta}</div> : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {has && onClear ? (
             <Button variant="ghost" size="sm" disabled={busy || disabled} onClick={onClear}>Remove</Button>
           ) : null}
@@ -536,7 +537,7 @@ export function FileViewBody({ state, url, canSave, saving, onSave, className }:
       {state.kind === "none" ? <p className="text-sm text-muted-foreground">No file.</p> : null}
       {state.kind === "loading" ? <div className="h-24 w-full motion-safe:animate-pulse rounded-lg bg-secondary" aria-label="Loading the file" /> : null}
       {state.kind === "error" ? <p role="alert" className="text-xs text-destructive">{state.message}</p> : null}
-      {image && url ? <img src={url} alt={image.name} className="max-h-72 w-auto max-w-full rounded-lg border border-border object-contain" /> : null}
+      {image && url ? <img src={url} alt={image.name} className="max-h-72 w-auto max-w-full self-start rounded-lg border border-border object-contain" /> : null}
       {file ? (
         <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2">
           <Icon name={image ? "Image" : "FileText"} size={16} className="shrink-0 text-muted-foreground" />
