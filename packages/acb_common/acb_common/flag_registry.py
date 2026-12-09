@@ -923,6 +923,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_sandbox_broker_compute.py.
     compute_run_orgs: str = ""
 
+    # ── Local connectors: the guided connect dialogs (WS-LNK LCJ-1, task 5677,
+    #    integrations_console.md §3.8.4) ──────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the connections read sends `connect_guide: true`, and
+    # the Add menu of Connections shows "Connect Tally" and "Connect Business
+    # Central (on-premises)". Off, the key is false and the Add menu does not
+    # change. It opens no route and no data: the pairing still needs
+    # LINK_CONNECTOR_ORGS. The one reader is
+    # `gateway.routes.integrations_connections.connect_guide_allowed`. A SIGHUP
+    # reload applies a change. A flip is OWNER-GATE (`enforcement-flip`), after
+    # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
+    connect_guide_orgs: str = ""
+
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
     # `CONNECTED_SYSTEMS_ORGS` lists the organization ids whose chat gets the
