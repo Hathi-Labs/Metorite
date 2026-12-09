@@ -229,6 +229,8 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 4. **One definition everywhere.** The rupees at stake on a finding (§7), the chat and the Company map (`proactive_agent.md` §13.10) read these definitions.
 5. **Each figure passes the number check** (KG-27, ONT-3d).
 
+**The minimum margin (PW-3).** A minimum margin is a rule part of the Finance area. Its holder certifies it. A draft quote reads it and shows its margin against it (`proactive_agent.md` §13.6a, task 5849).
+
 ---
 
 ## 4. How the model is learned
@@ -447,6 +449,8 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 - SEM-21 waits on SEM-16 and SEM-20, and it blocks ONT-1g.
 
 So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source store (SEM-12) are built today, and both are dark.
+
+**Design reference for ONT-1f** (owner in chat, 2026-12-09). Page 5 of `specs/mockups/aroh_product_direction.html` draws part of a model. Each area is one coloured band. Each type is a pill with its icon. The revenue chain is one line of green arrows, and the other links are thin grey arrows with their names. The colours come from the categorical ramp (`DESIGN_SYSTEM.md`), not from the mockup.
 
 ### 9.2 ONT Rung 2: teach Mira your area (demo task 5306)
 

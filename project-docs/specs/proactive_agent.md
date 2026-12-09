@@ -549,9 +549,9 @@ Each row points to its owner. This section builds none of them.
 Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10).
 
 1. **Rung 1.** A mail with no reply for 3 days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
-2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one.
+2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one. "Review all, one by one" (PW-2) opens the drafts in turn.
 3. **Rung 3.** An enquiry by mail gives the admin a draft quote, with the stock checked. The price comes from the catalog when it has one (PW-Q2). The admin edits the quote and sends it.
-4. **Rung 4.** Option (b) gives a salesperson the stock and price figures on their own cards.
+4. **Rung 4.** Option (b) gives a salesperson the stock and price figures on their own cards. After the cost split is certified, the draft quote shows its margin (PW-3).
 
 ### 13.6 The rung 1 slices
 
@@ -562,11 +562,21 @@ Each rung ends in a demo that the owner uses on production (D211). The tasks of 
 | **PW-1** | 5787 | The `no_answer` card shows the draft through `DraftPreview` (MD-4), with "Review and send". A mailbox with drafts off sees the offer "Draft follow-ups for me" once. My Day shows at most 5 such cards | A fixture thread with a draft gives one card. No send happens without the tap. The offer sets the wait in days and the drafts together, because the wait defaults to 0 and a wait of 0 stops the job. The offer shows the credit cost (§12). Undo clears both. `test_chat_parity.py` passes | STANDARD, UI, D145 preview |
 | **Demo** | 5788 | The owner sees a drafted follow-up in My Day on production. One tap opens it, and the owner sends it | The owner says so on the task | — |
 
+### 13.6a Later prepared-work slices
+
+The owner added these designs in chat on 2026-12-09: "put this all into the plan". The design reference is `specs/mockups/aroh_product_direction.html`.
+
+| Id | Task | Rung | What | Done when | Tier |
+|---|---|---|---|---|---|
+| **PW-2** | 5845 | 2 | "Ready for you" gets one act, "Review all N, one by one". It opens each prepared draft in turn. Each send still asks on its own (D124.2), and PW-Q1 stays open. The summary line of My Day counts the prepared work and names the item that has waited longest. It extends `summaryLine` (MD-7 of `my_day_feed.md`) and adds no second line. Mockup page 7 | A fixture of 7 drafts opens 7 reviews in order, and no send happens without its own tap. `test_chat_parity.py` passes | STANDARD, UI |
+| **PW-3** | 5849 | 4 | The facts strip of a draft quote gains a row "Margin", with the minimum margin. The margin comes from FIN-4. The minimum margin is a rule part of the Finance area (`company_model.md` §3.9), and not a new setting. Mockup page 11 | A fixture quote under the minimum shows the row in the warning tone. With no certified cost split, the row is absent. A member who did not connect the books gets no row | STANDARD, UI. Needs FIN-4 (5823) and the rung 3 quote |
+
 ### 13.7 Open questions
 
 | Id | Question | Recommendation |
 |---|---|---|
 | **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
+| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about" |
 | **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
 | **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
 | **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
@@ -589,6 +599,9 @@ The value flow of that plan stays, as the read-only Company map (§13.10). It ne
 - `tests/unit/test_chat_parity.py` fails when "Review and send" or the offer has no chat tool and no parity row.
 - MAP-2 adds the pane to `src/lib/nav.ts` as `preview`. `nav.test.ts` holds the live set, so the pane cannot reach the live nav by accident.
 - MAP-1 adds a test: a member who did not connect the books gets no figure from the map. Until MAP-1 lands, this rule is advisory.
+- MAP-2 adds a test: the panel "Where to look first" gives no books row to a member who did not connect the books. Until MAP-2 lands, this rule is advisory.
+- PW-2 adds a test: "Review all, one by one" sends nothing without its own tap. Until PW-2 lands, this rule is advisory.
+- The colours, hatches and dashes of the map are design rules. No test holds them, so they are advisory. The UI gate captures show them.
 
 
 ### 13.10 The Company map (D262 item 6)
@@ -597,20 +610,31 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 **Option (a) holds on the map.** A stretch from the books shows its figures only to the admin who connected the books. Another admin sees that stretch with no figures, and one line names who can see them. A stretch from the CRM shows each member the deals that they may open.
 
-**The mockup** is `specs/mockups/prepared_work.html`. Pages 11 to 16 show the map, and pages 5 to 9 show the prepared work. Its company and its figures are invented.
+**The mockups.** `specs/mockups/prepared_work.html` pages 11 to 16 show the map, and pages 5 to 9 show the prepared work. `specs/mockups/aroh_product_direction.html` is the product brochure of 2026-12-09. Its page 9 shows the Flow view and the panel "Where to look first". Page 7 shows My Day with PW-2, and page 11 shows the quote. Where a mockup and this section differ, this section wins. Their company and figures are invented.
 
 **Two views.**
 
 - **Flow.** The stages are the market, enquiries, quotes, orders won, invoiced, cash in and kept. Line width is rupees a year. Each stage also shows the value that waits there now, and its days. Leaks drop out below: not answered, lost, discounts and not collected. A control splits the lines by segment, channel, product line or team.
 - **Connections.** It opens at one record and shows a few steps each way. It uses the layout of the Agents map (`agent_coordination.md` §3.12). Line width is the rupees at stake.
 
+**The design of the Flow view** (owner in chat, 2026-12-09: "put this all into the plan").
+
+- **Stage labels.** Each label shows the yearly flow, then "now ₹X · N days". The legend has a key for the line width.
+- **Leaks.** Each leak keeps the colours of the segments that it came from. A hatch marks a leak, and an estimate has a dashed edge and the word "about". A row that matches no segment draws in one neutral band, with its count.
+- **The panel "Where to look first".** It opens beside the canvas when no stage is picked. It ranks the leaks of the stretch on screen by rupees a year. Each row has a bar split by segment, one line that says why, and one act.
+- **The act opens the prepared work of the viewer only.** Work prepared for another member shows as a count for each owner, with "Ask <owner>".
+- **"Kept" by segment.** After a person certifies the cost split (FIN-4), "Kept" divides by segment (MAP-8). Before that, the panel shows "Review the cost split" to the holder of the Finance area only.
+- **Segment.** The split by segment reads the CRM account field `industry` (`routes/crm/core.py`), until the company model has a certified type "Market segment". A leak from the books needs a match from the party to a CRM account.
+- **The market start.** The market draws as nested squares, to scale by area. Lines carry "what we could win" into each segment and then into the sales won. The part still open draws hatched beside each segment. The owner liked this design on 2026-12-09 (mockup `aroh_product_direction.html` page 8).
+- **Option (a) holds in the panel too.** A row from the books, such as money owed or the cost split, shows only to the admin who connected the books.
+
 **The rules.**
 
 1. One measure sets the line width: rupees a year. A value that waits now is a label.
 2. Code computes each figure, and each figure passes `number_check`. A model never writes a figure.
-3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it.
+3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it. An enquiry with no answer has no quote value. So its leak shows a count until the admin confirms a value basis (MAP-Q3).
 4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
-5. The map opens at a stage or a record, and never at the whole company.
+5. The map opens at a stage, a stretch or a record, and never at the whole company. The panel "Where to look first" ranks only the leaks of the stretch on screen.
 6. The map adds no store. It reads the books, the CRM and the company model.
 7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
 
@@ -631,10 +655,13 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 | Id | Task | Rung | What | Done when | Tier |
 |---|---|---|---|---|---|
 | **MAP-1** | 5810 | 2 | The read of the stretch from invoice to cash, for the admin who connected the books | A fixture ledger gives the figures. A member who did not connect the books gets none | HIGH, books access |
-| **MAP-2** | 5811 | 2 | The pane under "Across teams" as `preview`, the Flow view, the stage panel, and the stages as a list on a phone | The UI gate passes. `nav.test.ts` and `test_chat_parity.py` pass | STANDARD, UI, D145 preview |
+| **MAP-2** | 5811 | 2 | The pane under "Across teams" as `preview`, the Flow view with the design above, the panel "Where to look first", the stage panel, and the stages as a list on a phone | The UI gate passes. `nav.test.ts` and `test_chat_parity.py` pass. The panel gives no books row to a member who did not connect the books | STANDARD, UI, D145 preview |
 | **MAP-3** | 5812 | 3 | The stretch from enquiry to order, split by segment and `lead_source` | A fixture pipeline gives the figures. A member sees only the deals that they may open | STANDARD |
 | **MAP-4** | 5813 | 4 | The whole flow, with the market part as an estimate | On fixtures, what comes in equals what goes on plus the leaks. Each estimate shows its source | STANDARD. Waits on ONT rung 1, KG-30 and MAP-Q1 |
 | **MAP-5** | 5814 | 4 | The Connections view, opened at one record | A fixture late purchase order shows the customer orders that it holds up. A hidden record never shows | STANDARD, UI. Waits on ONT rung 1 |
 | **MAP-6** | 5815 | 4 | The stretch of each role, under option (b) | Each role sees only its stretch | HIGH. Needs the option (b) decision |
+| **MAP-7** | 5846 | 3 | "Compare with" the last quarter or the last year. Each stage and each leak shows its change | On fixtures, each change equals the difference of two figures. A period with no data says "no earlier data". `crm_status_changes` records native moves only, so imported deals have few dates | STANDARD, UI |
+| **MAP-8** | 5847 | 4 | "Kept" divides by segment, from the margin of FIN-4 | The parts add up to "Kept". With no certified split, "Kept" is one band. A member who did not connect the books gets no margin | STANDARD, UI. Needs FIN-4 (5823) and MAP-4 |
+| **MAP-9** | 5848 | Later | Connections: "What if it arrives on <date>". Move the date of a late record, and see which orders slip | A fixture date gives the slip of each order. It is a forecast, so it runs in shadow until its hit rate passes ONT-Q1 | STANDARD, UI. Needs ONT-6c (5345) and MAP-5 |
 
-The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4).
+The rung demos are tasks 5816 (rung 2), 5817 (rung 3) and 5818 (rung 4). MAP-9 has no demo yet. It joins the ladder after the ONT Rung 6 demo (task 5310).
