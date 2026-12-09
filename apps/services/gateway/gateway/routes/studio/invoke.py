@@ -2485,7 +2485,8 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     try:
         # D22c-1 fix round 3: the history row of the record's write, for its run.
         # STU-FILE Q9: the counts of the files that the write claimed and released.
-        with objects_store.collect_change_ids() as change_ids,                 objects_store.collect_file_counts() as file_counts:
+        with (objects_store.collect_change_ids() as change_ids,
+              objects_store.collect_file_counts() as file_counts):
             answers = await objects_store.apply_writes(
                 db, member, package_id=package.id, writes=[write, *line_writes], viewer=viewer,
                 **how)

@@ -4,7 +4,9 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag flip is `enforcement-flip`
 
-Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Design only: no slice is built. Rounds 2 and 3 apply the findings of an independent review and its re-review.
+Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Rounds 2 and 3 apply the findings of an independent review and its re-review.
+
+**Status (2026-12-09).** Slices 1, 3 and 4 are built and dark, on branch `stu-file`, and not merged: tasks 5769, 5771 and 5772. An independent verifier passed them at `fe2f306909`. Slices 2 and 5 to 10 are not built.
 
 ## What
 
