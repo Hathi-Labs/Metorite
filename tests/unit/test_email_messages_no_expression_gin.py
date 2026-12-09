@@ -20,8 +20,9 @@ The frozen pair: 17 and 72 build the two indexes, and they stay as they are. A
 fresh ladder builds both, and the drop file removes them after. Do not edit 17
 or 72: a changed checksum makes the runner apply the file again.
 
-Hermetic: it reads files only. The drop itself runs on a real Postgres in each
-R8 suite that replays the ladder.
+Hermetic: it reads files only. Each R8 suite that replays the ladder runs the
+drop on a real Postgres, in a transaction and so with no CONCURRENTLY. Only
+``scripts/apply_migrations.sh`` runs the statement as it is written.
 
 ⚠️ **Advisory, not fenced (R7):** an index that ``EXECUTE format(...)`` builds
 from pieces, such as a table name in a variable, is out of reach of a text
