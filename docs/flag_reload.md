@@ -1817,6 +1817,17 @@ The flip is OWNER-ONLY (gate SBX-G7).
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`WAIT_SHARE_ORGS` shows the wait share in the program strip of the Agents view
+(`software_factory.md` §5.1, AMR-16). For a listed org, the summary read and the
+tree read of the map add `wait_share`. It is the share of today's run time (UTC)
+that waited on an ask to a person. `*` lists every org, and the default is empty.
+Empty means the key is not in the answer. The read also needs
+`AGENTS_VIEW_ORGS`, `AGENT_MAP_ORGS` and `AGENT_LENSES_ORGS`.
+
+The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
+
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
 no new node after a disable, and the run ends `cancelled`. A resume of a paused

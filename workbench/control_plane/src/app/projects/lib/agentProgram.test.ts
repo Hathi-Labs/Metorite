@@ -25,7 +25,12 @@ import {
   LIVE_WITHIN_MS,
   PROGRAM_ORDER,
   programStrip,
+  WAIT_SHARE_COPY,
+  waitShareCounts,
+  waitShareFact,
+  waitShareText,
 } from "./agentProgram";
+import { type MapWaitShare } from "./agentMap";
 import {
   CARDS_MAX,
   ENDED_AFTER_MS,
@@ -289,6 +294,10 @@ describe("the numbers that filter", () => {
     expect(shown).toEqual(["boss", "lane-ci1", "lane-ci2"]);
   });
 
+  it("the wait share label differs from the Now count label", () => {
+    expect(WAIT_SHARE_COPY.label).not.toBe(FACT_WORDS.people);
+  });
+
   it("Waits on people goes to the People row of the oldest wait", () => {
     const filter = fact(now, "people")!.filter!;
     expect(filter.kind).toBe("people");
@@ -297,5 +306,70 @@ describe("the numbers that filter", () => {
 
   it("Working and the machines are plain text", () => {
     expect(fact(now, "working")!.filter).toBeNull();
+  });
+});
+
+describe("AMR-16: the wait share", () => {
+  const share = (over: Partial<MapWaitShare> = {}): MapWaitShare => ({
+    share: 0.62,
+    person_s: 620,
+    agent_s: 380,
+    runs: 8,
+    finished_tasks: 5,
+    ...over,
+  });
+  const flowOf = (read: Parameters<typeof programStrip>[2]) => group(programStrip([], batonBoard([], NOW), read), "flow");
+
+  it("reads one fact in Flow today, after the release", () => {
+    const flow = flowOf({ nowMs: NOW, waitShare: share(), admin: true });
+    expect(flow.facts.map((f) => f.key)).toEqual(["merged", "released", "next", "release", "wait_share"]);
+    const f = fact(flow, "wait_share")!;
+    expect(factText(f)).toBe("Wait share 62% of run time today");
+    expect(f.filter).toBeNull();
+    // The figure gives the group data, so it no longer reads one "—".
+    expect(groupEmpty(flow)).toBe(false);
+  });
+
+  it("is absent with no figure, never a 0 or a dash", () => {
+    for (const waitShare of [undefined, null]) {
+      const flow = flowOf({ nowMs: NOW, waitShare, admin: true });
+      expect(fact(flow, "wait_share")).toBeUndefined();
+      expect(groupEmpty(flow)).toBe(true);
+    }
+  });
+
+  it("hides under a People choice", () => {
+    expect(waitShareFact({ waitShare: share(), peopleFiltered: true, admin: true })).toBeNull();
+    expect(fact(flowOf({ nowMs: NOW, waitShare: share(), peopleFiltered: true }), "wait_share")).toBeUndefined();
+    expect(waitShareFact({ waitShare: share(), peopleFiltered: false, admin: true })).not.toBeNull();
+  });
+
+  it("reads a true 0% when the runs held no ask", () => {
+    expect(waitShareFact({ waitShare: share({ share: 0, person_s: 0 }), admin: true })!.value).toBe("0% of run time today");
+  });
+
+  it("rounds to a whole percent", () => {
+    expect(waitShareText(0.6249)).toBe("62% of run time today");
+    expect(waitShareText(0.625)).toBe("63% of run time today");
+    expect(waitShareText(0.004)).toBe("0% of run time today");
+    expect(waitShareText(0.996)).toBe("100% of run time today");
+    expect(waitShareText(1)).toBe("100% of run time today");
+  });
+
+  it("gives the rule and the counts in its help, and the reach for a viewer who is not an admin", () => {
+    const admin = waitShareFact({ waitShare: share(), admin: true })!;
+    expect(admin.help).toEqual([WAIT_SHARE_COPY.asks, WAIT_SHARE_COPY.window, WAIT_SHARE_COPY.rule, "8 runs, 5 finished tasks."]);
+    const member = waitShareFact({ waitShare: share(), admin: false })!;
+    expect(member.help).toEqual([...admin.help!, WAIT_SHARE_COPY.reach]);
+    expect(WAIT_SHARE_COPY.reach).toBe("Only the runs you can see.");
+    expect(waitShareCounts(1, 1)).toBe("1 run, 1 finished task");
+  });
+
+  it("says run time, never cycle time, and names no agent", () => {
+    const words = [...Object.values(WAIT_SHARE_COPY), waitShareText(0.5)].join(" ");
+    expect(words).not.toMatch(/cycle/i);
+    expect(words).toMatch(/run time/);
+    expect(words).toMatch(/asks only/i);
+    expect(words).toMatch(/UTC/);
   });
 });
