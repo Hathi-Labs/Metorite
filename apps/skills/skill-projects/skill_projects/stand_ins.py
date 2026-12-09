@@ -50,6 +50,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_common.no_person import NO_PERSON_TEXT, no_person_present
+from acb_common.paging import paged
 
 from skill_projects import client
 from skill_projects.client import GatewayRefusal, data, delete, get, post, uuid_of
@@ -180,9 +181,16 @@ def _record_lines(got: dict[str, Any], tz: Any = UTC) -> list[str]:
 
 
 def _listed(rows: list[dict[str, Any]]) -> str:
-    shown = [f"{data(r.get('display_name'))} ({data(r.get('email'))})" for r in rows[:_LIST_MAX]]
-    more = f", and {len(rows) - _LIST_MAX} more" if len(rows) > _LIST_MAX else ""
-    return ", ".join(shown) + more if shown else "(none)"
+    """The names in a refusal: the first page, the total, and where the rest
+    is. ``answer_stand_ins`` with ``candidates`` lists each admin, so no
+    name is out of reach."""
+    page = paged(rows, 0, 0, default=_LIST_MAX, maximum=_LIST_MAX, noun="admins")
+    shown = [f"{data(r.get('display_name'))} ({data(r.get('email'))})" for r in page.items]
+    if not shown:
+        return "(none)"
+    more = (f", and {page.total - len(shown)} more of {page.total}. answer_stand_ins "
+            "with candidates true lists each one" if page.line else "")
+    return ", ".join(shown) + more
 
 
 def _one_candidate(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any] | str:

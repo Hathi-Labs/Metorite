@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sys
 import uuid
 from typing import Any
 
@@ -444,3 +445,18 @@ async def test_a_held_chat_neither_offers_nor_runs_a_write(monkeypatch) -> None:
     assert added == eg.EGRESS_HELD_PACK_ANSWER_OTHER.format(name="add_answer_stand_in")
     assert ended == eg.EGRESS_HELD_PACK_ANSWER_OTHER.format(name="remove_answer_stand_in")
     assert asked == [] and calls == []
+
+
+def test_a_long_refusal_names_the_total_and_where_the_rest_is(monkeypatch) -> None:
+    """A refusal names the first 8 admins through ``acb_common.paging``. It
+    says how many exist, and that ``answer_stand_ins`` lists each one."""
+    many = [{"email": f"admin{i:02d}@x.io", "display_name": f"Admin {i:02d}"} for i in range(11)]
+    monkeypatch.setattr(sys.modules[__name__], "ADMINS", many)
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    out = _run(skill_projects.add_answer_stand_in("Zed"))
+    assert "«admin07@x.io»" in out and "admin08@x.io" not in out
+    assert "and 3 more of 11. answer_stand_ins with candidates true lists each one" in out
+    listed = _run(skill_projects.answer_stand_ins(candidates=True))
+    assert "«admin10@x.io»" in listed
+    assert asked == [] and writes(calls) == []
