@@ -76,21 +76,29 @@ async def test_the_windows_join_in_order_and_the_last_one_says_the_whole_mailbox
     assert got.exhausted is True and got.searched_back_to is None
     assert got.windows_run == 4
     # Each window asks only for the rows that the page still needs.
-    assert [n for _, n in seen] == [50, 48, 48, 47]
+    assert [n for _, n in seen] == [51, 49, 49, 48]
 
 
 async def test_the_loop_stops_on_a_full_page() -> None:
     clock, seen = Clock(0.1), []
-    run = _runner(clock, [["a", "b", "c"], ["x"], ["y"], ["z"]], seen)
+    run = _runner(clock, [["a", "b", "c", "d"], ["x"], ["y"], ["z"]], seen)
+    got = await w.read_windows(run, target=3, budget_s=12, now=NOW, clock=clock)
+    assert got.rows == ["a", "b", "c"], "the row past the page is dropped"
+    assert len(seen) == 1, "a full first window reads no older window"
+    assert got.exhausted is False and got.more is True and got.searched_back_to is None
+
+
+async def test_a_page_that_holds_exactly_the_matches_is_exact() -> None:
+    clock, seen = Clock(0.1), []
+    run = _runner(clock, [["a", "b"], [], ["c"], []], seen)
     got = await w.read_windows(run, target=3, budget_s=12, now=NOW, clock=clock)
     assert got.rows == ["a", "b", "c"]
-    assert len(seen) == 1, "a full first window reads no older window"
-    assert got.exhausted is False and got.searched_back_to is None
+    assert got.exhausted is True and got.more is False
 
 
 async def test_the_loop_stops_on_a_full_page_in_a_later_window() -> None:
     clock, seen = Clock(0.1), []
-    run = _runner(clock, [["a"], ["b", "c"], ["x"], ["y"]], seen)
+    run = _runner(clock, [["a"], ["b", "c", "d"], ["x"], ["y"]], seen)
     got = await w.read_windows(run, target=3, budget_s=12, now=NOW, clock=clock)
     assert got.rows == ["a", "b", "c"] and len(seen) == 2
 
@@ -222,14 +230,15 @@ async def test_a_flagged_chat_read_runs_windows_newest_first_and_no_count(monkey
     _flag(monkeypatch, "*")
     # Window 1 finds one row, window 2 finds two: the page of 3 is full.
     resp, captured = await _list(
-        [[_row(1, NOW)], [_row(2, NOW - timedelta(days=40)), _row(3, NOW - timedelta(days=50))]],
+        [[_row(1, NOW)], [_row(2, NOW - timedelta(days=40)), _row(3, NOW - timedelta(days=50)),
+                          _row(4, NOW - timedelta(days=60))]],
         newest_first_budget_ms=12000)
     sql = _windowed_sql(captured)
     assert len(sql) == 2
     assert "ORDER BY em.received_at DESC NULLS LAST, em.id DESC" in sql[0][0]
     assert "w_lo" in sql[0][1] and "w_hi" not in sql[0][1]
     assert "w_lo" in sql[1][1] and "w_hi" in sql[1][1]
-    assert sql[1][1]["limit"] == 2, "the second window asks for the rows still needed"
+    assert sql[1][1]["limit"] == 3, "the second window asks for the rows still needed, and one more"
     assert not [s for s, _ in captured if s.startswith("SELECT COUNT(")]
     assert [e["subject"] for e in resp["emails"]] == ["s1", "s2", "s3"]
     assert resp["total_exact"] is False
@@ -263,7 +272,7 @@ async def test_a_later_page_slices_the_collected_rows(monkeypatch) -> None:
     rows = [_row(i, NOW - timedelta(days=i)) for i in range(1, 6)]
     resp, captured = await _list([rows[:5]], newest_first_budget_ms=12000, page=2)
     assert [e["subject"] for e in resp["emails"]] == ["s4", "s5"]
-    assert _windowed_sql(captured)[0][1]["limit"] == 6, "offset plus the page size"
+    assert _windowed_sql(captured)[0][1]["limit"] == 7, "offset plus the page size, and one more"
 
 
 async def test_the_flag_off_keeps_the_old_path(monkeypatch) -> None:
@@ -400,7 +409,7 @@ def test_a_partial_read_names_how_far_back_it_read(monkeypatch) -> None:
 def test_a_full_partial_page_says_that_more_mail_exists(monkeypatch) -> None:
     out, _ = _ask(monkeypatch, {
         "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
-        "searched_back_to": None}, query="blades", limit=2)
+        "more_exists": True, "searched_back_to": None}, query="blades", limit=2)
     assert "Found at least 2 emails" in out
     assert "More emails exist" in out and "offset=2" in out
 
@@ -408,7 +417,7 @@ def test_a_full_partial_page_says_that_more_mail_exists(monkeypatch) -> None:
 def test_a_full_partial_page_says_how_far_back_it_reaches(monkeypatch) -> None:
     out, _ = _ask(monkeypatch, {
         "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
-        "searched_back_to": "2026-11-20"}, query="blades", limit=2)
+        "more_exists": True, "searched_back_to": "2026-11-20"}, query="blades", limit=2)
     assert "Found at least 2 emails" in out
     assert "reach back to 2026-11-20" in out
     assert "time limit" not in out
@@ -446,3 +455,110 @@ def test_the_everywhere_read_says_at_least_too(monkeypatch) -> None:
     assert "Found at least 1 emails" in out
     assert "back to 2026-03-14 only" in out
 
+
+
+# ── Fix round 1 ─────────────────────────────────────────────────────────────
+
+class QueryCanceled(Exception):
+    """Named as the driver's class, so the cancel check finds it."""
+
+
+class _FakeDb:
+    """A db whose window reads give *chunks* in turn. A chunk that is an
+    Exception is raised."""
+
+    def __init__(self, chunks: list[object]) -> None:
+        self.chunks = list(chunks)
+        self.limits: list[int] = []
+
+    def begin_nested(self):
+        return _Savepoint()
+
+    async def execute(self, stmt, params=None):
+        sql = " ".join(str(stmt).split())
+        r = MagicMock()
+        r.scalar.return_value = "0"
+        if sql.startswith("SELECT 'w"):
+            self.limits.append((params or {})["limit"])
+            item = self.chunks.pop(0) if self.chunks else []
+            if isinstance(item, Exception):
+                raise item
+            r.fetchall.return_value = item
+        return r
+
+
+def _sql_for(extra: str) -> str:
+    return f"SELECT 'w' WHERE {extra} LIMIT :limit OFFSET :offset"
+
+
+def _rows(n: int, start_day: int = 1) -> list:
+    return [_row(i, NOW - timedelta(days=start_day + i)) for i in range(n)]
+
+
+async def test_a_later_page_that_the_time_limit_cut_is_not_a_no_match() -> None:
+    # Page 2 of 3: offset 3. Window 1 gives 2 rows, then window 2 is cancelled.
+    db = _FakeDb([_rows(2), QueryCanceled()])
+    page, total, meta = await w.read_windowed(
+        db, sql_for=_sql_for, params={}, offset=3, page_size=3, budget_ms=12000)
+    assert page == []
+    assert meta["page_unreached"] is True and meta["total_exact"] is False
+    assert total == 3, "at least the rows of the earlier pages, never lower"
+
+
+async def test_a_page_past_the_end_of_the_whole_mailbox_is_still_a_plain_end() -> None:
+    db = _FakeDb([_rows(2), [], [], []])
+    page, total, meta = await w.read_windowed(
+        db, sql_for=_sql_for, params={}, offset=3, page_size=3, budget_ms=12000)
+    assert page == [] and total == 2
+    assert meta["page_unreached"] is False and meta["total_exact"] is True
+
+
+async def test_a_ranked_full_page_names_the_window_not_its_last_row() -> None:
+    # Ranked order: the last row is the lowest rank. Here it is the NEWEST.
+    rows = [_row(1, NOW - timedelta(days=20)), _row(2, NOW - timedelta(days=5)),
+            _row(3, NOW - timedelta(days=1)), _row(4, NOW - timedelta(days=2))]
+    db = _FakeDb([rows])
+    _, _, meta = await w.read_windowed(
+        db, sql_for=_sql_for, params={}, offset=0, page_size=3, budget_ms=12000,
+        ranked=True)
+    assert meta["more_exists"] is True and meta["ranked"] is True
+    lower = (datetime.now(UTC) - timedelta(days=30)).date().isoformat()
+    assert meta["searched_back_to"] == lower, "the lower bound of the 30 day window"
+    db = _FakeDb([rows])
+    _, _, meta = await w.read_windowed(
+        db, sql_for=_sql_for, params={}, offset=0, page_size=3, budget_ms=12000)
+    assert meta["searched_back_to"] == rows[2].received_at.date().isoformat(), (
+        "a date-ordered page names its oldest row")
+    assert meta["ranked"] is False
+
+
+def test_an_unreached_page_says_the_time_limit_and_never_no_match(monkeypatch) -> None:
+    out, _ = _ask(monkeypatch, {
+        "emails": [], "total": 25, "total_exact": False, "page_unreached": True,
+        "searched_back_to": "2026-03-14"}, query="blades", limit=25, offset=25)
+    assert "No emails matched" not in out
+    assert "time limit" in out and "At least 25" in out
+    assert "days, from_email or one folder" in out
+    out, _ = _ask(monkeypatch, {
+        "emails": [], "total": 25, "total_exact": False, "page_unreached": True,
+        "searched_back_to": "2026-03-14"}, query="blades", everywhere=True,
+        limit=25, offset=25)
+    assert "No emails matched" not in out and "time limit" in out
+
+
+def test_a_ranked_page_says_best_matches_since_the_date(monkeypatch) -> None:
+    out, _ = _ask(monkeypatch, {
+        "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
+        "more_exists": True, "ranked": True, "searched_back_to": "2026-11-09",
+        "broadened": False}, query="invoice", everywhere=True, limit=2)
+    assert "best matches among the mail since 2026-11-09" in out
+    assert "reach back" not in out
+
+
+def test_a_full_page_with_no_more_mail_known_does_not_say_more_exists(monkeypatch) -> None:
+    out, _ = _ask(monkeypatch, {
+        "emails": [_email(1), _email(2)], "total": 2, "total_exact": False,
+        "more_exists": False, "searched_back_to": "2026-03-14"},
+        query="blades", limit=2)
+    assert "More emails exist" not in out
+    assert "back to 2026-03-14 only" in out

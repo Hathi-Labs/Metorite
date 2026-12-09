@@ -2864,6 +2864,8 @@ async def _search_everywhere(
     emails = [e for e in data.get("emails") or [] if isinstance(e, dict)]
     total = data.get("total") or 0
     partial = _is_partial(data)
+    if not emails and partial and data.get("page_unreached") is True:
+        return _unreached_line(start)
     if not emails and partial:
         line = _partial_line(data)
         return f"No emails matched in the mail that was read. {line}" if line else SLOW_SEARCH_TEXT
@@ -2970,15 +2972,31 @@ def _partial_line(data: dict[str, Any]) -> str:
             "search again with days, from_email or one folder.")
 
 
+def _unreached_line(start: int) -> str:
+    """The answer of a page that the time limit ended before it was read.
+    Earlier pages showed mail, so this is no "no match"."""
+    return (f"This page was not read: the time limit ended before the search "
+            f"reached it. At least {start} emails match, and the earlier pages "
+            "showed them. To read more, search again with days, from_email or "
+            "one folder.")
+
+
 def _partial_page_line(data: dict[str, Any], start: int, shown: int, size: int) -> str:
     """The paging line of a partial read. The total is "at least", so the
     line never says that a page is the last one while more mail may match.
-    A full page says how far back it reaches, and the time-limit line is for
-    a page that the time limit cut short."""
-    if shown >= size:
+    A full page says that more mail exists only when the route saw a row past
+    the page (``more_exists``). Its date means the oldest row of the page, but
+    for a ranked read (``everywhere``) it means that the page holds the best
+    matches among the mail since that date. Any other page gets the line of the
+    time limit."""
+    back = data.get("searched_back_to")
+    has_back = isinstance(back, str) and bool(back)
+    if shown >= size and data.get("more_exists") is True:
         line = page_line(None, start, shown, more=True, noun="emails")
-        back = data.get("searched_back_to")
-        if isinstance(back, str) and back:
+        if has_back and data.get("ranked") is True:
+            line += (f" These are the best matches among the mail since {_one_line(back, 10)}. "
+                     "To read older mail, search again with days, from_email or one folder.")
+        elif has_back:
             line += (f" The newest matches reach back to {_one_line(back, 10)}. "
                      "To read older mail, call again with offset, or use days, "
                      "from_email or one folder.")
@@ -3101,6 +3119,8 @@ async def query_inbox(
     # The total, not the page: a page past the end holds no row of a total
     # that is not zero (review of 2026-11-16).
     near = _near_sender_line(data.get("near"), found=bool(total))
+    if not emails and partial and data.get("page_unreached") is True:
+        return _unreached_line(start)
     if not emails and partial:
         # FS-2: a partial read found nothing in the mail it read. That is no
         # zero of the mailbox, so it gets no pointer of a zero.

@@ -436,6 +436,7 @@ async def search_messages(
             if windowed:
                 rows, total, window_meta = await read_windowed(
                     db, sql_for=sql_for, params=params,
+                    ranked=True,
                     offset=params["offset"], page_size=page_size,
                     # The second try spends what the first left of the budget.
                     budget_ms=newest_first_budget_ms - int((time.monotonic() - began) * 1000))

@@ -256,6 +256,10 @@ class TestTheWindows:
         assert got["total_exact"] is True and got["total"] == 7
         assert _order(small) == [s["d2"], s["d10"]]
         assert small["total_exact"] is False
+        # A ranked page names the window that filled it, not its last row.
+        assert small["ranked"] is True and small["more_exists"] is True
+        assert small["searched_back_to"] == (
+            datetime.now(UTC) - timedelta(days=90)).date().isoformat()  # filled in window 2
 
 
 class TestThePlan:

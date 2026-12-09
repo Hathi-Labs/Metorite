@@ -14,9 +14,16 @@ never starts a window after the budget. A partial read says how far back it
 went (``searched_back_to``) and its total is "at least N", never a false exact
 count.
 
-**Paging.** The loop collects ``offset + page_size`` rows and the caller slices
-the page, so a later page works. Each later page reads more windows, within the
-same budget.
+**Paging.** The loop collects ``offset + page_size`` rows (and one more, to
+know whether more mail matches) and the caller slices the page, so a later
+page works. Each later page reads more windows, within the same budget. A page
+that starts past the rows that the budget let it collect says so
+(``page_unreached``). It never reads as "no match".
+
+**Documented limits** (not fixed on purpose): page N holds ``offset +
+page_size`` rows in memory. On ``/email/search`` the rank order inside a
+window, and the clock of ``now``, can shift a row across a window edge between
+two page calls.
 
 Behind ``MAIL_SEARCH_WINDOWS_ORGS`` (default OFF) and the explicit parameter
 ``newest_first_budget_ms`` of ``GET /email/messages``, which only the chat's
@@ -113,6 +120,11 @@ class WindowRead:
     exhausted: bool = False
     #: The windows that ran.
     windows_run: int = 0
+    #: True when the loop saw a row past *target*, so more mail matches than
+    #: the rows that it keeps. False with ``exhausted`` False means unknown.
+    more: bool = False
+    #: The window in which the rows passed the target, else None.
+    filled_in: Window | None = None
 
 
 async def read_windows(
@@ -121,9 +133,12 @@ async def read_windows(
 ) -> WindowRead:
     """Collect up to *target* rows, newest first, window by window.
 
-    Stops on a full page (*target* rows), when the last window has run dry, or
-    when the budget is spent. A window never starts after the budget. A window
-    that the database cancels ends the read as partial.
+    It asks for one row more than *target*, so a full page says whether more
+    mail matches (``more``), and a page that holds exactly the matches is
+    exact. Stops when the rows pass *target*, when the last window has run dry,
+    or when the budget is spent. A window never starts after the budget. A
+    window that the database cancels ends the read as partial. It keeps only
+    *target* rows.
     """
     now = now or datetime.now(UTC)
     started = clock()
@@ -131,7 +146,7 @@ async def read_windows(
     for window in make_windows(now):
         if clock() - started >= budget_s:
             return result
-        want = target - len(result.rows)
+        want = target + 1 - len(result.rows)
         try:
             chunk = await run(window, want)
         except WindowCancelled:
@@ -139,8 +154,11 @@ async def read_windows(
         result.windows_run += 1
         result.rows.extend(chunk)
         if len(chunk) >= want:
-            # A full page: older mail may match, and this read does not say.
+            # One row past the page: older mail matches.
             result.searched_back_to = None
+            result.more = True
+            result.filled_in = window
+            del result.rows[target:]
             return result
         if window.final:
             result.exhausted = True
@@ -159,7 +177,7 @@ _WINDOW_GRACE_MS = 2000
 async def read_windowed(
     db: Any, *, sql_for: Callable[[str], str], params: dict[str, Any],
     offset: int, page_size: int, budget_ms: int,
-    clock: Callable[[], float] | None = None,
+    clock: Callable[[], float] | None = None, ranked: bool = False,
 ) -> tuple[list[Any], int, dict[str, Any]]:
     """The page of a full-text read, read in windows of ``received_at``.
 
@@ -169,8 +187,14 @@ async def read_windowed(
     the page. *meta* is ``total_exact`` (False when the read stopped before the
     end of the mailbox, so *total* means "at least"), ``searched_back_to`` (the
     date of the oldest window that was read in full when the read stopped
-    short, or the date of the oldest row of a full page, else None), and
-    ``windows_run`` (for the log line only). The loop
+    short, else None; on a full page of a date-ordered read, the date of its
+    oldest row; on a full page of a *ranked* read, the lower bound of the
+    window that filled it, because the last row of a ranked page is the lowest
+    rank and not the oldest), ``more_exists`` (True when a row past the page
+    was seen), ``ranked``, ``page_unreached`` (True when the page starts past
+    the rows that were collected and the read did not reach the end: the page
+    was never read, and the total is "at least offset"), and ``windows_run``
+    (for the log line only). The loop
     collects ``offset + page_size`` rows, so a later page works too. Each window
     runs in a savepoint with a time limit of the time left plus a grace. A
     cancelled window ends the read as partial.
@@ -211,12 +235,24 @@ async def read_windowed(
         run, target=offset + page_size, budget_s=budget_s, clock=clock)
     await db.execute(text(_WINDOW_LIMIT_SQL), {"ms": saved})
     back = read.searched_back_to
-    if back is None and not read.exhausted and read.rows:
-        # A full page: the read went back as far as its oldest row.
-        back = getattr(read.rows[-1], "received_at", None)
+    if read.more and read.filled_in is not None:
+        if ranked:
+            # Ranked order: the last row is the lowest rank, not the oldest.
+            # The page holds the best matches since the window's lower bound.
+            back = read.filled_in.lower
+        else:
+            # Date order: the last row is the oldest of the page.
+            back = getattr(read.rows[-1], "received_at", None) if read.rows else None
+    unreached = (not read.exhausted and not read.more and offset > 0
+                 and len(read.rows) <= offset)
     meta: dict[str, Any] = {
         "total_exact": read.exhausted,
         "searched_back_to": back.date().isoformat() if back else None,
+        "more_exists": read.more,
+        "ranked": ranked,
+        "page_unreached": unreached,
         "windows_run": read.windows_run,
     }
-    return read.rows[offset:offset + page_size], len(read.rows), meta
+    # An unread page still owes the total of the pages before it.
+    total = max(len(read.rows), offset) if unreached else len(read.rows)
+    return read.rows[offset:offset + page_size], total, meta
