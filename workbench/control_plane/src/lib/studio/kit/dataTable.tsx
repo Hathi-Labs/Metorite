@@ -1,0 +1,249 @@
+/**
+ * DataTable: sort, a text filter and paging on plain rows (STU-CF-R1). The rows come from the
+ * screen, so the part reads no network. For rows of the door, read them first and pass them in.
+ *
+ *     <DataTable
+ *       columns={[{ key: "name", header: "Name" }, { key: "amount", header: "Amount", align: "right" }]}
+ *       data={rows}
+ *     />
+ */
+import { useState } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
+
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import type { Row } from "@/lib/studio/dataDoor";
+
+import { cx } from "./cx";
+import { kitItems, kitProps } from "./kitProps";
+import type { ItemSpec, PartSpec } from "./kitProps";
+import { cellKind, filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
+import type { CellKind, SortState } from "./dataTableModel";
+import { formatMoney, isMoney } from "./format";
+import { OverflowTip } from "./overflowTip";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
+
+export interface DataTableColumn {
+  /** The field of the row. `accessorKey` is the same, as in TanStack Table. */
+  key?: string;
+  accessorKey?: string;
+  /** The words of the header. The key when left out. `label` and `title` work too. */
+  header?: string;
+  label?: string;
+  title?: string;
+  /** The same as `key`. */
+  field?: string;
+  /**
+   * Draw the cell yourself. The argument is `{ value, row }`: `value` is the field, `row` is the whole row.
+   * It also holds each field of the row, so `(row) => row.name` works. `({ row }) => row.original.name` works too.
+   */
+  cell?: (cell: any) => ReactNode;
+  /** The header sorts the rows. On by default. */
+  sortable?: boolean;
+  /** Numbers and money align right by themselves. Say `left` to turn that off. */
+  align?: "left" | "right";
+  /** The width of the column: a number in pixels, or a CSS length such as `12rem`. */
+  width?: number | string;
+  /** The least width of the column. Past the sum of these, the table scrolls inside its box. */
+  minWidth?: number | string;
+  /** One line with an ellipsis, and the whole text in a tooltip. The widest it grows is `width` (default 20rem). */
+  truncate?: boolean;
+  /** No wrap. Ids, dates, numbers and money never wrap by themselves, so this is for the rest. */
+  nowrap?: boolean;
+}
+
+export interface DataTableProps {
+  columns: DataTableColumn[];
+  data: Row[];
+  /** Rows on a page. Default 10. */
+  pageSize?: number;
+  /** The filter box. On by default. */
+  filterable?: boolean;
+  /** The words in the empty filter box. */
+  searchPlaceholder?: string;
+  /** The words when no row is left. */
+  emptyText?: string;
+  onRowClick?: (row: Row) => void;
+  className?: string;
+  /** The same as `data`. */
+  rows?: Row[];
+  /** The same as `filterable`. */
+  searchable?: boolean;
+}
+
+const DATA_TABLE: PartSpec = {
+  known: ["columns", "data", "pageSize", "filterable", "searchPlaceholder", "emptyText", "onRowClick", "className"],
+  aliases: { rows: "data", items: "data", records: "data", searchable: "filterable", onRowSelect: "onRowClick", onRowPress: "onRowClick" },
+  hint: "Use columns (an array of {key, header, cell?}), data (an array of rows), pageSize, filterable, emptyText and onRowClick(row).",
+};
+
+const COLUMN: ItemSpec = {
+  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "id"],
+  aliases: { accessor: "key", dataKey: "key", Header: "header", Cell: "cell", render: "cell", enableSorting: "sortable", size: "width", minSize: "minWidth" },
+  hint: "Use {key, header, cell?, align?, width?, minWidth?, truncate?}.",
+};
+
+/** The argument of `cell`: the row's fields, the kit's `{ value, row }`, and the TanStack `row.original` and `getValue()`. */
+function cellArg(value: unknown, row: Row): Record<string, unknown> {
+  return { ...row, value, row: { ...row, original: row }, getValue: () => value };
+}
+
+function keyOf(c: DataTableColumn): string {
+  return c.key ?? c.accessorKey ?? c.field ?? "";
+}
+
+function shown(value: unknown): ReactNode {
+  if (value === null || value === undefined || value === "") return "";
+  if (isMoney(value)) return formatMoney(value);
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (Array.isArray(value)) return value.map((v) => (typeof v === "object" && v !== null ? label(v) : String(v))).join(", ");
+  if (typeof value === "object") return label(value);
+  return String(value);
+}
+
+/** A readable text for an object that is no money: its name, label, title, email or id. JSON is the last choice. */
+function label(value: object): string {
+  const o = value as Record<string, unknown>;
+  for (const k of ["name", "label", "title", "email", "id"]) if (typeof o[k] === "string" && o[k]) return o[k] as string;
+  return JSON.stringify(value);
+}
+
+const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
+
+export function DataTable(raw: DataTableProps): ReactElement {
+  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable = true, searchPlaceholder = "Filter rows", emptyText = "No rows to show.", onRowClick, className } =
+    kitProps("DataTable", raw, DATA_TABLE);
+  const columns = kitItems<DataTableColumn>("DataTable", columnsIn, COLUMN);
+  const data = Array.isArray(dataIn) ? dataIn : [];
+  const [sort, setSort] = useState<SortState | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+
+  const keys = columns.map(keyOf).filter(Boolean);
+  const kinds = columns.map((c) => cellKind(data.map((r) => (keyOf(c) ? r[keyOf(c)] : undefined))));
+  const widthOf = (c: DataTableColumn): CSSProperties => ({ width: px(c.width), minWidth: px(c.minWidth) });
+  const rows = sortRows(filterRows(data, keys, query), sort);
+  const pages = pageCount(rows.length, pageSize);
+  const at = Math.min(page, pages - 1);
+  const visible = pageSlice(rows, at, pageSize);
+  const from = rows.length === 0 ? 0 : at * pageSize + 1;
+
+  return (
+    <div className={cx("flex flex-col gap-3", className)}>
+      {filterable ? (
+        <Input
+          icon="Search"
+          inputSize="sm"
+          aria-label="Filter rows"
+          placeholder={searchPlaceholder}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(0);
+          }}
+          className="w-full sm:w-64"
+        />
+      ) : null}
+      <div className="rounded-lg border border-border">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              {columns.map((c, ci) => {
+                const key = keyOf(c);
+                const right = (c.align ?? (kinds[ci] === "number" || kinds[ci] === "money" ? "right" : "left")) === "right";
+                const canSort = c.sortable !== false && key !== "";
+                const active = sort?.key === key ? sort.dir : null;
+                const label = c.header ?? c.label ?? c.title ?? key;
+                return (
+                  <TableHead
+                    key={key || label}
+                    aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : undefined}
+                    style={widthOf(c)}
+                    className={right ? "text-right" : undefined}
+                  >
+                    {canSort ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={active === "asc" ? "ArrowUp" : active === "desc" ? "ArrowDown" : "ChevronsUpDown"}
+                        onClick={() => {
+                          setSort(nextSort(sort, key));
+                          setPage(0);
+                        }}
+                      >
+                        {label}
+                      </Button>
+                    ) : (
+                      label
+                    )}
+                  </TableHead>
+                );
+              })}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {visible.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={Math.max(1, columns.length)} className="h-20 text-center text-muted-foreground">
+                  {emptyText}
+                </TableCell>
+              </TableRow>
+            ) : (
+              visible.map((row, i) => (
+                <TableRow
+                  key={i}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  className={onRowClick ? "cursor-pointer" : undefined}
+                >
+                  {columns.map((c, ci) => {
+                    const key = keyOf(c);
+                    const value = key ? row[key] : undefined;
+                    const kind: CellKind = kinds[ci];
+                    const right = (c.align ?? (kind === "number" || kind === "money" ? "right" : "left")) === "right";
+                    const one = c.nowrap === true || (c.truncate !== true && (kind === "number" || kind === "money" || kind === "id" || kind === "date"));
+                    const content = c.cell ? c.cell(cellArg(value, row)) : shown(value);
+                    return (
+                      <TableCell
+                        key={key || c.header || c.label}
+                        style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
+                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap")}
+                      >
+                        {c.truncate ? <OverflowTip>{content}</OverflowTip> : content}
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          {rows.length === 0 ? "0 rows" : `${from} to ${Math.min(rows.length, at * pageSize + pageSize)} of ${rows.length}`}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            icon="ChevronLeft"
+            aria-label="Previous page"
+            disabled={at <= 0}
+            onClick={() => setPage(at - 1)}
+          />
+          <span className="tabular-nums">
+            Page {at + 1} of {pages}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            icon="ChevronRight"
+            aria-label="Next page"
+            disabled={at >= pages - 1}
+            onClick={() => setPage(at + 1)}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
