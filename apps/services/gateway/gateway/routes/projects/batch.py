@@ -45,10 +45,11 @@ batch does them too, with the same helpers, after the commit of the write:
   (``text_links.link_from_text``), in groups of at most
   ``MAX_TASKS_PER_SAVE`` tasks.
 
-The write is ONE transaction with one tenant bind. The watchers and the
-notices follow in a second transaction after the commit, in id order, so
-the write keeps a fixed count of statements. A failure there logs,
-and the write stands. Then the call emits ``pm.task.updated`` for each
+The write is ONE transaction with one tenant bind. After the commit, the
+watchers and the notices run in ONE second transaction, in id order, so
+the write keeps a fixed count of statements. Any failure there logs, and
+the write stands. Each group of links runs in its own transaction inside
+``link_from_text``. Then the call emits ``pm.task.updated`` for each
 changed task. The batch does not queue the alignment, vector and triage jobs
 of one task, as ``bulk_edit`` does not. The reconcile jobs take those up.
 """
@@ -408,7 +409,7 @@ async def _watch_and_mention(user: UserContext, written: _Written, changed: list
                     excerpt=excerpt_of(after.description),
                 )
                 await ensure_watchers(db, item.key, mentioned["notified"], by=by)
-    except SQLAlchemyError as exc:
+    except Exception as exc:  # The write has landed, so any failure here only logs.
         _log.warning(
             "projects.batch.follow_up_failed", error=type(exc).__name__, tasks=len(changed)
         )
@@ -461,8 +462,8 @@ async def batch_edit(
         return _results(items, {})
     answer = _results(written.items, written.answers)
     changed = [item for item in written.items if item.key in written.answers]
-    # After the commit. The watchers, the notices and the links each run in a
-    # transaction of their own, and `emit` is best effort.
+    # After the commit. The watchers and the notices run in one transaction,
+    # each group of links runs in its own, and `emit` is best effort.
     await _watch_and_mention(user, written, changed)
     await _link_texts(user, changed)
     for item in changed:

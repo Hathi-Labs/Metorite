@@ -644,6 +644,32 @@ class TestTheBatchPathOnARealDatabase:
         [meta] = changes[good]
         assert {c["field"] for c in meta["changes"]} == {"title", "importance"}
 
+    async def test_a_plain_error_after_the_commit_leaves_the_write_standing(
+        self, world, monkeypatch
+    ):
+        """P3-c of the re-verify. A helper of the pass after the commit raises
+        a plain RuntimeError. The call still answers 200, the write stays,
+        and the pass logs its one line."""
+        warned: list[str] = []
+        real_warning = batch._log.warning
+
+        def warning(event_name: str, **kw: Any) -> None:
+            warned.append(event_name)
+            real_warning(event_name, **kw)
+
+        async def broken(*_: Any, **__: Any) -> list[str]:
+            raise RuntimeError("the watcher helper failed")
+
+        monkeypatch.setattr(batch._log, "warning", warning)
+        monkeypatch.setattr(batch, "ensure_watchers", broken)
+        [task] = _take(world, 1)
+        async with _session(world.p) as call:
+            r = await call(world.u_alice, "POST", ROUTE, _items([task], importance=2))
+        assert r.status_code == 200, r.text
+        assert r.json()["changed"] == 1
+        assert _row(world, task).importance == 2
+        assert warned == ["projects.batch.follow_up_failed"]
+
     async def test_a_database_error_rolls_the_whole_call_back(self, world, monkeypatch):
         """The UPDATE runs, then the field-change write fails in the database.
         Nothing stays, and each item answers busy."""
