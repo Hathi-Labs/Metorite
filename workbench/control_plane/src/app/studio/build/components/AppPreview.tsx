@@ -29,9 +29,10 @@ import { useMemo, useState } from "react";
 import Tabs from "@/components/Tabs";
 import { ViewModeScope } from "@/components/ViewModeProvider";
 import { ModalContainerContext } from "@/lib/modalContainer";
-import { draftDetail, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
+import { draftDetail, frameControls, frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { createLivePreviewDoor, type DeclaredAction } from "@/lib/studio/realDoor";
 import { FRAME_SAMPLE_LABEL, liveLine, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import AppFrame from "../../package-preview/AppFrame";
 
@@ -80,14 +81,19 @@ export default function AppPreview({ manifest, hash, pkg, live = false }: AppPre
   // The server of the last live answer. A new draft (a new hash) or a new package drops it.
   const [liveFrom, setLiveFrom] = useState<{ key: string; server: string } | null>(null);
   const key = `${pkg}:${hash}`;
+  // STU-LAND (task 5554): the code-first parts of the sample door (the app's own rows first, the sample
+  // viewer, the vet) only on the fact of the org. Off, the pane draws main's rows.
+  const codeFirst = useStudioCodeFirstOn();
   const door = useMemo(() => {
-    const base = makeRefusingDoor(key, frameDoorFields(manifest));
+    const base = makeRefusingDoor(key, frameDoorFields(manifest), {
+      samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
+    });
     if (!live) return base;
     return createLivePreviewDoor({
       packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),
       onNotLive: (server) => setLiveFrom((cur) => clearLive(cur, key, server)),
     });
-  }, [key, pkg, manifest, live]);
+  }, [key, pkg, manifest, live, codeFirst]);
   const liveServer = live && liveFrom?.key === key ? liveFrom.server : null;
   const phone = device === "phone";
   // The phone frame, once it mounts. Its dialogs draw in it.

@@ -521,8 +521,8 @@ describe("the fixture screen uses the kit only", () => {
   });
 });
 
-// STU-CF-R3 (task 5554). The frame writes the refusal of an unknown action with console.error. No page of this PR
-// reads that log: the render check of the draft comes in a later PR. Any other refusal stays quiet.
+// STU-CF-R3 (task 5554). The frame writes the refusal of an unknown action with console.error, so the render check of
+// the draft fails the screen. Any other refusal stays quiet.
 // Mutation: drop `logUnknownAction` from `frameDoor` -> "logs a read ... with console.error" turns red.
 describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
   it("logs a refused read and a refused write that start with Unknown action, and nothing else", async () => {
