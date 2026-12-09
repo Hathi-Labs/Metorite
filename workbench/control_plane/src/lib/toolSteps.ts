@@ -758,7 +758,7 @@ export function describeToolStep(
     // A Studio write that the server refused, or that the member stopped, is no done act.
     if (bare.startsWith("studio_") && status !== "running") {
       const doneLabel = phrase(named.verb, "done", named.object);
-      if (named.kind === "edit" && notApproved(event.result)) {
+      if (notApproved(event.result)) {
         return { kind: "other", status: "done", label: didNotLabel(doneLabel, bare) };
       }
       if (callFailed(event.result, status)) {

@@ -270,3 +270,56 @@ describe("a refused or stopped write never reads as done", () => {
     expect(events.filter((s) => s.kind === "edit")).toHaveLength(1);
   });
 });
+
+// Review 2: a check that found problems is done. A Stop is never a failure.
+describe("the check tools read ok false as problems found", () => {
+  const problems = { ok: false, errors: [{ path: "a", message: "x" }, { path: "b", message: "y" }], diff: [] };
+  it.each([
+    ["studio_validate", "Checked the app: 2 problems"],
+    ["studio_patch", "Checked the changes: 2 problems"],
+  ])("%s says the count and is done", (name, label) => {
+    const s = done(name, {}, problems);
+    expect(s.label).toBe(label);
+    expect(s.status).toBe("done");
+    expect(eventFailed({ name, status: "done", result: JSON.stringify(problems) })).toBe(false);
+  });
+  it("studio_check_look counts the failed checks", () => {
+    const r = { ok: false, look: "failed", failed: ["a", "b", "c"], errors: [] };
+    const s = done("studio_check_look", {}, r);
+    expect(s.label).toBe("Checked how the app looks: 3 problems");
+    expect(s.status).toBe("done");
+    expect(eventFailed({ name: "studio_check_look", status: "done", result: JSON.stringify(r) })).toBe(false);
+  });
+  it("says one problem in the singular, and a clean check plainly", () => {
+    expect(done("studio_validate", {}, { ok: false, errors: [{}], diff: [] }).label).toBe("Checked the app: 1 problem");
+    expect(done("studio_validate", {}, { ok: true, errors: [], diff: [] }).label).toBe("Checked the app");
+  });
+  it("a check that did not run yet is not failed", () => {
+    const s = done("studio_check_look", {}, { ok: false, look: "unchecked", errors: [] });
+    expect(s.status).toBe("done");
+  });
+  it.each(["studio_validate", "studio_patch", "studio_check_look"])("%s: a real refusal is failed", (name) => {
+    expect(done(name, {}, "Refused: no access.").status).toBe("failed");
+    expect(done(name, {}, { ok: false, error: "forbidden" }).status).toBe("failed");
+    expect(describeToolStep({ name, args: {}, status: "error", result: "boom" }).status).toBe("failed");
+    expect(eventFailed({ name, status: "error" })).toBe(true);
+  });
+});
+
+describe("a Stop reads Did not, for every tool, and is never failed", () => {
+  const stopped = { ok: false, decision: "stopped" };
+  it("a stopped save of the app", () => {
+    const s = done("studio_save", { manifest: {} }, stopped);
+    expect(s.label).toBe("Did not update the app");
+    expect(s.status).toBe("done");
+    expect(s.kind).toBe("other");
+  });
+  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_draft", "studio_publish"])(
+    "%s: a stopped card is Did not, and done", (name) => {
+      const s = done(name, {}, stopped);
+      expect(s.label).toMatch(/^Did not (?!make this change)/);
+      expect(s.status).toBe("done");
+      expect(eventFailed({ name, status: "done", result: JSON.stringify(stopped) })).toBe(false);
+    },
+  );
+});
