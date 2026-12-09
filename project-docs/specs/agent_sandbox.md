@@ -3409,12 +3409,14 @@ first case: no grant, no install, and a smoke run that failed on `import`.
   - The licence rule is `_check_licence`, the one rule of the persist check.
     A release outside the list fails the round with
     `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
-    list stays MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and MPL-2.0.
+    list is MIT, MIT-CMU, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and
+    MPL-2.0. The owner added MIT-CMU on 2026-12-08 (`ai_studio.md` §19.5).
     The build model reads the package name and that list, so it can choose
     another package. The chat reads a fixed reason with no package name.
     Proof 3 showed the need: `qrcode` (a proprietary classifier) and
     `pillow` (`MIT-CMU`) passed a full install and smoke run, and then the
-    persist refused them.
+    persist refused them. `pillow` 11.0 and later now passes the licence
+    rule. `qrcode` still refuses.
   - The age rule keeps only the wheels that are at least 14 days old. A
     release with no such wheel fails the round with `lock_resolve_young`.
     So the stored set passes the persist check, and a new package never
@@ -5280,7 +5282,8 @@ SBX-5b2 (task 4293) settles these points of decision 19:
   has them. A hash that is not 64 lower-case hex digits refuses before any
   call. A version with no file of that hash refuses with `hash_unknown`.
 - The check reads no free text `info.license`. The allowed SPDX ids are
-  `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `ISC` and `MPL-2.0`.
+  `MIT`, `MIT-CMU`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `ISC` and
+  `MPL-2.0`. The owner added `MIT-CMU` on 2026-12-08.
   `0BSD`, the other BSD forms, a `+`, a `WITH` exception or a
   `LicenseRef-` refuses.
 - In an SPDX expression, AND needs each term on the list. OR needs one

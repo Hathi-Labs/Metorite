@@ -195,16 +195,19 @@ def normalise_name(name: str) -> str:
 #: The SPDX ids of the allowed list of ``ai_studio.md`` §19.5, in lower case.
 #: BSD is ``BSD-2-Clause`` or ``BSD-3-Clause``. ``0BSD`` and the other BSD
 #: forms refuse, so the list stays closed. Apache is ``Apache-2.0``, and MPL is
-#: ``MPL-2.0``. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
-_ALLOWED_SPDX = frozenset({"mit", "apache-2.0", "isc", "mpl-2.0"})
+#: ``MPL-2.0``. ``MIT-CMU``, the licence of Pillow, is on the list by the owner
+#: decision of 2026-12-08 (task 5539). Its parent ``HPND`` and the other MIT
+#: forms refuse. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
+_ALLOWED_SPDX = frozenset({"mit", "mit-cmu", "apache-2.0", "isc", "mpl-2.0"})
 _BSD_SPDX = re.compile(r"bsd-[23]-clause")
 #: Task 5539: the allowed list as the build model reads it. The rule is
 #: :func:`_check_licence`, and this text only names it.
-ALLOWED_LICENCES_TEXT = "MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC or MPL-2.0"
+ALLOWED_LICENCES_TEXT = "MIT, MIT-CMU, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC or MPL-2.0"
 
 #: The ``License ::`` classifiers of the allowed list. Any other one refuses.
 _ALLOWED_CLASSIFIERS = frozenset({
     "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: CMU License (MIT-CMU)",
     "License :: OSI Approved :: BSD License",
     "License :: OSI Approved :: Apache Software License",
     "License :: OSI Approved :: ISC License (ISCL)",
