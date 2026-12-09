@@ -94,12 +94,20 @@ MACHINE_MAX = 64
 
 #: The start limit: this many starts in one hour from one source.
 START_LIMIT = 10
+#: The start ceiling: this many starts in one hour from ALL sources (§3.8.12
+#: row b). A proposal: the owner confirms the number on task 5797.
+START_CEILING = 2000
+START_WINDOW_S = 3600
 #: The lockout of one org: this many wrong codes in 15 minutes.
 MISS_LIMIT = 5
 MISS_WINDOW_S = 900
 #: The pause of every org: MORE than this many wrong codes in 60 minutes.
 PAUSE_LIMIT = 200
 PAUSE_WINDOW_S = 3600
+#: The share of one org in that count: its wrong codes count at most this
+#: many in the 60 minutes (§3.8.12 row a). A proposal: the owner confirms the
+#: number on task 5797.
+ORG_PAUSE_SHARE = 50
 
 #: A credential ends after this many days with no use (§3.8.4).
 IDLE_DAYS = 90
@@ -393,6 +401,13 @@ SELECT count(*) FROM connector_pairing
    AND created_at > now() - interval '1 hour'
 """
 
+#: The starts of every source in the rolling hour, for :data:`START_CEILING`.
+_START_ALL_COUNT_SQL = """
+SELECT count(*) FROM connector_pairing
+ WHERE kind = 'pairing'
+   AND created_at > now() - make_interval(secs => CAST(:start_window AS double precision))
+"""
+
 _START_SQL = """
 INSERT INTO connector_pairing (
     kind, device_code_hash, user_code_hash, connector_kind, machine,
@@ -533,11 +548,28 @@ SELECT created_at
  LIMIT 1
 """
 
-_GATE_SQL = """
+#: The wrong codes that count toward the pause of every org: the newest
+#: :data:`ORG_PAUSE_SHARE` of each org in the rolling 60 minutes. So the count
+#: is the sum over the orgs of min(misses of the org, share). An older miss of
+#: an org over its share leaves the window before its newer ones, so it never
+#: changes the count. Thus the end of a pause reads from this set only.
+_CAPPED_MISSES_CTE = """
+capped AS (
+    SELECT m.created_at
+      FROM (SELECT created_at, organization_id,
+                   row_number() OVER (PARTITION BY organization_id
+                                      ORDER BY created_at DESC) AS org_rn
+              FROM connector_pairing
+             WHERE kind = 'miss'
+               AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
+           ) AS m
+     WHERE m.org_rn <= CAST(:org_share AS integer)
+)"""
+
+_GATE_SQL = f"""
+WITH {_CAPPED_MISSES_CTE}
 SELECT
-    (SELECT count(*) FROM connector_pairing
-      WHERE kind = 'miss'
-        AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))) AS all_misses,
+    (SELECT count(*) FROM capped) AS all_misses,
     (SELECT count(*) FROM connector_pairing
       WHERE kind = 'miss' AND organization_id = CAST(:org AS uuid)
         AND created_at > now() - make_interval(secs => CAST(:miss_window AS double precision))) AS org_misses,
@@ -555,16 +587,21 @@ SELECT
                 - now())) AS integer), 1)
        FROM (SELECT created_at, row_number() OVER (ORDER BY created_at) AS rn,
                     count(*) OVER () AS n
-               FROM connector_pairing
-              WHERE kind = 'miss'
-                AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
+               FROM capped
             ) AS w
       WHERE w.rn = w.n - CAST(:pause_limit AS integer)) AS pause_retry
 """
 
-_MISS_COUNT_SQL = """
-SELECT count(*) FROM connector_pairing
- WHERE kind = 'miss' AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
+#: The capped count of every org, and the misses of *org* in the same 60
+#: minutes. A new miss of *org* adds one to the capped count only when *org*
+#: has fewer than :data:`ORG_PAUSE_SHARE`.
+_MISS_COUNT_SQL = f"""
+WITH {_CAPPED_MISSES_CTE}
+SELECT
+    (SELECT count(*) FROM capped) AS all_misses,
+    (SELECT count(*) FROM connector_pairing
+      WHERE kind = 'miss' AND organization_id = CAST(:org AS uuid)
+        AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))) AS org_misses
 """
 
 _MISS_SQL = """
@@ -645,20 +682,32 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
     """Write one pending record, and give its two codes once.
 
     ``None`` when the source already started :data:`START_LIMIT` pairings in
-    the last hour. The count runs under an advisory lock of the source, so
-    20 starts at once give exactly 10. It reads no ``organization`` row, and
-    its answer has one shape for every domain (rule h). Raises
-    :class:`PairingUnavailable` when no signing key is usable.
+    the last hour, or when all sources started :data:`START_CEILING`. The
+    count runs under an advisory lock of the source, so 20 starts at once give
+    exactly 10. The count of all sources runs under one global lock, taken
+    after the lock of the source. The start that takes that count to the
+    ceiling writes one ERROR line, ``connector_pair.start_ceiling``. It reads
+    no ``organization`` row, and its answer has one shape for every domain
+    (rule h). Raises :class:`PairingUnavailable` when no signing key is usable.
     """
     source_addr, source_key = source_of(client_addr)
     if agent_signing.signing_key() is None:
         raise PairingUnavailable("no usable signing key")
+    crossed = False
 
     async def _work(session: Any) -> Any:
+        nonlocal crossed
+        crossed = False
         await _exec(session, _LOCK_SQL, {"key": f"connector-pair-start:{source_key}"})
         used = (await _exec(session, _START_COUNT_SQL, {"source_key": source_key})).scalar_one()
         if int(used) >= START_LIMIT:
             return None
+        await _exec(session, _LOCK_SQL, {"key": "connector-pair-start-all"})
+        every = int((await _exec(session, _START_ALL_COUNT_SQL,
+                                 {"start_window": START_WINDOW_S})).scalar_one())
+        if every >= START_CEILING:
+            return None
+        crossed = every == START_CEILING - 1
         for _ in range(3):
             device_code = secrets.token_urlsafe(32)
             user_code = new_user_code()
@@ -679,6 +728,8 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
     if started is None:
         _log.info("connector_pair.start_limited")
         return None
+    if crossed:
+        _log.error("connector_pair.start_ceiling", starts=START_CEILING, window_s=START_WINDOW_S)
     _log.info("connector_pair.started", pairing=started.pairing_id, kind=fields.kind)
     try:
         await sweep()
@@ -888,13 +939,14 @@ async def gate(db: Any, org: str) -> Gate | None:
     :func:`lock_org`, before any code is tried.
 
     More than :data:`PAUSE_LIMIT` wrong codes of every org in the rolling 60
-    minutes pause the form for each org. The pause lasts until that count is
+    minutes pause the form for each org. Each org counts at most
+    :data:`ORG_PAUSE_SHARE` of them. The pause lasts until that count is
     :data:`PAUSE_LIMIT` or less again, and ``retry_after`` says when. :data:`MISS_LIMIT` wrong codes of *org* in
     15 minutes lock it, until the oldest one is 15 minutes old.
     """
     row = (await _exec(db, _GATE_SQL, {
         "org": str(org), "pause_window": PAUSE_WINDOW_S, "miss_window": MISS_WINDOW_S,
-        "pause_limit": PAUSE_LIMIT,
+        "pause_limit": PAUSE_LIMIT, "org_share": ORG_PAUSE_SHARE,
     })).one()
     if int(row.all_misses) > PAUSE_LIMIT:
         return Gate(PAUSED, max(int(row.pause_retry or 1), 1))
@@ -905,13 +957,18 @@ async def gate(db: Any, org: str) -> Gate | None:
 
 async def record_miss(db: Any, org: str) -> None:
     """Write one wrong code of *org*. The caller commits it, also when the
-    request ends in a refusal. The miss that takes the count of every org
-    past :data:`PAUSE_LIMIT` writes one ERROR line, ``connector_pair.paused``.
-    The count runs under a global advisory lock, so only one miss crosses."""
+    request ends in a refusal. The miss that takes the capped count of every
+    org past :data:`PAUSE_LIMIT` writes one ERROR line, ``connector_pair.paused``.
+    A miss of an org that already has :data:`ORG_PAUSE_SHARE` adds nothing to
+    that count, so it never crosses. The count runs under a global advisory
+    lock, so only one miss crosses."""
     await _exec(db, _LOCK_SQL, {"key": "connector-pair-misses"})
-    before = int((await _exec(db, _MISS_COUNT_SQL, {"pause_window": PAUSE_WINDOW_S})).scalar_one())
+    row = (await _exec(db, _MISS_COUNT_SQL, {
+        "org": str(org), "pause_window": PAUSE_WINDOW_S, "org_share": ORG_PAUSE_SHARE,
+    })).one()
+    before = int(row.all_misses)
     await _exec(db, _MISS_SQL, {"org": str(org)})
-    if before == PAUSE_LIMIT:
+    if before == PAUSE_LIMIT and int(row.org_misses) < ORG_PAUSE_SHARE:
         _log.error("connector_pair.paused", misses=before + 1, window_s=PAUSE_WINDOW_S)
 
 

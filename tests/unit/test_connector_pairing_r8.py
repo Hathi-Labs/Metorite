@@ -288,6 +288,68 @@ async def test_twenty_starts_at_once_give_exactly_ten(lnk) -> None:
     assert row["n"] == 10
 
 
+def _fill_starts(p: Any, n: int) -> None:
+    """*n* pairing rows of 10 minutes ago, each of its own source."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO connector_pairing (kind, device_code_hash, user_code_hash, "
+            "connector_kind, machine, program_version, typed_domain, source_addr, source_key, "
+            "created_at, expires_at) "
+            "SELECT 'pairing', md5('d' || i) || md5('e' || i), md5('u' || i) || md5('v' || i), "
+            "'tally', 'PC', '1', 'x.example', '', 'fill-' || i, "
+            "now() - interval '10 minutes', now() - interval '1 minute' "
+            "FROM generate_series(1, :n) AS i"), {"n": n})
+
+
+async def test_the_ceiling_refuses_every_source_with_one_error_line(lnk) -> None:
+    """Row b: 2000 starts an hour from all sources. The start that reaches
+    2000 writes one ERROR line. Each later start gets the 429 of the limit of
+    one source, and writes no second line."""
+    from acb_auth import connector_pairing as cp
+
+    assert cp.START_CEILING == 2000
+    _fill_starts(lnk, cp.START_CEILING - 2)
+    with structlog.testing.capture_logs() as logs:
+        await _start(addr="198.51.100.50")
+        await _start(addr="198.51.100.51")
+        for addr in ("198.51.100.52", "2001:db8:9::1", "198.51.100.52"):
+            res = await _edge("/connectors/pair/start", START, addr=addr)
+            assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
+            assert res.headers["retry-after"] == "600"
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == cp.START_CEILING
+
+
+async def test_starts_of_many_sources_at_once_stop_at_the_ceiling(lnk) -> None:
+    """20 starts at once from 20 sources, 10 under the ceiling: exactly 10
+    pass, and exactly one ERROR line."""
+    from acb_auth import connector_pairing as cp
+
+    _fill_starts(lnk, cp.START_CEILING - 10)
+    with structlog.testing.capture_logs() as logs:
+        answers = await asyncio.gather(*[
+            _edge("/connectors/pair/start", START, addr=f"198.51.100.{100 + i}")
+            for i in range(20)])
+    codes = sorted(a.status_code for a in answers)
+    assert codes == [200] * 10 + [429] * 10, codes
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1
+
+
+async def test_old_starts_leave_the_ceiling_after_one_hour(lnk) -> None:
+    from acb_auth import connector_pairing as cp
+
+    _fill_starts(lnk, cp.START_CEILING)
+    res = await _edge("/connectors/pair/start", START, addr="198.51.100.60")
+    assert res.status_code == 429
+    with lnk.admin_engine.begin() as c:
+        c.execute(text("UPDATE connector_pairing SET created_at = now() - interval '61 minutes', "
+                       "expires_at = now() - interval '60 minutes' WHERE source_key = 'fill-1'"))
+    await _start(addr="198.51.100.60")
+
+
 # ── The poll ────────────────────────────────────────────────────────────────
 
 
@@ -501,45 +563,111 @@ async def test_twenty_wrong_codes_at_once_record_exactly_five(lnk) -> None:
     assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing WHERE kind = 'miss'")[0]["n"] == 5
 
 
-async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk) -> None:
+def _misses(c: Any, org: str, n: int, minutes: int) -> None:
+    c.execute(text(
+        "INSERT INTO connector_pairing (kind, organization_id, created_at) "
+        "SELECT 'miss', CAST(:o AS uuid), now() - make_interval(mins => :m) "
+        "FROM generate_series(1, :n)"), {"o": org, "m": minutes, "n": n})
+
+
+@pytest.fixture
+def more_orgs(lnk):
+    """Four more orgs, so the misses of every org can pass 200 with each org
+    in its share of 50 (row a). The delete cascades to their misses."""
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    with lnk.admin_engine.begin() as c:
+        for org in ids:
+            c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                           "VALUES (CAST(:id AS uuid), :s, :s)"),
+                      {"id": org, "s": f"lnk-open-ab-{org[:8]}"})
+    try:
+        yield ids
+    finally:
+        with lnk.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM organization WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
+
+
+async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk, more_orgs) -> None:
+    """Three orgs at their share of 50, and org B with 80 that count 50: the
+    capped count is 200. The next miss of org A crosses it."""
+    from acb_auth import connector_pairing as cp
+
+    assert cp.ORG_PAUSE_SHARE == 50
     started = await _start()
     with lnk.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '30 minutes' "
-            "FROM generate_series(1, 200)"), {"o": lnk.org_b})
+        for org in more_orgs[:3]:
+            _misses(c, org, 50, 30)
+        _misses(c, lnk.org_b, 80, 30)
     admin_a = _admin(ADMIN_A, lnk.org_a)
     with structlog.testing.capture_logs() as logs:
         crossing = await _lookup(admin_a, _wrong(started["user_code"]))
-        assert crossing.status_code == 422
+        assert crossing.status_code == 422, crossing.text
         for admin in (admin_a, _admin(ADMIN_B, lnk.org_b)):
             paused = await _lookup(admin, started["user_code"])
             assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
     errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
     assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert errors[0]["misses"] == 201
 
 
-async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk) -> None:
+async def test_one_org_counts_at_most_its_share_toward_the_pause(lnk) -> None:
+    """Row a: 300 wrong codes of org B count 50, so no org is paused."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        _misses(c, lnk.org_b, 300, 30)
+    for admin in (_admin(ADMIN_A, lnk.org_a), _admin(ADMIN_B, lnk.org_b)):
+        res = await _lookup(admin, started["user_code"])
+        assert res.status_code == 200, res.text
+
+
+async def test_a_miss_of_an_org_over_its_share_does_not_cross(lnk, more_orgs) -> None:
+    """At a capped count of 200, a miss of org B (already at 50) adds nothing.
+    No ERROR line, and the form stays open."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        for org in more_orgs[:3]:
+            _misses(c, org, 50, 30)
+        _misses(c, lnk.org_b, 60, 30)
+    admin_b = _admin(ADMIN_B, lnk.org_b)
+    with structlog.testing.capture_logs() as logs:
+        miss = await _lookup(admin_b, _wrong(started["user_code"]))
+        assert miss.status_code == 422, miss.text
+        res = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+        assert res.status_code == 200, res.text
+    assert not [e for e in logs if e.get("event") == "connector_pair.paused"]
+
+
+async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk, more_orgs) -> None:
     """The pause lasts until the rolling 60-minute count is 200 or less. With
     203 misses, the third oldest decides: 50 minutes old, so 10 minutes are
     left, not a fixed 15."""
     started = await _start()
     with lnk.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '55 minutes' "
-            "FROM generate_series(1, 2)"), {"o": lnk.org_b})
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '50 minutes' "
-            "FROM generate_series(1, 1)"), {"o": lnk.org_b})
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '20 minutes' "
-            "FROM generate_series(1, 200)"), {"o": lnk.org_b})
+        _misses(c, lnk.org_b, 2, 55)
+        _misses(c, lnk.org_b, 1, 50)
+        for org in more_orgs:
+            _misses(c, org, 50, 20)
     paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
     assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
     assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
+
+
+async def test_the_retry_after_reads_only_the_misses_inside_each_share(lnk, more_orgs) -> None:
+    """Org B has 20 misses over its share, 50 minutes old. They change no
+    count when they leave the window, so they never decide the end of the
+    pause. The capped count is 203, and the third oldest counted miss is 55
+    minutes old: 5 minutes are left. An uncapped count reads 10 minutes."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        _misses(c, more_orgs[3], 3, 55)
+        _misses(c, lnk.org_b, 20, 50)
+        _misses(c, lnk.org_b, 50, 10)
+        for org in more_orgs[:3]:
+            _misses(c, org, 50, 20)
+    paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+    assert 290 <= int(paused.headers["retry-after"]) <= 301, paused.headers["retry-after"]
 
 
 async def test_the_sweep_deletes_rows_older_than_two_hours(lnk) -> None:

@@ -297,6 +297,114 @@ async def test_an_unknown_revoke_reason_raises_before_any_sql(fake_run) -> None:
     assert fake_run == []
 
 
+# ── The global ceiling of starts (LNK-OPEN-ab, §3.8.12 row b) ───────────────
+
+
+class _CountSession(_Session):
+    """The fake session, with a set count of the starts of every source."""
+
+    def __init__(self, sql: list[str], every: int, params: list[dict[str, Any]]) -> None:
+        super().__init__(sql)
+        self.every = every
+        self.params = params
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.params.append(dict(params or {}))
+        if "count(*)" in str(statement) and "start_window" in (params or {}):
+            self.sql.append(str(statement))
+            return _Result([], scalar=self.every)
+        return await super().execute(statement, params)
+
+
+def _counted_run(monkeypatch, every: int) -> tuple[list[str], list[dict[str, Any]]]:
+    sql: list[str] = []
+    params: list[dict[str, Any]] = []
+
+    async def _run(work: Any) -> Any:
+        return await work(_CountSession(sql, every, params))
+
+    monkeypatch.setattr(agent_tokens, "_run", _run)
+    return sql, params
+
+
+def test_the_ceiling_is_one_named_constant_over_one_hour() -> None:
+    assert cp.START_CEILING == 2000 and cp.START_WINDOW_S == 3600
+    assert cp.START_CEILING > cp.START_LIMIT
+
+
+async def test_a_start_at_the_ceiling_is_refused_and_writes_nothing(keys, monkeypatch) -> None:
+    sql, _ = _counted_run(monkeypatch, cp.START_CEILING)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is None
+    assert not any("INSERT INTO connector_pairing" in s for s in sql), sql
+    assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_start_that_reaches_the_ceiling_writes_one_error_line(keys, monkeypatch) -> None:
+    _counted_run(monkeypatch, cp.START_CEILING - 1)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert errors[0]["starts"] == cp.START_CEILING
+
+
+async def test_a_start_below_the_ceiling_writes_no_error_line(keys, monkeypatch) -> None:
+    _counted_run(monkeypatch, cp.START_CEILING - 2)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_global_lock_comes_after_the_lock_of_the_source(keys, monkeypatch) -> None:
+    """One lock order for every start, so two starts never deadlock."""
+    _, params = _counted_run(monkeypatch, 0)
+    await cp.start(cp.check_start(START_BODY), "203.0.113.7")
+    locks = [p["key"] for p in params if "key" in p]
+    assert locks == ["connector-pair-start:203.0.113.7", "connector-pair-start-all"]
+
+
+# ── The share of one org in the pause (LNK-OPEN-ab, §3.8.12 row a) ──────────
+
+
+class _MissDb:
+    def __init__(self, all_misses: int, org_misses: int) -> None:
+        self.row = _Row(all_misses=all_misses, org_misses=org_misses)
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append((str(statement), dict(params or {})))
+        return _Result([self.row], scalar=self.row.all_misses)
+
+
+def test_the_share_is_one_named_constant() -> None:
+    assert cp.ORG_PAUSE_SHARE == 50 and cp.ORG_PAUSE_SHARE < cp.PAUSE_LIMIT
+
+
+@pytest.mark.parametrize(("org_misses", "logged"), [(0, 1), (49, 1), (50, 0), (80, 0)])
+async def test_a_miss_crosses_the_pause_only_inside_the_share_of_its_org(
+        org_misses: int, logged: int) -> None:
+    db = _MissDb(cp.PAUSE_LIMIT, org_misses)
+    with structlog.testing.capture_logs() as logs:
+        await cp.record_miss(db, ORG)
+    errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
+    assert len(errors) == logged, (org_misses, errors)
+
+
+async def test_the_counts_of_the_pause_take_the_share_of_each_org() -> None:
+    db = _MissDb(0, 0)
+    await cp.record_miss(db, ORG)
+    counted = [p for s, p in db.sql if "all_misses" in s]
+    assert counted and counted[0]["org_share"] == cp.ORG_PAUSE_SHARE
+    assert counted[0]["org"] == ORG
+    gate_db = _MissDb(0, 0)
+    gate_db.row = _Row(all_misses=0, org_misses=0, org_retry=None, pause_retry=None)
+    assert await cp.gate(gate_db, ORG) is None
+    [(statement, params)] = gate_db.sql
+    assert params["org_share"] == cp.ORG_PAUSE_SHARE
+    assert "PARTITION BY organization_id" in statement
+
+
 # ── The edge routes ─────────────────────────────────────────────────────────
 
 
@@ -372,6 +480,14 @@ async def test_a_start_over_its_limit_is_429(edge_on, flag_on, monkeypatch) -> N
     monkeypatch.setattr(cp, "start", _limited)
     res = await _edge("/connectors/pair/start", body=START_BODY)
     assert res.status_code == 429 and res.headers["cache-control"] == "no-store"
+
+
+async def test_a_start_over_the_ceiling_is_the_same_429(edge_on, flag_on, keys, monkeypatch) -> None:
+    """Row b: the ceiling answers as the limit of one source does."""
+    _counted_run(monkeypatch, cp.START_CEILING)
+    res = await _edge("/connectors/pair/start", body=START_BODY)
+    assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
+    assert res.headers["cache-control"] == "no-store" and res.headers["retry-after"] == "600"
 
 
 @pytest.mark.parametrize("answer", [cp.PENDING, cp.SLOW_DOWN, cp.EXPIRED])
