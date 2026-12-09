@@ -20,7 +20,7 @@
  * Fence: `codingTrail.test.ts`.
  */
 
-import { createContext, useMemo, useSyncExternalStore } from "react";
+import { createContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { elapsedSeconds } from "@/lib/computeRun";
@@ -92,12 +92,108 @@ export function codingSegments<S extends { id?: string; text: string }>(
   // index of a step's cutoff, so the split would move the answer above the steps. The words stay
   // where main puts them, and the trail shows the steps only.
   if (segments.some((s) => s.id === FLOW_HEAD_ID)) return { narration: [], answer: [...segments] };
+  const cut = answerStart(segments.length, toolEvents);
+  return { narration: segments.slice(0, cut).map((s) => s.text), answer: segments.slice(cut) };
+}
+
+/** The segment where the answer starts: the count of segments that came before the last step. */
+export function answerStart(segmentCount: number, toolEvents: ReadonlyArray<Pick<ToolEvent, "segmentCutoff">>): number {
   let cut = 0;
   for (const e of toolEvents) {
     if (typeof e.segmentCutoff === "number" && e.segmentCutoff > cut) cut = e.segmentCutoff;
   }
-  cut = Math.min(cut, segments.length);
-  return { narration: segments.slice(0, cut).map((s) => s.text), answer: segments.slice(cut) };
+  return Math.min(cut, segmentCount);
+}
+
+// ── The cards of a turn in the timeline (follow-up 1 of task 5842) ───────
+//
+// In a build thread the coding trail owns the whole turn: the steps, the words between them, and
+// each card in its place. `MessageBubble` already knows where each card goes in the words (its
+// segment cutoff, `chatPlacement.genUiFlow`). The trail takes that position, and adds one thing: an
+// approval line goes right after the step that asked for it.
+
+/** Where a card of the turn sits in the coding trail. */
+export type TrailPlace =
+  /** Right after this step. */
+  | { kind: "step"; id: string }
+  /** Where the turn held `at` segments of words: after the words and the steps that came before. */
+  | { kind: "segment"; at: number }
+  /** A card that waits on the member: at the foot of the trail, open or closed, so it stays in view. */
+  | { kind: "wait" };
+
+/** One card of the turn, for the coding trail. */
+export interface TrailInsert {
+  /** Stable across renders, so a card that moves never remounts. */
+  key: string;
+  node: ReactNode;
+  place: TrailPlace;
+}
+
+/**
+ * The step that an approval answered. The approval came while its step ran, and no words came
+ * between, so the step holds the same segment cutoff as the approval. Among the steps with that
+ * cutoff, the time picks the one that ran at the answer. Null when no step fits.
+ *
+ * ⚠️ The data holds no step id for an approval. After a reload, the step times come from the clock
+ * of the BFF and the answer time from the browser. A skew can then pick a neighbour among steps
+ * with no words between them. With no time that fits, the last step of the cutoff is the pick.
+ */
+export function stepOfAnswer(
+  toolEvents: ReadonlyArray<Pick<ToolEvent, "id" | "segmentCutoff" | "startedAt" | "endedAt">>,
+  cutoff: number | undefined,
+  at: number | undefined,
+): string | null {
+  const window = toolEvents.filter((e) => (cutoff === undefined ? true : e.segmentCutoff === cutoff));
+  if (window.length === 0) return null;
+  if (at !== undefined) {
+    const ran = (e: (typeof window)[number]) => e.startedAt !== undefined && e.startedAt <= at;
+    const holds = window.filter((e) => ran(e) && (e.endedAt === undefined || e.endedAt >= at));
+    if (holds.length > 0) return holds[holds.length - 1].id;
+    const before = window.filter(ran);
+    if (before.length > 0) return before[before.length - 1].id;
+  }
+  return cutoff === undefined ? null : window[window.length - 1].id;
+}
+
+/**
+ * Does the coding trail of the last turn hold the approval cards that wait? Only in a build thread,
+ * and only when the last turn is a reply with steps: the card's step is its last row. Off the gate it
+ * is false, and AgentChat draws the cards after the turn, as on main.
+ */
+export function confirmInTrail(
+  coding: CodingTrailValue | null,
+  waiting: boolean,
+  last: { role: string; redacted?: boolean; toolEvents?: readonly unknown[] } | null,
+): boolean {
+  return !!coding && waiting && !!last && last.role === "assistant" && !last.redacted && (last.toolEvents?.length ?? 0) > 0;
+}
+
+/** One item of the trail's timeline, as the placement reads it. */
+export type TimelineSlot =
+  | { kind: "reasoning"; blockIndex: number }
+  | { kind: "narration"; blockIndex: number }
+  | { kind: "tool"; event: Pick<ToolEvent, "id" | "segmentCutoff"> };
+
+/** The key of a timeline item. The trail keys its rows by it. */
+export function slotKey(item: TimelineSlot): string {
+  return item.kind === "tool" ? `t:${item.event.id}` : `${item.kind === "reasoning" ? "r" : "n"}:${item.blockIndex}`;
+}
+
+/**
+ * The timeline item that an insert follows: its key, or "start" before the first item. A step that
+ * is not in the timeline puts the insert at the end.
+ */
+export function anchorOf(items: readonly TimelineSlot[], place: Exclude<TrailPlace, { kind: "wait" }>): string {
+  if (place.kind === "step") {
+    const hit = items.find((it) => it.kind === "tool" && it.event.id === place.id);
+    return hit ? slotKey(hit) : items.length > 0 ? slotKey(items[items.length - 1]) : "start";
+  }
+  let last = -1;
+  items.forEach((it, i) => {
+    if (it.kind === "narration" && it.blockIndex < place.at) last = i;
+    if (it.kind === "tool" && (it.event.segmentCutoff ?? Number.POSITIVE_INFINITY) <= place.at) last = i;
+  });
+  return last < 0 ? "start" : slotKey(items[last]);
 }
 
 // ── The Now line (D5) ──────────────────────────────────────────────────────

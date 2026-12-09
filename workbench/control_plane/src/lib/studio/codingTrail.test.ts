@@ -26,7 +26,10 @@ import {
 import { addBuildThread, bindChatScope, buildThreadPkg, subscribeBuildThreads } from "@/lib/sessions";
 import {
   FLOW_HEAD_ID,
+  anchorOf,
   codingSegments,
+  confirmInTrail,
+  stepOfAnswer,
   codingStepOpens,
   codingTrailOf,
   nowLineOf,
@@ -174,5 +177,54 @@ describe("Open in editor reaches only the IDE of the same app (D6)", () => {
     registerIdeFileOpener("pkg-b", () => {});
     stopOld();
     expect(ideOpenerPkg()).toBe("pkg-b");
+  });
+});
+
+describe("follow-up 1: the place of each card of a turn", () => {
+  const steps = [READ_FILES, SAVE_NEW, CHECK_ERRORS, RUN_INSTALL];
+
+  it("an approval goes to the step that ran at the answer, among steps with one cutoff", () => {
+    expect(stepOfAnswer(steps, 1, (SAVE_NEW.startedAt ?? 0) + 500)).toBe("save-new");
+    expect(stepOfAnswer(steps, 1, (RUN_INSTALL.startedAt ?? 0) + 500)).toBe("run-install");
+  });
+
+  it("a skewed clock falls back to the last step that started before the answer, then to the last step", () => {
+    // 60 s after every step: the newest step that had started.
+    expect(stepOfAnswer(steps, 1, (RUN_INSTALL.endedAt ?? 0) + 60_000)).toBe("run-install");
+    // Before every step (the browser clock is behind the BFF): the last step of the cutoff.
+    expect(stepOfAnswer(steps, 1, (READ_FILES.startedAt ?? 0) - 60_000)).toBe("run-install");
+    expect(stepOfAnswer(steps, 1, undefined)).toBe("run-install");
+  });
+
+  it("no step with the cutoff: no step; no cutoff and no time that fits: no step", () => {
+    expect(stepOfAnswer(steps, 5, undefined)).toBeNull();
+    expect(stepOfAnswer(steps, undefined, 0)).toBeNull();
+    expect(stepOfAnswer(steps, undefined, (CHECK_ERRORS.startedAt ?? 0) + 100)).toBe("check-errors");
+  });
+
+  it("a card at a cutoff follows the words and the steps that came before it", () => {
+    const items = [
+      { kind: "narration" as const, blockIndex: 0 },
+      { kind: "tool" as const, event: { id: "a", segmentCutoff: 1 } },
+      { kind: "tool" as const, event: { id: "b", segmentCutoff: 1 } },
+      { kind: "narration" as const, blockIndex: 1 },
+      { kind: "tool" as const, event: { id: "c", segmentCutoff: 2 } },
+    ];
+    expect(anchorOf(items, { kind: "segment", at: 0 })).toBe("start");
+    expect(anchorOf(items, { kind: "segment", at: 1 })).toBe("t:b");
+    expect(anchorOf(items, { kind: "segment", at: 2 })).toBe("t:c");
+    expect(anchorOf(items, { kind: "step", id: "a" })).toBe("t:a");
+    expect(anchorOf(items, { kind: "step", id: "gone" })).toBe("t:c");
+  });
+
+  it("the trail holds the approval cards that wait only in a build thread, on a reply with steps", () => {
+    const reply = { role: "assistant", toolEvents: [SAVE_NEW] };
+    expect(confirmInTrail({ pkg: "p" }, true, reply)).toBe(true);
+    expect(confirmInTrail(null, true, reply)).toBe(false);
+    expect(confirmInTrail({ pkg: "p" }, false, reply)).toBe(false);
+    expect(confirmInTrail({ pkg: "p" }, true, { role: "user" })).toBe(false);
+    expect(confirmInTrail({ pkg: "p" }, true, { role: "assistant", toolEvents: [] })).toBe(false);
+    expect(confirmInTrail({ pkg: "p" }, true, { ...reply, redacted: true })).toBe(false);
+    expect(confirmInTrail({ pkg: "p" }, true, null)).toBe(false);
   });
 });
