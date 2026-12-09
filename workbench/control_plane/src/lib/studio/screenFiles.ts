@@ -53,6 +53,14 @@ export function screenUrl(pkg: string, access: PackageAccess): string {
 }
 
 /**
+ * The cache key of one screen read. The `version` is the `sha` of the draft files in the IDE. A cell that
+ * mounted before Mira wrote the file read `missing`, so a new `sha` must read again (STU-CF-R2, task 5548).
+ */
+export function screenCacheKey(pkg: string, access: PackageAccess, name: string, version: string | null = null): string {
+  return `studio:screen:${access}:${pkg}:${name}:${version ?? ""}`;
+}
+
+/**
  * The compile map and the entry of the screen `name` in `files`, or null when no entry exists.
  * The map is each text file of `isScreenSource` (`draftScreens.ts`). A module file, `AGENTS.md`
  * and a value that is not text never show.
