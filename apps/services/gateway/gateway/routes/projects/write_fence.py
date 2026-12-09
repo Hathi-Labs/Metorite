@@ -143,8 +143,10 @@ async def outside_of(db: Any, user: Any, task_ids: Any) -> set[str]:
     session, in one query, for a route that changes many tasks at once (the
     batch path of MCP-G28b). The ids are in the form of ``str(uuid)``. The
     route loaded each task through the visibility seam first, so a hidden
-    task never reaches this check. A caller that the fence does not hold gets
-    an empty set with no query."""
+    task never reaches this check. A person, an org off the flag and a
+    session with no MCP stamp get an empty set with no query. A fenced
+    session that holds no task runs the one query and gets an empty set, as
+    :func:`check_task` does."""
     binds = _binds(user)
     if binds is None:
         return set()

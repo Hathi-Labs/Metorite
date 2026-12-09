@@ -23,9 +23,9 @@ this module in their own slices.
 4. Each item in memory again: visibility (``not_found``, never a 403), the
    archived project and the ``If-Match`` rule of ``precondition_holds``. A
    failed item gets its own code, and the rest go on. Then the write fence
-   of an agent session (SW-16b, ``write_fence.outside_of``): one query for
-   the items that passed, and none for a caller that the fence does not
-   hold. An item outside the fence fails with ``outside_write_fence``.
+   of an agent session (SW-16b, ``write_fence.outside_of``): at most one
+   query for the items that passed, and none for a person or an org off the
+   flag. An item outside the fence fails with ``outside_write_fence``.
 5. The items that pass: ONE ``UPDATE`` and the set form of the field-change
    door (``core.record_field_changes``). No query runs inside a loop, and no
    item takes a savepoint.
@@ -373,8 +373,8 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
     )
     passing = _judge(items, rows)
     # SW-16b: the write fence of an agent session, after the visibility of
-    # step 4, so a hidden task stays `not_found`. One query for the set, and
-    # none for a caller that the fence does not hold.
+    # step 4, so a hidden task stays `not_found`. At most one query for the
+    # set, and none for a person or an org off the flag.
     blocked = await outside_of(db, user, [item.key for item in passing])
     if blocked:
         for item in passing:
