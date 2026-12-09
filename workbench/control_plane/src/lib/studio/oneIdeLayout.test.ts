@@ -12,12 +12,13 @@
  * Mutation 7: give no Files tab in `openFilesView`. "the Files branch opens the Files tab" turns red.
  * Mutation 8: copy the Mac rule into the IDE. "shares the Mac rule" turns red.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   APP_TAB, closeFile, closeTab, dropFiles, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, JSON_TAB, keepFiles, openFile,
-  openFilesView, openJson, PHONE_APP_EVENT, PHONE_FILES_EVENT, phoneViewOf, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
+  openFilesView, openJson, PHONE_APP_EVENT, PHONE_FILES_EVENT, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
 } from "./oneIdeLayout";
+import { phoneBarFor, resolvePhoneTabs } from "@/lib/shell/phoneBar";
 import { foldKeyLabel, installFoldKey } from "./useIdeFoldKey";
 import { isMacPlatform } from "@/lib/keyboard";
 import { readFileSync } from "node:fs";
@@ -225,7 +226,7 @@ describe("the tabs", () => {
 });
 
 // ── STU-CF-R2: app.json and the phone views ──
-// Mutation: drop the JSON_TAB branch of `showTab` or `closeTab`, or let `phoneViewOf` answer each event.
+// Mutation: drop the JSON_TAB branch of `showTab` or `closeTab`, or give the page an event that the bar does not send.
 describe("the app.json tab (STU-CF-R2)", () => {
   it("opens after App, comes to the front, and its close gives the App", () => {
     let s = openJson(openFile(initialTabs(), "a.ts"));
@@ -246,14 +247,13 @@ describe("the app.json tab (STU-CF-R2)", () => {
 });
 
 describe("phone views (STU-CF-R2)", () => {
-  it("answers the two bar events of the IDE and no other", () => {
-    expect(phoneViewOf(PHONE_APP_EVENT)).toBe("app");
-    expect(phoneViewOf(PHONE_FILES_EVENT)).toBe("files");
-    expect(phoneViewOf("studio-library")).toBeNull();
-    expect(phoneViewOf(undefined)).toBeNull();
-  });
-  it("is the same pair of events as the phone bar of the shell", () => {
-    const bar = readFileSync(new URL("../shell/phoneBar.ts", import.meta.url), "utf8");
-    for (const e of [PHONE_APP_EVENT, PHONE_FILES_EVENT]) expect(bar).toContain(`event: "${e}"`);
+  afterEach(() => { vi.unstubAllEnvs(); });
+  it("is the same pair of events as the phone bar of the shell, App first", () => {
+    for (const flag of ["NEXT_PUBLIC_STUDIO_ONE_IDE", "NEXT_PUBLIC_SHELL_CHAT", "NEXT_PUBLIC_SHELL_BAR", "NEXT_PUBLIC_SHELL_NAV"]) vi.stubEnv(flag, "1");
+    const tabs = resolvePhoneTabs(phoneBarFor("/studio/build"), "/studio/build", { ask: true, allowed: () => true });
+    expect(tabs.map((t) => [t.label, t.id, t.event])).toEqual([
+      ["App", PHONE_APP_EVENT, PHONE_APP_EVENT],
+      ["Files", PHONE_FILES_EVENT, PHONE_FILES_EVENT],
+    ]);
   });
 });

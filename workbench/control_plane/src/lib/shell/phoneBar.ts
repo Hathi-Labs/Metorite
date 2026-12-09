@@ -35,6 +35,13 @@ import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
 import { projectsPhoneTabs } from "@/app/projects/lib/phoneTabs";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 
+/**
+ * STU-CF-R2: the events of the App and Files tabs of the Studio IDE. Each one is also the id of its tab.
+ * `lib/studio/oneIdeLayout.ts` gives them to the page, and the listener of `OneShell.tsx` answers them.
+ */
+export const STUDIO_IDE_APP_EVENT = "studio-ide-app";
+export const STUDIO_IDE_FILES_EVENT = "studio-ide-files";
+
 export interface PhoneTab {
   /** Unique within the bar. A page names a tab by this in `active`, `hide` and `counts`. */
   id: string;
@@ -210,8 +217,8 @@ export const PHONE_BARS: RegisteredBar[] = [
       tabs: () =>
         process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1" && shellChatOn()
           ? [
-              { id: "studio-ide-app", event: "studio-ide-app", label: "App", icon: "Play", kind: "place" },
-              { id: "studio-ide-files", event: "studio-ide-files", label: "Files", icon: "FolderTree", kind: "place" },
+              { id: STUDIO_IDE_APP_EVENT, event: STUDIO_IDE_APP_EVENT, label: "App", icon: "Play", kind: "place" },
+              { id: STUDIO_IDE_FILES_EVENT, event: STUDIO_IDE_FILES_EVENT, label: "Files", icon: "FolderTree", kind: "place" },
             ]
           : [],
     },
