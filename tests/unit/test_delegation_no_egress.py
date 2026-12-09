@@ -913,6 +913,8 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: the one plan engine, writes nothing and says open_world=False.
 #: 2026-11-08 (SP-8a): set_epic_contract joined. It writes one epic contract through the
 #: gateway, behind one card, and says open_world=False.
+#: 2026-12-09 (SW-18c): approve_agent_work joined. It decides the review of agent work
+#: through the gateway, behind one card, and says open_world=False.
 #: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
 #: an agent through the gateway, behind one card, and says open_world=False.
 #: 2026-11-29 (WS-AP AP-10a): ask_person and withdraw_ask joined. Each is one person ask
@@ -944,7 +946,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "ask_person", "withdraw_ask",
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
-    "change_agent_answer",
+    "change_agent_answer", "approve_agent_work",
     "delete_attachment", "delete_comment", "delete_field", "delete_project", "delete_status", "delete_task",
     "delete_tag", "delete_type", "delete_view", "edit_comment", "edit_project",
     "edit_task", "emit_generative_ui", "file_access_delete", "file_access_grep",

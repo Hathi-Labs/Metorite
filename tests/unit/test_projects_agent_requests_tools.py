@@ -172,8 +172,12 @@ ANSWER_PATHS = ("archive-approval", "agent-runs/")
 #: answer, so it answers no question that waits. It refuses the answer to an
 #: archive request (D-OP-13) and a run with no person, before any read.
 #: `test_agent_answer_tools.py` holds it.
+#: SW-18c: `approve_agent_work` decides the review of agent work on
+#: `/projects/tasks/{id}/agent-review`, a person's act after one card. It
+#: answers no agent request. `test_agent_review_tools.py` holds it.
 NAMED_ANSWER_TOOLS = frozenset({
-    "answer_decision", "change_agent_answer", "answer_agent_question"})
+    "answer_decision", "change_agent_answer", "answer_agent_question",
+    "approve_agent_work"})
 
 #: SW-43c. The run paths that ONE module may name, each whole: the read of one
 #: run, which names the question and the answer on the card, and the two

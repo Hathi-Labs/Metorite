@@ -520,6 +520,30 @@ RUN_ROW = {"id": RUN_ID, "task_id": UUID, "member_email": "pm@fracktal.in",
            "answer": {"id": ANSWER_ID, "seq": 3, "changeable": True}}
 
 
+#: SW-18c. A task whose agent work waits for review, and the member may decide.
+REVIEWED = "ba8fad5b-d9cb-469f-a165-70867728950e"
+REVIEWED_TASK = {**TASK, "id": REVIEWED, "archived_at": None, "updated_at": "2026-12-09T08:00:00+00:00",
+                 "agent_review": {"waiting_since": "2026-12-09T08:00:00+00:00",
+                                  "reviewer": "pm@fracktal.in", "can_decide": True}}
+
+
+def _sw18c_answers(call: dict) -> Any:
+    """SW-18c: the waiting task, its runs (none) and the review route."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{REVIEWED}" and method == "GET":
+        return REVIEWED_TASK
+    if path == f"/projects/tasks/{REVIEWED}/agent-runs" and method == "GET":
+        return {"rows": []}
+    if path == f"/projects/tasks/{REVIEWED}/agent-review" and method == "POST":
+        if (call["json"] or {}).get("decision") == "request_changes":
+            return {"task_id": REVIEWED, "changes_requested": True, "status_id": S2,
+                    "version": "2026-12-09T08:01:00+00:00", "run_id": None,
+                    "woken": False, "wake_skipped": "no_run"}
+        return {"task_id": REVIEWED, "approved": True, "status_id": S3,
+                "closed_run_id": None, "version": "2026-12-09T08:01:00+00:00"}
+    return None
+
+
 #: WS-55 EA-18d: one run that awaits one question, and the activities route.
 ASK_RUN_ID = "e4f9fad5-d9cb-469f-a165-70867728950e"
 ASK_QUESTION_ID = "e5f9fad5-d9cb-469f-a165-70867728950e"
@@ -755,7 +779,7 @@ def responder(call: dict) -> Any:
     # `_op6c_answers` before `_s2b_answers`: its task answers a `/my/tasks/` read that
     # `_s2b_answers` also claims. WS-66 RM-3: `_reminder_answers` claims only the
     # member's zone and `/projects/my/reminders`, so it may lead.
-    answered = _answered(call, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
+    answered = _answered(call, _sw18c_answers, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
                          _s2b_answers, _subtree_answers, _area_answers)
     if answered is not None:
         return answered
@@ -994,6 +1018,11 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
         {"task_id": UUID, "option": "Not now"},
         {"task_id": UUID, "answer": "Wait until Friday"},
     ],
+    # SW-18c: the review of agent work, approved or sent back
+    "approve_agent_work": [
+        {"task_id": REVIEWED, "decision": "approve"},
+        {"task_id": REVIEWED, "decision": "request_changes", "comment": "Add the tests"},
+    ],
     # WS-AP AP-10a: one ask per card, and one withdraw per card
     "ask_person": [
         {"task_id": LIVE, "addressee": "priya@x.io", "question": "Is the drawing final?"},
@@ -1143,6 +1172,7 @@ _ONE_ID: dict[str, str] = {
     "unpin_authority": "pin_id",
     "answer_decision": "decision_id",
     "change_agent_answer": "task_id",
+    "approve_agent_work": "task_id",
     "delete_project_update": "update_id",
     "start_cycle": "cycle_id",
     "close_cycle": "cycle_id",
@@ -2726,9 +2756,9 @@ async def test_every_manifest_tool_is_now_built() -> None:
     # WS-MCP SW-23: an outside agent reports a run of a Check over MCP. The
     # chat moves a task through `update_task`.
     sw_23 = {"report_check"}
-    # WS-MCP SW-18a: a person approves agent work. The chat tool comes in the
-    # SW-18 follow-up. The setting is a key of the policy store (SW-94).
-    sw_18a = {"approve_agent_work"}
+    # WS-MCP SW-18c built `approve_agent_work`, the chat tool of SW-18a and
+    # SW-18b, so it is not planned now. The setting is a key of the policy
+    # store (SW-94).
     # WS-MCP SW-32: an outside agent sets the plan of its own run. The chat
     # has no run of its own.
     sw_32 = {"set_run_plan"}
@@ -2752,13 +2782,15 @@ async def test_every_manifest_tool_is_now_built() -> None:
     t_6 = {"list_teams"}
     assert set(m.PLANNED) <= ({"my_areas"} | ea_12e | ea_6b | ea_6g | ea_13e
                               | mcp_g15 | ea_18a | ap_10 | mcp_g19a | mcp_g21 | sp_5
-                              | sw_23 | sw_18a | sw_32 | sw_45 | lbb_2
+                              | sw_23 | sw_32 | sw_45 | lbb_2
                               | t_6), m.PLANNED
     assert not {t for t in m.PLANNED if "reminder" in t}, m.PLANNED
     assert not {"agents_list", "agent_recent_runs"} & set(m.PLANNED), m.PLANNED
     assert "change_agent_answer" in skill_projects.__all__
     assert not {"withdraw_agent_answer", "replace_agent_answer", "change_agent_answer"} & set(
         m.PLANNED)
+    assert "approve_agent_work" in skill_projects.__all__
+    assert "approve_agent_work" not in m.PLANNED
 
 
 @pytest.mark.parametrize(

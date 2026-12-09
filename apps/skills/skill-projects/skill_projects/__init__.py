@@ -28,6 +28,7 @@ from skill_projects.forms import (
 from skill_projects.guarded import (
     add_report_recipient,
     answer_decision,
+    approve_agent_work,
     archive_project,
     archive_task,
     ask_person,
@@ -370,4 +371,6 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "create_project_from_template",
     # Class C — SW-43c: the member takes back or changes an answer to an agent
     "change_agent_answer",
+    # Class C — SW-18c: a person approves agent work, or sends it back
+    "approve_agent_work",
 ]

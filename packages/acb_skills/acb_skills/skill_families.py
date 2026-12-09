@@ -768,6 +768,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
             "list or answer the questions that agents put to the member, "
+            "approve agent work or send it back, "
             "find the tasks most like a report, read or act on the triage "
             "verdict of an intake item, and list the agents at work and the "
             "recent runs of one agent."
@@ -784,7 +785,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "report (\"is this a known bug?\"), the read of the stored triage "
             "verdicts, and the card that acts on the verdict of one item. "
             "It also holds the reads of the agents that the member can see "
-            "and of the recent runs of one agent. "
+            "and of the recent runs of one agent, and the card that approves "
+            "the agent work that waits for review or sends it back. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
@@ -794,6 +796,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_recent_runs",
             "agents_list",
             "answer_agent_question",
+            "approve_agent_work",
             "check_known_bug",
             "delete_project_update",
             "find_similar_tasks",

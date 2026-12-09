@@ -401,6 +401,10 @@ _BASE: dict[str, dict[str, Any]] = {
     # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
     # names the argument that picks the route: `withdraw`, `option` or `answer`.
     "change_agent_answer": {"task_id": UUID},
+    # SW-18c: the fake task `tw.REVIEWED` waits for review. A request for
+    # changes sends each field: `decision`, `comment` and `If-Match`.
+    "approve_agent_work": {"task_id": tw.REVIEWED, "decision": "request_changes",
+                           "comment": "Add the tests"},
 }
 _SAMPLE: dict[str, Any] = {
     # SF-7a: a repository of the installation, as owner/name.

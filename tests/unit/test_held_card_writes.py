@@ -163,6 +163,9 @@ OFF_PROJECTS = frozenset({
     # SW-43c: the member's own answer to an agent. Mail that a held chat read
     # must not steer the answer that an agent acts on.
     "change_agent_answer",
+    # SW-18c: the review of agent work. Mail that a held chat read must not
+    # steer an approve or the comment that an agent acts on.
+    "approve_agent_work",
     # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
     "ask_person", "withdraw_ask",
 })

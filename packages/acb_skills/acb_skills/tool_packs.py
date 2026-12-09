@@ -843,6 +843,10 @@ No Projects agent exists to hand a task to.
   Use only what the member said. Never choose an answer for the member. The
   member confirms one card first. A request to archive a task is answered only
   on the task card: give the link and call no tool.
+- approve_agent_work decides the agent work that waits for review on one
+  task: approve, or request_changes with the member's comment. Use only what
+  the member said, and never write the comment yourself. The member confirms
+  one card first. The server decides who may decide.
 - agents_list lists the agents that the member can see, with the state, the
   last run and the last error of each. agent_recent_runs reads the newest runs
   of one agent, with the key from that list. Both only read.
@@ -1060,6 +1064,8 @@ _PROJECTS_AUTHORITY_WORDS = (
     # "my agents" or "our agents" is out: it moved an assign and an email turn,
     # and "list my agents" is a phrase of the Agent Registry pack.
     "agents at work", "agent's runs", "runs of the agent", "runs of this agent",
+    # SW-18c: the review of agent work (approve_agent_work).
+    "the agent's work", "agent work", "send the work back",
 )
 
 #: The words of the cycles pack (WS-39 SP-5a). A bare "cycle" is out: a billing
@@ -5418,6 +5424,8 @@ _KIND_TOOLS: dict[str, tuple[str, ...]] = {
     "agent.question": ("answer_agent_question",),
     # SW-43c: the member's own answer to an agent, taken back or changed.
     "agent.answer": ("change_agent_answer",),
+    # SW-18c: a person approves agent work, or sends it back.
+    "agent.review": ("approve_agent_work",),
     "ask": ("ask_person", "withdraw_ask"),
     "project.create": ("create_project", "propose_plan", "convert_folder_to_project",
                        "create_project_from_template"),

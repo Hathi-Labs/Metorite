@@ -1029,11 +1029,14 @@ def test_no_tool_or_request_field_names_the_mark() -> None:
 #: SW-43c adds the two routes of the member's own answer to an agent. A
 #: replace writes a new answer, and a withdraw opens the question again, each
 #: as the member.
+#: SW-18c adds the review of agent work. An approve closes the agent run and
+#: moves the task to done, as the member.
 _APPROVAL_ROUTES = ("/actions/pending", "/respond-input", "/archive-approval",
                     "/agent-runs/{}/activities", "/agent-runs/{}/resume",
                     "/decisions/{}/answer", "/agent-runs/{}/outside-decision",
                     "/requests/{}/decision", "/agent-access/box-tokens",
-                    "/agent-runs/{}/answer/withdraw", "/agent-runs/{}/answer/replace")
+                    "/agent-runs/{}/answer/withdraw", "/agent-runs/{}/answer/replace",
+                    "/tasks/{}/agent-review")
 _TOOL_ROOTS = ("apps/agents", "apps/skills", "packages/acb_skills", "skills")
 #: The route table of the Projects tools. It names each route, and it holds a
 #: decision for each. ``test_the_run_tools_stay_planned`` fences the two rows.
@@ -1056,10 +1059,13 @@ _ROUTE_TABLES = frozenset({
 #: change of an answer to an agent, after the member's card. It refuses a run
 #: with no person present BEFORE any read and any card.
 #: `test_agent_answer_tools.py` holds both facts.
+#: SW-18c: `approve_agent_work` in the same file posts the review of agent
+#: work, after the member's card. It refuses a run with no person present
+#: BEFORE any read and any card. `test_agent_review_tools.py` holds both facts.
 _NAMED_TOOL_EXEMPTIONS: dict[str, frozenset[str]] = {
     "apps/skills/skill-projects/skill_projects/guarded.py": frozenset({
         "/decisions/{}/answer", "/agent-runs/{}/answer/withdraw",
-        "/agent-runs/{}/answer/replace"}),
+        "/agent-runs/{}/answer/replace", "/tasks/{}/agent-review"}),
     # WS-55 EA-18d: one `prompt` on the activities route, after a card and after the
     # no-person refusal. `may_answer_run` decides on the server.
     "apps/skills/skill-projects/skill_projects/question_answers.py": frozenset(
@@ -1135,6 +1141,9 @@ def test_the_route_scan_reads_an_f_string() -> None:
     assert _routes_in('u = "/agent-access/box-tokens/check"') == ["/agent-access/box-tokens"]
     assert _routes_in('u = "/api/agent-access/box-tokens/revoke-all"') == [
         "/agent-access/box-tokens"]
+    # SW-18c: the review of agent work.
+    assert _routes_in('u = f"/projects/tasks/{tid}/agent-review"') == [
+        "/tasks/{}/agent-review"]
     # A plain string of each route still matches.
     assert _routes_in('u = "/api/actions/pending"') == ["/actions/pending"]
     assert _routes_in('u = "/agent/respond-input"') == ["/respond-input"]
@@ -1174,9 +1183,10 @@ def test_no_injected_tool_can_approve() -> None:
     # raises a card. `test_decisions_tool.py` holds that. SW-43c: the tool of the
     # member's own answer to an agent refuses a marked run the same way, and
     # `test_agent_answer_tools.py` holds that. WS-55 EA-18d: so does `answer_agent_question`.
+    # SW-18c: so does `approve_agent_work`, and `test_agent_review_tools.py` holds that.
     assert {n for n in names if pattern.search(n)} == {
         "crm_answer_question", "answer_decision", "change_agent_answer",
-        "answer_agent_question"}
+        "answer_agent_question", "approve_agent_work"}
 
 
 def test_a_new_module_keeps_the_import_graph_low() -> None:

@@ -280,6 +280,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
     "agents_list": ("show the agents at work", "what are the agents at work doing?"),
     "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
+    # SW-18c: the review of agent work.
+    "approve_agent_work": ("approve the agent's work on the extruder task",
+                           "send the work back to the agent: add the unit tests"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
