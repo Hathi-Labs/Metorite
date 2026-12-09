@@ -79,6 +79,11 @@ def test_smoke_runs_the_pipe_check_in_every_run():
     body = SMOKE.split("function Test-Pipe")[1].split("function Test-Window")[0]
     assert "Show-Evidence" in body
     assert "throw" in body
+    # The pass test needs the exit code AND the exact output, in the loop and
+    # in the final check. Dropping one half would let a failed check pass.
+    assert 'if ($code -eq 0 -and $out -eq "PIPE OK") { break }' in body
+    assert 'if ($code -ne 0 -or $out -ne "PIPE OK") {' in body
+    assert "$code = $LASTEXITCODE" in body
 
 
 def test_the_window_job_fails_without_a_window_capture():
