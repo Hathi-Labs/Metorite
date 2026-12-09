@@ -45,6 +45,7 @@ from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
+    attach_review_wait,
     review_target,
     settle_review,
 )
@@ -1318,6 +1319,9 @@ async def get_task(
         await attach_check(db, [result])
         # WS-64 OP-8 — the chat refuses before its card where this is false.
         await attach_can_delete(db, user, [result], kind="task")
+        # SW-18c (G1) — the wait for review, while the flag is on and a wait
+        # holds. The chat refuses before its card where `can_decide` is false.
+        await attach_review_wait(db, user, row, result)
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
@@ -1762,6 +1766,7 @@ async def patch_task(
                 values["custom_fields"] = merged
 
         after = before
+        changed_fields: list[str] = []
         if values:
             # SP-6: a signed agent sets only a type of this project.
             await _refuse_agent_type(
@@ -1771,6 +1776,7 @@ async def patch_task(
             )
             after = await update_row(db, "pm_tasks", task_id, values)
             changes = diff_changes(before, after, _TRACKED_TASK_FIELDS)
+            changed_fields = [str(c["field"]) for c in changes]
             # Folded into the SAME `field_change` entry, under namespaced keys,
             # rather than given an activity type of its own. `record_activity`
             # refuses a type the migration's CHECK does not list — the trap that
@@ -1872,6 +1878,15 @@ async def patch_task(
             result["subtask_changes"] = cascade.changes if cascade else []
 
     await _bump_closed_runs(user, list((moved or {}).get("runs_cleared") or ()))
+    # WS-MCP EOS-4. A change of the title or the description tells the open
+    # run of the task. AFTER the commit, so the edit never waits on a run and
+    # a run that this PATCH ended gets nothing (`agent_notices`, the note on
+    # the edit notice). It writes nothing for the holder's own session, and
+    # nothing while `AGENT_NOTICES_ORGS` is off. Imported here because
+    # `agent_runs` imports this module.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, changed_fields)])
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:
         await emit("pm.task.status_changed", {

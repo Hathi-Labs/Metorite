@@ -92,7 +92,11 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import agent_review_enabled
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, Header, HTTPException
-from gateway.routes.projects.authority import assert_may_approve_agent_work
+from gateway.routes.projects.authority import (
+    app_owner,
+    assert_may_approve_agent_work,
+    may_approve_agent_work,
+)
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
@@ -458,6 +462,27 @@ async def review_target(db: Any, user: UserContext, task: Any, new_status: Any
     return redirect, new_status
 
 
+async def attach_review_wait(db: Any, user: UserContext, task: Any,
+                             row: dict[str, Any]) -> None:
+    """Put ``agent_review`` on the answer of ``GET /tasks/{id}`` while a wait
+    holds (SW-18c, G1): ``{waiting_since, reviewer, can_decide}``.
+
+    The key is absent while the flag is off and when the task does not wait,
+    so the wire changes only under the flag. ``can_decide`` is the rule of the
+    route (``authority.may_approve_agent_work``), so the chat refuses before
+    its card and holds no copy of the rule. The route still decides. The MCP
+    edge names each key of ``get_task``, so this key never reaches an agent.
+    """
+    seen = _field(task, "agent_review_requested_at")
+    if not review_on() or seen is None:
+        return
+    row["agent_review"] = {
+        "waiting_since": wire(seen),
+        "reviewer": _field(task, "agent_reviewer"),
+        "can_decide": await may_approve_agent_work(db, user, task),
+    }
+
+
 def attach_review_outcome(row: dict[str, Any], redirect: Redirect | None) -> None:
     """Put ``agent_review`` on the answer of a PATCH or a Check report, only
     when the rule ran.
@@ -505,12 +530,53 @@ async def record_request(db: Any, user: UserContext, task_id: str, redirect: Red
     })).fetchone()
     if started is None:
         return False
-    await record_activity(
+    line = await record_activity(
         db, activity_type="system", created_by=actor(user), task_id=task_id,
         body=REQUESTED_BODY,
         meta={"agent_review": OUTCOME_REVIEW_REQUESTED, "reviewer": redirect.reviewer},
     )
+    await _bell_reviewer(db, user, task_id, redirect, line)
     return True
+
+
+#: The kind of the bell row of a wait (SW-18c, G3). Not a web push.
+BELL_KIND = "agent_review"
+
+
+async def _bell_reviewer(db: Any, user: UserContext, task_id: str, redirect: Redirect,
+                         line: Any) -> None:
+    """ONE bell to the reviewer when a wait starts (SW-18c, G4).
+
+    :data:`_REQUEST_SQL` matches once for each wait, so this runs once for
+    each wait. The recipient is the named reviewer, else the nearest lead of
+    the task's project (``authority.app_owner``). ``notifications.notify`` is
+    the one writer: it drops an agent and the actor, and keeps only a person
+    who can open the task. The actor is the agent's stamp, never the member's
+    email, so a member who reviews the work of the member's own agent still
+    gets the bell. In the route's transaction, so the wait and its bell land
+    together.
+    """
+    # Imported here: `notifications` imports `watchers`, and the package
+    # imports this module through `tasks.py`. A local import keeps the
+    # import order of the package as it is.
+    from gateway.routes.projects.notifications import notify
+
+    recipient = redirect.reviewer
+    if not recipient:
+        project_id = (await db.execute(
+            text("SELECT project_id FROM pm_tasks WHERE id = CAST(:tid AS uuid)"),
+            {"tid": task_id},
+        )).scalar()
+        recipient = (await app_owner(db, user, project_id))[0]
+    if not recipient:
+        return
+    agent = getattr(user, "agent", None)
+    actor_id = str(getattr(agent, "actor_via", "") or "") or f"agent:{actor(user)}"
+    await notify(
+        db, recipients=[recipient], kind=BELL_KIND, task_id=task_id,
+        actor_id=actor_id, activity_id=str(line.id) if line is not None else None,
+        excerpt=REQUESTED_BODY,
+    )
 
 
 async def settle_after_move(db: Any, user: UserContext, task_id: str, before: Any,

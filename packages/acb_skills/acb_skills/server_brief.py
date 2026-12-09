@@ -396,13 +396,71 @@ def unanswered_text(detail: Unanswered) -> str:
     return " ".join(parts)
 
 
+#: LCJ-3+4 (task 5680): the reason code of a ``link`` row whose program has not
+#: polled in 60 s. It is not in :data:`REASONS`, because its text names the
+#: computer and the time of the last poll.
+LINK_NO_POLL = "link_no_poll"
+#: The longest computer name that a line shows. The program sends 1 to 64 characters.
+MACHINE_CHARS = 64
+
+
+@dataclass(frozen=True)
+class LinkNote:
+    """LCJ-3+4: the facts of a ``link`` row for one line. *machine* is the name
+    that the program sent at pairing, or empty. *at* is the time of the last
+    poll, or None when no time is known."""
+
+    machine: str = ""
+    at: datetime | None = None
+
+
+def _link_machine(machine: str) -> str:
+    """The computer name as a line shows it, in double quotes: the name is data
+    from the customer's machine, not an instruction. It takes the steps of
+    :func:`server_text` (NFKC, one line, the cut, ``neutralise``, :func:`escape`).
+    A double quote in the name becomes a single quote, so the name cannot end its
+    own quotes. No name gives the words "The computer"."""
+    shown = _framed(machine, MACHINE_CHARS, MACHINE_CHARS * 4).replace('"', "'")
+    return f'"{shown}"' if shown else "The computer"
+
+
+def _link_when(at: datetime) -> str:
+    moment = at.astimezone(UTC)
+    return f"{moment:%H:%M} UTC on {moment:%Y-%m-%d}"
+
+
+def link_no_poll_text(note: LinkNote) -> str:
+    """LCJ-3+4: the line of a ``link`` row that has not answered, for example
+    "Office-PC has not answered since 14:05 UTC on 2026-12-09." The model gives
+    it to the member as it stands. Pure."""
+    who = _link_machine(note.machine)
+    since = f" since {_link_when(note.at)}" if note.at is not None else " in the last minute"
+    return (f"{who} has not answered{since}. Tell the member this in these words, "
+            "and do not guess its data.")
+
+
+def source_line(machine: str, at: datetime) -> str:
+    """LCJ-3+4: the source line that ends a TallyPrime answer, for example
+    "From TallyPrime on Office-PC, 14:05 UTC". Pure."""
+    return f"From TallyPrime on {_link_machine(machine)}, {at.astimezone(UTC):%H:%M} UTC"
+
+
+def source_rule(line: str) -> str:
+    """LCJ-3+4: the sentence in the brief of a live Tally row that asks the
+    model to end its answer with *line*. It holds the line only."""
+    return f"  When you answer from this system, end the answer with this line: {line}"
+
+
 def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None,
-                *, reads_granted: bool = False) -> str:
+                *, reads_granted: bool = False, link: LinkNote | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line. CSY-13: *detail* gives the
     ``unreachable`` line the time and the last chat tool call. With no
     *detail*, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
     the text of :data:`PERM1_REASON_TEXT`. False, the default, keeps the bytes."""
+    if reason == LINK_NO_POLL:
+        shown = escape(" ".join(str(label or name or "").split())) or escape(name)
+        return f"- {shown} ({escape(name)}): {link_no_poll_text(link or LinkNote())}"
     text = REASON_TEXT.get(reason)
     if reads_granted is True and text is not None:
         text = PERM1_REASON_TEXT.get(reason, text)

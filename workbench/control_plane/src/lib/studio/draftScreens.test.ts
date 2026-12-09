@@ -459,6 +459,27 @@ describe("the read each 10 s (G16c-2 decision B)", () => {
   });
 });
 
+describe("a manifest-only change replaces the stored check (PR 4171 review P1)", () => {
+  const mk = (ok: boolean): CheckBody => ({ based_on: "a".repeat(64), entry: "screens/A.tsx", compiler: "c1", runtime: null, ok, errors: ok ? [] : ["bad sample row"] });
+  it("turns a stored fail into ok and sends it", () => {
+    const stored = answerCheck(reportCheck(NO_SENDS, mk(false), false).ledger, sentKey(mk(false)), "stored", 1);
+    const move = reportCheck(stored, mk(true), false);
+    expect(move.send).toBe(true);
+    expect(move.ledger.get(sentKey(mk(true)))).toMatchObject({ state: "pending", body: { ok: true } });
+  });
+  it("turns a stored ok into fail and sends it", () => {
+    const stored = answerCheck(reportCheck(NO_SENDS, mk(true), false).ledger, sentKey(mk(true)), "stored", 1);
+    const move = reportCheck(stored, mk(false), false);
+    expect(move.send).toBe(true);
+    expect(move.ledger.get(sentKey(mk(false)))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+  it("does not resend the same body for the same key", () => {
+    const first = reportCheck(NO_SENDS, mk(true), false);
+    expect(first.send).toBe(true);
+    expect(reportCheck(first.ledger, mk(true), false).send).toBe(false);
+  });
+});
+
 describe("the send ledger (G16c-2 review P1)", () => {
   const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, errors: [] });
   const key = (b: CheckBody) => sentKey(b);
