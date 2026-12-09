@@ -616,9 +616,10 @@ A project can need a person to accept agent work. Then an agent's done waits
 in the review status. The reviewer, or a project lead, decides it with
 `approve_agent_work`. It takes the task and a `decision`: `approve`, or
 `request_changes` with a `comment`. The comment tells the agent what to
-change. Use only the member's words, and never write the comment yourself. The
-member confirms one card first. When the tool refuses, tell the member its
-sentence.
+change.
+
+Use only the member's words, and never write the comment yourself. The member
+confirms one card first. When the tool refuses, tell the member its sentence.
 
 ## Questions that wait on the member
 

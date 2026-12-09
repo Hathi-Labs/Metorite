@@ -28,7 +28,9 @@
 
 **SW-18a is built and dark, 2026-11-11 (task 349). It holds the review setting, the redirect of an agent's done, and Approve. On 2026-11-27 it moved onto the policy store of SW-94, with the keys `review_required` and `review_reviewer` (owner, 2026-11-26).**
 
-**SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) merged on 2026-12-01 as `1ea9551706` (PR 3232), dark. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda). SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) is built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. It adds migration 663. An audit said NO-GO on its first row, and the repair of 2026-12-09 closes the gaps G1 to G8.**
+**SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) merged on 2026-12-01 as `1ea9551706` (PR 3232), dark. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda).**
+
+**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) is built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. It adds migration 663.**
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
@@ -2815,7 +2817,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Metorite task.** 4581.
 - **Scope.** A chat tool `approve_agent_work` with ONE card for approve and for request changes, on the route of SW-18a and SW-18b (`POST /projects/tasks/{id}/agent-review`). ONE bell to the reviewer when a wait starts. The flags `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark, and SW-18c adds no flag. It adds one migration, expand only: the CHECK of `pm_notifications.kind` takes `agent_review`. The builder takes the next free number at build (R1).
 - **The tool.** `approve_agent_work(task_id, decision, comment)` in `skill_projects/guarded.py`, class C. `decision` is `approve` or `request_changes`. `request_changes` needs a `comment`, and the tool refuses a comment with `approve`. No run input: the route picks the run. No key input: the conditional clear of the route is the guard, so a second request gets 409 `not_waiting`. The tool stays off the MCP edge. `MCP_ROUTES` does not hold the route, so an agent never reaches it.
-- **Refusals before the card.** The tool makes no POST for each of these: no person present (`no_person_present()`), many tasks (`_many`), no comment on `request_changes`, a comment on `approve`, no wait on the task, and a caller who may not decide (G1). A held chat refuses through `OFF_PROJECTS` (RX-1), as each class C tool.
+- **Refusals before the card.** The tool makes no POST for six cases. The first two are no person present (`no_person_present()`) and many tasks (`_many`). Then a missing comment on `request_changes`, and a comment on `approve`. Then no wait on the task, and a caller who may not decide (G1). A held chat refuses through `OFF_PROJECTS` (RX-1), as each class C tool.
 - **G1. The wait on the task read.** The wait is not on the task wire. `GET /projects/tasks/{id}` gains `agent_review: {waiting_since, reviewer, can_decide}` only while `review_on()` holds and the task waits. `can_decide` comes from `authority.may_approve_agent_work`, as `can_write_grants` comes from its rule. The key is absent otherwise. It is additive, so the MCP edge, which names each key of `get_task`, does not pass it.
 - **G2. The pack.** The tool goes into the pack `projects-authority` (14 tools, then 15), beside `agent_questions` and `answer_agent_question`. The pack `projects-plan` is full. `_KIND_TOOLS` in `tool_packs.py` gains `"agent.review": ("approve_agent_work",)`.
 - **G3. The bell kind.** A new kind `agent_review` in `NOTIFICATION_KINDS`, kept out of `_PUSHED_KINDS`, so it sends no web push. The kinds `decision` and `nudge` keep their meaning.
@@ -2824,7 +2826,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **G6. `If-Match`.** The tool sends `If-Match` with the version it read before the card. A 412 gives "The task changed after the card. Read it again".
 - **After the card.** Each 409 and 403 gives one sentence. A 409 of SW-18b quotes the fixed `message` of the route. A 404 "Not Found" gives "Agent review is not on".
 - **G8. Rung and demo (§6d of `orchestration_playbook.md`).** Rung 2 of Agent review. The demo is task <n>, `Agent review · Rung 2 demo · the reviewer gets a bell and decides from the chat`, with the tag `Demo`. The demo script:
-  1. On the pilot org, both review flags are on and a lead sets `review_required` on one project, as in the demo of Rung 1.
+  1. On the pilot org, both review flags are on. A lead sets `review_required` on one project, as in Rung 1.
   2. An agent sets a task to done. The task lands in "In review", and the reviewer gets one bell.
   3. The reviewer asks the chat to request changes, with a comment. The chat shows one card, and the reviewer approves it.
   4. The agent does the work and sets done again. The reviewer gets one bell again.
