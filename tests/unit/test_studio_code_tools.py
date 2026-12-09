@@ -1635,3 +1635,17 @@ def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:
                    "relative to today", "board columns", "ONE TITLE", "placed in the AppShell actions",
                    "FIGURES", "formatMoney", "purchase_request", "plural label", "workspace is full"):
         assert needle in rules, needle
+
+
+def test_the_one_title_rule_names_the_app_name_and_one_search_box() -> None:
+    """Task 5761: AppShell title is the app name, the page label shows once, and a view has one search box.
+
+    Mutation: put the old ONE TITLE text back (no "app name", no search box) -> red."""
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
+    one = rules[rules.index("ONE TITLE"):]
+    one = one[: one.index("- FIGURES")]
+    assert "AppShell title is the app name" in one
+    assert "page label once" in one
+    assert "One search box per view" in one and "filterable" in one
+    # Main's rules text stays as it was.
+    assert "ONE TITLE" not in tp._STUDIO_CODE_RULES
