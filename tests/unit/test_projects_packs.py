@@ -81,11 +81,12 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: WS-SF SF-2 added find_similar_tasks to authority, the smallest Projects pack.
 #: WS-SF SF-5b added triage_verdict and check_known_bug there, beside it.
 #: WS-AGA AGA-11 added agents_list and agent_recent_runs there, beside agent_questions.
-#: SW-18c added approve_agent_work there too, because plan is full.
 #: WS-MCP SW-121c added the three stand-in tools there, beside answer_agent_question.
+#: SW-18c added approve_agent_work to waiting, because plan is full, and authority at
+#: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
-         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 18,
-         "projects-cycles": 6, "projects-waiting": 2}
+         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
+         "projects-cycles": 6, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
 #: P-1b (task 3922): and the ``mail-tasks`` pack, two My Tasks tools.
@@ -1486,7 +1487,7 @@ def test_a_pack_too_small_for_work_does_not_reach_the_owner() -> None:
     # SF-5b: authority holds 12 tools, so REACH_NOT_WORK keeps it out of the count.
     assert "projects-authority" in tp.REACH_NOT_WORK
     assert len(_family("projects-cycles")) < tp.REACH_MIN_TOOLS  # SP-5a: 6 tools, no work pack
-    assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a: 2 tools
+    assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a and SW-18c: 3 tools
     small = {"projects-authority", "projects-cycles", "projects-waiting"}
     work = min(len(_family(slug)) for slug in SLUGS if slug not in small)
     assert work >= tp.REACH_MIN_TOOLS
@@ -1600,8 +1601,7 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
         "find_similar_tasks",  # WS-SF SF-2
         "triage_verdict", "check_known_bug",  # WS-SF SF-5b
         "agents_list", "agent_recent_runs",  # WS-AGA AGA-11
-        "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in",  # SW-121c
-        "approve_agent_work"}  # WS-MCP SW-18c
+        "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in"}  # SW-121c
     cycles = {"list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle",
               "close_cycle"}  # WS-39 SP-5a: the cycles of a project have their own pack
     assert set(_family("projects-cycles")) == cycles
