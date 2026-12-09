@@ -2710,8 +2710,12 @@ html[data-look="glass"] .sidebar-rail[data-collapsed="true"]:not([data-peek="ope
 .sidebar-rail[data-peek="open"] [data-rail-corner] {
   opacity: 0;
 }
-/* While it peeks, the names read as the open sidebar's do. */
-html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"]) [data-rail-label] {
+/* While it peeks, the names read as the open sidebar's do. The selected row
+   keeps its own ink: a pane row and the Chat row mark it by the class
+   `glass:bg-sidebar-accent` and set no `aria-current`, and the 85 % sidebar
+   ink on the accent fill read 2.3 to 3.4 : 1 (task 5649). The class adds no
+   specificity inside `:not()`, so the other rows do not change. */
+html[data-look="glass"] .sidebar-rail[data-peek] [data-rail-row]:not([aria-current="page"], .glass\:bg-sidebar-accent) [data-rail-label] {
   color: color-mix(in srgb, var(--sidebar-foreground) 85%, transparent);
 }
 /* One material, folded or peeking (owner, 2026-11-01: "it sort of changes
@@ -4694,6 +4698,17 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [
 /* Task 5618: the chips of a rail card (due day, estimate, energy, priority).
    They were 11 px at compact density, where "2mo ago" read as one word. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"] .text-\[10px\] {
+  font-size: max(12px, 0.75rem);
+}
+
+/* THEME-1n (task 5452): the warning buttons of the day banners and of the
+   startup ritual. `text-warning` on `bg-warning/20` read 3.59 to 3.94 : 1 in
+   light. The letters and the icon take the heading ink, and the tint keeps the
+   warning colour. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn] {
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-warn="sheet"] {
   font-size: max(12px, 0.75rem);
 }
 

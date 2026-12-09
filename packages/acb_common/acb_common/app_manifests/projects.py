@@ -703,6 +703,7 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
               reason=_DISPATCH_RECORD),
         Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", reason=_NOTICE),
+        Route("POST", "/projects/agent-notices", "", "X", reason=_NOTICE),
         Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
               reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),

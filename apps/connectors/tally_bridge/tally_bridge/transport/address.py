@@ -51,6 +51,7 @@ def build_address_app(
     on_machine_saved: Callable[[Settings], str | None] | None = None,
     machine_check: Callable[[Settings], str | None] | None = None,
     build_mcp: Callable[[Any, LiveSettings, CopyStore | None], Any] | None = None,
+    credentials: Any = None,
 ) -> ASGIApp:
     """The app of address mode: ``/mcp``, ``/health`` and the setup page.
 
@@ -61,6 +62,9 @@ def build_address_app(
     *build_mcp* is its MCP factory (``plugins.factories``). The entry point
     passes both. With no *build_mcp*, the app serves the Tally read tools, for
     the callers that build a Tally app only.
+
+    BC-OP-4b: *credentials* is the store of the BC credential, or None. Only
+    the setup page writes it (``setup/bc_routes.py``).
     """
     live = settings if isinstance(settings, LiveSettings) else LiveSettings(settings)
     settings = live.current
@@ -97,6 +101,7 @@ def build_address_app(
             # TLY-2d: the entry point applies the machine switches.
             on_machine_saved=on_machine_saved,
             machine_check=machine_check,
+            credentials=credentials,
         )
     )
     guard = BearerGuard(app, secrets)

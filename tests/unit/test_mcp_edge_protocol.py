@@ -2372,7 +2372,9 @@ class TestGetTask:
         task = _structured(await _tool("get_task", {"task_id": T_ONE}))["task"]
         parts = urlsplit(task["url"])
         assert parts.hostname == urlsplit(get_settings().app_public_url).hostname
-        assert parts.path == "/projects" and parse_qsl(parts.query) == [("task", T_ONE)]
+        assert parts.path == "/projects"
+        # MCP-G13: `task` first, then the org of the connection.
+        assert parse_qsl(parts.query) == [("task", T_ONE), ("org", ORG)]
         assert task["short_id"] == "mt-" + T_ONE.replace("-", "")[:8]
         assert len(task["short_id"]) == 11
 
@@ -2391,7 +2393,7 @@ class TestGetTask:
         found = github_autolink.candidates("", f"feat/{short}-login-fix", "app.metorite.com")
         assert [(c.kind, c.value) for c in found] == [("short", form["example_task"][:8])]
         # The description route: the URL that get_task gives links by UUID.
-        url = tools.task_url(form["example_task"])
+        url = tools.task_url(form["example_task"], ORG)
         host = github_autolink.app_host(get_settings().app_public_url)
         body = github_autolink.candidates(f"Fixes {url}", "", host)
         assert [(c.kind, c.value) for c in body] == [("uuid", form["example_task"])]

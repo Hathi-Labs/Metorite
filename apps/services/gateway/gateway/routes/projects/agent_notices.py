@@ -4,6 +4,7 @@ Spec: ``project-docs/specs/agent_coordination.md`` §3.11.1 "The notice
 channel", §5.11 SW-64, §3.12.7 rule 8 and Q22 of §8.2. Task 5462.
 
     POST /projects/agent-runs/{run_id}/notices   a steer or a pause, by a person
+    POST /projects/agent-notices                 the same to each run of a target (EOS-3)
 
 This module is the ONE writer of ``pm_agent_run_notices`` (migration
 ``655_pm_agent_run_notices.sql``, FORCE RLS). It also holds the delivery:
@@ -33,6 +34,12 @@ The rules:
 * Delivery goes only to the run's OWN agent: the same member, the same client
   stamp, the same connection and the same MCP session (SW-7). A person never
   receives a notice.
+
+SW-64b (task 5620, §5.11) adds two reads of the table, and no write.
+:func:`steer_unread_of` gives a run read and a map node the key
+``steer_unread`` (the line "Steer not read"). :func:`unread_bell_sql` and
+:func:`unread_bell_still_sql` give step 6 of the sweep the notices that get
+ONE bell to their sender. :func:`steer_unread_sql` is the one rule of both.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ import re
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.projects.agent_runs import (
     _ENABLED,
@@ -57,7 +65,14 @@ from gateway.routes.projects.agent_runs import (
     steer_target,
 )
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
-from gateway.routes.projects.core import _tenant_session, router, wire
+from gateway.routes.projects.core import (
+    _tenant_session,
+    load_visible_project,
+    resolve_visibility,
+    router,
+    task_visibility_clause,
+    wire,
+)
 from gateway.routes.projects.filters import agent_notices_allowed
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -288,6 +303,178 @@ async def post_agent_notice(
     return {"notice": notice_out(row), "created": True}
 
 
+# ── One message to many runs (EOS-3, task 5463) ─────────────────────────────
+
+#: The kinds of a target. A lane (SW-67) is not a target yet.
+TARGET_KINDS: tuple[str, ...] = ("run", "project", "mine")
+#: The keys of ``skipped`` in the answer of the target route.
+SKIP_NOT_STEERABLE = "not_steerable"
+SKIP_CAPPED = "capped"
+SKIP_KEY_REUSED = "key_reused"
+
+
+class NoticeTarget(BaseModel):
+    """The runs that one message goes to. ``run`` and ``project`` name an
+    id. ``mine`` names no id: it is the open runs of the sender's member."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["run", "project", "mine"]
+    id: str | None = Field(None, max_length=64)
+
+
+class TargetNoticeIn(NoticeIn):
+    """The body of the target route: :class:`NoticeIn` and a target. The
+    sender and the tenant come from the session, never from the body (R5)."""
+
+    target: NoticeTarget
+
+
+def _candidates_sql(vis: Any, target: str) -> str:
+    """The candidates of a target: each OPEN task run that the caller can
+    see, with the steer test of a person as a column. The visibility is
+    ``core.task_visibility_clause`` and the steer test is
+    :func:`person_may_steer_sql`, both embedded and never copied. A child
+    run has no task, so ``r.task_id IS NOT NULL`` leaves it out."""
+    return (
+        f"SELECT r.id, {person_may_steer_sql('r')} AS may_steer"
+        "  FROM pm_agent_runs r JOIN pm_tasks t ON t.id = r.task_id"
+        " WHERE r.task_id IS NOT NULL AND r.status = ANY(:open)"
+        f"   AND {task_visibility_clause(vis, 't')}"
+        f"   AND {target}"
+        " ORDER BY r.id"
+    )
+
+
+#: The target clauses. A project target is that project only, with no
+#: subproject.
+_TARGET_SQL: dict[str, str] = {
+    "run": "r.id = CAST(:target AS uuid)",
+    "project": "t.project_id = CAST(:target AS uuid)",
+    "mine": "lower(r.member_email) = :me",
+}
+#: The lock of the steerable runs, in the order of the id, so two calls never
+#: wait on each other in a cycle. Postgres reads the status again after a
+#: wait, so a run that ended in the meantime drops out.
+_LOCK_MANY_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE id = ANY(CAST(:ids AS uuid[])) AND task_id IS NOT NULL"
+    "   AND status = ANY(:open)"
+    " ORDER BY id FOR UPDATE"
+)
+_REPLAY_MANY_SQL = (
+    "SELECT * FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[])) AND idempotency_key = :key"
+)
+_RECENT_MANY_SQL = (
+    "SELECT run_id, count(*) AS n FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND created_at > CAST(:now AS timestamptz) - make_interval(secs => :window)"
+    " GROUP BY run_id"
+)
+_INSERT_MANY_SQL = (
+    "INSERT INTO pm_agent_run_notices"
+    " (run_id, kind, body, sender_email, idempotency_key, created_at)"
+    " SELECT x, :kind, :body, :me, :key, CAST(:now AS timestamptz)"
+    "   FROM unnest(CAST(:ids AS uuid[])) AS x"
+    " RETURNING *"
+)
+
+
+def _target_id(target: NoticeTarget) -> str | None:
+    """The id of *target*, or 422 when the kind and the id do not agree. An
+    id that is not a uuid names nothing, so it is 404."""
+    if target.kind == "mine":
+        if target.id is not None:
+            raise HTTPException(status_code=422, detail="The target mine takes no id.")
+        return None
+    if not target.id:
+        raise HTTPException(status_code=422, detail=f"The target {target.kind} needs an id.")
+    return _parse_uuid(target.id, "Agent run" if target.kind == "run" else "Project")
+
+
+@router.post("/agent-notices", dependencies=_ENABLED)
+async def post_agent_notices(
+    payload: TargetNoticeIn, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Send one steer or pause to each open run of a target (EOS-3).
+
+    The target is one run, a project (that project only, no subproject) or
+    ``mine``, the open runs of the sender's member. The server writes one
+    notice to each open task run of the target that the sender may steer. For
+    each run the rules of :func:`post_agent_notice` apply in its order: the
+    replay, then the cap, then the write. A capped run or a reused key skips
+    that run only, never the call.
+
+    201 when at least one row was written, else 200. ``notices`` holds each
+    written and each replayed notice, with ``created``. ``skipped`` counts
+    only open task runs that the sender can see, so a count never shows that
+    a hidden run exists. 404 with the flag off, and for a project or a run
+    that the sender cannot see. 403 for a signed agent, before any read. No
+    limit holds the number of runs of one call.
+    """
+    if not agent_notices_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, NOTICE_REFUSED, NOTICE_AGENT_REFUSAL)
+    target_id = _target_id(payload.target)
+    body = notice_body(payload)
+    me = _member(user)
+    key = payload.idempotency_key
+    open_ = sorted(NOTICE_STATUSES)
+    skipped = {SKIP_NOT_STEERABLE: 0, SKIP_CAPPED: 0, SKIP_KEY_REUSED: 0}
+    written: list[Any] = []
+    replayed: list[Any] = []
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        if payload.target.kind == "project":
+            await load_visible_project(db, vis, str(target_id))
+        elif payload.target.kind == "run":
+            await _load_visible_run(db, user, str(target_id))
+        rows = (await db.execute(
+            text(_candidates_sql(vis, _TARGET_SQL[payload.target.kind])),
+            {**vis.params, "open": open_, "me": me, "lead_runs": lead_runs_param(user),
+             "target": target_id},
+        )).fetchall()
+        role = holds_steer_role(user)
+        steerable = [str(r.id) for r in rows if role or r.may_steer]
+        skipped[SKIP_NOT_STEERABLE] = len(rows) - len(steerable)
+        if steerable:
+            locked = [str(r.id) for r in (await db.execute(
+                text(_LOCK_MANY_SQL), {"ids": steerable, "open": open_})).fetchall()]
+            now = await _clock(db)
+            old = {str(r.run_id): r for r in (await db.execute(
+                text(_REPLAY_MANY_SQL), {"ids": locked, "key": key})).fetchall()}
+            recent = {str(r.run_id): int(r.n) for r in (await db.execute(
+                text(_RECENT_MANY_SQL),
+                {"ids": locked, "now": now, "window": NOTICE_WINDOW_S})).fetchall()}
+            fresh: list[str] = []
+            for rid in locked:
+                hit = old.get(rid)
+                if hit is not None:
+                    if str(hit.sender_email or "") == me:
+                        replayed.append(hit)
+                    else:
+                        skipped[SKIP_KEY_REUSED] += 1
+                elif recent.get(rid, 0) >= NOTICE_CAP:
+                    skipped[SKIP_CAPPED] += 1
+                else:
+                    fresh.append(rid)
+            if fresh:
+                written = list((await db.execute(text(_INSERT_MANY_SQL), {
+                    "ids": fresh, "kind": payload.kind, "body": body, "me": me,
+                    "key": key, "now": now,
+                })).fetchall())
+    response.status_code = 201 if written else 200
+    notices = sorted(
+        [{**notice_out(r), "created": True} for r in written]
+        + [{**notice_out(r), "created": False} for r in replayed],
+        key=lambda x: x["run_id"])
+    return {"written": len(written), "replayed": len(replayed), "skipped": skipped,
+            "notices": notices}
+
+
 # ── Delivery (SW-64, §3.11.1 "Delivery") ────────────────────────────────────
 
 
@@ -422,11 +609,132 @@ async def mark_read(db: Any, run: Any, user: UserContext, kind: str, body: str |
         await db.execute(text(_MARK_SQL), {"rid": str(run.id), "ids": ids})
 
 
+# ── "Steer not read" and one bell to the sender (SW-64b, task 5620) ─────────
+#
+# A derived field and one bell. No table, no column and no loop: the line is a
+# read of this table, and the bell is step 6 of the SW-10a sweep tick
+# (``gateway/agent_run_sweep.py``). This module keeps the SQL of the table.
+
+#: SW-64b. The kinds that count: the ones that a person sends. ``watch``,
+#: ``request`` and ``task_changed`` never count, and a row with no
+#: ``sender_email`` (a run sender) never counts.
+STEER_UNREAD_KINDS: tuple[str, ...] = POST_KINDS
+#: SW-64b. The age in seconds of an unread steer before the line shows and the
+#: bell goes, by the clock of the database.
+STEER_UNREAD_AFTER_S = 600
+#: SW-64b. The key of a run read and of a map session node. Absent while
+#: ``AGENT_NOTICES_ORGS`` does not hold the bound org.
+STEER_UNREAD_KEY = "steer_unread"
+#: SW-64b. The meta key of the marker row of a bell on the task timeline.
+UNREAD_BELL_META_KEY = "agent_notice_unread"
+#: SW-64b. The most notices that one org bells in one tick, the oldest first.
+UNREAD_BELL_MAX = 200
+
+
+def steer_unread_sql(n: str, r: str) -> str:
+    """The ONE rule of a counted notice, in SQL over the notice alias *n* and
+    the run alias *r* (SW-64b): a steer or a pause from a person, not read,
+    at least :data:`STEER_UNREAD_AFTER_S` seconds old by the database clock,
+    on a task run of the same org whose status is in
+    :data:`NOTICE_STATUSES`. A run that stops, ends or is deleted ends it."""
+    kinds = ", ".join(f"'{k}'" for k in STEER_UNREAD_KINDS)
+    statuses = ", ".join(f"'{s}'" for s in sorted(NOTICE_STATUSES))
+    return (
+        f"{r}.id = {n}.run_id AND {r}.organization_id = {n}.organization_id"
+        f" AND {r}.task_id IS NOT NULL AND {r}.status IN ({statuses})"
+        f" AND {n}.kind IN ({kinds}) AND {n}.sender_email IS NOT NULL"
+        f" AND {n}.read_at IS NULL"
+        f" AND {n}.created_at <= now() - make_interval(secs => {STEER_UNREAD_AFTER_S})"
+    )
+
+
+#: SW-64b. The count and the oldest ``created_at`` of the counted notices of
+#: each run of a list. One query for the list.
+_STEER_UNREAD_SQL = (
+    "SELECT n.run_id, count(*) AS unread, min(n.created_at) AS oldest_at"
+    "  FROM pm_agent_run_notices n, pm_agent_runs r"
+    " WHERE n.run_id = ANY(CAST(:ids AS uuid[]))"
+    f"  AND {steer_unread_sql('n', 'r')}"
+    " GROUP BY n.run_id"
+)
+
+
+def steer_unread_on() -> bool:
+    """True when ``AGENT_NOTICES_ORGS`` holds the bound tenant of the session.
+    The org is the one of the session, never request input (R5)."""
+    return agent_notices_allowed(current_tenant())
+
+
+async def steer_unread_of(db: Any, run_ids: list[str]) -> dict[str, dict[str, Any]] | None:
+    """``{run_id: {"count", "oldest_at"}}`` for each run of *run_ids*, or
+    ``None`` while the flag is off for the bound org, so the caller adds no
+    key. The caller read each run through the visibility of the viewer, so
+    the line adds no visibility. It holds no body and no sender name."""
+    if not steer_unread_on():
+        return None
+    out: dict[str, dict[str, Any]] = {
+        str(i): {"count": 0, "oldest_at": None} for i in run_ids}
+    if not out:
+        return out
+    rows = (await db.execute(text(_STEER_UNREAD_SQL), {"ids": list(out)})).fetchall()
+    for row in rows:
+        out[str(row.run_id)] = {"count": int(row.unread), "oldest_at": wire(row.oldest_at)}
+    return out
+
+
+def _bell_marked_sql(actor: str) -> str:
+    """True in SQL when the notice ``n`` already has the marker of its bell:
+    ONE ``system`` row on the task timeline by *actor*, with the notice id in
+    its meta. A marker row is never a run activity, so it moves no clock of
+    the run."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_activities ma"
+        " WHERE ma.task_id = r.task_id AND ma.type = 'system'"
+        f"   AND ma.created_by = '{actor}'"
+        f"   AND ma.meta ->> '{UNREAD_BELL_META_KEY}' = 'true'"
+        "   AND ma.meta ->> 'agent_notice_id' = CAST(n.id AS text))"
+    )
+
+
+def unread_bell_sql(actor: str) -> str:
+    """Step 6 of the sweep (SW-64b). The counted notices of the bound org with
+    no marker yet, the oldest first. Binds ``:n``."""
+    return (
+        "SELECT n.id, n.run_id, n.sender_email, r.task_id, r.client_via,"
+        "       extract(epoch FROM now() - n.created_at) AS age_s"
+        "  FROM pm_agent_run_notices n, pm_agent_runs r"
+        f" WHERE {steer_unread_sql('n', 'r')}"
+        f"   AND NOT {_bell_marked_sql(actor)}"
+        " ORDER BY n.created_at, n.id"
+        " LIMIT :n"
+    )
+
+
+def unread_bell_still_sql(actor: str) -> str:
+    """Under the lock of the notice: it still counts, and no marker exists
+    yet. Binds ``:nid``."""
+    return (
+        "SELECT n.id FROM pm_agent_run_notices n, pm_agent_runs r"
+        " WHERE n.id = CAST(:nid AS uuid)"
+        f"  AND {steer_unread_sql('n', 'r')}"
+        f"  AND NOT {_bell_marked_sql(actor)}"
+    )
+
+
+def unread_bell_lock_key(notice_id: Any) -> str:
+    """The key of the advisory lock of the bell of one notice."""
+    return f"agent_notice_unread:{notice_id}"
+
+
 __all__ = [
     "NOTICES_KEY",
     "NOTICES_MAX",
     "NOTICE_KINDS",
     "PAUSE_WORDS",
+    "STEER_UNREAD_AFTER_S",
+    "STEER_UNREAD_KEY",
+    "STEER_UNREAD_KINDS",
+    "UNREAD_BELL_META_KEY",
     "UNREAD_KEY",
     "holds_steer_role",
     "mark_read",
@@ -437,4 +745,11 @@ __all__ = [
     "own_agent",
     "person_may_steer_sql",
     "post_agent_notice",
+    "post_agent_notices",
+    "steer_unread_of",
+    "steer_unread_on",
+    "steer_unread_sql",
+    "unread_bell_lock_key",
+    "unread_bell_sql",
+    "unread_bell_still_sql",
 ]

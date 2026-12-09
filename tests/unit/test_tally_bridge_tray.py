@@ -177,6 +177,7 @@ def test_the_status_file_may_carry_the_kind_and_no_more(tmp_path):
     ("kind", "words"),
     [
         ("tally", "TallyPrime is closed"),
+        ("business-central", "Business Central does not answer"),  # BC-OP-4b
         (None, "TallyPrime is closed"),
         ("no-such-kind", "TallyPrime is closed"),
         ("", "No connector kind is chosen"),  # UNSET: not chosen yet

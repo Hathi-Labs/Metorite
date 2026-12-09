@@ -1975,7 +1975,7 @@ def agent_notices_allowed(organization_id: str | None) -> bool:
     Default OFF (WS-MCP SW-64, ``agent_coordination.md`` §3.11.1).
 
     The one reader of the flag. Off, ``POST /projects/agent-runs/{id}/notices``
-    answers 404, and no answer carries ``notices`` or ``unread_notices``
+    and ``POST /projects/agent-notices`` (EOS-3) answer 404, and no answer carries ``notices`` or ``unread_notices``
     (``agent_notices.py``). The org comes from the session, never from request
     input (R5). It reads ``get_settings()`` on each call, so a flag reload
     applies a change with no restart.

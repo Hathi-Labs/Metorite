@@ -198,5 +198,5 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Any:
     org_name, hide = await reader_of(db, row.member)
     message = push_message.build_interrupt(
         bell.kind, notification_id=nid, task_id=bell.task_id, task_title=bell.title,
-        org_name=org_name, hide_details=hide)
+        org_name=org_name, hide_details=hide, org_id=current_tenant())
     return Facts(None, org_name=org_name, hide=hide, message=message)

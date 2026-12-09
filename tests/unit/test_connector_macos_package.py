@@ -40,6 +40,7 @@ SCRIPTS = [REPO / name for name in SHELL_FILES]
 sys.path.insert(0, str(BRIDGE))
 
 from tally_bridge.brand import PRODUCT_NAMES  # noqa: E402
+from tally_bridge.settings import LINK_DEFAULT_FILE  # noqa: E402
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="runs bash scripts")
 
@@ -62,11 +63,13 @@ class _Made:
         self.pure, self.scripts, self.binaries, self.datas = [], [], [], []
 
 
-def _run_spec(tmp_path: Path, monkeypatch, brand: str | None) -> dict:
+def _run_spec(tmp_path: Path, monkeypatch, brand: str | None, link: str = "") -> dict:
     """Run the spec file on a copy of the tree, with fake PyInstaller classes."""
     macos = tmp_path / "installer" / "macos"
     macos.mkdir(parents=True)
     (tmp_path / "tally_bridge").mkdir()
+    if link:
+        (tmp_path / "tally_bridge" / "link_url_default.txt").write_text(link, encoding="ascii")
     if brand:
         (tmp_path / "tally_bridge" / "brand_default.txt").write_text(brand, encoding="ascii")
     made: dict[str, list[_Made]] = {}
@@ -117,6 +120,12 @@ def test_the_spec_bundles_the_page_the_brand_and_the_uninstall(tmp_path, monkeyp
         ("uninstall.sh", "."),
         ("brand_default.txt", "tally_bridge"),
     }
+
+
+def test_the_spec_bundles_the_link_default_that_the_program_reads(tmp_path, monkeypatch):
+    made = _run_spec(tmp_path, monkeypatch, "aroh", link="https://x.example")
+    packed = {(Path(src).name, dest) for src, dest in made["Analysis"][0].kwargs["datas"]}
+    assert (LINK_DEFAULT_FILE, "tally_bridge") in packed
 
 
 def _menu_bar_entry():
@@ -232,6 +241,24 @@ def test_the_dry_run_names_the_package_and_writes_nothing(brand):
 
 
 @posix
+@pytest.mark.parametrize("link", ["", "https://mcp.metorite.com", "https://x"])
+def test_the_build_takes_a_link_default_or_none(link):
+    done = _dry_run("-v", "1.2.3", "-b", "aroh", "-l", link)
+    assert done.returncode == 0, done.stderr
+    assert not (BRIDGE / "tally_bridge" / LINK_DEFAULT_FILE).exists()
+
+
+@posix
+@pytest.mark.parametrize(
+    "link",
+    ["http://x.example", "https://x.example/path", "https://x.example:8443", "https://-x", "x"],
+)
+def test_the_build_refuses_a_bad_link_default(link):
+    done = _dry_run("-v", "1.2.3", "-b", "aroh", "-l", link)
+    assert done.returncode == 2 and "-l must be https://" in done.stderr
+
+
+@posix
 @pytest.mark.parametrize(
     "args",
     [(), ("-v", "1.2", "-b", "aroh"), ("-v", "1.2.3", "-b", "acme"), ("-v", "1.2.3")],
@@ -255,10 +282,14 @@ def test_a_real_build_runs_on_a_mac_only():
     assert not (BRIDGE / "tally_bridge" / "brand_default.txt").exists()
 
 
-def test_the_build_removes_its_brand_file():
+def test_the_build_removes_its_default_files():
     text = (MACOS / "build_macos.sh").read_text(encoding="utf-8")
-    trap = text.index("""trap 'rm -f "$brand_file"' EXIT""")
+    trap = text.index("""trap 'rm -f "$brand_file" "$link_file"' EXIT""")
     assert trap < text.index("""printf '%s' "$brand" >"$brand_file\"""")
+    assert trap < text.index("""printf '%s' "$link_url" >"$link_file\"""")
+    # A file that a killed build left must not go into a build with no link.
+    assert '  rm -f "$link_file"\n  if [ -n "$link_url" ]' in text
+    assert f'link_file="tally_bridge/{LINK_DEFAULT_FILE}"' in text
 
 
 # --- postinstall and uninstall, with stub commands -----------------------------

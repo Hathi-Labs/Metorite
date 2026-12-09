@@ -830,6 +830,7 @@ export function CalendarView() {
           <button
             type="button"
             onClick={() => setStartupOpen(true)}
+            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
             className="tech-transition shrink-0 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
           >
             Begin (5 min)
@@ -868,6 +869,7 @@ export function CalendarView() {
           <button
             type="button"
             onClick={rollOver}
+            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
             title="Clear their times and move them back to your unscheduled list, so you can re-plan them (drag, or Rebuild my day)."
             className="tech-transition inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
           >

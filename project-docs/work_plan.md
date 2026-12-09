@@ -7495,8 +7495,9 @@ and one thing that cannot be written until a second person exists.
 > **WS-MCP — `AGENT_NOTICES_ORGS`, a steer reaches a running agent.**
 > *(Registered 2026-12-08 with SW-64, task 5462. Gate id `enforcement-flip`.)*
 > With the flag on, a person may send a steer or a pause to a running agent
-> through `POST /projects/agent-runs/{run_id}/notices`. The run's own agent
-> then reads the notice on five results.
+> through `POST /projects/agent-runs/{run_id}/notices`. EOS-3 (task 5463) adds
+> `POST /projects/agent-notices`, which sends the same message to each run of a
+> target. The run's own agent then reads the notice on five results.
 >
 > `AGENT_NOTICES_ORGS` changes who may direct an agent, so the flip is an
 > owner act. The owner approves the flip after a preview (D218 step 4).
