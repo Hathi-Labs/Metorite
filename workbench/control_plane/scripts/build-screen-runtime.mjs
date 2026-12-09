@@ -16,7 +16,9 @@
  *
  *   runtime.js          the frame runtime: React 19.2.4, react-dom/client,
  *                       @cc/ui/blocks and the shims, one minified IIFE
- *   kit.css             the frame stylesheet of the kit closure
+ *   kit.css             the frame stylesheet of the kit closure, for an org on the code-first fact
+ *   kit-main.css        main's frame stylesheet, from the frozen class list of main's kit
+ *                       (`__fixtures__/mainKitClasses.json`), for an org off the fact (STU-LAND review P0b)
  *   compile-worker.js   the compile worker, with the browser build of esbuild-wasm
  *   esbuild.wasm        the compiler, copied from node_modules/esbuild-wasm
  *   fixture.json        the fixture screen of the repo, for the dark preview page
@@ -97,6 +99,10 @@ export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = 
   const { runtime, worker, vendors = [], tailwind = "", kitClasses = [] } = await build(root);
   writeFileSync(path.join(dir, "runtime.js"), runtime.js);
   writeFileSync(path.join(dir, "kit.css"), runtime.css);
+  // STU-LAND review P0b of PR 4156: main's sheet, for an org off the code-first fact. A build with no
+  // `mainCss` (a test) writes none, and the manifest then names no `mainCss`.
+  const hasMainCss = typeof runtime.mainCss === "string";
+  if (hasMainCss) writeFileSync(path.join(dir, "kit-main.css"), runtime.mainCss);
   writeFileSync(path.join(dir, "compile-worker.js"), worker);
   copyFileSync(wasm, path.join(dir, "esbuild.wasm"));
   writeFileSync(path.join(dir, "screen-tailwind.css"), tailwind);
@@ -115,7 +121,8 @@ export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = 
 
   const br = (buf) => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
   const sizes = {};
-  for (const name of ["runtime.js", "kit.css", "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "kit-classes.json"]) {
+  const named = ["runtime.js", "kit.css", ...(hasMainCss ? ["kit-main.css"] : []), "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "kit-classes.json"];
+  for (const name of named) {
     const buf = readFileSync(path.join(dir, name));
     sizes[name] = { bytes: statSync(path.join(dir, name)).size, brotli: br(buf) };
   }
@@ -123,7 +130,15 @@ export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = 
     const file = vendorManifest.vendors[v.spec].file;
     sizes[`vendor/${file}`] = { bytes: vendorManifest.vendors[v.spec].bytes, brotli: br(readFileSync(path.join(dir, "vendor", file))) };
   }
-  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", kitClasses: "kit-classes.json", kitClassCount: kitClasses.length, sizes };
+  const manifest = {
+    version: runtime.version,
+    runtime: "runtime.js",
+    css: "kit.css",
+    ...(hasMainCss ? { mainCss: "kit-main.css" } : {}),
+    kitClasses: "kit-classes.json",
+    kitClassCount: kitClasses.length,
+    sizes,
+  };
   writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return manifest;
 }
@@ -166,7 +181,7 @@ export async function swapInto(out, write) {
  *
  * @param {string[]} argv
  * @param {Record<string, string | undefined>} [env]
- * @param {{ root?: string, out?: string, loadEnv?: boolean, build?: (root: string) => Promise<{ runtime: { js: string, css: string, version: string }, worker: string }>, wasm?: string }} [options]
+ * @param {{ root?: string, out?: string, loadEnv?: boolean, build?: (root: string) => Promise<{ runtime: { js: string, css: string, mainCss?: string, version: string }, worker: string }>, wasm?: string }} [options]
  */
 export async function main(argv, env = process.env, { root = ROOT, out = OUT, loadEnv = true, ...opts } = {}) {
   if (argv.includes("--if-flag")) {
