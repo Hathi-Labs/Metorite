@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseList, type CalendarConnection, type ConnectionsList } from "../lib/calendarConnections";
 import { ADMIN_NOTE } from "../lib/connectGuide";
-import { ConnectedCalendarsView, HowToConnectPanel, type SectionViewProps } from "./CalendarConnections";
+import { AdminConsentView, ConnectedCalendarsView, HowToConnectPanel, type SectionViewProps } from "./CalendarConnections";
 
 const ID = "3f1c2a9e-1b2d-4c3e-8f4a-5b6c7d8e9f01";
 const NOW = Date.parse("2026-11-12T12:00:00Z");
@@ -114,6 +114,30 @@ describe("the Connected calendars section", () => {
     expect(o).toContain("work or school account may need an administrator to approve Metorite");
     expect(draw({ notice: { kind: "error", code: "no_refresh_token", provider: "outlook" } })).toContain("myapps.microsoft.com");
     expect(draw({ notice: { kind: "error", code: "other", provider: null } })).toContain("Connecting did not work. Try again.");
+  });
+
+  it("CE-10f: an admin_consent return draws the sentence and the admin approval block", () => {
+    const html = draw({ notice: { kind: "error", code: "admin_consent", provider: null } });
+    expect(html).toContain("Your company must approve Metorite once.");
+    expect(html).toContain('aria-label="Admin approval"');
+    expect(html).toContain("For your IT admin");
+    expect(html).toContain("Getting the approval link");
+    // An Outlook decline shows the block too: "Need admin approval" sends a bare access_denied.
+    expect(draw({ notice: { kind: "error", code: "consent_declined", provider: "outlook" } })).toContain('aria-label="Admin approval"');
+    expect(draw({ notice: { kind: "error", code: "consent_declined", provider: "google" } })).not.toContain('aria-label="Admin approval"');
+    expect(draw({ notice: { kind: "error", code: "scope_missing", provider: "outlook" } })).not.toContain('aria-label="Admin approval"');
+  });
+
+  it("CE-10f: the admin approval block shows the link from the server and the copy button", () => {
+    const link = "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=abc";
+    const html = renderToStaticMarkup(createElement(AdminConsentView, { link }));
+    expect(html).toContain(`href="${link.replace(/&/g, "&amp;")}"`);
+    expect(html).toContain("Copy note for my admin");
+    expect(html).not.toContain('disabled=""');
+    const none = renderToStaticMarkup(createElement(AdminConsentView, { link: null }));
+    expect(none).toContain("could not load the approval link");
+    expect(none).toContain("Copy note for my admin");
+    expect(renderToStaticMarkup(createElement(AdminConsentView, { link: undefined }))).toContain('disabled=""');
   });
 
   it("draws a failing row with the warning badge and the cause, not the green reading line", () => {

@@ -35,6 +35,9 @@ Filename: "{app}\tally_bridge_service.exe"; Parameters: "--startup auto install"
 Filename: "{sys}\sc.exe"; Parameters: "failure TallyBridge reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "failureflag TallyBridge 1"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge.exe"; Parameters: "apply-windows --windows"; Flags: runhidden waituntilterminated
+; CONN-7h: record the person signed in to this session, before the service
+; starts. Its setup pipe then gives that person a setup key with no prompt.
+Filename: "{app}\tally_bridge.exe"; Parameters: "set-installer-sid --windows --from-session"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge_service.exe"; Parameters: "start"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge.exe"; Parameters: "setup-link --windows --wait --url-file ""{tmp}\setup-url.txt"""; Flags: runhidden waituntilterminated
 ; The program starts now for the person who ran the setup, and not as

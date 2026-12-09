@@ -277,7 +277,7 @@ export function liveLine(
   if (row.link_first_poll_at) return connectedLine;
   if (row.status === "needs_reconnect") {
     const line = linkStateLine(row, nowMs);
-    return line === "Pair this machine again." ? line : waiting;
+    return line === "Connect this computer again." ? line : waiting;
   }
   if (row.status === "connected" && row.last_sync_at) {
     return connectedLine;
