@@ -16,6 +16,8 @@ import path from "node:path";
  * App code could read the nonce, move its own frame to another site, and that
  * page passed the window check of the parent. Now the SDK removes itself first,
  * and `useAppFrame` kills a frame at its `left` event or its second `load`.
+ * Task 5805: app code can stop the `left` event, so `useAppFrame` also kills a
+ * frame with no `beat` for `BEAT_LIMIT_MS`.
  *
  * The real `SandboxedHtml`, the real `ccBridge.ts` and the real `useAppFrame`
  * are bundled with esbuild and run in Chromium, as `untrusted-html.spec.ts`
@@ -108,6 +110,14 @@ const EVIL_HTML =
   'setTimeout(function(){fetch("/report?got="+encodeURIComponent(JSON.stringify(got)));},400);' +
   "})();</script></body></html>";
 
+/**
+ * Task 5805: a page that holds its own `load` open for {@link HELD_MS}. A frame
+ * that moves here and stops its `left` event fires no second `load` in that time,
+ * so only the beat watch can kill it.
+ */
+const HELD_MS = 40_000;
+const HELD_HTML = '<!doctype html><html><body><p data-held="">Held</p><img src="/held.png"></body></html>';
+
 const ENTRY = `
 import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
@@ -179,6 +189,15 @@ async function open(page: Page, appHtml = APP_HTML): Promise<{ calls: string[]; 
     if (u.pathname === "/report") {
       esc.reports.push(u.search);
       return route.fulfill({ status: 204, body: "" });
+    }
+    if (u.pathname === "/held.html") {
+      esc.served.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "text/html", body: HELD_HTML });
+    }
+    if (u.pathname === "/held.png") {
+      // Task 5805: the page holds its load open far past the beat limit.
+      await new Promise((r) => setTimeout(r, HELD_MS));
+      return route.fulfill({ status: 404, body: "" }).catch(() => undefined);
     }
     if (u.pathname === "/slow.png") {
       await new Promise((r) => setTimeout(r, 1500));
@@ -347,4 +366,64 @@ test("4899 B: a page that holds the real nonce, in the frame of the app, drives 
   const again = await appFrame(page);
   await expect.poll(() => again.evaluate(() => document.getElementById("out")?.textContent)).toBe("me:viewer@example.com");
   expect(await nonceOf(page)).not.toBe(nonce);
+});
+
+/** Keep each `left` and `beat` event that reaches the page, from any window. */
+async function watchEvents(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __events: string[] };
+    w.__events = [];
+    window.addEventListener("message", (e) => {
+      const d = e.data as { __ccsdk?: unknown; event?: unknown } | null;
+      if (d && d.__ccsdk === true && (d.event === "left" || d.event === "beat")) w.__events.push(String(d.event));
+    });
+  });
+  return () => page.evaluate(() => (window as unknown as { __events: string[] }).__events);
+}
+
+// Task 5805. App code calls document.open(), which erases the pagehide listener of
+// the SDK, and moves to a page that holds its load open for 40 s. No `left` comes
+// and no second `load` comes, so only the beat watch kills the frame. Mutation:
+// drop the beat check of useAppFrame, or the beat of the SDK -> this case.
+test("5805: a frame that holds its load open and stops its left event dies by the beat watch", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { calls, esc } = await open(page);
+  const events = await watchEvents(page);
+  const before = calls.length;
+  await expect.poll(events).toContain("beat");
+  const app = await appFrame(page);
+  const moved = Date.now();
+  await app.evaluate((evil) => {
+    document.open();
+    location.href = `${evil}/held.html`;
+  }, EVIL);
+  await expect.poll(() => esc.served.length).toBe(1);
+  await expect(page.locator("#app [data-app-state=left]")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#app")).toContainText("This app left its page");
+  await expect(page.locator("#app iframe")).toHaveCount(0);
+  // The beat watch did it: no left event came, and the held load was still open.
+  expect(await events()).not.toContain("left");
+  expect(Date.now() - moved).toBeLessThan(HELD_MS);
+  expect(calls.slice(before)).toEqual([]);
+});
+
+// Task 5805. App code adds a capture pagehide listener that calls
+// stopImmediatePropagation. The SDK listener runs first, so the left event still
+// comes, long before the beat limit. Chromium (measured 2026-12-09) runs the
+// listeners of the window in the order they were added, capture or not. So here
+// the first place of the SDK carries the case, and a drop of the capture flag
+// stays green. The DOM order (each capture listener first) is fenced by the
+// vitest case "an app capture pagehide listener" in ccBridge.test.ts.
+test("5805: an app capture pagehide listener cannot stop the left event", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { esc } = await open(page);
+  const events = await watchEvents(page);
+  const app = await appFrame(page);
+  await app.evaluate((evil) => {
+    window.addEventListener("pagehide", (e) => e.stopImmediatePropagation(), true);
+    location.href = `${evil}/held.html`;
+  }, EVIL);
+  await expect.poll(() => esc.served.length).toBe(1);
+  await expect(page.locator("#app [data-app-state=left]")).toBeVisible({ timeout: 4_000 });
+  expect(await events()).toContain("left");
 });
