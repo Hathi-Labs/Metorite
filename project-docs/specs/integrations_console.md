@@ -8,6 +8,10 @@
 > epic 5236, D256). §3.11 holds the design and §7.6 the slices.
 > 🔨 **TLY-4b is BUILT** (2026-12-08, task 5571), program only. A ledger balance and a
 > ledger statement come from the local copy when TallyPrime is closed (§3.8.13 point 3).
+> 🔨 **CONN-7h is BUILT** (2026-12-09, task 5791), program only. The Windows service
+> serves a local named pipe. The tray click asks it first and gets a setup key that
+> lives 15 minutes, with no consent prompt, for the installer and the administrators.
+> When the pipe fails, the click shows the consent prompt as before.
 > 🔨 **FLOW-1 is BUILT** (2026-12-05, task 5240), gateway only. The list
 > `Row` and the status of Zoho Books and of Salesforce carry `attention`,
 > `reasons` and `missing` (§3.11.3). The Books connect stores the granted scopes of the

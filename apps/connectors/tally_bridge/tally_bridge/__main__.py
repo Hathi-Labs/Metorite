@@ -8,6 +8,7 @@
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
+    python -m tally_bridge set-installer-sid --windows --from-session  # CONN-7h: the installer
     python -m tally_bridge apply-macos      # CONN-3a: the LaunchAgent, then the setup page
     python -m tally_bridge uninstall-macos  # CONN-3a: undo every change on macOS
     python -m tally_bridge pair --domain <domain>   # link mode (TLY-2): see linkcli.py
@@ -73,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             "confirm-link",
             "unlink",
             "tray",
+            "set-installer-sid",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -114,6 +116,14 @@ def main(argv: list[str] | None = None) -> int:
         help="setup-link: write the address to this file and print nothing (the installer)",
     )
     parser.add_argument(
+        "--from-session",
+        action="store_true",
+        help="set-installer-sid: record the person signed in to this session (the installer)",
+    )
+    parser.add_argument(
+        "--sid", help="set-installer-sid: record this SID of a person (an administrator)"
+    )
+    parser.add_argument(
         "--status-file",
         help="serve: write the tray status file here every few seconds (TLY-3). Off by default",
     )
@@ -149,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         return _link_command(args)
     if args.command == "tray":
         return _tray(args)
+    if args.command == "set-installer-sid":
+        return _set_installer_sid(args)
 
     if args.command == "version":
         print(__version__)
@@ -566,8 +578,9 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
 
 
 def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
-    """TLY-3: the tray icon of the signed-in person. It reads the status file
-    and starts ``setup-link`` beside it, with a consent prompt. CONN-3c:
+    """TLY-3: the tray icon of the signed-in person. It reads the status file.
+    A click asks the setup pipe of the service first (CONN-7h). When the pipe
+    fails, it starts ``setup-link`` beside it, with a consent prompt. CONN-3c:
     ``--macos`` shows the menu-bar icon, with no consent prompt."""
     if getattr(args, "macos", False):
         from tally_bridge.macos import stores as macos_stores
@@ -579,6 +592,70 @@ def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
 
     exe = Path(sys.executable).parent / "tally_bridge.exe"
     return run_tray(stores.status_path(), elevated_launch(exe))
+
+
+#: CONN-7h: the words of ``set-installer-sid``.
+INSTALLER_SID_NOBODY = "Nobody is signed in to this session. The recorded person stays as it is."
+INSTALLER_SID_BAD = "set-installer-sid needs the SID of a person, such as S-1-5-21-...-1001."
+
+
+def _set_installer_sid(
+    args: argparse.Namespace, folder: Path | None = None, session_sid: Any = None
+) -> int:
+    """CONN-7h: record the person who installed the program, for the setup
+    pipe of the service. The installer runs it elevated with
+    ``--from-session``, before it starts the service. ``--sid`` records a SID
+    that an administrator names. Only SYSTEM and the administrators may write
+    the data folder, so a user cannot change it."""
+    from tally_bridge.windows import setup_pipe
+
+    if folder is None:
+        if not getattr(args, "windows", False):
+            print("set-installer-sid needs --windows.", file=sys.stderr)
+            return 2
+        from tally_bridge.windows import stores
+
+        folder = stores.data_dir()
+    if getattr(args, "from_session", False):
+        try:
+            raw = (session_sid or setup_pipe.session_user_sid)()
+        except Exception:
+            raw = None
+        if not raw:
+            # A silent install as SYSTEM, such as an update: no person.
+            print(INSTALLER_SID_NOBODY)
+            return 0
+    else:
+        raw = getattr(args, "sid", None) or ""
+    sid = setup_pipe.valid_sid(raw)
+    if sid is None:
+        print(INSTALLER_SID_BAD, file=sys.stderr)
+        return 2
+    try:
+        setup_pipe.write_installer_sid(folder, sid)
+    except PermissionError:
+        print("Run this command as an administrator.", file=sys.stderr)
+        return 2
+    print(f"Recorded {sid}. The service reads it when it starts.")
+    return 0
+
+
+def _setup_pipe(args: argparse.Namespace, settings: Settings, folder: Path | None = None) -> Any:
+    """CONN-7h: the setup pipe of the Windows service, or None. Only the
+    service asks for it (``serve_until``). A failure here gives None, and the
+    HTTP server starts without the pipe."""
+    if not getattr(args, "setup_pipe", False):
+        return None
+    try:
+        from tally_bridge.windows import setup_pipe, stores
+
+        sid = setup_pipe.read_installer_sid(folder if folder is not None else stores.data_dir())
+        return setup_pipe.SetupPipe(settings.bind_port, sid)
+    except Exception as exc:
+        logging.getLogger("tally_bridge").error(
+            "The setup pipe is off (%s). The tray asks for consent instead.", type(exc).__name__
+        )
+        return None
 
 
 def _setup_link(args: argparse.Namespace) -> int:
@@ -657,6 +734,8 @@ def serve_until(stop: Any) -> None:
         dev_copy_key_file=None,
         # TLY-3: the icon of the signed-in person reads this file.
         status_file=status_file,
+        # CONN-7h: the setup pipe gives a setup key with no consent prompt.
+        setup_pipe=True,
     )
     code = _serve(args, stop=stop, need_secret=False)
     if code != 0:
@@ -716,6 +795,7 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
     from tally_bridge.windows.system import KeepAwake
 
     awake = KeepAwake()
+    pipe = _setup_pipe(args, settings)
     app = build_address_app(
         live,
         secrets,
@@ -727,6 +807,7 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
         machine_check=_machine_check(getattr(args, "windows", False)),
         build_mcp=plugin.build_mcp,
         credentials=credentials,
+        setup_key_check=pipe.issuer.matches if pipe is not None else None,
     )
     if getattr(args, "windows", False):
         _signin_guard_at_start(settings)
@@ -749,22 +830,31 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
                 Path(args.status_file), source.is_up, link_mode, stop_event, kind=settings.kind
             )
 
-    _awake_while(
-        settings.keep_awake,
-        lambda: asyncio.run(
-            _serve_with_copy(
-                server,
-                source,
-                copy,
-                live,
-                stop,
-                link,
-                controller.copy_allowed if controller is not None else None,
-                status,
-            )
-        ),
-        awake=awake,
-    )
+    import threading
+
+    # CONN-7h: the pipe ends with the service stop, or when the server ends.
+    pipe_done = threading.Event()
+    if pipe is not None:
+        pipe.start(lambda: pipe_done.is_set() or (stop is not None and stop.is_set()))
+    try:
+        _awake_while(
+            settings.keep_awake,
+            lambda: asyncio.run(
+                _serve_with_copy(
+                    server,
+                    source,
+                    copy,
+                    live,
+                    stop,
+                    link,
+                    controller.copy_allowed if controller is not None else None,
+                    status,
+                )
+            ),
+            awake=awake,
+        )
+    finally:
+        pipe_done.set()
     return 0
 
 
