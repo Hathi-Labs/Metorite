@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { productName } from "@/lib/brand";
 
@@ -20,6 +20,7 @@ import {
   tallySteps,
   troubleItems,
 } from "./connectGuide";
+import { acceptedStampOf } from "./connectorLink";
 import type { Connection } from "./connections";
 
 const REPO = join(__dirname, "../../../../../..");
@@ -198,30 +199,33 @@ describe("the live line after the approval", () => {
       "Connected. Business Central answers.",
     );
   });
-  it("says Connected for a first poll after the approval, with the row still needs_reconnect", () => {
-    const approved = Date.parse("2026-12-09T09:59:00Z");
+  it("says Connected for a first poll when the stamp differs from the prior stamp", () => {
+    // The stamp (10:00) is far older than the client clock (now 10:02), and it still counts.
     const first = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
-    // The row (accepted 10:00) is newer than the approval (09:59).
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, approved)).toBe(
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, "2026-12-08T08:00:00Z")).toBe(
       "Connected. TallyPrime is open.",
     );
-    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [first], now, approved)).toBe(
+    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [first], now, "2026-12-08T08:00:00Z")).toBe(
       "Connected. Business Central answers.",
     );
+    const synced = row("connected", { last_sync_at: "2026-12-09T10:01:00Z" });
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [synced], now, "2026-12-08T08:00:00Z")).toBe(
+      "Connected. TallyPrime is open.",
+    );
   });
-  it("waits for a first poll before the approval", () => {
-    const later = Date.parse("2026-12-09T10:06:00Z");
-    const approved = Date.parse("2026-12-09T10:05:00Z");
-    // The row (accepted 10:00) is older than the approval: the old pairing.
+  it("says Connected for a first pair, with no prior row", () => {
     const first = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], later, approved)).toBe(
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, null)).toBe("Connected. TallyPrime is open.");
+  });
+  it("waits for a first poll of the old pairing, with the stamp unchanged", () => {
+    const old = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [old], now, "2026-12-09T10:00:00Z")).toBe(
       "Waiting for OFFICE-PC to confirm…",
     );
   });
   it("waits when a needs_reconnect row has no first poll", () => {
-    const approved = Date.parse("2026-12-09T10:00:00Z");
     const none = row("needs_reconnect", { link_first_poll_at: null });
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [none], now, approved)).toBe(
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [none], now, null)).toBe(
       "Waiting for OFFICE-PC to confirm…",
     );
   });
@@ -229,22 +233,45 @@ describe("the live line after the approval", () => {
     const line = liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected")], now);
     expect(line).not.toBe("Connected. TallyPrime is open.");
   });
-  it("waits on a row older than the approval, whatever its state", () => {
-    const approved = Date.parse("2026-12-09T10:05:00Z");
-    const later = Date.parse("2026-12-09T10:06:00Z");
+  it("waits on a row with the prior stamp, whatever its state", () => {
+    const prior = "2026-12-09T10:00:00Z";
     const polled = { last_sync_at: "2026-12-09T10:01:00Z" };
     const waiting = "Waiting for OFFICE-PC to confirm…";
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected", polled)], later, approved)).toBe(waiting);
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected", polled)], now, prior)).toBe(waiting);
     expect(
-      liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("error", { last_error: "link_source_down" })], later, approved),
+      liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("error", { last_error: "link_source_down" })], now, prior),
     ).toBe(waiting);
     const fresh = row("connected", {
       ...polled,
       detail: { name: "tally-office-pc", transport: "link", notice_accepted_at: "2026-12-09T10:05:30Z" },
     } as Partial<Connection>);
-    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [fresh], later, approved)).toBe(
-      "Connected. TallyPrime is open.",
-    );
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [fresh], now, prior)).toBe("Connected. TallyPrime is open.");
+  });
+  it("waits on a row with no valid stamp when the prior stamp is set", () => {
+    const bad = row("connected", {
+      last_sync_at: "2026-12-09T10:01:00Z",
+      detail: { name: "tally-office-pc", transport: "link", notice_accepted_at: "not a date" },
+    } as Partial<Connection>);
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [bad], now, null)).toBe("Waiting for OFFICE-PC to confirm…");
+  });
+  it("reads no client clock for the stamp: a clock far ahead or behind changes nothing", () => {
+    const first = row("needs_reconnect", { link_first_poll_at: "2026-12-09T10:01:00Z" });
+    const spy = vi.spyOn(Date, "now");
+    for (const clock of [Date.parse("2030-01-01T00:00:00Z"), Date.parse("2020-01-01T00:00:00Z")]) {
+      spy.mockReturnValue(clock);
+      expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, "2026-12-08T08:00:00Z")).toBe(
+        "Connected. TallyPrime is open.",
+      );
+      expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [first], now, "2026-12-09T10:00:00Z")).toBe(
+        "Waiting for OFFICE-PC to confirm…",
+      );
+    }
+    spy.mockRestore();
+  });
+  it("notes the stamp of the link row of the name before the approval", () => {
+    expect(acceptedStampOf([row("connected")], "tally-office-pc")).toBe("2026-12-09T10:00:00Z");
+    expect(acceptedStampOf([row("connected")], "other")).toBeNull();
+    expect(acceptedStampOf(null, "tally-office-pc")).toBeNull();
   });
   it("takes the line of the list for a closed TallyPrime and an old wait", () => {
     expect(

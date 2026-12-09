@@ -67,6 +67,7 @@ import {
   personChoices,
   toggleValue,
 } from "../lib/whoCanUse";
+import { acceptedStampOf } from "../lib/connectorLink";
 import { Field } from "./AddMcpModal";
 import { Picker, type PickList } from "./WhoCanUse";
 
@@ -483,7 +484,7 @@ export default function ConnectorPairModal({
   intro?: React.ReactNode;
   outro?: React.ReactNode;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
-  doneLine?: (done: { machine: string; name: string; approvedAtMs: number }) => React.ReactNode;
+  doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -510,7 +511,7 @@ export default function ConnectorPairModal({
   const [ended, setEnded] = useState(false);
   const [doneMachine, setDoneMachine] = useState<string | null>(null);
   const [doneName, setDoneName] = useState("");
-  const [approvedAtMs, setApprovedAtMs] = useState(0);
+  const [priorStamp, setPriorStamp] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // The live countdown of the code. It runs only on the approval step.
@@ -555,10 +556,13 @@ export default function ConnectorPairModal({
     }
     setBusy(true);
     setError(null);
+    // LCJ-1c: the stamp of the row of this name before the approval. A re-pair keeps the name.
+    const prior = acceptedStampOf(rows, form.name);
     try {
       const approved = await approvePairing(approveBody(code, form));
       setDoneName(approved.name);
-      setApprovedAtMs(Date.now());
+      // A name the server changed has no prior row.
+      setPriorStamp(approved.name === form.name ? prior : null);
       setDoneMachine(lookup.machine);
       onPaired();
     } catch (err) {
@@ -614,7 +618,7 @@ export default function ConnectorPairModal({
       {doneMachine ? (
         <DoneStep
           machine={doneMachine}
-          line={doneLine ? doneLine({ machine: doneMachine, name: doneName, approvedAtMs }) : null}
+          line={doneLine ? doneLine({ machine: doneMachine, name: doneName, priorStamp }) : null}
           onClose={onClose}
         />
       ) : lookup && form && access ? (
