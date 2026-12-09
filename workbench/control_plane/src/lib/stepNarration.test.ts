@@ -241,6 +241,22 @@ describe("step-lines-answer-stays", () => {
     expect(split.body?.map((s) => s.text)).toEqual(["", ANSWER]);
   });
 
+  it("draws a text before a hand-off whose sub-run sent no step, by the trail's own rule", () => {
+    // A saved row of a real run: the second hand-off had no sub-run step, so
+    // it has no `subAgentName`. The trail still draws it "Asked Projects
+    // assistant" from its one `task` argument.
+    const m = play([
+      MARK, ...handOff("t-1"), ...text("m-1", LINE_1),
+      ...tool("t-2", "projects_assistant").map((e) => ({ ...e, args: { task: "Check the calendar of tomorrow" } })),
+      ...text("m-2", ANSWER), { type: "done" },
+    ]);
+    expect(m.toolEvents![1].subAgentName).toBeUndefined();
+    expect(narratedStep(m.toolEvents![1])).toBe(true);
+    expect(splitStepLines(m, false).lines).toEqual([LINE_1]);
+    // A tool with other arguments is no hand-off by that rule.
+    expect(narratedStep({ name: "search_company", args: { query: "Lutz orders" } })).toBe(false);
+  });
+
   it("keeps a long or structured text before a hand-off as answer text", () => {
     const list = "Here is what I found:\n\n- PO-1182 from 2 Dec\n- PO-1170 from 28 Nov";
     const table = "| PO | Date |\n|---|---|\n| PO-1182 | 2 Dec |";

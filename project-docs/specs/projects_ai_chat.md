@@ -6958,9 +6958,11 @@ steps. The member opens the trail to read them again.
    segment is a step line only when each of these is true:
    - Each step that started right after it is a READ or a HAND-OFF. A read
      is a tool that `placementOf` in `lib/chatPlacement.ts` calls
-     `evidence`. A hand-off is a tool of `isHandoffTool` or
-     `isSpecialistTool` in `lib/chatStream.ts`. The client never guesses a
-     kind from a tool name.
+     `evidence`. A hand-off is a step that the trail draws as "Asked"
+     (`describeToolStep` in `lib/toolSteps.ts`), or a tool of
+     `isHandoffTool` or `isSpecialistTool` in `lib/chatStream.ts`. A tool
+     that the map names as a write, an ask or an answer is never a hand-off.
+     The client never adds a list of names of its own.
    - It is short: one paragraph of 300 characters at most, with no list,
      table, heading or code.
    - The turn still works, or it ended with two steps or more.

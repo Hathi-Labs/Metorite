@@ -11,10 +11,12 @@
  * when all four are true:
  *
  * 1. Each step that started right after it is a READ of the one map
- *    (`placementOf` gives `evidence`) or a HAND-OFF (`isHandoffTool`,
- *    `isSpecialistTool` of `lib/chatStream.ts`). A text before a write, a
- *    card, a receipt or a tool that the map does not name stays answer text.
- *    A tool's `segmentCutoff` is the count of segments when it started.
+ *    (`placementOf` gives `evidence`) or a HAND-OFF. A hand-off is a step
+ *    that the trail draws as "Asked <agent>" (`describeToolStep` gives
+ *    `delegate`), or one of `isHandoffTool` and `isSpecialistTool` of
+ *    `lib/chatStream.ts`. A text before a write, a card, a receipt or a tool
+ *    that the map does not name stays answer text. A tool's `segmentCutoff`
+ *    is the count of segments when it started.
  * 2. It has the shape of a step line (`stepLineShape`): one short paragraph,
  *    with no list, table, heading or code.
  * 3. A finished turn has two steps or more. With fewer, every text is answer.
@@ -31,6 +33,7 @@
 import { placementOf } from "@/lib/chatPlacement";
 import { isHandoffTool, isSpecialistTool } from "@/lib/chatStream";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
+import { describeToolStep } from "@/lib/toolSteps";
 
 /** The CUSTOM event of a run with step lines (`acb_skills.step_narration.EVENT`). */
 export const STEP_NARRATION_EVENT = "step_narration";
@@ -42,13 +45,18 @@ type Segment = { id: string; text: string };
 
 /**
  * True when the text before *step* may be a step line: the step is a read of
- * the one map (`lib/chatPlacement.ts`) or a hand-off to another agent. A
+ * the one map (`lib/chatPlacement.ts`) or a hand-off to another agent, by the
+ * rule that names the trail row "Asked <agent>" (`lib/toolSteps.ts`). A
  * write, a card, a receipt and a tool that the map does not name are not.
  */
-export function narratedStep(step: Pick<ToolEvent, "name" | "subAgentName">): boolean {
-  return placementOf(step.name) === "evidence"
-    || isHandoffTool(step.name)
-    || isSpecialistTool(step.name, step.subAgentName);
+export function narratedStep(
+  step: Pick<ToolEvent, "name" | "subAgentName"> & Partial<Pick<ToolEvent, "args" | "status" | "result" | "mcp">>,
+): boolean {
+  // A tool that the one map names is a read, or not a step of a line at all.
+  const kind = placementOf(step.name);
+  if (kind) return kind === "evidence";
+  if (isHandoffTool(step.name) || isSpecialistTool(step.name, step.subAgentName)) return true;
+  return describeToolStep({ status: "done", ...step }).kind === "delegate";
 }
 
 /**
