@@ -3,7 +3,7 @@
 Code: ``gateway/routes/studio/logo.py`` (the routes), ``gateway/studio/logo.py``
 (the picture work), ``gateway/studio/logo_store.py`` (the one module that names
 the table), ``acb_llm.routed.image_on_router`` (the one image client) and the
-migration that adds ``studio_package_logos`` (659 at build), found by its
+migration that adds ``studio_package_logos`` (672), found by its
 CONTENT, never by number (R1).
 
 **Acceptance.** The sizes are 256 and 64 px, square. An upload is checked before

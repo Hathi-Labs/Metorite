@@ -1,6 +1,6 @@
 """The one store of the logo of a Studio app (WS-STU STU-LOGO, task 5588).
 
-Migration: the file that adds ``studio_package_logos`` (659 at build, R1).
+Migration: the file that adds ``studio_package_logos`` (672, R1).
 
 **One module names the table.** This is the one module that runs SQL on
 ``studio_package_logos``.
