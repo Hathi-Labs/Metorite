@@ -24,6 +24,8 @@ test moves the time of the mail and of the mailbox into the past, and moves
   first. ``test_r8_fresh_mail_is_read_before_the_marks_of_an_import``.
 * M5. ``mail_invites.py``: drop ``m.invite_tries IS NULL`` from ``_BACKFILL``.
   ``test_r8_a_second_run_marks_nothing``.
+* M6. ``mail_invites.py``: clear the mark on ``unmatched``.
+  ``test_r8_a_fresh_cancel_with_no_time_still_strikes_an_old_request``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -266,3 +268,28 @@ async def test_r8_fresh_mail_is_read_before_the_marks_of_an_import(gmail, monkey
     # Now each mark failed once or not at all: the untried imports go first,
     # the newest first.
     assert reads == ["imp2", "imp3", "imp4"]
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_a_fresh_cancel_with_no_time_still_strikes_an_old_request(gmail, monkeypatch) -> None:
+    """Review P1: the fresh cancel is read first. It finds no row, so it waits
+    one try, and it strikes the request that the backfill then writes."""
+    w = gmail
+    data = g.invite(uid="meet@x.test")
+    w.gmail.replies = {"req": g.message("req", g.attached("a1", len(data))),
+                       "req/attachments/a1": {"data": g._b64(data)}}
+    _off(monkeypatch)
+    await g._cycle(w, "req")
+    _age(w, monkeypatch)
+    _on(monkeypatch)
+    bare = g.ics(uid="meet@x.test", method="CANCEL", seq=1, start="", end="")
+    w.gmail.replies["can"] = g.message("can", g.inline(bare))
+    monkeypatch.setattr(mail_invites, "BATCH", 1)
+    monkeypatch.setattr(mail_invites, "FRESH_HOURS", 24)
+    await g._cycle(w, "can")  # the fresh cancel goes first, and it waits
+    assert g._marks(w) == {"req": 0, "can": 1} and g._entries(w) == []
+    await g._cycle(w)  # the old request
+    await g._cycle(w)  # the cancel again
+    assert g._marks(w) == {"req": None, "can": None}
+    assert [r.status for r in g._entries(w)] == ["cancelled"]

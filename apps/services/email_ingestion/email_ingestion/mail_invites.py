@@ -25,8 +25,11 @@ made after the flip needs no read, because its first import marks its mail.
 **Order (CE-16i item 3).** A fresh mail that was not tried is read first, the
 newest first. Then the others, by tries and the newest first. So a fresh invite
 never waits behind the marks of an import. The writer orders the versions of
-one meeting by SEQUENCE and DTSTAMP, so the order of the reads changes no
-result.
+one meeting by SEQUENCE and DTSTAMP. One case needs the mail order: a cancel
+with no time that finds no row writes nothing (the writer answers
+``unmatched``). Its request can be in an older mail that still waits. So the
+step then keeps the mark and counts one try. The mail then sorts after the
+untried marks, and the next read finds the row of the request.
 
 **Identity (R5).** The organization comes from the sync loop. Every session is
 bound to it. No field of a mail names an organization or an owner.
@@ -76,7 +79,7 @@ _PENDING = text(
     f"AND a.shared_since IS NULL AND {_WAIT_FOLDERS} "
     # Fresh new mail first, then by tries. The newest first in each group.
     "ORDER BY (m.invite_tries = 0 AND m.received_at "
-    f">= now() - make_interval(hours => {FRESH_HOURS})) DESC, "
+    ">= now() - make_interval(hours => :fresh)) DESC, "
     "m.invite_tries, m.received_at DESC NULLS LAST, m.id LIMIT :batch")
 
 #: The one-time read of one mailbox (CE-16h). It marks only a row that waits for
@@ -112,6 +115,15 @@ _FACTS = text(
 _CLEAR = text(
     "UPDATE email_messages SET invite_tries = NULL "
     "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)")
+
+#: True when an older mail of the same mailbox still waits.
+_OLDER_WAITS = text(
+    # ``m`` is the older mail, so the folder rule of the queue reads it.
+    "SELECT EXISTS (SELECT 1 FROM email_messages c, email_messages m "
+    "WHERE c.organization_id = CAST(:org AS uuid) AND c.id = CAST(:id AS uuid) "
+    "AND m.organization_id = c.organization_id AND m.account_id = c.account_id "
+    "AND m.id <> c.id AND m.invite_tries IS NOT NULL AND m.invite_tries < :cap "
+    f"AND m.received_at <= c.received_at AND {_WAIT_FOLDERS}) AS waits")
 
 _COUNT = text(
     "UPDATE email_messages SET invite_tries = invite_tries + 1 "
@@ -155,7 +167,7 @@ async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
         await _backfill(db, org, account_id)
         rows = (await db.execute(_PENDING, {
             "org": org, "account": account_id, "cap": TRIES_MAX,
-            "batch": BATCH})).fetchall()
+            "batch": BATCH, "fresh": FRESH_HOURS})).fetchall()
     for row in rows:
         try:
             data = await read(row.provider_message_id)
@@ -172,7 +184,11 @@ async def run_pending_invites(org: str, account_id: str, provider: Any) -> None:
                 word = "skipped" if data is None else await apply(
                     db, org, account_id, data, message_id=row.id,
                     from_email=facts.from_email, folder=facts.folder)
-                if word != "off":
+                if word == "unmatched" and (await db.execute(_OLDER_WAITS, {
+                        "org": org, "id": row.id, "cap": TRIES_MAX})).scalar():
+                    # Read it again after the older mail (CE-16h review P1).
+                    await db.execute(_COUNT, {"org": org, "id": row.id, "cap": TRIES_MAX})
+                elif word != "off":
                     await db.execute(_CLEAR, {"org": org, "id": row.id})
             logger.info("sync.invite account=%s mail=%s result=%s",
                         account_id, row.id, word)
