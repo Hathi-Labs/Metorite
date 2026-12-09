@@ -98,6 +98,8 @@ export function AppShell(raw: AppShellProps): ReactElement {
                 meta={n.meta}
                 selected={n.id === current}
                 onSelect={() => setCurrent(n.id)}
+                // The author check opens each page by this mark (task 5761). A nav item only switches the page.
+                buttonProps={{ ["data-cc-view" as string]: n.label, ["data-cc-selected" as string]: String(n.id === current) } as never}
               />
             </div>
           ))}
