@@ -48,6 +48,8 @@ GUARDED: dict[str, tuple[str, str]] = {
     "POST /projects/tasks/{task_id}/links": ("tasks", "create_link"),
     "DELETE /projects/tasks/{task_id}/links/{link_id}": ("tasks", "delete_link"),
     "POST /projects/tasks/bulk": ("bulk", "bulk_edit"),
+    # MCP-G28b: the guard runs on the project fields of the one locked read.
+    "POST /projects/tasks/batch": ("batch", "_project_open"),
     "POST /projects/tasks/move": ("move", "_plan"),
     "POST /projects/tasks/move/preview": ("move", "_plan"),
     "POST /projects/tasks/{task_id}/attachments": ("attachments", "attach_file"),

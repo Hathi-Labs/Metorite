@@ -45,6 +45,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -58,6 +59,7 @@ from gateway.routes.projects.core import (
     TaskModel,
     _tenant_session,
     actor,
+    assert_project_open_for_writes,
     coerce_write_values,
     diff_changes,
     emit,
@@ -237,6 +239,16 @@ async def _store_dues(db: Any, user: UserContext, items: list[_Item]) -> None:
             item.values["due_at"] = noon_of(day, zone)
 
 
+def _project_open(row: Any) -> bool:
+    """The archive guard of ARC-2b (``core.assert_project_open_for_writes``)
+    on the project fields of the locked read, so no read runs per item."""
+    try:
+        assert_project_open_for_writes(SimpleNamespace(archived_at=row.project_archived_at))
+    except HTTPException:
+        return False
+    return True
+
+
 def _judge(items: list[_Item], rows: list[Any]) -> list[_Item]:
     """Decision 2, step 4, in memory. Returns the items that pass."""
     found = {str(row.id): row for row in rows}
@@ -249,7 +261,7 @@ def _judge(items: list[_Item], rows: list[Any]) -> list[_Item]:
             # A task of another org, a hidden task and no task at all read
             # the same (R5: 404, never 403).
             item.error = ITEM_NOT_FOUND
-        elif row.project_archived_at is not None:
+        elif not _project_open(row):
             item.error = ITEM_ARCHIVED
         elif item.bad_token:
             item.error = ITEM_INVALID
