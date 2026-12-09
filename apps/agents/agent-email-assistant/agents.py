@@ -2919,6 +2919,10 @@ async def _folder_counts(account_id: str | None, folder: str) -> str:
     return "\n".join(lines)
 
 
+#: The timeout class of the mail read, bound at import. A test may swap the
+#: module's ``httpx`` for a stub, and the except clause must still name a class.
+_READ_TIMEOUT = httpx.TimeoutException
+
 #: What query_inbox answers when the mail read passes its time limit (task
 #: 5808). A read changes nothing, so the line says so, and it names the
 #: filters that make a word search fast.
@@ -3033,7 +3037,7 @@ async def query_inbox(
         if everywhere:
             return await _search_everywhere(account_id, query, params, start, size)
         data = await _get("/email/messages", params)
-    except httpx.TimeoutException:
+    except _READ_TIMEOUT:
         # Task 5808: a word search over a large mailbox can pass the time
         # limit. The generic failure line told the model that the step "may
         # have changed" something, so it searched again and again. This line
