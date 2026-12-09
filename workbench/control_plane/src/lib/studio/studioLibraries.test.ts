@@ -130,3 +130,12 @@ describe("a save of a long new file, with the result cut by the stream", () => {
     expect(fileChanges(SAVE_CUT.args, SAVE_CUT.result)[0].removed).toBeNull();
   });
 });
+
+describe("the import reader is linear (review of PR 4185)", () => {
+  it.each(["import", "import(", "from", "require("])("reads %s with 100,000 spaces and no quote in under 50 ms", (lead) => {
+    const text = `${lead}${" ".repeat(100_000)}x`;
+    const start = performance.now();
+    expect(importedSpecs(text).size).toBe(0);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+});

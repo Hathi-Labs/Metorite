@@ -47,8 +47,12 @@ export interface AddedLibrary {
   use: string | null;
 }
 
-/** `import x from "a"`, `import "a"`, `export * from "a"`, `import("a")` and `require("a")`. */
-const IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']/g;
+/**
+ * `import x from "a"`, `import "a"`, `export * from "a"`, `import("a")` and `require("a")`.
+ * ⚠️ One run of spaces per branch. `import\s*\(?\s*` let two runs share the spaces, and a long run
+ * with no quote after it took quadratic time (review of PR 4185: 100,000 spaces froze the tab).
+ */
+const IMPORT_RE = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)["']([^"'\n]+)["']/g;
 
 /** The bare specifiers that a text imports, each once. */
 export function importedSpecs(text: string): Set<string> {
