@@ -147,7 +147,7 @@ def _live(r: _FakeRedis, tid: str, actor: str, *, owner: str | None = None,
         {"actor": actor, "startedAt": "2026-10-10T00:00:00+00:00", "token": tid},
     )
     if active:
-        r.store[f"cc:active:{tid}"] = "1"
+        r.store[f"cc:{_ORG}:active:{tid}"] = "1"  # MT-1e slice 2b-2b
     if owner:
         r.store[run_liveness.run_owner_key(tid)] = owner
         if heartbeat:
@@ -175,7 +175,7 @@ def test_the_fifth_run_is_allowed_and_the_sixth_is_refused(fake_redis):
     asyncio.run(stream_relay.register_live_run(
         "t-5th", organization_id=_ORG, actor=_ALICE, token="tok",
     ))
-    fake_redis.store["cc:active:t-5th"] = "1"
+    fake_redis.store[f"cc:{_ORG}:active:t-5th"] = "1"
     assert "t-5th" not in fake_redis.store.get(_slots(), {})
 
     sixth = asyncio.run(_admit(thread="t-6th"))
