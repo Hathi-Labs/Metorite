@@ -11,6 +11,10 @@
  * `TRAIL_MAIN_WRITE=1`, and say why in the commit.
  *
  * Mutation: give a step row of main a new class, or open the trail by default. A case turns red.
+ *
+ * 2026-12-10: the file was written again from the components of origin/main at 851161116d (no change
+ * of MessageBubble or its imports since e917218197). The only change is the time under a finished
+ * turn, which is now a mark: CI runs in UTC, and the first copy held "05:30 am" (IST).
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createElement, type ReactElement } from "react";
@@ -43,6 +47,14 @@ const cardTurn = (cardAt: number): ChatMessage => ({
 
 const FILE = new URL("./__fixtures__/mainTrailMarkup.json", import.meta.url);
 const WRITE = process.env.TRAIL_MAIN_WRITE === "1";
+
+/**
+ * The time under a finished turn (`toLocaleTimeString`) follows the time zone and the locale of the
+ * machine: "05:30 am" here, "12:00 AM" on CI. The markup keeps a mark in its place, so the case
+ * tests the layout and not the clock of the runner.
+ */
+const TIME = /(<div class="text-\[10px\] text-muted-foreground">)[^<]*\d{1,2}[:.]\d{2}[^<]*(<\/div>)/g;
+const draw = (el: ReactElement): string => renderToStaticMarkup(el).replace(TIME, "$1«time»$2");
 
 function cases(): Record<string, ReactElement> {
   const out: Record<string, ReactElement> = {
@@ -103,7 +115,7 @@ describe("outside a build thread, the trail draws as on origin/main", () => {
   });
 
   const all = cases();
-  const drawn = () => Object.fromEntries(Object.entries(all).map(([k, el]) => [k, renderToStaticMarkup(el)]));
+  const drawn = () => Object.fromEntries(Object.entries(all).map(([k, el]) => [k, draw(el)]));
 
   if (WRITE) {
     it("writes the markup of main", () => {
@@ -121,6 +133,6 @@ describe("outside a build thread, the trail draws as on origin/main", () => {
   });
 
   it.each(Object.keys(all))("%s", (key) => {
-    expect(renderToStaticMarkup(all[key])).toBe(main[key]);
+    expect(draw(all[key])).toBe(main[key]);
   });
 });
