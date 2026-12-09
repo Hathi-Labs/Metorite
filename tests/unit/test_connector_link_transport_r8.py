@@ -203,6 +203,31 @@ async def test_the_first_poll_moves_the_row_to_connected_through_the_store(run) 
     assert abs(row["last_sync_at"].timestamp() - time.time()) < 30
 
 
+async def test_the_console_test_of_a_waiting_row_moves_it_to_connected(run) -> None:
+    """Task 5860: the Test of a waiting row applies the row write of the run
+    read to that one row. No run read happens here. A row with no poll says
+    ``link_no_poll`` and stays in ``needs_reconnect``."""
+    from gateway.connections import mcp
+    from gateway.routes import integrations_connections as routes
+
+    name = _name("consoletest")
+    credential, _, _ = await _pair(run, run.org_a, name)
+
+    async def _test() -> Any:
+        [srv] = [s for s in await mcp.list_servers(run.org_a) if s.name == name]
+        return await routes._link_test(run.org_a, srv)
+
+    out = await _test()
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert _row(run, run.org_a, name)["status"] == "needs_reconnect"
+    assert (await _poll_once(credential)).status_code == 200
+    out = await _test()
+    assert (out.ok, out.error) == (True, None)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("connected", None)
+    assert row["last_sync_at"] is not None
+
+
 async def test_tally_down_and_no_poll_write_their_codes(run) -> None:
     name = _name("codes")
     credential, connection_id, _ = await _pair(run, run.org_a, name)
