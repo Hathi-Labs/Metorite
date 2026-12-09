@@ -49,14 +49,16 @@ _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 _PAIR = re.compile(r"\\.")
 #: Google signs the mail of a Workspace with no key of its own with this
 #: domain: the From domain with "-" for ".", a date, then ``gappssmtp.com``.
-#: Only Google signs with it, and only for mail of that verified domain.
+#: Not verified: that Google signs with it only for mail of that domain. The
+#: map is not one to one ("a.co.in" and "a-co.in" both give "a-co-in"), so a
+#: twin domain with no DMARC record on the victim can pass (spec section 8.4).
 _GAPPS = re.compile(r"^([a-z0-9-]+)\.\d+\.gappssmtp\.com$")
 
 
 def _clean(results: str) -> str | None:
     """The header with no quoted string and no comment, nested or not. None
     when a quote or a comment has no end: the parse then fails closed."""
-    text = _QUOTED.sub('""', results[:HEADER_MAX])
+    text = _QUOTED.sub(" q ", results[:HEADER_MAX])
     if '"' in text:
         return None
     text = _PAIR.sub("", text)

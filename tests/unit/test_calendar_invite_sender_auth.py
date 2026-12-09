@@ -127,6 +127,17 @@ def test_a_google_calendar_invite_of_a_small_workspace_passes() -> None:
     assert verdict(real.replace("host-test.20230601", "host-test.x"), "a@host.test") == FAIL
 
 
+def test_a_closed_quoted_value_parses() -> None:
+    """Review round 3 P1: Gmail quotes header.b when it holds / or +."""
+    real = ('mx.google.com; dkim=pass header.i=@acme.test header.s=s1 '
+            'header.b="Ab/C+12x"; spf=pass smtp.mailfrom="a b"@acme.test; '
+            'dmarc=pass (p=NONE) header.from=acme.test')
+    assert verdict(real, "a@acme.test") == PASS
+    gapps = ('mx.google.com; dkim=pass header.i=@acme-test.20230601.gappssmtp.com '
+             'header.s=20230601 header.b="x/y+z123"')
+    assert verdict(gapps, "a@acme.test") == PASS
+
+
 def test_a_quote_or_a_comment_with_no_end_fails_closed() -> None:
     """Review round 2 P2: an escape must not hide a later DMARC fail."""
     escaped = ('mx.google.com; spf=none (google.com: "a\\\\)"@evil.test does not '
