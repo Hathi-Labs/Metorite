@@ -682,7 +682,13 @@ export function screenCompiler(): ScreenCompiler {
 export interface ScreenRuntimeManifest {
   version: string;
   runtime: string;
+  /** The frame stylesheet of the kit closure, for an org on the code-first fact. */
   css: string;
+  /**
+   * STU-LAND review P0b of PR 4156. Main's frame stylesheet, for an org off the code-first fact. A build from
+   * before this field names none, and its `css` is main's sheet.
+   */
+  mainCss?: string;
 }
 
 /** The runtime of the frame, its CSS, and its version. */
@@ -692,25 +698,58 @@ export interface ScreenRuntimeAsset {
   css: string;
 }
 
-let runtimeAsset: Promise<ScreenRuntimeAsset> | null = null;
+type RuntimeText = (path: string) => Promise<string>;
+
+let runtimeManifest: Promise<{ manifest: ScreenRuntimeManifest; text: RuntimeText }> | null = null;
+/** Each file of the runtime that the page read, by its path with the version. */
+const runtimeFiles = new Map<string, Promise<string>>();
+
+function runtimeFile(text: RuntimeText, path: string): Promise<string> {
+  let file = runtimeFiles.get(path);
+  if (!file) {
+    file = text(path);
+    runtimeFiles.set(path, file);
+    file.catch(() => runtimeFiles.delete(path));
+  }
+  return file;
+}
+
+/** The stylesheet of the frame for one arm of the code-first fact. Off, it is main's sheet. */
+export function runtimeSheet(manifest: ScreenRuntimeManifest, codeFirst: boolean): string {
+  return !codeFirst && typeof manifest.mainCss === "string" && manifest.mainCss ? manifest.mainCss : manifest.css;
+}
 
 /**
  * Read the prebuilt runtime asset from the origin of the app (D3), once for each
  * page. The parent puts its text in the srcdoc, because the frame has no network.
+ *
+ * STU-LAND review P0b of PR 4156: `codeFirst` picks the sheet. Every org shares one runtime, and the kit
+ * of the code-first fact adds classes (`grid-cols-3`, `md:hidden`) that change the layout of a live
+ * screen. So an org off the fact reads main's sheet (`kit-main.css`), and only that sheet.
  */
-export function loadScreenRuntime(fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<ScreenRuntimeAsset> {
-  runtimeAsset ??= (async () => {
+export function loadScreenRuntime(fetchImpl: typeof fetch = (...a) => fetch(...a), codeFirst = false): Promise<ScreenRuntimeAsset> {
+  runtimeManifest ??= (async () => {
     const text = async (path: string) => {
       const res = await fetchImpl(`${SCREEN_ASSET_BASE}/${path}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error(`The screen runtime ${path} is missing (HTTP ${res.status}). Run npm run build:screen.`);
       return res.text();
     };
-    const manifest = JSON.parse(await text("manifest.json")) as ScreenRuntimeManifest;
-    const [js, css] = await Promise.all([text(`${manifest.runtime}?v=${manifest.version}`), text(`${manifest.css}?v=${manifest.version}`)]);
-    return { version: manifest.version, js, css };
+    return { manifest: JSON.parse(await text("manifest.json")) as ScreenRuntimeManifest, text };
   })();
-  runtimeAsset.catch(() => { runtimeAsset = null; });
-  return runtimeAsset;
+  runtimeManifest.catch(() => { runtimeManifest = null; });
+  return runtimeManifest.then(async ({ manifest, text }) => {
+    const [js, css] = await Promise.all([
+      runtimeFile(text, `${manifest.runtime}?v=${manifest.version}`),
+      runtimeFile(text, `${runtimeSheet(manifest, codeFirst)}?v=${manifest.version}`),
+    ]);
+    return { version: manifest.version, js, css };
+  });
+}
+
+/** Forget the runtime that the page read. Only a test calls it. */
+export function __resetScreenRuntimeForTests(): void {
+  runtimeManifest = null;
+  runtimeFiles.clear();
 }
 
 // ─── the vendor files ───────────────────────────────────────────────────────

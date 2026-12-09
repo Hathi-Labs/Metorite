@@ -22,7 +22,8 @@
  * which this file does not touch. The runtime and the worker are repo code.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
@@ -164,11 +165,26 @@ function strippedInFrame(prop: string, value: string): boolean {
 }
 
 /**
+ * The candidates of `classes` as the one string of `@source inline`. Tailwind splits that string at
+ * each space and expands each brace, and it undoes no escape. So a class with a quote, a brace, a
+ * backslash or a space cannot go in, and the build stops on it.
+ */
+function inlineCandidates(classes: readonly string[]): string {
+  for (const c of classes) {
+    if (!c || /["{}\\\s]/.test(c)) throw new Error(`The class ${JSON.stringify(c)} cannot go into @source inline.`);
+  }
+  return `"${classes.join(" ")}"`;
+}
+
+/**
  * The frame stylesheet: the CSS of the app, with utilities from `files` only.
  * `files` is the kit closure (`kitClosure`). The token blocks of `globals.css`
  * lose every colour value, and the aliases to `--cc-*` take their place.
+ *
+ * `classes` adds each class of the list as a candidate (`@source inline`), with no
+ * file to scan. `buildMainFrameCss` builds main's sheet that way.
  */
-export async function buildFrameCss(files: readonly string[], root: string = ROOT): Promise<string> {
+export async function buildFrameCss(files: readonly string[], root: string = ROOT, classes: readonly string[] = []): Promise<string> {
   // `@tailwindcss/postcss` is the plugin of the app build (`postcss.config.mjs`).
   // `postcss` is its own dependency, from the same lock file.
   const [{ default: postcss }, { default: tailwind }] = await Promise.all([
@@ -178,7 +194,11 @@ export async function buildFrameCss(files: readonly string[], root: string = ROO
   const globals = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
   const IMPORT = '@import "tailwindcss";';
   if (!globals.includes(IMPORT)) throw new Error(`globals.css has no ${IMPORT} line, so the frame build cannot scope it.`);
-  const sources = files.map((f) => `@source ${JSON.stringify(path.join(root, f))};`).join("\n");
+  // `resolve`, not `join`: a file of the kit closure is relative to the root, and the temp file of
+  // `buildMainFrameCss` is absolute.
+  const lines = files.map((f) => `@source ${JSON.stringify(path.resolve(root, f))};`);
+  if (classes.length) lines.push(`@source inline(${inlineCandidates(classes)});`);
+  const sources = lines.join("\n");
   const input = globals.replace(IMPORT, `@import "tailwindcss" source(none);\n${sources}`);
   const out = await postcss([
     tailwind({ base: root }),
@@ -199,13 +219,63 @@ export async function buildFrameCss(files: readonly string[], root: string = ROO
   return `${out.css}\n/* ${KIT_BLOCKS_SPECIFIER}: each app token reads a --cc-* value (frameRuntime.ts). */\n${frameAliasCss()}`;
 }
 
+/**
+ * STU-LAND review P0b of PR 4156. The classes of main's kit sheet, frozen, relative to the root.
+ * Every org shares one runtime, so main's sheet must not grow with the kit of the code-first fact.
+ */
+export const MAIN_KIT_CLASSES_FIXTURE = "src/lib/studio/__fixtures__/mainKitClasses.json";
+
+/**
+ * What `MAIN_KIT_CLASSES_FIXTURE` holds. `classes` are the classes of main's kit sheet, sorted. `variables`
+ * are the theme variables that a file of main's kit closure names as text (a comment names `--font-mono`).
+ * Tailwind keeps such a variable in the theme layer, so main's sheet holds it too.
+ */
+export interface MainKitClasses {
+  classes: string[];
+  variables: string[];
+}
+
+/** The fixture of main's kit sheet (`MAIN_KIT_CLASSES_FIXTURE`). */
+export function mainKitClasses(root: string = ROOT): MainKitClasses {
+  const fixture = JSON.parse(readFileSync(path.join(root, MAIN_KIT_CLASSES_FIXTURE), "utf8")) as Record<string, unknown>;
+  const list = (key: string): string[] => {
+    const v = fixture[key];
+    if (!Array.isArray(v) || !v.every((c) => typeof c === "string")) throw new Error(`${MAIN_KIT_CLASSES_FIXTURE} holds no list "${key}".`);
+    return v as string[];
+  };
+  return { classes: list("classes"), variables: list("variables") };
+}
+
+/**
+ * Main's frame stylesheet, for an org off the code-first fact (STU-LAND review P0b of PR 4156). It is
+ * the sheet of `buildFrameCss` with main's classes only, and no file of the kit closure. So a live screen
+ * of such an org keeps main's layout when the kit grows, and `grid-cols-3` or `md:hidden` come only from
+ * the sheet of a code-first org.
+ */
+export async function buildMainFrameCss(root: string = ROOT): Promise<string> {
+  const { classes, variables } = mainKitClasses(root);
+  if (!variables.length) return buildFrameCss([], root, classes);
+  // Tailwind takes an inline candidate as a class only. It keeps a theme variable when a scanned file
+  // names it, so the variables go into one temp file that the build scans.
+  const dir = mkdtempSync(path.join(tmpdir(), "cc-main-kit-"));
+  try {
+    const file = path.join(dir, "variables.txt");
+    writeFileSync(file, `${variables.join("\n")}\n`);
+    return await buildFrameCss([file], root, classes);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The frame runtime of a custom screen (L1a D3), as the build step writes it. */
 export interface ScreenRuntimeBuild {
   /** The minified IIFE of `screenRuntime.ts`. */
   js: string;
-  /** The frame stylesheet of the kit closure. */
+  /** The frame stylesheet of the kit closure, for an org on the code-first fact. */
   css: string;
-  /** The first 16 hex of the SHA-256 of the JS and the CSS. Part of the compile cache key. */
+  /** Main's frame stylesheet (`buildMainFrameCss`), for an org off the code-first fact. */
+  mainCss: string;
+  /** The first 16 hex of the SHA-256 of the JS and the two sheets. Part of the compile cache key. */
   version: string;
   /** Every input of the runtime bundle, relative to the root. */
   inputs: string[];
@@ -219,12 +289,14 @@ export const SCREEN_WORKER_ENTRY = "src/lib/studio/screenCompile.worker.ts";
 
 /** Build the runtime asset: React 19.2.4, `react-dom/client`, the kit and the shims, minified. */
 export async function buildScreenRuntime(root: string = ROOT): Promise<ScreenRuntimeBuild> {
-  const [bundle, css] = await Promise.all([
+  const [bundle, css, mainCss] = await Promise.all([
     buildFrameBundle(`import "./${SCREEN_RUNTIME_ENTRY}";`, root, root, { iconShim: true, minify: true }),
     kitClosure(root).then((files) => buildFrameCss(files, root)),
+    buildMainFrameCss(root),
   ]);
-  const version = createHash("sha256").update(bundle.js).update("\u0000").update(css).digest("hex").slice(0, 16);
-  return { js: bundle.js, css, version, inputs: bundle.inputs };
+  const version = createHash("sha256").update(bundle.js).update("\u0000").update(css).update("\u0000").update(mainCss)
+    .digest("hex").slice(0, 16);
+  return { js: bundle.js, css, mainCss, version, inputs: bundle.inputs };
 }
 
 /**
@@ -355,6 +427,29 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
 }
 
 /**
+ * The selectors of a selector list. A comma splits the list only outside brackets and parentheses, and
+ * never when it is escaped: `.max-w-\[min\(100\%\,calc\(100vw-4rem\)\)\]` is one selector, and
+ * `.x:where(.dark, .dark *)` is one selector too (STU-LAND review P0b of PR 4156).
+ */
+function selectorList(list: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (ch === "\\") i++;
+    else if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      out.push(list.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(list.slice(start));
+  return out;
+}
+
+/**
  * STU-CF-R3 (task 5554). Every class that the utilities layer of the kit stylesheet defines, sorted,
  * with the CSS escapes undone (`.px-2\.5` is `px-2.5`, `.hover\:bg-x:hover` is `hover:bg-x`). The screen
  * compile drops each of these from its own candidates. A screen block that defines a kit class again
@@ -369,7 +464,7 @@ export function kitClassNames(css: string): string[] {
       .replace(/\\(.)/g, "$1");
   for (const block of cssBlocks(css, "@layer utilities")) {
     for (const m of block.matchAll(/(?<=^|[{};])\s*([^{};]+)\{/g)) {
-      for (const sel of m[1].split(",")) {
+      for (const sel of selectorList(m[1])) {
         const lead = /^\s*\.((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[^\\\s.:,>+~[{&])+)/.exec(sel);
         if (lead) out.add(unescape(lead[1]));
       }

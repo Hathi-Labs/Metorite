@@ -351,7 +351,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       const mod = await import("@/lib/studio/screenCompile");
       let runtime;
       try {
-        runtime = await mod.loadScreenRuntime();
+        // STU-LAND review P0b of PR 4156: off the code-first fact the frame reads main's sheet.
+        runtime = await mod.loadScreenRuntime(undefined, job.codeFirst);
       } catch (err) {
         // A load failure is not a fact of the source: the viewer gets a second try (P2-1).
         const text = err instanceof Error ? err.message : String(err);
