@@ -7205,11 +7205,11 @@ Owner words in chat, 2026-12-09: "I agree that founders do not use it ... we sho
 Owning section: **`specs/proactive_agent.md` §13**. Board: the epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709.
 
 1. Mira prepares work across sales, finance, operations, service and internal follow-up: a reply draft, a document, a task. A person approves each act that leaves the company, moves money or writes the books. This restates D131 rule 4 and D124.2. It adds no new gate. An internal act that can be undone stays ungated (D131 "Act and report").
-2. Prepared work lives in the surfaces that exist. They are the email drafts (`email_ai_drafts`), the My Day groups "Needs you" and "Ready for you", and the held card. `pm_decisions` holds an ask to a named second approver. D262 adds no app and no approval stack.
+2. Prepared work lives in the surfaces that exist. They are the email drafts (`email_ai_drafts`), the My Day groups "Needs you" and "Ready for you", and the held card. `pm_decisions` holds an ask to a named second approver. Prepared work adds no app and no approval stack.
 3. **Access, option (a) now.** A routine that reads the books reaches only the admin who connected them (`proactive_loop.md` §8.5). Option (b) is a narrow read: a named role sees named figures from the books. It is a later HIGH slice, with its own decision.
 4. Direction stays optional. D262 adds no Compass app, and a company needs no setup to use Aroh.
 5. Rung 1 is the drafted follow-up on the `no_answer` card.
-6. **The Company map** is a read-only app under "Across teams". It shows the value flow and the connections of the company. The owner and the admins see it first, and each role sees its stretch after option (b). It holds no prepared work. Its side panel opens the work in My Day. Items 2 and 4 still hold for prepared work. Owning section: §13.10. Slices MAP-1 to MAP-6 are tasks 5810 to 5815.
+6. **The Company map** is a read-only app under "Across teams". It shows the value flow and the connections of the company. The owner and the admins see it first, and each role sees its stretch after option (b). Under option (a), only the admin who connected the books sees the figures of a books stretch. It holds no prepared work. Its side panel opens the work in My Day. Items 2 and 4 still hold for prepared work. Owning section: §13.10. Slices MAP-1 to MAP-6 are tasks 5810 to 5815.
 
 **It withdraws the Compass plan of 2026-12-08** (WS-DIR, never merged). This decision flips no flag.
 

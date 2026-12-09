@@ -578,6 +578,8 @@ Two tests run by hand in chat, on the admin's own data, before rung 3. Test A as
 
 D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): `specs/company_direction.md`, its mockup and the slices DIR-1 to DIR-16. Founders do not open an app to set direction. **Direction stays optional.** Mira may say what might be possible when a member asks. Nothing waits on a direction that a person sets. The research stays in `project-docs/research/founder_direction_2026-12.md`.
 
+The value flow of that plan stays, as the read-only Company map (§13.10). It needs no setup and no direction.
+
 ### 13.9 Fences (R7)
 
 - `tests/unit/test_decision_ids.py` fails when two D262 entries merge.
@@ -592,6 +594,8 @@ D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): `specs/com
 ### 13.10 The Company map (D262 item 6)
 
 The Company map is a read-only app under "Across teams". It shows how value flows through the company, and how its records connect. The owner chose this home on 2026-12-09. The owner and the admins see it first. Each role sees its own stretch after option (b) (§13.3).
+
+**Option (a) holds on the map.** A stretch from the books shows its figures only to the admin who connected the books. Another admin sees that stretch with no figures, and one line names who can see them. A stretch from the CRM shows each member the deals that they may open.
 
 **Two views.**
 
