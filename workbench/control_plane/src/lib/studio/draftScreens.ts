@@ -76,7 +76,7 @@ export function screenName(path: string): string {
 
 /**
  * The compile map of a set of files: each text of {@link isScreenSource}. One map serves each
- * screen. `AGENTS.md`, a module file and a value that is not text stay out (L1b-2 D9).
+ * screen. `AGENTS.md`, `listing.json`, a module file and a value that is not text stay out (L1b-2 D9).
  */
 export function compileMap(files: Readonly<Record<string, unknown>>): ScreenFiles {
   const out: Record<string, string> = {};
