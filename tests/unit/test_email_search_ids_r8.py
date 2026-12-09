@@ -505,9 +505,14 @@ class TestThePlan:
             pytest.skip("auto_explain needs a superuser to LOAD it")
         plan = _nested_plans(p.admin_engine, p.org_a, [w["box1"], w["box2"]], WORD,
                              generic=generic)
-        assert "idx_email_messages_account_fts" in plan, plan
-        cond = [ln for ln in plan.splitlines() if "Index Cond" in ln]
-        assert any("account_id = ANY" in ln and "@@" in ln for ln in cond), plan
+        lines = plan.splitlines()
+        at = [i for i, ln in enumerate(lines) if "on idx_email_messages_account_fts" in ln]
+        assert at, plan
+        # The GIN index takes the keyword AND the mailbox: `account_id = ANY
+        # (...)`, or `account_id = ea.id` when the planner drives the scan
+        # from the tenant's mailboxes. Both are index conditions.
+        cond = lines[at[0] + 1]
+        assert "Index Cond" in cond and "@@" in cond and "account_id =" in cond, plan
         # The NULL-vector branch reads the small partial index, not the mailbox.
         assert "idx_email_messages_fts_todo" in plan, plan
         if generic:
