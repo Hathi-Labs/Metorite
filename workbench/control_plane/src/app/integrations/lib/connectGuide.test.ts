@@ -356,7 +356,7 @@ describe("the live poll of the done step", () => {
     expect(src).toMatch(/\}, \[waits\]\);/);
   });
   it("re-reads through the cache seam of the page, with no second fetch path", () => {
-    expect(PAGE_TSX).toMatch(/<ConnectGuideModal[\s\S]*?onPoll=\{invalidateConnections\}/);
+    expect(PAGE_TSX).toMatch(/<ConnectGuideModal[\s\S]*?onPoll=\{refreshConnectionsList\}/);
     const src = readFileSync(join(__dirname, "../components/ConnectGuideModal.tsx"), "utf-8");
     expect(src).not.toMatch(/fetch\(|api\./);
   });
