@@ -2,9 +2,10 @@
 
 The core of ``windows/setup_pipe.py`` is plain Python, so these tests run on
 Linux: the key issuer, the request handler, the client check, the security
-descriptor, the installer SID, the guard seam, the tray click and the
-service wiring. Two tests at the end run the real pipe, on Windows only
-(the ``tally-bridge-windows.yml`` job).
+descriptor, the installer SID, the guard seam, the tray click, the serve
+loop, the setup page after the key ends, and the service wiring. The
+``test_windows_real_*`` tests at the end run the real pipe on Windows only.
+The ``tally-bridge-windows.yml`` job runs them, and a skip there fails it.
 """
 
 from __future__ import annotations
@@ -645,6 +646,185 @@ def test_a_stopped_service_makes_no_pipe():
     assert made == []
 
 
+class _Clients:
+    """Fake pipe ends for ``serve_clients``: a list of client handlers."""
+
+    def __init__(self, handlers) -> None:
+        self.handlers = list(handlers)
+        self.disconnects = 0
+        self.pauses: list[float] = []
+
+    def connect(self) -> bool:
+        return bool(self.handlers)
+
+    def serve(self) -> None:
+        self.handlers.pop(0)()
+
+    def disconnect(self) -> None:
+        self.disconnects += 1
+
+    def stopped(self) -> bool:
+        return not self.handlers
+
+
+def test_a_bad_client_never_ends_the_serve_loop(caplog):
+    issuer = sp.KeyIssuer(clock=Clock())
+    replies: list[bytes] = []
+
+    def bad():
+        raise AttributeError("module 'win32pipe' has no attribute 'SECRET-TEXT'")
+
+    def good():
+        replies.append(sp.answer(sp.REQUEST, True, issuer, PORT))
+
+    fake = _Clients([bad, good])
+    with caplog.at_level(logging.WARNING):
+        sp.serve_clients(
+            fake.connect, fake.serve, fake.disconnect, fake.stopped, issuer, fake.pauses.append
+        )
+    assert issuer.matches(_key_of(replies[0]))  # client 2 got a live key
+    assert fake.disconnects == 2 and fake.pauses == [0.1]
+    assert "A setup pipe client failed (AttributeError)." in caplog.text
+    assert "SECRET-TEXT" not in caplog.text
+
+
+def test_a_client_that_fails_after_its_key_loses_the_key():
+    issuer = sp.KeyIssuer(clock=Clock())
+    earlier = issuer.mint()
+    got = []
+
+    def fails_after_mint():
+        got.append(issuer.mint())
+        raise OSError(232, "The pipe is being closed")
+
+    def fails_before_mint():
+        raise TimeoutError
+
+    fake = _Clients([fails_before_mint])
+    sp.serve_clients(
+        fake.connect, fake.serve, fake.disconnect, fake.stopped, issuer, lambda s: None
+    )
+    assert issuer.matches(earlier)  # no key of its own: the earlier key stays
+    fake = _Clients([fails_after_mint])
+    sp.serve_clients(
+        fake.connect, fake.serve, fake.disconnect, fake.stopped, issuer, lambda s: None
+    )
+    assert not issuer.matches(got[0]) and not issuer.matches(earlier)
+
+
+def test_a_stuck_impersonation_ends_the_serve_loop():
+    issuer = sp.KeyIssuer(clock=Clock())
+
+    def stuck():
+        raise sp._ImpersonationStuck("RevertToSelf failed.")
+
+    def never():  # pragma: no cover - the loop must end before it
+        raise AssertionError("served after a stuck impersonation")
+
+    fake = _Clients([stuck, never])
+    with pytest.raises(sp._ImpersonationStuck):
+        sp.serve_clients(
+            fake.connect, fake.serve, fake.disconnect, fake.stopped, issuer, lambda s: None
+        )
+    assert fake.disconnects == 1 and len(fake.handlers) == 1
+
+
+def test_a_failed_disconnect_does_not_end_the_loop():
+    issuer = sp.KeyIssuer(clock=Clock())
+    served = []
+    fake = _Clients([lambda: served.append(1), lambda: served.append(2)])
+
+    def broken_disconnect():
+        raise OSError(6, "The handle is invalid")
+
+    sp.serve_clients(fake.connect, fake.serve, broken_disconnect, fake.stopped, issuer, print)
+    assert served == [1, 2]
+
+
+#: Each pywin32 name that setup_pipe.py and this file use. On 2026-12-09 a
+#: check against the locked wheel pywin32-312 (cp312, win_amd64, the sha256
+#: of uv.lock) found each name in the binary module (or in the Python module
+#: winerror) and in the typeshed stubs. Check a new name the same way, then
+#: add it here.
+PYWIN32_CHECKED = {
+    "pywintypes": {"OVERLAPPED", "error"},
+    "win32api": {"GetCurrentProcess", "GetCurrentThread"},
+    "win32event": {"CreateEvent", "ResetEvent", "WaitForSingleObject"},
+    "win32file": {
+        "AllocateReadBuffer",
+        "CancelIo",
+        "CreateFile",
+        "GetOverlappedResult",
+        "OPEN_EXISTING",
+        "ReadFile",
+        "WriteFile",
+    },
+    "win32pipe": {"ConnectNamedPipe", "CreateNamedPipe", "DisconnectNamedPipe", "WaitNamedPipe"},
+    "win32security": {
+        "CheckTokenMembership",
+        "ConvertSidToStringSid",
+        "ConvertStringSecurityDescriptorToSecurityDescriptor",
+        "CreateRestrictedToken",
+        "CreateWellKnownSid",
+        "DISABLE_MAX_PRIVILEGE",
+        "GetTokenInformation",
+        "ImpersonateLoggedOnUser",
+        "ImpersonateNamedPipeClient",
+        "LookupAccountName",
+        "OpenProcessToken",
+        "OpenThreadToken",
+        "RevertToSelf",
+        "SDDL_REVISION_1",
+        "SECURITY_ATTRIBUTES",
+        "SidTypeUser",
+        "TOKEN_ASSIGN_PRIMARY",
+        "TOKEN_DUPLICATE",
+        "TOKEN_IMPERSONATE",
+        "TOKEN_QUERY",
+        "TokenGroups",
+        "TokenUser",
+        "WinBuiltinAdministratorsSid",
+    },
+    "win32service": {
+        "CloseServiceHandle",
+        "OpenSCManager",
+        "OpenService",
+        "QueryServiceStatusEx",
+        "SC_MANAGER_CONNECT",
+        "SERVICE_QUERY_STATUS",
+    },
+    "win32ts": {
+        "WTSDomainName",
+        "WTSQuerySessionInformation",
+        "WTSUserName",
+        "WTS_CURRENT_SERVER_HANDLE",
+        "WTS_CURRENT_SESSION",
+    },
+    "winerror": {"ERROR_PIPE_BUSY", "ERROR_PIPE_CONNECTED"},
+}
+
+
+def test_each_pywin32_name_was_checked_against_the_locked_wheel():
+    """The Windows code runs only on Windows, so a wrong name shows nowhere
+    on Linux. An example: ImpersonateNamedPipeClient is in win32security, and
+    win32pipe does not have it. This fence fails on a name that nobody
+    checked."""
+    used: dict[str, set[str]] = {}
+    for path in (ROOT / "tally_bridge" / "windows" / "setup_pipe.py", Path(__file__)):
+        text = path.read_text(encoding="utf-8")
+        for mod, attr in re.findall(
+            r"\b(win32[a-z]+|pywintypes|winerror)\.([A-Za-z_][A-Za-z0-9_]*)", text
+        ):
+            used.setdefault(mod, set()).add(attr)
+    unchecked = {
+        m: sorted(a - PYWIN32_CHECKED.get(m, set()))
+        for m, a in used.items()
+        if a - PYWIN32_CHECKED.get(m, set())
+    }
+    assert not unchecked, unchecked
+    assert "ImpersonateNamedPipeClient" not in used.get("win32pipe", set())
+
+
 def test_a_pipe_failure_ends_the_pipe_thread_only(caplog):
     issuer = sp.KeyIssuer(clock=Clock())
     key = issuer.mint()
@@ -825,7 +1005,7 @@ def test_no_key_reaches_the_log(caplog):
 _PAGE_HARNESS = r"""
 const fs = require("fs");
 const vm = require("vm");
-const [script, stateText] = process.argv.slice(2);
+const [script, stateText, scenario] = process.argv.slice(2);
 const els = {};
 function makeEl(id) {
   const handlers = {};
@@ -851,7 +1031,8 @@ function el(id) { if (!els[id]) { els[id] = makeEl(id); } return els[id]; }
 globalThis.document = {
   getElementById: el,
   querySelector() { return null; },
-  querySelectorAll() { return []; },
+  // One back button, so a test can step back from the confirm card to the code card.
+  querySelectorAll(sel) { return sel === "[data-back]" ? [el("back-button")] : []; },
   createElement(tag) { return makeEl("new-" + tag); },
 };
 let nextId = 1;
@@ -883,7 +1064,15 @@ function snap() {
   await flush();
   const before = snap();
   phase = "ended";
-  el("save-companies").click();
+  if (scenario === "back") {
+    // The key ends on the confirm card. Back then shows the code card, and
+    // the clock of the code must not start again.
+    el("link-confirm").click();
+    await flush();
+    el("back-button").click();
+  } else {
+    el("save-companies").click();
+  }
   await flush();
   const afterSave = snap();
   // A timer that fires after the end must not start anything again.
@@ -904,7 +1093,7 @@ def _page_state(link_mode: str) -> dict:
     return state
 
 
-def _run_page(tmp_path: Path, state: dict) -> dict:
+def _run_page(tmp_path: Path, state: dict, scenario: str = "save") -> dict:
     import json
     import shutil
     import subprocess
@@ -916,7 +1105,7 @@ def _run_page(tmp_path: Path, state: dict) -> dict:
     harness.write_text(_PAGE_HARNESS, encoding="utf-8")
     script = ROOT / "tally_bridge" / "setup" / "static" / "setup.js"
     out = subprocess.run(
-        [node, str(harness), str(script), json.dumps(state)],
+        [node, str(harness), str(script), json.dumps(state), scenario],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -945,6 +1134,14 @@ def test_the_end_of_the_key_stops_the_link_poll_and_the_clock(tmp_path):
     assert got["afterTimers"]["banner"] == ENDED_SENTENCE
 
 
+def test_an_ended_page_starts_no_clock_on_the_code_card(tmp_path):
+    got = _run_page(tmp_path, _page_state("waiting_confirm"), scenario="back")
+    assert got["before"]["timers"] == 0  # the confirm card has no clock
+    assert ["POST", "/setup/api/link/confirm", "ended"] in got["calls"]
+    assert got["afterSave"]["timers"] == 0
+    assert got["afterSave"]["banner"] == ENDED_SENTENCE
+
+
 def test_the_page_says_it_ended_in_one_place():
     text = (ROOT / "tally_bridge" / "setup" / "static" / "setup.js").read_text(encoding="utf-8")
     assert text.count(ENDED_SENTENCE) == 1
@@ -961,7 +1158,18 @@ def test_the_page_says_it_ended_in_one_place():
 windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="named pipes exist on Windows only"
 )
-WINDOWS_REAL_TESTS = 7
+WINDOWS_REAL_TESTS = 8
+NETWORK_SID = "S-1-5-2"
+
+
+def _token_groups() -> list[str]:
+    """The groups of the runner's token, as "SID attributes" lines."""
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    groups = win32security.GetTokenInformation(token, win32security.TokenGroups)
+    return [f"{win32security.ConvertSidToStringSid(sid)} 0x{attrs:x}" for sid, attrs in groups]
 
 
 def _test_path() -> str:
@@ -1020,7 +1228,7 @@ def _restricted_token():
     )
     admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
     return win32security.CreateRestrictedToken(
-        own, win32security.DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None
+        own, win32security.DISABLE_MAX_PRIVILEGE, ((admins, 0),), (), ()
     )
 
 
@@ -1123,6 +1331,17 @@ def test_windows_real_pipe_client_refuses_a_server_that_is_not_the_service():
     finally:
         done.set()
         thread.join(5)
+
+
+@windows_only
+def test_windows_real_runner_token_has_no_network_sid():
+    """The DACL denies NETWORK (S-1-5-2). A runner token with that group
+    would fail the real pipe tests with "access denied" for that reason only.
+    This test names the cause and prints the groups of the token."""
+    groups = _token_groups()
+    assert not any(g.split()[0] == NETWORK_SID for g in groups), (
+        "The runner token holds NETWORK, which the pipe DACL denies. Groups:\n" + "\n".join(groups)
+    )
 
 
 @windows_only

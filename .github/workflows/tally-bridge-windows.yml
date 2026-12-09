@@ -90,7 +90,7 @@ jobs:
           $code = $LASTEXITCODE
           Write-Output $out
           if ($code -ne 0) { Write-Error "The real setup pipe tests failed (exit $code)."; exit 1 }
-          if ($out -notmatch '(?m)(^|\s)7 passed' -or $out -match 'skipped') { Write-Error "The real setup pipe tests did not all pass."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)8 passed' -or $out -match 'skipped') { Write-Error "The real setup pipe tests did not all pass."; exit 1 }
 
       - name: The BC truststore and bc.bin DPAPI cases must pass, not skip
         shell: pwsh

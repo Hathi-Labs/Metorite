@@ -126,7 +126,8 @@
       li.classList.toggle("done", i >= 0 && i < at);
       li.classList.toggle("now", i >= 0 && i === at);
     });
-    if (next === "code") { startClock(); } else { stopClock(); }
+    // CONN-7h: an ended page starts no clock again.
+    if (next === "code" && !ended) { startClock(); } else { stopClock(); }
     if (next === "domain") { window.setTimeout(function () { if (linkOn()) { $("link-domain").focus(); } }, 0); }
     if (next === "bc") { window.setTimeout(function () { $("bc-server").focus(); }, 0); }
     if (next === "confirm") { window.setTimeout(function () { $("link-confirm-name").focus(); }, 0); }

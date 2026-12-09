@@ -3,8 +3,11 @@
 The tray click used to run ``setup-link`` with a consent prompt (UAC),
 because that command replaces the setup secret in ``secrets.bin``, and only
 SYSTEM and the administrators may write that file. The owner rule (answer
-f30dc178, 2026-12-09): the person who installed the program and the PC
-administrators open setup with no prompt.
+f30dc178, 2026-12-09): the person who installed the program opens setup with
+no prompt. So does an administrator whose token is elevated or has UAC off.
+An administrator with a filtered token (UAC on, not elevated) holds the
+administrators group as deny-only, so the DACL refuses that person, and the
+tray shows the consent prompt. That gap is open on purpose.
 
 So the service (SYSTEM) serves a local named pipe. A click asks the pipe, and
 the service gives back the setup address with a NEW key. The key:
@@ -31,8 +34,8 @@ user who is signed in to the session of the installer. The service reads it at
 start. With no recorded SID, the pipe admits the administrators only.
 
 The core is plain Python, so a test on Linux covers it: ``KeyIssuer``,
-``answer``, ``client_allowed``, ``valid_sid``, ``pipe_sddl``, the SID file and
-``SetupPipe``. The pywin32 parts import pywin32 inside their functions, and
+``answer``, ``client_allowed``, ``valid_sid``, ``pipe_sddl``, the SID file,
+``open_with_retry``, ``serve_clients`` and ``SetupPipe``. The pywin32 parts import pywin32 inside their functions, and
 only Windows runs them.
 """
 
@@ -163,6 +166,9 @@ class KeyIssuer:
         self._lock = threading.Lock()
         self._digest: str | None = None
         self._ends = 0.0
+        #: The count of keys made. The serve loop reads it to know whether a
+        #: client that failed got a key.
+        self.minted = 0
 
     def mint(self) -> str:
         """A new key. It revokes every earlier pipe key."""
@@ -170,6 +176,7 @@ class KeyIssuer:
         with self._lock:
             self._digest = token_sha256(key)
             self._ends = self._clock() + self._life_s
+            self.minted += 1
         return key
 
     def revoke(self) -> None:
@@ -316,6 +323,38 @@ def open_with_retry[T](
     return None
 
 
+def serve_clients(
+    connect: Callable[[], bool],
+    serve_client: Callable[[], None],
+    disconnect: Callable[[], None],
+    stopped: Stopped,
+    issuer: KeyIssuer,
+    pause: Callable[[float], None] = time.sleep,
+) -> None:
+    """CONN-7h: the loop of the pipe server, one client at a time. One bad
+    client never ends the server: its error goes to the log by class only,
+    the key that it got (if any) is revoked, and its end of the pipe closes.
+    ``_ImpersonationStuck`` ends the loop, because a thread that may still
+    act as a client must not serve again (fail closed)."""
+    while not stopped():
+        before = issuer.minted
+        try:
+            if not connect():
+                break
+            serve_client()
+        except _ImpersonationStuck:
+            raise
+        except Exception as exc:
+            log.warning("A setup pipe client failed (%s).", type(exc).__name__)
+            if issuer.minted != before:
+                issuer.revoke()
+            # The pause stops a fault that repeats from using all of a CPU.
+            pause(0.1)
+        finally:
+            with contextlib.suppress(Exception):
+                disconnect()
+
+
 # --- Windows only ------------------------------------------------------------------
 
 PIPE_ACCESS_DUPLEX = 0x00000003
@@ -380,10 +419,10 @@ def _client_identity(handle) -> tuple[str, bool]:  # pragma: no cover - Windows
     group enabled. It reads the token of the client, then reverts."""
     import pywintypes
     import win32api
-    import win32pipe
     import win32security
 
-    win32pipe.ImpersonateNamedPipeClient(handle)
+    # pywin32 puts ImpersonateNamedPipeClient in win32security, not win32pipe.
+    win32security.ImpersonateNamedPipeClient(handle)
     try:
         token = win32security.OpenThreadToken(
             win32api.GetCurrentThread(), win32security.TOKEN_QUERY, True
@@ -459,7 +498,6 @@ def serve_pipe(
     client, so no gap lets another process take the name. *path* and *owner*
     are for a test only. When the name is taken, it tries again
     (``open_with_retry``)."""
-    import pywintypes
     import win32event
     import win32pipe
     import win32security
@@ -490,19 +528,13 @@ def serve_pipe(
         " and the person who installed the program" if installer_sid else "",
     )
     try:
-        while not stopped():
-            try:
-                if not _connect(handle, event, stopped):
-                    break
-                _serve_one(handle, event, issuer, port, installer_sid)
-            except (pywintypes.error, TimeoutError, OSError) as exc:
-                # One bad client never ends the server. The pause stops a
-                # fault that repeats from using all of a CPU.
-                log.warning("A setup pipe client failed (%s).", type(exc).__name__)
-                time.sleep(0.1)
-            finally:
-                with contextlib.suppress(pywintypes.error):
-                    win32pipe.DisconnectNamedPipe(handle)
+        serve_clients(
+            lambda: _connect(handle, event, stopped),
+            lambda: _serve_one(handle, event, issuer, port, installer_sid),
+            lambda: win32pipe.DisconnectNamedPipe(handle),
+            stopped,
+            issuer,
+        )
     finally:
         handle.Close()
         event.Close()
