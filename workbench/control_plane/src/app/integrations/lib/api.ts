@@ -37,6 +37,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
+import { connectGuideOf } from "./connectGuide";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import {
   MODEL_FAILED,
@@ -108,6 +109,20 @@ export async function getLinkConnectorsFlag(): Promise<boolean> {
     const res = await fetch("/api/integrations/connections", { cache: "no-store" });
     if (!res.ok) return false;
     return linkFlagOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * LCJ-1: true when `CONNECT_GUIDE_ORGS` holds the org. The connections read
+ * carries it. Any failure reads as false, so the Add menu stays as it was.
+ */
+export async function getConnectGuideFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return connectGuideOf(await res.json().catch(() => null));
   } catch {
     return false;
   }

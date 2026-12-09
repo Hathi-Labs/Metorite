@@ -298,6 +298,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
+    # local connector in the Add menu of an org. The owner previews them
+    # first, so only the owner writes it.
+    "CONNECT_GUIDE_ORGS",
     # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
     # doors answer with no sign-in. It opens a surface to the internet for the
     # org, so only the owner writes it.

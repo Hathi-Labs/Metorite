@@ -680,6 +680,18 @@ fences it.
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
 
+`CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
+(`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
+connections read sends `connect_guide: true`. The Add menu of Connections then
+shows "Connect Tally" and "Connect Business Central (on-premises)". `*` lists
+every org, and the default is empty. Empty sends `false`, and the Add menu does
+not change. The entries also need `LINK_CONNECTOR_ORGS`.
+
+The one reader of `CONNECT_GUIDE_ORGS` is
+`gateway.routes.integrations_connections.connect_guide_allowed`, and only the
+gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the

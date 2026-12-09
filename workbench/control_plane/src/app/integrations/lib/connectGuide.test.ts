@@ -1,0 +1,206 @@
+// LCJ-1 (task 5677): the guide of Connect Tally and Connect Business Central.
+// The step lists, "Copy these steps", the Add-menu entries, the live line and
+// the name match with SETUP_GUIDE.md and the setup page of the connector.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { productName } from "@/lib/brand";
+
+import { GuideSteps, GuideTrouble } from "../components/ConnectGuideModal";
+import {
+  PICTURE_SLOTS,
+  bcSteps,
+  connectGuideOf,
+  copyText,
+  guideEntries,
+  liveLine,
+  tallySteps,
+  troubleItems,
+} from "./connectGuide";
+import type { Connection } from "./connections";
+
+const REPO = join(__dirname, "../../../../../..");
+const BRIDGE = join(REPO, "apps/connectors/tally_bridge");
+const GUIDE = readFileSync(join(BRIDGE, "SETUP_GUIDE.md"), "utf-8");
+const PAGE = readFileSync(join(BRIDGE, "tally_bridge/setup/static/setup.html"), "utf-8");
+const PAGE_TSX = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+const noop = () => undefined;
+
+/** The two files name the product "Metorite". The page puts the brand in its place. */
+const asFiles = (name: string) => name.replaceAll(productName(), "Metorite");
+
+/** The `<h1>` texts of setup.html, in order, with the tags taken out. */
+function pageHeadings(): string[] {
+  return [...PAGE.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((m) => m[1].replace(/<[^>]+>/g, "").trim());
+}
+
+describe("the Tally steps", () => {
+  it("are 8 short steps, each with a name and a text", () => {
+    const steps = tallySteps();
+    expect(steps).toHaveLength(8);
+    for (const s of steps) {
+      expect(s.name.length).toBeGreaterThan(0);
+      expect(s.text.split(/\s+/).length).toBeLessThanOrEqual(30);
+    }
+  });
+  it("puts the picture slot on step 3, the Tally setting, with no picture yet", () => {
+    expect(tallySteps()[2].name).toBe("Turn on the Tally connection");
+    expect(tallySteps()[2].picture).toBe("tally-server-setting");
+    expect(PICTURE_SLOTS["tally-server-setting"]).toBeNull();
+    const html = renderToStaticMarkup(createElement(GuideSteps, { kind: "tally", downloadHref: null, onCopy: noop }));
+    expect(html).not.toContain("<img");
+  });
+  it("name the product through the brand layer", () => {
+    expect(tallySteps().map((s) => s.name)).toContain(`What may ${productName()} read?`);
+  });
+});
+
+describe("the Business Central steps", () => {
+  it("are their own list, with the web service key and Test connection", () => {
+    const steps = bcSteps();
+    expect(steps.map((s) => s.name)).toContain("Get a web service key");
+    expect(steps.map((s) => s.text).join(" ")).toContain("Test connection");
+    expect(steps.map((s) => s.name)).not.toContain("Turn on the Tally connection");
+  });
+});
+
+describe("the step names match SETUP_GUIDE.md and the setup page", () => {
+  it("each Tally step before the wizard is a bold lead of SETUP_GUIDE.md", () => {
+    for (const s of tallySteps().filter((x) => !x.card)) {
+      expect(GUIDE, s.name).toContain(`**${asFiles(s.name)}.**`);
+    }
+  });
+  it("each Tally card step is a numbered heading of SETUP_GUIDE.md, in order", () => {
+    const headings = [...GUIDE.matchAll(/^### \d+\. (.+)$/gm)].map((m) => m[1].trim());
+    const cards = tallySteps().filter((x) => x.card).map((x) => asFiles(x.name));
+    let at = -1;
+    for (const name of cards) {
+      const next = headings.indexOf(name);
+      expect(next, name).toBeGreaterThan(at);
+      at = next;
+    }
+  });
+  it("each card step of both kinds is a card heading of the setup page, in order", () => {
+    const headings = pageHeadings();
+    for (const steps of [tallySteps(), bcSteps()]) {
+      let at = -1;
+      for (const name of steps.filter((x) => x.card).map((x) => asFiles(x.name))) {
+        const next = headings.indexOf(name);
+        expect(next, name).toBeGreaterThan(at);
+        at = next;
+      }
+    }
+  });
+});
+
+describe("Copy these steps", () => {
+  it("is the numbered list as text, with the download link", () => {
+    const text = copyText("tally", "https://mcp.example.test/connectors/download/installer");
+    const lines = text.split("\n");
+    expect(lines[0]).toBe(`Connect TallyPrime to ${productName()}`);
+    expect(lines[1]).toBe("Download the program: https://mcp.example.test/connectors/download/installer");
+    expect(lines.slice(2)).toHaveLength(8);
+    expect(lines[2]).toMatch(/^1\. Pick the machine\. /);
+    expect(lines[9]).toMatch(/^8\. Connected\. /);
+  });
+  it("has no download line with no address", () => {
+    expect(copyText("tally", null)).not.toContain("Download");
+    expect(copyText("business-central", null).split("\n")[0]).toBe(
+      `Connect Business Central (on-premises) to ${productName()}`,
+    );
+  });
+});
+
+describe("the Download button", () => {
+  it("shows only when the page passes an address (`link_download`)", () => {
+    const on = renderToStaticMarkup(
+      createElement(GuideSteps, { kind: "tally", downloadHref: "https://x.test/installer", onCopy: noop }),
+    );
+    const off = renderToStaticMarkup(createElement(GuideSteps, { kind: "tally", downloadHref: null, onCopy: noop }));
+    expect(on).toContain(">Download<");
+    expect(on).toContain('href="https://x.test/installer"');
+    expect(off).not.toContain(">Download<");
+    expect(off).toContain("Copy these steps");
+  });
+  it("is passed only with the download signal of the connections read", () => {
+    expect(PAGE_TSX).toMatch(/<ConnectGuideModal[\s\S]*?download=\{linkOn && downloadFlag\.data === true\}/);
+  });
+});
+
+describe("Having trouble?", () => {
+  it("lists the four top causes of Tally", () => {
+    expect(troubleItems("tally").map((t) => t.problem)).toEqual([
+      "Windows warns about the program",
+      "TallyPrime is not found",
+      "The code ended",
+      "No company shows",
+    ]);
+    expect(renderToStaticMarkup(createElement(GuideTrouble, { kind: "tally" }))).toContain("Having trouble?");
+  });
+});
+
+describe("the Add-menu entries", () => {
+  it("show only with both signals", () => {
+    expect(guideEntries(true, true).map((e) => e.label)).toEqual([
+      "Connect Tally",
+      "Connect Business Central (on-premises)",
+    ]);
+    expect(guideEntries(true, false)).toEqual([]);
+    expect(guideEntries(false, true)).toEqual([]);
+    expect(guideEntries(false, false)).toEqual([]);
+  });
+  it("read `connect_guide` of the connections read, and anything else is off", () => {
+    expect(connectGuideOf({ connect_guide: true })).toBe(true);
+    expect(connectGuideOf({ connect_guide: "true" })).toBe(false);
+    expect(connectGuideOf({})).toBe(false);
+    expect(connectGuideOf(null)).toBe(false);
+  });
+  it("sit after Pair a local connector, which keeps its own gate", () => {
+    const pair = PAGE_TSX.indexOf('label: "Pair a local connector"');
+    const guides = PAGE_TSX.indexOf("...guides.map(");
+    expect(pair).toBeGreaterThan(-1);
+    expect(guides).toBeGreaterThan(pair);
+    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, guideFlag\.data === true\)/);
+    expect(PAGE_TSX).toMatch(/useCachedResource\([^)]*getConnectGuideFlag/);
+  });
+});
+
+describe("the live line after the approval", () => {
+  const row = (status: string, extra: Partial<Connection> = {}): Connection =>
+    ({
+      id: "mcp:tally-office-pc",
+      kind: "mcp",
+      status,
+      last_error: null,
+      last_sync_at: null,
+      detail: { name: "tally-office-pc", transport: "link", machine: "OFFICE-PC", notice_accepted_at: "2026-12-09T10:00:00Z" },
+      ...extra,
+    }) as unknown as Connection;
+  const now = Date.parse("2026-12-09T10:02:00Z");
+
+  it("waits while the row waits, or is not read yet", () => {
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", null, now)).toBe("Waiting for OFFICE-PC to confirm…");
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("needs_reconnect")], now)).toBe(
+      "Waiting for OFFICE-PC to confirm…",
+    );
+  });
+  it("says Connected when the row is connected", () => {
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("connected")], now)).toBe(
+      "Connected. TallyPrime is open.",
+    );
+    expect(liveLine("business-central", "OFFICE-PC", "tally-office-pc", [row("connected")], now)).toBe(
+      "Connected. Business Central answers.",
+    );
+  });
+  it("takes the line of the list for a closed TallyPrime and an old wait", () => {
+    expect(
+      liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("error", { last_error: "link_source_down" })], now),
+    ).toBe("TallyPrime is closed on OFFICE-PC.");
+    expect(
+      liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("needs_reconnect")], Date.parse("2026-12-09T10:30:00Z")),
+    ).toBe("Pair this machine again.");
+  });
+});
