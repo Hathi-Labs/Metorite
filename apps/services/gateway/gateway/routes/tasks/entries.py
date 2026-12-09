@@ -620,8 +620,8 @@ def _twin_rank(row: str) -> str:
 
 
 def _twin_of(twin: str, row: str) -> str:
-    """True when *twin* is another of my invites of the meeting of *row*, and it
-    may hide *row*. Only a trusted row on the grid hides: a row of "New
+    """True when *twin* is another of my invites of the meeting of *row* (one
+    UID, one instance and one organizer), and it may hide *row*. Only a trusted row on the grid hides: a row of "New
     invites" that I did not add, a dismissed row and a failed sender never do.
     A cancelled twin still hides, so the struck meeting never gives way to a
     live copy of another sender."""
@@ -629,6 +629,9 @@ def _twin_of(twin: str, row: str) -> str:
         f"{twin}.organization_id = {row}.organization_id "
         f"AND {twin}.owner_email = :me AND {twin}.kind = 'invite' "
         f"AND {twin}.id <> {row}.id AND {_same_event(twin, row)} "
+        # Review P1: a meeting of another organizer with the same UID is
+        # another meeting. It shows beside this one, and it hides nothing.
+        f"AND {twin}.organizer_email = {row}.organizer_email "
         f"AND {trusted_invite(twin)} "
         f"AND (COALESCE({twin}.invite_list, 'grid') = 'grid' "
         f"OR {twin}.member_choice IS NOT DISTINCT FROM 'added') "
@@ -653,7 +656,8 @@ _LINKED_MAIL = (
     "AND i.organization_id = e.organization_id AND i.owner_email = :me AND i.kind = 'invite' AND i.mail_message_id IS NOT NULL "
     f"AND ((e.connection_id IS NOT NULL AND {_invite_of('i', 'e')}) "
     "OR (e.kind = 'invite' AND e.mail_message_id IS NULL AND i.id <> e.id "
-    f"AND {_same_event('i', 'e')} AND {trusted_invite('i')})) "
+    f"AND {_same_event('i', 'e')} AND i.organizer_email = e.organizer_email "
+    f"AND {trusted_invite('i')})) "
     "ORDER BY (i.recurrence_id IS NULL), i.created_at, i.id LIMIT 1)"
 )
 

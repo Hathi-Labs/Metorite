@@ -28,6 +28,9 @@ mail goes out.
   ``test_r8_a_checked_sender_and_a_higher_sequence_rank_first``.
 * M9. ``invite_reply.py``: drop ``_NOT_TWIN_INVITE`` from ``_ANSWERABLE_SQL``.
   ``test_r8_a_hidden_twin_is_not_answerable_and_takes_the_answer``.
+* M10. ``entries.py``: drop the organizer from ``_twin_of``, or
+  ``invite_reply.py``: drop it from ``_STORE_SQL``.
+  ``test_r8_a_meeting_of_another_organizer_with_the_uid_hides_nothing``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -747,3 +750,33 @@ async def test_r8_a_waiting_or_untrusted_row_never_hides_a_row_on_the_grid(mail)
     add(STRANGER, "t@x.test")
     add("other@spam.test", "t@x.test")
     assert sorted(r["title"] for r in await _read(mail, ANA)) == ["Colleague", "One", "Two"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_meeting_of_another_organizer_with_the_uid_hides_nothing(mail) -> None:
+    """Review P1: a known person who learned the UID mails their own meeting
+    with it, a higher SEQUENCE and a checked sender. It is another meeting."""
+    from acb_common.db import tenant_session
+    from gateway.routes.tasks import invite_reply
+
+    await _apply(mail, ics(title="Real"))
+    other = ics(seq=9, host=BOB, title="Other", start="DTSTART:20261120T150000Z",
+                end="DTEND:20261120T160000Z")
+    assert await _apply(mail, other, sender=BOB) == "added"
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET sender_auth = 'pass' "
+                       "WHERE owner_email = :m AND invite_sender = :b"), {"m": ANA, "b": BOB})
+    assert sorted(r["title"] for r in await _read(mail, ANA)) == ["Other", "Real"]
+    rows = {r.title: r for r in _stored(mail)}
+    who = {"org": mail.org, "me": ANA}
+    async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
+        assert (await db.execute(text(invite_reply._ANSWERABLE_SQL),
+                                 who | {"entry": str(rows["Real"].id)})).first() is not None
+        await db.execute(text(invite_reply._STORE_SQL), who | {
+            "entry": str(rows["Other"].id), "answer": "declined", "sequence": 9})
+    with mail.p.admin_engine.connect() as c:
+        got = dict(c.execute(text(
+            "SELECT entry_id::text, rsvp FROM calendar_entry_attendees "
+            "WHERE member_email = :m"), {"m": ANA}).fetchall())
+    assert got == {str(rows["Real"].id): "needs_action", str(rows["Other"].id): "declined"}

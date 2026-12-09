@@ -73,6 +73,7 @@ _STORE_SQL = (
     "AND e.organization_id = s.organization_id AND e.owner_email = :me "
     "AND (e.id = s.id OR (e.kind = 'invite' AND s.kind = 'invite' "
     f"AND e.ical_uid IS NOT NULL AND {entries._same_event('e', 's')} "
+    "AND e.organizer_email = s.organizer_email "
     "AND COALESCE(e.ical_sequence, 0) <= :sequence)) "
     "AND a.organization_id = e.organization_id AND a.entry_id = e.id "
     "AND a.member_email = :me")
