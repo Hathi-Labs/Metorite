@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 474 and 724.
 
-**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, branch `mt-f4ce39a1-run-plan`, task 1049. It is not merged yet. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, branch `mt-bedc23fc-affects-notes`, task 859. It is not merged yet. SW-16b (the write fence) is open.**
+**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, task 1049. PR 2774 merged it, with migration 481. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, task 859. PR 2163 merged it, with migration 554. SW-16b (the write fence) is open, and its audit of 2026-12-09 is GO (task 2298).**
 
 **SW-64 (a steer reaches a running agent, task 5462) is merged and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08 (PR 4047, `0ac34706e3`). Migration 655 adds `pm_agent_run_notices`. EOS-3 (one message to many runs, task 5463) is built and dark behind the same flag, with no migration, 2026-12-08, not merged. SW-64b (task 5620) is merged in PR 4069 (`49a78acc67`), and dark behind the same flag. It adds the card line "Steer not read" and one bell to the sender.**
 
@@ -93,7 +93,7 @@
 
 **SW-50 (the box on each run, task 1883): the server half is built, 2026-12-04, not merged.** The run wire and `get_agent_run` give `box`. It adds no migration and no flag. The card words wait for an AMR lane.
 
-**SW-45 (own apps in `my_work` and the claim scope, task 1878) is built and dark behind `AGENT_CLAIM_SCOPE_MODES`, 2026-11-26, branch `sw45-own-apps`. It is not merged yet.**
+**SW-45 (own apps in `my_work` and the claim scope, task 1878) is built and dark behind `AGENT_CLAIM_SCOPE_MODES`, 2026-11-26. PR 2555 merged it.**
 
 **P9 (§3.10, §5.10, D183) was planned on 2026-11-06.** **Only the code part of SW-44 (item 4) is built, and it is dark (2026-11-07). SW-63 is built. SW-53 (GitHub per organization) is built and dark, 2026-11-07. Its backfill is not built.**
 
@@ -2590,16 +2590,57 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-16b · Agents split work inside a fence
 
+- **Status.** Open. Audited 2026-12-09 against `2706d4054c` (task 2298). SW-2 (#1192), SW-14 (#1295), SW-16a (#1955), SW-45 (#2555) and SW-18a (#2094) are on main.
 - **Scope.**
-  1. **The write fence, behind a flag.** An agent run may change only the task it holds, that task's descendants, and a comment on the direct parent. For anything else it makes a new task.
-  2. **Fan-out once.** The protocol tells agents to key each subtask `<parent short_id>:<step>` with `create_task`'s `idempotency_key`.
-- **Done when.** An agent that holds A makes A1 and A2, and sets A2 blocked by A1. The same agent gets 403 on sibling task B, and the text names the fence. A retried fan-out makes no second tree.
-- **Fence.** R8 route tests, an edge test for the tools, and a test for the retried fan-out.
-- **Risk.** HIGH (a write authority rule). **Gate.** AGENT-SAFE. **Depends on.** SW-16a. **Metorite:** task 2298.
+  1. **The flag.** `AGENT_WRITE_FENCE_ORGS` is a per-org list in `flag_registry.py`. It holds organization ids with a comma between them, or `*`. Empty means off, and that is the default. A SIGHUP reload applies a change. The one reader is `write_fence.fence_on(organization_id)`. It reads `get_settings()` on each call. The organization comes from the session, never from the request (R5).
+  2. **Who the fence holds.** The fence applies only to a signed MCP agent that holds a task. `relations.session_hold_binds(user)` gives the binds of the caller. It gives `None` for a person, and for an agent with no `mcp:` stamp or no connection. The gateway never fences a caller with `None`.
+  3. **The held tasks.** A held task is the task of an open run that `relations.held_run_sql` matches for the caller. The rule needs the same member, client stamp and connection, a session key that is equal or NULL, and a live connection. When one session holds more than one task, the fence is the union of them. An agent that holds no task is not fenced.
+  4. **Inside the fence.** A task is inside the fence when it is a held task or a descendant of one. The check climbs from the task through `parent_task_id` in one recursive query. The climb stops after `core.MAX_DEPTH` (50) steps, and a task past the cap is outside. The climb reads each row, because each route already loads the task through the visibility seam.
+  5. **The order.** Each route checks the fence after its visibility load. The check comes before any other refusal and before any write. So a hidden task still answers 404, never 403.
+  6. **The routes.** The table below gives the rule of each route while the fence applies.
+  7. **The refusal.** The gateway answers 403 with the detail `{"error": "outside_write_fence", "message": ...}` and writes nothing. The message is: "The write fence of this agent session refuses this change. Change only the tasks that you hold and their subtasks. Comment only on their direct parents. Make a new task for other work."
+  8. **The edge.** `_written` in `agent_edge/tools.py` maps this coded 403 to the fixed text `TEXT_WRITE_FENCE`. The map sits at the top of `_written`, as the archived 409 of ARC-2b does. Every write tool then names the fence with no map of its own. The edge never sends the text of the gateway.
+  9. **Fan-out once.** `prompts._work_steps` gains one step: "To split the work, make each subtask with create_task under the task that you hold. Send idempotency_key as the short_id of the parent, a colon and the step, for example mt-ca6db440:2. A retry then gives back the first subtask." The description of `create_task` says the same in one sentence. The gateway and the idempotency slot do not change. `PROTOCOL_LINES` and `PROTOCOL_VERSION` do not change, because SW-60 keeps the sixth line.
+
+| Route | Tools | Rule while fenced |
+|---|---|---|
+| `PATCH /projects/tasks/{task_id}` | `update_task`, `set_task_status`, `update_tasks` | The task is inside |
+| `POST /projects/tasks/{task_id}/move` | `update_task` with `parent_task_id` | The task and the new parent are inside. A null parent counts as outside |
+| `POST /projects/tasks/move` | `move_tasks` | Each id of `task_ids` is inside. The check runs after `_plan` |
+| `PUT .../assignees`, `POST .../refs`, `PUT .../epic-contract`, `POST .../check-result`, `POST .../attachments`, `POST .../archive-request`, `POST .../agent-delete` | `set_assignees`, `add_task_reference`, `update_task`, `report_check`, `upload_task_image`, `request_task_archive`, `delete_task` | The task is inside |
+| `POST /projects/tasks` | `create_task` | No parent: always allowed. With a parent: the parent is inside. The check follows `_refuse_agent_parent` in `create_task_in` |
+| `POST .../comments`, `PATCH` and `DELETE /projects/comments/{activity_id}` | `add_comment`, `update_comment`, `delete_comment` | The task of the comment is inside, or it is the direct parent of a held task |
+| `POST .../links` | `add_task_link` | The owned end is inside. For `blocks`, the owned end is the target, which is the task that waits. For `affects`, `relates_to` and `duplicates`, it is the source |
+| `DELETE .../links/{link_id}` | `remove_task_link` | The same owned-end rule. The route first reads the link row through the far-end visibility clause, so a hidden far end still answers 404 |
+
+  The gateway never fences these routes: the claim, `POST .../agent-runs`, each `/projects/agent-runs/{run_id}/...` route, `POST /projects/tasks/move/preview`, the `/projects/nodes` routes, sequences, reservations, the request ask, box health and Studio.
+- **Seams.** One new module, `gateway/routes/projects/write_fence.py`, holds `fence_on`, `check_task`, `check_parent`, `check_comment` and `check_link`. It imports the held-run rule from `relations.py`. The slice makes `_held_run_sql` and `_session_hold_binds` public there, and it keeps one copy of the rule.
+- **Not in scope.**
+  - A project or node write.
+  - A descendant that another session holds. The fence decides by the tree only, and SW-4 owns the lease rule.
+  - The claim of a second task. The claim gate of EA-14a and SW-45 rules it.
+  - The fence is a rule for agents that cooperate. It is not a boundary against an agent that holds the token (see SW-34b).
+- **Flip risk.** An orchestrator session can hold its own task and update the tasks that it dispatched (SW-108b-1, §5.13). While the flag is on, those updates get 403. The owner sees this case before a flip.
+- **Done when.**
+  - R8, flag on: an agent that holds A makes A1 and A2 under A and sets A2 blocked by A1. Each call answers 2xx.
+  - R8, flag on: the same agent gets 403 `outside_write_fence` from `update_task` on sibling B. The tool text holds "write fence", and B does not change.
+  - R8: the same fan-out again, with the same keys, gives `created: false` for A1 and A2. A still has two subtasks and one link.
+  - R8, flag on: a comment on the parent of A answers 201. A comment on the parent of that parent answers 403.
+  - R8, flag on: `X blocks A1` with X outside answers 201. `A1 blocks B` answers 403. An `affects` link from A1 to B answers 201.
+  - R8, flag on: `create_task` under B answers 403. With no parent, it answers 201.
+  - R8, flag on: `update_tasks` with A1 and B changes A1. B fails with the fence text, and its `tried` is true.
+  - R8, flag on: a person changes B, and an agent that holds no task changes B.
+  - R8, flag off: the agent that holds A changes B.
+  - R8, flag on: a task that the agent cannot see answers 404, not 403.
+  - R8, flag on: one session that holds A and C changes a subtask of each.
+  - R8, flag on, with SW-7 keys: a second session of the same connection that holds nothing changes B.
+- **Fence.** `tests/unit/test_agent_write_fence_r8.py` is new. It runs R8 with `pytestmark = _DB_GATE`, and a database-free half tests the edge text. `test_mcp_edge_prompts.py` covers the step, and `test_flag_reload.py` gains one case for the flag. Add the new file to `r8.must_run` in `tests/fences.json`. Add the flag paragraph to `docs/flag_reload.md`. Then run `scripts/sort_fence_lists.py`.
+- **Rung.** Multi-agent safety (§5.0 item 6), the rung of SW-16 to SW-27. The demo: with the flag on for one org, an agent splits its task into two subtasks. Its change to a sibling task then gets the fence text. The demo waits for the flip (D211).
+- **Risk.** HIGH (a write authority rule). **Gate.** The build is AGENT-SAFE and dark. The flip of `AGENT_WRITE_FENCE_ORGS` is OWNER-GATE `enforcement-flip`. It waits for the owner to approve the refusal captures (D218 step 4). **Depends on.** SW-16a, SW-2 and SW-14, all merged. **Metorite:** task 2298.
 
 #### SW-25 · Affects notes between tasks
 
-**Status: BUILT 2026-11-11, not merged (branch `mt-bedc23fc-affects-notes`, task 859).** Fix round 1 landed on 2026-11-12. Migration 554 widens the CHECK and adds `note` and `note_read_at`. The gateway takes `note` on `POST /projects/tasks/{id}/links`. A note holds 500 characters. `affects` needs one, and `blocks` and `duplicates` refuse one.
+**Status: BUILT 2026-11-11, merged in PR 2163 (task 859).** Fix round 1 landed on 2026-11-12. Migration 554 widens the CHECK and adds `note` and `note_read_at`. The gateway takes `note` on `POST /projects/tasks/{id}/links`. A note holds 500 characters. `affects` needs one, and `blocks` and `duplicates` refuse one.
 
 `GET /projects/affects-notes` lists the unread notes on the tasks that the signed session holds. It lists a note only when the caller sees both tasks. The edge sends no task id, because the gateway finds the held tasks from the session. `my_work` lists a note as the reason `note_from_task`, with a `notes` field. A failed read puts `notes_failed` in the answer.
 
@@ -4748,7 +4789,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-11 | `uv run pytest -q -p no:cacheprovider tests/unit/test_needs_attention_r8.py` and `npx vitest run src/app/projects/lib/needsAttention.test.ts` |
 | SW-12 to SW-14, SW-13b | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-15 | `uv run pytest -q -p no:cacheprovider tests/unit/test_blocker_wake_r8.py` (new) |
-| SW-16a, SW-16b, SW-25 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_links_mcp_r8.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-16a, SW-16b, SW-25 | `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest -q -p no:cacheprovider -n 2 -rs tests/unit/test_agent_write_fence_r8.py tests/unit/test_task_links_mcp_r8.py tests/unit/test_affects_notes_r8.py tests/unit/test_agent_claim_scope_r8.py tests/unit/test_mcp_edge_comment_edit_r8.py tests/unit/test_task_check_r8.py tests/unit/test_mcp_upload_image_tenant_r8.py` and `uv run pytest -q -p no:cacheprovider -n 2 tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_writes.py tests/unit/test_mcp_edge_task_writes.py tests/unit/test_mcp_edge_comments.py tests/unit/test_mcp_edge_archive.py tests/unit/test_mcp_edge_assignees.py tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py tests/unit/test_fence_lists.py tests/unit/test_flag_doc_sorted.py`. An R8 skip is not a pass |
 | SW-18a | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_task_check_r8.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-18b | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_field_parity.py` |
 | SW-18c | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_agent_writes.py` |
