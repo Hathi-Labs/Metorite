@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { BEAT_CHECK_MS, BEAT_LIMIT_MS, createFrameWatch } from "./frameWatch";
+import { BEAT_CHECK_MS, BEAT_FIRST_LOAD_LIMIT_MS, BEAT_GRACE_MS, BEAT_LIMIT_MS, createFrameWatch } from "./frameWatch";
 
 describe("the frame watch", () => {
   it("the first load is the srcdoc, and the second load kills the frame", () => {
@@ -101,6 +101,40 @@ describe("the frame watch", () => {
     expect(w.isDead(f)).toBe(true);
   });
 
+  // STU-CF-R2 (b): the scripts of a heavy screen (about 2 MB) block the beat before the first load.
+  it("a frame that is slow to its first load is not stale before the longer limit", () => {
+    const w = createFrameWatch({ codeFirst: true });
+    const f = {};
+    w.mount(f, 0);
+    w.beat(f, 100);
+    expect(BEAT_FIRST_LOAD_LIMIT_MS).toBeGreaterThan(BEAT_LIMIT_MS);
+    expect(w.stale(f, 100 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(false);
+    w.load(f, 20_000);
+    expect(w.stale(f, 20_000 + BEAT_LIMIT_MS)).toBe(false);
+    expect(w.stale(f, 20_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+  });
+
+  // STU-CF-R2 (a): a hidden tab throttles the timers, so the last beat is old when the tab shows again.
+  it("a tab that shows again gives the frame a grace window to beat", () => {
+    const w = createFrameWatch({ codeFirst: true });
+    const f = {};
+    w.load(f, 0);
+    w.beat(f, 1_000);
+    // Hidden for ten minutes: the parent rested at its last tick, the frame did not beat.
+    w.rest(f, 600_000);
+    w.resume(f, 660_000);
+    expect(w.stale(f, 660_000 + BEAT_CHECK_MS)).toBe(false);
+    expect(w.stale(f, 660_000 + BEAT_GRACE_MS + BEAT_LIMIT_MS)).toBe(false);
+    // A frame that beats after the return stays.
+    w.beat(f, 662_000);
+    expect(w.stale(f, 662_000 + BEAT_LIMIT_MS)).toBe(false);
+    // A frame that never beats again still dies.
+    expect(w.stale(f, 660_000 + BEAT_GRACE_MS + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+    const g = {};
+    expect(() => w.resume(g, 0)).not.toThrow();
+    expect(w.stale(g, 100_000)).toBe(false);
+  });
+
   it("a later mount and a slow first load never move the clock back", () => {
     const w = createFrameWatch();
     const f = {};
@@ -124,5 +158,14 @@ describe("the frame watch", () => {
     w.rest(f, 50_000);
     expect(w.stale(f, 50_000 + BEAT_CHECK_MS)).toBe(false);
     expect(w.stale(f, 50_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+  });
+  // STU-LAND review P0d of PR 4156: off the code-first fact a shown tab gives no grace, as on main.
+  it("off the code-first fact, resume changes nothing", () => {
+    const w = createFrameWatch();
+    const f = {};
+    w.load(f, 0);
+    w.beat(f, 1_000);
+    w.resume(f, 600_000);
+    expect(w.stale(f, 1_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/agent_coordination.md`` §5.13.4 and §5.13.6 (the
 FMEA of task 4823). This file is the fence of the family (R7).
 
 **The shape.** One agent run asks one question, addressed (``for``) to
-:data:`ADDRESSEE`. Five actors then meet each read:
+:data:`ADDRESSEE`. Six actors then meet each read:
 
 * ``member``: the run's member.
 * ``addressee``: the person that the question names in ``for``.
@@ -12,6 +12,13 @@ FMEA of task 4823). This file is the fence of the family (R7).
 * ``admin``: a member with the role ``admin``. Not named, not in the circle.
 * ``server``: a line that the server writes on a working run
   (``write_strand_line``, the line of the sweep). It answers no question.
+* ``also_for`` (SW-121f, task 5042): a second person that the question names
+  in ``also_for``, beside :data:`ADDRESSEE` in ``for``. A watcher with no
+  role. Only the question of this actor names them. With the flag off,
+  ``also_for`` gives no right (the dark rule of SW-121f), so the route
+  refuses them as it refuses the viewer. With the flag on, they answer as
+  ``addressee``. For me lists the question for them in both modes. Waiting
+  on me and the bell do not, until SW-121e.
 
 Two halves.
 
@@ -112,10 +119,12 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     LEAD,
     MEMBER,
     NAMED_ADMIN,
+    SECOND,
     WATCHER,
     _ask_for,
     _bells,
     _mine,
+    watch,
     world,
 )
 from tests.unit.test_agent_ask_for_r8 import w as ask_for_w  # noqa: F401 — a fixture
@@ -130,13 +139,14 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 #: the circle, and holds no role.
 ADDRESSEE = LEAD
 
-#: The five actors. ``server`` is a line of the server, not a person.
+#: The six actors. ``server`` is a line of the server, not a person.
 ACTORS: dict[str, str | None] = {
     "member": MEMBER,
     "addressee": ADDRESSEE,
     "viewer": WATCHER,
     "admin": NAMED_ADMIN,
     "server": None,
+    "also_for": SECOND,
 }
 
 _WATCHER_PATH = (pathlib.Path(__file__).resolve().parents[2]
@@ -208,11 +218,16 @@ READER_CELLS = [
     _cell("addressee", "for_me", True),
     _cell("viewer", "for_me", False),
     _cell("admin", "for_me", False),
+    # SW-121f: `why` of For me reads the second named person.
+    _cell("also_for", "for_me", True),
     # Waiting on me (filters.agent_focus_clause("waiting"), the strip count).
     _cell("member", "waiting_on_me", True),
     _cell("addressee", "waiting_on_me", True),
     _cell("viewer", "waiting_on_me", False),
     _cell("admin", "waiting_on_me", False),
+    # SW-121f: Waiting on me reads the answer set, which leaves also_for out
+    # with the flag off. SW-121e moves it onto answer_right.
+    _cell("also_for", "waiting_on_me", False),
     # The bell (agent_runs._comment). Expected: the answer set (SW-126).
     _cell("member", "bell", True),
     _cell("addressee", "bell", True),
@@ -220,6 +235,8 @@ READER_CELLS = [
     # For me, so a watcher gets none, and a role holder gets none unless named.
     _cell("viewer", "bell", False),
     _cell("admin", "bell", False),
+    # SW-121f: the bell does not add the second named person (narrowed out).
+    _cell("also_for", "bell", False),
     # Analytics waiting "on whom" (analytics_waiting.questions_sql). SW-121
     # fixed FM 7 behind AGENT_ANSWER_ADDRESSEE_ORGS, so mode "on" holds the
     # fix (_ON_READERS). With the flag off the row names the run's member, as
@@ -229,11 +246,13 @@ READER_CELLS = [
     _cell("addressee", "analytics_on_whom", False),
     _cell("viewer", "analytics_on_whom", False),
     _cell("admin", "analytics_on_whom", False),
+    _cell("also_for", "analytics_on_whom", False),
     # The roll-up `person` (rollup._waits).
     _cell("member", "rollup_person", False),
     _cell("addressee", "rollup_person", True),
     _cell("viewer", "rollup_person", False),
     _cell("admin", "rollup_person", False),
+    _cell("also_for", "rollup_person", False),
 ]
 
 #: SW-121d. The reader cells with the flag on. For me, Waiting on me and the
@@ -293,6 +312,13 @@ ANSWER_CELLS = [
     # SW-123 (task 4826, PR 3355) fixed FM 9. It merged nine minutes after
     # this matrix, so the strict xfail turned main red. The cell passes now.
     _cell("server", "author", "system"),
+
+    # SW-121f: the dark rule. With the flag off, also_for gives no right, so
+    # the route refuses the watcher that it names, as on main.
+    _cell("also_for", "answer", False),
+    _cell("also_for", "state", "awaiting"),
+    _cell("also_for", "needs_agent", None),
+    _cell("also_for", "wake", False),
 ]
 
 #: SW-121d. The answerer cells with the flag on (Q24, D249). The route refuses
@@ -325,11 +351,19 @@ ANSWER_CELLS += [
     _cell("server", "needs_agent", None, mode="on"),
     _cell("server", "wake", False, mode="on"),
     _cell("server", "author", "system", mode="on"),
+
+    # SW-121f (Q24g choice (d)): the second named person answers as the
+    # addressee, so the answer steers and wakes the watcher.
+    _cell("also_for", "answer", True, mode="on"),
+    _cell("also_for", "state", "answered", mode="on"),
+    _cell("also_for", "needs_agent", "answered", mode="on"),
+    _cell("also_for", "wake", True, mode="on"),
+    _cell("also_for", "author", "person", mode="on"),
 ]
 
 #: SW-121d. The actors that the route refuses (403), by mode.
 REFUSED: dict[str, frozenset[str]] = {
-    "off": frozenset({"viewer"}),
+    "off": frozenset({"viewer", "also_for"}),
     "on": frozenset({"member", "viewer", "admin"}),
 }
 
@@ -386,15 +420,21 @@ def _mode(w: Any, monkeypatch: Any, mode: str) -> None:
 
 def _user(w: Any, actor: str) -> Any:
     return {"member": w.member, "addressee": w.lead, "viewer": w.watcher,
-            "admin": w.named_admin}[actor]
+            "admin": w.named_admin, "also_for": w.second}[actor]
 
 
-async def _ask(w: Any, call: Any) -> tuple[str, dict[str, Any]]:
+async def _ask(w: Any, call: Any, actor: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Ask the one question. SW-121f: for the actor ``also_for`` only, the
+    question names :data:`SECOND` in ``also_for``, who then watches the task."""
+    also = ACTORS["also_for"] if actor == "also_for" else None
     with _setup_step():
-        run, asked = await _ask_for(w, call, ADDRESSEE)
+        if also is not None:
+            watch(w, also)
+        run, asked = await _ask_for(w, call, ADDRESSEE, also=also)
     _need(asked.status_code == 201, asked.text)
     question = asked.json()["activity"]
     _need(question["content"].get("for") == ADDRESSEE, question)
+    _need(question["content"].get("also_for") == also, question)
     return run, question
 
 
@@ -523,7 +563,7 @@ async def test_reader_cell(m, monkeypatch, mode: str, actor: str, read: str,
                            expected: Any) -> None:
     _mode(m, monkeypatch, mode)
     async with _session(m.p) as call:
-        run, _question = await _ask(m, call)
+        run, _question = await _ask(m, call, actor)
         got = await READERS[read](m, call, actor, run)
     assert got == expected, f"{actor} x {read}: got {got!r}, want {expected!r}"
 
@@ -538,7 +578,7 @@ async def test_answer_cell(m, monkeypatch, mode: str, actor: str, read: str,
             run = await _server_line(m, call)
             mine = None
         else:
-            run, _question = await _ask(m, call)
+            run, _question = await _ask(m, call, actor)
             sent = await _act(call, _user(m, actor), run, type="prompt", selected=["pg"])
             refused = actor in REFUSED[mode]
             _need(sent.status_code == (403 if refused else 201), sent.text)
@@ -600,7 +640,9 @@ def test_the_flag_on_mode_holds_the_rule_of_q24() -> None:
     want = {("member", "answer"): False, ("member", "state"): "awaiting",
             ("member", "wake"): False, ("admin", "state"): "awaiting",
             ("addressee", "wake"): True, ("member", "analytics_on_whom"): False,
-            ("addressee", "analytics_on_whom"): True}
+            ("addressee", "analytics_on_whom"): True,
+            # SW-121f: the second named person answers with the flag on.
+            ("also_for", "answer"): True, ("also_for", "wake"): True}
     for key, value in want.items():
         assert on[key].values[3] == value, key
     assert not [k for k, p in on.items() if p.marks], "mode on holds no gap"

@@ -65,6 +65,8 @@ from tests.unit.test_studio_skill_tools import Card, Mark
 ROOT = Path(__file__).resolve().parents[2]
 OWEN = "owen@par9b.test"
 PID = str(uuid.uuid4())
+#: The bound tenant of the STU-UX-1 case (STUDIO_INSTALL_WORDS_ORGS).
+ORG_ID = str(uuid.uuid4())
 
 
 def _manifest(objects: int = 1) -> dict[str, Any]:
@@ -166,10 +168,13 @@ def test_each_copy_of_a_route_value_matches_the_route() -> None:
     assert st._VERSION_CHANGED == packages.VERSION_CHANGED
 
 
-def _ts_table(name: str) -> dict[str, str]:
-    """The ``const <name>: Record<string, string> = {...}`` table of installConsent.ts."""
-    text = (ROOT / "workbench/control_plane/src/lib/studio/installConsent.ts").read_text(
-        encoding="utf-8")
+def _ts_table(name: str, words: bool = False) -> dict[str, str]:
+    """The ``const <name>: Record<string, string> = {...}`` table of installConsent.ts, or with
+    *words* of installWords.ts (STU-UX-1, dark by STU-LAND) and providerLabel.ts."""
+    files = (("lib/studio/installWords.ts", "app/integrations/lib/providerLabel.ts") if words
+             else ("lib/studio/installConsent.ts",))
+    text = "".join((ROOT / "workbench/control_plane/src" / f).read_text(encoding="utf-8")
+                   for f in files)
     found = re.search(rf"const {name}: Record<string, string> = \{{(.*?)\n\}};", text, re.S)
     assert found, name
     return dict(re.findall(r'^\s*(\w+): "([^"]*)",', found.group(1), re.M))
@@ -181,8 +186,117 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     the install screen. Mutation: add a key to ``consent()`` -> red."""
     for manifest in ({}, _manifest(3)):
         assert set(consent(manifest, run_as="ann@x.test")) == set(st.CONSENT_LABELS)
+        assert set(consent(manifest, run_as="ann@x.test")) == set(st.INSTALL_LABELS)
+    # The panel of before and the card of an org off STUDIO_INSTALL_WORDS_ORGS.
     assert _ts_table("LABELS") == st.CONSENT_LABELS
     assert _ts_table("EMPTY") == st._CONSENT_EMPTY
+    # STU-UX-1 (dark by STU-LAND): the install dialog and the install card say the labels in plain
+    # words. The approve card keeps CONSENT_LABELS and the raw terms.
+    assert _ts_table("LABELS", words=True) == st.INSTALL_LABELS
+    assert _ts_table("EMPTY", words=True) == st._INSTALL_EMPTY
+    assert _ts_table("PLAIN_LABELS", words=True) == st._PLAIN_LABELS
+    assert _ts_table("OP_WORDS", words=True) == st._PLAIN_OPS
+    assert _ts_table("OP_VERBS", words=True) == st._PLAIN_VERBS
+    assert _ts_table("KNOWN", words=True) == st._PROVIDER_NAMES
+
+
+#: The Support desk of the owner, the one case that the screen fence (``installWords.test.ts``)
+#: and this fence both read, from one file, so the twins cannot drift. It has an object that is
+#: called ``ticket_reply``, a connection scope, an object access role, a runtime package, an
+#: override and a timer rule.
+CASES: dict[str, Any] = json.loads(
+    (ROOT / "tests/fixtures/install_words_cases.json").read_text(encoding="utf-8"))
+SUPPORT_DESK: dict[str, Any] = CASES["support_desk"]
+SUPPORT_DESK_ROWS: dict[str, list[str]] = CASES["support_desk_rows"]
+
+
+def test_the_plain_rows_are_those_of_the_screen() -> None:
+    """STU-UX-1. ``_plain_rows`` is the twin of ``plainSummaryOf``: the same case gives the same
+    sentences in ``installWords.test.ts``. Mutation: change a sentence on one side -> red."""
+    rows = st._plain_rows(SUPPORT_DESK)
+    assert [label for _k, label, _l in rows] == [
+        "What it does", "What it reads", "What it changes", "Who sees it", "What it sends",
+        "Where it runs"]
+    assert {k: lines for k, _label, lines in rows} == SUPPORT_DESK_ROWS
+
+
+def test_the_plain_rows_hold_no_snake_case_id_and_no_banned_term() -> None:
+    """The plain part of the card (before the line of the raw terms) is in plain words."""
+    terms, _ = st._plain_terms(SUPPORT_DESK)
+    rows = [t for _k, t in terms]
+    plain = rows[:rows.index(st._INS_ALL_TERMS)]
+    text = chr(10).join(plain)
+    assert not re.search(r"[a-z]+_[a-z]+", text)
+    for banned in ("ops:", "Kind", "Action sets", "View sources", "ticket_reply"):
+        assert banned not in text
+    assert "Rules and layout: «" in text
+
+
+def _card_text(consent: dict[str, Any]) -> list[str]:
+    return [t for _k, t in st._plain_terms(consent)[0]]
+
+
+def test_the_card_with_the_words_on_shows_each_term_that_the_app_gets() -> None:
+    """A consent card never shows less than the app gets: the member approves ``consent_hash``,
+    which binds every term. Mutation: drop ``_consent_rows`` from ``_plain_terms`` -> red."""
+    rows = _card_text(SUPPORT_DESK)
+    assert st._INS_ALL_TERMS in rows
+    shown = chr(10).join(rows)
+    for what, token in CASES["shows_chat"].items():
+        assert token in shown, what
+
+
+def test_each_key_with_a_label_shows_on_the_card_with_the_words_on() -> None:
+    """A key with an ``INSTALL_LABELS`` label always has a raw row, and a key that no plain row
+    knows falls through to its raw row. Mutation: skip a key in ``_plain_terms`` -> red."""
+    assert set(SUPPORT_DESK) >= set(st.INSTALL_LABELS)
+    for key in st.INSTALL_LABELS:
+        rows = _card_text(SUPPORT_DESK)
+        assert any(r.startswith(f"{st.CONSENT_LABELS[key]}: ") for r in rows), key
+        only = _card_text({key: SUPPORT_DESK[key]})
+        assert any(r.startswith(f"{st.CONSENT_LABELS[key]}: ") for r in only), key
+    unknown = _card_text({**SUPPORT_DESK, "brand_new_part": [{"name": "vault", "level": "high"}]})
+    assert any(r.startswith("Brand new part: ") and "vault" in r for r in unknown)
+
+
+def test_a_connection_as_org_is_not_run_with_their_own_access() -> None:
+    org = {**SUPPORT_DESK, "connections": {
+        "providers": ["xero"], "mcp_servers": [],
+        "needs": [{"name": "xero", "as": "org", "scopes": None}], "unknown": []}}
+    rows = _card_text(org)
+    assert not any("with their own access" in r for r in rows if r.startswith("Where it runs: "))
+    assert any(r.startswith("Where it runs: ") and "one shared account" in r for r in rows)
+
+
+def test_a_named_member_and_a_runtime_read_as_true_sentences() -> None:
+    rows = {k: lines for k, _l, lines in st._plain_rows(
+        {**SUPPORT_DESK, "run_as": "ann@x.test", "runtime": {"kind": "python", "packages": {}}})}
+    assert rows["runs"] == [
+        "In each person's browser.",
+        "A run uses the access of ann@x.test, not of the person who starts it.",
+        "Part of it runs as python code on a server."]
+
+
+def test_no_part_drops_out_of_the_plain_rows() -> None:
+    wide = {k: lines for k, _l, lines in st._plain_rows({
+        **SUPPORT_DESK,
+        "hooks": {"extends": "crm", "contributes": [], "slots": [], "needs": [], "overrides": []},
+        "unclassified": {"brand_new": "{}"},
+        "viewers": {"roles": [], "restricted": ["ticket"], "open": [], "access": {}},
+        "connections": {"providers": ["xero"], "mcp_servers": [],
+                        "needs": [{"name": "xero", "as": "org", "scopes": None}], "unknown": []}})}
+    assert "Adds parts to the shell or to other apps." in wide["changes"]
+    assert "Has parts that this screen cannot describe: brand new." in wide["does"]
+    assert wide["sees"][0] == "Only some roles see: Tickets."
+    assert "Connects to: Xero." in wide["sends"]
+    assert "Uses one shared account for: Xero." in wide["sends"]
+    # A shared account is not "their own access".
+    assert wide["runs"] == ["In each person's browser.",
+                            "Uses one shared account, not the access of each person, for: Xero."]
+    quiet = {k: lines for k, _l, lines in st._plain_rows(
+        {"reads": [{"object": "visit", "ops": ["list"]}], "sends": {}, "viewers": {}})}
+    assert quiet["changes"] == ["Nothing. It does not change records."]
+    assert quiet["sends"] == ["Nothing leaves this app."]
 
 
 def test_the_lines_of_a_section_are_those_of_the_screen() -> None:
@@ -270,6 +384,33 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
     assert "Runs as: No member is named. A run uses the member who starts it." in rows
     for label in st.CONSENT_LABELS.values():
         assert any(r.startswith(f"{label}: ") for r in rows), label
+
+
+@pytest.fixture
+def words_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """STU-UX-1 (dark by STU-LAND): STUDIO_INSTALL_WORDS_ORGS holds the org of the run."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_install_words_orgs", ORG_ID)
+    monkeypatch.setattr(st, "_run_org", lambda: ORG_ID)
+
+
+async def test_the_card_says_the_terms_in_plain_rows_with_the_flag_on(
+        world: _World, words_on: Any) -> None:
+    """STU-UX-1. Mutation: read no flag in ``_install_rows`` -> the off case above or this one
+    turns red."""
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is True, out
+    rows = _rows(world)
+    assert "What it reads: «Visits.»" in rows
+    assert "What it changes: «Nothing. It does not change records.»" in rows
+    assert "Where it runs: «In each person's browser, with their own access.»" in rows
+    assert "Rules and layout: «The exact rules, fields and layout are part of what you approve.»" in rows
+    for label in st._PLAIN_LABELS.values():
+        assert any(r.startswith(f"{label}: ") for r in rows), label
+    # The raw terms stay under the plain rows: a card never shows less than the app gets.
+    assert st._INS_ALL_TERMS in rows
+    assert any(r.startswith("Reads: ") for r in rows)
 
 
 async def test_the_post_carries_the_files_hash_of_the_read_and_the_card_shows_it(

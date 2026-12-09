@@ -414,6 +414,10 @@ RUN_ASK_FOR_MAX = 254
 #: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
 #: maps it to one fixed text, and no text echoes the input.
 RUN_ASK_FOR_REFUSED = "ask_for_refused"
+#: SW-121f (task 5042). The code of the 422 of an ``also_for`` that the gateway
+#: refuses: a second named person who fails a test of ``for``, the run's
+#: member, or the person in ``for``. The edge maps it to one fixed text.
+RUN_ALSO_FOR_REFUSED = "also_for_refused"
 #: WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch
 #: record"). The codes of the two coded refusals of
 #: ``POST /projects/agent-runs/{run_id}/dispatches``. The 403 is a run that

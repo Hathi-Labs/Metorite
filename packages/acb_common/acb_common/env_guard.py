@@ -298,6 +298,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
+    # local connector in the Add menu of an org. The owner previews them
+    # first, so only the owner writes it.
+    "CONNECT_GUIDE_ORGS",
     # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
     # doors answer with no sign-in. It opens a surface to the internet for the
     # org, so only the owner writes it.
@@ -348,6 +352,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
+    # windows, with a time budget. It changes what the read returns, so only
+    # the operator writes it.
+    "MAIL_SEARCH_WINDOWS_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
@@ -638,6 +646,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
+    # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
+    "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The

@@ -1740,6 +1740,55 @@ async def test_the_session_mark_on_a_real_redis(monkeypatch) -> None:
         await client.aclose()
 
 
+@pytest.mark.skipif(
+    not _REDIS_URL,
+    reason=(
+        "AGENT_WRITES_REDIS_URL unset. This test runs the source of the mark on "
+        "a REAL Redis. CI has no Redis service, so it skips there. A skip is "
+        "not a pass."
+    ),
+)
+async def test_the_source_of_the_mark_on_a_real_redis(monkeypatch) -> None:
+    """LNK-OPEN-m (task 5802): the source of the mark on a real server, through
+    the real wrapper. A program mark writes ``SET NX EX``, so it keeps an
+    email mark and an old ``"1"`` value, and it slides their TTL. An email mark
+    replaces a program mark. A second process reads the source from Redis."""
+    import redis.asyncio as aioredis
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_common.tenant_redis import TenantRedis
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    client = aioredis.from_url(_REDIS_URL, decode_responses=True)
+    monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(client))
+    session = f"chat-src-{new_thread()}"
+    raw = f"cc:{ORG_B}:{eg.MARK_NAMESPACE}:{session}"
+    program = eg.MARK_SOURCE_PROGRAM
+    token = bind_tenant(ORG_B)
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(run_id="s1", session_id=session, member="a@example.com")
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert await client.get(raw) == program
+            assert eg.MARK_TTL_S - 5 <= await client.ttl(raw) <= eg.MARK_TTL_S
+            eg._MARKED_SESSIONS.clear()  # a second process
+            assert await eg.run_holds_mail("orchestrator") is True
+            assert eg.mark_source() == program
+            assert await eg.mark_untrusted_answer() is True
+            assert await client.get(raw) == eg.MARK_SOURCE_EMAIL  # email wins
+            for old in (eg.MARK_SOURCE_EMAIL, "1"):
+                await client.set(raw, old, ex=60)
+                assert await eg.mark_untrusted_answer(source=program) is True
+                assert await client.get(raw) == old
+                assert await client.ttl(raw) > 60, "the program mark slid the TTL"
+                eg._MARKED_SESSIONS.clear()
+                assert await eg.session_is_marked() is True
+                assert eg.mark_source() == eg.MARK_SOURCE_EMAIL
+    finally:
+        release_tenant(token)
+        await client.delete(raw)
+        await client.aclose()
+
+
 async def test_redis_down_asks_no_card_for_a_specialist_delegation(
     monkeypatch, mark_store,
 ) -> None:
