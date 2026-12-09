@@ -1297,12 +1297,17 @@ async def studio_plan(manifest: dict[str, Any],
 
     # The run's own member may answer, and no other (PZ-32). The member is the
     # run's, never an input.
-    # STU-CF-R2: the sections of the card, so the member never reads the « » marks or an id.
-    plan = plan_card_data(doc, held=held, added=added, skipped=skipped, pieces=pieces,
-                          audience=audience, files=lines, runtime=runtime_kind(doc))
+    # STU-CF-R2, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS the card event also
+    # carries its sections, so the member never reads the « » marks or an id. Each other org gets main's
+    # card: the event holds no "plan" key, and the client draws the text of ``context``.
+    sections: dict[str, Any] = {}
+    if _code_first():
+        sections["plan"] = plan_card_data(doc, held=held, added=added, skipped=skipped, pieces=pieces,
+                                          audience=audience, files=lines, runtime=runtime_kind(doc),
+                                          parts=parts_count(doc), tables=structure_line(doc))
     answer = await ask_tools.request_confirmation(
         title, detail, context, non_interactive_default="deny", close_on_steer=True,
-        responder=_current_user_email() or None, fenced=True, plan=plan)
+        responder=_current_user_email() or None, fenced=True, **sections)
     extra: dict[str, Any] = {}
     if answer is True:
         decision = "approved"

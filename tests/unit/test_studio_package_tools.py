@@ -2668,3 +2668,23 @@ async def test_off_the_code_first_flag_each_save_with_no_id_makes_a_package(gw) 
         first = await _save(_visit("visits", name="Install visits"))
         second = await _save(_visit("visit-log", name="Visit log"))
     assert second["package_id"] != first["package_id"] and len(gw.packages) == 2
+
+
+async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw, card, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 1 of the verifier. Off STUDIO_CODE_FIRST_ORGS the card call holds no
+    ``plan`` key at all, so the event is main's and the client draws the text. On the flag it holds the
+    sections, with the parts and the tables line of the text. Mutation: pass the plan with the flag off,
+    or pass ``plan=None`` -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    off = await st.studio_plan(_visit())
+    assert off["decision"] == "approved"
+    assert "plan" not in card.shown[-1], card.shown[-1]
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+    on = await st.studio_plan(_visit(name="Install visits 2"))
+    assert on["decision"] == "approved"
+    plan = card.shown[-1]["plan"]
+    assert plan["name"] == "Install visits 2"
+    assert plan["parts"] == st.parts_count(_visit()) and plan["tables"] == st.structure_line(_visit())
+    assert card.shown[-1]["context"] == card.shown[-2]["context"].replace("Install visits", "Install visits 2")

@@ -6,7 +6,6 @@ action id and no hidden character reaches it. The card event carries it beside t
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
@@ -79,23 +78,93 @@ def test_the_outline_pluralises_one() -> None:
     assert "Nav: 1 section, 1 row" in lines
 
 
-def test_the_card_event_carries_the_plan(monkeypatch: Any) -> None:
-    from acb_skills import ask_tools
-
-    seen: dict[str, Any] = {}
-
-    async def fake(title: str, detail: str = "", context: str = "", **kw: Any) -> bool:
-        seen.update(kw, context=context)
-        return True
-
-    monkeypatch.setattr(ask_tools, "request_confirmation", fake)
-    # The plan reaches the card call. The rest of ``studio_plan`` needs the gateway, so this fence
-    # reads the call site instead of running it.
+def test_the_card_call_builds_the_plan_only_on_the_code_first_flag() -> None:
+    """STU-LAND (task 5554). The event carries the sections only for an org on STUDIO_CODE_FIRST_ORGS. The
+    behaviour of both arms is fenced in ``test_studio_package_tools.py``
+    (``test_the_plan_card_carries_its_sections_only_on_the_code_first_flag``). This reads the call site."""
     import inspect
 
     src = inspect.getsource(st.studio_plan)
-    assert "plan=plan" in src and "plan_card_data(" in src
-    assert asyncio.iscoroutinefunction(fake)
+    assert "if _code_first():" in src and 'sections["plan"] = plan_card_data(' in src
+    assert "**sections)" in src and "plan=plan" not in src
+
+
+#: One manifest that holds every part that the text of the card names (STU-LAND, task 5554).
+FULL: dict[str, Any] = {
+    **MANIFEST,
+    "objects": [{"name": "estimate", "label": "Estimate", "fields": [
+        {"key": "weight_g", "label": "Weight", "type": "number", "hot": True, "required": True},
+        {"key": "customer_name", "type": "text"}],
+        "rules": [{"kind": "required_if", "field": "customer_name"}]},
+        {"name": "printer", "label": "Printer", "fields": [{"key": "model", "type": "text"}]}],
+    "views": [{"id": "all-estimates", "title": "All estimates", "block": "table", "object": "estimate"},
+              {"id": "printers", "title": "Printers", "block": "table", "object": "printer"}],
+    "workflows": [{"id": "quote-follow-up", "title": "Quote follow-up"}, {"id": "daily-digest"}],
+    "skill": {"actions": ["send"]},
+}
+
+#: The sections of the outline that hold a count, and the key of each twin in the plan.
+_COUNTED = {"Objects": "data", "Pages": "screens", "Workflows": "workflows", "Connections": "connections",
+            "Views": "views", "Actions": "actions"}
+
+
+def _twin(line: str, plan: dict[str, Any]) -> str | None:
+    """The section that *line* of the card text names, after a check that *plan* holds its twin."""
+    head = line.split(" ", 1)[0].rstrip(":")
+    if line.startswith("App "):
+        assert plan["name"] == "STL Cost Calculator"
+        return "app"
+    if head in _COUNTED:
+        n = int(line.split("(", 1)[1].split(")", 1)[0])
+        key = _COUNTED[head]
+        shown = len(plan[key]) + plan.get(f"{key}_more", 0)
+        # The record actions of one object fold into one line, so the count of actions is a floor.
+        assert (shown >= 1) if head == "Actions" else (shown == n), (line, plan[key])
+        return head
+    checks = {
+        "Nav:": ("nav", lambda: plan["nav"] == "1 menu section, 1 menu row"),
+        "Skill: yes": ("skill", lambda: "1 action" in plan["skill"]),
+        "Parts:": ("parts", lambda: plan["parts"] == int(line.split(": ", 1)[1])),
+        "Fields:": ("tables", lambda: plan["tables"] == line),
+        "Runtime:": ("runtime", lambda: bool(plan["runtime"])),
+        "For:": ("audience", lambda: plan["audience"] == "The print shop"),
+        "First screen:": ("first", lambda: plan["screens"][0]["name"] == "Home"),
+        "Pieces:": ("pieces", lambda: bool(plan["custom"] and plan["ready_made"])),
+        "Files:": ("files", lambda: plan["files_summary"] == {"count": 2, "lines": 4, "hash": "f" * 12}
+                   and len(plan["files"]) == 2),
+    }
+    for prefix, (name, ok) in checks.items():
+        if line.startswith(prefix):
+            assert ok(), (line, plan)
+            return name
+    if line.startswith("Record actions"):
+        assert plan["notes"]
+        return "note"
+    if line == st.COST_LINE:
+        assert plan["cost"]
+        return "cost"
+    if line in (st.PLAN_APPROVE_CLEAR, st.PLAN_APPROVE_HELD):
+        assert plan["approve"]
+        return "approve"
+    return None
+
+
+def test_each_section_of_the_card_text_has_its_twin_in_the_plan() -> None:
+    """STU-LAND (task 5554), item 1 of the verifier: no structured card hides what Approve publishes. The
+    facts come from the TEXT of the card: each line names a section, and the plan must hold it. Mutation:
+    drop the workflows, the views, the skill, the tables line, the nav, the parts or the file hash -> red."""
+    files = st.files_card_lines({"screens/price.tsx": "a\nb\nc\n", "screens/list.tsx": "x\n"}, "f" * 64)
+    assert files is not None
+    pieces = [{"need": "A price screen", "source": "custom", "kind": "screen", "gap": "No piece prices it."},
+              {"need": "A list", "source": "prebuilt", "id": "table"}]
+    added = [{"id": "estimate_create", "uses": "object:estimate.create"}]
+    text = st.plan_card_text(FULL, added=added, pieces=pieces, audience="The print shop", files=files)
+    plan = plan_card_data(FULL, added=added, pieces=pieces, audience="The print shop", files=files,
+                          parts=st.parts_count(FULL), tables=st.structure_line(FULL))
+    seen = {s for s in (_twin(line, plan) for line in text.split("\n")) if s}
+    want = {"app", "Objects", "Actions", "Views", "Pages", "nav", "Workflows", "skill", "Connections", "parts",
+            "tables", "runtime", "audience", "first", "pieces", "files", "note", "cost", "approve"}
+    assert want <= seen, sorted(want - seen)
 
 
 def test_record_actions_of_one_object_fold_into_one_line() -> None:

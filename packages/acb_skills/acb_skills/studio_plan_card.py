@@ -37,6 +37,8 @@ MAX_CONNECTIONS = 10
 MAX_CUSTOM = 12
 MAX_READY = 12
 MAX_FILES = 20
+MAX_WORKFLOWS = 12
+MAX_VIEWS = 20
 
 #: A field type in plain words. A type that is not here shows as its own name, readable.
 _TYPE_WORDS = {
@@ -199,6 +201,45 @@ def _runtime(kind: str) -> str:
     return "It runs in the browser. It costs nothing on the server."
 
 
+def _workflows(manifest: dict[str, Any]) -> tuple[list[str], int]:
+    out = [_named(w, "title", "name", "id") for w in manifest.get("workflows") or []]
+    return _capped([w for w in out if w], MAX_WORKFLOWS)
+
+
+def _views(manifest: dict[str, Any]) -> tuple[list[str], int]:
+    """The views by name, when the app has pages. With no page, the screens ARE the views."""
+    if not (isinstance(manifest.get("pages"), list) and manifest["pages"]):
+        return [], 0
+    out = [_named(v, "title", "id") for v in manifest.get("views") or []]
+    return _capped([v for v in out if v], MAX_VIEWS)
+
+
+def _skill(manifest: dict[str, Any]) -> str:
+    skill = manifest.get("skill")
+    if not isinstance(skill, dict):
+        return ""
+    n = len(skill["actions"]) if isinstance(skill.get("actions"), list) else 0
+    return f"A skill for the chat, with {n} action{'' if n == 1 else 's'}."
+
+
+def _nav(manifest: dict[str, Any]) -> str:
+    nav = manifest.get("nav")
+    if not (isinstance(nav, list) and nav):
+        return ""
+    rows = sum(len(x["rows"]) for x in nav if isinstance(x, dict) and isinstance(x.get("rows"), list))
+    return (f"{len(nav)} menu section{'' if len(nav) == 1 else 's'}, "
+            f"{rows} menu row{'' if rows == 1 else 's'}")
+
+
+def _files_summary(lines: list[str] | None) -> dict[str, Any] | None:
+    """The head line of the Files section: ``Files: N code files, M lines, hash H. ...``."""
+    for line in lines or []:
+        m = re.match(r"^Files: (\d+) code files?, (\d+) lines?, hash ([0-9a-f]{1,64})\.", line)
+        if m:
+            return {"count": int(m.group(1)), "lines": int(m.group(2)), "hash": m.group(3)}
+    return None
+
+
 def _files(lines: list[str] | None) -> list[dict[str, Any]]:
     """The rows of the Files section: its text lines are ``- «path»: N lines, M characters``."""
     rows: list[dict[str, Any]] = []
@@ -220,13 +261,20 @@ def approve_line(held: bool) -> str:
 
 def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
-                   files: list[str] | None = None, runtime: str = "none") -> dict[str, Any]:
-    """The sections of the plan card, from the manifest that the member approves."""
+                   files: list[str] | None = None, runtime: str = "none", parts: int = 0,
+                   tables: str = "") -> dict[str, Any]:
+    """The sections of the plan card, from the manifest that the member approves.
+
+    Each section of the text of the card (``studio_tools.plan_card_text``) has its twin here, so the card
+    hides nothing that Approve publishes (STU-LAND, task 5554). *parts* and *tables* are the Parts line and
+    the tables line of that text (``parts_count`` and ``structure_line``), which the caller passes."""
     doc = manifest if isinstance(manifest, dict) else {}
     screens, screens_more = _screens(doc)
     data, data_more = _data(doc)
     actions, actions_more = _actions(doc)
     connections, connections_more = _connections(doc)
+    workflows, workflows_more = _workflows(doc)
+    views, views_more = _views(doc)
     custom, ready = _pieces(pieces)
     notes: list[str] = []
     if added:
@@ -243,9 +291,16 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
         "data": data, "data_more": data_more,
         "actions": actions, "actions_more": actions_more,
         "connections": connections, "connections_more": connections_more,
+        "workflows": workflows, "workflows_more": workflows_more,
+        "views": views, "views_more": views_more,
+        "skill": _skill(doc),
+        "nav": _nav(doc),
+        "parts": parts if isinstance(parts, int) and parts > 0 else 0,
+        "tables": _one(tables, MAX_LINE_CHARS) if isinstance(tables, str) else "",
         "audience": _one(audience, 120) if isinstance(audience, str) else "",
         "custom": custom, "ready_made": ready,
         "files": _files(files),
+        "files_summary": _files_summary(files),
         "notes": notes,
         "runtime": _runtime(runtime),
         "cost": "Build cost: not priced yet.",
