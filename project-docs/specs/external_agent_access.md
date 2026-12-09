@@ -2785,7 +2785,7 @@ Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question
 - **Withdraw and replace.** With the flag on, the person who wrote the answer to an addressed question may take it back. The run's member has no such right on it. A replace runs `answer_right` again under the lock, and a person with no right gets 403.
 - **The stamp.** The server writes `content.answered_as` on each answer: `addressee`, `member`, `creator`, `assigned`, `role` or null. It writes `content.rule_bound` too: true when the flag binds and the question names a person. It writes both with the flag off too. No request body holds these keys.
 - **`steers`.** Each activity and the run `answer` carry `steers`: true or false on a row that the rule bound, else null. It reads the stamp of the row and not the flag of today. So a row that the server wrote with the flag off keeps `steers` null after the flip. Such a row also keeps the meaning of SW-120 for the live answer, and of SW-43 for its taker. The run `answer` also gives `by`, `answered_as` and `on_behalf_of`.
-- **The one text.** `agent_runs.answer_right` is the write side, and `may_answer_run` reads it. `filters.answerer_sql` is the read side, and `live_answer_sql` reads it. `filters.answer_taker_sql` says who may take an answer back. For me, Waiting on me and the bell stay as on `main` until SW-121e. Analytics waiting names the addressee as `person`, with the flag on.
+- **The one text.** `agent_runs.answer_right` is the write side, and `may_answer_run` reads it. `filters.answerer_sql` is the read side, and `live_answer_sql` reads it. `filters.answer_taker_sql` says who may take an answer back. SW-121e1 (below) moves For me, Waiting on me and the bell onto the rule. Analytics waiting names the addressee as `person`, with the flag on.
 - **The flag.** `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It acts only where `AGENT_QUESTIONS_ORGS` also names the organization. Its one reader is `filters.answer_addressee_only`. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`), and `work_plan.md` §6 holds the row.
 
 Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer_one_text.py` and `tests/unit/test_flag_reload.py`.
@@ -2808,10 +2808,21 @@ Fences: `tests/unit/test_answer_stand_ins_r8.py` (R8), `tests/unit/test_tenant_c
 - **The check.** The second person passes each test of `for`. The person must not be the run's member, and must not be the person in `for`. Each refusal is 422 `also_for_refused`, with one text, and nothing is written.
 - **`giver_only`.** A question with `giver_only` takes no `also_for`, so a flag flip, a production act, money or identity stays with the person in `for`. The route gives 422, and nothing is written.
 - **The answer.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, both named people answer as `addressee`, and `steers` is true. Each other person still gets 403 `answer_addressee_only`. With the flag off, `also_for` gives no right: the answer set is as on `main`.
-- **The lists.** For me lists the question for both people, with `why` `asked_you`, in both states of the flag. `can_answer`, Waiting on me and the bell read the answer set, so they do not add the second person. SW-121e moves those reads onto `answer_right`.
+- **The lists.** For me lists the question for both people, with `why` `asked_you`, in both states of the flag. With the flag off, `can_answer`, Waiting on me and the bell read the answer set, so they do not add the second person. SW-121e1 (below) moves `can_answer` and Waiting on me onto the rule. The bell stays with the person in `for` (D249).
 - **Not in this slice.** A stand-in of the second person. `giver_only` binds the stand-ins of the person in `for` only.
 
 Fences: `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py` (R8), the `also_for` row of `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py` and `tests/unit/test_mcp_edge_also_for.py`.
+
+**The narrowed lists. SW-121e1 (task 5041) BUILT it, dark, 2026-12-09, not merged.** The owner answered Q24d with the recommendation (answer `8e5baab5`).
+
+- **The one reader text.** `agent_runs.answer_right_sql` is the reader twin of `answer_right`. `person_may_answer_sql`, `question_reason_sql`, `waits_on_sql`, the `waiting` focus and the bell read it. With `AGENT_ANSWER_ADDRESSEE_ORGS` off, each text is the text of `main`, byte for byte. The write route does not change.
+- **For me and Waiting on me.** With the flag on, an addressed question lists for the addressee and the person in `also_for`, with `why` `asked_you`. It lists for an active stand-in of the addressee too, with `why` `stand_in`, when `AGENT_ANSWER_STAND_INS_ORGS` is also on. The run's member, the creator and an assignee get no row for that question. A question with no `for` lists as before.
+- **`can_answer`.** With the flag on, the role test gives no `can_answer` on an addressed question. So an owner, admin or manager reads the question on Everyone, and reads it only.
+- **The bell.** With the flag on, the bell of an addressed question reaches the addressee and each active stand-in. The run's member, the creator, an assignee and the person in `also_for` get none. A bell recipient has no session, so the role of a stand-in comes from the database.
+- **The words.** The list says "You answer for <name>" to a stand-in. The chat list says "you answer for <name>".
+- **Not in this slice.** The gone addressee (SW-121e2, task 5834).
+
+Fences: `tests/unit/test_signal_matrix_r8.py` (the `stand_in` actor and the parity of the two texts), `tests/unit/test_question_bell_audience_r8.py`, `tests/unit/test_agent_questions_r8.py`, `tests/unit/test_waiting_on_r8.py`, `tests/unit/test_answer_addressee_r8.py` (R8) and `tests/unit/test_answerer_one_text.py`.
 
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 

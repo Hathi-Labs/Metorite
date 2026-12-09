@@ -964,8 +964,11 @@ async def list_tasks(
             ) from None
 
     # Task #986. Validated here too, so a bad value is a 422 before any read.
+    from gateway.routes.projects.agent_runs import holds_stand_in_role
+
     agent_clauses, agent_params = agent_filter_clauses(
         agent_focus, agent_worked, actor(user),
+        stand_in_role=agent_focus == "waiting" and holds_stand_in_role(user),
     )
     # WS-39 SP-3a. ANDed beside the visibility clause, so it only narrows.
     agent_clauses = [*agent_clauses, *cycle_filter_clauses(cycle, user)]

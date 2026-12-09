@@ -35,6 +35,19 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   ``test_the_bell_is_for_me_for_each_actor`` (the named cases).
 * B4. ``G`` ``_comment``: the flag-off branch reads the answer set.
   ``test_with_the_flag_off_the_bell_is_as_before``.
+
+SW-121e (task 5041, ``agent_coordination.md`` §5.13.8, Q24d). With
+``AGENT_ANSWER_ADDRESSEE_ORGS`` on, the bell of an addressed question reaches
+the addressee and each active stand-in of the addressee (with
+``AGENT_ANSWER_STAND_INS_ORGS`` on too). The run's member, the creator and
+the assignees get none. ``TestTheNarrowedBell`` holds it.
+
+* B5. ``G`` ``_with_stand_ins``: the pool adds no stand-in.
+  ``test_with_both_flags_on_the_bell_is_the_addressee_and_the_stand_in``.
+* B6. ``G`` ``_bell_rule``: the role of a stand-in is ``TRUE``, not the
+  database. ``test_a_stand_in_with_no_role_in_the_database_gets_no_bell``.
+* B7. ``G`` ``question_audience``: keep the run's member on an addressed
+  question. ``test_with_both_flags_on_the_bell_is_the_addressee_and_the_stand_in``.
 """
 
 from __future__ import annotations
@@ -267,3 +280,88 @@ class TestTheNoDeciderLine:
             got = await _act(call, w.agent, run["id"], type="thought", body="Working.")
         assert got.status_code == 201, got.text
         assert got.json()[agent_runs.FOR_ME_KEY] is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-121e: the narrowed bell (Q24d)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _rule_flags(monkeypatch: Any, *, addressee: bool, stand_ins: bool) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "*" if addressee else "")
+    monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*" if stand_ins else "")
+
+
+def _stand_ins(w: Any, giver: str, *stand_ins: str) -> None:
+    """The active records of *giver*, and no other record."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        for who in stand_ins:
+            c.execute(text(
+                "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+                " VALUES (CAST(:o AS uuid), :g, :s)"), {"o": w.org, "g": giver, "s": who})
+
+
+@pytest.fixture
+def narrowed(w):
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+
+
+@_DB_GATE
+class TestTheNarrowedBell:
+    """The question names :data:`WATCHER`. :data:`ADMIN` holds the role admin
+    in the database and is a stand-in of the watcher."""
+
+    async def test_with_both_flags_on_the_bell_is_the_addressee_and_the_stand_in(
+            self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, ADMIN)
+        async with _session(w.p) as call:
+            await _ask(w, call, WATCHER)
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {WATCHER, ADMIN}
+
+    async def test_with_the_addressee_flag_only_the_bell_is_the_addressee(
+            self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=False)
+        _stand_ins(w, WATCHER, ADMIN)
+        async with _session(w.p) as call:
+            await _ask(w, call, WATCHER)
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {WATCHER}
+
+    async def test_a_stand_in_with_no_role_in_the_database_gets_no_bell(
+            self, narrowed, monkeypatch):
+        """The record names :data:`VIEWER`, who holds no role in the
+        database. A bell recipient has no session, so the database decides."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, VIEWER, ADMIN)
+        async with _session(w.p) as call:
+            await _ask(w, call, WATCHER)
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {WATCHER, ADMIN}
+
+    async def test_a_question_with_no_for_rings_as_before(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_ins(w, WATCHER, ADMIN)
+        async with _session(w.p) as call:
+            await _ask(w, call, None)
+            listed = await _for_me(call, w)
+        assert _bells(w) == listed == {MEMBER, CREATOR, ASSIGNEE}
+
+    async def test_with_the_flag_off_the_record_gives_no_bell(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=False, stand_ins=False)
+        _stand_ins(w, WATCHER, ADMIN)
+        async with _session(w.p) as call:
+            await _ask(w, call, WATCHER)
+        assert _bells(w) == {MEMBER, CREATOR, ASSIGNEE, WATCHER}

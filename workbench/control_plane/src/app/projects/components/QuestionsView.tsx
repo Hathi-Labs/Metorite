@@ -557,7 +557,7 @@ export function QuestionsView({
             <ul className="divide-y divide-border rounded-md border border-border bg-card">
               {group.rows.map((row) => {
                 const done = sent[row.activity_id] ?? null;
-                const tag = whyTag(row.why);
+                const tag = whyTag(row.why, row.addressee);
                 const second = runLine(row, now);
                 return (
                   <li
