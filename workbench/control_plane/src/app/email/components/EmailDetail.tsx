@@ -640,33 +640,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
     runAiDraftRef.current();
   }, [autoDraftTick]);
 
-  // Task 5783: these hooks sit above the `if (!email)` return below, so the
-  // order of hooks never changes between a render with a mail and one with none.
-  /** Read picked files into base64 and append them to the reply's attachments.
-   *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
-   *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
-  const addReplyFiles = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
-    const picked = Array.from(files);
-    const problem = pickProblem(replyAttachments, picked, readingRef.current);
-    if (problem) {
-      setSendErr(problem);
-      return;
-    }
-    replyDirty.current = true;
-    const release = holdPick(readingRef, picked);
-    try {
-      const added = await Promise.all(picked.map(fileToSendAttachment));
-      setReplyAttachments((prev) => [...prev, ...added]);
-      setSendErr((prev) => (prev === FILES_TOO_LARGE ? null : prev));
-    } catch {
-      setSendErr("Couldn't read one of the attachments");
-    } finally {
-      release();
-    }
-  };
-
-  // Task 5783: a drop or a paste goes through the same add path as the button.
+  // Task 5783: this hook sits above the `if (!email)` return below, so the
+  // order of hooks never changes. `addReplyFiles` is a closure and runs later.
   const drop = useFileDrop({ enabled: replyMode !== null && !sending, guardWindow: replyMode !== null, onFiles: (f) => void addReplyFiles(f) });
 
   // Keep state in sync when email changes
@@ -1213,6 +1188,31 @@ export function EmailDetail({ email }: EmailDetailProps) {
   };
 
 
+  /** Read picked files into base64 and append them to the reply's attachments.
+   *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
+   *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
+  const addReplyFiles = async (files: FileList | File[] | null) => {
+    if (!files || files.length === 0) return;
+    const picked = Array.from(files);
+    const problem = pickProblem(replyAttachments, picked, readingRef.current);
+    if (problem) {
+      setSendErr(problem);
+      return;
+    }
+    replyDirty.current = true;
+    const release = holdPick(readingRef, picked);
+    try {
+      const added = await Promise.all(picked.map(fileToSendAttachment));
+      setReplyAttachments((prev) => [...prev, ...added]);
+      setSendErr((prev) => (prev === FILES_TOO_LARGE ? null : prev));
+    } catch {
+      setSendErr("Couldn't read one of the attachments");
+    } finally {
+      release();
+    }
+  };
+
+  // Task 5783: a drop or a paste goes through the same add path as the button.
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
