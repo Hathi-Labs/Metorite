@@ -1952,7 +1952,7 @@ Each rule of §3.8.7 (a to k) binds the BC kind as written. These bind it as wel
 
 #### 3.8.16 The Aroh Connector: one program, plug-ins, Windows and macOS (CONN, task 5626)
 
-> **Status: 🔨 BUILDING (2026-12-09).** Ishaan's fleet builds it under D243. The parent task is 5626. CONN-1 (PR 4050), CONN-2 (PR 4060), CONN-3a (PR 4057), CONN-3b (PR 4053), CONN-3c (PR 4067) and CONN-4 (PR 4058) are built. CONN-5 and CONN-6 are not built.
+> **Status: 🔨 BUILDING (2026-12-09).** Ishaan's fleet builds it under D243. The parent task is 5626. CONN-1 (PR 4050), CONN-2 (PR 4060), CONN-3a (PR 4057), CONN-3b (PR 4053), CONN-3c (PR 4067), CONN-3d (PR 4109) and CONN-4 (PR 4058) are built. CONN-5 and CONN-6 are not built.
 
 > **Verified against code** on 2026-12-08 at `origin/main` `5ff367dd25`. Each code anchor below was read at that commit. The setting `kind` does not exist at that commit. BC-OP-2 (PR 4036, task 5605) adds it, and CONN-2 starts after that merge.
 
