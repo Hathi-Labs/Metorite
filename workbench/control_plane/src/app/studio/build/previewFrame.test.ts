@@ -214,7 +214,7 @@ describe("the refusing door of the app pane", () => {
   it("reads the sample rows of a list, and the row of a get", async () => {
     const rows = await door.read({ action: "object:job.list" });
     expect(rows).toHaveLength(SAMPLE_COUNT);
-    expect(rows[0]).toMatchObject({ id: "s1", title: "Follow up on the pending quote", status: "Open" });
+    expect(rows[0]).toMatchObject({ id: "s1", title: "Title 1", status: "Open" });
     expect(await door.read({ action: "object:job.get", args: { id: "s2" } })).toEqual([rows[1]]);
     expect(await door.read({ action: "object:job.get", args: { id: "nope" } })).toEqual([]);
     expect(await door.read({ action: "object:job.history", args: { id: "s1" } })).toEqual([]);
@@ -233,7 +233,7 @@ describe("the refusing door of the app pane", () => {
     }
     const rows = await door.read({ action: "object:job.list" });
     expect(rows).toHaveLength(SAMPLE_COUNT);
-    expect(rows[0].title).toBe("Follow up on the pending quote");
+    expect(rows[0].title).toBe("Title 1");
     expect(door.ask).toBeUndefined();
     expect(door.spend).toBeUndefined();
     expect(door.fileAddress).toBeUndefined();
