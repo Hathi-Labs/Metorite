@@ -21,6 +21,9 @@ interface Visit {
 }
 
 const day = (when?: string) => (when ? format(parseISO(when), "d MMM yyyy, HH:mm") : "Not planned");
+// A datetime field takes a date and time with seconds and an offset, so a write sends toISOString(). The input
+// shows the local time of the stored value, without seconds.
+const toInput = (when?: string) => (when ? format(parseISO(when), "yyyy-MM-dd'T'HH:mm") : "");
 const EMPTY = { customer: "", when: "", status: "planned", notes: "" };
 
 export default function Screen({ door }: { door: StudioDataDoor }) {
@@ -43,7 +46,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const edit = (visit: Visit | null) => {
     setEditing(visit ?? { id: "" });
-    setForm(visit ? { customer: visit.customer ?? "", when: visit.when ?? "", status: visit.status ?? "planned", notes: visit.notes ?? "" } : EMPTY);
+    setForm(visit ? { customer: visit.customer ?? "", when: toInput(visit.when), status: visit.status ?? "planned", notes: visit.notes ?? "" } : EMPTY);
   };
 
   // A write waits for the viewer to approve it, so Save stays off until the door answers. Read the rows again after it.
@@ -51,7 +54,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (saving) return;
     setSaving(true);
     try {
-      const data = { ...form, customer: form.customer.trim(), when: form.when || null };
+      const data = { ...form, customer: form.customer.trim(), when: form.when ? new Date(form.when).toISOString() : null };
       const res = editing?.id
         ? await door.run("object:visit.update", { id: editing.id, data })
         : await door.run("object:visit.create", { data });
@@ -118,7 +121,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             <Label htmlFor="fv-customer">Customer</Label>
             <Input id="fv-customer" value={form.customer} onChange={(e) => setForm({ ...form, customer: e.target.value })} />
             <Label htmlFor="fv-when">When</Label>
-            <Input id="fv-when" type="datetime-local" value={form.when.slice(0, 16)} onChange={(e) => setForm({ ...form, when: e.target.value })} />
+            <Input id="fv-when" type="datetime-local" value={form.when} onChange={(e) => setForm({ ...form, when: e.target.value })} />
             <Label>Status</Label>
             <Select value={form.status} onValueChange={(status) => setForm({ ...form, status })}>
               <SelectTrigger aria-label="Status">

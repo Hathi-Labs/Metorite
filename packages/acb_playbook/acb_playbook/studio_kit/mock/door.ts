@@ -22,7 +22,10 @@
  *     run("object:visit.update", { id: "v1", data: { status: "Closed" } })   // a null clears a field
  *     run("object:visit.delete", { id: "v1" })
  *
- * A write changes the rows in memory only. The mock checks no field type, and the real door does.
+ * A write changes the rows in memory only. The mock checks no field type, and the real door does. It checks
+ * one shape (PR 4172 re-review P2-B): a text that is a whole date and time must carry seconds and an offset, as
+ * the store takes a `datetime` field (`studio_fields._DATETIME_RE`). So the value of an
+ * `<input type="datetime-local">` fails here as it fails live. Send `new Date(value).toISOString()`.
  *
  * PR 4172 review P1-2: the mock follows the contract of the org that downloaded the kit. The kit route
  * stamps `kit.json` with `{"codeFirst": ...}`, and a preview passes it as the options. With `codeFirst`, a
@@ -68,6 +71,21 @@ export const MOCK_KEPT = "Kept in this preview only. Nothing is saved.";
 export const MOCK_REFUSAL = "This is a sample. Nothing is saved.";
 const GONE = "That record is gone.";
 
+/** The shape of a `datetime` value that the store takes: `_DATETIME_RE` of `studio_fields.py`. */
+const DATETIME_SHAPE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$/;
+/** A text that is a whole date and time in any ISO form, such as `2026-12-10T14:30` of a datetime-local input. */
+const LOOKS_DATETIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?$/;
+
+/** The refusal of the store for a date and time with no seconds or no offset, or null. The words of `studio_fields`. */
+function datetimeRefusal(data: MockRow): string | null {
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === "string" && LOOKS_DATETIME.test(value) && !DATETIME_SHAPE.test(value)) {
+      return `Field \`${key}\` takes a date and time with an offset, as 1999-12-31T23:59:00+05:30.`;
+    }
+  }
+  return null;
+}
+
 const isPlain = (v: unknown): v is MockRow => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** A copy of a row, so a screen that changes a row it read changes no sample. */
@@ -101,6 +119,8 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>, opti
       if (m[2] === "update" && at < 0) return { ok: false, message: GONE };
       const data = args?.data;
       if (!isPlain(data)) return { ok: false, message: "The write has no data." };
+      const refused = datetimeRefusal(data);
+      if (refused) return { ok: false, message: refused };
       let value: MockRow = copy(data);
       if (at >= 0) {
         // A patch joins the stored record, and a null clears the field.

@@ -1589,6 +1589,13 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
              "message": ERROR_CODES[refused], "code": refused}]
 
 
+#: PR 4172 re-review (advisory): at most two import checks of a worker run at
+#: once. Each one holds a thread of the shared default executor, so a flood of
+#: checks waits here and leaves the other threads to the other routes.
+#: ``test_studio_screen_imports.py`` holds the check inside it.
+IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
+
+
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
                      joined: bool, code_first: bool) -> dict[str, Any]:
@@ -1608,8 +1615,9 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
     Off, a curated library is refused, as the compile of the browser refuses it."""
     if joined:
-        found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
-                                        code_first=code_first)
+        async with IMPORT_CHECK_SLOTS:
+            found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
+                                            code_first=code_first)
         problems = [*problems, *found]
     return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
                        "other_paths": other_paths(folder), "record_actions": dict(record)})

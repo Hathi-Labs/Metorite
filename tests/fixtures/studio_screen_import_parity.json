@@ -56,6 +56,19 @@
       "gap": "The server reads the line as an import, and esbuild reads JSX text. The cheap fix, a skip of each import inside a brace, makes a worse gap: a quote in JSX text can hide a closing brace, and then the server misses each real import after it. A server problem here asks for a fix that the compile does not need. Write such text in a JSX expression, such as {'import x from \"y\"'}."
     },
     {
+      "name": "a real regular expression after a failed scan on its line hides no later require (review P2-A)",
+      "files": {
+        "screens/v/index.tsx": "let x = 1;\nconst a: Record<string, number> = {};\nconst s = \"a/b\";\nconst y = x++ / a[s.split(/\\//)[0]]; require(\"bad\");\nexport default function S() { return y; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          4,
+          "bad"
+        ]
+      ]
+    },
+    {
       "name": "a static import, a bare import and an export from are refused at their lines",
       "files": {
         "screens/v/index.tsx": "import \"left-pad\";\nexport * from \"is-odd\";\nexport { a, b as c } from \"lodash\";\nimport type { Row } from \"type-only\";\nexport type { X } from \"types-x\";\nexport default function S(_row?: Row) { return null; }\n"
