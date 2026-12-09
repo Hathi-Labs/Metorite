@@ -52,7 +52,7 @@ from sqlalchemy import create_engine, text
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.r8_roles import alter_role
 from tests.unit.test_email_keep_separate import _assert_non_priv
-from tests.unit.test_h3_rls_promotion_rehearsal import (
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
     _DB_GATE,
     app_engine,

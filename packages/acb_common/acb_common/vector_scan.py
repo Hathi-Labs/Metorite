@@ -109,7 +109,8 @@ async def set_iterative_scan(db: Any, *, statement_ms: int | None = None) -> Non
     before the ANN statement. It sends one statement and reads no result.
     *statement_ms* adds a LOCAL ``statement_timeout`` (see the module text).
     """
-    from sqlalchemy import text  # noqa: PLC0415  (acb_common imports no SQLAlchemy at load)
+    # Here, not at the top: acb_common imports no SQLAlchemy when it loads.
+    from sqlalchemy import text
 
     sql = SCAN_SQL
     if statement_ms is not None:
