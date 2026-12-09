@@ -606,6 +606,17 @@ async def settle_active_run(
     # with the "interrupted" marker), then decide on what is left.
     org = organization_id
     await _recover_if_dead(thread_id, organization_id=org)
+    # MT-1e slice 2b-2b (task 4923): the run keys carry the org now, so a
+    # caller of org B reads no ACTIVE flag of a live run of org A. With an
+    # org, the verdict (the holder of design G) decides FIRST, before the
+    # flag read below can return "no run".
+    if org and await run_control_verdict(thread_id, organization_id) == RUN_FOREIGN:
+        _log.warning("chat.supersede_refused_other_org", thread_id=thread_id[:12])
+        raise SupersedeRefused(
+            "run_in_progress", 409,
+            "A run is in progress on this conversation. Wait for it to end, "
+            "then edit your message.",
+        )
     try:
         if not await is_active(thread_id, organization_id=org) \
                 and get_detached_task(thread_id) is None:

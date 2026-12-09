@@ -26,16 +26,21 @@ class _FakePubSub:
         self._hub = hub
         self._queues: dict[str, asyncio.Queue] = {}
 
-    async def subscribe(self, channel: str) -> None:
-        q: asyncio.Queue = asyncio.Queue()
-        self._queues[channel] = q
-        self._hub._subs.setdefault(channel, []).append(q)
+    async def subscribe(self, *channels: str) -> None:
+        for channel in channels:
+            q: asyncio.Queue = asyncio.Queue()
+            self._queues[channel] = q
+            self._hub._subs.setdefault(channel, []).append(q)
+            self._hub.subscribed.append(channel)
 
-    async def unsubscribe(self, channel: str) -> None:
-        q = self._queues.pop(channel, None)
-        subs = self._hub._subs.get(channel)
-        if subs and q in subs:
-            subs.remove(q)
+    async def unsubscribe(self, *channels: str) -> None:
+        # No argument leaves every channel, as redis-py does (MT-1e slice
+        # 2b-2b: the listener names no raw channel when it leaves).
+        for channel in channels or tuple(self._queues):
+            q = self._queues.pop(channel, None)
+            subs = self._hub._subs.get(channel)
+            if subs and q in subs:
+                subs.remove(q)
 
     async def listen(self):
         # Merge all subscribed channel queues; yield redis-shaped messages.
@@ -57,6 +62,25 @@ class _FakePubSub:
             await self.unsubscribe(ch)
 
 
+class _FakePipeline:
+    """Each command waits for ``execute``, then runs in order on the fake
+    (MT-1e slice 2b-2b: ``push_event`` sends its writes in one pipeline)."""
+
+    def __init__(self, hub: FakeRedis) -> None:
+        self._hub = hub
+        self._ops: list[tuple[str, tuple, dict]] = []
+
+    def __getattr__(self, name: str):
+        def _queue(*args, **kwargs) -> _FakePipeline:
+            self._ops.append((name, args, kwargs))
+            return self
+        return _queue
+
+    async def execute(self) -> list:
+        ops, self._ops = self._ops, []
+        return [await getattr(self._hub, n)(*a, **kw) for n, a, kw in ops]
+
+
 class FakeRedis:
     """Minimal async stand-in for the redis.asyncio client surface used by
     stream_relay (xadd/xread/get/set/delete/expire/exists/publish/pubsub)."""
@@ -65,7 +89,11 @@ class FakeRedis:
         self.streams: dict[str, list[tuple[str, dict]]] = {}
         self.kv: dict[str, str] = {}
         self._subs: dict[str, list[asyncio.Queue]] = {}
+        self.subscribed: list[str] = []
         self._seq = 0
+
+    def pipeline(self, transaction: bool = False) -> _FakePipeline:
+        return _FakePipeline(self)
 
     async def publish(self, channel: str, data: str) -> int:
         subs = self._subs.get(channel, [])
@@ -104,7 +132,9 @@ class FakeRedis:
     async def get(self, key):
         return self.kv.get(key)
 
-    async def set(self, key, value, ex=None, xx=False):
+    async def set(self, key, value, ex=None, xx=False, nx=False):
+        if nx and key in self.kv:
+            return None
         if xx and key not in self.kv:
             return None
         self.kv[key] = value
@@ -255,8 +285,10 @@ async def test_dispatch_control_relays_to_owning_worker(fake_redis):
         tid, "respond_input", lambda cmd: (applied.append(cmd), True)[-1],
         organization_id=_CTL_ORG,
     )
-    stream_relay._start_control_listener(tid)
+    stream_relay._start_control_listener(tid, organization_id=_CTL_ORG)
     await asyncio.sleep(0.02)  # let the subscribe land
+    # MT-1e slice 2b-2b: the channel of the run's org, built by the wrapper.
+    assert fake_redis.subscribed == [f"cc:{_CTL_ORG}:control:{tid}"]
 
     # "Other worker" now publishes (simulated: same process, but the command
     # travels through Redis pub/sub, not the in-proc handler call).
@@ -298,7 +330,7 @@ async def test_cancel_run_relays_over_bus_when_task_not_local(fake_redis):
         tid, "cancel", lambda cmd: (cancelled.append(cmd), True)[-1],
         organization_id=_CTL_ORG,
     )
-    stream_relay._start_control_listener(tid)
+    stream_relay._start_control_listener(tid, organization_id=_CTL_ORG)
     await asyncio.sleep(0.02)
 
     # No _DETACHED_TASKS entry on "this" worker → cancel_run must relay.
