@@ -52,6 +52,7 @@ import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useIdeFileOpener } from "@/lib/studio/ideFileOpener";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -214,6 +215,19 @@ function Ide({ pkg }: { pkg: string }) {
   const [phoneTab, setPhoneTab] = useState<string>("editor");
   // STU-CF-R2: the phone view of the one IDE, App or Files. Mira is the shell's sheet.
   const [phoneView, setPhoneView] = useState<PhoneView>("app");
+  // STU-CHAT D6 (task 5842): "Open in editor" on a diff of the build chat opens the file here, as a pick
+  // of a file in the tree does (`pick` below): its tab in the one IDE, and on a phone the App view, which
+  // holds the tabs. The Files view holds only the tree.
+  useIdeFileOpener(rawWatch.draft && !rawWatch.off ? pkg : null, (path) => {
+    files.select(path);
+    if (one) {
+      setIdeTabs((s) => openFile(s, path));
+      if (isMobile) setPhoneView("app");
+      return;
+    }
+    setTab("files");
+    if (isMobile) setPhoneTab("editor");
+  });
   const [explorerOpen, setExplorerOpen] = useState(true);
   // ONE-1a: the fold of the member, read from the browser until the member presses the key or the rail.
   const [filesPick, setFilesPick] = useState<boolean | null>(null);
