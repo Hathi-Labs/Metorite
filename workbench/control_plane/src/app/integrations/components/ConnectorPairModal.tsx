@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * "Pair a local connector" in the Add menu of Connections (LNK-4, spec
+ * "Connect a computer" (LCJ-2: it read "Pair a local connector") in the Add menu of Connections (LNK-4, spec
  * §3.8.4 and §3.8.8). No view is added.
  *
  * Three steps in one dialog. The admin types the code that the program on the
@@ -41,6 +41,7 @@ import {
   accessChoices,
   approveBlock,
   approveBody,
+  connectTitle,
   countdown,
   defaultForm,
   downloadUrl,
@@ -319,7 +320,7 @@ export function ApproveStep({
       ) : null}
 
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Name" hint={nameError ?? "The registry name. You cannot change it later."}>
+        <Field label="Name" hint={nameError ?? "Filled in for you. It shows in Connections, and you cannot change it later."}>
           <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder={namePlaceholders(lookup.kind).name} />
         </Field>
         <Field label="Label (optional)">
@@ -463,8 +464,8 @@ export function DoneStep({
 export default function ConnectorPairModal({
   rows,
   download = false,
-  title = "Pair a local connector",
-  description = "Approve a program that runs on the customer's machine.",
+  title = "Connect a computer",
+  description = "Approve the program that runs on the computer.",
   size = "md",
   intro = null,
   outro = null,
@@ -606,7 +607,7 @@ export default function ConnectorPairModal({
     <Modal
       open
       onClose={onClose}
-      title={title}
+      title={lookup && !doneMachine ? connectTitle(lookup.kind, lookup.machine) : title}
       description={description}
       size={size}
       closeLabel="Close"
