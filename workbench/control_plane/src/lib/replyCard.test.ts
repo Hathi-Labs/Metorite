@@ -168,9 +168,12 @@ describe("nothing on the card hides (security review of #1191)", () => {
 
   it("the text box grows to the whole text, and the card draws each notice", () => {
     const src = read("components/ReplyCardForm.tsx");
-    expect(src).toMatch(/el\.style\.height = `\$\{el\.scrollHeight/);
-    expect(src).toContain("rows={Math.max(4, lines)}");
-    expect(src).toContain("resize-none overflow-hidden");
+    // Task 5536: the text box and its preview live in MailBodyField.
+    const field = read("components/email/MailBodyField.tsx");
+    expect(src).toContain("<MailBodyField");
+    expect(field).toMatch(/el\.style\.height = `\$\{el\.scrollHeight/);
+    expect(field).toContain("resize-none overflow-hidden");
+    expect(field).not.toMatch(/max-h-|overflow-y-auto/);
     expect(src).not.toMatch(/max-h-|overflow-y-auto/);
     expect(src).toContain("form.notices.map");
     expect(src).toContain("data-reply-lines");

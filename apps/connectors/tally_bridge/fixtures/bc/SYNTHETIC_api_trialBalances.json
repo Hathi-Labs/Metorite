@@ -1,0 +1,17 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "note": "The amounts are text, as in the example of Microsoft. The fake serves the newest date on or before the asked date.",
+  "by_date": {
+    "2026-04-30": [
+      {"number": "13100", "display": "SYNTHETIC Customers Domestic", "accountType": "Posting", "balanceAtDateDebit": "1,000.00", "balanceAtDateCredit": ""},
+      {"number": "40100", "display": "SYNTHETIC Sales", "accountType": "Posting", "balanceAtDateDebit": "", "balanceAtDateCredit": "1,000.00"}
+    ],
+    "2026-06-30": [
+      {"number": "13100", "display": "SYNTHETIC Customers Domestic", "accountType": "Posting", "balanceAtDateDebit": "249.75", "balanceAtDateCredit": ""},
+      {"number": "20100", "display": "SYNTHETIC Bank", "accountType": "Posting", "balanceAtDateDebit": "750.25", "balanceAtDateCredit": ""},
+      {"number": "40100", "display": "SYNTHETIC Sales", "accountType": "Posting", "balanceAtDateDebit": "", "balanceAtDateCredit": "1,000.00"},
+      {"number": "99999", "display": "SYNTHETIC Big Account", "accountType": "Total", "balanceAtDateDebit": "72,893.84", "balanceAtDateCredit": "0.00"}
+    ]
+  }
+}

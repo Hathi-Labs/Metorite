@@ -24,7 +24,7 @@ import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.parse import urlsplit
 
 from tally_bridge.brand import product_name
@@ -33,6 +33,7 @@ from tally_bridge.tray.status import (
     NOT_CONNECTED,
     STATES,
     TALLY_CLOSED,
+    closed_words,
     read_status,
     state_of,
 )
@@ -52,8 +53,11 @@ SETUP_TIMEOUT_S = 60
 OpenSetup = Callable[[], str | None]
 
 
-def title(state: str) -> str:
-    return f"{product_name()}: {LABELS[state]}"
+def title(state: str, closed: str | None = None) -> str:
+    """The title of *state*. CONN-2: *closed* is the words of the plug-in for
+    ``TALLY_CLOSED`` (``status.closed_words``). None keeps "TallyPrime is closed"."""
+    label = closed if state == TALLY_CLOSED and closed else LABELS[state]
+    return f"{product_name()}: {label}"
 
 
 SETUP_FAILED = "The setup page did not start. Ask your administrator for help."
@@ -156,6 +160,152 @@ def elevated_launch(
     return launch
 
 
+def macos_launch(
+    executable: str | None = None,
+    frozen: bool | None = None,
+    runner: Callable[[list[str], float], int] | None = None,
+    wait_s: float = SETUP_TIMEOUT_S,
+) -> Launch:
+    """CONN-3c: a ``Launch`` for macOS. It runs ``setup-link --macos
+    --url-file`` as the same person, with no consent prompt, because that
+    person owns the data folder. The spawn goes through ``macos.launchagent``
+    (no shell, a limited environment). It raises ``TimeoutError`` or
+    ``OSError`` like :func:`elevated_launch`."""
+    import sys
+
+    from tally_bridge.macos import launchagent
+
+    exe = sys.executable if executable is None else executable
+    packed = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    if packed and Path(exe).name == "tally_bridge_tray":
+        # CONN-3d: a double-clicked icon is the menu-bar program. Setup runs as
+        # ``tally_bridge`` beside it, which made the Keychain item, so macOS
+        # does not see a second program that asks for the key.
+        exe = str(Path(exe).with_name("tally_bridge"))
+    run = runner or launchagent.run_timed
+    prefix = [exe] if packed else [exe, "-m", "tally_bridge"]
+
+    def launch(url_file: Path) -> int:
+        return run([*prefix, "setup-link", "--macos", "--url-file", str(url_file)], wait_s)
+
+    return launch
+
+
+def refresh_icon(tray: Tray, icon: Any, make_image: Callable[[str], Any]) -> bool:
+    """One poll: read the file, and show the new state on *icon* (image and
+    title). Returns True when the state changed."""
+    state = tray.tick()
+    if state is None:
+        return False
+    icon.icon = make_image(state)
+    icon.title = title(state, tray.closed)
+    return True
+
+
+def click_icon(tray: Tray, icon: Any) -> str | None:
+    """A click: open the setup page. A failure shows its plain sentence in
+    a notification. When ``icon.notify`` fails, the person sees nothing, and
+    the sentence goes to the log only. Returns the sentence, or None."""
+    note = tray.click()
+    if note:
+        try:
+            icon.notify(note, title(tray.state, tray.closed))
+        except Exception:
+            log.warning("%s", note)
+    return note
+
+
+def background_click(
+    tray: Tray, icon: Any, starter: Callable[..., Any] | None = None
+) -> Callable[[], bool]:
+    """The menu callback of "Open setup". The macOS back end runs a menu
+    callback on the main thread, and ``setup-link`` can take 60 seconds. So
+    the callback starts :func:`click_icon` on a daemon thread and returns at
+    once. One click runs at a time: a click while one runs does nothing.
+    The callback returns True when it started a click. A worker error goes
+    to the log, and the icon stays alive."""
+    import threading
+
+    make = starter or threading.Thread
+    busy = threading.Lock()
+
+    def work() -> None:
+        try:
+            click_icon(tray, icon)
+        except Exception:
+            log.exception("the setup click failed")
+        finally:
+            busy.release()
+
+    def handler() -> bool:
+        if not busy.acquire(blocking=False):
+            return False
+        try:
+            make(target=work, daemon=True).start()
+        except BaseException:
+            busy.release()
+            raise
+        return True
+
+    return handler
+
+
+#: The lock file of the menu-bar icon, beside the status file.
+MENUBAR_LOCK = "menubar.lock"
+
+
+def hold_single_copy(lock_file: Path) -> IO[str] | None:
+    """CONN-3d: the lock of the one menu-bar icon. A double click can start a
+    second copy beside the one of ``launchd``. Returns the open file, which
+    holds the lock until the program ends, or None when another copy holds it."""
+    import fcntl
+
+    handle = lock_file.open("a", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def run_tray_macos(status_path: Path, launch: Launch) -> int:  # pragma: no cover - macOS only
+    """CONN-3c: the menu-bar icon. It uses the macOS back end of ``pystray``,
+    with a file lock in place of the Windows mutex. It runs until Quit. A
+    second copy ends at once with code 0, so ``launchd`` does not restart it."""
+    import threading
+
+    lock = hold_single_copy(status_path.with_name(MENUBAR_LOCK))
+    if lock is None:
+        return 0
+
+    import pystray
+
+    tray = Tray(status_path, lambda: open_setup_page(launch))
+    stop = threading.Event()
+    on_click = None
+    icon = pystray.Icon(
+        "tally_bridge",
+        _image(tray.state),
+        title(tray.state, tray.closed),
+        menu=pystray.Menu(
+            pystray.MenuItem("Open setup", lambda *_: on_click(), default=True),
+            pystray.MenuItem("Quit", lambda *_: (stop.set(), icon.stop())),
+        ),
+    )
+
+    on_click = background_click(tray, icon)
+
+    def poll() -> None:
+        while not stop.wait(POLL_S):
+            refresh_icon(tray, icon, _image)
+
+    threading.Thread(target=poll, daemon=True).start()
+    with lock:
+        icon.run()
+    return 0
+
+
 def _is_local(url: str) -> bool:
     """Only ``http://127.0.0.1:<port>/...``, with no user name or password."""
     try:
@@ -187,11 +337,15 @@ class Tray:
         self._now = now
         self.state = NOT_CONNECTED
         self.note: str | None = None
+        #: CONN-2: the words of TALLY_CLOSED for the kind of the last file.
+        self.closed = LABELS[TALLY_CLOSED]
         self._first = True
 
     def tick(self) -> str | None:
-        state = state_of(read_status(self._path), self._now())
+        status = read_status(self._path)
+        state = state_of(status, self._now())
         assert state in STATES
+        self.closed = closed_words(status)
         changed = self._first or state != self.state
         self._first = False
         self.state = state
@@ -231,7 +385,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
     icon = pystray.Icon(
         "tally_bridge",
         _image(tray.state),
-        title(tray.state),
+        title(tray.state, tray.closed),
         menu=pystray.Menu(
             pystray.MenuItem("Open setup", lambda *_: tray.click(), default=True),
             pystray.MenuItem("Quit", lambda *_: (stop.set(), icon.stop())),
@@ -243,7 +397,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
             state = tray.tick()
             if state is not None:
                 icon.icon = _image(state)
-                icon.title = title(state)
+                icon.title = title(state, tray.closed)
 
     threading.Thread(target=poll, daemon=True).start()
     icon.run()
@@ -251,4 +405,16 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
     return 0
 
 
-__all__ = ["Tray", "elevated_launch", "open_setup_page", "run_tray", "setup_link_params", "title"]
+__all__ = [
+    "Tray",
+    "background_click",
+    "click_icon",
+    "elevated_launch",
+    "macos_launch",
+    "open_setup_page",
+    "refresh_icon",
+    "run_tray",
+    "run_tray_macos",
+    "setup_link_params",
+    "title",
+]

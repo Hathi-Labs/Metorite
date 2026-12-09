@@ -1111,7 +1111,7 @@ Calendar read. No second gate applies.
 
 The tools go into `skill_projects` beside `create_personal_task`.
 `test_projects_chat_coverage.py` walks the `/projects` router, so each new
-route needs a manifest row in `skill_projects/manifest.py` in the PR that
+route needs a manifest row in `acb_common/app_manifests/projects.py` in the PR that
 adds the route. RM-1 added each row as a planned tool. RM-3 made it real.
 
 | Tool | Does | Confirm |

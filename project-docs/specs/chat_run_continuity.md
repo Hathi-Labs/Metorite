@@ -1670,6 +1670,14 @@ card. No notice about a restart shows.
 | 6 | A second device or a second tab | It reads the run from the poll and replays it with the open card. Only the asked member sees `needs_input`. Two answers to a confirmation: `confirmation_resolved` closes the other card, and the loser reads "Not applied · <title>. Nothing waits on this answer now. The run ended, or someone answered it." Two answers to a question card: no event closes it, and the losing answer becomes a steer | One answer counts. The other device shows that someone answered the card | HRD-16. For a parked card the row moves once, and the loser gets the plain 409. HRD-16 (2026-11-26): a repeat answer to a card that a run took gets the 409 `answered_once`, and the browser sends nothing again |
 | 7 | A dropped network | The read throws. The row shows "Checking the run", and then "Done" after 20 s with no answer from the server, while the run can still go on. The toast says "You are offline". A send while offline shows "Metorite is updating", and the chat holds it in memory only | "Checking the run" stays until a complete poll answers. Offline says offline. A send waits in an outbox | HRD-17 |
 
+**Task 5642 (2026-12-08), scenario 4 for an email card.** A Send or a Save
+draft on a parked reply card or new-mail card no longer takes the 409
+`run_restarted`. The gateway acts on the old card once, with no model and no
+new card (`email_app_master_plan.md` §18.9.2). The claim of the card's row is
+`pending_ask.move_ask`, so two presses send once. The line of the card says
+"Sent 14:05", or one refusal and one next step. Each other card keeps the path
+of this table.
+
 **A defect that the map found.** The BFF route of the pending asks answers
 200 `[]` on each failure (`src/app/api/chat/pending-asks/route.ts` 27-31).
 The chat reads that as a true list, and `cardsToSettle` closes a card that
@@ -2630,7 +2638,7 @@ None takes a D number in `work_plan.md` §3.
 | # | Question | Recommendation |
 |---|---|---|
 | **D-RES-1** | Is a tap on Approve of a parked card the member's consent to run the stored call once, for the life of the row (7 days)? | Yes, under the equal-card rule. The tap is consent at the time of the tap, and the card shows what the tool will write now. D-HRD-7 proposes 30 minutes for the HRD-22 grant, which plans again and so needs a short window |
-| **D-RES-2** | Which cards resume with no model? | A plain confirmation card of a write in `egress.HELD_CARD_WRITE_TOOLS`, and the question cards. Not a rows card, a reply form, a held send, an egress tool, an MCP tool or a generative UI. Those keep the resend path with the new words. A later slice can add the rows card |
+| **D-RES-2** | Which cards resume with no model? | A plain confirmation card of a write in `egress.HELD_CARD_WRITE_TOOLS`, and the question cards. Not a rows card, a reply form, a held send, an egress tool, an MCP tool or a generative UI. Those keep the resend path with the new words. A later slice can add the rows card. Task 5642 (2026-12-08) amends this for the reply card and the new-mail card: a Send acts on the old card once, with no model (`email_app_master_plan.md` §18.9.2) |
 | **D-RES-3** | When the record changed since the card, does the chat show the new card at once, or only a line? | The new card at once, with the line "This changed after the card was made, so nothing was done yet. Check the new card." |
 | **D-RES-4** | At a release, may a waiting run park, and a cut run go on by itself with no tap and no notice? | Yes. A run with an open write never goes on by itself. D-1, a separate run worker, stays deferred |
 | **D-RES-5** | May a member approve a waiting card on My Day, with no chat open? | Yes, with the same rules. Never from a push, because a push holds no content |

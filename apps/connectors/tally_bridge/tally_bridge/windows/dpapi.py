@@ -1,7 +1,7 @@
 """Windows DPAPI at machine scope, through ``ctypes``.
 
-``Protector`` is the seam. ``DpapiProtector`` calls ``CryptProtectData`` and
-``CryptUnprotectData`` of ``crypt32.dll``. Machine scope
+``Protector`` is the seam (``tally_bridge.protected``). ``DpapiProtector``
+calls ``CryptProtectData`` and ``CryptUnprotectData`` of ``crypt32.dll``. Machine scope
 (``CRYPTPROTECT_LOCAL_MACHINE``) lets the service account and the person at
 the desk read the same secret on this machine, and no other machine can read
 it (brief section 6.3). ``CRYPTPROTECT_UI_FORBIDDEN`` keeps the call silent
@@ -15,7 +15,12 @@ system. A test on Linux uses a fake protector.
 from __future__ import annotations
 
 import sys
-from typing import Protocol
+
+from tally_bridge.protected import ProtectError, Protector
+
+#: CONN-3a moved the seam to ``tally_bridge.protected``. The names stay here
+#: for each caller of the Windows side.
+__all__ = ["ENTROPY", "FLAGS", "DpapiProtector", "ProtectError", "Protector"]
 
 CRYPTPROTECT_UI_FORBIDDEN = 0x1
 CRYPTPROTECT_LOCAL_MACHINE = 0x4
@@ -23,18 +28,6 @@ FLAGS = CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE
 
 #: Ties each blob to this program. It is not a secret.
 ENTROPY = b"tally-bridge/dpapi/v1"
-
-
-class ProtectError(Exception):
-    """DPAPI refused to protect or to read a blob."""
-
-
-class Protector(Protocol):
-    def protect(self, data: bytes) -> bytes: ...
-
-    def unprotect(self, blob: bytes) -> bytes:
-        """The plain bytes, or raise ``ProtectError``."""
-        ...
 
 
 class DpapiProtector:

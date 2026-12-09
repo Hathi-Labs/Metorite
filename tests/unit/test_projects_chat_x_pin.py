@@ -118,6 +118,12 @@ STAYS_X: dict[str, str] = {
     # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
     # chat tool and then moves the route out of class X.
     "POST /projects/agents/sessions/{node_id}/release": "map-dock",
+    # SW-64 (task 5462): a person steers a running agent. SW-86 builds the
+    # Steer control of the run panel and the map, and SW-65 gives agents their
+    # own notices. The chat has no run of its own to steer.
+    "POST /projects/agent-runs/{run_id}/notices": "map-dock",
+    # EOS-3 (task 5463): the same message to each run of a target.
+    "POST /projects/agent-notices": "map-dock",
     # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
     # figures of the Agents map read them (AMR-14).
     "GET /projects/analytics/stage-times": "map-read",
@@ -214,11 +220,14 @@ def test_the_counts_the_spec_states() -> None:
     43 in all. AP-16 (task 5284) added the take of a question, a person act
     in the Everyone tab: 39 stay, and 44 in all. SW-121a (task 5037) added
     the four routes of the stand-in record, which wait for the tools of
-    SW-121c: 39 stay, and 48 in all."""
-    assert len(STAYS_X) == 39
+    SW-121c: 39 stay, and 48 in all. SW-64 (task 5462) added the steer of a
+    running agent, a person act on the run panel and the map: 40 stay, and
+    49 in all. EOS-3 (task 5463) added the same steer to each run of a
+    target, a person act too: 41 stay, and 50 in all."""
+    assert len(STAYS_X) == 41
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 9
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 48
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 50
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

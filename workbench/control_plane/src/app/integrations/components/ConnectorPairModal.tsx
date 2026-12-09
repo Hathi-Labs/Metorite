@@ -32,6 +32,7 @@ import { CONNECTOR_NOTICE_DRAFT_MARK, CONNECTOR_NOTICE_PARAGRAPHS, CONNECTOR_NOT
 import type { Connection } from "../lib/connections";
 import {
   EXPIRED_TEXT,
+  KIND_FACT_LABEL,
   URL_CLASH_TEXT,
   accessChoices,
   approveBlock,
@@ -41,8 +42,11 @@ import {
   downloadUrl,
   editForm,
   formatCode,
+  isBcKind,
   isExpired,
+  kindLabel,
   nameClash,
+  namePlaceholders,
   nameProblem,
   normaliseCode,
   replaceWarning,
@@ -267,9 +271,9 @@ export function ApproveStep({
         <>
       <dl className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
         <Fact label="Machine" value={lookup.machine} />
-        <Fact label="Kind" value={lookup.kind} />
+        <Fact label={KIND_FACT_LABEL} value={kindLabel(lookup.kind)} />
         <Fact label="Version" value={lookup.version} />
-        <Fact label="Tally release" value={lookup.tally_release} />
+        {isBcKind(lookup.kind) ? null : <Fact label="Tally release" value={lookup.tally_release} />}
         <Fact label="Companies" value={lookup.companies?.join(", ")} />
         <Fact label="Company domain" value={lookup.domain} />
         <Fact label="Source address" value={lookup.source_addr} />
@@ -304,10 +308,10 @@ export function ApproveStep({
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="Name" hint={nameError ?? "The registry name. You cannot change it later."}>
-          <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="tally-office" />
+          <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder={namePlaceholders(lookup.kind).name} />
         </Field>
         <Field label="Label (optional)">
-          <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder="Office Tally" />
+          <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder={namePlaceholders(lookup.kind).label} />
         </Field>
       </div>
 
@@ -495,7 +499,7 @@ export default function ConnectorPairModal({
       setNowMs(Date.now());
       setEnded(false);
       setNoticeStale(false);
-      setForm(defaultForm(who.email ?? "", found.machine, access));
+      setForm(defaultForm(who.email ?? "", found.machine, access, found.kind));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");

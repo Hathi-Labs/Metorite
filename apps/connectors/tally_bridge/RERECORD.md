@@ -43,6 +43,7 @@ last.
 | File | Repair | Why | What to check in the answer |
 |---|---|---|---|
 | `R09b_vouchers_in_range.xml` | TLR-11 (task 5115) | The month is now a FILTER formula on `$Date` inside the collection, such as `$Date >= $$Date:"01-Nov-2026"`. The static variables alone gave the whole year | Every voucher has a date inside the month. The count is near one month of vouchers, not 2937. Note the size and the time |
+| `R14_voucher_types.xml` | CONN-7e (task 5693) | `list_vouchers` with a type now reads the voucher type masters. On 8 Dec, type Sales gave 0 rows | Each child type of Sales names its parent in `PARENT`. Also run `list_vouchers` for the same month with no type: 0 rows there means the `$Date` FILTER of R09b drops every voucher |
 | `R13b_vouchers_since.xml` | TLR-11 (task 5115) | The same date formula, and `$AlterID > 0` | Every voucher has a date inside the month and an `ALTERID` |
 | `R03c_ledger_names.xml` | TLR-11 (task 5115) | The ledger list with the name and the group only. It asks for no balance, so Tally works out no balance | Every ledger of the company, with a `PARENT`. Note the size and the time. It must answer in a few seconds |
 | `R03c_ledger_names.xml` | TLY-4b (task 5571) | The ledger names request now also fetches `OpeningBalance`, a stored field. It still asks for no `ClosingBalance` and no period | Every ledger has a `PARENT` and an `OPENINGBALANCE` that is filled. It must answer in a few seconds. The local copy works the closing out from it |

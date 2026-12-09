@@ -3493,6 +3493,14 @@ async def claim_task(
         result["not_notified"] = notified["skipped"]
         # EA-13c: the run that this claim opened or found, else None.
         result["agent_run_id"] = run_id
+        # SW-64: the unread notices of the claim's own run. No key while the
+        # flag is off, for a person, and for a claim that opened no run.
+        if run_id is not None:
+            from gateway.routes.projects import agent_notices
+
+            notices = await agent_notices.notices_of_run_id(db, user, str(run_id))
+            if notices is not None:
+                result[agent_notices.NOTICES_KEY] = notices
         # SW-63: a task with open subtasks still claims. The result warns.
         await _warn_open_subtasks(db, vis, task_id, result)
         # SW-45: the warning of a claim outside the own apps, after SW-63's.

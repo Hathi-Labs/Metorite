@@ -350,12 +350,20 @@ async def _seed_preset_rules(
         if key in existing or existing & legacy.get(key, set()):
             continue
         rid = str(uuid4())
-        await db.execute(text(
+        # Task 5636: the seed at connect and "Add defaults" can run at once.
+        # The unique (account_id, name) key then lets one insert win, and the
+        # other skips that preset with no error.
+        won = (await db.execute(text(
             """INSERT INTO email_rules
                  (id, account_id, name, instructions, run_on_threads)
-               VALUES (:id, :aid, :name, :instr, :rot)"""
+               VALUES (:id, :aid, :name, :instr, :rot)
+               ON CONFLICT (account_id, name) DO NOTHING
+               RETURNING id"""
         ), {"id": rid, "aid": account_id, "name": p["name"],
-            "instr": p["instructions"], "rot": p.get("run_on_threads", False)})
+            "instr": p["instructions"],
+            "rot": p.get("run_on_threads", False)})).fetchone()
+        if won is None:
+            continue
         await _replace_actions(
             db, rid,
             [RuleActionModel(**a) for a in _actions_for_preset(
@@ -498,7 +506,42 @@ async def stored_draft_replies(db: Any, account_id: str) -> bool:
 #: chooses Auto-run (WS-17 EM-G11c2, ``email_app_master_plan.md``
 #: §12.3.13.7). For these, a missing settings row reads OFF. Outlook and IMAP
 #: keep the old read, ON, so a live mailbox does not stop.
+#:
+#: Owner 2026-12-08 (task 5636): the default rules run by default. For an org
+#: that ``EMAIL_DEFAULT_RULES_ORGS`` lists, this set no longer applies, and a
+#: Gmail mailbox with no row reads ON too. A stored value still wins.
 AUTO_RUN_OFF_WITHOUT_ROW = frozenset({"gmail"})
+
+
+def default_rules_on(org: object = None) -> bool:
+    """True when ``EMAIL_DEFAULT_RULES_ORGS`` names *org*. THE reader.
+
+    Task 5636 (owner 2026-12-08, §12.3.13.7). For a listed org, a mailbox
+    gets the preset rules once after its first sync
+    (:func:`seed_default_rules_once`), and a Gmail mailbox with no settings
+    row reads Auto-run ON (:func:`auto_run_on`). The value is a comma list
+    of organization ids, or ``*`` for each one. Empty means off, the
+    default, and nothing changes. It reads the settings at each call, so a
+    flag reload applies a change with no restart. *org* defaults to the bound
+    tenant. No request field reaches this function (R5). It fails closed: a
+    fault, or no org under a list of ids, reads as off.
+    """
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(
+            str(getattr(get_settings(), "email_default_rules_orgs", "") or ""),
+            star=True)
+        if not orgs or "*" in orgs:
+            return bool(orgs)
+        if org is None:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        return str(org or "").strip().lower() in orgs
+    except Exception:
+        return False
 
 
 async def auto_run_on(db: Any, account_id: str) -> bool:
@@ -512,16 +555,21 @@ async def auto_run_on(db: Any, account_id: str) -> bool:
     because the settings screen and the agent tool PUT its body back. A
     different answer there would store ON for a member who chose nothing.
 
-    - A stored row gives its stored value.
+    - A stored row gives its stored value, with or without the flag. So a
+      member's OFF stays OFF (D-EM-75).
     - A missing row gives OFF for a provider in
       :data:`AUTO_RUN_OFF_WITHOUT_ROW` (Gmail), and ON for the others.
+      Task 5636: for an org that ``EMAIL_DEFAULT_RULES_ORGS`` lists, a
+      missing row gives ON for every provider.
     - A missing mailbox gives OFF, so a failed read writes nothing.
 
     The read joins ``email_accounts``, so it runs under the RLS of the bound
-    tenant and needs no organization argument.
+    tenant and needs no organization argument. The org of the flag comes from
+    the stored row, never from a request.
     """
     row = (await db.execute(text(
-        "SELECT a.provider, s.auto_run, s.account_id AS settings_row "
+        "SELECT a.provider, a.organization_id, s.auto_run, "
+        "s.account_id AS settings_row "
         "FROM email_accounts a "
         "LEFT JOIN email_assistant_settings s ON s.account_id = a.id "
         "WHERE a.id = :aid"
@@ -529,9 +577,84 @@ async def auto_run_on(db: Any, account_id: str) -> bool:
     if row is None:
         return False
     if getattr(row, "settings_row", None) is None:
-        return (getattr(row, "provider", "") or "") not in AUTO_RUN_OFF_WITHOUT_ROW
+        if (getattr(row, "provider", "") or "") not in AUTO_RUN_OFF_WITHOUT_ROW:
+            return True
+        org = getattr(row, "organization_id", None)
+        return bool(org) and default_rules_on(str(org))
     # ``is True``: only a stored true runs the background writes.
     return getattr(row, "auto_run", None) is True
+
+
+async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
+    """Give a mailbox the preset rules ONE time (task 5636). Caller commits.
+
+    The one writer of ``email_accounts.preset_rules_seeded_at`` (migration
+    656). It CLAIMS first: one ``UPDATE ... WHERE preset_rules_seeded_at IS
+    NULL RETURNING``. Postgres lets one transaction win that row, so the
+    loop, the webhook and a manual sync never seed twice. The seed runs in
+    the same transaction, so a failed seed rolls the claim back. Then:
+
+    - a stamped mailbox returns ``None`` and changes nothing, so a member who
+      deleted the rules after the seed never gets them again;
+    - a mailbox with any rule, or with a rule run in its log, gets the stamp
+      only, and returns ``[]``;
+    - a mailbox with no rule gets ``_seed_preset_rules(skip_existing=True)``
+      and the stamp, and returns the names installed.
+
+    It runs no rule. The automatic run acts on mail received after the first
+    rule only, and never on history (``runner._NEW_MAIL_ONLY``). D-EM-6
+    holds: ``_seed_preset_rules`` adds DRAFT_EMAIL only when the member
+    turned on reply drafts. The flag check belongs to the caller
+    (:func:`seed_default_rules_once`). The backfill script calls this one
+    directly.
+    """
+    row = (await db.execute(text(
+        "UPDATE email_accounts SET preset_rules_seeded_at = now() "
+        "WHERE id = :aid AND preset_rules_seeded_at IS NULL "
+        "RETURNING provider"
+    ), {"aid": account_id})).fetchone()
+    if row is None:
+        return None
+    has_rule = (await db.execute(text(
+        "SELECT 1 FROM email_rules WHERE account_id = :aid LIMIT 1"
+    ), {"aid": account_id})).fetchone()
+    if has_rule:
+        return []
+    # A mailbox that ran a rule before, and has none now, was emptied by its
+    # member before the mark existed. A rule delete keeps the log
+    # (``email_executed_rules.rule_id`` is ON DELETE SET NULL). It gets the
+    # mark only (task 5636, review P2).
+    ran_before = (await db.execute(text(
+        "SELECT 1 FROM email_executed_rules WHERE account_id = :aid LIMIT 1"
+    ), {"aid": account_id})).fetchone()
+    if ran_before:
+        return []
+    return await _seed_preset_rules(
+        db, account_id, getattr(row, "provider", "") or "",
+        skip_existing=True)
+
+
+async def seed_default_rules_once(db: Any, account_id: str) -> list[str] | None:
+    """The seed at connect (task 5636). Caller commits.
+
+    It acts only when ``EMAIL_DEFAULT_RULES_ORGS`` lists the org of the
+    mailbox, the first sync is done (``initial_sync_done``) and the mailbox
+    has no stamp. Then it calls :func:`seed_presets_once`. Otherwise it
+    returns ``None`` and writes nothing, so with the flag off nothing
+    changes. The first read takes no lock, so a stamped mailbox costs one
+    plain read on each cycle.
+    """
+    row = (await db.execute(text(
+        "SELECT organization_id, initial_sync_done, preset_rules_seeded_at "
+        "FROM email_accounts WHERE id = :aid"
+    ), {"aid": account_id})).fetchone()
+    if (row is None or not getattr(row, "initial_sync_done", False)
+            or getattr(row, "preset_rules_seeded_at", None) is not None):
+        return None
+    org = getattr(row, "organization_id", None)
+    if not org or not default_rules_on(str(org)):
+        return None
+    return await seed_presets_once(db, account_id)
 
 
 def proposes_only(rule: dict[str, Any]) -> bool:
