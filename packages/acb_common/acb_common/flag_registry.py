@@ -2143,7 +2143,9 @@ class FlagRegistry(BaseSettings):
     # gates each save. Reader: `acb_common.studio_flags.code_first_on`. A
     # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio.md section
-    # 6.3.
+    # 6.3. This flag alone also puts the `purpose` of an installed app into
+    # its nav entry, with the store build flag off. A flip back to off does
+    # not remove the purposes that installs wrote.
     studio_code_first_orgs: str = ""
 
     # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
