@@ -1189,6 +1189,8 @@ describe("the screen SDK off STUDIO_CODE_FIRST_ORGS (STU-LAND)", () => {
     const q = cc.door.read({ action: "object:visit.list" });
     reply({ __ccsdk: true, id: posted[posted.length - 1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
     await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
+  });
+});
 
 // Task 4899: the page side of an App Workshop frame (`useAppFrame`). The gate
 // wires `createFrameWatch` to the broker. Mutations, each turns a case red:
