@@ -270,10 +270,16 @@ async def test_r8_the_known_address_read_uses_the_folder_index(mail) -> None:
             "from_address, to_addresses, organization_id) VALUES (CAST(:a AS uuid), 's1', "
             "'sent', '{}', '[{\"email\": \"Wrote@Partner.test\"}]', CAST(:o AS uuid))"),
             {"a": mail.boxes["ana"], "o": mail.org})
+        # A real mailbox holds far more inbox mail than sent mail.
+        c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, organization_id) SELECT CAST(:a AS uuid), "
+            "'in' || n, 'inbox', '{}', '[]', CAST(:o AS uuid) "
+            "FROM generate_series(1, 3000) n"), {"a": mail.boxes["ana"], "o": mail.org})
+        c.execute(text("ANALYZE email_messages"))
     async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
         params = {"org": mail.org, "owner": ANA, "who": "wrote@partner.test"}
         assert (await db.execute(text(_KNOWN_SQL), params)).scalar() is True
-        await db.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(r[0] for r in (await db.execute(
             text("EXPLAIN " + _KNOWN_SQL), params)).fetchall())
     assert "idx_email_messages_account_folder" in plan, plan
