@@ -95,9 +95,13 @@ MACHINE_MAX = 64
 
 #: The start limit: this many starts in one hour from one source.
 START_LIMIT = 10
-#: The start ceiling: this many starts in one hour from ALL sources (§3.8.12
-#: row b). A proposal: the owner confirms the number on task 5797.
-START_CEILING = 2000
+#: The start alert: at this many starts in one hour from ALL sources, a start
+#: still succeeds, and it writes the ERROR line of the ceiling (§3.8.12 row b).
+#: The owner chose it on task 5797 (answer 5211849a, 2026-12-09).
+START_ALERT = 2000
+#: The start ceiling: at this many starts in one hour from ALL sources, a start
+#: is refused (§3.8.12 row b). The owner chose it in the same answer.
+START_CEILING = 20000
 START_WINDOW_S = 3600
 #: One process writes the ERROR line of the ceiling at most once in this time.
 START_CEILING_ALERT_EVERY_S = 600
@@ -180,15 +184,18 @@ _ceiling_alert_at: float | None = None
 _monotonic = time.monotonic
 
 
-def _ceiling_alert() -> None:
+def _ceiling_alert(starts: int, refused: bool) -> None:
     """Write ``connector_pair.start_ceiling``, at most once each
-    :data:`START_CEILING_ALERT_EVERY_S` in this process."""
+    :data:`START_CEILING_ALERT_EVERY_S` in this process. *starts* is the
+    count of all sources in the hour, and *refused* says if the start hit
+    :data:`START_CEILING`."""
     global _ceiling_alert_at
     now = _monotonic()
     if _ceiling_alert_at is not None and now - _ceiling_alert_at < START_CEILING_ALERT_EVERY_S:
         return
     _ceiling_alert_at = now
-    _log.error("connector_pair.start_ceiling", starts=START_CEILING, window_s=START_WINDOW_S)
+    _log.error("connector_pair.start_ceiling", starts=starts, alert=START_ALERT,
+               ceiling=START_CEILING, refused=refused, window_s=START_WINDOW_S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,7 +441,8 @@ SELECT count(*) FROM connector_pairing
    AND created_at > now() - interval '1 hour'
 """
 
-#: The starts of every source in the rolling hour, for :data:`START_CEILING`.
+#: The starts of every source in the rolling hour, for :data:`START_ALERT`
+#: and :data:`START_CEILING`.
 _START_ALL_COUNT_SQL = """
 SELECT count(*) FROM connector_pairing
  WHERE kind = 'pairing'
@@ -732,21 +740,22 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
     the last hour. Raises :class:`StartCeiling` when all sources started
     :data:`START_CEILING`. The count runs under an advisory lock of the
     source, so 20 starts at once give exactly 10. The count of all sources
-    runs under one global lock, taken after the lock of the source. The start
-    that takes that count to the ceiling writes one ERROR line,
-    ``connector_pair.start_ceiling``, at most once in 10 minutes. It reads
+    runs under one global lock, taken after the lock of the source. Each
+    start that takes that count to :data:`START_ALERT` or more, also a
+    refused one, writes the ERROR line ``connector_pair.start_ceiling``.
+    One process writes it at most once in 10 minutes. It reads
     no ``organization`` row, and its answer has one shape for every domain
     (rule h). Raises :class:`PairingUnavailable` when no signing key is usable.
     """
     source_addr, source_key = source_of(client_addr)
     if agent_signing.signing_key() is None:
         raise PairingUnavailable("no usable signing key")
-    crossed = False
+    alert_starts: int | None = None
     ceiling_retry: int | None = None
 
     async def _work(session: Any) -> Any:
-        nonlocal crossed, ceiling_retry
-        crossed = False
+        nonlocal alert_starts, ceiling_retry
+        alert_starts = None
         ceiling_retry = None
         await _exec(session, _LOCK_SQL, {"key": f"connector-pair-start:{source_key}"})
         used = (await _exec(session, _START_COUNT_SQL, {"source_key": source_key})).scalar_one()
@@ -760,8 +769,10 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
                 "start_window": START_WINDOW_S, "over": every - START_CEILING,
             })).scalar_one_or_none()
             ceiling_retry = int(retry or 1)
+            alert_starts = every
             return None
-        crossed = every == START_CEILING - 1
+        if every + 1 >= START_ALERT:
+            alert_starts = every + 1
         for _ in range(3):
             device_code = secrets.token_urlsafe(32)
             user_code = new_user_code()
@@ -779,13 +790,13 @@ async def start(fields: StartFields, client_addr: str | None) -> Started | None:
         raise RuntimeError("no free code after three tries")
 
     started = await agent_tokens._run(_work)
+    if alert_starts is not None:
+        _ceiling_alert(alert_starts, refused=ceiling_retry is not None)
     if started is None:
         _log.info("connector_pair.start_limited", ceiling=ceiling_retry is not None)
         if ceiling_retry is not None:
             raise StartCeiling(ceiling_retry)
         return None
-    if crossed:
-        _ceiling_alert()
     _log.info("connector_pair.started", pairing=started.pairing_id, kind=fields.kind)
     try:
         await sweep()

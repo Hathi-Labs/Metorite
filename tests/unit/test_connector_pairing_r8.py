@@ -291,85 +291,139 @@ async def test_twenty_starts_at_once_give_exactly_ten(lnk) -> None:
     assert row["n"] == 10
 
 
-def _fill_starts(p: Any, n: int) -> None:
-    """*n* pairing rows of 10 minutes ago, each of its own source."""
+def _fill_starts(p: Any, n: int, *, minutes: int = 10) -> None:
+    """*n* pairing rows of *minutes* ago, each of its own source. Each one
+    expired one minute after its start."""
     with p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO connector_pairing (kind, device_code_hash, user_code_hash, "
             "connector_kind, machine, program_version, typed_domain, source_addr, source_key, "
             "created_at, expires_at) "
-            "SELECT 'pairing', md5('d' || i) || md5('e' || i), md5('u' || i) || md5('v' || i), "
-            "'tally', 'PC', '1', 'x.example', '', 'fill-' || i, "
-            "now() - interval '10 minutes', now() - interval '1 minute' "
-            "FROM generate_series(1, :n) AS i"), {"n": n})
+            "SELECT 'pairing', md5('d' || i || '-' || CAST(:m AS text)) || md5('e' || i), "
+            "md5('u' || i || '-' || CAST(:m AS text)) || md5('v' || i), "
+            "'tally', 'PC', '1', 'x.example', '', 'fill-' || CAST(:m AS text) || '-' || i, "
+            "now() - make_interval(mins => CAST(:m AS integer)), "
+            "now() - make_interval(mins => CAST(:m AS integer) - 1) "
+            "FROM generate_series(1, :n) AS i"), {"n": n, "m": minutes})
 
 
-async def test_the_ceiling_refuses_every_source_with_one_error_line(lnk) -> None:
-    """Row b: 2000 starts an hour from all sources. The start that reaches
-    2000 writes one ERROR line. Each later start gets the 429 of the limit of
-    one source, and writes no second line. Its Retry-After is the time until
-    the oldest start leaves the hour: 10 minutes old, so 50 minutes."""
+def _ceiling_lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_alert_at_2000_refuses_nothing_and_writes_one_error_line(lnk) -> None:
+    """Row b, the owner's numbers: the start that takes all sources to 2000
+    in the hour succeeds, and writes one ERROR line. The next start succeeds
+    too, and the throttle holds back a second line."""
     from acb_auth import connector_pairing as cp
 
-    assert cp.START_CEILING == 2000
-    _fill_starts(lnk, cp.START_CEILING - 2)
+    assert (cp.START_ALERT, cp.START_CEILING) == (2000, 20000)
+    _fill_starts(lnk, cp.START_ALERT - 2)
     with structlog.testing.capture_logs() as logs:
+        await _start(addr="198.51.100.49")
+        assert _ceiling_lines(logs) == []
         await _start(addr="198.51.100.50")
         await _start(addr="198.51.100.51")
+    errors = _ceiling_lines(logs)
+    assert len(errors) == 1 and errors[0]["log_level"] == "error", errors
+    assert errors[0]["starts"] == cp.START_ALERT and errors[0]["refused"] is False
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == cp.START_ALERT + 1
+
+
+async def test_the_ceiling_refuses_every_source_with_the_true_retry_after(lnk,
+                                                                        monkeypatch) -> None:
+    """Row b with small numbers: alert at 2, refuse at 4. Four starts of 50,
+    40, 30 and 20 minutes ago fill the hour, so the oldest one frees a place
+    in 10 minutes. A Retry-After from the alert (2) would say 30 minutes."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 2)
+    monkeypatch.setattr(cp, "START_CEILING", 4)
+    for minutes in (50, 40, 30, 20):
+        _fill_starts(lnk, 1, minutes=minutes)
+    with structlog.testing.capture_logs() as logs:
         for addr in ("198.51.100.52", "2001:db8:9::1", "198.51.100.52"):
             res = await _edge("/connectors/pair/start", START, addr=addr)
             assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
-            assert 2990 <= int(res.headers["retry-after"]) <= 3001, res.headers["retry-after"]
-    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
-    assert len(errors) == 1 and errors[0]["log_level"] == "error"
+            assert 590 <= int(res.headers["retry-after"]) <= 601, res.headers["retry-after"]
+    errors = _ceiling_lines(logs)
+    assert len(errors) == 1 and errors[0]["refused"] is True, errors
     assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
-                   "WHERE kind = 'pairing'")[0]["n"] == cp.START_CEILING
+                   "WHERE kind = 'pairing'")[0]["n"] == 4
 
 
-async def test_starts_of_many_sources_at_once_stop_at_the_ceiling(lnk) -> None:
-    """20 starts at once from 20 sources, 10 under the ceiling: exactly 10
-    pass, and exactly one ERROR line."""
+async def test_over_the_ceiling_the_retry_after_counts_from_the_ceiling(lnk,
+                                                                       monkeypatch) -> None:
+    """Six starts in the hour and a ceiling of 4: three starts must leave the
+    hour before a start fits, so the answer waits for the third oldest start
+    (30 minutes ago). A Retry-After from the alert (2) would say 45 minutes."""
     from acb_auth import connector_pairing as cp
 
-    _fill_starts(lnk, cp.START_CEILING - 10)
+    monkeypatch.setattr(cp, "START_ALERT", 2)
+    monkeypatch.setattr(cp, "START_CEILING", 4)
+    for minutes in (50, 40, 30, 20, 15, 12):
+        _fill_starts(lnk, 1, minutes=minutes)
+    res = await _edge("/connectors/pair/start", START, addr="198.51.100.53")
+    assert res.status_code == 429
+    assert 1790 <= int(res.headers["retry-after"]) <= 1801, res.headers["retry-after"]
+
+
+async def test_starts_of_many_sources_at_once_stop_at_the_ceiling(lnk, monkeypatch) -> None:
+    """20 starts at once from 20 sources, 10 under the ceiling and over the
+    alert: exactly 10 pass, and the throttle lets exactly one ERROR line out."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 15)
+    monkeypatch.setattr(cp, "START_CEILING", 30)
+    _fill_starts(lnk, 20)
     with structlog.testing.capture_logs() as logs:
         answers = await asyncio.gather(*[
             _edge("/connectors/pair/start", START, addr=f"198.51.100.{100 + i}")
             for i in range(20)])
     codes = sorted(a.status_code for a in answers)
     assert codes == [200] * 10 + [429] * 10, codes
-    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
-    assert len(errors) == 1
+    assert len(_ceiling_lines(logs)) == 1
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == 30
 
 
-async def test_old_starts_leave_the_ceiling_after_one_hour(lnk) -> None:
+async def test_old_starts_leave_the_ceiling_after_one_hour(lnk, monkeypatch) -> None:
     from acb_auth import connector_pairing as cp
 
-    _fill_starts(lnk, cp.START_CEILING)
+    monkeypatch.setattr(cp, "START_ALERT", 5)
+    monkeypatch.setattr(cp, "START_CEILING", 8)
+    _fill_starts(lnk, 8)
     res = await _edge("/connectors/pair/start", START, addr="198.51.100.60")
     assert res.status_code == 429
     with lnk.admin_engine.begin() as c:
         c.execute(text("UPDATE connector_pairing SET created_at = now() - interval '61 minutes', "
-                       "expires_at = now() - interval '60 minutes' WHERE source_key = 'fill-1'"))
+                       "expires_at = now() - interval '60 minutes' "
+                       "WHERE source_key = 'fill-10-1'"))
     await _start(addr="198.51.100.60")
 
 
-async def test_a_refill_at_the_ceiling_writes_no_second_line_in_ten_minutes(lnk) -> None:
+async def test_a_refill_at_the_alert_writes_no_second_line_in_ten_minutes(lnk,
+                                                                          monkeypatch) -> None:
     """Review round 1: when old starts leave the hour, the next start reaches
-    the ceiling again. One process writes the line at most once in 10 minutes."""
+    the alert again. One process writes the line at most once in 10 minutes,
+    for a start that passes and for a start that the ceiling refuses."""
     from acb_auth import connector_pairing as cp
 
-    _fill_starts(lnk, cp.START_CEILING - 1)
+    monkeypatch.setattr(cp, "START_ALERT", 5)
+    monkeypatch.setattr(cp, "START_CEILING", 6)
+    _fill_starts(lnk, 4)
     with structlog.testing.capture_logs() as logs:
         await _start(addr="198.51.100.70")
         with lnk.admin_engine.begin() as c:
             c.execute(text("UPDATE connector_pairing SET created_at = now() - interval '61 minutes', "
                            "expires_at = now() - interval '60 minutes' "
-                           "WHERE source_key = 'fill-1'"))
+                           "WHERE source_key = 'fill-10-1'"))
         await _start(addr="198.51.100.71")
-        res = await _edge("/connectors/pair/start", START, addr="198.51.100.72")
+        await _start(addr="198.51.100.72")
+        res = await _edge("/connectors/pair/start", START, addr="198.51.100.73")
         assert res.status_code == 429
-    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    errors = _ceiling_lines(logs)
     assert len(errors) == 1, errors
 
 

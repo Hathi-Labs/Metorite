@@ -330,32 +330,51 @@ def _counted_run(monkeypatch, every: int) -> tuple[list[str], list[dict[str, Any
     return sql, params
 
 
-def test_the_ceiling_is_one_named_constant_over_one_hour() -> None:
-    assert cp.START_CEILING == 2000 and cp.START_WINDOW_S == 3600
-    assert cp.START_CEILING > cp.START_LIMIT
+def test_the_alert_and_the_ceiling_are_the_owners_numbers_over_one_hour() -> None:
+    """Row b: the owner chose alert at 2000 and refuse at 20000 (task 5797,
+    answer 5211849a, 2026-12-09)."""
+    assert cp.START_ALERT == 2000 and cp.START_CEILING == 20000
+    assert cp.START_WINDOW_S == 3600
+    assert cp.START_LIMIT < cp.START_ALERT < cp.START_CEILING
 
 
-async def test_a_start_at_the_ceiling_is_refused_and_writes_nothing(keys, monkeypatch) -> None:
+async def test_a_start_at_the_ceiling_is_refused_and_writes_no_row(keys, monkeypatch) -> None:
     sql, params = _counted_run(monkeypatch, cp.START_CEILING + 3)
     with structlog.testing.capture_logs() as logs, pytest.raises(cp.StartCeiling) as refused:
         await cp.start(cp.check_start(START_BODY), "203.0.113.7")
     assert refused.value.retry_after == 1234
     assert [p["over"] for p in params if "over" in p] == [3]
     assert not any("INSERT INTO connector_pairing" in s for s in sql), sql
-    assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["refused"] is True
+    assert errors[0]["starts"] == cp.START_CEILING + 3
 
 
-async def test_the_start_that_reaches_the_ceiling_writes_one_error_line(keys, monkeypatch) -> None:
-    _counted_run(monkeypatch, cp.START_CEILING - 1)
+async def test_the_start_that_reaches_the_alert_succeeds_with_one_error_line(keys,
+                                                                             monkeypatch) -> None:
+    _sql, params = _counted_run(monkeypatch, cp.START_ALERT - 1)
     with structlog.testing.capture_logs() as logs:
         assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
     errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
     assert len(errors) == 1 and errors[0]["log_level"] == "error"
-    assert errors[0]["starts"] == cp.START_CEILING
+    assert errors[0]["starts"] == cp.START_ALERT and errors[0]["refused"] is False
+    assert not [p for p in params if "over" in p]
 
 
-async def test_a_start_below_the_ceiling_writes_no_error_line(keys, monkeypatch) -> None:
-    _counted_run(monkeypatch, cp.START_CEILING - 2)
+@pytest.mark.parametrize("every", [cp.START_ALERT, cp.START_ALERT + 500, cp.START_CEILING - 1])
+async def test_a_start_between_the_alert_and_the_ceiling_succeeds(every: int, keys,
+                                                                  monkeypatch) -> None:
+    """Row b: the alert refuses nothing. Only the ceiling refuses."""
+    sql, _params = _counted_run(monkeypatch, every)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert any("INSERT INTO connector_pairing" in s for s in sql), sql
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["starts"] == every + 1
+
+
+async def test_a_start_below_the_alert_writes_no_error_line(keys, monkeypatch) -> None:
+    _counted_run(monkeypatch, cp.START_ALERT - 2)
     with structlog.testing.capture_logs() as logs:
         assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
     assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
@@ -503,7 +522,7 @@ async def test_the_error_line_of_the_ceiling_is_once_in_ten_minutes(keys, monkey
     process writes the line at most once in 10 minutes."""
     clock = [1000.0]
     monkeypatch.setattr(cp, "_monotonic", lambda: clock[0])
-    _counted_run(monkeypatch, cp.START_CEILING - 1)
+    _counted_run(monkeypatch, cp.START_ALERT - 1)
     with structlog.testing.capture_logs() as logs:
         for step in (0, 60, 539):
             clock[0] += step
