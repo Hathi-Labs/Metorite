@@ -177,18 +177,24 @@ def is_cut(body: object) -> bool:
     return CUT_MARK in str(body)
 
 
-def cut_refusal(body: object) -> str:
+def cut_refusal(body: object, *, program: bool = False) -> str:
     """The answer of a held chat to a cut card, in plain words: what to shorten.
 
     A body that lost its :class:`CardBody` type on the way, to a ``+=``, names
     the text in general words.
+
+    *program* is True when the mark of the chat came from a connected program
+    only (LNK-OPEN-m2). It changes the reason words only. This package does not
+    import ``acb_skills``, so the caller reads the source
+    (``acb_skills.egress.held_cut_refusal``).
     """
     cut = getattr(body, "cut", ()) or ("the long text",)
     room = int(getattr(body, "room", 0) or 0)
     size = f" to about {room} characters" if room else ""
+    read = "read text from a connected program" if program else "read email from outside senders"
     return (
-        "This change does not fit on one card, so nothing was changed. This chat "
-        "read email from outside senders, so a card here must show each word that "
+        f"This change does not fit on one card, so nothing was changed. This chat "
+        f"{read}, so a card here must show each word that "
         f"it writes. Shorten {' and '.join(cut)}{size}, or split the change, and "
         "call the tool once more."
     )
