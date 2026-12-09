@@ -249,9 +249,11 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
  * The row is the one that the approval wrote, found by its name. While it
  * waits for the customer, the line says so. A `connected` row with no error
  * and a poll time means that the program polled with its source up. So does a
- * `needs_reconnect` row with `link_first_poll_at` (LCJ-1b). A row
- * older than the approval (`approvedAtMs`) is a past pairing, so the line waits. Any other state takes the
- * line of the connection list (`linkStateLine`), so the two never disagree.
+ * `needs_reconnect` row with `link_first_poll_at` (LCJ-1b). The list chip of
+ * that row still reads "Needs reconnect" until a run read saves it. A row
+ * older than the approval (`approvedAtMs`) is a past pairing, so the line
+ * waits. Any other state takes the line of the connection list
+ * (`linkStateLine`). With Tally closed at the first poll, the line waits.
  */
 export function liveLine(
   kind: GuideKind,
