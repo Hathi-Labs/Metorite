@@ -28,7 +28,9 @@ import SandboxedHtml from "@/components/SandboxedHtml";
 import SandboxedReact from "@/components/SandboxedReact";
 import SheetView from "@/components/SheetView";
 import { iconsUsedIn } from "@/lib/iconSvg";
-import { refusalSentence, tableUrl, type SheetsAnswer } from "@/lib/sheetTable";
+import SlidesView from "@/components/SlidesView";
+import { previewUrl, refusalSentence, type SheetsAnswer } from "@/lib/sheetTable";
+import type { SlidesAnswer } from "@/lib/slidesPreview";
 import { useShikiTheme } from "@/lib/theme/surfaces";
 import {
   canDownloadPdf,
@@ -85,6 +87,8 @@ type ViewerState =
   | { status: "docx"; html: string }
   /** A workbook, CSV or TSV that the server parsed (FV-1). */
   | { status: "sheet"; data: SheetsAnswer }
+  /** A deck that the server parsed (FV-2). */
+  | { status: "deck"; answer: SlidesAnswer }
   /** The server refused the file. `message` is its sentence. */
   | { status: "sheet-refused"; message: string }
   | { status: "binary"; hex: string; filename: string }
@@ -374,17 +378,22 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
 
     (async () => {
       try {
-        if (kind === "sheet") {
-          // The server parses the file and the answer is the grid, so the raw
-          // bytes are never fetched for one (FV-1).
-          const grid = await fetch(tableUrl(fileUrl));
-          if (grid.status === 422) {
-            if (!cancelled) setState({ status: "sheet-refused", message: refusalSentence(await grid.text()) });
+        if (kind === "sheet" || kind === "deck") {
+          // The server parses the file and the answer is the grid or the
+          // slides, so the raw bytes are never fetched for one (FV-1, FV-2).
+          const preview = await fetch(previewUrl(fileUrl, kind === "deck" ? "slides" : "table"));
+          if (preview.status === 422) {
+            if (!cancelled) setState({ status: "sheet-refused", message: refusalSentence(await preview.text()) });
             return;
           }
-          if (!grid.ok) throw new Error(`HTTP ${grid.status} ${grid.statusText}`);
-          const data = (await grid.json()) as SheetsAnswer;
-          if (!cancelled) setState({ status: "sheet", data });
+          if (!preview.ok) throw new Error(`HTTP ${preview.status} ${preview.statusText}`);
+          if (kind === "deck") {
+            const answer = (await preview.json()) as SlidesAnswer;
+            if (!cancelled) setState({ status: "deck", answer });
+          } else {
+            const data = (await preview.json()) as SheetsAnswer;
+            if (!cancelled) setState({ status: "sheet", data });
+          }
           return;
         }
 
@@ -855,6 +864,8 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
           )}
 
           {state.status === "sheet" && <SheetView data={state.data} />}
+
+          {state.status === "deck" && <SlidesView answer={state.answer} />}
 
           {state.status === "sheet-refused" && (
             <div className="flex flex-col gap-3">
