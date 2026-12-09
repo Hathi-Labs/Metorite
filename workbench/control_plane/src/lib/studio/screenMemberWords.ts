@@ -36,3 +36,8 @@ export function memberWordsByCode(): Record<string, string> {
   return out;
 }
 
+/** The `message` of the Error that a screen gets: the plain reason of the door, else the member sentence of the code. */
+export function memberMessage(code: string, reason?: unknown): string {
+  if (code === "door_refused" && isMemberReason(reason)) return reason.trim();
+  return memberWordsByCode()[code] ?? READ_REFUSED_WORDS;
+}

@@ -192,7 +192,7 @@ interface DraftCellProps {
 /**
  * One draft screen in its cell (STU-LAND, task 5554). The compile shows at once. A compile error is stored at
  * once, because it is final for the hash. An ok compile is stored with the verdict of its first paint, or as a
- * blank screen after `RENDER_WAIT_MS`, as `DraftScreenChecker` (a later PR) is to store it. So the check that Mira reads holds
+ * blank screen after `RENDER_WAIT_MS`, as `DraftScreenChecker` stores it. So the check that Mira reads holds
  * `rendered` from this page too.
  */
 function DraftCell({ entry, sha, map, door, onNavigate, show, record }: DraftCellProps) {

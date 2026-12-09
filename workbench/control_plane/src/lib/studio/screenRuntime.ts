@@ -29,6 +29,7 @@ import * as ReactDOMClient from "react-dom/client";
 import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
+import { runLayoutLint } from "@/lib/studio/layoutLint";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
@@ -49,7 +50,7 @@ interface ScreenSdk {
 /**
  * STU-LAND (task 5554). True when the parent built the SDK for an org on STUDIO_CODE_FIRST_ORGS: only that SDK holds
  * `cc.me`. Off, the runtime keeps main's contract: the rows as the door gave them, main's words of a refused change,
- * no `door.me` and no paint report.
+ * no `door.me`, no paint report and no layout lint.
  */
 function codeFirstFrame(): boolean {
   try {
@@ -77,6 +78,9 @@ function reportRender(painted: boolean, note?: string): void {
   }
 }
 
+/** How long after the first paint the layout lint measures. */
+const LAYOUT_LINT_DELAY_MS = 800;
+
 /** How long the beacon waits for an animation frame before it reports anyway. */
 const BEACON_FALLBACK_MS = 500;
 
@@ -94,6 +98,9 @@ function RenderBeacon(): null {
       const root = document.getElementById("root");
       const painted = !!root && rootPainted(root);
       reportRender(painted, painted ? undefined : "The screen drew nothing.");
+      // STU-CF-R3: a layout fault of the kit shapes is a console error, so the render check fails the draft.
+      // It waits a little, so rows that came after the first commit are drawn too. The draft check settles 2.5 s.
+      if (painted) setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
     };
     const id = requestAnimationFrame(report);
     const timer = setTimeout(report, BEACON_FALLBACK_MS);
@@ -115,8 +122,7 @@ function refusedWords(err: unknown): string {
 
 /**
  * STU-CF-R3. A refusal of an action that the app does not know (`doorVet.ts`) is a fault of the screen, not of the
- * member. The frame writes it with `console.error`, so the browser console of the author shows it.
- * No page of this PR reads that log. The render check of the draft (`DraftScreenChecker`) reads it, and it comes in a later PR.
+ * member. The frame writes it with `console.error`, so the render check of the draft fails the screen.
  * Any other refusal stays quiet: a decline, a busy door and a read-only app are not faults of the code.
  */
 function logUnknownAction(err: unknown): void {
@@ -209,7 +215,7 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   }
   const screen = createElement(Screen, { door: frameDoor() });
   ReactDOMClient.createRoot(el).render(
-    // STU-LAND (task 5554): the paint report is for a code-first org. Off, the tree is main's.
+    // STU-LAND (task 5554): the paint report and the layout lint are for a code-first org. Off, the tree is main's.
     codeFirstFrame()
       ? createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen), createElement(RenderBeacon))
       : createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
