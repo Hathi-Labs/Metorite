@@ -575,19 +575,27 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
                       if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
                       else None)
         last_sync_at: str | None = None
+        view = None
         if (srv.transport == mcp_registry.LINK_TRANSPORT
                 and status == "connected" and srv.connection_id):
             # LNK-4c (§3.8.6): the live state of a local connector, from its
             # health key. One read for each link row, and none when the org
             # is off ``LINK_CONNECTOR_ORGS``. A fault keeps the stored row.
             view = await mcp_registry.link_view(org, srv)
+        elif (srv.transport == mcp_registry.LINK_TRANSPORT
+                and status == store.STATUS_NEEDS_RECONNECT and srv.connection_id):
+            # LCJ-1b (task 5826): a row that waits for its first poll shows
+            # the state that the next run read would write. It writes no row.
+            view = await mcp_registry.link_display_state(org, srv)
             if view is not None:
-                if view.code:
-                    status, last_error = "error", view.code
-                if view.polled_at is not None:
-                    last_sync_at = _iso(view.polled_at)
-                if view.copy_at:
-                    detail["copy_at"] = view.copy_at
+                status, last_error = "connected", None
+        if view is not None:
+            if view.code:
+                status, last_error = "error", view.code
+            if view.polled_at is not None:
+                last_sync_at = _iso(view.polled_at)
+            if view.copy_at:
+                detail["copy_at"] = view.copy_at
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",

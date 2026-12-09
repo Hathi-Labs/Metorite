@@ -462,11 +462,59 @@ async def test_a_redis_fault_keeps_the_stored_row(monkeypatch) -> None:
     assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
 
 
-async def test_a_needs_reconnect_link_row_reads_no_health(monkeypatch) -> None:
-    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"),
+async def test_a_needs_reconnect_link_row_with_no_fresh_poll_reads_no_credential(
+        monkeypatch) -> None:
+    """LCJ-1b: one health read, and no database read without a fresh poll."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    def _no_db(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no credential read without a fresh poll")
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", _no_db)
+    monkeypatch.setattr(connector_pairing, "live_credential_at", _no_db)
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(100.0, "up"),
                                   status="needs_reconnect")
-    assert reads == []
-    assert row.status == "needs_reconnect"
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_sync_at) == ("needs_reconnect", None)
+
+
+async def test_a_needs_reconnect_link_row_with_a_fresh_poll_shows_connected(
+        monkeypatch) -> None:
+    """LCJ-1b: the console shows the state that the run read would write,
+    from the health and the claim time of the live credential. No write."""
+    from datetime import UTC, datetime
+
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    class _Session:
+        async def __aenter__(self) -> str:
+            return "db"
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    async def _since(_db: Any, _org: str, _cid: str) -> Any:
+        return datetime.fromtimestamp(500.0, tz=UTC)
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", lambda _o: _Session())
+    monkeypatch.setattr(connector_pairing, "live_credential_at", _since)
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                                  status="needs_reconnect")
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error) == ("connected", None)
+    assert row.last_sync_at.startswith("1970-01-01T00:16:30")
+    # An ended credential keeps the stored row.
+    monkeypatch.setattr(connector_pairing, "live_credential_at",
+                        lambda *_a: _none())
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                              status="needs_reconnect")
+    assert (row.status, row.last_sync_at) == ("needs_reconnect", None)
+
+
+async def _none() -> None:
+    return None
 
 
 async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
