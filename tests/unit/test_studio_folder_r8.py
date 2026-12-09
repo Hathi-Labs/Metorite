@@ -423,7 +423,6 @@ def test_r8_off_code_first_a_folder_save_may_not_add_samples(world, monkeypatch)
     gets main's refusal (422) and writes nothing. On the flag the same save passes, so a publish copies
     only samples that the flag let in. Mutation: drop ``**_dark_keys_open(user)`` from the route -> red."""
     ana = _user("ana", world.a)
-    with_samples = {**CREW, "samples": [{"who": "Ana"}]}
 
     async def go() -> Any:
         monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
@@ -431,13 +430,13 @@ def test_r8_off_code_first_a_folder_save_may_not_add_samples(world, monkeypatch)
         read = await _get_tree(ana, pid)
         plain = await _put_tree(ana, pid, read["tree_sha"], {"data/crew.json": json.dumps(CREW, indent=2)})
         read = await _get_tree(ana, pid)
+        # The crew file as the folder holds it now, with one sample row: the join keeps the rest of it.
+        crew = {**json.loads(_folder(read)["data/crew.json"]), "samples": [{"who": "Ana"}]}
         before = _revisions(world, pid)
-        off = await _put_tree(ana, pid, read["tree_sha"],
-                              {"data/crew.json": json.dumps(with_samples, indent=2)})
+        off = await _put_tree(ana, pid, read["tree_sha"], {"data/crew.json": json.dumps(crew, indent=2)})
         kept, revs = _manifest_of(world, pid), _revisions(world, pid)
         monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
-        on = await _put_tree(ana, pid, read["tree_sha"],
-                             {"data/crew.json": json.dumps(with_samples, indent=2)})
+        on = await _put_tree(ana, pid, read["tree_sha"], {"data/crew.json": json.dumps(crew, indent=2)})
         return pid, plain, before, off, kept, revs, on
 
     pid, plain, before, off, kept, revs, on = _run(world, go)
