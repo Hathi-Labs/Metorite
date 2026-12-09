@@ -904,7 +904,12 @@ function MessageBubble({
       const rec = (spec && typeof spec === "object" ? spec : {}) as Record<string, unknown>;
       const requestId = typeof rec.request_id === "string" ? rec.request_id : null;
       const answered = requestId ? (askAnswers?.get(requestId) ?? toolAnswers.get(requestId)) : undefined;
-      if (genUiPlacement(spec) === "ask" && answered === undefined) {
+      // Only a BLOCKING ask waits at the foot, as `askPin.genUiAsk` decides: it has a request id,
+      // nobody answered it, the run is live, and the side panel does not hold it. Every other card,
+      // a button card with no request id too, sits at its cutoff (review of PR 4185).
+      const blocking = genUiPlacement(spec) === "ask" && !!requestId && answered === undefined
+        && !!message.isThinkingActive && rec.surface !== "panel";
+      if (blocking) {
         inserts.push({ key: `ui:${i}`, node: ui(i), place: { kind: "wait" } });
       } else if (stamped) {
         place(`ui:${i}`, c, ui(i));

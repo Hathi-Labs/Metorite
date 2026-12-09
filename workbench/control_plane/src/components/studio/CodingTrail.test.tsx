@@ -370,3 +370,43 @@ describe("follow-up 1: the coding trail owns a turn with cards (one timeline)", 
 });
 
 const READ_WAIT: ToolEvent = { id: "read-wait", name: "studio_files", args: { package_id: "pkg_1" }, status: "done", startedAt: NOW - 40_000, endedAt: NOW - 39_000, segmentCutoff: 1 };
+
+describe("only a blocking card waits at the foot (review of PR 4185)", () => {
+  const button = (extra: Record<string, unknown> = {}) => ({
+    name: "generative_ui",
+    value: { type: "card", props: { title: "Pick a colour" }, children: [{ type: "button", props: { label: "Blue", action: "blue" } }], ...extra },
+    segmentCutoff: 2,
+  });
+  const at = (customEvents: unknown[], running: boolean): ChatMessage => ({
+    id: "a1", role: "assistant", timestamp: 0,
+    content: running ? "" : TURN_SEGMENTS[3].text,
+    segments: running ? RUNNING_SEGMENTS : TURN_SEGMENTS,
+    toolEvents: running ? RUNNING_TURN : FINISHED_TURN,
+    streaming: running, isThinkingActive: running,
+    customEvents,
+  } as unknown as ChatMessage);
+  const draw = (m: ChatMessage) => inThread(createElement(MessageBubble, { message: m, sessionId: "s1" } as never));
+
+  it.each([false, true])("a button card with no request id sits at its cutoff (turn running: %s)", (running) => {
+    const html = draw(at([button()], running));
+    const [trail] = blocks(html, "data-trail-coding");
+    expect(trail).not.toContain("data-trail-waiting");
+    expect(trail).toContain("data-trail-insert=\"ui:0\"");
+    expect(html).not.toContain(WAITING_LINE.label);
+  });
+
+  it("a blocking card waits at the foot only while the run is live", () => {
+    const live = draw(at([button({ request_id: "req-9" })], true));
+    const [foot] = blocks(live, "data-trail-waiting");
+    expect(foot).toContain("Pick a colour");
+    expect(live).toContain(WAITING_LINE.label);
+    const ended = draw(at([button({ request_id: "req-9" })], false));
+    expect(ended).not.toContain("data-trail-waiting");
+    expect(ended).toContain("data-trail-insert=\"ui:0\"");
+  });
+
+  it("a blocking card that the side panel holds does not wait in the trail", () => {
+    const html = draw(at([button({ request_id: "req-9", surface: "panel" })], true));
+    expect(html).not.toContain("data-trail-waiting");
+  });
+});
