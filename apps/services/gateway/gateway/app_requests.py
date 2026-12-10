@@ -273,12 +273,13 @@ _CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
 CARD_FILE_CHANGES = frozenset({"add", "keep", "remove", "unknown"})
 
 
-def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, str]]:
+def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
     """STU-FILE Q3. The files of a card as ``{"field", "change"}``, with the
-    ``name`` of an ``add``, and nothing else: no id. The caller reads them from
-    the staged rows and the record, so a bad shape is a fault of the server,
-    never of the agent."""
-    out: list[dict[str, str]] = []
+    ``name`` of an ``add``, and nothing else: no id. A file of a line of the
+    save (C13, review P2-2) also holds ``list``, the key of the lines field, and
+    ``line``, its place from 1. The caller reads them from the staged rows and
+    the record, so a bad shape is a fault of the server, never of the agent."""
+    out: list[dict[str, Any]] = []
     for f in files or ():
         field, change, name = f.get("field"), f.get("change"), f.get("name")
         if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
@@ -287,9 +288,16 @@ def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, st
         if change == "add" and (not isinstance(name, str) or not 0 < len(name) <= 255):
             raise ValueError("an added file of a card has a name")
         if change in ("add", "remove") and isinstance(name, str) and 0 < len(name) <= 255:
-            out.append({"field": field, "change": change, "name": name})
+            entry: dict[str, Any] = {"field": field, "change": change, "name": name}
         else:
-            out.append({"field": field, "change": change})
+            entry = {"field": field, "change": change}
+        lines, place = f.get("list"), f.get("line")
+        if lines is not None or place is not None:
+            if (not isinstance(lines, str) or not _CARD_FILE_FIELD.fullmatch(lines)
+                    or isinstance(place, bool) or not isinstance(place, int) or place < 1):
+                raise ValueError("a file of a line names its list and its place")
+            entry |= {"list": lines, "line": place}
+        out.append(entry)
     if len(out) > MAX_CARD_FILES:
         raise ValueError(f"a card names at most {MAX_CARD_FILES} files")
     return out
@@ -830,7 +838,8 @@ async def open_request(
     :data:`REQUEST_TTL` and one unit of the cap.
 
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of a Studio write,
-    one ``{"field", "change", "name"?}`` for each file (``invoke._ask_files``).
+    one ``{"field", "change", "name"?, "list"?, "line"?}`` for each file
+    (``invoke._ask_files``).
     They go in ``request.card.files``, only when there is one, so the card of
     each other request stays the same. The card shows each name as a value
     under the mark of the agent, and no id. The digest covers the call and the

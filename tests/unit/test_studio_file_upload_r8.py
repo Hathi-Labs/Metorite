@@ -141,9 +141,10 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x01\xfe\xff" * 40
 
 
 def _manifest(mid: str, *, hide_receipt: bool = False) -> dict[str, Any]:
-    """Three objects. ``invoice`` holds one file field, a ``many`` file field and
-    a second file field. ``log`` is append-only. The role ``staff`` hides
-    ``receipt`` when *hide_receipt*."""
+    """Five objects. ``invoice`` holds one file field, a ``many`` file field and
+    a second file field. ``log`` is append-only. ``claim`` holds its lines (C13)
+    in ``claim_line``, and each line holds a file field and a ``many`` file field.
+    The role ``staff`` hides ``receipt`` when *hide_receipt*."""
     access = [{"role": "staff", "read": "all", "write": "all",
                **({"hide": ["receipt"]} if hide_receipt else {})}]
     return {
@@ -157,11 +158,20 @@ def _manifest(mid: str, *, hide_receipt: bool = False) -> dict[str, Any]:
             {"name": "ticket", "fields": [{"key": "att", "type": "file"}]},
             {"name": "log", "append_only": True, "fields": [
                 {"key": "note", "type": "text"}, {"key": "att", "type": "file"}]},
+            {"name": "claim", "fields": [
+                {"key": "title", "type": "text"}, {"key": "cover", "type": "file"},
+                {"key": "items", "type": "relation", "to": "claim_line", "lines": "claim"}]},
+            {"name": "claim_line", "fields": [
+                {"key": "claim", "type": "relation", "to": "claim", "hot": True},
+                {"key": "what", "type": "text"}, {"key": "receipt", "type": "file"},
+                {"key": "photos", "type": "file", "many": True}]},
         ],
         "actions": [{"id": "show", "uses": "object:invoice.get"},
                     {"id": "add", "uses": "object:invoice.create"},
                     {"id": "change", "uses": "object:invoice.update"},
-                    {"id": "write_log", "uses": "object:log.create"}],
+                    {"id": "write_log", "uses": "object:log.create"},
+                    {"id": "change_claim", "uses": "object:claim.update"},
+                    {"id": "add_claim", "uses": "object:claim.create"}],
     }
 
 
@@ -1374,6 +1384,155 @@ def test_r8_a_card_with_too_many_files_is_refused_with_422(world, cards) -> None
     runs = _admin(world, "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e",
                   e=OWEN.lower())
     assert runs[0][0] == 0
+
+
+# ── j4. The files of the lines of a save, and a busy store (review of PR 4227) ─
+
+
+async def _approve(world: Any, email: str, rid: str) -> None:
+    async with tenant_session(world.a) as db:
+        await app_requests.decide(db, org=world.a, member=email, request_id=rid,
+                                  decision="approve", idempotency_key=uuid.uuid4().hex)
+    invoke._IN_FLIGHT.clear()
+
+
+async def _claim_with_a_line(world: Any) -> dict[str, str]:
+    """One ``claim`` of Owen with one line, whose ``photos`` hold First.pdf."""
+    line_oid = await _oid(world.a, world.pid, "claim_line")
+    rid = await _record(world.a, OWEN, world.pid, "claim", {"title": "March"})
+    first = await _stage(world.a, OWEN, world.pid, line_oid, "photos", name="First.pdf")
+    lid = await _record(world.a, OWEN, world.pid, "claim_line", {
+        "claim": {"id": rid}, "what": "Taxi", "photos": [{"id": first}]})
+    return {"rid": rid, "lid": lid, "first": first, "line_oid": line_oid}
+
+
+def test_r8_the_card_names_the_files_of_each_line_and_the_spend_claims_those(world, cards) -> None:
+    """Review P2-2 of PR 4227. A save carries its lines (C13), and the claim takes
+    the files of each line. Owen asks for a change with a new line that attaches
+    Taxi.pdf, and a changed line that swaps First.pdf for Second.pdf. The card
+    names each file, with the lines field and the place of the line, and no id.
+    The title counts them. The stored call holds the stamp of the record and the
+    stamp of the changed line. After Approve, the spend claims exactly those
+    files. Mutation (2026-12-10): drop the lines of ``_file_places`` -> red."""
+    async def go() -> dict[str, Any]:
+        ids = await _claim_with_a_line(world)
+        taxi = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "receipt", name="Taxi.pdf")
+        second = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "photos", name="Second.pdf")
+        invoke._IN_FLIGHT.clear()
+        status, asked = await _delegated(world, OWEN, "change_claim", {"id": ids["rid"], "data": {
+            "title": "March, checked", "items": [
+                {"data": {"what": "Cab", "receipt": {"id": taxi}}},
+                {"id": ids["lid"].upper(), "data": {"photos": [{"id": second}]}}]}})
+        assert status == 202, asked
+        rid = str(asked["request_id"])
+        async with tenant_session(world.a) as db:
+            seen = await app_requests.read_request(db, org=world.a, member=OWEN, request_id=rid)
+        await _approve(world, OWEN, rid)
+        spent = await _delegated(world, OWEN, "change_claim", None, rid)
+        return {**ids, "taxi": taxi, "second": second, "seen": seen, "spent": spent, "ask": rid}
+
+    got = _run(world, go)
+    card = got["seen"]["card"]
+    assert card["files"] == [
+        {"field": "receipt", "change": "add", "name": "Taxi.pdf", "list": "items", "line": 1},
+        {"field": "photos", "change": "add", "name": "Second.pdf", "list": "items", "line": 2},
+        {"field": "photos", "change": "remove", "name": "First.pdf", "list": "items", "line": 2}]
+    assert card["title"] == ("Change a record of claim. Attach 2 files (PDF, "
+                             f"{invoke.size_words(2 * len(PDF))}). Remove 1 file.")
+    for fid in (got["taxi"], got["second"], got["first"]):
+        assert fid not in json.dumps(card)
+    stamps = invoke._stamps(_stored_request(world, got["ask"])["call"]["if_match"])
+    assert set(stamps) == {invoke.RECORD_STAMP, got["lid"]}
+    status, answer = got["spent"]
+    assert status == 200, answer
+    assert _row(world, got["second"])["record_id"] == got["lid"]
+    assert _row(world, got["taxi"])["record_id"] not in (None, got["lid"])
+    assert _row(world, got["first"])["released_at"] is not None
+
+
+def test_r8_a_line_that_changed_after_the_ask_refuses_the_spend(world, cards) -> None:
+    """Review P2-2 of PR 4227. The card keeps the one photo of a line. Then a
+    direct update adds Extra.pdf to the line. The record itself did not move. The
+    stored body would take Extra.pdf out, so the spend refuses with 409, and
+    Extra.pdf stays. Mutation (2026-12-10): drop the lines of ``_record_unmoved``
+    -> red."""
+    async def ask() -> dict[str, Any]:
+        ids = await _claim_with_a_line(world)
+        extra = await _stage(world.a, OWEN, world.pid, ids["line_oid"], "photos", name="Extra.pdf")
+        invoke._IN_FLIGHT.clear()
+        status, asked = await _delegated(world, OWEN, "change_claim", {"id": ids["rid"], "data": {
+            "items": [{"id": ids["lid"], "data": {"photos": [{"id": ids["first"]}]}}]}})
+        assert status == 202, asked
+        return {**ids, "extra": extra, "ask": str(asked["request_id"])}
+
+    got = _run(world, ask)
+    assert _stored_request(world, got["ask"])["card"]["files"] == [
+        {"field": "photos", "change": "keep", "list": "items", "line": 1}]
+
+    async def move_and_spend() -> tuple[int, Any]:
+        async with tenant_session(world.a) as db:
+            await objects_store.update_record(
+                db, OWEN, got["line_oid"], got["lid"],
+                {"photos": [{"id": got["first"]}, {"id": got["extra"]}]},
+                package_id=world.pid, viewer=Viewer(OWEN))
+        await _approve(world, OWEN, got["ask"])
+        return await _delegated(world, OWEN, "change_claim", None, got["ask"])
+
+    status, detail = _run(world, move_and_spend)
+    assert (status, detail["code"]) == (409, "record_changed"), detail
+    row = _row(world, got["extra"])
+    assert row["record_id"] == got["lid"] and row["released_at"] is None
+
+
+def test_r8_a_line_with_too_many_files_opens_no_card(world, cards) -> None:
+    """Review P2-2 of PR 4227. The cap of a ``many`` field binds a line too, and
+    the refusal names the line. Mutation (2026-12-10): drop the lines of
+    ``_file_places`` -> red."""
+    many = [{"id": str(uuid.uuid4())} for _ in range(objects_store.MAX_FILES_PER_FIELD + 1)]
+
+    async def go() -> tuple[int, Any]:
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "add_claim", {"data": {
+            "title": "April", "items": [{"data": {"photos": many}}]}})
+
+    status, detail = _run(world, go)
+    assert (status, detail["code"]) == (422, "field_invalid"), detail
+    assert detail["message"].startswith("Line 1 of `items`:")
+
+
+def test_r8_a_busy_store_at_the_stamp_check_writes_nothing_and_keeps_the_request(
+        world, cards, monkeypatch) -> None:
+    """Review P2-1 of PR 4227. ``StoreBusy`` is a subclass of ``ObjectStoreError``.
+    A busy store did not compare the stamp, so the spend answers 503 and writes
+    nothing. The request stays approved, and the next spend runs. Mutation
+    (2026-12-10): drop the ``StoreBusy`` branch of ``_record_unmoved`` -> red."""
+    async def ask() -> dict[str, Any]:
+        mine = await _stage(world.a, OWEN, world.pid, world.inv, "receipt", name="Busy.pdf")
+        status, asked = await _ask_only(world, OWEN, {"id": world.r1, "data": {
+            "title": "One, busy", "receipt": {"id": mine}}})
+        assert status == 202, asked
+        await _approve(world, OWEN, str(asked["request_id"]))
+        return {"mine": mine, "ask": str(asked["request_id"])}
+
+    got = _run(world, ask)
+    real = objects_store.lock_record
+
+    async def busy(*_a: Any, **_k: Any) -> Any:
+        raise objects_store.StoreBusy("busy")
+
+    async def spend() -> tuple[int, Any]:
+        invoke._IN_FLIGHT.clear()
+        return await _delegated(world, OWEN, "change", None, got["ask"])
+
+    monkeypatch.setattr(objects_store, "lock_record", busy)
+    status, detail = _run(world, spend)
+    assert (status, detail["code"]) == (503, "store_busy"), detail
+    assert _data(world, world.r1)["title"] == "One"
+    assert _row(world, got["mine"])["record_id"] is None
+    monkeypatch.setattr(objects_store, "lock_record", real)
+    status, answer = _run(world, spend)
+    assert status == 200, answer
+    assert _row(world, got["mine"])["record_id"] == world.r1
 
 
 # ── k. The serve route for both kinds of row (slice 4) ─────────────────────

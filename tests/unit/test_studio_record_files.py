@@ -1421,3 +1421,31 @@ def test_the_ask_reads_each_file_id_in_its_canonical_form() -> None:
     assert invoke._canon_file_ids([{"id": f} for f in forms]) == [fid]
     assert invoke._canon_file_ids({"id": fid.upper()}) == [fid]
     assert invoke._canon_file_ids([{"id": "nope"}, {"id": fid, "x": 1}, "text", None]) == []
+
+
+def test_a_card_file_of_a_line_names_its_list_and_its_place() -> None:
+    """Review P2-2 of PR 4227. A file of a line of the save holds the key of the lines field and the place of
+    the line from 1. Any other shape is a fault of the server."""
+    from gateway import app_requests
+
+    line = {"field": "receipt", "change": "add", "name": "r.png", "list": "items", "line": 2}
+    assert app_requests._clean_files([{**line, "id": "x"}]) == [line]
+    for bad in ({"list": "items"}, {"line": 1}, {"list": "../x", "line": 1}, {"list": "items", "line": 0},
+                {"list": "items", "line": True}, {"list": "items", "line": "1"}):
+        with pytest.raises(ValueError):
+            app_requests._clean_files([{"field": "receipt", "change": "keep", **bad}])
+
+
+def test_the_stamps_of_a_write_hold_the_record_and_each_line() -> None:
+    """Review P2-2 of PR 4227. The stored call holds one text. A write with no line keeps the plain stamp, so a
+    request from before reads the same."""
+    from gateway.routes.studio import invoke
+
+    at, later = "2026-12-10T08:00:00.123456+00:00", "2026-12-10T09:00:00+05:30"
+    lid = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b"
+    assert invoke._stamp_text(at, {}) == at
+    assert invoke._stamp_text(None, {}) is None
+    assert invoke._stamps(at) == {invoke.RECORD_STAMP: at}
+    assert invoke._stamps(None) == {}
+    assert invoke._stamps(invoke._stamp_text(at, {lid: later})) == {invoke.RECORD_STAMP: at, lid: later}
+    assert invoke._stamps(invoke._stamp_text(None, {lid: later})) == {lid: later}
