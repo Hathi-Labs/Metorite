@@ -46,6 +46,8 @@ from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
     attach_review_wait,
+    close_review_bells,
+    end_waits_out_of_lane,
     review_target,
     settle_review,
 )
@@ -2088,6 +2090,12 @@ async def move_task_in(
         return unchanged
 
     row = await update_row(db, "pm_tasks", task_id, values) if values else task
+    # WS-MCP SW-18e (task 5932). A move across two status sets writes
+    # `status_id` with no `apply_status_transition`. A wait that the new set
+    # leaves out of its review lane ends here, with its bells, and the row is
+    # read again so the answer shows no wait.
+    if "status_id" in values and await end_waits_out_of_lane(db, [task_id]):
+        row = await require_row(db, "pm_tasks", task_id, "Task")
     # WS-27ae / P-27 — SUBTASK MEMBERSHIP is a satellite of the PARENT, and
     # it is the one satellite that lives on the child's own row. Re-parenting
     # changes what both parents contain (`attach_relation_counts` draws
@@ -2747,6 +2755,12 @@ async def archive_task_in(
         from gateway.routes.projects.agent_runs import end_runs_of_closed_task
 
         runs_cleared = await end_runs_of_closed_task(db, task_id, "archived", user)
+    if not was_archived:
+        # WS-MCP SW-18e (task 5932). No person decides the review of an
+        # archived task (both decisions refuse it), so its bell asks no more.
+        # The wait stays: a restore puts the task back, and a decision works
+        # again. The bell row stays read.
+        await close_review_bells(db, task_id)
     cascade = (
         await archive_subtree(db, vis, task_id, by=actor(user))
         if include_subtasks else None
