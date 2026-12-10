@@ -563,7 +563,8 @@ async def test_r8_company_b_sees_nothing_of_company_a(ns, app_engine) -> None:
 async def test_r8_no_door_of_the_studio_reaches_a_module(ns, app_engine, monkeypatch) -> None:
     """The records hold data about people, and the CRM gates are their only
     gates. A member with the Studio and no CRM reads nothing by the id of the
-    package, not even when the package is installed for the whole company."""
+    package. The widest install that the database takes of a package with no
+    version is a private draft, and the member reads nothing through it too."""
     from tests.unit.test_crm_product_r8 import _principal
 
     monkeypatch.setattr(get_settings(), "studio_orgs", "*", raising=False)
@@ -591,7 +592,7 @@ async def test_r8_no_door_of_the_studio_reaches_a_module(ns, app_engine, monkeyp
     with ns.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO package_install (organization_id, app_id, scope_kind, scope_subject, "
-            "installed_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), 'org', 'org', :w)"),
+            "installed_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), 'private', :w, :w)"),
             {"o": ns.org_a, "a": pid, "w": who.email})
     await knock()
 
