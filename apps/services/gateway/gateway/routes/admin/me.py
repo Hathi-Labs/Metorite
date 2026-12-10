@@ -19,7 +19,12 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import (
+    UserContext,
+    get_current_user,
+    identity_has_no_org,
+    identity_read_failed,
+)
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
@@ -32,6 +37,7 @@ from gateway.app_home_flag import app_home_allowed
 from gateway.chat_session_member import pin_allowed
 from gateway.chat_topic import topics_allowed
 from gateway.integrations_catalog_flag import integrations_catalog_allowed
+from gateway.membership import lacks_membership
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.admin._common import _tenant_session, get_org_id
@@ -268,6 +274,23 @@ async def _registry_projection(db, org_id: str) -> dict[str, str | None]:
 async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     access = user.access
 
+    # Task 6025: the workbench shows "not a member of any company" on
+    # `no_membership` below, and that screen replaces the whole app. So an
+    # unread directory must never look like it. 503 means "keep what you have".
+    # A bug of ours that drops the organization of a real member must not look
+    # like it either, so it needs the fact of the identity read.
+    lacks = lacks_membership(user)
+    if lacks and identity_read_failed():
+        raise HTTPException(
+            status_code=503, detail="unavailable", headers={"Retry-After": "2"},
+        )
+    no_membership = lacks and identity_has_no_org(user.email)
+    if lacks and not no_membership:
+        _log.error(
+            "tenant.lost_for_a_member",
+            extra={"tenant_path": "/auth/me", "tenant_method": "GET"},
+        )
+
     # `str | None` since CP-2j: `registry_status` and `trial_ends_at` are
     # legitimately absent on a box whose resolve flag has never been on.
     organization: dict[str, str | None] = {}
@@ -308,6 +331,12 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
             # THEME-1: last, in its own savepoint, so a fault here cannot
             # change any answer above it.
             joined_at = await _joined_at(db, user.email or "")
+    except HTTPException as exc:
+        # `get_org_id` answers 403 when the read worked and no account row of
+        # this person exists. That is the same state (task 6025).
+        organization = {}
+        no_membership = no_membership or (
+            exc.status_code == 403 and "@" in (user.email or ""))
     except Exception:  # noqa: BLE001
         # An unprovisioned org must not stop a member from loading the app —
         # the access set is authoritative either way. An unreachable catalog
@@ -325,6 +354,10 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         "user_id": user.user_id or "",
         "authenticated": bool(user.email),
         "is_active": access.is_active,
+        # Task 6025: True only for a person who the directory says has no ACTIVE
+        # membership, so a suspended or an invited account is here too. An empty
+        # `organization` can also be a failed read.
+        "no_membership": no_membership,
         "organization": organization,
         "roles": sorted(access.roles),
         # Legacy coarse role, still consumed by pre-migration UI checks.
