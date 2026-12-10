@@ -842,7 +842,9 @@ class ToolBuild:
     gap_id: str | None = None
     #: SBX-5c2b: the write scopes that the build card showed (§12.6 decision
     #: 9). ``approved`` holds the read scopes only. Empty for a build with no
-    #: write scope, for a stored run and for a repair.
+    #: write scope and for a stored run. SBX-12b1: a repair of a tool that
+    #: writes holds the write scopes of version N here. The repair card showed
+    #: them, and the build is dry (§12.12, SBX-12b1 D1 and D2).
     approved_writes: frozenset[str] = frozenset()
     #: The package and the version of a stored run (SBX-5b4). None for a
     #: build, as §7.3 says for a build that did not persist. A Studio build
@@ -1815,8 +1817,9 @@ async def start_build(
 
     *approved_writes* are the write scopes that the build card showed
     (SBX-5c2b, §12.6 decision 9). The package check takes a write scope of
-    ``tool.json`` only from this set. Only :func:`build_tool` passes it,
-    after the card, from the cleaned scopes of its call.
+    ``tool.json`` only from this set. :func:`build_tool` passes it, after the
+    card, from the cleaned scopes of its call. :func:`_repair` passes it for
+    a tool that writes (SBX-12b1), from the stored write scopes of version N.
     """
     from orchestrator import sandbox_broker as sb
 
@@ -3575,7 +3578,8 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
                          result: RoundResult, *, inline: bool) -> str:
     """The answer of :func:`run_tool` after a failed run: the failed answer
     of version N, or the result of version N+1 after one repair
-    (:func:`_repair`). When the sandbox is busy, an inline answer is
+    (:func:`_repair`), which is :data:`REPAIRED_WRITES` for a tool that
+    writes (SBX-12b1 D4). When the sandbox is busy, an inline answer is
     :data:`NOT_STARTED_INLINE`, which names no sandbox and no version
     (§12.11 decision 5). Any other answer adds :data:`REPAIR_BUSY`."""
     told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
@@ -3584,6 +3588,14 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
     repaired = await _repair(turn, pid, version, copy, inputs, failed, result)
     if repaired.result is not None:
         value = _result_text(repaired.result.value)
+        if copy.package.write_scopes:
+            # SBX-12b1 (D4): the first run of version N+1 was dry, so the
+            # inline text "You have the result" would mislead the model.
+            labels = _landed_labels(failed.watch_report)
+            return REPAIRED_WRITES.format(
+                version=repaired.version, package=pid, result=value,
+                landed=REPAIR_LANDED.format(labels=", ".join(_landed_items(labels)))
+                if labels else REPAIR_LANDED_NONE)
         return (RAN_INLINE.format(result=value) if inline
                 else RAN.format(version=repaired.version, package=pid, result=value))
     if repaired.busy:
@@ -3629,7 +3641,8 @@ run_tool.__egress_reach__ = _run_tool_reach  # type: ignore[attr-defined]
 
 # ── The repair of a failed run (SBX-12a, §12.12) ────────────────────────────
 #
-# Level (a) of §6.7 for a read-only tool of the owner. ``run_tool`` calls
+# Level (a) of §6.7 for a tool of the owner. A tool that writes gets a repair
+# only when ``user_tool_repair_writes`` is on (SBX-12b1). ``run_tool`` calls
 # :func:`_repair` after the block of a failed run. It reads the signal
 # (decision 3), checks the gates, asks the member with the build card
 # (decision 1, option ii), checks the gates again, starts one build with the
@@ -3671,6 +3684,38 @@ REPAIR_CARD_SANDBOX = branded(
     "Metorite makes a new version of the tool in a sandbox, and runs it on the input of the "
     "run that failed. Metorite keeps the new version only when that run passes. The input, "
     "the result and the read scopes of the tool do not change.")
+#: SBX-12b1 (D3): the card of a repair of a tool that writes. Version N+1
+#: keeps the write scopes and makes no write during the repair.
+REPAIR_CARD_SANDBOX_WRITES = branded(
+    "Metorite makes a new version of the tool in a sandbox, and runs it on the input of the "
+    "run that failed. In that sandbox the new version makes no write: each write is a dry run "
+    "that changes nothing. Metorite keeps the new version only when that run passes. The "
+    "input, the result, the read scopes and the write scopes of the tool do not change. Each "
+    "write of the new version asks you on its own card, when the tool runs again. Metorite "
+    "does not undo a write that landed, and it does not check for a repeat. Tick a write "
+    "again only when you want it twice.")
+#: SBX-12b1 (D4): the answer after a repair of a tool that writes. A fixed
+#: text, and it stays out of ``INLINE_TEXTS`` on purpose: it names a version
+#: and a ``pkg:`` id, and fence SBX-F28 refuses both in an inline text. The
+#: sentence that tells the model to call ``run_tool`` (``SAY_RUN``) stays out
+#: of the tuple in the same way. The first run of the new version was dry, so
+#: no write was made. *landed* is :data:`REPAIR_LANDED_NONE` or
+#: :data:`REPAIR_LANDED`, and it comes first, so the model reads "Tell the
+#: member" before it reads the call of ``run_tool``. *result* comes last, so
+#: the data of the result ends the text.
+REPAIRED_WRITES = (
+    "The tool was repaired. {landed} Version {version} of the package {package} is saved, "
+    "and it keeps the write scopes of the version that failed. Its first run was dry, so no "
+    "write was made. To make the writes, call run_tool with the package id pkg:{package} and "
+    "the inputs of this request. The member then answers a card for the writes, and no write "
+    "happens before its card. A new run of the tool writes again, because the card of that "
+    "run does not name the writes that landed. The dry result follows as data: {result}")
+REPAIR_LANDED_NONE = "The failed run made no write."
+REPAIR_LANDED = ("Tell the member that the failed run made these writes before it failed, and "
+                 "that they are not undone: {labels}. The member ticks a write again only "
+                 "when the member wants it twice.")
+#: The most landed writes that the card and the answer name. The rest count.
+REPAIR_LANDED_MAX = 10
 _SKILL_NAME = re.compile(r"^name:[ \t]*(\S[^\r\n]{0,79})$", re.MULTILINE)
 
 
@@ -3705,6 +3750,17 @@ def _repairs_on() -> bool:
     return _repairs_per_run() > 0
 
 
+def _repair_writes_on() -> bool:
+    """The setting ``user_tool_repair_writes`` (SBX-12b1 D6, owner answer
+    q4a): True only for the value True. The default is False. Any other
+    value and a fault read as off. It reads the settings on each call, but a
+    change of the setting needs a restart, as for ``user_tool_repairs_per_run``."""
+    try:
+        return getattr(get_settings(), "user_tool_repair_writes", False) is True
+    except Exception:  # fail closed: no repair of a tool that writes
+        return False
+
+
 def _log_repair(org: str, run: str, package: str, version: int, signal: str | None,
                 outcome: str, started: float) -> None:
     """The one line of a repair (decision 10): ids, the signal, the outcome
@@ -3713,9 +3769,72 @@ def _log_repair(org: str, run: str, package: str, version: int, signal: str | No
               outcome=outcome, wall_ms=int((time.monotonic() - started) * 1000))
 
 
-async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
+def _writes_settled(report: Any) -> bool:
+    """True when the write cards of the failed run left nothing unknown
+    (SBX-12b1 D5). It FAILS CLOSED. It is False for no report, for a refused
+    or an expired card, for an act that the gateway did not take, for stopped
+    cards, for a shown card with no result, and for a row whose status is not
+    2xx. That includes a row that the member did not tick and a row that
+    timed out.
+
+    It is also False when the result rows of a card are not exactly the rows
+    that the card offered: a missing row, a repeated row, a row that the card
+    did not offer, a row of a card that the watcher did not show, and a card
+    with no row. So the landed list never counts a write twice, and never
+    holds a write that no card offered. A run that shows no card gives a
+    report with nothing in it, and that is True."""
+    from acb_skills import sandbox_held
+
+    if not isinstance(report, sandbox_held.WatchReport):
+        return False
+    if report.refused or report.act_failed or report.cards_stopped:
+        return False
+    if not set(report.cards) <= report.done:
+        return False
+    if any(not row.landed for row in report.rows):
+        return False
+    shown = set(report.cards)
+    if any(row.card_id not in shown for row in report.rows):
+        return False
+    for card in shown:
+        offered = set(report.labels.get(card, {}))
+        answered = [row.row_id for row in report.rows if row.card_id == card]
+        if not offered or len(answered) != len(set(answered)) or set(answered) != offered:
+            return False
+    return True
+
+
+def _landed_labels(report: Any) -> tuple[str, ...]:
+    """The labels of the writes of the failed run that landed, in the order
+    of their results (SBX-12b1 D7). The labels are the method and the route
+    template that the card showed. A report that is not a ``WatchReport``
+    gives none."""
+    from acb_skills import sandbox_held
+
+    if not isinstance(report, sandbox_held.WatchReport):
+        return ()
+    return tuple(row.label or "a write" for row in report.landed)
+
+
+def _landed_items(labels: tuple[str, ...]) -> list[str]:
+    """The landed writes as fenced items for the card and the answer: at
+    most :data:`REPAIR_LANDED_MAX` labels, then a count of the rest."""
+    from acb_common.tool_refusals import data
+
+    shown = [str(data(label)) for label in labels[:REPAIR_LANDED_MAX]]
+    if len(labels) > REPAIR_LANDED_MAX:
+        shown.append(f"and {len(labels) - REPAIR_LANDED_MAX} more")
+    return shown
+
+
+async def _repair_signal(failed: ToolBuild, result: RoundResult, *,
+                         writes: bool = False) -> str | None:
     """The signal of the failed run *result* of *failed* (decision 3), or
     None.
+
+    *writes* is True for a tool with a write scope (SBX-12b1 D5). Then the
+    watch report of the run must pass :func:`_writes_settled`, or there is no
+    signal and no claim.
 
     Only ``run_exit_code`` and ``run_output_schema`` can give a signal. Then
     the counts of the run token must be readable, and each of these must be
@@ -3728,6 +3847,8 @@ async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
     signal = _REPAIR_CLASSES.get(str(result.error_class or ""))
     token = failed.run_token
     if result.passed or signal is None or not token:
+        return None
+    if writes and not _writes_settled(failed.watch_report):
         return None
     try:
         counts = await sandbox_capabilities.door_counts(failed.org, token)
@@ -3745,13 +3866,31 @@ async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
     return REPAIR_DOOR_5XX if faults > 0 else signal
 
 
+def _switch_refusal(org: str, writes: bool) -> str | None:
+    """The code of the first switch of a repair that is off, or None:
+    ``user_tool_repairs_per_run``, then ``user_tool_repair_writes`` for a tool
+    that writes (SBX-12b1 D6), then ``inline_on(org)`` and
+    ``build_tool_open(org)``."""
+    if not _repairs_on():
+        return "repairs_off"
+    if writes and not _repair_writes_on():
+        return "repair_writes_off"
+    if not inline_on(org):
+        return "inline_off"
+    if not build_tool_open(org):
+        return "tools_off"
+    return None
+
+
 async def _repair_gates(org: str, member: str, package_id: str, version: int,
-                        base_sha256: str, *, run_id: str | None = None) -> str | None:
+                        base_sha256: str, *, run_id: str | None = None,
+                        writes: bool = False) -> str | None:
     """The gates of a repair (decision 6, steps 2, 3 and 9), or None when
     each one is open. A code names the first gate that refuses.
 
     The switches: ``user_tool_repairs_per_run``, ``inline_on(org)`` and
-    ``build_tool_open(org)``. The session and the run hold no mark of
+    ``build_tool_open(org)``. For a tool that writes (*writes*), also
+    ``user_tool_repair_writes`` (SBX-12b1 D6). The session and the run hold no mark of
     outside content (§5.7, SBX-20c). Then ONE ``tenant_session(org)`` reads
     the package again with ``packages_store.runnable_tool_files``: the
     member must be the owner, and the package must not be paused or
@@ -3768,12 +3907,9 @@ async def _repair_gates(org: str, member: str, package_id: str, version: int,
 
     from acb_skills import egress
 
-    if not _repairs_on():
-        return "repairs_off"
-    if not inline_on(org):
-        return "inline_off"
-    if not build_tool_open(org):
-        return "tools_off"
+    switch = _switch_refusal(org, writes)
+    if switch is not None:
+        return switch
     try:
         if egress.run_read_outside_text() or await egress.session_is_marked():
             return "marked"
@@ -3815,21 +3951,35 @@ def _tool_label(copy: CheckedCopy, package_id: str) -> str:
 
 
 def _repair_card(copy: CheckedCopy, package_id: str, version: int,
-                 error_class: str) -> tuple[str, str, str]:
+                 error_class: str, landed: tuple[str, ...] = ()) -> tuple[str, str, str]:
     """The title, the detail and the context of the repair card (decision
     1): the tool, version N, the error class and the read scopes of version
-    N. The name and the scopes are fenced. No output of the run is here."""
+    N. The name and the scopes are fenced. No output of the run is here.
+
+    SBX-12b1 (D3): for a tool with a write scope, the card also shows the
+    write scopes, fenced, and the writes of the failed run that landed
+    (*landed*, each with its label). Its text says that the write scopes do
+    not change and that version N+1 makes no write during the repair."""
     from acb_common.tool_refusals import data
 
     scopes = copy.package.read_scopes
+    writes = copy.package.write_scopes
     detail = (f"Version {version} failed ({error_class}). Read scopes: "
               f"{', '.join(data(s) for s in scopes)}.")
     lines = [f"The tool: {data(_tool_label(copy, package_id))}",
              f"The version that failed: {version}", f"The error: {error_class}",
              "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    if writes:
+        detail += f" Write scopes: {', '.join(data(s) for s in writes)}."
+        lines += ["Write scopes, which do not change:", *(f"- {data(s)}" for s in writes)]
+        if landed:
+            lines += ["Writes of the failed run that landed:",
+                      *(f"- {item}" for item in _landed_items(landed))]
+        else:
+            lines.append("No write of the failed run landed.")
     if copy.package.lock_lines:
         lines.append(CARD_PYPI)
-    lines.append(REPAIR_CARD_SANDBOX)
+    lines.append(REPAIR_CARD_SANDBOX_WRITES if writes else REPAIR_CARD_SANDBOX)
     return REPAIR_CARD_TITLE, detail, "\n".join(lines)
 
 
@@ -3848,7 +3998,8 @@ def _repair_task(copy: CheckedCopy, version: int, result: RoundResult) -> str:
     """The first message of the repair session (decision 4): the five files
     of version N, the error class, the exit code, and the tail of the output
     of the failed run inside the untrusted frame. It holds no value of the
-    input of the run."""
+    input of the run. For a tool that writes (SBX-12b1 D1) it also lists the
+    approved write scopes and their routes, which are those of version N."""
     from acb_common.tool_refusals import data
 
     from acb_skills import untrusted
@@ -3864,6 +4015,7 @@ def _repair_task(copy: CheckedCopy, version: int, result: RoundResult) -> str:
         "as they are, byte for byte. A change to one of them refuses the new version.",
         "Then call smoke_test. After a pass, the new version runs on the input of the failed "
         "run.",
+        *_write_lines(tuple(sorted(copy.package.write_scopes))),
     ]
     for name in PACKAGE_FILES:
         lines.append(f"The file {name}: {data(copy.files.get(name, ''))}")
@@ -3913,7 +4065,8 @@ async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: 
         return next((r.error_class for r in reversed(build.results) if r.error_class),
                     NO_PASS)
     # Step 9: the session can last 600 s, so each gate is read again.
-    if await _repair_gates(org, member, package_id, version, copy.sha256) is not None:
+    if await _repair_gates(org, member, package_id, version, copy.sha256,
+                           writes=bool(copy.package.write_scopes)) is not None:
         return REPAIR_GATES_CLOSED
     first = await build.first_run(inputs)
     if not first.passed:
@@ -3951,7 +4104,8 @@ async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id
         return None, CATALOG_UNAVAILABLE
 
     def gates() -> bool:
-        return bool(build_tool_open(org) and inline_on(org) and _repairs_on())
+        return bool(build_tool_open(org) and inline_on(org) and _repairs_on()
+                    and (_repair_writes_on() or not copy.package.write_scopes))
 
     try:
         async with tenant_session(org) as db:
@@ -3974,12 +4128,15 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
     1 to 7). *failed* is the run that ended, and *result* its result.
 
     It starts nothing for a run that passed, for an error class that gives no
-    signal, for a version with a write scope (SBX-12b), with repairs off or
-    inline off, and for a run with no row id. Then the signal (decision 3),
-    the gates, the card (option ii: ``responder`` is the member, and a
-    decline or a timeout starts nothing), the gates again, and one build.
-    A busy sandbox gives :attr:`_Repaired.busy`. Each other failure keeps
-    version N, and nothing persists."""
+    signal, for a version with a write scope while ``user_tool_repair_writes``
+    is off (SBX-12b1 D6), with repairs off or inline off, and for a run with
+    no row id. Then the signal (decision 3, and for a tool that writes the
+    check of the watch report, D5), the gates, the card (option ii:
+    ``responder`` is the member, and a decline or a timeout starts nothing),
+    the gates again, and one build. A tool that writes keeps its write scopes
+    through ``approved_writes`` (D1), and the build stays dry (D2). A busy
+    sandbox gives :attr:`_Repaired.busy`. Each other failure keeps version N,
+    and nothing persists."""
     import uuid as _uuid
 
     from orchestrator import sandbox_broker as sb
@@ -3989,21 +4146,23 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
 
     org, member, _thread, run = turn
     started = time.monotonic()
+    writes = bool(copy.package.write_scopes)
     if (result.passed or str(result.error_class or "") not in _REPAIR_CLASSES
-            or copy.package.write_scopes or failed.row_id is None
+            or (writes and not _repair_writes_on()) or failed.row_id is None
             or not _repairs_on() or not inline_on(org)):
         return _Repaired()
-    signal = await _repair_signal(failed, result)
+    signal = await _repair_signal(failed, result, writes=writes)
     if signal is None:
         _log_repair(org, run, package_id, version, None, "no_signal", started)
         return _Repaired()
     why = await _repair_gates(org, member, package_id, version, copy.sha256,
-                              run_id=failed.run_id)
+                              run_id=failed.run_id, writes=writes)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
     answer = await request_confirmation(
-        *_repair_card(copy, package_id, version, str(result.error_class)),
+        *_repair_card(copy, package_id, version, str(result.error_class),
+                      _landed_labels(failed.watch_report) if writes else ()),
         non_interactive_default="deny", fenced=True, request_id=_uuid.uuid4().hex,
         responder=member, timeout_s=get_settings().sandbox_approval_timeout_seconds)
     if answer is not True:
@@ -4011,7 +4170,7 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
         return _Repaired()
     # Step 3: a gate can change while the card waits.
     why = await _repair_gates(org, member, package_id, version, copy.sha256,
-                              run_id=failed.run_id)
+                              run_id=failed.run_id, writes=writes)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
@@ -4020,8 +4179,11 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
     async with progress_notice.quiet_step(), \
             progress_notice.hold_alive(_beat_ceiling(build=True)):
         try:
-            async with start_build(copy.package.read_scopes,
-                                   repair_of=str(failed.row_id)) as build:
+            # SBX-12b1 (D1 and D2): the write scopes of version N, and no
+            # other. ``start_build`` sets no version, so no run of this
+            # build mints a write scope, and each write is a dry write.
+            async with start_build(copy.package.read_scopes, repair_of=str(failed.row_id),
+                                   approved_writes=copy.package.write_scopes) as build:
                 code = await _repair_build(
                     build, org=org, member=member, package_id=package_id, version=version,
                     copy=copy, inputs=inputs, failed=failed, result=result, signal=signal)
@@ -4333,16 +4495,26 @@ def _session_task(need: str, brief: str, scopes: tuple[str, ...],
         f"The approved read scopes: {', '.join(scopes)}",
         "The routes that the tool may read:",
         *(f"- {r}" for r in routes),
+        *_write_lines(granted),
     ]
-    if granted:
-        written = sorted(f"{row.method} {row.path} ({app.write_scope})"
-                         for app in SANDBOX_APPS if app.write_scope in granted
-                         for row in app.routes if row.sandbox_write)
-        lines += [f"The approved write scopes: {', '.join(granted)}",
-                  "The routes that the tool may write, in a row of a batch:",
-                  *(f"- {r}" for r in written)]
     lines.append(f"The brief: {data(brief)}")
     return "\n".join(lines)
+
+
+def _write_lines(granted: tuple[str, ...]) -> list[str]:
+    """The lines of the approved write scopes and of the routes that they
+    open, for the first message of a build session. Empty for no scope. The
+    scopes and the routes are fixed text of the door manifest."""
+    from acb_common.app_manifests import SANDBOX_APPS
+
+    if not granted:
+        return []
+    written = sorted(f"{row.method} {row.path} ({app.write_scope})"
+                     for app in SANDBOX_APPS if app.write_scope in granted
+                     for row in app.routes if row.sandbox_write)
+    return [f"The approved write scopes: {', '.join(granted)}",
+            "The routes that the tool may write, in a row of a batch:",
+            *(f"- {r}" for r in written)]
 
 
 class PackageFileStore:

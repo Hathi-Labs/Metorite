@@ -876,10 +876,40 @@ def format_answer(body: Any, *, dated: bool = False) -> str:
         for hit in related or []:
             if isinstance(hit, dict):
                 lines += _hit_lines(hit, dated=True)
+    tail: list[str] = []
     if skipped and not dated:
         names = ", ".join(_line(s) for s in skipped)
-        lines.append(f"Not searched (the app failed, refused or ran out of time): {names}.")
-    return "\n".join(lines)
+        tail.append(f"Not searched (the app failed, refused or ran out of time): {names}.")
+    return _bounded_answer(lines, tail)
+
+
+#: The most characters of one answer (CTX-2, task 5890, owner 2026-12-10). A hit
+#: holds up to 2,000 characters, so 10 hits for each of 9 apps can pass it.
+ANSWER_MAX = 56_000
+
+
+def _bounded_answer(lines: list[str], tail: list[str] | None = None) -> str:
+    """*lines* then *tail* as one text of at most :data:`ANSWER_MAX` characters.
+
+    A longer answer drops whole hits from the end of *lines*, never half a
+    hit: a title line with no full_id line goes too. *tail* (the "Not
+    searched" line) always stays. A last line says how many lines were left
+    out, and how to read them."""
+    tail = tail or []
+    size = sum(len(line) + 1 for line in (*lines, *tail))
+    if size <= ANSWER_MAX:
+        return "\n".join([*lines, *tail])
+    kept = list(lines)
+    note = ("[cut: the answer is longer than 56,000 characters. N lines are not shown. "
+            "Search again with apps=, naming one or two apps.]")
+    room = ANSWER_MAX - len(note) - sum(len(t) + 1 for t in tail)
+    size = sum(len(line) + 1 for line in kept)
+    while len(kept) > 1 and size > room:
+        size -= len(kept.pop()) + 1
+    if kept and kept[-1].startswith("- «"):
+        kept.pop()
+    left = len(lines) - len(kept)
+    return "\n".join([*kept, note.replace("N lines", f"{left} lines"), *tail])
 
 
 # ── The explain trace (FIND-4, ``find_engine.md`` §3.7) ────────────────────

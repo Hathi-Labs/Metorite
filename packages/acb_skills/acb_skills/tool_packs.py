@@ -1596,6 +1596,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - DESIGN BAR. Use the tokens only: bg-card, text-muted-foreground, border-border,
   bg-primary/10. Write no colour literal. Read tokens for a canvas with getComputedStyle.
   Icons go through <Icon name="Save" />. Give each view one main action, a Button with variant "primary". Show an empty state for no rows. Give each control a real label.
+- ROOM. The app often runs 800 px wide, beside the chat. The main work shows first
+  there, with no scroll. Nothing that matters waits for lg:.
 - SAMPLE DATA. Put 5 to 8 real-looking rows in "samples" on each manifest
   object, never in screen code. Keys are field keys. Row n is s<n>: a link is
   {"id": "s2"}. Money is {"minor": 125000, "currency": "INR"}. Dates are
