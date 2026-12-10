@@ -212,7 +212,9 @@ forecast on the CRM Home.
 
 ## 7. Rung 4: see where leads drop off
 
-### What the log was before 4a (verified)
+### What the log is today (verified)
+This is the log before 4a. The build notes of 4a name what migration 692 adds.
+
 `crm_status_changes` (`infra/postgres/144_crm.sql:461-474`, tenant key added by
 `241_crm_tenancy.sql:104`, policy by `608`) has these columns, and no others:
 
@@ -320,6 +322,11 @@ in `routes/crm/pipeline.py`. The migration is 692.
   for an id that names no stage, and not only for a NULL id.
 - **B8. A module record has no stage.** A form can make one (WF-2c), and it gets no entry
   row. The fence passes it.
+- **B9. A create through the API is live.** `POST /crm/leads` takes `source = 'import'`, as
+  a chat import sends it. Such a record gets an entry row of today, with `origin = 'live'`.
+- **B10. One writer.** A fence holds each INSERT into `crm_status_changes` in `pipeline.py`.
+  So 1b and 4a-b write through that module. `record_entry` writes nothing while the flag is
+  off for the org.
 
 ### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org
 - **Why:** Without an entry row, a record that never moved is invisible to a cohort.
