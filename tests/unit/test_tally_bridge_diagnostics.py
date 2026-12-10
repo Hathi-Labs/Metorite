@@ -317,9 +317,12 @@ window.sessionStorage = { getItem: () => null, setItem() {} };
 window.setInterval = () => 1; window.clearInterval = () => {}; window.setTimeout = () => 0;
 const copied = [];
 if (mode === "clipboard") {
-  window.navigator = { clipboard: { writeText: (t) => { copied.push(t); return Promise.resolve(); } } };
+  // Node 21 and later define navigator as a getter only, so a plain
+  // assignment is dropped without an error. Define it on purpose.
+  Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: {
+    clipboard: { writeText: (t) => { copied.push(t); return Promise.resolve(); } } } });
 } else {
-  window.navigator = {};
+  Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: {} });
 }
 const BLOCK = "Connector diagnostics\nLink state: linked\n";
 const calls = [];

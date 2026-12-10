@@ -80,7 +80,9 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
 def proxy_variable_set(environ: Mapping[str, str]) -> bool:
     """True when a standard proxy variable is set. It never returns a value,
     because a proxy address can hold a password."""
-    return any(environ.get(n) or environ.get(n.lower()) for n in PROXY_VARIABLES)
+    # Windows folds the case of names, so compare in upper case on every system.
+    names = {name.upper() for name, value in environ.items() if value}
+    return any(n.upper() in names for n in PROXY_VARIABLES)
 
 
 def _field(value: str | None) -> str:
