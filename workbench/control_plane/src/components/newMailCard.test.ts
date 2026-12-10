@@ -135,9 +135,9 @@ describe("the card draws the parts the owner approved", () => {
   it("draws the subject field, the text box, the nudge chips and the three buttons", () => {
     // Mutation: drop any part → red.
     expect(html).toMatch(/<input[^>]*aria-label="Subject"[^>]*value="Rates"/);
-    // Task 5536: the card opens on the formatted mail, and "Edit text" opens the box.
+    // Task 5909: the email is on the card once, with no "Edit text" button.
     expect(html).toContain("data-mail-body");
-    expect(html).toContain("Edit text");
+    expect(html).not.toContain("Edit text");
     expect(html).toContain("Want it changed?");
     expect(html).toContain("Tell me in the chat below.");
     for (const chip of NUDGE_CHIPS) expect(html).toContain(`data-nudge-chip="${chip}"`);
@@ -315,21 +315,45 @@ describe("a chip puts its words in the chat box and sends nothing", () => {
   });
 });
 
-describe("the body of the card (task 5536)", () => {
-  it("opens an empty body on the text box with its limit, and a full one on the mail", async () => {
+describe("the body of the card (task 5536, task 5909)", () => {
+  it("draws a text with no mark as one text box, in the app's type", async () => {
     const { default: MailBodyField } = await import("@/components/email/MailBodyField");
     const noop = () => {};
-    const empty = renderToStaticMarkup(
-      createElement(MailBodyField, { value: "", onChange: noop, maxLength: 3000, held: true, label: "Email text" }),
+    const plain = renderToStaticMarkup(
+      createElement(MailBodyField, { value: "Hi Kim,\n\nThe rates are attached.", onChange: noop, maxLength: 20_000, held: false, label: "Email text" }),
     );
-    expect(empty).toMatch(/<textarea[^>]*aria-label="Email text"[^>]*maxLength="3000"/i);
-    expect(empty).toContain('aria-label="Bold"');
-    expect(empty).toContain("The email goes as plain text.");
+    // Mutation: draw the preview too, or bring back "Edit text" → red.
+    expect(plain.match(/The rates are attached\./g)).toHaveLength(1);
+    expect(plain).toMatch(/<textarea[^>]*aria-label="Email text"/i);
+    expect(plain).not.toContain("Edit text");
+    expect(plain).not.toContain("Done editing");
+    expect(plain).not.toContain("font-mono");
+    expect(plain).not.toContain("data-mail-preview");
+  });
+
+  it("draws a held card as its text box, with its limit and one quiet line", async () => {
+    const { default: MailBodyField } = await import("@/components/email/MailBodyField");
+    const held = renderToStaticMarkup(
+      createElement(MailBodyField, { value: "**Hi**", onChange: () => {}, maxLength: 3000, held: true, label: "Email text" }),
+    );
+    expect(held).toMatch(/<textarea[^>]*aria-label="Email text"[^>]*maxLength="3000"/i);
+    expect(held).toContain("The email goes as plain text.");
+    expect(held.match(/\*\*Hi\*\*/g)).toHaveLength(1);
+  });
+
+  it("draws a text with marks once, as its formatted view, named Email text", async () => {
+    const { default: MailBodyField } = await import("@/components/email/MailBodyField");
     const full = renderToStaticMarkup(
-      createElement(MailBodyField, { value: "**Hi**", onChange: noop, maxLength: 20_000, held: false, label: "Email text" }),
+      createElement(MailBodyField, { value: "**Hi**", onChange: () => {}, maxLength: 20_000, held: false, label: "Email text" }),
     );
     expect(full).not.toContain("<textarea");
-    expect(full).toContain("Edit text");
-    expect(full).toContain('aria-label="The email as it goes out"');
+    expect(full).toMatch(/role="textbox"[^>]*aria-label="Email text"/);
+    expect(full).not.toContain("Edit text");
+    expect(full.match(/\*\*Hi\*\*/g)).toHaveLength(1);
+  });
+
+  it("keeps no module state across cards", async () => {
+    const field = read("components/email/MailBodyField.tsx");
+    expect(field).not.toContain("editingPreferred");
   });
 });

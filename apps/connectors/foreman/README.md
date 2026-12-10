@@ -1,0 +1,97 @@
+# Metorite Foreman
+
+<!-- ste-tier: strict -->
+
+The Foreman is a small program for one PC. It lets a coding session start other coding agents.
+The agents can be of any kind. You can then list them, read them, message them, wait for them and stop them.
+
+This slice is FORGE-1 (task 5930, epic 5929). It uses no network and it changes no server. Later slices connect it to Metorite.
+
+## What you need
+
+- Node 20 or newer.
+- No install step and no dependency. Run `node foreman.mjs <command>`, or link the `foreman` bin.
+- State is in `~/.metorite/foreman`. Set `FOREMAN_HOME` to use another folder. Each file has mode 0600.
+
+## Commands
+
+Each command accepts `--json`.
+
+| Command | What it does |
+|---|---|
+| `foreman agents` | Shows each known agent: found or not, path, version, signed in, and what it can do. |
+| `foreman allow <folder>` | Allows agents to work in the folder and its sub-folders. |
+| `foreman allow --list` | Lists the allowed folders. |
+| `foreman disallow <folder>` | Removes a folder from the list. |
+| `foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] --job "text"` | Starts a job and returns its id at once. The job text can come on stdin. |
+| `foreman jobs [--all]` | Lists the running jobs, or all jobs. |
+| `foreman read <id> [--tail N]` | Shows the last lines of the output and the result. |
+| `foreman wait <id...> [--timeout s]` | Waits until each job ends. Exit code 0: all done. 1: one failed. 2: timeout. |
+| `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
+| `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
+| `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes` and `maxLineBytes`. |
+
+`signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
+
+## How a job runs
+
+One detached supervisor process owns each job. The job outlives the caller, also when the caller's terminal closes.
+The supervisor starts the agent with an argument list and never with a shell. It writes three things in `jobs/<id>/`:
+
+- `job.json`: the state.
+- `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
+- `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
+
+`foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
+
+Foreman never signals a pid that it reads from a job record.
+The supervisor refreshes a `heartbeat.<turn>` file. A reader works out the state in memory and never writes it. The states are:
+
+- `running`: the heartbeat is fresh.
+- `not answering`: the heartbeat is stale, for example after a PC sleep. The job holds its slot. A fresh heartbeat brings it back to `running`.
+- `lost`: the heartbeat has been stale for more than 10 minutes. The job holds no slot. `foreman tell` writes the stop request of the old turn, then starts a new turn.
+
+`foreman stop <id> --force` is for a job that does not answer. It writes the stop request, waits, and then marks the job `gone` in a file of that turn. The slot is free at once. Foreman signals no pid. A fresh heartbeat refuses `--force`. A supervisor that wakes later finds its stop request and ends, and it changes nothing of a newer turn.
+
+A heartbeat that is ahead of the clock reads as stale. A job whose `job.json` cannot be read still holds its slot, and `stop` works from the turn files in the folder.
+
+Only the supervisor of a job writes a final status (`done`, `failed` or `stopped`). A supervisor of an old turn writes nothing after a new turn began.
+
+## The rules that Foreman enforces
+
+1. No shell. The job text goes by stdin or as one argument. A Windows `.cmd` shim is resolved to the real `.exe` or `.js`.
+2. No flag that skips permissions, such as `--yolo` or `--dangerously-*`. A custom entry that has one is refused unless it sets `"allowUnsafe": true`. The scanner is a help and not a wall. You own `agents.json`, so you can write a flag that the scanner does not know.
+3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape.
+4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
+5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
+6. No network import in this program.
+7. Each error is one sentence that says what to do.
+
+The fences are in `test/`. Run them with `node --test test/*.test.mjs`.
+
+## The agents
+
+`src/adapters.mjs` holds one table entry for each agent. An entry holds the programs to look for, the start and resume arguments, and the reader of the output lines.
+Each entry names its source page and its proof for start, resume and read. `foreman agents` shows the proof.
+
+| Proof | Meaning |
+|---|---|
+| live | We ran it on this PC. |
+| docs | The vendor page states it. We did not run it. |
+| help | The installed `--help` lists it. We did not run it. |
+| untested | We could not confirm it. Treat it as a guess. |
+
+Add your own agent in `~/.metorite/foreman/agents.json`:
+
+```json
+{ "agents": { "mycli": { "program": "mycli", "args": ["--run", "{job}", { "if": "model", "args": ["--model", "{model}"] }] } } }
+```
+
+A placeholder (`{job}`, `{folder}`, `{model}`, `{session}`) must be a whole argument. Foreman always starts the `{job}` argument with the line `Task:`, so a CLI never reads the job text as an option. A session id must match `[A-Za-z0-9][A-Za-z0-9._:-]*`. Set `"stdin": true` to send the job text on stdin.
+Add `"resume": [...]` to let `foreman tell` continue a conversation. A custom agent output is read as plain text lines.
+
+## Agent Client Protocol (ACP)
+
+Several of these CLIs can run as an ACP server (`copilot --acp`, and others). One ACP adapter could then cover many CLIs.
+ACP keeps one process alive for each conversation and asks the client to answer permission requests.
+That is more than this slice needs, so the table uses each CLI's own headless mode. A later slice can add ACP.

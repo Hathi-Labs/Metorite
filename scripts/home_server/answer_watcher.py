@@ -3,11 +3,50 @@
 
 Spec: ``project-docs/specs/agent_coordination.md`` §5.8, CIV-14f.
 
-**What it does.** A user timer runs this file every 2 minutes. It asks the
+**What it does.** A user timer runs this file every 30 seconds. It asks the
 Metorite MCP for the agent runs that wait for an agent (``list_agent_runs``
 with ``needs_agent`` true). For each run in the state ``answered`` or
 ``queued`` it starts ONE fresh headless session, with the run id in the
 prompt. The owner chose a fresh session for each run on 2026-11-06.
+
+**A press of "Ask an agent" starts at the next tick (FORGE-W1, task 5944).** A
+run that a member queued has the status ``created`` (the edge shows it as
+``needs_agent`` ``queued``). The gateway moves a run off ``created`` on the first
+write of an agent, so ``created`` means that no agent has written on it. The
+watcher starts such a run with no quiet time (:func:`untouched_queued`). A run
+in any other state keeps :data:`QUIET_S`, so a live session acts first. The log
+line of a start then says how many seconds passed since the press. The edge
+run has no ``created_at``, so the figure is ``now - last_activity_at``. Nothing
+writes that stamp on a ``created`` run, so it is the time of the press.
+
+**A press has slots of its own (FORGE-W1, fix round 1).** An untouched queued
+run goes first. It may use one of :data:`PRESS_SLOTS` slots above
+:data:`MAX_LIVE`. The units of a press start with ``answer-press-``, and the
+tick counts them apart, so an answered run never takes a press slot. A press
+that left no mark is tried again after :data:`PRESS_RETRY_S` when no unit of
+that run lives, at most :data:`MAX_TRIES` times. A live unit of the run always
+blocks a second start. The try number is in the unit name and the worktree
+name. A start that fails after ``worktree.sh`` removes the worktree of that
+attempt when it holds no work. A tick that used :data:`TICK_BUDGET_S` seconds
+starts no second session, so it never reaches ``TimeoutStartSec=300``.
+
+**Requests (FORGE-W1).** An idle tick makes 3 requests (``initialize``, its
+notification and ``list_agent_runs``). At one tick every 30 seconds, that is
+8,640 requests in an idle day. ``whoami`` runs only when a listed run names a
+box, and its answer is kept for :data:`BOX_CACHE_S`. The tick checks the
+attempt file before the vet, and a vet that said no is not asked again for
+:data:`VET_RECHECK_S`. A failed tick sets a wait of :data:`BACKOFF_S`
+(30 s, 60 s, 120 s, 240 s, then 300 s) in ``backoff.json``.
+
+**A run that names another machine is left alone (FORGE-W1).** The ``box`` of a
+run is the name of its connection, when that connection is a box token. The
+gateway reads it from its own record. The watcher asks ``whoami`` once for its
+own name, ``connection_name`` (a box token only), and never reads the host name
+of the machine. A run whose ``box`` differs from that name starts no session
+here. A run with no ``box`` (an OAuth connection of a desktop editor, a revoked
+box token) names no machine, so the home box starts it, as before. With no name
+from ``whoami``, the watcher skips no run and logs one line. A lane run still
+routes by its label and host as before.
 
 **A run of a box lane wakes that lane (task 4062).** When the label of the
 run names a lane on ``~/lanes/keeper-lanes.txt``, and its host is this box,
@@ -34,7 +73,13 @@ one NOTE. It posts on no run, so the dispatcher still reads and acts.
 
 **One session for one wake.** A wake is a run id plus its ``last_activity_at``.
 Before it starts a session, the watcher takes an attempt file for the wake with
-``O_CREAT | O_EXCL``. A second tick finds the file and starts nothing. A new
+``O_CREAT | O_EXCL``. A second tick finds the file and starts nothing. Three
+layers keep two ticks apart at 30 seconds. systemd runs one instance of a
+``oneshot`` unit, so a tick that is still busy blocks the next one. The attempt
+file is taken before the start, and a slow start does not free it. The unit name
+and the worktree of a wake come from its key, so a repeat cannot make a second
+session. A start that times out after ``systemd-run`` began keeps the file
+(:class:`StartOutcomeUnknown`), because the unit may run. A new
 answer changes ``last_activity_at``, so it is a new wake, and it starts a new
 session. A wake that no session took up is tried again after
 :data:`LOCK_TTL_S`, and at most :data:`MAX_TRIES` times.
@@ -53,9 +98,9 @@ member starts nothing.
 
 **The box is shared (rule 11 of the lane rules).** It starts no session when
 less than :data:`MIN_FREE_MB` of memory is free, and no more than
-:data:`MAX_LIVE` sessions at once. It leaves a run alone for
-:data:`QUIET_S` after its last activity, so a live session of the owner acts
-first.
+:data:`MAX_LIVE` sessions at once. It leaves a run that is not an untouched
+queued run alone for :data:`QUIET_S` after its last activity, so a live session
+of the owner acts first.
 
 **The credential.** ``METORITE_WATCHER_TOKEN`` comes first, which the unit
 reads from ``~/.config/metorite/watcher.env`` (mode 0600). With no such file,
@@ -90,7 +135,8 @@ REPO = pathlib.Path(os.environ.get("METORITE_REPO", str(pathlib.Path.home() / "M
 LOCK_TTL_S = 2 * 3600
 #: The most starts for one wake.
 MAX_TRIES = 3
-#: A run is left alone this long after its last activity.
+#: A run is left alone this long after its last activity. A queued run that no
+#: agent has written on is the exception (:func:`untouched_queued`).
 QUIET_S = 120
 #: The attempt files are kept this long, then pruned.
 KEEP_S = 7 * 24 * 3600
@@ -98,6 +144,24 @@ KEEP_S = 7 * 24 * 3600
 MIN_FREE_MB = 5000
 #: The most sessions that this watcher keeps alive at once.
 MAX_LIVE = 2
+#: FORGE-W1. The slots of presses, above :data:`MAX_LIVE` and counted apart. A
+#: press is an untouched queued run. An answered run never takes one.
+PRESS_SLOTS = 2
+#: The unit prefix of a press. ``systemctl list-units answer-*`` counts it too.
+PRESS_PREFIX = "answer-press-"
+#: A press whose session left no mark is tried again after this long, when no
+#: unit of that run runs. At most :data:`MAX_TRIES` times.
+PRESS_RETRY_S = 600
+#: A run that the vet refused is not vetted again for this long.
+VET_RECHECK_S = 600
+#: One tick that has used this long (wall time) starts no second session. The
+#: unit has ``TimeoutStartSec=300``.
+TICK_BUDGET_S = 120
+#: The name of this box from ``whoami`` is kept this long.
+BOX_CACHE_S = 3600
+#: The wait (seconds) after the first, second and next failed ticks. The last
+#: one holds for every later failure.
+BACKOFF_S = (30, 60, 120, 240, 300)
 #: The default session command. The Metorite tools only. The repo settings
 #: grant the rest. ``WATCHER_CLAUDE_CMD`` overrides it. It must hold ``-p``,
 #: and ``session_argv`` puts the prompt right after it (task 4050).
@@ -276,6 +340,17 @@ def answer_passes(prompt: dict[str, Any] | None, named: dict[str, str],
     return isinstance(question, str) and named.get(question) == who
 
 
+def fetch_own_box(token: str, sid: str | None) -> str | None:
+    """FORGE-W1. The name of this machine: ``connection_name`` of ``whoami``.
+
+    Only a box token has one. The server gives it from its own record of the
+    connection, so the host name of the machine never counts. None when the
+    token has no name. Raises on a failed read.
+    """
+    name = _plain(_payload(_rpc(token, sid, 5, "whoami", {})).get("connection_name"))
+    return name.strip() if name and name.strip() else None
+
+
 def make_vet(token: str, sid: str | None) -> Callable[[dict[str, Any]], bool]:
     """A run passes when its newest person prompt may steer it
     (:func:`answer_passes`): ``steers`` true, or with ``steers`` null a prompt
@@ -314,18 +389,46 @@ def _safe_id(run_id: str) -> str | None:
 
 
 def wake_key(run: dict[str, Any]) -> str:
-    """A run id plus a hash of its last activity: one new answer, one new wake."""
+    """A run id plus a hash of its last activity: one new answer, one new wake.
+
+    FORGE-W1. An untouched queued run has one wake, whatever its stamp does, so
+    a write on ``last_activity_at`` can never make a second session for one press.
+    """
     import hashlib
 
-    stamp = str(run.get("last_activity_at") or "")
+    stamp = "queued" if untouched_queued(run) else str(run.get("last_activity_at") or "")
     return f"{run['id']}.{hashlib.sha256(stamp.encode()).hexdigest()[:10]}"
 
 
-def take_attempt(state_dir: pathlib.Path, key: str, now: float) -> bool:
+def attempt_blocks(state_dir: pathlib.Path, key: str, now: float, ttl: float = LOCK_TTL_S) -> bool:
+    """True when the attempt file of *key* forbids a start now. A read only: it
+    takes no file. The tick asks it before the vet, so a wake that is taken
+    costs no request."""
+    path = state_dir / f"{key}.attempt"
+    try:
+        st = path.stat()
+        tries = int(path.read_text() or "1")
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return True
+    return now - st.st_mtime < ttl or tries >= MAX_TRIES
+
+
+def attempt_tries(state_dir: pathlib.Path, key: str) -> int:
+    """The number of the try that the attempt file of *key* holds, 1 at least."""
+    try:
+        return max(1, int((state_dir / f"{key}.attempt").read_text() or "1"))
+    except (OSError, ValueError):
+        return 1
+
+
+def take_attempt(state_dir: pathlib.Path, key: str, now: float, ttl: float = LOCK_TTL_S) -> bool:
     """True when this call may start a session for the wake *key*. Atomic.
 
     The first start creates the file (``O_EXCL``). Another start is allowed
-    after :data:`LOCK_TTL_S`, at most :data:`MAX_TRIES` times in all.
+    after *ttl* (:data:`LOCK_TTL_S`, or :data:`PRESS_RETRY_S` for a press), at
+    most :data:`MAX_TRIES` times in all.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / f"{key}.attempt"
@@ -338,7 +441,7 @@ def take_attempt(state_dir: pathlib.Path, key: str, now: float) -> bool:
                 tries = int(path.read_text() or "1")
             except (FileNotFoundError, ValueError):
                 continue
-            if now - st.st_mtime < LOCK_TTL_S or tries >= MAX_TRIES:
+            if now - st.st_mtime < ttl or tries >= MAX_TRIES:
                 return False
             path.write_text(str(tries + 1))  # a retry: the file is ours to bump
             os.utime(path, (now, now))
@@ -358,7 +461,7 @@ def release_attempt(state_dir: pathlib.Path, key: str) -> None:
 def prune_attempts(state_dir: pathlib.Path, now: float) -> int:
     removed = 0
     if state_dir.is_dir():
-        for path in state_dir.glob("*.attempt"):
+        for path in [*state_dir.glob("*.attempt"), *state_dir.glob("*.vetno")]:
             if now - path.stat().st_mtime > KEEP_S:
                 path.unlink(missing_ok=True)
                 removed += 1
@@ -387,9 +490,11 @@ def wanted(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     for an agent. A run stays on it as ``stale`` five minutes after its answer,
     so the state is not a filter. The watcher drops a run that is ``stopping``,
     a ``stranded`` one (a nudge, not an answer), one with a bad id, and one
-    with activity in the last :data:`QUIET_S` seconds. SW-121e2: it also
-    drops a run with ``needs_agent`` ``addressee_gone``. Nobody answered it,
-    and the agent itself finishes it and asks again (``GONE_RULE``).
+    with activity in the last :data:`QUIET_S` seconds. A queued run that no
+    agent has written on has no quiet time (:func:`untouched_queued`).
+    SW-121e2: it also drops a run with ``needs_agent`` ``addressee_gone``.
+    Nobody answered it, and the agent itself finishes it and asks again
+    (``GONE_RULE``).
     """
     out = []
     for run in runs:
@@ -402,10 +507,53 @@ def wanted(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
             continue
         if run.get("needs_agent") == "addressee_gone":
             continue
-        if _age_s(run, now) < QUIET_S:
+        if _age_s(run, now) < QUIET_S and not untouched_queued(run):
             continue
         out.append({**run, "id": rid})
     return out
+
+
+def untouched_queued(run: dict[str, Any]) -> bool:
+    """FORGE-W1. True for a run that a member queued and no agent has written on.
+
+    The test is the server's own status, ``created``. The gateway derives
+    ``needs_agent`` ``queued`` from exactly that status, and ``_MOVES`` in
+    ``agent_runs.py`` leaves ``created`` on the first agent write. A missing or
+    other status is False, so that run keeps the quiet time.
+    """
+    return run.get("status") == "created"
+
+
+def press_age_s(run: dict[str, Any], now: float) -> int | None:
+    """Whole seconds since the press, for an untouched queued run, else None.
+
+    The edge run has no ``created_at``. Nothing writes ``last_activity_at`` on
+    a ``created`` run, so it is the time of the press. A stamp that does not
+    parse gives None, and a clock that runs behind the server gives 0.
+    """
+    if not untouched_queued(run):
+        return None
+    age = _age_s(run, now)
+    if age != age or age in (float("inf"), float("-inf")):
+        return None
+    return max(0, int(age))
+
+
+def other_box(run: dict[str, Any], own_box: str | None, box_known: bool = True) -> str | None:
+    """FORGE-W1. The box name of *run* when it names a machine that is not this
+    one, else None. The two names are compared as exact text.
+
+    *own_box* is the ``connection_name`` that ``whoami`` gave. With none, no run
+    is another machine. A run with no ``box`` names no machine. With
+    *box_known* false (the ``whoami`` call failed), a run that names any box
+    reads as another machine, because the watcher cannot tell.
+    """
+    if own_box is None and box_known:
+        return None
+    named = _plain(run.get("box"))
+    if named is None or not named.strip() or named == own_box:
+        return None
+    return named
 
 
 #: CIV-14g. The fixed text that starts the prompt. The MCP answer rule
@@ -469,6 +617,28 @@ def live_sessions() -> int:
     return sum(1 for ln in out.splitlines() if ln.strip())
 
 
+class StartOutcomeUnknown(Exception):
+    """A start that timed out after the unit may have begun. The wake stays taken."""
+
+
+def live_unit_names() -> list[str] | None:
+    """The names of the session units that run now, or None when unknown."""
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "list-units", "answer-*.service", "--state=running,activating",
+             "--plain", "--no-legend"],
+            capture_output=True, text=True, timeout=20, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [ln.split()[0] for ln in out.splitlines() if ln.strip()]
+
+
+def _unit_of_run_lives(run: dict[str, Any], units: list[str]) -> bool:
+    """True when a live unit holds the first 8 characters of the run id."""
+    return any(f"-{run['id'][:8]}-" in name for name in units)
+
+
 def _emit_once(
     run: dict[str, Any], lane: str, emit: Callable[[dict[str, Any], str], bool] | None,
     state_dir: pathlib.Path, key: str,
@@ -485,6 +655,53 @@ def _emit_once(
         release_attempt(state_dir, key)
 
 
+class _Slots:
+    """The live cap of one tick: MAX_LIVE answered sessions, and apart from them
+    PRESS_SLOTS press sessions (FORGE-W1). It reads the live units once, and the
+    free memory before each start."""
+
+    def __init__(self, live: Callable[[], int], live_units: Callable[[], list[str] | None] | None,
+                 free_mb: Callable[[], int]) -> None:
+        self._live, self._live_units, self._free = live, live_units, free_mb
+        self.units: list[str] | None = None
+        self.counts: list[int] | None = None  # answered, press: live and started
+        self.low: bool | None = None
+        self.held: set[str] = set()
+
+    def _load(self) -> list[int]:
+        if self._live_units is None:
+            return [self._live(), 0]
+        self.units = self._live_units()
+        if self.units is None:  # unknown: start nothing
+            return [MAX_LIVE, PRESS_SLOTS]
+        press = sum(1 for n in self.units if n.startswith(PRESS_PREFIX))
+        return [len(self.units) - press, press]
+
+    def _say(self, name: str, text: str) -> None:
+        if name not in self.held:
+            self.held.add(name)
+            log(text)
+
+    def admit(self, run: dict[str, Any], press: bool) -> bool:
+        """True when a session may start for *run* now."""
+        if self.counts is None:
+            self.counts = self._load()
+        self.low = self._free() < MIN_FREE_MB  # read again before each start
+        if self.low:
+            self._say("mem", f"less than {MIN_FREE_MB} MB free. No session starts this tick.")
+            return False
+        kind, i, cap = ("press", 1, PRESS_SLOTS) if press else ("answered", 0, MAX_LIVE)
+        if self.counts[i] >= cap:
+            self._say(kind, f"the {kind} slots are full. A {kind} run waits for the next tick.")
+            return False
+        # A live unit of a press run: never a second session for one press.
+        return not (press and self.units is not None and _unit_of_run_lives(run, self.units))
+
+    def took(self, press: bool) -> None:
+        if self.counts is not None:
+            self.counts[1 if press else 0] += 1
+
+
 def tick(
     runs: list[dict[str, Any]],
     *,
@@ -496,6 +713,11 @@ def tick(
     vet: Callable[[dict[str, Any]], bool] = lambda _r: True,
     route: Callable[[dict[str, Any]], str | None] = lambda _r: None,
     emit: Callable[[dict[str, Any], str], bool] | None = None,
+    own_box: str | None = None,
+    box_known: bool = True,
+    live_units: Callable[[], list[str] | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    began: float | None = None,
 ) -> list[str]:
     """One pass. Returns the ids of the runs that got a fresh session.
 
@@ -504,48 +726,109 @@ def tick(
     that lane. It starts no session, so the live cap and the memory floor do
     not hold it back. A run with no lane gets a fresh session, as before.
     Both paths take the same attempt file, so one wake gives one act.
+
+    FORGE-W1. *own_box* is the name of this box from ``whoami``. A run with no
+    lane that names another box starts nothing here, and takes no attempt file.
+
+    A press (:func:`untouched_queued`) goes first. It may use one of
+    :data:`PRESS_SLOTS` slots above :data:`MAX_LIVE`, counted apart by the
+    unit prefix :data:`PRESS_PREFIX`, which *live_units* lists. An answered run
+    never takes a press slot. The memory floor holds for both. A live unit of
+    a press run blocks a second start of it, whatever its attempt file says.
+    With no *live_units*, *live* counts the answered sessions and no press runs.
+    A tick that has used :data:`TICK_BUDGET_S` seconds since *began* starts no
+    second session.
     """
+    began = clock() if began is None else began
     prune_attempts(state_dir, now)
     started: list[str] = []
-    held = ""
-    for run in wanted(runs, now):
+    elsewhere: dict[str, str] = {}
+    slots = _Slots(live, live_units, free_mb)
+    for run in sorted(wanted(runs, now), key=lambda r: not untouched_queued(r)):
         try:
             lane = route(run)
         except Exception as exc:
             log(f"route failed for {run['id']} ({type(exc).__name__}). Skipped.")
             continue
-        if lane is None and not held:
-            if live() + len(started) >= MAX_LIVE:
-                held = f"{MAX_LIVE} sessions are live. A run with no lane waits for the next tick."
-            elif free_mb() < MIN_FREE_MB:
-                held = f"less than {MIN_FREE_MB} MB free. No session starts this tick."
-            if held:
-                log(held)
-        if lane is None and held:
-            continue
+        press = untouched_queued(run)
+        if lane is None:
+            if (named := other_box(run, own_box, box_known)) is not None:
+                elsewhere[run["id"]] = named
+                continue
+            if not slots.admit(run, press):
+                continue
         key = wake_key(run)
+        ttl = PRESS_RETRY_S if press else LOCK_TTL_S
+        if attempt_blocks(state_dir, key, now, ttl) or _vetted_no(state_dir, key, now):
+            continue
+        if started and clock() - began >= TICK_BUDGET_S:
+            log(f"this tick used {TICK_BUDGET_S} s. No second session starts.")
+            break
         try:
             if not vet(run):
+                _mark_vetted_no(state_dir, key, now)
                 continue  # the newest prompt may not steer the run (SW-121d)
         except Exception as exc:
             log(f"vet failed for {run['id']} ({type(exc).__name__}). Skipped.")
             continue
-        if not take_attempt(state_dir, key, now):
+        if not take_attempt(state_dir, key, now, ttl):
             continue
         if lane is not None:
             _emit_once(run, lane, emit, state_dir, key)
             continue
-        try:
-            ok = start(run)
-        except Exception as exc:  # the wake must not stay locked after a failed start
-            log(f"start failed for {run['id']} ({type(exc).__name__})")
-            ok = False
-        if ok:
-            started.append(run["id"])
-            log(f"started a session for run {run['id']}")
-        else:
-            release_attempt(state_dir, key)
+        run = {**run, "try": attempt_tries(state_dir, key)}
+        _start_once(run, start, state_dir, key, now, started)
+        if started and started[-1] == run["id"]:
+            slots.took(press)
+    if elsewhere:
+        names = ", ".join(sorted({_clean(n) for n in elsewhere.values()}))
+        log(f"left {len(elsewhere)} run(s) alone: they name another box ({names}). "
+            f"This box is {_clean(own_box) if own_box else 'not known'}.")
     return started
+
+
+def _vetted_no(state_dir: pathlib.Path, key: str, now: float) -> bool:
+    """True when the vet refused this wake less than :data:`VET_RECHECK_S` ago."""
+    try:
+        return now - (state_dir / f"{key}.vetno").stat().st_mtime < VET_RECHECK_S
+    except OSError:
+        return False
+
+
+def _mark_vetted_no(state_dir: pathlib.Path, key: str, now: float) -> None:
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path = state_dir / f"{key}.vetno"
+        path.write_text("1")
+        os.utime(path, (now, now))
+    except OSError:
+        pass
+
+
+def _start_once(
+    run: dict[str, Any], start: Callable[[dict[str, Any]], bool], state_dir: pathlib.Path,
+    key: str, now: float, started: list[str],
+) -> None:
+    """Start the session of a wake whose attempt file is taken. Appends the id
+    to *started* on success. A failed start frees the wake. A start that timed
+    out after the unit may have begun keeps it."""
+    try:
+        ok = start(run)
+    except StartOutcomeUnknown:
+        # ``systemd-run`` may have made the unit. Keep the attempt file, so the
+        # next tick does not start a second session for this wake.
+        log(f"start of run {run['id']} timed out. The wake stays taken.")
+        return
+    except Exception as exc:  # the wake must not stay locked after a failed start
+        log(f"start failed for {run['id']} ({type(exc).__name__})")
+        ok = False
+    if ok:
+        started.append(run["id"])
+        waited = press_age_s(run, now)
+        after = f", {waited} s after the press" if waited is not None else ""
+        log(f"started a session for run {run['id']}{after}")
+    else:
+        release_attempt(state_dir, key)
 
 
 # ── Task 4062: an answered run of a box lane wakes that lane ────────────────
@@ -635,7 +918,10 @@ def session_argv(cmd: list[str], prompt: str) -> list[str]:
 def start_session(run: dict[str, Any]) -> bool:
     """Start one session in its own transient systemd unit, in a new worktree."""
     key = wake_key(run)
-    slug = f"answer-{run['id'][:8]}-{key.rsplit('.', 1)[1][:6]}"
+    # The try number is in the slug: a retry never meets a worktree or a unit
+    # of an earlier try. A press has its own prefix, so the tick counts it apart.
+    head = PRESS_PREFIX if untouched_queued(run) else "answer-"
+    slug = f"{head}{run['id'][:8]}-{key.rsplit('.', 1)[1][:6]}-t{int(run.get('try') or 1)}"
     worktree = REPO.parent / f"wt-{slug}"
     # Build the argv first: a bad WATCHER_CLAUDE_CMD fails before any worktree.
     argv = session_argv(
@@ -651,13 +937,22 @@ def start_session(run: dict[str, Any]) -> bool:
     logfile = logs / f"{slug}.log"
     # A transient unit: it is not in the cgroup of this oneshot unit, so it
     # lives on after this script exits. The token is not in its environment.
-    subprocess.run(
-        ["systemd-run", "--user", "--collect", f"--unit=answer-{slug}",
-         f"--working-directory={worktree}", f"--property=StandardOutput=append:{logfile}",
-         f"--property=StandardError=append:{logfile}", "--", *argv],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
-        env={k: v for k, v in os.environ.items() if k != "METORITE_WATCHER_TOKEN"},
-    )
+    try:
+        subprocess.run(
+            ["systemd-run", "--user", "--collect", f"--unit={slug}",
+             f"--working-directory={worktree}", f"--property=StandardOutput=append:{logfile}",
+             f"--property=StandardError=append:{logfile}", "--", *argv],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+            env={k: v for k, v in os.environ.items() if k != "METORITE_WATCHER_TOKEN"},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise StartOutcomeUnknown(slug) from exc
+    except Exception:
+        # The unit did not start, so the worktree of THIS attempt is a leftover.
+        # It goes only when it holds no work (``_is_clean``).
+        if _is_clean(worktree):
+            _remove(slug)
+        raise
     return True
 
 
@@ -791,11 +1086,25 @@ def newest_answer(read: Callable[[int | None], Any]) -> dict[str, str] | None:
     raise RuntimeError("the run has too many pages to read")
 
 
-def notified_ids(state_dir: pathlib.Path) -> set[str]:
+#: FORGE-W1. The wakes (run id and last activity) that the NOTE pass finished.
+WAKES_FILE = "notified-wakes.txt"
+
+
+def notified_ids(state_dir: pathlib.Path, name: str = NOTIFIED_FILE) -> set[str]:
     try:
-        return set((state_dir / NOTIFIED_FILE).read_text(encoding="utf-8").split())
+        return set((state_dir / name).read_text(encoding="utf-8").split())
     except OSError:
         return set()
+
+
+def _remember(state_dir: pathlib.Path, name: str, value: str, into: set[str]) -> None:
+    into.add(value)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with open(state_dir / name, "a", encoding="utf-8") as fh:
+            fh.write(value + "\n")
+    except OSError:
+        pass
 
 
 def note_line(run: dict[str, Any], answer: dict[str, str]) -> str:
@@ -816,14 +1125,19 @@ def notify_unread(
 ) -> int:
     """Write one NOTE for each new unread answer. Posts on no run. Returns the count."""
     done = notified_ids(state_dir)
+    seen = notified_ids(state_dir, WAKES_FILE)
     wrote = 0
     for run in unread_runs(runs, now):
+        wake = wake_key(run)
+        if wake in seen:
+            continue  # done before: no request for this run (FORGE-W1)
         try:
             answer = read_answer(run)
         except Exception as exc:
             log(f"read failed for {run['id']} ({type(exc).__name__}). Skipped.")
             continue
         if not answer or not answer["id"] or answer["id"] in done:
+            _remember(state_dir, WAKES_FILE, wake, seen)
             continue
         data = note_line(run, answer).encode("utf-8")
         try:
@@ -842,6 +1156,7 @@ def notify_unread(
             log(f"note failed for {run['id']} ({type(exc).__name__})")
             continue
         done.add(answer["id"])
+        _remember(state_dir, WAKES_FILE, wake, seen)
         wrote += 1
         log(f"wrote a NOTE for the unread answer of run {run['id']}")
     return wrote
@@ -860,6 +1175,55 @@ def make_read_answer(token: str, sid: str | None) -> Callable[[dict[str, Any]], 
     return read_answer
 
 
+def own_box_cached(
+    state_dir: pathlib.Path, now: float, fetch: Callable[[], str | None],
+) -> str | None:
+    """The name of this box, kept in the state directory for :data:`BOX_CACHE_S`.
+    A fresh file is read with no request. A name of None is kept too. A failed
+    *fetch* raises and writes nothing."""
+    path = state_dir / "own-box.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if now - float(data["at"]) < BOX_CACHE_S and (data["name"] is None or isinstance(data["name"], str)):
+            return data["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    name = fetch()
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"at": now, "name": name}), encoding="utf-8")
+    except OSError:
+        pass
+    return name
+
+
+def backoff_waits(state_dir: pathlib.Path, now: float) -> bool:
+    """True while a failed tick holds the next ones back."""
+    try:
+        return now < float(json.loads((state_dir / "backoff.json").read_text(encoding="utf-8"))["next"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def backoff_note(state_dir: pathlib.Path, now: float, ok: bool) -> None:
+    """A failed tick sets the wait of :data:`BACKOFF_S`, a good one clears it."""
+    path = state_dir / "backoff.json"
+    try:
+        if ok:
+            path.unlink(missing_ok=True)
+            return
+        try:
+            fails = int(json.loads(path.read_text(encoding="utf-8"))["fails"])
+        except (OSError, ValueError, KeyError, TypeError):
+            fails = 0
+        fails += 1
+        wait = BACKOFF_S[min(fails, len(BACKOFF_S)) - 1]
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"fails": fails, "next": now + wait}), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main() -> int:
     token = os.environ.get("METORITE_WATCHER_TOKEN", "").strip()
     source = "watcher.env"
@@ -868,6 +1232,9 @@ def main() -> int:
     if not token:
         log("no METORITE_WATCHER_TOKEN and no box token. The watcher is off until a token exists.")
         return 0
+    began = time.monotonic()
+    if backoff_waits(STATE_DIR, time.time()):
+        return 0  # a failed tick holds this one back, in silence
     log(f"the token comes from {source}.")
     try:
         sid = open_session(token)
@@ -875,14 +1242,33 @@ def main() -> int:
         vet = make_vet(token, sid)
     except urllib.error.HTTPError as exc:
         log(f"the MCP answered HTTP {exc.code}. No session starts.")
+        backoff_note(STATE_DIR, time.time(), False)
         return 1
     except Exception as exc:
         log(f"the MCP read failed ({type(exc).__name__}). No session starts.")
+        backoff_note(STATE_DIR, time.time(), False)
         return 1
+    backoff_note(STATE_DIR, time.time(), True)
+    own_box: str | None = None
+    box_known = True
+    if any((_plain(r.get("box")) or "").strip() for r in runs):  # whoami only when a run names a box
+        try:
+            own_box = own_box_cached(STATE_DIR, time.time(), lambda: fetch_own_box(token, sid))
+        except Exception as exc:
+            # A run that names a box then reads as another machine. A lane run and a
+            # run with no box go on, because they need no name.
+            box_known = False
+            log(f"whoami failed ({type(exc).__name__}). A run that names a box starts nothing.")
+        else:
+            if own_box is None:
+                log("whoami gave no box name. A run that names another machine is not skipped.")
+            else:
+                log(f"this box is {_clean(own_box)}.")
     now = time.time()
     tick(
         runs, state_dir=STATE_DIR, start=start_session, now=now, vet=vet,
         route=make_route(keeper_lanes()), emit=make_emit(LANES_DIR / "orch-events.log", now),
+        own_box=own_box, box_known=box_known, live_units=live_unit_names, began=began,
     )
     try:
         notify_unread(
