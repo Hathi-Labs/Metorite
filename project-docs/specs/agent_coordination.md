@@ -1401,6 +1401,16 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
     - **Light.** A tree trunk lights nothing under the pointer, and a pick on it dims nothing.
     - **The SW-106 map.** No change. Its tree lines are curves of React Flow from one handle at the middle of the card.
 
+11. **The lines curve like the Timeline (AMR-27, task 6021, owner, 2026-12-10).** This rule amends rules 1, 3, 8, 9 and 10. The routes do not change. The drawing and the gaps do.
+   - **Round turns.** Each turn of each line has a radius of up to 24 (`CURVE_R` in `lib/agentLines.ts`), and never more than half of the shorter run beside it. A trunk line turns round too. The router keeps `ROUTE.radius` (8), so no route moves.
+   - **A branch peels off.** It starts on its trunk one radius before its turn (`branchFromTrunk`), with the same curve. No dot marks it. Only the highest and the lowest branch of a tree trunk draw the stem and the trunk, as in rule 10.
+   - **A small step.** Two ends less than two radii apart in height draw as one soft S. Two ends less than 6 apart draw as one straight line (`levelEnds`, tree lines).
+   - **Room to curve.** The gap right of a person, a machine and an agent is at least 64 (`CURVE_GAP`, `TREE_X_BY_MACHINE`, `TREE_X`). The trunk stands 26 right of its card (`TRUNK_OFF`). The rail moves right by the same amount. The rows and rings of a team keep `COLUMN_GAP` (32).
+   - **A head means movement.** A tree line (person, machine, agent, sub-agent) has no head and a quiet colour. A dispatch line, a baton and a line that waits on a person keep the one head. The dispatch line is brighter than the tree line.
+   - **The Legend** shows "Belongs to" (no head) and "Dispatched" (a head). The SW-106 map draws the same round turns and no dot.
+   - **What each rule loses.** Rule 1 loses the head on a tree line. Rule 3 loses the 8-radius turn. Rule 8 loses "a tree line too" in "one head on every line". Rule 9 loses the dot where a branch leaves the trunk, and the square corners of a trunk line. Rule 10 loses its dot and its square trunk. It keeps the one origin and the two carriers.
+   - **Fence.** `lib/agentGraphLines.test.ts` (no square turn, no dot, no head on a tree line, no curve that enters a card it does not join) and `lib/agentActiveMap.test.ts`.
+
 **Not in this slice.** The old map of SW-106 keeps its lines.
 
 #### 3.12.18 No machine level by default (AMR-20, task 4374, 2026-11-29)
@@ -4075,6 +4085,15 @@ They keep their own gates.
 - **Fence.** `lib/agentGraphLines.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-25.
 - **Built, 2026-12-08.** Built, client only. On the fixtures of 25 to 52 agents, no cell of the line crossings is above the old code. One cell outside that range is above it. It is rigFleet 24 with the grouping off, which goes from 78 to 80 crossings. The golden geometry of `lib/agentGraphGolden.json` has new points for the tree lines only.
+
+#### AMR-27 · The lines curve like the Timeline
+
+- **Metorite task.** 6021. Decision: the owner, 2026-12-10, delegated the look. metorite-78 kept the one trunk and drew it with curves.
+- **Scope.** §3.12.17 rule 11. Client only (`lib/agentLines.ts`, `lib/agentGraph.ts`, `components/AgentGraphLens.tsx`, `components/AgentMapView.tsx`).
+- **Non-goals.** No route change, no read change, no flag, no migration.
+- **Done when.** Each turn is round, no line has a dot, a tree line has no head, and no curve enters a card it does not join.
+- **Fence.** `lib/agentGraphLines.test.ts` and `lib/agentActiveMap.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-26.
 
 #### SW-39 · Child runs
 
