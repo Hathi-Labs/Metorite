@@ -1836,7 +1836,7 @@ async def _llm_atomize(
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": user}],
             temperature=0.0,
-            max_tokens=1500,
+            max_tokens=16_000,  # a 40,000-character dump answers in JSON (task 5890)
             thinking=dict(NO_THINKING),
         )
         raw = resp.choices[0].message.content or ""
