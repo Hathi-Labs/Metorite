@@ -629,7 +629,7 @@ html[data-look="glass"][data-brand="aroh"] {
   --secondary-foreground: var(--foreground);
   --muted: rgb(163 179 170 / 0.2);
   --field: rgb(163 179 170 / 0.12);
-  --segment: rgb(163 179 170 / 0.3);
+  --segment: rgb(163 179 170 / 0.26);
   --input: rgb(163 179 170 / 0.32);
 
   /* The sidebar is the page in dark mode, with a clear divider. */
@@ -648,9 +648,9 @@ html[data-look="glass"][data-brand="aroh"] {
 
   /* The working glow of the composer stays in the accent family. */
   --glow-1: var(--primary);
-  --glow-2: var(--aroh-fresh);
+  --glow-2: var(--primary);
   --glow-3: var(--primary);
-  --glow-4: var(--aroh-fresh);
+  --glow-4: var(--primary);
   --glow-5: var(--primary);
 
   /* ── Type (§4): Geist Sans for all app text, Geist Mono for code.
@@ -674,6 +674,11 @@ html[data-look="glass"][data-brand="aroh"] {
   --aroh-shadow-raised: 0 12px 28px -14px rgb(0 0 0 / 0.7);
   --aroh-border-strong: color-mix(in srgb, var(--foreground) 16%, var(--border));
   --card-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-card);
+  /* A menu or a sheet: the raised surface, a line and one tight shadow. The
+     wide glass shadows are too heavy for this dark look. */
+  --elevation: var(--aroh-shadow-raised);
+  --glass-shadow: var(--aroh-shadow-raised);
+  --glass-float-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-raised);
 
   /* ── The icon tile (§3.3): the accent at about 12 % on the surface. */
   --aroh-tile: color-mix(in srgb, var(--primary) 12%, var(--card));
@@ -716,8 +721,11 @@ html[data-look="glass"][data-brand="aroh"].light {
   --ring: #087a50;
   --sidebar-primary: #087a50;
   --sidebar-primary-foreground: #ffffff;
-  /* UI-INK-2: the same, light mode. */
-  --primary-text: var(--primary-text-on-light, var(--primary));
+  /* UI-INK-2: the accent as TEXT is a step darker than the accent as a fill.
+     The fill colour reads 4.5 : 1 on a plain surface only. This one reads
+     4.5 : 1 on each surface, on a 20 % tint of the accent and on each neutral
+     fill (`brandLayer.test.ts` 6b). Metorite does the same for its accent. */
+  --primary-text: var(--primary-text-on-light, #076a46);
   /* The fresh emerald measures 2.6 : 1 on white: a fill, never a text colour. */
   --aroh-fresh: #20b879;
 
@@ -749,83 +757,7 @@ html[data-look="glass"][data-brand="aroh"].light {
   --aroh-card-glow: radial-gradient(70% 110% at 100% 0%, color-mix(in srgb, var(--primary) 9%, transparent), transparent 64%), linear-gradient(180deg, transparent 40%, color-mix(in srgb, var(--foreground) 2%, transparent));
   --aroh-hill: linear-gradient(180deg, color-mix(in srgb, var(--primary) 26%, transparent), color-mix(in srgb, var(--primary) 7%, transparent));
 }
-/* ── The classes of the look. Each one names the brand, so a Metorite page
-   never matches it. Other slices reuse them: they never copy a gradient.
-   Inner pages (tables, forms, lists, settings) take none of them (§7.1). */
-/* A card of the look: the surface, a thin neutral line and the soft shadow. */
-html[data-brand="aroh"] .aroh-card {
-  border: 1px solid var(--border);
-  border-radius: var(--aroh-radius-card);
-  background-color: var(--card);
-  box-shadow: var(--aroh-shadow-card);
-}
-/* The soft glow of a Home card. Put it on a card: it adds a picture only. */
-html[data-brand="aroh"] .aroh-card-glow {
-  background-image: var(--aroh-card-glow);
-}
-/* The icon tile: an accent glyph on the accent tint. */
-html[data-brand="aroh"] .aroh-icon-tile {
-  display: grid;
-  place-items: center;
-  flex: none;
-  border-radius: var(--aroh-radius-control);
-  background-color: var(--aroh-tile);
-  color: var(--primary-text);
-}
-/* The Home banner: the surface on the left, where the text sits, and the
-   waves on the right. The waves are a pseudo-element under the content. */
-html[data-brand="aroh"] .aroh-banner {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--aroh-radius-card);
-  background: var(--aroh-banner-ground), var(--card);
-  box-shadow: var(--aroh-shadow-card);
-}
-html[data-brand="aroh"] .aroh-banner::before,
-html[data-brand="aroh"] .aroh-card-wave::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 0 30%;
-  z-index: -1;
-  pointer-events: none;
-  background: var(--aroh-banner-waves);
-  -webkit-mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
-  mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
-  /* The drift scales from the LEFT edge. The layer then grows past the right
-     edge of its box by more than the drift moves it left, so no strip with no
-     wave opens there. The left side of the mask is clear, so it shows nothing. */
-  transform-origin: 0% 60%;
-}
-/* The soft wave on the right half of an AI Studio card. */
-html[data-brand="aroh"] .aroh-card-wave {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-}
-html[data-brand="aroh"] .aroh-card-wave::before {
-  inset: 0 0 0 48%;
-  opacity: 0.55;
-}
-/* The low hill at the sidebar foot. Put it on the foot of the sidebar. */
-html[data-brand="aroh"] .aroh-sidebar-hill {
-  position: relative;
-  isolation: isolate;
-}
-html[data-brand="aroh"] .aroh-sidebar-hill::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0 0;
-  z-index: -1;
-  height: 6rem;
-  pointer-events: none;
-  background: var(--aroh-hill);
-  -webkit-mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
-  mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
-}
-/* Calm motion (§7.2). It sits behind `no-preference`, so reduced motion
-   turns every part of it off. */
+/* The two loops of the look (§7.2). Only the motion block below reads them. */
 @keyframes aroh-wave-drift {
   from { transform: translate3d(0, 0, 0) scale(1.03); }
   to { transform: translate3d(-2.5%, 1.5%, 0) scale(1.08); }
@@ -834,25 +766,110 @@ html[data-brand="aroh"] .aroh-sidebar-hill::after {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  html[data-brand="aroh"] .aroh-banner::before {
-    animation: aroh-wave-drift var(--aroh-wave-duration) ease-in-out infinite alternate;
+/* ── The classes of the look. Each one names the brand, so a Metorite page
+   never matches it. Other slices reuse them: they never copy a gradient.
+   Inner pages (tables, forms, lists, settings) take none of them (§7.1).
+   They sit in the `components` layer, below the Tailwind utilities. So a
+   utility on the same element wins: `hidden`, `absolute` or `rounded-none`
+   beside a class of the look does what it says. */
+@layer components {
+  /* A card of the look: the surface, a thin neutral line and the soft shadow. */
+  html[data-brand="aroh"] .aroh-card {
+    border: 1px solid var(--border);
+    border-radius: var(--aroh-radius-card);
+    background-color: var(--card);
+    box-shadow: var(--aroh-shadow-card);
   }
-  /* A card lifts 2 px on hover, and its line brightens a little. */
-  html[data-brand="aroh"] .aroh-lift {
-    transition: transform var(--aroh-fade-duration) var(--motion-easing), border-color var(--aroh-fade-duration) var(--motion-easing), box-shadow var(--aroh-fade-duration) var(--motion-easing);
+  /* The soft glow of a Home card. Put it on a card: it adds a picture only. */
+  html[data-brand="aroh"] .aroh-card-glow {
+    background-image: var(--aroh-card-glow);
+  }
+  /* The icon tile: an accent glyph on the accent tint. */
+  html[data-brand="aroh"] .aroh-icon-tile {
+    display: grid;
+    place-items: center;
+    flex: none;
+    border-radius: var(--aroh-radius-control);
+    background-color: var(--aroh-tile);
+    color: var(--primary-text);
+  }
+  /* The Home banner: the surface on the left, where the text sits, and the
+     waves on the right. The waves are a pseudo-element under the content.
+     Keep the text in the left half: no text may sit on the waves (§7.1). */
+  html[data-brand="aroh"] .aroh-banner {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--aroh-radius-card);
+    background: var(--aroh-banner-ground), var(--card);
+    box-shadow: var(--aroh-shadow-card);
+  }
+  html[data-brand="aroh"] .aroh-banner::before,
+  html[data-brand="aroh"] .aroh-card-wave::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 30%;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--aroh-banner-waves);
+    -webkit-mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
+    mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
+    /* The drift scales from the LEFT edge. The layer then grows past the right
+       edge of its box by more than the drift moves it left, so no strip with no
+       wave opens there. The left side of the mask is clear, so it shows nothing. */
+    transform-origin: 0% 60%;
+  }
+  /* The soft wave on the right of an AI Studio card. Keep the text in the
+     left 60 % of the card: no text may sit on the wave (§7.1). */
+  html[data-brand="aroh"] .aroh-card-wave {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+  html[data-brand="aroh"] .aroh-card-wave::before {
+    inset: 0 0 0 60%;
+    opacity: 0.5;
+  }
+  /* The low hill at the sidebar foot. Put it on the foot of the sidebar. */
+  html[data-brand="aroh"] .aroh-sidebar-hill {
+    position: relative;
+    isolation: isolate;
+  }
+  html[data-brand="aroh"] .aroh-sidebar-hill::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 0;
+    z-index: -1;
+    height: 6rem;
+    pointer-events: none;
+    background: var(--aroh-hill);
+    -webkit-mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
+    mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
+  }
+  /* Calm motion (§7.2). It sits behind `no-preference`, so reduced motion
+     turns every part of it off. Only transform and opacity move. */
+  @media (prefers-reduced-motion: no-preference) {
+    html[data-brand="aroh"] .aroh-banner::before {
+      animation: aroh-wave-drift var(--aroh-wave-duration) ease-in-out infinite alternate;
+    }
+    /* A card lifts 2 px on hover. Its line brightens at once, with no
+       transition: only transform and opacity move (§7.2). */
+    html[data-brand="aroh"] .aroh-lift {
+      transition: transform var(--aroh-fade-duration) var(--motion-easing);
+    }
+    html[data-brand="aroh"] .aroh-lift:hover {
+      transform: translateY(var(--aroh-lift));
+    }
+    /* A page fades in. */
+    html[data-brand="aroh"] .aroh-page-in {
+      animation: aroh-page-in var(--aroh-fade-duration) ease-out both;
+    }
   }
   html[data-brand="aroh"] .aroh-lift:hover {
-    transform: translateY(var(--aroh-lift));
+    border-color: var(--aroh-border-strong);
+    box-shadow: var(--aroh-shadow-raised);
   }
-  /* A page fades in. */
-  html[data-brand="aroh"] .aroh-page-in {
-    animation: aroh-page-in var(--aroh-fade-duration) ease-out both;
-  }
-}
-html[data-brand="aroh"] .aroh-lift:hover {
-  border-color: var(--aroh-border-strong);
-  box-shadow: var(--aroh-shadow-raised);
 }
 /* The design refresh frame (AROH-8, task 4947). The frame is always light
    (`components/onboarding/ForcedLight.tsx`). Its paper is the page of the

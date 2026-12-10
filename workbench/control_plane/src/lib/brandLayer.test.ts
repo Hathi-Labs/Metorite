@@ -117,7 +117,9 @@ function brandPatterns(layer: string): RegExp[] {
     triples.add(`${m[1]},${m[2]},${m[3]}`);
   }
   for (const t of NEUTRAL_TRIPLES) triples.delete(t);
-  const out = [...hexes].map((h) => new RegExp(`${h}(?![0-9a-f])`, "i"));
+  // `#087a50cc` is the same colour with an alpha pair, so a 6-digit hex also
+  // matches with two more digits after it.
+  const out = [...hexes].map((h) => new RegExp(`${h}${h.length === 7 ? "(?:[0-9a-f]{2})?" : ""}(?![0-9a-f])`, "i"));
   for (const t of triples) {
     const [r, g, b] = t.split(",");
     out.push(new RegExp(`rgba?\\(\\s*${r}[\\s,]+${g}[\\s,]+${b}\\b`, "i"));
@@ -127,10 +129,78 @@ function brandPatterns(layer: string): RegExp[] {
 
 const CP = split(read(CP_CSS));
 const OC = split(read(OC_CSS));
+/**
+ * The Evergreen of the Aroh mark. The mark draws in it in light mode. A logo
+ * keeps its colour under every accent, so it cannot read a token. The layers
+ * no longer hold this value (AROH-10b), so the scan adds it here: it stays a
+ * brand colour, and it is legal only in the mark and its test.
+ */
+const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
 // The two apps share the brand values, so each pattern is kept once.
 const PATTERNS = [
-  ...new Map([...brandPatterns(CP.layer), ...brandPatterns(OC.layer)].map((p) => [p.source, p])).values(),
+  ...new Map(
+    [...brandPatterns(CP.layer), ...brandPatterns(OC.layer), ...brandPatterns(`${MARK.hex};`)].map((p) => [p.source, p]),
+  ).values(),
 ];
+
+/** The brand colours as 8-bit triples, for the notations that hold no hex and no rgb(). */
+const BRAND_TRIPLES: number[][] = (() => {
+  const out = new Map<string, number[]>();
+  for (const layer of [CP.layer, OC.layer, `${MARK.hex};`]) {
+    for (const [hex] of layer.matchAll(/#[0-9a-f]{6}\b/gi)) {
+      if (NEUTRAL.has(hex.toLowerCase())) continue;
+      const rgb = parseColor(hex)!;
+      const t = [rgb.r, rgb.g, rgb.b].map((c) => Math.round(c * 255));
+      out.set(t.join(","), t);
+    }
+  }
+  return [...out.values()];
+})();
+
+/** OKLCH to 8-bit sRGB (the CSS Color 4 matrices). `l` is 0 to 1. */
+function oklchToTriple(l: number, c: number, hueDeg: number): number[] {
+  const h = (hueDeg * Math.PI) / 180;
+  const a = c * Math.cos(h);
+  const b = c * Math.sin(h);
+  const l3 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m3 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s3 = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3,
+  ];
+  return linear.map((x) => {
+    const v = x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, Math.max(0, v)) * 255);
+  });
+}
+
+/** Each `hsl()` and `oklch()` colour of `text`, as an 8-bit triple with its source text. */
+function functionalColours(text: string): { source: string; triple: number[] }[] {
+  const out: { source: string; triple: number[] }[] = [];
+  for (const m of text.matchAll(/hsla?\(\s*([\d.]+)(?:deg)?\s*[, ]\s*([\d.]+)%?\s*[, ]\s*([\d.]+)%?/gi)) {
+    // CSS also takes the two parts with no percent sign.
+    const rgb = parseColor(`hsl(${m[1]} ${m[2]}% ${m[3]}%)`);
+    if (rgb) out.push({ source: m[0], triple: [rgb.r, rgb.g, rgb.b].map((c) => Math.round(c * 255)) });
+  }
+  for (const m of text.matchAll(/oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)/gi)) {
+    const l = m[2] ? Number(m[1]) / 100 : Number(m[1]);
+    out.push({ source: m[0], triple: oklchToTriple(l, Number(m[3]), Number(m[4])) });
+  }
+  return out;
+}
+
+/**
+ * True when `triple` is a brand colour, within the rounding of another
+ * notation. A brand colour that is almost a grey matches only exactly: a
+ * plain grey of Metorite, such as `hsl(0 0% 97%)`, is not a brand colour.
+ */
+const isBrandTriple = (triple: number[]) =>
+  BRAND_TRIPLES.some((b) => {
+    const slack = Math.max(...b) - Math.min(...b) < 12 ? 0 : 2;
+    return b.every((c, i) => Math.abs(c - triple[i]) <= slack);
+  });
 
 /** `themes.ts` with the span between the two mirror markers taken out. */
 function mirrorRest(text: string): string {
@@ -232,6 +302,14 @@ function selectors(head: string): string[] {
 /** The rules of a layer: without its opening comment, which holds the START marker, and the open `/*` of the END marker. */
 const rulesOf = (layer: string) => layer.slice(layer.indexOf("*/") + 2).replace(/\/\*\s*$/, "");
 
+/** The cascade layer that holds the classes of the look, below the Tailwind utilities. */
+const CLASS_LAYER = "@layer components";
+
+/** The top rules of a brand layer, with the rules of its `@layer components` block lifted beside them. */
+function flatRules(layer: string): { head: string; body: string }[] {
+  return topRules(rulesOf(layer)).flatMap((rule) => (rule.head === CLASS_LAYER ? topRules(rule.body) : [rule]));
+}
+
 describe("the brand layer holds the brand colours", () => {
   it("finds brand colours in both blocks, so the scan is not empty", () => {
     expect(brandPatterns(CP.layer).length).toBeGreaterThan(0);
@@ -239,17 +317,42 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
-    // The one exception: the Aroh mark draws in Evergreen in light mode. A
-    // logo keeps its colour under every accent, so it cannot read a token.
-    // Only this value, and only in the mark and its test, is exempt.
-    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
+    // The one exception: the Evergreen of the Aroh mark (`MARK`, above). Only
+    // this value, and only in the mark and its test, is exempt.
     const hits: string[] = [];
+    let exempt = 0;
     for (const { path, text } of scanned()) {
       const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
       for (const p of PATTERNS) {
-        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
+        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) {
+          if (p.test(text)) exempt++;
+          continue;
+        }
         if (p.test(text)) hits.push(`${path}: ${p.source}`);
       }
+    }
+    expect(hits).toEqual([]);
+    // The exemption is live: the mark holds the colour, and a pattern finds it.
+    expect(exempt).toBeGreaterThan(0);
+    expect(PATTERNS.some((p) => p.test(MARK.hex))).toBe(true);
+  });
+
+  it("1a. finds a brand colour in every notation: a hex with alpha, rgb(), hsl() and oklch()", () => {
+    const hit = (text: string) => PATTERNS.some((p) => p.test(text)) || functionalColours(text).some((c) => isBrandTriple(c.triple));
+    for (const text of ["#087a50", "#087A50cc", "rgb(8 122 80)", "rgba(8, 122, 80, 0.5)", "hsl(158 88% 25%)", "hsl(158, 88%, 25%, 0.4)", "oklch(0.512 0.113 160.3)", "oklch(51.2% 0.113 160.3 / 0.5)", "#1f6e4b"]) {
+      expect(hit(text), text).toBe(true);
+    }
+    // A colour of Metorite and a longer hex that only starts like a brand colour are not hits.
+    expect(hit("hsl(158 88 25)"), "hsl with no percent sign").toBe(true);
+    for (const text of ["#0a84ff", "hsl(210 100% 52%)", "oklch(0.62 0.19 255)", "#087a501", "hsl(0 0% 97%)", "oklch(0.98 0 0)"]) {
+      expect(hit(text), text).toBe(false);
+    }
+  });
+
+  it("1b. no brand colour appears as hsl() or oklch() outside the two brand blocks", () => {
+    const hits: string[] = [];
+    for (const { path, text } of scanned()) {
+      for (const c of functionalColours(text)) if (isBrandTriple(c.triple)) hits.push(`${path}: ${c.source}`);
     }
     expect(hits).toEqual([]);
   });
@@ -263,6 +366,24 @@ describe("the brand layer holds the brand colours", () => {
     expect(hits).toEqual([]);
     expect(CP.layer).toMatch(selector);
     expect(OC.layer).toMatch(selector);
+  });
+
+  it("2a. only brand.ts names the brand attribute in code, so no script can set it on a Metorite page", () => {
+    // `brandAttributes()` is the one writer, and each layout spreads it. A
+    // `setAttribute("data-brand", …)` or a `dataset.brand` in another file
+    // would give a Metorite page the whole look at run time.
+    // No file outside brand.ts writes a computed key into `dataset` today, so
+    // `dataset[…]` is refused whole: `dataset["brand"]` hides the name.
+    const names = new RegExp(`${BRAND_ATTRIBUTE}(?![\\w-])|dataset\\s*(\\.brand\\b|\\[)|\\bBRAND_ATTRIBUTE\\b`);
+    const allowed = ["lib/brand.ts"];
+    const hits = scanned()
+      // A test file may read the constant. It renders no page.
+      .filter(({ path }) => /\.(tsx?|m?js)$/.test(path) && !/\.test\.tsx?$/.test(path))
+      .filter(({ path }) => !allowed.some((f) => path.replaceAll("\\", "/").endsWith(f)))
+      // A comment may name the attribute. Code may not.
+      .filter(({ text }) => names.test(text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")))
+      .map(({ path }) => path);
+    expect(hits).toEqual([]);
   });
 
   it("keeps brand.ts free of colour, in both apps", () => {
@@ -279,6 +400,19 @@ describe("the brand layer holds the brand colours", () => {
     const span = text.slice(text.indexOf(MIRROR_START), text.indexOf(MIRROR_END));
     expect(span.split("\n")[1]).toBe("export const AROH_LOOK = {");
     expect(span.trimEnd().endsWith("} as const;")).toBe(true);
+    // One record and nothing beside it.
+    expect(span.match(/^export /gm)).toHaveLength(1);
+    expect(span.match(/\bas const;/g)).toHaveLength(1);
+    expect(span).not.toMatch(/^(const|let|var|function|class|import)\b/m);
+  });
+
+  it("lets only the tests read the mirror, so no component can paint a Metorite page with it", () => {
+    // The mirror is a second copy for the tests. A component reads the tokens.
+    const hits = scanned()
+      .filter(({ path }) => path !== MIRROR && !/\.test\.tsx?$/.test(path))
+      .filter(({ text }) => /\bAROH_LOOK\b|\bArohLookRole\b/.test(text))
+      .map(({ path }) => path);
+    expect(hits).toEqual([]);
   });
 });
 
@@ -288,8 +422,10 @@ describe("2b. every rule of a layer names the brand, so a Metorite page matches 
   /** Each style rule of the layer, with the rules inside its one media block. */
   function styleRules(layer: string): { head: string; body: string }[] {
     const out: { head: string; body: string }[] = [];
-    for (const rule of topRules(rulesOf(layer))) {
+    for (const rule of flatRules(layer)) {
       if (rule.head.startsWith("@keyframes ")) continue;
+      // The one face of the console. It matches no element by itself.
+      if (rule.head === "@font-face" && layer === OC.layer) continue;
       if (rule.head.startsWith("@")) {
         expect(rule.head, "the one at-rule with style rules").toBe(MOTION);
         out.push(...topRules(rule.body));
@@ -319,9 +455,9 @@ describe("2b. every rule of a layer names the brand, so a Metorite page matches 
   });
 
   it("names every keyframe and every class of the layer `aroh-`, and defines none of them outside it", () => {
-    const frames = topRules(rulesOf(CP.layer)).filter((r) => r.head.startsWith("@keyframes "));
+    const frames = flatRules(CP.layer).filter((r) => r.head.startsWith("@keyframes "));
     expect(frames.map((r) => r.head).sort()).toEqual(["@keyframes aroh-page-in", "@keyframes aroh-wave-drift"]);
-    expect(topRules(rulesOf(OC.layer)).some((r) => r.head.startsWith("@keyframes "))).toBe(false);
+    expect(flatRules(OC.layer).some((r) => r.head.startsWith("@keyframes "))).toBe(false);
     // A class that the layer adds is `aroh-…`. `.light` and `.rf-frame` are the two it only reads.
     const classes = new Set([...bare(rulesOf(CP.layer)).matchAll(/(?<![\w-])\.([a-zA-Z][\w-]*)(?=[\s:{,.[])/g)].map((m) => m[1]));
     for (const c of classes) expect(c === "light" || c === "rf-frame" || c.startsWith("aroh-"), c).toBe(true);
@@ -352,6 +488,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--glow-1", "--glow-2", "--glow-3", "--glow-4", "--glow-5",
     "--font-app", "--font-display", "--font-app-mono", "--heading-tracking",
     "--glass-radius-row", "--glass-radius-xl", "--glass-radius-2xl", "--card-shadow",
+    "--elevation", "--glass-shadow", "--glass-float-shadow",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
@@ -364,10 +501,7 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
   });
 
   it("restates in the light block only tokens of the dark block", () => {
-    const extra = ["--elevation", "--glass-shadow", "--glass-float-shadow"];
-    for (const t of Object.keys(block(CP.layer, LOOK.light))) {
-      expect(t in dark || extra.includes(t), t).toBe(true);
-    }
+    for (const t of Object.keys(block(CP.layer, LOOK.light))) expect(t in dark, t).toBe(true);
   });
 
   it("restates in the light block every colour of the dark block that is not a reference", () => {
@@ -455,12 +589,42 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const t of Object.keys(block(CP.layer, LOOK.light))) expect(t.startsWith("--font-"), t).toBe(false);
   });
 
-  it("loads Geist in the console only for the look, with no preload, so Metorite keeps its markup", () => {
+  it("hosts Geist in the console's own layer, so a Metorite console page keeps the markup of main", () => {
+    // next/font adds a preconnect link and a size-adjust meta tag to each page
+    // of every build. So the console layout loads no font at all.
     const layout = read(join(OC_SRC, "app", "layout.tsx"));
-    expect(layout).toMatch(/Geist\(\{[^}]*variable: "--font-geist-sans"[^}]*preload: false/);
-    expect(layout).toContain("className={arohLook() ? geistSans.variable : undefined}");
-    const body = topRules(rulesOf(OC.layer)).find((r) => r.head === ':root[data-brand="aroh"] body');
-    expect(body?.body).toMatch(/font-family:\s*var\(--font-geist-sans\), /);
+    expect(layout).not.toMatch(/next\/font|className=/);
+    // One face, from a static file of the console, and only in the layer. The
+    // path starts at the root: a relative path makes the bundler emit a font
+    // asset, and Next then adds a preconnect tag to each page of every build.
+    const rules = topRules(rulesOf(OC.layer));
+    const faces = rules.filter((r) => r.head === "@font-face");
+    expect(faces).toHaveLength(1);
+    // The face is not scoped by the brand. So it holds one family name that no
+    // other rule of a Metorite page uses, and no `local()` source.
+    const decls = faces[0].body.split(";").map((d) => d.trim()).filter(Boolean).map((d) => d.slice(0, d.indexOf(":")).trim());
+    expect(decls.sort()).toEqual(["font-display", "font-family", "font-style", "font-weight", "src"]);
+    expect(faces[0].body).not.toMatch(/local\(/);
+    expect(faces[0].body).toMatch(/font-family:\s*"Aroh Geist";/);
+    expect(faces[0].body).toMatch(/src:\s*url\("\/fonts\/Geist-Variable\.woff2"\) format\("woff2"\);/);
+    const fonts = join(OC_SRC, "..", "public", "fonts");
+    expect(statSync(join(fonts, "Geist-Variable.woff2")).size).toBeGreaterThan(20_000);
+    expect(read(join(fonts, "OFL.txt"))).toContain("SIL Open Font License");
+    // No font file under `src`, in either app: the bundler would emit it.
+    const fontFiles = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? fontFiles(join(dir, e.name)) : /\.(woff2?|ttf|otf)$/i.test(e.name) ? [join(dir, e.name)] : [],
+      );
+    expect([...fontFiles(OC_SRC), ...fontFiles(CP_SRC)]).toEqual([]);
+    expect(bare(OC.layer).match(/url\(/g)).toHaveLength(1);
+    expect(bare(OC.rest)).not.toMatch(/@font-face|Aroh Geist/);
+    // A browser gets the file only for a rule that names the family. One rule
+    // does, and it needs the brand.
+    const users = rules.filter((r) => r.head !== "@font-face" && r.body.includes("Aroh Geist"));
+    expect(users.map((r) => r.head)).toEqual([':root[data-brand="aroh"] body']);
+    expect(users[0].body).toMatch(/font-family:\s*"Aroh Geist", /);
+    // The control plane loads Geist through next/font for every brand, as on main.
+    expect(bare(rulesOf(CP.layer))).not.toMatch(/@font-face/);
   });
 
   it("sets the corners of §6: 12 px for a row and a button, 16 px for a card", () => {
@@ -486,6 +650,10 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       expect(light[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
       expect(dark[t], t).not.toMatch(/--primary|--aroh-fresh|--ring/);
     }
+    // A menu in dark mode: one tight shadow and a line, not the wide glass shadows.
+    expect(dark["--elevation"]).toBe("var(--aroh-shadow-raised)");
+    expect(dark["--glass-shadow"]).toBe("var(--aroh-shadow-raised)");
+    expect(dark["--glass-float-shadow"]).toBe("0 0 0 1px var(--border), var(--aroh-shadow-raised)");
     expect(ocDark["--shadow-1"]).toBe("0 0 0 0 transparent");
     expect(ocLight["--shadow-1"]).toBe("0 1px 2px rgba(23, 33, 28, 0.04)");
     expect(ocLight["--shadow-2"]).toBe("0 8px 24px -12px rgba(23, 33, 28, 0.1)");
@@ -533,6 +701,49 @@ describe("6b. the contrast of aroh_look.md §3.2", () => {
     const r = ratio(fg, bg);
     expect(r).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     expect(Math.abs(r - measured)).toBeLessThan(0.06);
+  });
+
+  it("keeps the accent as text, and the second text, at AA on a tint of the accent and on each neutral fill", () => {
+    // UI-INK-2 for the brand accent. A chip is `bg-primary/15 text-primary`,
+    // and a row or a segment is a neutral fill over a surface. §3.2 measures
+    // the plain surfaces only, and the accent of light mode failed here.
+    const hex2 = (c: number) => Math.round(c * 255).toString(16).padStart(2, "0");
+    const over = (top: string, alpha: number, base: string) => {
+      const a = parseColor(top)!;
+      const b = parseColor(base)!;
+      const mix = (x: number, y: number) => x * alpha + y * (1 - alpha);
+      return `#${hex2(mix(a.r, b.r))}${hex2(mix(a.g, b.g))}${hex2(mix(a.b, b.b))}`;
+    };
+    const darkTokens = block(CP.layer, LOOK.dark);
+    const tokensOf = { dark: darkTokens, light: { ...darkTokens, ...block(CP.layer, LOOK.light) } };
+    let measured = 0;
+    for (const mode of ["dark", "light"] as const) {
+      const m = AROH_LOOK[mode];
+      const tokens = tokensOf[mode];
+      const fallback = /^var\(--primary-text-on-(dark|light), (.+)\)$/.exec(tokens["--primary-text"])!;
+      expect(fallback[1]).toBe(mode);
+      const accentText = fallback[2] === "var(--primary)" ? m.primary : fallback[2];
+      expect(parseColor(accentText), accentText).not.toBeNull();
+      for (const base of [m.background, m.sidebar, m.surface, m.elevated]) {
+        // The tint of a chip, up to 20 %.
+        expect(ratio(accentText, over(m.primary, 0.2, base)), `${mode} accent text on its tint over ${base}`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+        for (const t of ["--secondary", "--muted", "--segment", "--sidebar-accent"]) {
+          const fill = /^rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)$/.exec(tokens[t]);
+          // A solid fill is a plain surface, and the test above measures those.
+          if (!fill) continue;
+          const ground = over(`rgb(${fill[1]} ${fill[2]} ${fill[3]})`, Number(fill[4]), base);
+          expect(ratio(accentText, ground), `${mode} accent text on ${t} over ${base}`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+          // The selected segment draws the first text. The other fills also carry the second text.
+          const inks = t === "--segment" ? [m.text] : [m.text, m.textSecondary];
+          for (const ink of inks) expect(ratio(ink, ground), `${mode} ${ink} on ${t} over ${base}`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+          measured++;
+        }
+      }
+    }
+    expect(measured).toBeGreaterThan(20);
+    // The accent as text is never lighter than the accent in light mode, and it stays a green of the look.
+    const lightText = /, (#[0-9a-f]{6})\)$/.exec(tokensOf.light["--primary-text"])![1];
+    expect(ratio(lightText, AROH_LOOK.light.surface)).toBeGreaterThan(ratio(AROH_LOOK.light.primary, AROH_LOOK.light.surface));
   });
 
   it("passes AA for text, second text and the accent on every surface of each mode", () => {
@@ -601,7 +812,7 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
   const dark = block(CP.layer, LOOK.dark);
   const lightOnly = block(CP.layer, LOOK.light);
   const GRADIENTS = ["--aroh-banner-ground", "--aroh-banner-waves", "--aroh-card-glow", "--aroh-hill"];
-  const layerRules = topRules(rulesOf(CP.layer));
+  const layerRules = flatRules(CP.layer);
   const MOTION = "@media (prefers-reduced-motion: no-preference)";
 
   it("builds each gradient from --primary, with no colour of its own, so a member's accent recolours it", () => {
@@ -614,6 +825,44 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
         expect(value, t).not.toContain("--aroh-fresh");
       }
     }
+  });
+
+  it("makes the composer glow from the accent only, so it follows a member's accent", () => {
+    for (const t of ["--glow-1", "--glow-2", "--glow-3", "--glow-4", "--glow-5"]) {
+      expect(dark[t], t).toBe("var(--primary)");
+      expect(lightOnly[t], t).toBeUndefined();
+    }
+  });
+
+  it("puts the classes of the look in the components layer, below the Tailwind utilities", () => {
+    // An unlayered rule wins over every utility. So `hidden`, `absolute` or
+    // `rounded-none` beside a class of the look would do nothing.
+    const top = topRules(rulesOf(CP.layer));
+    expect(top.filter((r) => r.head === CLASS_LAYER)).toHaveLength(1);
+    for (const r of top) {
+      if (r.head === CLASS_LAYER || r.head.startsWith("@keyframes ")) continue;
+      expect(r.head.startsWith("@"), r.head).toBe(false);
+      expect(r.head, r.head).not.toMatch(/\.aroh-/);
+    }
+    const inside = topRules(top.find((r) => r.head === CLASS_LAYER)!.body);
+    expect(inside.length).toBeGreaterThan(8);
+    for (const r of inside) {
+      if (r.head.startsWith("@")) continue;
+      for (const sel of selectors(r.head)) expect(sel, sel).toMatch(/^html\[data-brand="aroh"\] \.aroh-[\w-]+(::(before|after)|:hover)?$/);
+    }
+    expect(bare(OC.layer)).not.toContain("@layer");
+  });
+
+  it("keeps the text side of a card and of the banner free of the waves (§7.1)", () => {
+    const start = (cls: string) => {
+      const rules = layerRules.filter((r) => selectors(r.head).includes(`html[data-brand="aroh"] ${cls}::before`));
+      const inset = rules.map((r) => /inset:\s*0 0 0 (\d+)%/.exec(r.body)?.[1]).filter(Boolean).pop();
+      return Number(inset);
+    };
+    // The wave layer of a card starts at 60 % of its width, and the mask is clear at its left edge.
+    expect(start(".aroh-card-wave")).toBeGreaterThanOrEqual(60);
+    expect(start(".aroh-banner")).toBeGreaterThanOrEqual(30);
+    expect(dark["--aroh-mask-waves"]).toMatch(/stop offset='0' stop-opacity='0'/);
   });
 
   it("keeps the two masks free of colour: shape and alpha only", () => {
@@ -656,7 +905,8 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     const motion = layerRules.find((r) => r.head === MOTION)!;
     for (const m of motion.body.matchAll(/transition:\s*([^;]+);/g)) {
       const props = m[1].split(",").map((part) => part.trim().split(/\s+/)[0]);
-      for (const p of props) expect(["transform", "border-color", "box-shadow"], p).toContain(p);
+      // §7.2: transform and opacity only. The line of a card brightens at once.
+      for (const p of props) expect(["transform", "opacity"], p).toContain(p);
     }
   });
 
@@ -704,7 +954,7 @@ describe("the refresh blocks under the look (AROH-8, task 4947)", () => {
     expect(generic["--rf-card"]).toBe("var(--card)");
     expect(generic["--rf-card-line"]).toBe("var(--border)");
     expect(generic["--rf-sidebar"]).toBe("var(--sidebar-background)");
-    for (const { head, body } of topRules(rulesOf(CP.layer))) {
+    for (const { head, body } of flatRules(CP.layer)) {
       if (head.startsWith("@")) continue;
       expect(body, head).not.toMatch(/:\s*var\(--rf-/);
     }

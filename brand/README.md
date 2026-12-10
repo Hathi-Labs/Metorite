@@ -87,7 +87,15 @@ Rules for the slots:
 - A member's colour mode still wins. An Aroh build starts in light mode for a
   member who chose none.
 - A screen that differs for the look reads `arohLook()` in `lib/brand.ts`.
-  It reads the brand in no second way.
+  It reads the brand in no second way. Advisory: no test holds this line.
+- Only `lib/brand.ts` names the `data-brand` attribute in code. No component
+  reads the `AROH_LOOK` mirror. The same test fails on both.
+- The classes of the look (`aroh-banner`, `aroh-card` and the others) sit in
+  the `components` cascade layer. A Tailwind utility on the same element wins.
+- The operator console hosts Geist itself, as a static file
+  (`workbench/operator_console/public/fonts/`). Its layout loads no font, and
+  no font file sits under `src`. So a Metorite console page has the markup of
+  before.
 - A missing brand icon file is not an error. The Metorite file serves in its
   place.
 - A change to the icon files or to `BRAND` needs a new `next build`.
