@@ -22,7 +22,11 @@ reads counts only and calls no model.
 **The cap.** ``--max-calls`` is required for a run. It counts each screen
 request and each extraction call of the whole run, over every org and
 mailbox. A batch never starts a mail that could pass the cap. The run skips
-the daily budget stop, because this cap replaces it.
+the job's own daily stop, because this cap replaces it. ⚠️ In the budget
+mode ``enforce``, ``llm_slot`` still stops each mailbox at
+``EMAIL_LLM_DAILY_CALLS``, and the run then spends that mailbox's live
+budget of the day (rules, triage, drafts). Run it in ``log``, the
+production mode (§13.6), or at a quiet hour.
 
     uv run python scripts/backfill_email_insights.py --estimate --org <uuid>
     uv run python scripts/backfill_email_insights.py --org <uuid> --max-calls 2000
