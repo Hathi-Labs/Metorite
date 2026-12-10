@@ -500,7 +500,8 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     kit = _kit_exports()
     assert len(kit) > 60 and "StudioStat" in kit and "FileDrop" in kit and "useToast" in kit, kit
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
-    assert [n for n in kit if n not in words] == []
+    # STU-FILE (dark): the file parts are in ``_STUDIO_FILE_RULES``, only for an org on STUDIO_FILE_UPLOAD_ORGS.
+    assert [n for n in kit if n not in words] == ["FileField", "FileView"]
     libs = _vendor_specs()
     assert len(libs) == 12 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
