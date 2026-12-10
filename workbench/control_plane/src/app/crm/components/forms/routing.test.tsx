@@ -21,7 +21,8 @@ const draw = (model: FormModel, over: object = {}) => {
   return html(
     createElement(
       RoutingRules,
-      { model, issues: routingIssues(model, given.lists), onStart: noop, onChange: noop, onAddQuestion: noop, children: "OWN-PLACE", ...given },
+      { model, issues: routingIssues(model, given.lists), onStart: noop, onChange: noop, onAddQuestion: noop, ...given } as React.ComponentProps<typeof RoutingRules>,
+      "OWN-PLACE",
     ),
   );
 };

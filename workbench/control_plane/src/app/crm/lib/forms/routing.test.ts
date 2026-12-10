@@ -165,8 +165,7 @@ describe("the move of a form that is in use (WF-2a)", () => {
     expect(movesAnswers({ ...m, target: "lead" }, m)).toBe(true);
     expect(movesAnswers({ ...m, lead_pipeline_id: "lp-web" }, m)).toBe(true);
     expect(movesAnswers(split(), m)).toBe(true);
-    const { routing: _, ...old } = m;
-    expect(movesAnswers(m, old as FormModel), "a form with no such key has one place").toBe(false);
+    expect(movesAnswers(m, { ...m, routing: undefined }), "a form with no such key has one place").toBe(false);
   });
   it.each([
     ["live", 0, true], ["live", 128, true], ["paused", 57, true], ["draft", 3, true], ["draft", 0, false], ["closed", 342, false],
